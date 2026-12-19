@@ -215,6 +215,22 @@ test('the profile id is frozen: one derivation, pinned, never reused across memb
   assert.match(versionToken('agent', 'agent_a', 3, 'org_fixed'), /^[a-f0-9]{16}$/);
 });
 
+test('an editor can open service pickers but only the creator sees DM settings and only admins can add sign-ins', async (t) => {
+  const { f, call } = await harness(t, 'picker-links', 'member');
+  await createFixtureAgent(f, 'agent_shared', { editPolicy: 'all_workspace_members' });
+  await createFixtureAgent(f, 'agent_mine', { creatorMembershipId: f.admin.membership.id });
+  const links = async (agentId: string) => structured(await call('get_agent', { agentId })).links as Record<string, string>;
+  const shared = await links('agent_shared');
+  assert.equal(shared.addWebsiteLogin, undefined);
+  assert.equal(shared.dmAccess, undefined);
+  assert.equal(shared.websites, shared.admin + '?tab=websites');
+  assert.equal(shared.connections, shared.admin + '?tab=connections');
+  assert.equal(shared.repositories, shared.admin + '?tab=repositories');
+  const mine = await links('agent_mine');
+  assert.equal(mine.dmAccess, mine.admin + '#p-unplaced-dm-access');
+  assert.equal(mine.addWebsiteLogin, undefined);
+});
+
 test('get_account and get_workspace name the person, their workspace and role, and no internal ID', async (t) => {
   const { f, principal, call } = await harness(t, 'account');
   const account = structured(await call('get_account'));
@@ -368,6 +384,8 @@ test('list_agents, get_agent and the other reads carry handles and versions, nev
   const agent = structured(await call('get_agent', { agentId: 'agent_research' }));
   assert.match(agent.version as string, /^[a-f0-9]{16}$/);
   assert.equal(agent.instructions, 'Find and cite sources.');
+  assert.deepEqual((agent.links as Record<string, unknown>).picture, 'https://chickpea.example.test/admin/agents/agent_research#agent-avatar');
+  assert.deepEqual((agent.links as Record<string, unknown>).addWebsiteLogin, 'https://chickpea.example.test/admin/agents/agent_research?tab=websites&setup=website-login');
   assert.deepEqual(agent.channels, [{ channelId: 'C_SUPPORT', name: 'support' }]);
   assert.deepEqual(agent.slack, { presence: 'not_in_slack', ownApp: false, groupDms: 'unknown' });
 

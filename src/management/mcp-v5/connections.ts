@@ -24,7 +24,7 @@ import {
   type ChangeResult,
 } from './changes.ts';
 import { fail } from './conventions.ts';
-import { addManagedTools } from './managed-add-tools.ts';
+import { updateManagedTools } from './managed-add-tools.ts';
 import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 import type { ManagementKeyPart } from '../agent-connections.ts';
@@ -1092,11 +1092,11 @@ export async function updateConnection(
   input: In<typeof schemas.updateConnectionInput>,
 ): Promise<ChangeResult> {
   const context = await deps.context();
-  // addTools on an API or MCP connection is applied below; on any other, it adds a managed service's catalog reads.
-  if (input.changes.addTools) {
+  if (input.changes.addTools || input.changes.managedTools) {
     const read = await readAgent(deps, context, input.agentId);
     const lane = [...read.agent.apiConnections, ...read.agent.mcpServers].some(({ id }) => id === input.connectionId);
-    if (!lane) return addManagedTools(deps, context, read, input);
+    if (!lane) return updateManagedTools(deps, context, read, input);
+    if (input.changes.managedTools) fail('invalid_input', 'Only a managed service has managedTools. Nothing changed.');
   }
   const saved = await applyChange(deps, context, {
     tool: 'update_connection',

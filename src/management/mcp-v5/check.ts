@@ -68,7 +68,7 @@ export async function checkAgent(
   const reading = await readAgentRun(deps, input);
   const groups = await Promise.all([
     connectionChecks(deps, reading),
-    modelChecks(deps, reading),
+    modelChecks(reading),
     slackChecks(deps, reading),
     channelChecks(deps, reading),
     scheduleChecks(deps, reading),
@@ -360,7 +360,7 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading): P
     }
     if (outcome.kind === 'ok') {
       return 'tools' in outcome
-        ? listingCheck(deps, reading, base, row.custom?.allowedTools ?? [], outcome.tools, isMetaAdsMcpConnection({ url: row.custom?.url }))
+        ? listingCheck(reading, base, row.custom?.allowedTools ?? [], outcome.tools, isMetaAdsMcpConnection({ url: row.custom?.url }), mayReplaceKey)
         : { ...base, status: 'ok', detail: `Answered with HTTP ${outcome.status}.`, plain: 'It answered.' };
     }
     const [status, summary] = CHECK_DETAIL[outcome.kind];
@@ -384,12 +384,12 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading): P
  * once the server lists it.
  */
 function listingCheck(
-  deps: FiveZeroDeps,
   reading: AgentRunReading,
   base: Pick<Check, 'part' | 'name' | 'connectionId'>,
   allowed: readonly string[],
   tools: readonly McpConnectionToolInfo[],
   metaAds: boolean,
+  mayManage: boolean,
 ): Check {
   const count = tools.length;
   const missing = unlistedAllowedTools(allowed, tools, metaAds);
@@ -406,7 +406,11 @@ function listingCheck(
     ...base,
     status: 'failing',
     detail: `${lists}; none of them is one this Agent may use (${names}), so it can't use ${base.name} now.`,
-  }, agentAdminFix(deps, reading, 'Choose its tools in Admin'));
+  }, mayManage ? chooseToolsFix(reading.agent.id) : undefined);
+}
+
+export function chooseToolsFix(agentId: string): McpErrorFix {
+  return { label: 'Review available tools', tool: 'get_agent', arguments: { agentId } };
 }
 
 /**
@@ -583,7 +587,6 @@ const UNTESTED = {
 
 /** `resolved` is the model resolveAgentModel already read for this reading, if any. */
 export async function modelChecks(
-  deps: FiveZeroDeps,
   reading: AgentAdmissionReading,
   resolved?: Awaited<ReturnType<typeof resolveAgentModel>>,
 ): Promise<Check[]> {
@@ -595,13 +598,12 @@ export async function modelChecks(
     model.unavailable === 'credential_missing'
     ? { label: `Set up ${PROVIDER_DISPLAY_NAMES[provider]}`, tool: 'connect_model_provider', arguments: { provider } }
     : undefined;
-  const fix = providerFix ?? settingsFix(deps, reading, 'providers', 'Open Model providers in Admin') ??
-    agentAdminFix(deps, reading, 'Choose another model in Admin');
-  const owner = reading.actor.role === 'member' && !fix ? ' An Owner or Admin can fix it.' : '';
+  const fix = providerFix ?? { label: 'Choose a ready model', tool: 'list_models', arguments: {} };
+  const owner = reading.actor.role === 'member' && model.unavailable === 'credential_missing' ? ' An Owner or Admin can set up this provider.' : '';
   const detail = `${model.why ?? 'It cannot run now.'}${owner}`;
   // A model Chickpea could not resolve explains itself in engineering terms
   // (an Agent ID, an environment variable), which only the model should see.
-  const plain = model.unavailable === 'unresolved' ? `No model is ready for it. Choose one in Admin.${owner}` : detail;
+  const plain = model.unavailable === 'unresolved' ? 'No model is ready for it. Choose a model that can run.' : detail;
   return [withFix({ part: 'model', name, status: 'failing', detail, plain }, fix)];
 }
 
@@ -612,7 +614,9 @@ async function slackChecks(deps: FiveZeroDeps, reading: AgentRunReading): Promis
   if (presence.health === 'healthy') return [{ part: 'slack', name, status: 'ok', detail: 'Ready in Slack.' }];
   if (presence.health === 'pending') return [{ part: 'slack', name, status: 'warning', detail: 'Still joining Slack.' }];
   return [withFix({ part: 'slack', name, status: 'failing', detail: presenceProblem(presence.errorCode) },
-    agentAdminFix(deps, reading, 'Retry in Admin'))];
+    presence.errorCode === 'handle_collision'
+      ? { label: 'Choose another handle', tool: 'get_agent', arguments: { agentId: reading.agent.id } }
+      : agentAdminFix(deps, reading, 'Review the Slack setup and retry'))];
 }
 
 async function channelChecks(deps: FiveZeroDeps, reading: AgentRunReading): Promise<Check[]> {
@@ -625,13 +629,14 @@ async function channelChecks(deps: FiveZeroDeps, reading: AgentRunReading): Prom
     const base = { part: 'channel' as const, name: channel?.label ? `#${channel.label}` : grant.channelId, channelId: grant.channelId };
     if (channel?.lifecycle === 'archived') {
       return withFix({ ...base, status: 'failing', detail: 'This Channel is turned off in Chickpea.' },
-        agentAdminFix(deps, reading, 'Open the Agent in Admin'));
+        reading.actor.role === 'member' ? undefined :
+          { label: 'Turn the Channel back on', tool: 'save_channel_settings', arguments: { channelId: grant.channelId, on: true } });
     }
     if (grant.status === 'active') return { ...base, status: 'ok', detail: 'Answers here.' };
     const blocked = grant.status === 'pending' ? joinBlocked(reading) : undefined;
     if (blocked) {
       return withFix({ ...base, status: 'failing', detail: `Not in this Channel yet. ${blocked}` },
-        agentAdminFix(deps, reading, 'Retry in Admin'));
+        { label: 'Retry after fixing Slack access', tool: 'add_agent_to_channel', arguments: { agentId: reading.agent.id, channelId: grant.channelId } });
     }
     if (grant.status === 'pending') return { ...base, status: 'warning', detail: 'Still joining this Channel.' };
     return withFix({ ...base, status: 'failing', detail: 'Chickpea cannot answer here; invite Chickpea to the Channel again.' },
@@ -662,7 +667,7 @@ async function scheduleChecks(deps: FiveZeroDeps, reading: AgentRunReading): Pro
   return Promise.all(own.map(async (routine): Promise<Check> => {
     const base = { part: 'schedule' as const, name: routine.name ?? routine.scheduleInput, scheduleId: routine.id };
     const next = routine.nextRunTime ? `Next run ${routine.nextRunTime.display}.` : 'No run is scheduled.';
-    const fix = agentAdminFix(deps, reading, 'Open the Agent\'s schedules in Admin');
+    const fix = { label: 'Review the schedule', tool: 'list_schedules', arguments: { scheduleId: routine.id } };
     const hold = scheduleHold(routine, connectionLabel);
     if (routine.state === 'pending_authority' || hold?.by === 'access') {
       return withFix({ ...base, status: 'failing', detail: 'Waiting for access: the person it runs as can no longer use something it needs.' }, fix);
@@ -717,9 +722,7 @@ async function repositoryChecks(deps: FiveZeroDeps, reading: AgentRunReading): P
     const problem = problems.find((each) => 'grant' in each && each.grant === grant);
     if (!problem) return { part: 'repository', name, status: 'ok', detail: 'GitHub access is installed.' };
     return withFix({ part: 'repository', name, status: 'failing', detail: problem.detail }, problem.kind === 'app_not_installed'
-      // No 5.0 tool hands out a GitHub access link on its own; the
-      // Agent's page in Admin gives that access to Owners and Members alike.
-      ? agentAdminFix(deps, reading, 'Give GitHub access in Admin')
+      ? { label: 'Review repository access', tool: 'get_agent', arguments: { agentId: reading.agent.id } }
       : settingsFix(deps, reading, 'github', 'Open GitHub in Admin'));
   });
 }

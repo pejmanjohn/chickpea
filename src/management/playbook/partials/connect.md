@@ -28,15 +28,15 @@ A `failed` setup has a `reason`: what went wrong, and its `nextStep`, which you 
 
 Then wait as in step 3. With cards, a card whose link failed follows it no longer, and `update_connection` draws no card: call `reconnect_service` (`connect_service` for a catalog service never connected) with `continues: true`, and for an API the `checkPath`, for a new card.
 
-Name only real places: the setup link, the Agent's Connections tab in Chickpea Admin (`links.admin` from `get_agent`), and on the service's side only what its docs or the `reason` name.
+For an existing connection's files, pages or accounts, open the picker via `get_agent`'s `links.connections`. Name only real places on the setup page or in the service's docs or `reason`.
 
 ## 5. Prove it works
 
 For a custom connection, call `test_connection` with `agentId` and the `connectionId`: an API sends its stored read; an MCP server lists its tools. If `works` is false, its `reason` says why: go back to step 4. A catalog service with a provider sign-in is proven by its `ready` status.
 
-`get_agent` lists tools the Agent may use (`allowedTools`), ones blocked now (`blockedTools`) and the rest it can add (`availableTools`), Meta Ads' in `reviewedTools`. Keep only what the job needs, once the person agrees: send the new `allowedTools` in `update_connection` `changes`. Ask before `addTools` adds one, and name those that change things. On Meta Ads or BugSnag, `refreshTools` can remove tools: say so first.
+Check `get_agent` for `allowedTools`, `blockedTools` and `availableTools` (Meta Ads in `reviewedTools`). Ask before changes, naming writes. In `update_connection` `changes`, use `addTools` to add. To narrow, send the complete approved `allowedTools` or, for `managedTools`, its `version` and all `names` to keep. Warn that `refreshTools` can remove Meta Ads or BugSnag tools.
 
-A practice run calls only the tools marked as reads. The server's own hints mark them (`readTools`; `serverReadTools` only by the server), and a person's mark wins. Leave them unless the person says a tool does more than read, or a read the job needs is unmarked; then ask which tools only look things up and change nothing, never deciding from a tool's name, and send their answer as `readTools` or `writeTools` in `update_connection` `changes`.
+Practice uses marked MCP reads. The server's own hints mark them (`serverReadTools`), and a person's mark wins. Ask before changing marks. Confirm which tools only read, never deciding from a tool's name. Send `readTools` or `writeTools` in `update_connection` `changes`.
 
 ## 6. Hand off
 

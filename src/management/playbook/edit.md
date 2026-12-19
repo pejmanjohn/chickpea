@@ -1,28 +1,25 @@
 # Change an Agent
 
-Most visits after the first one are edits. Show the person exactly what will change and save only after they say yes, unless they gave you a goal (the ground rules). Leave everything else about the Agent as it was.
+Preview edits and wait for approval unless the person gave you a goal. Preserve everything else.
 
 <!-- include: rules -->
 
 ## 1. Find the Agent
 
-Call `list_agents`. Match the Agent the person means by name, @handle or job. If two could match, ask which one. If `canEdit` is false for it, say who can change it (its creator or an Owner or Admin) and stop.
+Match by name, @handle or job with `list_agents`. Ask if ambiguous. If `canEdit` is false, refer them to the creator, Owner or Admin and stop. Keep `get_agent`'s `version`.
 
-Call `get_agent` for the Agent as it is now. Keep the `version` it returns.
-
-When the person describes a behavior to fix rather than a change to make ("it ignores half its tools", "its answers wander"), call `explain_agent` first: it shows what the Agent gets in a place, including any tool that is missing and why, and how much context its instructions, memory and tools use. Propose the change from that.
-
-Connections and schedules are separate: `get_guide` topic `connect` or `schedule`. To change what a skill says, or to delete the Agent, see below.
+For behavior problems, use `explain_agent` to check missing tools and context use before proposing an edit. For connections or schedules use `get_guide` topic `connect` or `schedule`.
 
 ## 2. Preview the change
 
 Work out the smallest change that does what the person asked:
 
-- Behavior ("friendlier", "shorter answers", "never quote prices"): edit the instructions. For a small change to a long text, send `edits`, not `instructions`: each `find` a passage copied exactly from the text you read, appearing there once, and each `replace` its new words ("" removes it). They apply in order. Never send back text you didn't mean to change: a whole text copied by hand drops or alters passages. Send `instructions` only to rewrite most of it.
+- Behavior: use `edits` in order. Each `find` must match exactly once. Send the new words in `replace` ("" deletes). Send `instructions` only to rewrite most of it.
 - Name, description or @handle: change only that field.
 - Turning the Agent off or back on: `on`.
 - Model, its effort, or the image model: pick from `list_models`, and change them only when the person asks.
 - Who can edit it: `whoCanEdit`.
+- Before it joins a Channel, only the creator can change who can DM it. Share `get_agent`'s `links.dmAccess` when present. For GitHub's repository picker, share `links.repositories`.
 
 Call `propose_agent_change` with `agentId`, the `version` from `get_agent`, `change` holding only those fields, and `continues: true`, since you check the change after the save. When you propose it from evidence, such as a practice answer, add a one-line `reason`: a card shows it above your words. It saves nothing. Show the person each change in place: the before and after of a short field, and the quotes it returns for an instructions edit, not the whole instructions. If an edit matches nothing or several places, read the text again and copy more of it. Say whether saving will need their confirmation (`needsConfirmation`). Then ask whether to save it.
 

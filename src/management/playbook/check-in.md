@@ -35,7 +35,9 @@ A real ask the Agent got wrong makes the best test question. For each one:
 
 Lead with what needs attention, one line each: the check's `name`, its `plain` words (or its `detail` when it has none), and its fix. A fix is either a link to give the person, or a tool and arguments. A sign-in changes nothing until the person finishes it, so call `reconnect_service` with its fix's arguments, one sign-in at a time: the person signs in from its card or its link. Never call any other fix's tool until the person says yes. If it names a tool you don't have here, give the person the Agent's `links.admin` from `get_agent` instead. For a setup link, see `get_guide` topic `connect`.
 
-Then the use, in two or three lines: runs in the window, how many people asked, and what the failures had in common.
+For a tool or model choice, read `get_agent` first. Use `update_connection` only for the tools the person approves. Choose a ready model from `list_models` and use `update_agent`. For a missing repository installation, use `set_agent_repositories` with the latest version and the complete approved list. Give the person its GitHub setup link. Retry a pending Channel with `add_agent_to_channel` after fixing Slack access.
+
+Then summarize usage, how many people asked and what failures had in common.
 
 Then one line for everything that's fine, such as "4 other Agents and 3 schedules look healthy." Don't list healthy items one by one unless the person asks. When the person asks which Agents need attention, give a short list: one line for each Agent that needs something.
 

@@ -1,7 +1,10 @@
 import type { z } from 'zod';
 
+import { canChangeAgentUnplacedDmAccess, canManageWebsiteLogin } from '../../auth/permissions.ts';
 import { AGENT_ID_PATTERN, CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
+import { hostedBrowserConfigured, hostedBrowserPolicy } from '../../config/hosted-browser.ts';
+import { deploymentTenancy } from '../../config/installation-scope.ts';
 import { addToolsNote } from '../tools-not-found.ts';
 import { mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { resolveConnectorCatalogPreset } from '../../config/presets.ts';
@@ -509,6 +512,8 @@ export async function getAgent(
   const handle = agentHandle(agent);
   const presence = agent.slackPresence;
   const links = agentLinks(deps.baseUrl, agent.id, await deps.service.slackAppLink(context));
+  const websitesOffered = deploymentTenancy(deps.env) !== 'installation' || (hostedBrowserConfigured() && hostedBrowserPolicy().enabled);
+  const channels = snapshot.channels.filter(({ grants }) => grants.some((grant) => grant.agentId === agent.id && grant.status === 'active'));
   const output: Out<typeof schemas.getAgentOutput> = {
     agentId: agent.id,
     name: agent.name,
@@ -548,10 +553,20 @@ export async function getAgent(
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,
     })),
-    channels: snapshot.channels
-      .filter(({ grants }) => grants.some((grant) => grant.agentId === agent.id && grant.status === 'active'))
-      .map(({ channelId, label }) => ({ channelId, ...(label ? { name: label } : {}) })),
-    ...(links ? { links } : {}),
+    channels: channels.map(({ channelId, label }) => ({ channelId, ...(label ? { name: label } : {}) })),
+    ...(links ? { links: {
+      ...links,
+      picture: `${links.admin}#agent-avatar`,
+      connections: `${links.admin}?tab=connections`,
+      repositories: `${links.admin}?tab=repositories`,
+      ...(!channels.length && canChangeAgentUnplacedDmAccess(snapshot.caller, agent) ? {
+        dmAccess: `${links.admin}#p-unplaced-dm-access`,
+      } : {}),
+      ...(websitesOffered ? { websites: `${links.admin}?tab=websites` } : {}),
+      ...(websitesOffered && canManageWebsiteLogin(snapshot.caller) ? {
+        addWebsiteLogin: `${links.admin}?tab=websites&setup=website-login`,
+      } : {}),
+    } } : {}),
   };
   return input.includeSkillText || input.skill !== undefined || input.offset !== undefined
     ? withSkillText(output, agent.skills, input)

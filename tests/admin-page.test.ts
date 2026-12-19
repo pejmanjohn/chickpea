@@ -21884,6 +21884,23 @@ function websiteLoginsHarness(
   return { harness, calls };
 }
 
+test('the plugin can open a blank website sign-in on the right Agent without saving it or reading credentials from the URL', async () => {
+  const initialSearch = '?tab=websites&setup=website-login&host=untrusted.example&username=untrusted';
+  const { harness, calls } = websiteLoginsHarness([], { initialSearch });
+  await flushAsync();
+  await flushAsync();
+  assert.match(harness.app.innerHTML, /data-role="website-login-dialog"/);
+  assert.doesNotMatch(harness.app.innerHTML, /untrusted/);
+  assert.deepEqual(calls.posts, []);
+  for (const options of [{ websiteLoginsOffered: false }, { workspaceAdminUi: false }, { agents: [{ ...releaseAgent, canEdit: false }] }]) {
+    const blocked = websiteLoginsHarness([], { ...options, initialSearch });
+    await flushAsync();
+    await flushAsync();
+    assert.doesNotMatch(blocked.harness.app.innerHTML, /data-role="website-login-dialog"/);
+    assert.deepEqual(blocked.calls.posts, []);
+  }
+});
+
 test('without the browser (a deployment serving many installations) neither Browser settings nor the Websites tab appear', async () => {
   const settings = runAdminPageHarness({ initialPath: '/admin/settings/browser', browserSetupOffered: false, websiteLoginsOffered: false });
   await flushAsync();

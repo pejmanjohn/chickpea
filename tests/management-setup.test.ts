@@ -394,11 +394,14 @@ test('the initiating member claims one authenticated browser and completes an ex
     });
     assert.equal(replay.status, 403);
 
-    const summary = await app.request(`http://localhost/setup/${setupId}`, {
+    await settings.setSetting('slack.teamName', 'Workspace <East>');
+    const summary = await app.request(`http://localhost/setup/${setupId}?workspace=Wrong`, {
       headers: { cookie },
     });
     const summaryHtml = await summary.text();
     assert.match(summaryHtml, /Connect Gmail/);
+    assert.match(summaryHtml, /Chickpea for Workspace &lt;East&gt;/);
+    assert.doesNotMatch(summaryHtml, /Wrong|Workspace <East>/);
     assert.match(summaryHtml, /data-connector-surface="setup-summary"/);
     assert.deepEqual(unstyledClasses(summaryHtml), []);
     assert.match(summaryHtml, /Customer Research/);

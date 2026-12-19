@@ -130,7 +130,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_agent: tool({
     title: 'Get Agent',
-    description: 'One Agent as it is now: instructions, models, skills, connections, website logins, repositories, Slack Channels and Slack status, plus the version a later change sends back. Read it before you propose a change; check_agent says how it is doing. includeSkillText adds each skill\'s text, to edit it; skill with offset reads a long one in parts. A member sees only the Agents they may edit. Reads only; changes nothing.',
+    description: 'Read one Agent before proposing changes. Returns instructions, models, skills, connections, website logins, repositories, Slack Channels, Slack status and version, plus links to change the picture and, when allowed, add a website login privately. Use includeSkillText for skill text or skill with offset for a long one. Members see only Agents they can edit. Reads only.',
     input: schemas.getAgentInput,
     output: schemas.getAgentOutput,
     cardCalls: true,
@@ -526,7 +526,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom connection\'s settings, tools (addTools, refreshTools) or read marks; a catalog service\'s read marks or availableTools (addTools); its reviewedTools (addTools), whose refreshTools can remove tools its review rejects. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the key or sign-in and link to enter it again; a new header, prefix or transport keeps it, checked first. Tell the person.',
+    description: 'Change connection settings, read marks or tools. Use addTools for additions, managedTools for a managed service’s complete selection. refreshTools may remove tools rejected by review. Send the version from get_agent. Changes save immediately. Tell the person that new hosts, paths, URL, auth or scope clear the key or sign-in and return a setup link. A new header, prefix or transport keeps the key after a check.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.
@@ -544,7 +544,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   remove_website_login: tool({
     title: 'Remove a website login',
-    description: 'Take one website login off an Agent, by its loginId from get_agent: the Agent can no longer sign in to that site, and if no other Agent uses the login, its saved sign-in is deleted. It returns needs_confirmation with a preview first. Adding a login stays in Admin.',
+    description: 'Take one website login off an Agent by loginId from get_agent. The Agent loses access. If no other Agent uses the login, its saved sign-in is deleted. It returns needs_confirmation with a preview first. To add a login, use links.addWebsiteLogin from get_agent.',
     input: schemas.removeWebsiteLoginInput,
     output: schemas.changeResultOutput,
     write: writeHints({ destructive: true }),

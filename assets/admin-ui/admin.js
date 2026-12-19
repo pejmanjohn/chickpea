@@ -11820,7 +11820,7 @@
 
   function openWebsiteLoginDialog() {
     var draft = state.profileDraft;
-    if (WEBSITE_LOGINS_REMOVE_ONLY || !draft || !draft.id || draft.canEdit === false) return;
+    if (!WORKSPACE_ADMIN_UI || !WEBSITE_LOGINS_OFFERED || !draft || !draft.id || draft.canEdit === false) return;
     state.websiteLogins.removeConfirm = "";
     state.websiteLoginDialog = {
       agentId: draft.id,
@@ -12383,7 +12383,7 @@
       return '<span class="agent-profile-avatar agent-profile-avatar-static">' + avatar + '</span>';
     }
     var busy = !!state.profilePresenceMutation;
-    return '<label class="agent-profile-avatar agent-profile-avatar-upload' + (busy ? ' is-disabled' : '') + '" aria-label="Change Agent avatar">' +
+    return '<label id="agent-avatar" class="agent-profile-avatar agent-profile-avatar-upload' + (busy ? ' is-disabled' : '') + '" aria-label="Change Agent avatar">' +
       avatar + '<span class="agent-avatar-hover" aria-hidden="true">Change</span>' +
       '<input class="agent-profile-avatar-input" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Change Agent avatar" data-action="profile-avatar-upload"' + (busy ? ' disabled' : '') + '></label>';
   }
@@ -23634,6 +23634,11 @@
     var routed = applyRoute(initialRoute);
     startBootAuxiliaryRequests();
     await routed;
+    if (canNavigate && state.profileTab === "websites" && state.profileDraft &&
+        initialRoute === "/admin/agents/" + encodeURIComponent(state.profileDraft.id) &&
+        new URLSearchParams(location.search).get("setup") === "website-login") {
+      openWebsiteLoginDialog();
+    }
     if (connectorSetup && state.profileDraft && state.profileScreen === "edit") {
       state.profileTab = "connections";
       // The one-shot handoff lands directly on Connections, so this is the

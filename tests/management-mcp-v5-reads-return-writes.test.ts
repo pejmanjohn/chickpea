@@ -188,6 +188,8 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
       'changes.writeTools': out('connections.custom.writeTools'),
       'changes.mcpAuth': MCP_AUTH,
       'changes.addTools': out('connections.custom.allowedTools'),
+      'changes.managedTools.names': out('connections.managedTools.names'),
+      'changes.managedTools.version': out('connections.managedTools.version'),
       'changes.refreshTools': writeOnly('Lists the server\'s tools again now; connectionHealth.toolsListedAt says when Chickpea last did.'),
       checkPath: CHECK_PATH,
     },

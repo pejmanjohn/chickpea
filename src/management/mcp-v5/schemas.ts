@@ -648,6 +648,8 @@ export const updateConnectionInput = z.strictObject({
     hostPaths: zHostPaths.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
       .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. A reviewed service, such as Meta Ads or BugSnag: tools from its reviewedTools availableTools, on Meta Ads limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
+    managedTools: z.strictObject({ version: zVersion, names: z.array(zText(120)).min(1).max(128) }).optional()
+      .describe('For a managed service, replace this Agent’s tool selection. Use managedTools.version from get_agent and the complete approved list of names to keep, including additions from availableTools. Send alone in changes.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On a reviewed service, such as Meta Ads or BugSnag, it removes tools the service no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(serverUrlAlone, SERVER_URL_ALONE).refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
@@ -883,6 +885,8 @@ export const getAgentOutput = z.strictObject({
       ...zToolStates,
     }).optional()
       .describe('A catalog MCP service: its tools and their marks, as custom has them. update_connection marks them.'),
+    managedTools: z.strictObject({ version: zVersion, names: z.array(z.string()) }).optional()
+      .describe('The tools selected for this Agent. To narrow access, send this version and all names to keep to update_connection in changes.managedTools.'),
     availableTools: z.array(z.strictObject({ name: z.string() })).optional()
       .describe('A ready service Chickpea signs in to: the tools its sign-in covers that this Agent lacks, optional ones included: reads, and writes when it was signed in to make changes. update_connection addTools adds one, once the person agrees.'),
     connectionHealth: zConnectionHealth.optional()
@@ -894,7 +898,14 @@ export const getAgentOutput = z.strictObject({
   repositories: z.array(z.strictObject({ repository: z.string() })),
   channels: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() }))
     .describe('The Slack Channels it answers in, besides direct messages.'),
-  links: zLinks.optional(),
+  links: zLinks.extend({
+    picture: z.string().optional().describe('Open the Agent’s avatar to upload a PNG, JPEG or WebP.'),
+    connections: z.string().optional().describe('Change selected files, pages or accounts with the service picker.'),
+    repositories: z.string().optional().describe('Review GitHub access and choose repositories from an installation.'),
+    dmAccess: z.string().optional().describe('Only the creator can choose who can DM this Agent before it joins a Channel.'),
+    addWebsiteLogin: z.string().optional().describe('The Owner or Admin enters the sign-in on this page. Never collect it in chat.'),
+    websites: z.string().optional().describe('Editors can reduce access to an existing website login. Only an Owner or Admin can increase it.'),
+  }).optional(),
   nextStep: z.string().optional().describe('With includeSkillText, when a skill\'s text is cut or left out: how to read the rest.'),
 });
 

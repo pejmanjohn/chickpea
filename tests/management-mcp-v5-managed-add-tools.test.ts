@@ -204,6 +204,35 @@ const NEW_WRITE_SIGN_IN = 'Ask before calling reconnect_service. Have the person
 /** Every Google Ads write, in catalog order. */
 const WRITES = MANAGED_CONNECTOR_CATALOG.connector('googleads')!.capabilities.filter(({ accessLane }) => accessLane === 'write');
 
+test('get_agent treats a legacy empty managed binding as having no selected tools', async (t) => {
+  const { f, call, teamId } = await harness(t, 'empty-binding');
+  await f.config.putAgentConnectionBinding({ ...(await stored(f, teamId)).adsBinding, allowedCapabilities: [] });
+  assert.deepEqual(await mountedTools(f, teamId, AGENT), []);
+  assert.deepEqual((await adsRow(call)).managedTools.names, []);
+});
+
+test('the plugin can narrow managed tools without altering chosen customers, other Agents or a later edit', async (t) => {
+  const { f, call, teamId } = await harness(t, 'select-tools');
+  const before = await stored(f, teamId);
+  const selection = (await adsRow(call)).managedTools;
+  assert.deepEqual([...selection.names].sort(), (await mountedTools(f, teamId, AGENT)).sort());
+  const change = async (names: string[], idempotencyKey: string) => call('update_connection', {
+    agentId: AGENT, connectionId: ADS, version: await version(call), idempotencyKey,
+    changes: { managedTools: { version: selection.version, names } },
+  });
+  errorOf(await change(['google_ads_pause_campaign'], 'no-upgrade'), 'invalid_input');
+  errorOf(await change([], 'no-empty'), 'invalid_input');
+  const kept = [selection.names[0]];
+  assert.equal(structured(await change(kept, 'keep-one')).status, 'done');
+  assert.deepEqual(await mountedTools(f, teamId, AGENT), kept);
+  errorOf(await change(selection.names, 'stale'), 'changed_since_read');
+  const after = await stored(f, teamId);
+  assert.deepEqual(after.adsBinding.resourceConstraints, CHOSEN);
+  assert.deepEqual(after.otherBinding, before.otherBinding);
+  assert.deepEqual(after.ads.policy, before.ads.policy);
+  assert.deepEqual((await adsRow(call)).managedTools.names, kept);
+});
+
 test('addTools grants a managed connection\'s missing report on its account and this Agent\'s binding only, and the next run mounts it', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-report');
   const before = await stored(f, teamId);
