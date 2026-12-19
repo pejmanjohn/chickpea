@@ -36,7 +36,7 @@ const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
 const cases = [
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
-  'hosted pin', 'channel', 'direct Codex', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
+  'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
   'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'request 33', '600 seconds',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
@@ -47,9 +47,10 @@ const cases = [
 for (const scenario of cases) {
   test('scheduled engine - ' + scenario, async t => withLane(async lane => {
     const direct = scenario === 'direct Codex' || scenario.startsWith('archived DM');
-    const engine = direct ? 'codex' : 'claude-code';
+    const looking = scenario === 'guard and ordinary' || scenario === 'Codex look';
+    const engine = direct || scenario === 'Codex look' ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
-    const model = hosted ? hostedPin : direct ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-5-5';
+    const model = hosted ? hostedPin : engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-5-5';
     const { config, routines: store, usage } = lane.stores;
     const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
     const payer = lane.owner.membership.id;
@@ -93,7 +94,7 @@ for (const scenario of cases) {
     const events: string[] = [];
     const checks: OccurrenceAuthority[] = [];
     const env = {
-      ...(scenario === 'guard and ordinary' ? {
+      ...(looking ? {
         BROWSERBASE_API_KEY: 'bb_test_not_a_key', BROWSERBASE_PROJECT_ID: 'project_test', EXA_API_KEY: 'exa_test_not_a_key',
       } : {}),
       CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, ownerMembershipId: payer, engine }]),
@@ -285,11 +286,11 @@ for (const scenario of cases) {
     ];
     const dispose = hooks.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
     const viewport = Buffer.from('ffd8ff123456', 'hex');
-    if (scenario === 'guard and ordinary') openPicturePage(t, () => viewport);
-    seen.mode = scenario === 'guard and ordinary' ? 'picture-script' : 'script';
+    if (looking) openPicturePage(t, () => viewport);
+    seen.mode = looking ? 'picture-script' : 'script';
     seen.limit = scenario === 'plan refusal';
     const before = scenario === 'own edit' ? [{ name: 'apply_workspace_changes', args: {} }]
-      : scenario === 'guard and ordinary' ? [look]
+      : looking ? [look]
       : scenario === 'request 33' ? Array.from({ length: 32 }, () => inspect)
       : scenario === 'memory replacement' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 1, body: '42' } }]
       : scenario === 'memory save' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 0, body: '42' } }]
@@ -439,6 +440,9 @@ for (const scenario of cases) {
         const listed = seen.launches[0]!.report().listed.map(name => name.replace(/^cp_\d+_/, ''));
         assert.ok(ordinary.includes('browser_look') && ordinary.includes('browser_snapshot'));
         assert.deepEqual(listed.sort(), [...ordinary, 'recover_image'].sort());
+        assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
+      }
+      if (scenario === 'Codex look') {
         assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
       }
       if (scenario === 'memory replacement') {

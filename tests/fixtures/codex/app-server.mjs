@@ -1,14 +1,15 @@
+import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const [mode, log, endpoint] = process.argv.slice(2);
 let selected;
-async function model() {
+async function model(viewed) {
   if (mode !== 'intercept' && !mode.startsWith('slack-')) return;
   const { tokens } = JSON.parse(readFileSync(process.env.CODEX_HOME + '/auth.json', 'utf8'));
-  const response = await fetch(endpoint, { method: 'POST', body: JSON.stringify({ placeholder: tokens.access_token, model: selected }) });
+  const response = await fetch(endpoint, { method: 'POST', body: JSON.stringify({ placeholder: tokens.access_token, model: selected, viewed }) });
   if (!response.ok) process.exit(2);
-  await response.text();
+  return response.text();
 }
 const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');
 const ids = { threadId: 'thread', turnId: 'turn' };
@@ -18,12 +19,12 @@ const tool = (id, name = 'echo') => ({
     ...ids, callId: 'call_' + id, namespace: null, tool: name, arguments: { n: id },
   },
 });
-function finish() {
+function finish(text = 'OK') {
   for (const phase of ['commentary', 'final_answer']) {
     const item = { type: 'agentMessage', phase, id: phase };
     notify('item/started', { item });
-    notify('item/agentMessage/delta', { itemId: phase, delta: phase === 'commentary' ? 'private' : 'OK' });
-    notify('item/completed', { item: { ...item, text: 'OK' } });
+    notify('item/agentMessage/delta', { itemId: phase, delta: phase === 'commentary' ? 'private' : text });
+    notify('item/completed', { item: { ...item, text } });
   }
   if (mode !== 'hold-completion') notify('turn/completed', {
     turn: { id: 'turn', status: mode === 'failed' ? 'failed' : 'completed' },
@@ -40,9 +41,17 @@ function scriptedCall(index) {
   call.params.arguments = request.args;
   send(call);
 }
+let calls, lastTool;
+function nextPictureCall() {
+  const request = calls.shift();
+  lastTool = request.name;
+  const call = tool(crypto.randomUUID(), lastTool);
+  call.params.arguments = request.args;
+  send(call);
+}
 createInterface({ input: process.stdin }).on('line', async line => {
-  appendFileSync(log, line + '\n');
-  const { id, method, params } = JSON.parse(line);
+  const { id, method, params, result } = JSON.parse(line);
+  if (!result?.contentItems?.some(part => part.type === 'inputImage')) appendFileSync(log, line + '\n');
   if (mode === 'hold-' + method || method === 'initialized') return;
   if (method === 'initialize') {
     send({ id, result: { userAgent: 'chickpea/0.179.0 (fixture)' } });
@@ -62,6 +71,9 @@ createInterface({ input: process.stdin }).on('line', async line => {
     send({ id, result: { turn: { id: 'turn', status: 'inProgress' } } });
     await model();
     switch (mode) {
+      case 'slack-picture-script':
+        calls = JSON.parse(readFileSync(log + '.script', 'utf8')).calls;
+        return nextPictureCall();
       case 'slack-script':
         script = JSON.parse(readFileSync(log + '.script', 'utf8'));
         return scriptedCall(0);
@@ -104,6 +116,20 @@ createInterface({ input: process.stdin }).on('line', async line => {
   } else if (method === 'thread/inject_items') {
     restored = JSON.parse(line).params.items.filter(item => item.type === 'function_call').length;
     send({ id, result: {} });
+  } else if (calls) {
+    const [text, image] = result.contentItems;
+    assert.deepEqual(text, { type: 'inputText', text: text.text });
+    const viewed = [{ type: 'text', text: text.text }];
+    if (image) {
+      assert.deepEqual(result, { success: true, contentItems: [text, { type: 'inputImage', imageUrl: image.imageUrl }] });
+      const [, mimeType, data] = /^data:(image\/\w+);base64,(.+)$/.exec(image.imageUrl);
+      viewed.push({ type: 'image', mimeType, data });
+      notify('item/completed', { item: { type: 'dynamicToolCall', tool: lastTool, contentItems: result.contentItems } });
+    }
+    notify('thread/tokenUsage/updated', {});
+    const answer = await model(viewed);
+    if (calls.length) return nextPictureCall();
+    finish(answer);
   } else if (mode !== 'double' || id === 1) {
     notify('thread/tokenUsage/updated', {});
     await model();

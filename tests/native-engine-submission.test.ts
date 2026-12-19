@@ -15,6 +15,7 @@ import { SlackHarnessTurn } from '../src/agents/slack-harness.ts';
 import { renderSubmission, submissionUploadMode } from '../src/agents/early-submission.ts';
 import { shadowSubmission } from '../src/agents/submission-shadow.ts';
 import { parseSubmissionShadow, compareSubmission, submissionDigests, type Submission } from '../src/agents/submission-digest.ts';
+import { specs } from '../src/sandbox/native/engine-spec.ts';
 import { currentMessageOnlyContext } from '../src/slack/thread-context.ts';
 import { assembleSlackPrompt } from '../src/slack/web-client-context.ts';
 import type { FlueDispatchEnvelopeV1 } from '../src/slack/turn-job-types.ts';
@@ -41,7 +42,8 @@ function WorkerAgent(props: AgentProps) {
 
 test('first native submission against independent Flue messages and the harness start', async t => {
   const faux = fauxProvider({ provider: 'claude-code', models: [{ id: model }], tokensPerSecond: 100_000 });
-  const runtime = await start({ agents: [ChickpeaSlack, WorkerAgent], providers: [faux.provider] });
+  const codexFaux = fauxProvider({ provider: 'codex', models: [{ id: 'gpt-6.1-terra' }], tokensPerSecond: 100_000 });
+  const runtime = await start({ agents: [ChickpeaSlack, WorkerAgent], providers: [faux.provider, codexFaux.provider] });
   const records: Record<string, unknown>[] = [];
   const info = console.info;
   t.mock.method(console, 'info', (record: Record<string, unknown>, ...args: unknown[]) => {
@@ -50,17 +52,25 @@ test('first native submission against independent Flue messages and the harness 
   });
   try {
     await withTestRunLane(async lane => {
-      useOfflineEngineLaneForTests({
-        CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT.id, engine: 'claude-code', ownerMembershipId: lane.actorMembershipId }]),
-        ENGINE: unusedEngineBinding,
-      });
       const parts = await lane.parts();
       const api = parts.connections.find(({ account }) => account.policy.kind === 'api')!;
       const managed = parts.connections.filter(({ account }) => account.policy.kind === 'managed');
-      let mixedUid: string | null = null;
+      const mixedUids = new Map<string, string>();
       let memoryUid: string | null = null;
-      for (const name of ['new', 'thread-files', 'fold', 'edit', 'memory', 'held-memory', 'management', 'coding', 'image', 'image-limited', 'mixed', 'mixed-held', 'midnight', 'failure']) {
-        const mixed = name.startsWith('mixed');
+      for (const name of [
+        'new', 'thread-files', 'fold', 'edit', 'memory', 'held-memory', 'management', 'coding', 'image', 'image-limited',
+        'mixed', 'mixed-held', 'midnight', 'failure', 'codex-thread-files', 'codex-image', 'codex-mixed', 'codex-mixed-held',
+      ]) {
+        const engine = name.startsWith('codex-') ? 'codex' : 'claude-code';
+        const scenario = name.replace(/^codex-/, '');
+        const mixed = scenario.startsWith('mixed');
+        const modelId = engine === 'codex' ? 'gpt-6.1-terra' : model;
+        const canonical = specs[engine].provider + modelId;
+        const mixedUid = mixedUids.get(engine) ?? null;
+        useOfflineEngineLaneForTests({
+          CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT.id, engine, ownerMembershipId: lane.actorMembershipId }]),
+          ENGINE: unusedEngineBinding,
+        });
         await t.test(name, () => withEnv({ CHICKPEA_BOARD_ENABLED: mixed ? '1' : '0' }, async () => {
           if (mixed) await preloadManagedConnectionDetails([{ toolkit: 'gmail' }]);
           const turn = {
@@ -75,7 +85,7 @@ test('first native submission against independent Flue messages and the harness 
               workspaceId, channelId, agentId: AGENT.id, model: canonical, agent: { ...AGENT, model: canonical, repositories: [] },
             },
             instructions: 'Answer in Slack.', memoryEpoch: withMemory ? 3 : 1,
-            runtimeModel: 'claude-code/' + model, runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' },
+            runtimeModel: engine + '/' + modelId, runtimeModelRoute: { source: 'native_engine', engine },
             ...(mixed ? {
               effectiveConnections: [{ ...api, scope: 'personal' as const }, ...managed],
               connectionAuthorizations: parts.connectionAuthorizations!, personalReconnects: parts.personalReconnects!,
@@ -85,7 +95,7 @@ test('first native submission against independent Flue messages and the harness 
             ...(name === 'image-limited' ? { imageCapability: {
               role: 'image', filled: true, acceptsImageInput: false, maxOutputsPerCall: 1, supportsOutputControls: false,
             } } : {}),
-            ...(mixed || name === 'image' ? { imageCapability: { role: 'image', filled: true, acceptsImageInput: true } } : {}),
+            ...(mixed || scenario === 'image' ? { imageCapability: { role: 'image', filled: true, acceptsImageInput: true } } : {}),
           };
           const plan = compileRuntimePlanV2(input);
           const memory = withMemory ? { memoryBlock: 'Orders ship on Wednesdays.' } : {};
@@ -107,7 +117,7 @@ test('first native submission against independent Flue messages and the harness 
               attributes: {
                 workspaceId, channelId, threadTs: threadTs!, slackUserId: userId, eventId, messageTs,
                 turnJobId: name, requesterText: turn.text, conversationKind: mixed ? 'channel' : 'im',
-                ...(mixed || name === 'thread-files' ? { threadFileIds: 'F000001' } : {}),
+                ...(mixed || scenario === 'thread-files' ? { threadFileIds: 'F000001' } : {}),
                 ...(name === 'management' ? { workspaceChangeTools: 'mounted' } : {}),
               },
             },
@@ -192,13 +202,13 @@ test('first native submission against independent Flue messages and the harness 
           }
           const before = records.length;
           const harness = new SlackHarnessTurn({
-            shadow, turnJobId: name, tools: 'mounted', reserved: /^cp_/, authorize: async () => true,
+            shadow, turnJobId: name, tools: 'mounted', reserved: specs[engine].reserved, authorize: async () => true,
             open: () => ({
               firstPermit: true,
-              job: { hostId: 'offline', harness: 'claude-code', instanceId: envelope.instanceId, submissionId: randomUUID(),
+              job: { hostId: 'offline', harness: engine, instanceId: envelope.instanceId, submissionId: randomUUID(),
                 generation: 1, fundingId: 'offline', model: canonical, expiresAt: Date.now() + 30_000 },
               async exchange({ job, command }) {
-                if (name === 'thread-files' && command.kind === 'start') {
+                if (scenario === 'thread-files' && command.kind === 'start') {
                   const read = command.turn.reads.find(tool => tool.name === 'read_slack_file');
                   assert.ok(read);
                   assert.match(read.description, /view: true/);
@@ -226,7 +236,7 @@ test('first native submission against independent Flue messages and the harness 
               },
             }),
           });
-          faux.setResponses([async context => {
+          (engine === 'codex' ? codexFaux : faux).setResponses([async context => {
             const result = await harness.step(context.messages, new AbortController().signal);
             assert.deepEqual(result, { kind: 'answer', text: 'Done.' });
             return fauxAssistantMessage('Done.');
@@ -238,7 +248,7 @@ test('first native submission against independent Flue messages and the harness 
             message: envelope.message, ...(envelope.uid ? {} : { initialData: plan }), idempotencyKey: name,
           } as Parameters<typeof handle.dispatch>[0]);
           if (name === 'memory') memoryUid = receipt.uid;
-          if (mixed) mixedUid = receipt.uid;
+          if (mixed) mixedUids.set(engine, receipt.uid);
           const reply = await handle.read(receipt);
           assert.equal(reply.metadata?.fileRepairRequested, false);
           if (mixed || name === 'management') assert.equal(reply.metadata?.workspaceChangeToolsKept, false);

@@ -136,7 +136,7 @@ function piStandIn() {
     contextWindow: 200_000, maxTokens: 8_192,
   } as Model<'anthropic-messages'>;
   const script: PiReply[] = [];
-  const pending: { abort?: () => Promise<void>; react?: boolean; approval?: string } = {};
+  const pending: { forbidVision?: boolean; abort?: () => Promise<void>; react?: boolean; approval?: string } = {};
   const replies: Message[][] = [];
   const answer = (sent: Model<string>, content: AssistantMessage['content'], signal?: AbortSignal): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
@@ -178,6 +178,7 @@ function piStandIn() {
   const stream: StreamFunction = (sent, context, options) => {
     requests.push(currentModelRequestPurpose() ?? 'unknown');
     if (currentModelRequestPurpose() === 'vision') {
+      if (pending.forbidVision) throw new Error('Unexpected vision request.');
       vision.push(context.messages);
       return answer(sent, [{ type: 'text', text: 'A violet circle.' }]);
     }
@@ -1459,10 +1460,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               write(...args);
             });
           }
-          forbidCredential = true;
+          pi.pending.forbidVision = forbidCredential = true;
           const { seen } = standIn;
           t.after(() => {
-            seen.oldDaemon = seen.noMedia = forbidCredential = false;
+            seen.oldDaemon = seen.noMedia = pi.pending.forbidVision = forbidCredential = false;
             seen.viewed.length = 0;
             seen.script = undefined;
           });
@@ -1614,7 +1615,50 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           }
         });
 
-        await t.test('browser_look sends only the captured JPEG to the pending Claude call', async t => {
+        async function codexPictures(t: TestContext) {
+          await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
+          laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+          t.after(async () => {
+            laneEnv!.CHICKPEA_NATIVE_ENGINES = engines;
+            await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+          });
+        }
+
+        await t.test('Codex receives the original Slack upload and does not download it for an old daemon', async t => {
+          await codexPictures(t);
+          const checkPrivate = observePictures(t);
+          const { seen } = standIn;
+          const { raw, marker } = pictureFixture();
+          const file = { id: 'F123PHOTO', name: 'sample.png', mimetype: 'image/png', size: raw.length };
+          const url = 'https://files.slack.com/files-pri/TTEST-F123PHOTO/sample.png';
+          let downloads = 0;
+          const fetch = globalThis.fetch;
+          t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            if (String(input) === 'https://slack.com/api/files.info') return Response.json({ ok: true, file: { ...file, url_private: url } });
+            if (String(input) === url) {
+              downloads++;
+              return new Response(Uint8Array.from(raw));
+            }
+            return fetch(input, init);
+          });
+          seen.script = { calls: [{ name: 'read_slack_file', args: { file: 'file:1', view: true } }], reply: '' };
+          const ask = () => say({ user: OWNER, text: 'Look at this.', files: [file], mode: 'picture-script' });
+          const first = await ask();
+          assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'Purple.']]);
+          assert.match(JSON.stringify(first.launches[0]!.frames()), /New uploads.*view: true/);
+          assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/png', data: raw.toString('base64') });
+          assert.equal(first.turnRow.credential, null);
+          assert.deepEqual(first.replyRows.map(row => row.provider), ['codex', 'codex']);
+          seen.oldDaemon = 'claude-only';
+          await ask();
+          assert.equal(downloads, 1);
+          assert.equal(seen.viewed[1]?.length, 1);
+          assert.match(seen.viewed[1]![0]!.text!, /I can’t view pictures right now. Please try again later./);
+          checkPrivate([marker], [first.launches[0]!.frames(), first.finals]);
+        });
+
+        for (const engine of ['Claude', 'Codex']) await t.test('browser_look sends only the captured JPEG to the pending ' + engine + ' call', async t => {
+          if (engine === 'Codex') await codexPictures(t);
           const checkPrivate = observePictures(t);
           const marker = 'private-viewport-' + randomUUID();
           let viewport = await phonePicture(2048, marker);
@@ -1644,17 +1688,22 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           seen.noMedia = false;
           viewport = Buffer.from(marker);
           await limitation('I can’t view this picture format. Please send a PNG, JPEG, WebP or GIF.');
-          seen.oldDaemon = true;
-          viewport = await phonePicture(1024 * 1024 + 1, marker);
+          const codex = engine === 'Codex';
+          seen.oldDaemon = !codex;
+          viewport = await phonePicture((codex ? 8 : 1) * 1024 * 1024 + 1, marker);
           await limitation('This picture is too large to view. Please send a smaller copy or a screenshot of the part that matters.');
           seen.oldDaemon = false;
-          seen.script.calls = Array(9).fill(look);
+          if (codex) viewport = await phonePicture(8 * 1024 * 1024, marker);
+          seen.script.calls = Array(codex ? 2 : 9).fill(look);
           await limitation('I’ve viewed as many pictures as fit in one reply. Please ask about the rest in a new message.');
-          assert.deepEqual(seen.viewed.slice(-9).map(parts => parts.length), [2, 2, 2, 2, 2, 2, 2, 2, 1]);
+          if (codex) {
+            assert.ok(seen.viewed.at(-2)?.[1]?.data === viewport.toString('base64'));
+          } else assert.deepEqual(seen.viewed.slice(-9).map(parts => parts.length), [2, 2, 2, 2, 2, 2, 2, 2, 1]);
           checkPrivate([marker], [seen.viewed.map(parts => parts[0]), turn.traces, turn.finals, turn.engineEvents]);
         });
 
-        await t.test('generate_image shows Claude the staged output of generation and editing without a vision call', async t => {
+        for (const engine of ['Claude', 'Codex']) await t.test('generate_image shows ' + engine + ' the staged output of generation and editing without a vision call', async t => {
+          if (engine === 'Codex') await codexPictures(t);
           const checkPrivate = observePictures(t);
           const { seen } = standIn;
           imageGrants = 0;

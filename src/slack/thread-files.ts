@@ -13,8 +13,7 @@ export const MAX_THREAD_FILES = 20;
 const SLACK_MIME_TYPE = /^[a-z0-9.+-]{1,40}\/[a-z0-9.+-]{1,80}$/;
 
 export function canViewSlackPictures(plan: RuntimePlanV2 | undefined): boolean {
-  const route = plan?.runtimeModelRoute;
-  return route?.source === 'native_engine' && route.engine === 'claude-code';
+  return plan?.runtimeModelRoute?.source === 'native_engine';
 }
 
 export function fileHandle(ordinal: number): FileHandle {

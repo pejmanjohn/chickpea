@@ -54,7 +54,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
     limit: false, elapsed: 0,
-    noMedia: false, oldDaemon: false, pictureResults: 0,
+    noMedia: false, oldDaemon: false as boolean | 'claude-only', pictureResults: 0,
     viewed: [] as { type: string; text?: string; data?: string; mimeType?: string }[][],
     stopped: 0, erased: 0, destroyed: 0, returned: 0,
     interrupt: undefined as ((point: string) => Promise<void>) | undefined,
@@ -103,7 +103,9 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
           return output.body === undefined
             ? new Response(null, { status: output.status })
             : Response.json(output.body, { status: output.status,
-              headers: seen.oldDaemon ? {} : { 'x-chickpea-image-bytes': '8388608' } });
+              headers: seen.oldDaemon === true ? {} : {
+                'x-chickpea-image-bytes': '8388608', ...(!seen.oldDaemon ? { 'x-chickpea-codex-image-bytes': '8388608' } : {}),
+              } });
         } };
       },
       start(options) {
