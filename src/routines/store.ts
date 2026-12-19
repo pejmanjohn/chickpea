@@ -1,3 +1,4 @@
+import type { RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import type { AgentEditor } from '../config/store.ts';
 import { AuditStoreLogic } from '../audit/store.ts';
 import { parseSlackArtifactReceipts } from '../slack/artifact-receipts.ts';
@@ -251,7 +252,18 @@ interface RevisionRow {
   provenance_definition_hash?: string | null;
 }
 
+export type EngineRun = {
+  v: 1;
+  agentId: string;
+  runsAsMembershipId: string;
+  requesterMembershipId?: string;
+} & (
+  | { firstJobId?: never; stopPending?: never }
+  | { firstJobId: string; stopPending?: true }
+);
+
 interface RunRow {
+  engine_run_json: string | null;
   id: string;
   canonical_run_id?: string | null;
   idempotency_key: string;
@@ -1694,12 +1706,22 @@ export class RoutineStoreLogic {
       return required(this.getRun(input.runId), 'Routine occurrence was not readable after linking.');
   }
 
+  private runRow(id: string) {
+    return this.db.get(`${this.routineRunProjection()} WHERE rr.id = ?`, id) as unknown as RunRow | undefined;
+  }
+
   getRun(occurrenceId: string): RoutineRun | undefined {
-    const row = this.db.get(
-      `${this.routineRunProjection()} WHERE rr.id = ?`,
-      occurrenceId,
-    );
-    return row ? rowToRun(row as unknown as RunRow) : undefined;
+    const row = this.runRow(occurrenceId);
+    return row && rowToRun(row);
+  }
+
+  private dispatchRun(id: string) {
+    const row = required(this.runRow(id), 'Routine occurrence was not found.');
+    const engine = row.engine_run_json === null ? null : JSON.parse(row.engine_run_json) as EngineRun;
+    if (row.engine_run_json !== null && engine?.v !== 1) {
+      throw routineError('routine_admission_conflict', 'Routine agent envelope conflicts.');
+    }
+    return { run: rowToRun(row), engine };
   }
 
   listRuns(filter: RoutineRunFilter = {}): RoutineRun[] {
@@ -2059,7 +2081,8 @@ export class RoutineStoreLogic {
       throw routineError('routine_admission_invalid', 'Routine admission is invalid.');
     }
     return this.db.transaction(() => {
-      const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
+      const { run, engine } = this.dispatchRun(input.occurrenceId);
+      if (engine) return 'superseded';
       if (run.status === 'running' && run.flueRunId === input.flueRunId) return 'started';
       if (run.status !== 'admitting' || (run.flueRunId && run.flueRunId !== input.flueRunId)) {
         this.markAdmissionSuperseded(input.occurrenceId, input.flueRunId, input.startedAt);
@@ -2160,7 +2183,7 @@ export class RoutineStoreLogic {
     // Running occurrences are few, and the status index bounds the scan.
     const rows = this.db.all(
       `SELECT flue_agent_envelope_json FROM routine_runs
-       WHERE status = 'running' AND flue_agent_envelope_json IS NOT NULL
+       WHERE status = 'running' AND engine_run_json IS NULL AND flue_agent_envelope_json IS NOT NULL
          AND json_extract(flue_agent_envelope_json, '$.instanceId') = ?
        LIMIT 2`,
       instanceId,
@@ -2172,7 +2195,7 @@ export class RoutineStoreLogic {
   prepareAgentDispatch(input: PrepareRoutineAgentDispatchInput): 'started' | 'superseded' {
     validateAgentDispatchInput(input);
     return this.db.transaction(() => {
-      const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
+      const { run, engine } = this.dispatchRun(input.occurrenceId);
       const admission = required(
         this.getAdmission(input.occurrenceId, input.attempt),
         'Routine admission attempt was not found.',
@@ -2180,10 +2203,15 @@ export class RoutineStoreLogic {
       if (admission.attemptId !== input.envelope.attemptId) {
         throw routineError('routine_admission_conflict', 'Routine attempt identity conflicts.');
       }
+      if (engine && (engine.agentId !== input.resolvedAgentId ||
+          engine.runsAsMembershipId !== input.resolvedRunsAsMembershipId || input.envelope.schemaVersion !== 2 ||
+          (input.envelope.initialData as RoutineExecutionInitialData | null)
+            ?.runtimePlan?.runtimeModelRoute?.source !== 'native_engine')) return 'superseded';
       if (run.status === 'running') {
         if (sameJson(run.flueAgentEnvelope, input.envelope)) return 'started';
         throw routineError('routine_admission_conflict', 'Routine agent envelope conflicts.');
       }
+      if (engine && (engine.firstJobId || admission.status !== 'attempting')) return 'superseded';
       if (run.status !== 'admitting' || run.flueRunId !== null) {
         this.db.run(
           `UPDATE routine_run_admissions SET status = 'superseded', visible_at = COALESCE(visible_at, ?)
@@ -2236,7 +2264,7 @@ export class RoutineStoreLogic {
         `UPDATE routine_runs SET status = 'running', started_at = ?,
            resolved_access_hash = ?, resolved_agent_id = ?,
            resolved_authority_receipt_id = ?, resolved_runs_as_membership_id = ?, model = ?,
-           provider_auth_route = ?, trace_id = ?, flue_agent_envelope_json = ?,
+           provider_auth_route = ?, trace_id = ?, flue_agent_envelope_json = ?, engine_run_json = ?,
            admission_owner = NULL, admission_lease_until = NULL
          WHERE id = ? AND status = 'admitting'`,
         input.startedAt,
@@ -2248,6 +2276,7 @@ export class RoutineStoreLogic {
         input.providerAuthRoute ?? null,
         input.traceId,
         JSON.stringify(input.envelope),
+        engine ? JSON.stringify({ ...engine, firstJobId: crypto.randomUUID() }) : null,
         input.occurrenceId,
       );
       const started = required(this.getRun(input.occurrenceId), 'Routine occurrence was not readable.');
@@ -2812,6 +2841,7 @@ export class RoutineStoreLogic {
       ['usage_ledger_operation_id', 'TEXT'],
       ['usage_provenance', "TEXT NOT NULL DEFAULT 'legacy_routine'"],
       ['usage_completeness', 'TEXT'],
+      ['engine_run_json', 'TEXT'],
       ['flue_agent_envelope_json', 'TEXT'],
       ['flue_agent_settlement_json', 'TEXT'],
       ['resolved_authority_receipt_id', 'TEXT'],
