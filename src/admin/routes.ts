@@ -730,6 +730,7 @@ import {
 import { createDirectSlackTransport } from '../slack/transport/direct.ts';
 import { ownerUserGroupToken, ownerUserGroupTokenWorks } from '../slack/user-group-authority.ts';
 import { createGatewaySlackTransport } from '../slack/transport/gateway.ts';
+import { createWorkspaceNameReader } from '../slack/workspace-name.ts';
 import { GATEWAY_HTTP_SETTING, parseHttpDeliveryState } from '../slack/gateway/http-delivery.ts';
 import { createGatewayDeploymentClient, resolveChickpeaGatewayUrl } from '../slack/gateway/runtime.ts';
 import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
@@ -1140,8 +1141,6 @@ interface AdminRoutesOptions {
 
 const MAX_SLACK_INSTALLATION_ADMIN_BODY_BYTES = 64 * 1_024;
 const MAX_AUTH_SETUP_BODY_BYTES = 8_192;
-const SLACK_WORKSPACE_NAME_TIMEOUT_MS = 3_000;
-const SLACK_WORKSPACE_NAME_RETRY_MS = 60_000;
 const SLACK_INSTALL_BROWSER_COOKIE = '__Secure-chickpea_slack_install';
 const SLACK_OIDC_BROWSER_COOKIE = '__Secure-chickpea_slack_oidc';
 const SLACK_RECOVERY_BROWSER_COOKIE = '__Secure-chickpea_slack_recovery_browser';
@@ -2685,69 +2684,14 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     return updated;
   };
-  // Installs store no workspace name until something asks Slack for it here.
-  // Onboarding reads poll, so asking Slack holds off the next ask for a
-  // minute, unless the answer names the workspace.
-  const slackWorkspaceNameAskedAt = new Map<string, number>();
+  const readWorkspaceName = createWorkspaceNameReader();
   const slackWorkspaceName = async (c: Context, teamId: string): Promise<string | undefined> => {
-    if (options.slackAdmissionService && !options.slackCredentials && !options.slackTransport) {
-      return undefined;
-    }
-    const storedTeamName = (await settings(c).getSetting(SLACK_SETTING_KEYS.teamName))?.trim();
-    if (storedTeamName) return storedTeamName;
-    const askedAt = slackWorkspaceNameAskedAt.get(teamId);
-    if (askedAt !== undefined && Date.now() - askedAt < SLACK_WORKSPACE_NAME_RETRY_MS) return undefined;
-    const teamName = await askSlackWorkspaceName(c, teamId);
-    if (teamName) slackWorkspaceNameAskedAt.delete(teamId);
-    return teamName;
-  };
-  const askSlackWorkspaceName = async (c: Context, teamId: string): Promise<string | undefined> => {
-    const settingsStore = settings(c);
-    const installation = await store(c).getWorkspaceInstallation(teamId);
-    if (installation || options.slackTransport) {
-      try {
-        const transport = await agentSlackTransport(c, teamId);
-        slackWorkspaceNameAskedAt.set(teamId, Date.now());
-        // The transport takes no signal, so stop waiting rather than cancel.
-        const bound = AbortSignal.timeout(options.slackWorkspaceNameTimeoutMs ?? SLACK_WORKSPACE_NAME_TIMEOUT_MS);
-        const live = await Promise.race([
-          transport.getWorkspaceInfo?.(),
-          new Promise<undefined>((resolve) => bound.addEventListener('abort', () => resolve(undefined), { once: true })),
-        ]);
-        if (live?.teamId === teamId && live.teamName?.trim()) {
-          const teamName = live.teamName.trim().slice(0, 120);
-          await settingsStore.setSetting(SLACK_SETTING_KEYS.teamName, teamName);
-          return teamName;
-        }
-      } catch {
-        // Workspace metadata is presentation-only. Keep the connected install
-        // usable when Slack or the private gateway cannot answer this backfill.
-      }
-    }
-
-    const credentials = slackCredentialDependencies(c);
-    if (!credentials) return undefined;
-    try {
-      const resolved = await resolveSlackInstallationCredentials(
-        slackInstallationCredentialId(c.env as PlatformEnv | undefined),
-        c.env as PlatformEnv | undefined,
-        credentials,
-      );
-      if (!resolved.botToken) return undefined;
-      slackWorkspaceNameAskedAt.set(teamId, Date.now());
-      const live = await slackAuthTest(
-        resolved.botToken,
-        AbortSignal.timeout(options.slackWorkspaceNameTimeoutMs ?? SLACK_WORKSPACE_NAME_TIMEOUT_MS),
-      );
-      if (live.ok && live.teamId === teamId && live.teamName?.trim()) {
-        const teamName = live.teamName.trim().slice(0, 120);
-        await settingsStore.setSetting(SLACK_SETTING_KEYS.teamName, teamName);
-        return teamName;
-      }
-      return undefined;
-    } catch {
-      return undefined;
-    }
+    if (options.slackAdmissionService && !options.slackCredentials && !options.slackTransport) return undefined;
+    return readWorkspaceName(teamId, {
+      settings: settings(c), config: store(c), env: c.env as PlatformEnv | undefined,
+      credentials: () => slackCredentialDependencies(c),
+      transport: options.slackTransport, timeoutMs: options.slackWorkspaceNameTimeoutMs,
+    });
   };
   const slackWorkspaceDescriptor = async (c: Context): Promise<{
     teamId: string;
@@ -11510,9 +11454,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     return {
       connected,
       teamId,
-      // Setting up names the workspace on a fresh install's first read.
-      teamName: teamInfo.teamName ??
-        (connected && teamId ? await slackWorkspaceName(c, teamId) : undefined),
+      teamName: connected && teamId ? await slackWorkspaceName(c, teamId) : teamInfo.teamName,
       appId: installation?.appId,
     };
   };

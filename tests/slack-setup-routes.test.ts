@@ -18,6 +18,7 @@ import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { closeNodeStateStores } from '../src/config/state-backend.ts';
 import { generateCredentialKeyring } from '../src/slack/credential-keyring.ts';
+import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { SqliteIdentityStore } from '../src/identity/store.ts';
 import { recordPendingSlackChallenge } from '../src/slack/installation-handshake.ts';
 import { buildSlackAppManifest } from '../src/slack/app-manifest.ts';
@@ -838,6 +839,34 @@ test('Slack sign-in identifies the installed workspace even if the URL names ano
   const html = await response.text();
   assert.match(html, /Sign in with your Slack account for Acme &lt;West&gt;/);
   assert.doesNotMatch(html, /TACME|<West>|for other/);
+});
+
+test('Slack sign-in refreshes a stale name through the installed gateway', async (t) => {
+  const identity = new SqliteIdentityStore(':memory:', { now: () => NOW });
+  const settings = new SqliteSettingsStore(':memory:');
+  const store = new SqliteConfigStore(':memory:', agentRoutineDeletion);
+  t.after(() => { identity.close(); settings.close(); store.close(); });
+  await identity.ensureOrganization({ displayName: 'Chickpea', slackTeamId: 'TACME' });
+  await settings.setSetting('slack.teamName', 'Old name');
+  let calls = 0;
+  const app = createAdminRoutes({
+    identity, settings, store, slackAdmissionService: {} as SlackAdmissionService,
+    slackTransport: createGatewaySlackTransport({
+      workspaceId: 'TACME',
+      async call(operation) {
+        assert.equal(operation, 'auth.test');
+        calls++;
+        return { team_id: 'TACME', team: 'Acme & Company' };
+      },
+    }),
+    authSecret: Buffer.alloc(32, 5).toString('base64url'),
+  });
+  for (let i = 0; i < 2; i++) {
+    const response = await app.request(`${ORIGIN}/auth/slack/sign-in`);
+    assert.equal(response.status, 401);
+    assert.match(await response.text(), /Slack account for Acme &amp; Company/);
+  }
+  assert.equal(calls, 1);
 });
 
 test('wrong-account login clears callback authority and returns a non-disclosing Slack retry page', async () => {

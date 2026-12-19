@@ -23,6 +23,7 @@ import { actualBodyLimit } from '../security/request-body-limit.ts';
 // Setup origins never come from a forwarded header.
 import { strictRequestOrigin as requestOrigin } from '../http/request-origin.ts';
 import { SLACK_SETTING_KEYS } from '../slack/credentials.ts';
+import { createWorkspaceNameReader } from '../slack/workspace-name.ts';
 import {
   AgentConnectionCredentialConflictError,
   AgentRevisionConflictError,
@@ -129,6 +130,7 @@ import {
   getRoutineStore,
   getSettingsStore,
   getSlackStateStore,
+  getSlackCredentialResolutionDependencies,
   getUsageStore,
   getWorkStore,
   type PlatformEnv,
@@ -1495,6 +1497,7 @@ async function completeManagementMcpOAuthCallback(
 }
 
 export interface SetupDependencies {
+  workspaceName?: (teamId: string) => Promise<string | undefined>;
   management: ManagementStore;
   config: ConfigStore;
   settings: SettingsStore;
@@ -1517,12 +1520,26 @@ export interface SetupDependencies {
   keyFence?: { taken: () => Promise<boolean>; lost: () => boolean };
 }
 
+const readWorkspaceName = createWorkspaceNameReader();
+
+async function setupWorkspaceName(setup: ManagementSetupRecord, dependencies: SetupDependencies) {
+  if (!dependencies.workspaceName) return (await dependencies.settings.getSetting(SLACK_SETTING_KEYS.teamName))?.trim();
+  const teamId = await setupWorkspaceId(setup, dependencies.identity);
+  return teamId ? dependencies.workspaceName(teamId) : undefined;
+}
+
 function setupDependencies(c: Context, options: ManagementSetupRoutesOptions): SetupDependencies {
   const platformEnv = options.platformEnv ?? c.env as PlatformEnv | undefined;
+  const config = options.config ?? getConfigStore(platformEnv);
+  const settings = options.settings ?? getSettingsStore(platformEnv);
   return {
     management: options.management ?? getManagementStore(platformEnv),
-    config: options.config ?? getConfigStore(platformEnv),
-    settings: options.settings ?? getSettingsStore(platformEnv),
+    config, settings,
+    ...(!options.settings && !options.config ? {
+      workspaceName: (teamId: string) => readWorkspaceName(teamId, {
+        settings, config, env: platformEnv, credentials: () => getSlackCredentialResolutionDependencies(platformEnv),
+      }),
+    } : {}),
     identity: options.identity ?? getIdentityStore(platformEnv),
     usage: options.usage ?? getUsageStore(platformEnv),
     catalog: options.managedConnectorCatalog ?? MANAGED_CONNECTOR_CATALOG,
@@ -1743,7 +1760,7 @@ async function managedConnectionPageInput(
       setup,
       agent,
       writeAvailable,
-      workspaceName: (await dependencies.settings.getSetting(SLACK_SETTING_KEYS.teamName))?.trim(),
+      workspaceName: await setupWorkspaceName(setup, dependencies),
       ...(sharedSignIn ? { sharedSignIn } : {}),
       ...(reusable ? { reusable } : {}),
       ...(reconnecting
@@ -1838,7 +1855,7 @@ async function catalogConnectionPageInput(
     return {
       setup,
       agent,
-      workspaceName: (await dependencies.settings.getSetting(SLACK_SETTING_KEYS.teamName))?.trim(),
+      workspaceName: await setupWorkspaceName(setup, dependencies),
       ...(reconnecting
         ? {
             locked: {
@@ -3663,7 +3680,7 @@ async function renderSetupSummary(
     authorizationCode?: AuthorizationCodePage | undefined;
   } = {},
 ): Promise<string> {
-  const team = (await dependencies.settings.getSetting(SLACK_SETTING_KEYS.teamName))?.trim();
+  const team = await setupWorkspaceName(setup, dependencies);
   const workspace = team ? `Chickpea for ${team}` : 'Chickpea delegated setup';
   if (input.authorizationCode) {
     return renderAuthorizationCodePage(setup, input.authorizationCode, workspace,
