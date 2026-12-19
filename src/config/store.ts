@@ -732,7 +732,23 @@ export function carryFunding(db: StateDb, id: string, revision: number, editor: 
   }
 }
 
+export function holdSchedule(db: StateDb, id: string, at: number): void {
+  db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
+          admission_owner = NULL, admission_lease_until = NULL
+          WHERE routine_id = ? AND status = 'queued'`, at, id);
+  if (db.run(`UPDATE routines SET state = 'paused', paused_at = ?, paused_by = NULL,
+          paused_reason = 'schedule_unavailable', next_run_at = NULL, projected_daily_starts = 0,
+          reservation_windows_json = '[]', updated_at = ?
+          WHERE id = ? AND state = 'active' AND deleted_at IS NULL`, at, at, id).changes) {
+    db.run('DELETE FROM routine_schedule_reservations WHERE routine_id = ?', id);
+  }
+}
+
 export class ConfigStoreLogic {
+  schedulesBlocked(id: string): boolean {
+    return !!this.db.get('SELECT 1 FROM config_agent_funding WHERE agent_id = ?', id);
+  }
+
   // Related tables and secrets have their own CAS. Leave the Agent revision
   // intact, and put only a current choice one revision behind, atomically.
   suspendAgentFunding(id: string, membershipId: string): void {
@@ -1690,7 +1706,7 @@ export class ConfigStoreLogic {
         );
       }
       const now = Date.now();
-      for (const scheduleId of pausedScheduleIds) {
+      for (const scheduleId of this.schedulesBlocked(agentId) ? [] : pausedScheduleIds) {
         this.db.run(
           `UPDATE config_agent_schedule_references
            SET state = CASE

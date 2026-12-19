@@ -1,3 +1,5 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
+import { runRoutineHeartbeat } from '../src/routines/heartbeat.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -3502,4 +3504,14 @@ test('a routine with a coding workspace freezes the coding model its role resolv
     attribution: { role: 'coding', source: 'workspace_default', providerId: 'openai', fallback: false },
   });
   assert.notEqual(set.harnessRevision, unset.harnessRevision);
+});
+
+test('a funded schedule reaching the heartbeat creates no run, failure or notice', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.legacyActive();
+  await runRoutineHeartbeat({ store: f.routines, scheduledTime: routine.nextRunAt!, owner: 'test', env: {} });
+  assert.deepEqual(await f.routines.listRuns(), []);
+  assert.equal((await f.routines.getRoutine(routine.id))?.consecutiveFailures, 0);
+  assert.deepEqual(await f.routines.listPendingRecoveryDeliveries(), []);
 });

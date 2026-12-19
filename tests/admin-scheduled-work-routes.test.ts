@@ -1,3 +1,6 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
+import { AGENT } from './helpers/agent-recipe-setup.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +20,8 @@ import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
 import type { RoutineDefinitionContent } from '../src/routines/types.ts';
 import type { SlackTransport } from '../src/slack/transport/types.ts';
-import { SqliteWorkStore } from '../src/work/store.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { WorkStoreLogic, SqliteWorkStore } from '../src/work/store.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import type { SourceVisibility } from '../src/work/types.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
@@ -1379,4 +1383,24 @@ test('Agent schedule delete succeeds when the Worker clock reads ahead of the st
     config.close();
     settings.close();
   }
+});
+
+test('Agent Admin refuses resume on a funded Agent before changing the schedule', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  const paused = await f.routines.control({ ...f.actor, action: 'pause', routineId: routine.id,
+    expectedVersion: 1, idempotencyKey: 'control:pause' }, 'system');
+  await enroll(f.config, AGENT);
+  const app = createAdminRoutes({
+    store: f.config, routines: f.routines, work: promisify(new WorkStoreLogic(f.db), { close() {} }), ...testAdminAuthority(TOKEN),
+    routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }),
+  });
+  const response = await app.request(`http://localhost/admin/api/agents/${AGENT}/schedules/${routine.id}/control`, {
+    method: 'POST', headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json', 'idempotency-key': 'resume-test' }),
+    body: JSON.stringify({ action: 'resume', expectedVersion: paused.version }),
+  });
+  assert.equal(response.status, 409, await response.clone().text());
+  assert.deepEqual(await response.json(), { error: 'routine_action_unavailable' });
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
 });

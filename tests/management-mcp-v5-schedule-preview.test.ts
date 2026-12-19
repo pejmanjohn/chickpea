@@ -541,6 +541,7 @@ test('after a take-over, a refusal to a caller who can\'t read the schedule name
   // The Owner saves it in a Channel they aren't in, so they can't read it; then the member takes it over.
   const routine = await h.schedule('post', [], PRIVATE_CHANNEL);
   await reassignRoutineAgentAuthority({
+    actorMembershipId: h.f.member.membership.id,
     scheduleId: routine.id, runsAsMembershipId: h.f.member.membership.id, config: h.f.config, identity: h.f.identity,
   });
   const row = (await h.owner('list_schedules', {})).structuredContent?.schedules

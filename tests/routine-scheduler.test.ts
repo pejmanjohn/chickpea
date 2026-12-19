@@ -1,3 +1,6 @@
+import { enroll } from './fixtures/engine-binding.ts';
+import { scheduleKit } from './helpers/funded-schedule.ts';
+import { AGENT } from './helpers/agent-recipe-setup.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -25,7 +28,7 @@ function definition(minute = 0): RoutineDefinitionContent {
 }
 
 async function createRoutine(
-  store: SqliteRoutineStore,
+  store: import('../src/routines/types.ts').RoutineStore,
   routineId: string,
   nextRunAt: number,
   minute = new Date(nextRunAt).getUTCMinutes(),
@@ -385,4 +388,28 @@ test('a QA due-now mark fires a routine through the next heartbeat at its real s
   } finally {
     store.close();
   }
+});
+
+test('a funded legacy row cannot take the last due scan slot from ordinary work', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.legacyActive();
+  await createRoutine(f.routines, 'routine_z', routine.nextRunAt!);
+  for (const suspended of [false, true]) {
+    if (suspended) await f.config.suspendAgentFunding(AGENT, 'other_member');
+    const batch = await f.routines.claimDueSchedules({ now: routine.nextRunAt!, owner: 'test', limit: 1 });
+    assert.deepEqual(batch.runs.map(run => run.routineId), suspended ? [] : ['routine_z']);
+    assert.equal((await f.routines.getRoutine(routine.id))?.nextRunAt, routine.nextRunAt);
+  }
+});
+
+test('a queued manual run from an older build cannot be admitted by a funded heartbeat', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  await f.add();
+  const queued = await f.manual();
+  await enroll(f.config, AGENT);
+  f.db.run("UPDATE routine_runs SET status = 'queued', finished_at = NULL WHERE id = ?", queued.id);
+  await f.routines.claimDueSchedules({ now: queued.queuedAt, owner: 'test', limit: 25 });
+  assert.equal((await f.routines.getRun(queued.id))?.status, 'cancelled');
 });

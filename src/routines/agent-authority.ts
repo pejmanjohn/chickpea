@@ -239,6 +239,7 @@ export const AUTHORITY_PAUSE_REASONS: ReadonlySet<string> = new Set([
 /** Reassignment is the only operation allowed to change a schedule's Runs as actor. */
 export async function reassignRoutineAgentAuthority(input: {
   scheduleId: string;
+  actorMembershipId: string;
   runsAsMembershipId: string;
   receiptId?: string;
   requiredConnectionAccountIds?: string[];
@@ -299,8 +300,9 @@ export async function reassignRoutineAgentAuthority(input: {
     ...(connectionPausePreservesState ? { connectionPausePreservesState: true } : {}),
     state: current.state === 'archived'
       ? 'archived'
+      : (await input.config.getAgentFunding(current.agentId)).kind !== 'ordinary' ? 'paused'
       : connectionPauseAccountIds.length > 0 ? 'needs_attention' : 'active',
-  }, current.revision, { kind: 'member', membershipId: input.runsAsMembershipId });
+  }, current.revision, { kind: 'member', membershipId: input.actorMembershipId });
 }
 
 /** Chickpea-only ownership change for a direct schedule; the private destination stays immutable. */
@@ -328,6 +330,9 @@ export async function reassignDirectRoutineAgent(input: {
     input.config.listConnectionAccounts(current.workspaceId),
     input.config.listAgentConnectionBindings(agent.id),
   ]);
+  if ((await input.config.getAgentFunding(agent.id)).kind !== 'ordinary') {
+    throw new RoutineAuthorityError('agent_unavailable', 'The schedule Agent is not available to this member.');
+  }
   const recoverable = projectRecoverableConnectionAccounts(
     accounts,
     bindings,

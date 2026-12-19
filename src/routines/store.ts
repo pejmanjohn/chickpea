@@ -350,6 +350,13 @@ const ACCESS_FAILURES = new Set<RoutineRun['failureClass']>([
   'access_denied',
 ]);
 
+const BOUND_FUNDING = `SELECT 1 FROM config_agent_schedule_references s
+  JOIN config_agent_funding f ON f.agent_id = s.agent_id WHERE s.schedule_id =`;
+
+function scheduleUnavailable(): never {
+  throw routineError('routine_action_unavailable', 'The schedule Agent is not available to this member.');
+}
+
 /** Target-neutral routine state logic used by Node SQLite and TagStateStore. */
 export class RoutineStoreLogic {
   private readonly audit: AuditStoreLogic;
@@ -1490,6 +1497,7 @@ export class RoutineStoreLogic {
         return required(this.getRoutine(replay.subjectId), 'Routine control replay was unavailable.');
       }
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
+      if (input.action === 'resume' && this.db.get(`${BOUND_FUNDING} ?`, routine.id)) scheduleUnavailable();
       const target = targetState(input.action);
       if (routine.state === target) return routine;
       this.editSchedule(routine.id, editor);
@@ -1602,10 +1610,12 @@ export class RoutineStoreLogic {
     return this.db.transaction(() => this.insertOccurrence(input));
   }
 
-  private insertOccurrence(input: CreateRoutineOccurrenceInput): RoutineRun {
+  private insertOccurrence(input: CreateRoutineOccurrenceInput, checkedByDueScan = false): RoutineRun {
+      if (!checkedByDueScan && this.db.get(`${BOUND_FUNDING} ?`, input.routineId)) scheduleUnavailable();
       const replay = this.runByIdempotencyKey(input.idempotencyKey);
       if (replay) return replay;
       const routine = this.requiredMutableRoutine(input.routineId, input.routineVersion);
+      if (routine.pausedReason === 'schedule_unavailable') scheduleUnavailable();
       if (
         ((input.triggerSource === 'schedule' || input.triggerSource === 'once') && routine.state !== 'active') ||
         (input.triggerSource === 'schedule' && routine.triggerKind !== 'schedule') ||
@@ -1775,9 +1785,14 @@ export class RoutineStoreLogic {
   claimDueSchedules(input: ClaimDueRoutinesInput): RoutineDueClaimBatch {
     validateDueClaimInput(input);
     return this.db.transaction(() => {
+      // A previous build may have queued manual work before the funding change.
+      this.db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
+                   admission_owner = NULL, admission_lease_until = NULL
+                   WHERE status = 'queued' AND EXISTS (${BOUND_FUNDING} routine_runs.routine_id)`, input.now);
       const rows = this.db.all(
         `SELECT * FROM routines
          WHERE state = 'active' AND deleted_at IS NULL AND next_run_at <= ?
+           AND NOT EXISTS (${BOUND_FUNDING} routines.id)
          ORDER BY next_run_at, id LIMIT ?`,
         input.now,
         Math.min(input.limit, ROUTINE_LIMITS.dueClaimsPerHeartbeat),
@@ -1834,7 +1849,7 @@ export class RoutineStoreLogic {
                   lastMissedAt: due.latest,
                 }
               : {}),
-          });
+          }, true);
         } catch (error) {
           if (isOccurrenceCapacityError(error)) {
             deferredCount += 1;

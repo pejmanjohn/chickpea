@@ -8817,6 +8817,7 @@ export class WorkspaceManagementService {
       let reference: AgentScheduleReference;
       try {
         reference = await reassignRoutineAgentAuthority({
+          actorMembershipId: actor.membershipId,
           scheduleId: routine.id,
           runsAsMembershipId: actor.membershipId,
           ...(operation.requiredConnectionAccountIds !== undefined

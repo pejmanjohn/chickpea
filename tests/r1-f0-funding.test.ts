@@ -1,3 +1,4 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -245,4 +246,28 @@ test('both deletes cascade and a recreated Agent rejects edits from its predeces
     assert.equal(readAgentFunding(store, AGENT).kind, 'ordinary');
     assert.deepEqual(writeAgentFunding(store, stale), { outcome: 'refused', reason: 'conflict' });
   }
+});
+
+test('enrollment cancels manual and timer work, releases reservations and needs an explicit resume after clear', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  const manual = await f.manual();
+  await f.add('routine_timer');
+  const timer = (await f.routines.claimDueSchedules({ now: routine.nextRunAt!, owner: 'test', limit: 25 }))
+    .runs.find(run => run.routineId === 'routine_timer')!;
+  fund(f.configLogic);
+  for (const run of [manual, timer]) assert.equal((await f.routines.getRun(run.id))?.status, 'cancelled');
+  assert.deepEqual(f.db.all('SELECT * FROM routine_schedule_reservations'), []);
+  const held = (await f.routines.getRoutine(routine.id))!;
+  assert.equal(held.state, 'paused');
+  assert.equal(held.pausedReason, 'schedule_unavailable');
+  await assert.rejects(f.resume(held.version));
+  await f.clear();
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
+  await assert.rejects(f.routines.createOccurrence({
+    routineId: held.id, routineVersion: held.version, runId: 'run_again', idempotencyKey: 'manual:again',
+    triggerSource: 'run_now', requestedBy: CREATOR, scheduledFor: 100, queuedAt: 100, deadlineAt: 200,
+  }));
+  assert.equal((await f.resume(held.version)).state, 'active');
 });

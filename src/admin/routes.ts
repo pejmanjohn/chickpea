@@ -10707,6 +10707,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         }
       }
       if (action === 'resume') {
+        if ((await config.getAgentFunding(reference.agentId)).kind !== 'ordinary') {
+          return c.json({ error: 'routine_action_unavailable' }, 409);
+        }
         requireRoutineScheduling(
           options.routineCapability?.(c) ??
             resolveRoutineCapability({
@@ -10787,6 +10790,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         return c.json({ error: 'runs_as_unavailable' }, 409);
       }
       const reference = await reassignRoutineAgentAuthority({
+        actorMembershipId: principal.membershipId,
         scheduleId: current.scheduleId,
         runsAsMembershipId: membership.id,
         ...(parsed.output.requiredConnectionAccountIds !== undefined

@@ -1,3 +1,6 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
+import { AGENT, ADMIN, CREATOR } from './helpers/agent-recipe-setup.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -235,6 +238,7 @@ test('direct schedules bind and resolve a full member without any Channel grant'
 
     await assert.rejects(
       reassignRoutineAgentAuthority({
+        actorMembershipId: owner.membership.id,
         scheduleId: routine.id,
         runsAsMembershipId: owner.membership.id,
         config,
@@ -427,6 +431,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
     }, 'system');
     assert.equal(connectorPaused.scheduleId, editedDuringOutage.scheduleId);
     await reassignRoutineAgentAuthority({
+      actorMembershipId: owner.membership.id,
       scheduleId: routine.id,
       runsAsMembershipId: owner.membership.id,
       receiptId: 'schedule_authority_owner_recovered',
@@ -454,10 +459,12 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
     );
 
     await assert.rejects(reassignRoutineAgentAuthority({
+      actorMembershipId: bob.resolution.membership.id,
       scheduleId: routine.id, runsAsMembershipId: bob.resolution.membership.id, config, identity,
     }), /accounts are never substituted/);
     assert.equal((await config.getAgentScheduleReference(routine.id))?.runsAsMembershipId, owner.membership.id);
     const reassigned = await reassignRoutineAgentAuthority({
+      actorMembershipId: bob.resolution.membership.id,
       scheduleId: routine.id,
       runsAsMembershipId: bob.resolution.membership.id,
       receiptId: 'schedule_authority_bob',
@@ -479,6 +486,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
     assert.equal(pausedAfterReassignment?.state, 'needs_attention');
     assert.deepEqual(pausedAfterReassignment?.connectionPauseAccountIds, [bobPersonal.id]);
     const reassignedDuringOutage = await reassignRoutineAgentAuthority({
+      actorMembershipId: bob.resolution.membership.id,
       scheduleId: routine.id,
       runsAsMembershipId: bob.resolution.membership.id,
       receiptId: 'schedule_authority_bob_during_outage',
@@ -510,6 +518,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
       .find(({ id }) => id === bobPersonal.id)!;
     assert.equal(readyBob.lifecycle, 'ready');
     await reassignRoutineAgentAuthority({
+      actorMembershipId: bob.resolution.membership.id,
       scheduleId: routine.id,
       runsAsMembershipId: bob.resolution.membership.id,
       receiptId: 'schedule_authority_bob_recovered',
@@ -554,6 +563,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
       state: 'archived',
     }, editedAfterRevoke.revision, 'system');
     const reassignedArchived = await reassignRoutineAgentAuthority({
+      actorMembershipId: bob.resolution.membership.id,
       scheduleId: routine.id,
       runsAsMembershipId: bob.resolution.membership.id,
       receiptId: 'schedule_authority_archived',
@@ -719,6 +729,7 @@ test('routine authority uses only the Runs as member account exactly bound to th
       allowedCapabilities: ['googleads.campaigns.list'], enabled: true,
     }, 'system');
     const reassignedWithPendingAccount = await reassignRoutineAgentAuthority({
+      actorMembershipId: bob.resolution.membership.id,
       scheduleId: routine.id,
       runsAsMembershipId: bob.resolution.membership.id,
       receiptId: 'schedule_authority_pending_account_ignored',
@@ -759,6 +770,7 @@ test('routine authority uses only the Runs as member account exactly bound to th
     assert.equal((await config.getAgentScheduleReference(routine.id))?.state, 'paused');
     await assert.rejects(
       reassignRoutineAgentAuthority({
+        actorMembershipId: bob.resolution.membership.id,
         scheduleId: routine.id,
         runsAsMembershipId: bob.resolution.membership.id,
         receiptId: 'schedule_authority_archived_agent_rejected',
@@ -914,3 +926,32 @@ for (const legacy of [false, true]) {
     } finally { routines.close(); config.close(); identity.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 }
+
+test('assigning Runs as to the payer records the acting Admin and cannot reactivate a held schedule', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add('routine_hold', ADMIN);
+  await enroll(f.config, AGENT);
+  const input = { scheduleId: routine.id, actorMembershipId: ADMIN, runsAsMembershipId: CREATOR,
+    config: f.config, identity: f.dependencies.identity };
+  const reference = await reassignRoutineAgentAuthority(input);
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'unavailable');
+  assert.equal(reference.runsAsMembershipId, CREATOR);
+  assert.equal(reference.state, 'paused');
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
+});
+
+test('restore cannot reactivate a funded reference and clearing still requires resume', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  await enroll(f.config, AGENT);
+  const archived = await f.config.archiveAgent(AGENT, {}, 'system');
+  await f.config.restoreAgent(AGENT, archived.revision, undefined, 'system');
+  assert.equal((await f.config.getAgentScheduleReference(routine.id))?.state, 'paused');
+  await f.clear();
+  const held = (await f.routines.getRoutine(routine.id))!;
+  assert.equal(held.state, 'paused');
+  assert.equal((await f.resume(held.version)).state, 'active');
+  assert.equal((await f.config.getAgentScheduleReference(routine.id))?.state, 'active');
+});

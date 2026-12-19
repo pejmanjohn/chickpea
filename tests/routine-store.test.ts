@@ -1,3 +1,5 @@
+import { clearFunding, scheduleKit } from './helpers/funded-schedule.ts';
+import { AGENT } from './helpers/agent-recipe-setup.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -553,6 +555,7 @@ test('direct routines require the exact Agent reference and respect the editor o
     );
 
     const actor = { actorId: 'U_MEMBER', actorClass: 'member' as const, workspaceId: 'T_TEST', channelId: 'C_TEST' };
+    await clearFunding(config, owner);
     const draft = createDraft('routine_edit_funding');
     await config.putAgentScheduleReference({
       scheduleId: draft.routineId, agentId: owner, workspaceId: actor.workspaceId, channelId: actor.channelId,
@@ -562,10 +565,10 @@ test('direct routines require the exact Agent reference and respect the editor o
     await enroll(config, owner);
     const saved = await store.save({ ...actor, draft, idempotencyKey: 'routine:funding:save' }, editor);
     await verify();
+    await clearFunding(config, owner);
     await enroll(config, owner);
-    const paused = await store.control({ ...actor, action: 'pause', routineId: saved.id,
-      expectedVersion: saved.version, idempotencyKey: 'routine:funding:pause' }, editor);
-    await verify();
+    const paused = (await store.getRoutine(saved.id))!;
+    assert.equal(paused.state, 'paused');
     const deletion = { action: 'delete' as const, routineId: saved.id, expectedVersion: paused.version };
     const tokenHash = hashRoutineValue('delete-funding');
     const previewHash = hashRoutineValue(JSON.stringify(deletion));
@@ -574,6 +577,7 @@ test('direct routines require the exact Agent reference and respect the editor o
     await store.confirm({ ...actor, tokenHash, previewHash, idempotencyKey: 'routine:funding:confirm' }, editor);
     await verify();
 
+    await clearFunding(config, owner);
     const oncePending = await store.save({
       actorId: 'U_MEMBER',
       actorClass: 'member',
@@ -696,11 +700,15 @@ test('direct routines require the exact Agent reference and respect the editor o
       messageTs: '1787853828.000100',
     }), accepted);
 
+    const resumed = await store.control({
+      ...actor, routineId: active.id, action: 'resume', expectedVersion: active.version,
+      idempotencyKey: 'routine:direct:resume',
+    }, editor);
     const noticeRun = await store.createOccurrence({
       runId: 'rrun_direct_failure_notice',
       idempotencyKey: 'routine:direct:failure-notice:slot',
       routineId: active.id,
-      routineVersion: active.version,
+      routineVersion: resumed.version,
       scheduledFor: NEXT_RUN,
       triggerSource: 'schedule',
       queuedAt: CREATED_AT,
@@ -1989,4 +1997,30 @@ test('a running occurrence\'s persisted dispatch is found by its agent instance,
   } finally {
     store.close();
   }
+});
+
+test('a legacy active schedule cannot insert a manual occurrence on engine or unavailable funding', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  await f.legacyActive();
+  for (const suspended of [false, true]) {
+    if (suspended) await f.config.suspendAgentFunding(AGENT, 'other_member');
+    await assert.rejects(f.manual(), /not available/);
+    assert.deepEqual(await f.routines.listRuns(), []);
+  }
+});
+
+test('the released schedule reader keeps an unknown pause through a takeover and a due scan', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  await enroll(f.config, AGENT);
+  const row = f.db.get('SELECT state, paused_reason FROM routines WHERE id = ?', routine.id)!;
+  // 803d7fb1 reads paused_reason as nullable text. Only this set resumes on reassignment.
+  const repairs = new Set(['schedule_authority_missing', 'assignment_missing', 'creator_ineligible', 'credential_unavailable']);
+  assert.equal(row.state, 'paused');
+  assert.equal(row.paused_reason, 'schedule_unavailable');
+  assert.equal(repairs.has(String(row.paused_reason)), false);
+  assert.deepEqual(f.db.all(`SELECT * FROM routines WHERE state = 'active' AND deleted_at IS NULL
+    AND next_run_at <= ? ORDER BY next_run_at, id LIMIT 25`, routine.nextRunAt!), []);
 });

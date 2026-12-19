@@ -1,3 +1,4 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createAdminRoutes } from '../src/admin/routes.ts';
@@ -243,3 +244,24 @@ test('the released recipe request can reduce setup but cannot carry a subscripti
   assert.equal(result.write.outcome, 'written');
   assert.equal((await kit.config.getAgentFunding(AGENT)).kind, 'unavailable');
 });
+
+for (const status of ['admitting', 'running']) {
+  test('funding conflicts atomically while a schedule is ' + status, async t => {
+    const f = await scheduleKit();
+    t.after(() => f.db.close());
+    await f.add();
+    const queued = await f.manual();
+    await f.add('routine_busy');
+    const run = await f.manual('routine_busy');
+    await f.routines.startAdmissionAttempt({
+      occurrenceId: run.id, owner: 'test', invokeStartedAt: run.queuedAt, leaseUntil: run.queuedAt + 5000,
+    });
+    if (status === 'running') await f.routines.beginOccurrence({
+      occurrenceId: run.id, flueRunId: 'flue_busy', startedAt: run.queuedAt + 1,
+    });
+    await assert.rejects(enroll(f.config, AGENT), /conflict/);
+    assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'ordinary');
+    assert.equal((await f.routines.getRun(queued.id))?.status, 'queued');
+    assert.equal((await f.routines.getRoutine(queued.routineId))?.state, 'active');
+  });
+}
