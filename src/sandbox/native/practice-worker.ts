@@ -42,6 +42,9 @@ export const MAX_ENGINE_RESULT_IMAGES = 4;
 export const MAX_ENGINE_IMAGE_BYTES = 1024 * 1024;
 export const MAX_ENGINE_LINK_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BASE64 = 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3);
+// The original Messages allowance plus four base64 blocks. The longest
+// compact wrapper (JPEG or WebP), including its preceding comma, is 80 bytes.
+export const MAX_ENGINE_MESSAGES_BYTES = 2 * 1024 * 1024 + MAX_ENGINE_RESULT_IMAGES * (MAX_IMAGE_BASE64 + 80);
 // Keep the full text and catalog budget, with room for each encoded image and its JSON wrapper.
 export const MAX_ENGINE_MEDIA_LINK_BYTES = MAX_ENGINE_LINK_BYTES + MAX_ENGINE_RESULT_IMAGES * (MAX_IMAGE_BASE64 + 128);
 

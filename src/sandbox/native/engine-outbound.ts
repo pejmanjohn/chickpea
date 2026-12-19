@@ -6,7 +6,7 @@ import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.t
 import type { EngineId } from './engine-driver.ts';
 import { codexAuth } from './codex-auth.ts';
 import { codexEndpoint, decideCodexEgress, codexUsageScanner } from './codex-outbound.ts';
-import { ENGINE_IMAGE_TYPES } from './practice-worker.ts';
+import { ENGINE_IMAGE_TYPES, MAX_ENGINE_MESSAGES_BYTES } from './practice-worker.ts';
 import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
 
 /**
@@ -22,7 +22,6 @@ const MODEL_HOST = 'api.anthropic.com';
 /** Interception matches a hostname on any scheme, port or path, so the target is never taken from the request. */
 const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const BETA_QUERY = '?beta=true';
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
 /** What the pinned CLI 2.1.345 asks for. A request for more is cut to it. */
 export const ENGINE_MAX_OUTPUT_TOKENS = 32_000;
 const MAX_HEADER_VALUE_LENGTH = 256;
@@ -257,7 +256,7 @@ function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string }
 }
 
 /** The body's bytes, none for a request without one. Undefined when it is over the cap. */
-async function readCapped(body: ReadableStream<Uint8Array> | null, limit = MAX_BODY_BYTES): Promise<Uint8Array | undefined> {
+async function readCapped(body: ReadableStream<Uint8Array> | null, limit = MAX_ENGINE_MESSAGES_BYTES): Promise<Uint8Array | undefined> {
   if (!body) return new Uint8Array(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];

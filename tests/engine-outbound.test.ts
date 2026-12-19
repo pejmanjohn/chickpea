@@ -8,6 +8,7 @@ import {
   githubSandboxOutbound,
   packageRegistrySandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
 } from '../src/sandbox/egress-outbound.ts';
+import { MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_MESSAGES_BYTES } from '../src/sandbox/native/practice-worker.ts';
 import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
 import {
@@ -463,7 +464,7 @@ test('a body the checks do not cover is refused before a permit is spent or anyt
     ['a JSON list', 'body_shape', JSON.stringify([H0.body])],
     ['a JSON null', 'body_shape', 'null'],
     ['JSON text', 'body_shape', JSON.stringify(JSON.stringify(H0.body))],
-    ['more than 2 MiB', 'body_size', JSON.stringify({ ...H0.body, system: 'x'.repeat(2 * 1024 * 1024) })],
+    ['above the Messages cap', 'body_size', JSON.stringify({ ...H0.body, system: 'x'.repeat(MAX_ENGINE_MESSAGES_BYTES) })],
   ];
   for (const [index, [label, reason, body]] of refused.entries()) {
     await denied(h0Request({ body }), label);
@@ -963,10 +964,26 @@ test('Messages forwards inline tool images, CLI conversions and replay with the 
     assert.equal((await f.send(h0Request({ body }))).response.status, 200);
     assert.equal(f.forwarded[index]!.body, body);
   }
-  await f.denied(h0Request({ body: JSON.stringify({ ...H0.body, ...imageBody(picture(large), picture(large)) }) }));
+  await f.denied(h0Request({ body: JSON.stringify({ ...H0.body, ...imageBody(...Array(6).fill(picture(large))) }) }));
   assert.deepEqual(f.output.requests().at(-1), refusalLine('body_size'));
   assert.equal(f.tokenReads(), cases.length);
   assert.deepEqual(f.calls.filter(call => call.op === 'spend'), cases.map(() => ({
     op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ,
   })));
+});
+
+test('Messages fits four maximum pictures beside the full text allowance and refuses one extra byte', async t => {
+  const f = setup(t, { permits: 2 });
+  const data = Buffer.alloc(MAX_ENGINE_IMAGE_BYTES);
+  jpeg.copy(data);
+  const original = { ...H0.body, ...imageBody(), system: '' };
+  original.system = 'x'.repeat(2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(original)));
+  const body = JSON.stringify({ ...original, ...imageBody(...Array(4).fill(picture(data))) });
+  assert.equal(Buffer.byteLength(body), MAX_ENGINE_MESSAGES_BYTES);
+  assert.equal((await f.send(h0Request({ body }))).response.status, 200);
+  assert.ok(f.forwarded[0]!.body === body);
+  await f.denied(h0Request({ body: body + ' ' }));
+  assert.deepEqual(f.output.requests().at(-1), refusalLine('body_size'));
+  assert.equal(f.tokenReads(), 1);
+  assert.equal(f.forwarded.length, 1);
 });
