@@ -31,7 +31,7 @@ import {
   CONNECTION_REQUEST_TOOL_NAME,
   planAllowsConnectionRequests,
 } from '../connections/request-tool.ts';
-import { WORKSPACE_TOOL_NAMES } from '../sandbox/workspace-tools.ts';
+import { WORKSPACE_DIRECT_TOOL_NAMES, WORKSPACE_TOOL_NAMES } from '../sandbox/workspace-tools.ts';
 import { ownerBoundSandboxKey, runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
 import { conversationThreadTs, slackAgentContinuityKey, slackConversationKey, slackTurnSurface } from '../slack/thread-key.ts';
 import { FRONT_DESK_MAX_AGENTS } from '../slack/front-desk.ts';
@@ -105,6 +105,15 @@ export type RuntimePlanRepositoryAccess = 'read' | 'write';
 
 export function runtimePlanRepositoryAccess(plan: Pick<RuntimePlanV2, 'conversation'>): RuntimePlanRepositoryAccess {
   return plan.conversation.surface === 'test' ? 'read' : 'write';
+}
+
+/**
+ * Whether a run may hand work to a coding worker: its tools, their
+ * instruction and the check that waits on them. A test run may not, since a
+ * worker pushes, and it reads code only (runtimePlanRepositoryAccess).
+ */
+export function runtimePlanCodingTasks(plan: Pick<RuntimePlanV2, 'conversation' | 'runtimeModelRoute'>): boolean {
+  return plan.runtimeModelRoute?.source !== 'native_engine' && runtimePlanRepositoryAccess(plan) === 'write';
 }
 
 export interface RuntimePlanConversationV2 {
@@ -720,7 +729,7 @@ export function buildRuntimePlanActivityContext(
   }
   // The coding-workspace tools are the same primitives on the container.
   if (plan.codingWorkspace !== undefined) {
-    for (const toolName of WORKSPACE_TOOL_NAMES) {
+    for (const toolName of runtimePlanCodingTasks(plan) ? WORKSPACE_TOOL_NAMES : WORKSPACE_DIRECT_TOOL_NAMES) {
       descriptors.push({ toolName, descriptor: sandboxDescriptor });
     }
   }

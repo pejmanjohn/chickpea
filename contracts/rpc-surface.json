@@ -463,10 +463,16 @@
               "name": "turnJobId",
               "optional": true,
               "type": "unknown"
+            },
+            {
+              "name": "workspace",
+              "optional": true,
+              "type": "\"direct\""
             }
           ],
           "returns": {
             "union": [
+              "\"direct\"",
               "true",
               "void"
             ]

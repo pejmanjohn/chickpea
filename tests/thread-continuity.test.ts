@@ -908,3 +908,38 @@ test('a held Agent can stage ordinary turns but never receives a native plan', a
   assert.equal(await stageSlackTurnInputOnAgentObject(env, 'FLUE', native), 'new');
   assert.equal(stages, 2);
 });
+
+test('native workspace staging needs a direct-tool reader and still accepts old native writers', async () => {
+  const native = (codingWorkspace: boolean) => compileRuntimePlanV2({
+    turn: turn(), assignment: assignment({ model: 'openai/gpt-5.5' }), instructions: 'Answer.', memoryEpoch: 1,
+    runtimeModel: 'codex/gpt-5.5', runtimeModelRoute: { source: 'native_engine', engine: 'codex' }, codingWorkspace,
+  });
+  const input = (runtimePlan: RuntimePlanV2) => createSlackTurnInput({
+    turnJobId: 'coding', instanceId: deriveRuntimePlanInstanceId(runtimePlan), runtimePlan,
+  });
+  const previous = input(native(false));
+  const current = input(native(true));
+  const held: string[] = [];
+  const env = (object: unknown) => ({ FLUE: { idFromName: (id: string) => id, get: () => object } });
+  // The first native reader returned true for every wake and delegated on every writable plan.
+  const old = env({
+    async chickpeaWake() { return true; },
+    async chickpeaStageTurnInput(json: string) { held.push(json); },
+  });
+  await assert.rejects(stageSlackTurnInputOnAgentObject(old, 'FLUE', current), /lacks engine support/);
+  assert.equal(held.length, 0);
+  await stageSlackTurnInputOnAgentObject(old, 'FLUE', previous);
+  assert.equal(held.length, 1);
+  for (const writer of [previous, current]) {
+    const sql = sqlStorage();
+    const Agent = agentObject(sql);
+    const reader = new Agent({ id: { name: writer.instanceId } }, {});
+    if (writer === previous) {
+      assert.equal(await reader.chickpeaWake(Date.now(), writer.turnJobId), true);
+      await reader.chickpeaStageTurnInput(held[0]!);
+    } else {
+      await stageSlackTurnInputOnAgentObject(env(reader), 'FLUE', writer);
+    }
+    assert.deepEqual(parseSlackTurnInput(readStagedTurnInputJson(sql, writer.turnJobId)).runtimePlan, writer.runtimePlan);
+  }
+});

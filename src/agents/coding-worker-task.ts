@@ -42,8 +42,9 @@ import type {
   CodingWorkerUsageRecord,
   WorkspaceMilestoneRecord,
 } from '../slack/coding-worker-run.ts';
-import { runtimePlanRepositoryAccess, runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from './runtime-plan.ts';
+import { runtimePlanCodingTasks, runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from './runtime-plan.ts';
 
+export { runtimePlanCodingTasks };
 export { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 
 /** The coordinator's standing instruction on delegating; the tool description carries the brief. */
@@ -84,15 +85,6 @@ export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskTool
     createWorkspaceTaskResumeTool(options),
     createWorkspaceTaskSteerTool(options),
   ];
-}
-
-/**
- * Whether a run may hand work to a coding worker: its tools, their
- * instruction and the check that waits on them. A test run may not, since a
- * worker pushes, and it reads code only (runtimePlanRepositoryAccess).
- */
-export function runtimePlanCodingTasks(plan: Pick<RuntimePlanV2, 'conversation'>): boolean {
-  return runtimePlanRepositoryAccess(plan) === 'write';
 }
 
 /** The would-stop check for coding tasks a coordinator running `plan` left running. */

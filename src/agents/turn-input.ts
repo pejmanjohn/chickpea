@@ -401,13 +401,13 @@ export const slackThreadCloudflareExtension = {
       installationAgentObject(Base) as new (...args: never[]) => AgentObjectInstance
     ) {
       /** Prime code before staging. Only SDK constructor schema setup can write on activation. */
-      async chickpeaWake(sentAt?: unknown, turnJobId?: unknown): Promise<true | void> {
+      async chickpeaWake(sentAt?: unknown, turnJobId?: unknown, workspace?: 'direct'): Promise<true | 'direct' | void> {
         void import('./wake-imports.ts').then(m => m.primeAgent(!!this.env?.CHICKPEA_NATIVE_ENGINES)).catch(() => undefined);
         reportAgentObjectCall(this, 'wake', {
           sentAt: typeof sentAt === 'number' ? sentAt : undefined,
           turnJobId: typeof turnJobId === 'string' ? turnJobId : undefined,
         });
-        return true;
+        return workspace === 'direct' ? 'direct' : true;
       }
 
       /**
@@ -473,7 +473,7 @@ export const slackThreadCloudflareExtension = {
 interface AgentObjectNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): {
-    chickpeaWake(sentAt: number, turnJobId?: string): Promise<true | void>;
+    chickpeaWake(sentAt: number, turnJobId?: string, workspace?: 'direct'): Promise<true | 'direct' | void>;
     chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow'],
       candidate?: StageCandidate): Promise<string | void>;
   };
@@ -522,8 +522,13 @@ export async function stageSlackTurnInputOnAgentObject(
   const json = serializeSlackTurnInput(original);
   const stub = binding.get(binding.idFromName(input.instanceId));
   // An old reader rejects the route inside the plan before stage can return its build.
-  if (input.runtimePlan.runtimeModelRoute?.source === 'native_engine' &&
-      await stub.chickpeaWake(Date.now(), input.turnJobId) !== true) throw new Error('Agent lacks engine support.');
+  if (input.runtimePlan.runtimeModelRoute?.source === 'native_engine') {
+    // The first native reader answers true but delegates on any writable workspace.
+    const workspace = input.runtimePlan.codingWorkspace ? 'direct' : undefined;
+    if (await stub.chickpeaWake(Date.now(), input.turnJobId, workspace) !== (workspace ?? true)) {
+      throw new Error('Agent lacks engine support.');
+    }
+  }
   if (early && expectedBuild) return stub.chickpeaStageTurnInput(json, Date.now(), shadow, { build: expectedBuild, early });
   return stub.chickpeaStageTurnInput(json, Date.now(), shadow);
 }

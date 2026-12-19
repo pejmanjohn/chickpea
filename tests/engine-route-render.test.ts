@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
-import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import { prepareRuntimePlanModel } from '../src/agents/slack-thread.ts';
+import { createRuntimePlanCodingTools, runtimePlanCodingTasks } from '../src/agents/coding-worker-task.ts';
+import { createWorkspaceRoster, EMPTY_WORKSPACE_ROSTER } from '../src/sandbox/workspace-limits.ts';
+import { WORKSPACE_DIRECT_TOOL_NAMES, WORKSPACE_TOOL_NAMES } from '../src/sandbox/workspace-tools.ts';
+import { createArtifactReceiptAccumulator } from '../src/slack/artifact-receipts.ts';
+import { buildRuntimePlanActivityContext, compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { createRuntimePlanArtifactTools, prepareRuntimePlanModel, runtimePlanWorkspaceToolsMounted } from '../src/agents/slack-thread.ts';
 import type { CustomAgentConfig, ResolvedAssignment } from '../src/config/types.ts';
 import { unusedEngineBinding } from './fixtures/engine-binding.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
@@ -101,4 +105,42 @@ test('the render accepts a native plan only while its Agent keeps the same engin
     assert.deepEqual(await render(pi, variables), piBaseline, `Pi plan, variable ${label}`);
     assert.deepEqual(await render(piAnthropic, variables), piAnthropicBaseline, `Anthropic Pi plan, variable ${label}`);
   }
+});
+
+test('native workspaces mount direct tools and export without inheriting the ordinary worker', async () => {
+  const ordinary = plan(ANTHROPIC, false);
+  const codingModel = {
+    model: ANTHROPIC, runtimeModel: ANTHROPIC,
+    attribution: { role: 'coding', source: 'agent_model', providerId: 'anthropic', fallback: false },
+  } as const;
+  await withCloudflareUserAgent(async () => {
+    for (const engine of [undefined, 'claude-code', 'codex'] as const) {
+      for (const frozen of [false, true]) {
+        const current: RuntimePlanV2 = {
+          ...ordinary,
+          ...(engine ? engineRuntimeModel({ agentId: AGENT_ID, engine, ownerMembershipId: OWNER },
+            engine === 'codex' ? 'openai/gpt-5.5' : ANTHROPIC) : {}),
+          codingWorkspace: { available: true, ...(frozen ? { codingModel } : {}) },
+        };
+        const tools = createRuntimePlanCodingTools({
+          plan: current, coordinatorId: 'coordinator', resolve: () => undefined,
+          roster: createWorkspaceRoster(EMPTY_WORKSPACE_ROSTER, () => {}), taskRunning: () => false,
+          onWorkerStarted: () => assert.fail(), onWorkerUsage: () => assert.fail(), onMilestone: () => assert.fail(),
+        });
+        const expected = engine ? WORKSPACE_DIRECT_TOOL_NAMES : WORKSPACE_TOOL_NAMES;
+        assert.deepEqual(tools.map(t => t.name), expected);
+        assert.equal(runtimePlanCodingTasks(current), !engine);
+        assert.deepEqual(buildRuntimePlanActivityContext(current).toolDescriptors!
+          .map(t => t.toolName).filter(name => name.startsWith('workspace_')), expected);
+        assert.equal(runtimePlanWorkspaceToolsMounted(current, true), false);
+        const reads: unknown[] = [];
+        const [post] = createRuntimePlanArtifactTools(current, createArtifactReceiptAccumulator(() => {}), () => {}, {
+          resolveWorkspace: (name, access) => { reads.push([name, access]); return undefined; },
+        });
+        assert.equal(post!.name, 'post_artifact');
+        await post!.run!({ data: { workspace: 'main', path: '/workspace/a', filename: 'a' } } as never);
+        assert.deepEqual(reads, [['main', 'inspect']]);
+      }
+    }
+  });
 });
