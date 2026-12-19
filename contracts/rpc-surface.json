@@ -209,6 +209,10 @@
           ],
           "returns": "#ObjectRestoreApplied"
         },
+        "chickpeaRoutineEngine": {
+          "params": [],
+          "returns": "1"
+        },
         "fetch": {
           "params": [
             {
@@ -9582,11 +9586,13 @@
         "instanceId": "string",
         "kind": "\"engine_execution\"",
         "submissionId": "string",
-        "v": "1"
+        "v": "1",
+        "withInput?": "true"
       }
     },
     "ExecutionReply": {
       "object": {
+        "envelope?": "#RoutineAgentDispatchEnvelopeV2",
         "execution": {
           "union": [
             "null",
@@ -9612,6 +9618,7 @@
           ]
         },
         "kind": "\"engine_execution\"",
+        "pending?": "true",
         "v": "1"
       }
     },
@@ -17917,6 +17924,7 @@
       "object": {
         "attempt": "number",
         "attemptId": "string",
+        "engine?": "1",
         "flueAgentReceipt": {
           "union": [
             "#RoutineAgentReceiptV1",
@@ -19183,6 +19191,19 @@
         },
         {
           "object": {
+            "input": "#PrepareRoutineAgentDispatchInput",
+            "kind": "\"engine_prepare\"",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
+            "input": "#PrepareRoutineAgentDispatchInput",
+            "kind": "\"prepare_agent_dispatch\""
+          }
+        },
+        {
+          "object": {
             "input": "#ReserveRoutineScheduleActionInput",
             "kind": "\"reserve_schedule_action\""
           }
@@ -19257,12 +19278,6 @@
           "object": {
             "input": "#BeginRoutineOccurrenceInput",
             "kind": "\"begin_occurrence\""
-          }
-        },
-        {
-          "object": {
-            "input": "#PrepareRoutineAgentDispatchInput",
-            "kind": "\"prepare_agent_dispatch\""
           }
         },
         {
@@ -19582,6 +19597,18 @@
                 "\"superseded\""
               ]
             }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"engine_prepare\"",
+            "outcome": {
+              "union": [
+                "\"started\"",
+                "\"superseded\""
+              ]
+            },
+            "v": "1"
           }
         },
         {

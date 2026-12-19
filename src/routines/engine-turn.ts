@@ -1,0 +1,140 @@
+import { isDeepStrictEqual } from 'node:util';
+import { getCurrentSystemPrompt, type Message } from '@earendil-works/pi-ai';
+import { FlueError, type DeliveredMessage } from '@flue/runtime';
+
+import { engineAccess } from '../agents/engine-route.ts';
+import type { EngineTurn } from '../agents/engine-turn.ts';
+import { assertRuntimePlanInstallation } from '../agents/runtime-plan.ts';
+import { parseRoutineExecutionInitialData, type RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
+import { SlackHarnessTurn } from '../agents/slack-harness.ts';
+import { engineAuthorityRequest } from '../config/engine-authority.ts';
+import { assertInstallationOwnership } from '../config/installation-scope.ts';
+import { ModelAccessError } from '../config/model-access.ts';
+import { getConfigStore, type PlatformEnv } from '../config/state-backend.ts';
+import { tagStateStub } from '../config/state-rpc.ts';
+import { currentRequestEnvelopeText, isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
+import { occurrenceHost } from '../sandbox/native/engine-host.ts';
+import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
+import { specs } from '../sandbox/native/engine-spec.ts';
+import { FILE_DELIVERY_PENDING_TOOLS, fileCheckSignal } from '../slack/file-delivery-completion.ts';
+import { checkRoutineFiles } from '../slack/presentation-tool-policy.ts';
+import { resolveSlackRunPrincipal } from '../slack/run-principal.ts';
+import { lookupOccurrenceExecution } from './engine-execution.ts';
+import { prepareOccurrenceReports } from './engine-report.ts';
+
+export interface ScheduledTurn extends EngineTurn {
+  instanceId: string;
+  submissionId: string;
+  engine: NativeEngineId;
+  modelId: string;
+  verify(data: RoutineExecutionInitialData, delivery: DeliveredMessage): void;
+  finish(result: unknown, callId: string): Promise<void>;
+}
+
+function refuse(): never {
+  throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
+}
+
+function escape(text: string) {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+type Signal = Extract<DeliveredMessage, { kind: 'signal' }>;
+
+// Match Flue's entire signal, including the nested current-request envelope, before opening a job.
+function rendered(signal: Signal) {
+  const attrs = Object.entries(signal.attributes ?? {}).map(([key, value]) =>
+    ' ' + key + '="' + escape(value).replaceAll('"', '&quot;') + '"').join('');
+  const tag = signal.tagName ?? 'signal';
+  return '<' + tag + ' type="' + signal.type + '"' + attrs + '>\n' + escape(signal.body) + '\n</' + tag + '>';
+}
+
+function scheduledPrompt(signal: Signal, repair: Signal, messages: Message[]) {
+  const users = messages.flatMap(item => {
+    if (item.role !== 'user' || isCurrentRequestContinuationMarker(item)) return [];
+    const content = item.content;
+    if (typeof content === 'string') return [content];
+    if (content.length === 1 && content[0]?.type === 'text') return [content[0].text];
+    return refuse();
+  });
+  const [message, fileCheck] = users;
+  if (users.length > 2 || message !== rendered(signal) || !parseModelVisibleCurrentRequestEnvelope(message) ||
+      (fileCheck !== undefined && fileCheck !== rendered(repair))) return refuse();
+  return { instructions: getCurrentSystemPrompt(messages), message, ...(fileCheck ? { fileCheck } : {}) };
+}
+
+export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string, submissionId: string) {
+  const stub = tagStateStub(env);
+  const lookup = await lookupOccurrenceExecution(stub, instanceId, submissionId, true);
+  if (!lookup?.envelope) return refuse();
+  const { target, envelope, check } = lookup;
+  const { message } = envelope;
+  const data = parseRoutineExecutionInitialData(envelope.initialData);
+  const plan = data.runtimePlan;
+  assertRuntimePlanInstallation(plan, instanceId);
+  assertInstallationOwnership(plan.installation, env);
+  if (message.attributes.occurrenceId !== target.occurrenceId || plan.agentId !== target.agentId ||
+      plan.actorMembershipId !== target.runsAsMembershipId || plan.model !== target.model ||
+      plan.runtimeModelRoute?.source !== 'native_engine' || plan.runtimeModelRoute.engine !== target.engine) return refuse();
+  const request = currentRequestEnvelopeText(message.body);
+  if (!request || message.kind !== 'signal' || message.type !== 'schedule') return refuse();
+  const repair = fileCheckSignal(plan, message, request);
+  const access = engineAccess(env, plan, await getConfigStore(env).getAgentFunding(plan.agentId), submissionId);
+  const reports = await prepareOccurrenceReports(stub, target);
+  if (!reports) return refuse();
+  const host = occurrenceHost(env, target, reports);
+  const { turnJobId } = host.turn;
+  const spec = specs[target.engine];
+  let opened = false;
+  let verified = false;
+  let terminal: Promise<void> | undefined;
+  const harness = new SlackHarnessTurn({
+    turnJobId, tools: 'mounted', reserved: spec.reserved,
+    prompt: messages => verified ? scheduledPrompt(message, repair, messages) : refuse(),
+    cleanup: {
+      terminal: (calls, fileCheck) => fileCheck || !calls.some(call => FILE_DELIVERY_PENDING_TOOLS.has(call.name)),
+      release: host.release,
+    },
+    async authorize(saved, _phase, edits) {
+      const witness = saved && engineAuthorityRequest(
+        { turnJobId, instanceId, submissionId }, plan, target.runsAsMembershipId, saved,
+      ).saved;
+      return await check(witness, edits) === 'allowed';
+    },
+    open(_expiresAt, reason) {
+      if (terminal || (opened && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools))) return refuse();
+      opened = true;
+      return host.open();
+    },
+  });
+  async function close() {
+    try {
+      try { await harness.close(); }
+      finally {
+        if (!await host.release()) throw new Error('Engine revocation unconfirmed.');
+      }
+    } catch (cause) {
+      throw new FlueError({ type: 'routine_engine_close', message: 'The routine could not complete safely.',
+        details: '', dev: '', cause });
+    }
+  }
+
+  const occurrence: ScheduledTurn = {
+    instanceId, submissionId, engine: target.engine, modelId: host.turn.apiModel,
+    verify(actual, delivery) {
+      if (!isDeepStrictEqual(actual, data) || delivery.kind !== 'signal') return refuse();
+      const initial = delivery.type === 'schedule' && delivery.body === message.body &&
+        isDeepStrictEqual(delivery.attributes, message.attributes) && resolveSlackRunPrincipal(delivery, plan)?.origin === 'schedule';
+      if (!initial && !(verified && isDeepStrictEqual(delivery, repair))) return refuse();
+      verified = true;
+    },
+    get pictureReceiver() { return harness.pictureReceiver; },
+    harness, takeReport: host.takeReport, onPlanLimit: reports.onPlanLimit,
+    async finish(result, callId) {
+      checkRoutineFiles();
+      await (terminal ??= harness.finishRoutine(result, callId, close));
+    },
+    close: () => terminal ?? close(),
+  };
+  return { ...access, earlyRequestId: reports.earlyRequestId, runKind: 'scheduled' as const, occurrence };
+}

@@ -38,6 +38,7 @@ export class RoutineAuthorityError extends Error {
 }
 
 export interface ResolvedRoutineAuthority {
+  engine?: ReturnType<typeof import('./engine-dispatch.ts').scheduledAssignment>['engine'];
   reference: AgentScheduleReference;
   agent: CustomAgentConfig;
   /** The Agent's Channel grants in the schedule's workspace, which decide who may DM it. */
@@ -365,7 +366,7 @@ export async function reassignDirectRoutineAgent(input: {
 export async function resolveRoutineAgentAuthority(
   routine: RoutineDefinition,
   env: PlatformEnv | undefined,
-  dependencies: { config?: ConfigStore; identity?: IdentityStore; settings?: SettingsStore } = {},
+  dependencies: { config?: ConfigStore; identity?: IdentityStore; settings?: SettingsStore; initialData?: unknown } = {},
 ): Promise<ResolvedRoutineAuthority> {
   const config = dependencies.config ?? getConfigStore(env);
   const identity = dependencies.identity ?? getIdentityStore(env);
@@ -427,13 +428,18 @@ export async function resolveRoutineAgentAuthority(
   if (reference.requiredConnectionAccountIds.some((id) => !available.has(id))) {
     throw new RoutineAuthorityError('connection_unavailable', 'A required connection is no longer available to the Runs as member.');
   }
-  const assignment = await resolveModelPolicyForAssignment({
-    workspaceId: reference.workspaceId,
-    channelId: reference.channelId,
-    agentId: agent.id,
-    agent,
-  }, config, settings, process.env, undefined, env);
-  return { reference, agent, agentGrants, assignment, actorSlackUserId, actorRole, actorUserId,
+  const base = { workspaceId: reference.workspaceId, channelId: reference.channelId, agentId: agent.id, agent };
+  const frozen = dependencies.initialData as import('../agents/routine-execution-data.ts').RoutineExecutionInitialData | undefined;
+  let selection: Pick<ResolvedRoutineAuthority, 'assignment' | 'engine'>;
+  if (frozen?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') {
+    selection = { assignment: (await import('./engine-dispatch.ts')).frozenAssignment(base, frozen) };
+  } else {
+    const funding = await config.getAgentFunding(agent.id);
+    selection = funding.kind === 'ordinary'
+      ? { assignment: await resolveModelPolicyForAssignment(base, config, settings, process.env, undefined, env) }
+      : (await import('./engine-dispatch.ts')).scheduledAssignment(env, base, reference.runsAsMembershipId, funding);
+  }
+  return { reference, agent, agentGrants, ...selection, actorSlackUserId, actorRole, actorUserId,
     effectiveConnections: effectiveConnections.filter(({ account }) => reference.requiredConnectionAccountIds.includes(account.id)) };
 
 }

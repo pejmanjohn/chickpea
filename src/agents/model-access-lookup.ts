@@ -120,6 +120,9 @@ export async function lookupAttemptModelAccess(
       break;
     case CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME:
       if (instanceId) plan = await routineOccurrencePlan(instanceId, env);
+      if (!plan && instanceId && submissionId && env?.CHICKPEA_NATIVE_ENGINES) {
+        return (await import('../routines/engine-turn.ts')).scheduledEngineAccess(env, instanceId, submissionId);
+      }
       break;
     case CHICKPEA_TEST_TURN_AGENT_NAME:
       if (instanceId && submissionId) plan = await testRunPlan(instanceId, submissionId, env);

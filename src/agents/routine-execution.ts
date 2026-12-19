@@ -26,7 +26,8 @@ import { resolveSlackRunPrincipal } from '../slack/run-principal.ts';
 import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationPartSchema } from '../slack/table-presentation.ts';
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME, SlackDisplayComponentsSchema } from '../slack/ui/display-tools.ts';
 import { SLACK_SCHEDULED_SURFACE_DATA_NAME, SlackScheduledSurfaceSchema } from '../slack/ui/interactive-tools.ts';
-import { creationPlanAgentExtension } from './cloudflare-extension.ts';
+import { routineExecutionAgentExtension } from './cloudflare-extension.ts';
+import { scheduledEngineTurn } from '../config/model-access.ts';
 import { useRoutineResult } from './routine-result.ts';
 import { useChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { requestTokens } from '../web/page.ts';
@@ -45,6 +46,8 @@ import {
 export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const data = parseRoutineExecutionInitialData(useInitialData());
   const delivery = useDelivery();
+  const turn = scheduledEngineTurn();
+  turn?.verify(data, delivery);
   const artifactPlan = routineArtifactPlan(data.runtimePlan, delivery);
   // Acts as the runs-as member in the saved destination, never as a live
   // message. A legacy routine, an occurrence admitted before the host sent
@@ -93,7 +96,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     useInstruction('This old queued occurrence has no verified file destination. Return its result as text; file delivery requires a newly scheduled occurrence.');
   }
   useChickpeaResponseMetadata(data.requestedModel);
-  useRoutineResult();
+  useRoutineResult(turn?.finish);
   return data.runtimePlan.instructions;
 }
 
@@ -132,7 +135,7 @@ export function routineArtifactPlan(
 // value for runtime policy, and `tests/agent-names.test.ts` asserts the two
 // never drift apart.
 ChickpeaRoutineExecution.agentName = 'chickpea-routine-execution-v2';
-export const cloudflare = creationPlanAgentExtension;
+export const cloudflare = routineExecutionAgentExtension;
 ChickpeaRoutineExecution.durability = CHICKPEA_SUBMISSION_DURABILITY;
 ChickpeaRoutineExecution.initialData = v.custom<RoutineExecutionInitialData>((value) => {
   try {

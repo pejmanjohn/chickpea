@@ -145,7 +145,10 @@ interface BoundAccess {
  * the proxy reads instead of any process-wide setting. A hosted cell names
  * its installation, whose admission each request the proxy sends asks again.
  */
+type ScheduledTurn = import('../routines/engine-turn.ts').ScheduledTurn;
+
 interface ModelAccessCell {
+  readonly occurrence?: ScheduledTurn;
   readonly earlyRequest?: { id?: string };
   readonly engineModel?: string | undefined;
   readonly instanceId: string | undefined;
@@ -233,6 +236,7 @@ export type ModelRequestRecorder = (record: ModelRequestRecord, env: PlatformEnv
 const RECORD_BUDGET_MS = 2_000;
 
 const cells = new AsyncLocalStorage<ModelAccessCell>();
+export const scheduledEngineTurn = () => cells.getStore()?.occurrence;
 let resolver: ModelAccessResolver | undefined;
 let recorder: ModelRequestRecorder | undefined;
 
@@ -298,7 +302,7 @@ export function forbidsOrdinaryCredentials(
 
 /** What the trusted host knows about one attempt before its first model call. */
 export type AttemptModelAccess = { readonly runId?: string; readonly runKind?: RunKind } & (
-  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly earlyRequestId?: string; readonly agentId: string }
+  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly occurrence?: ScheduledTurn; readonly earlyRequestId?: string; readonly agentId: string }
   /** The grant persisted with the attempt's run. */
   | { readonly env: PlatformEnv | undefined; readonly grant: ModelAccessGrant; readonly agentId?: string }
   /** The run's model brings its own deployment credential (standalone lanes only). */
@@ -357,7 +361,7 @@ export function createModelAccessInterceptor(
     );
     const chatFee = cell.fees?.postChatFee();
     try {
-      return await runInCell(cell, next);
+      return await runInCell('occurrence' in attempt ? { ...cell, occurrence: attempt.occurrence } : cell, next);
     } finally {
       await chatFee;
     }

@@ -7,7 +7,7 @@ import {
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
 import { noteStoppedPrompt } from '../observability/prompt.ts';
-import { currentModelRequestPurpose } from '../config/model-access.ts';
+import { currentModelRequestPurpose, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { registerPiProvider } from '../config/pi-provider-registry.ts';
@@ -17,7 +17,7 @@ import type { EngineReport } from '../sandbox/native/engine-contract.ts';
 import { NATIVE_ENGINE_NAMES } from '../slack/message-format.ts';
 import { currentFlueObservationContext } from '../work/model-invocation.ts';
 import { openEngineTurn, type EngineTurn, type OpenEngineTurn } from './engine-turn.ts';
-import { CHICKPEA_SLACK_AGENT_NAME } from './names.ts';
+import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, CHICKPEA_SLACK_AGENT_NAME } from './names.ts';
 import { slackHarnessStream } from './slack-harness-stream.ts';
 import { agentObjectEnv, readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
 
@@ -153,7 +153,16 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
     const platformEnv = env();
     if (!nativeEnginesConfigured(platformEnv)) return next();
     // An operation nested in the turn's own shares its engine.
-    if (operation.type !== 'agent' || context.agentName !== CHICKPEA_SLACK_AGENT_NAME || turns.getStore()) return next();
+    if (operation.type !== 'agent' || turns.getStore()) return next();
+    if (context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME) {
+      const turn = scheduledEngineTurn();
+      if (!turn) return next();
+      if (context.instanceId !== turn.instanceId || context.submissionId !== turn.submissionId) throw new Error('Wrong occurrence.');
+      registerNativeEngineModel(turn.engine, turn.modelId);
+      try { return await withEngineTurn(turn, next); }
+      finally { await turn.close(); }
+    }
+    if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) return next();
     const observed = currentFlueObservationContext();
     const { instanceId, submissionId } = context;
     if (!observed?.target || !instanceId || !submissionId) return next();

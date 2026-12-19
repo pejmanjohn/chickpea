@@ -407,6 +407,8 @@ export interface CreateRoutineOccurrenceInput {
 }
 
 export interface RoutineAdmissionAttempt {
+  /** Projected by listAdmissions so a marked run can never fall back to workspace credentials. */
+  engine?: 1;
   occurrenceId: string;
   attempt: number;
   attemptId: string;
@@ -875,6 +877,7 @@ export class RoutineStateError extends Error {
 }
 
 export type RoutineRpcRequest =
+  | { kind: 'engine_prepare'; v: 1; input: PrepareRoutineAgentDispatchInput }
   | { kind: 'drain_engine_stops'; v: 1 }
   | import('./engine-report.ts').ReportRequest
   | import('./engine-execution.ts').ExecutionLookup
@@ -940,6 +943,7 @@ export type RoutineRpcRequest =
   | { kind: 'list_audit_events'; filter: AuditEventFilter };
 
 export type RoutineRpcResponse =
+  | { kind: 'engine_prepare'; v: 1; outcome: 'started' | 'superseded' }
   | { kind: 'engine_stops'; v: 1 }
   | import('./engine-report.ts').ReportReply
   | import('./engine-execution.ts').ExecutionReply

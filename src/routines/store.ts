@@ -474,6 +474,9 @@ export class RoutineStoreLogic {
         return { kind: 'run', run: this.resolveAdmission(request.input) };
       case 'begin_occurrence':
         return { kind: 'begin', outcome: this.beginOccurrence(request.input) };
+      case 'engine_prepare':
+        if (request.v !== 1) scheduleUnavailable();
+        return { kind: 'engine_prepare', v: 1, outcome: this.prepareAgentDispatch(request.input, true) };
       case 'prepare_agent_dispatch':
         return { kind: 'begin', outcome: this.prepareAgentDispatch(request.input) };
       case 'find_running_agent_dispatch':
@@ -2204,7 +2207,7 @@ export class RoutineStoreLogic {
     return JSON.parse(String(rows[0]!.flue_agent_envelope_json)) as RoutineAgentDispatchEnvelope;
   }
 
-  prepareAgentDispatch(input: PrepareRoutineAgentDispatchInput): 'started' | 'superseded' {
+  prepareAgentDispatch(input: PrepareRoutineAgentDispatchInput, requireEngine = false): 'started' | 'superseded' {
     validateAgentDispatchInput(input);
     return this.db.transaction(() => {
       const { run, engine } = this.dispatchRun(input.occurrenceId);
@@ -2215,11 +2218,15 @@ export class RoutineStoreLogic {
       if (admission.attemptId !== input.envelope.attemptId) {
         throw routineError('routine_admission_conflict', 'Routine attempt identity conflicts.');
       }
+      if (requireEngine && !engine) scheduleUnavailable();
       if (engine && (engine.stopPending || engine.agentId !== input.resolvedAgentId ||
           engine.runsAsMembershipId !== input.resolvedRunsAsMembershipId || input.envelope.schemaVersion !== 2 ||
           (input.envelope.initialData as RoutineExecutionInitialData | null)
             ?.runtimePlan?.runtimeModelRoute?.source !== 'native_engine')) return 'superseded';
       if (run.status === 'running') {
+        // Two observers may have built a fresh envelope with different start times.
+        // Only a reattachment reads the persisted winner and reuses its dispatch.
+        if (requireEngine) return 'superseded';
         if (sameJson(run.flueAgentEnvelope, input.envelope)) return 'started';
         throw routineError('routine_admission_conflict', 'Routine agent envelope conflicts.');
       }
@@ -2688,10 +2695,11 @@ export class RoutineStoreLogic {
   listAdmissions(occurrenceId: string): RoutineAdmissionAttempt[] {
     return this.db
       .all(
-        `SELECT * FROM routine_run_admissions WHERE occurrence_id = ? ORDER BY attempt`,
+        `SELECT a.*, r.engine_run_json IS NOT NULL AS marked FROM routine_run_admissions a
+         JOIN routine_runs r ON r.id = a.occurrence_id WHERE occurrence_id = ? ORDER BY attempt`,
         occurrenceId,
       )
-      .map((row) => rowToAdmission(row as unknown as AdmissionRow));
+      .map((row) => ({ ...rowToAdmission(row as unknown as AdmissionRow), ...(row.marked ? { engine: 1 as const } : {}) }));
   }
 
   private getRevision(routineId: string, version: number): RoutineRevision | undefined {

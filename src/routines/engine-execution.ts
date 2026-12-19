@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import * as v from 'valibot';
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../agents/names.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
@@ -9,11 +10,14 @@ import { occurrenceId } from '../sandbox/native/engine-config.ts';
 import type { OccurrenceTarget } from '../sandbox/native/engine-host.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import type { EngineRun, RoutineStoreLogic } from './store.ts';
+import type { RoutineAgentDispatchEnvelopeV2 } from './types.ts';
 
-export type ExecutionLookup = { kind: 'engine_execution'; v: 1; instanceId: string; submissionId: string };
+export type ExecutionLookup = { kind: 'engine_execution'; v: 1; instanceId: string; submissionId: string; withInput?: true };
 export type ExecutionReply = {
   kind: 'engine_execution';
   v: 1;
+  envelope?: RoutineAgentDispatchEnvelopeV2;
+  pending?: true;
   execution: (Omit<OccurrenceTarget, 'occurrenceId'> & { occurrenceId: string; attemptId: string }) | null;
 };
 
@@ -66,7 +70,15 @@ export function executionReply(store: RoutineStoreLogic, lookup: ExecutionLookup
   if (rows.length !== 1) return reply;
   const current = resolveOccurrence(store, { ...lookup, kind: 'occurrence',
     occurrenceId: String(rows[0]!.id), attemptId: String(rows[0]!.attempt) });
-  if (current && current !== 'stopped') reply.execution = { ...current.target, attemptId: current.admission.attemptId };
+  if (current && current !== 'stopped') {
+    reply.execution = { ...current.target, attemptId: current.admission.attemptId };
+    const envelope = current.run.flueAgentEnvelope;
+    if (lookup.withInput && envelope?.schemaVersion === 2) reply.envelope = envelope;
+  } else if (lookup.withInput && !current) {
+    const staged = runningEngine(store, String(rows[0]!.id));
+    if (staged?.target.submissionId === lookup.submissionId && !staged.run.flueAgentSettlement &&
+        ['attempting', 'unknown'].includes(staged.admission.status)) reply.pending = true;
+  }
   return reply;
 }
 
@@ -77,18 +89,29 @@ const executionShape = v.strictObject({
 });
 
 /** Negotiate once per dispatch. Every permit still needs a fresh, tagged answer. */
-export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: string, submissionId: string) {
+export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: string, submissionId: string, withInput = false) {
   try {
-    const response = await stub.routinesExecute({ kind: 'engine_execution', v: 1, instanceId, submissionId });
+    const read = () => stub.routinesExecute({ kind: 'engine_execution', v: 1, instanceId, submissionId,
+      ...(withInput ? { withInput: true } : {}) });
+    let response = await read();
+    // Flue can start the submission before dispatch returns its receipt to the host.
+    for (let ms = 25; withInput && ms <= 800 && response?.ok && response.value?.kind === 'engine_execution' &&
+        response.value.v === 1 && response.value.pending === true; ms *= 2) {
+      await delay(ms);
+      response = await read();
+    }
     if (response?.ok !== true || Object.keys(response).length !== 2 || response.value?.kind !== 'engine_execution' ||
-        response.value.v !== 1 || Object.keys(response.value).length !== 3) return;
+        response.value.v !== 1 || Object.keys(response.value).length !== (withInput ? 4 : 3)) return;
+    const envelope = response.value.envelope;
+    if (withInput && (envelope?.schemaVersion !== 2 || envelope.instanceId !== instanceId ||
+        envelope.attemptId !== response.value.execution?.attemptId || envelope.idempotencyKey !== envelope.attemptId)) return;
     const execution = response.value.execution;
     if (!v.is(executionShape, execution) || execution.instanceId !== instanceId || execution.submissionId !== submissionId) return;
     const target = { ...execution, occurrenceId: occurrenceId(execution.occurrenceId) };
     const subject: OccurrenceAuthority = { kind: 'occurrence', v: 1, instanceId, submissionId,
       occurrenceId: target.occurrenceId, attemptId: execution.attemptId };
     return {
-      target,
+      target, ...(envelope ? { envelope } : {}),
       async check(saved?: OccurrenceAuthority['saved'], editOperationIds?: string[]): Promise<EngineAuthorityDecision> {
         try {
           const result = await stub.engineAuthority({

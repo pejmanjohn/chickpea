@@ -1,0 +1,376 @@
+import assert from 'node:assert/strict';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
+import { resolveRoutineRuntimeAccess } from '../src/routines/runtime.ts';
+import { test } from 'node:test';
+import { init, instrument, useTool, type AgentInstanceHandle, type FlueExecutionInterceptor } from '@flue/runtime';
+import { start, sqlite } from '@flue/runtime/node';
+import * as v from 'valibot';
+import { ChickpeaRoutineExecution } from '../src/agents/routine-execution.ts';
+import { lookupAttemptModelAccess } from '../src/agents/model-access-lookup.ts';
+import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
+import { checkEngineAuthority, type OccurrenceAuthority } from '../src/config/engine-authority.ts';
+import { configureModelAccessResolver, createModelAccessInterceptor, observeModelAccess } from '../src/config/model-access.ts';
+import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
+import { presentationToolPolicyInterceptor, observePresentationToolPolicy } from '../src/slack/presentation-tool-policy.ts';
+import { observeResponseMetadata, responseMetadataInterceptor } from '../src/usage/response-metadata.ts';
+import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
+import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
+import { executeRoutineOccurrence } from '../src/routines/execution.ts';
+import { drainEngineStops } from '../src/routines/engine-stop.ts';
+import { engineReportReply } from '../src/routines/engine-report.ts';
+import { executionReply } from '../src/routines/engine-execution.ts';
+import type { RoutineRpcRequest } from '../src/routines/types.ts';
+import type { EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
+import { enroll, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { engineSandboxStandIn } from './helpers/engine-sandbox.ts';
+import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helpers/web-chat-lane.ts';
+
+const submit = { name: 'submit_routine_result', args: { outcome: 'succeeded', message: 'The total is 42.' } };
+const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
+const cases = [
+  'channel', 'direct Codex', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
+  'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
+  'lost delivery', 'old Agent', 'old state', 'plan refusal', 'request 33', '600 seconds',
+  'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
+  'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
+  'no op erase', 'edited during close', 'missing funding',
+] as const;
+
+for (const scenario of cases) {
+  test('scheduled engine - ' + scenario, async t => withLane(async lane => {
+    const direct = scenario === 'direct Codex';
+    const engine = direct ? 'codex' : 'claude-code';
+    const model = direct ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-5-5';
+    const { config, routines: store, usage } = lane.stores;
+    const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
+    const payer = lane.owner.membership.id;
+    const channelId = direct ? OWNER_DM : PUBLIC_CHANNEL;
+    const destination = direct ? { kind: 'direct_thread' as const, conversationId: channelId,
+      threadTs: '1787853827.722389', ownerMembershipId: payer } : undefined;
+    const at = Date.now();
+    const routineId = 'routine_funded';
+    const saved = await store.save({
+      actorId: OWNER, actorClass: 'member', workspaceId: TEAM, channelId, ...(destination ? { destination } : {}),
+      draft: {
+        action: 'create', routineId, definition: {
+          name: 'Hourly', description: '', taskText: 'Report the total. Remember the new total.',
+          triggerKind: 'schedule', scheduleInput: '0 * * * *',
+          scheduleJson: JSON.stringify({ version: 1, kind: 'cron', expression: '0 * * * *' }),
+          timezone: 'UTC', outputPolicy: 'post', authorityMode: direct ? 'live_direct_member_v1' : 'live_channel_v1',
+        }, nextRunAt: at, projectedDailyStarts: 24, reservations: [{ windowStart: at, count: 1 }],
+      }, idempotencyKey: 'create:fixture', sourceVisibility: direct ? 'private' : 'public',
+    }, 'system');
+    const digest = destination ? routineDestinationBindingDigest(routineId, TEAM, destination) : null;
+    const ref = await config.putAgentScheduleReference({
+      boundRoutineVersion: saved.authorityBindingVersion ?? saved.version, scheduleId: routineId, agentId: AGENT,
+      workspaceId: TEAM, channelId, destinationKind: direct ? 'direct_thread' : 'channel', destinationBindingDigest: digest,
+      createdByMembershipId: payer, runsAsMembershipId: payer, authorityReceiptId: 'receipt_fixture',
+      requiredConnectionAccountIds: [], state: 'active',
+    }, undefined, 'system');
+    const routine = digest ? await store.activateDirectRoutine({
+      routineId, expectedVersion: saved.version, expectedReferenceRevision: ref.revision, destinationBindingDigest: digest,
+    }, 'system') : saved;
+    const occurrenceId = 'run_funded';
+    const create = (runId = occurrenceId) => store.createOccurrence({
+      runId, idempotencyKey: 'run:' + runId, routineId, routineVersion: routine.version,
+      scheduledFor: runId === 'run_ordinary' ? at - 3600_000 : at, triggerSource: 'schedule', queuedAt: at, deadlineAt: at + 900_000,
+    });
+    if (scenario === 'guard and ordinary') await create('run_ordinary');
+    const sandbox = await engineSandboxStandIn(() => true);
+    t.after(() => sandbox.close());
+    const { seen } = sandbox;
+    const events: string[] = [];
+    const checks: OccurrenceAuthority[] = [];
+    const env = {
+      ...(scenario === 'guard and ordinary' ? {
+        BROWSERBASE_API_KEY: 'bb_test_not_a_key', BROWSERBASE_PROJECT_ID: 'project_test', EXA_API_KEY: 'exa_test_not_a_key',
+      } : {}),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, ownerMembershipId: payer, engine }]),
+      ENGINE: { idFromName: String, get: (name: string) => ({
+        async engineLink(call: EngineLinkCall) {
+          const kind = call.op === 'exchange' ? call.request.command.kind : call.op;
+          events.push(kind);
+          if (call.op === 'claim') {
+            assert.equal(call.attachBy, undefined);
+            assert.equal(call.request.job.expiresAt, state.routines.getRun(occurrenceId)!.startedAt! + 600_000);
+          }
+          if (scenario === '600 seconds' && kind === 'permit') seen.elapsed = 600_000;
+          const result = await sandbox.forTurn(name).engineLink(call);
+          if (call.op === 'claim' && !call.replaces && (scenario === 'file continuation' || scenario === 'memory replacement')) {
+            seen.script = { calls: [...scenario === 'file continuation' ? [{ name: 'complete_file_delivery', args: { files: [] } }] : [], submit], reply: '' };
+          }
+          if (scenario === kind || (scenario === 'no op erase' && kind === 'erase')) throw new Error('lost ' + kind);
+          if (scenario === 'edited during close' && kind === 'erase') change();
+          return result;
+        },
+      }) },
+      FLUE_CHICKPEA_ROUTINE_EXECUTION_V2_AGENT: { idFromName: String, get: () => ({
+        async chickpeaRoutineEngine() { events.push('capability'); return scenario === 'old Agent' ? undefined : 1; },
+      }) },
+      TAG_STATE: { getByName: () => ({
+        async routinesExecute(request: RoutineRpcRequest) {
+          events.push(request.kind);
+          if (scenario === 'old state') return { ok: true, value: undefined };
+          if (request.kind === 'engine_execution') return { ok: true, value: executionReply(state.routines, scenario === 'old lookup'
+            ? { kind: request.kind, v: 1, instanceId: request.instanceId, submissionId: request.submissionId } : request) };
+          if (request.kind === 'engine_report') return { ok: true, value: await engineReportReply(state.routines, env, request) };
+          return { ok: true, value: state.routines.execute(request as never) };
+        },
+        async engineAuthority(request: OccurrenceAuthority) {
+          checks.push(structuredClone(request));
+          return { ok: true, value: { kind: 'occurrence', v: 1, decision: checkEngineAuthority(state, request, env) } };
+        },
+      }) },
+    };
+    useOfflineEngineLaneForTests(env);
+    const unexpected = async () => { events.push('workspace'); throw new Error('Workspace key touched'); };
+    configureModelAccessResolver({ resolve: unexpected } as never);
+    const ordinary: string[] = [];
+    if (scenario === 'guard and ordinary') {
+      const faux = fauxProvider({ models: [{ id: 'ordinary' }] });
+      faux.setResponses([ctx => {
+        ordinary.push(...getCurrentTools(ctx.messages).map(t => t.name));
+        return fauxAssistantMessage([fauxToolCall(submit.name, { outcome: 'no_op', message: '' })], { stopReason: 'toolUse' });
+      }]);
+      const runtime = await start({ agents: [ChickpeaRoutineExecution], providers: [faux.provider], db: sqlite() });
+      const release = [createModelAccessInterceptor({ lookup: ctx => lookupAttemptModelAccess(ctx, async () => env),
+        installationGrants: unexpected }), createNativeEngineInterceptor({ env: () => env })].map(interceptor =>
+        instrument({ interceptor, observe() {}, dispose() {} }));
+      try {
+        const id = 'run_ordinary';
+        const admission = await store.startAdmissionAttempt({ occurrenceId: id, owner: 'ordinary', invokeStartedAt: at, leaseUntil: at + 30_000 });
+        let handle: AgentInstanceHandle;
+        await executeRoutineOccurrence({ env, store, occurrenceId: id, attempt: admission.attempt }, {
+          resolveAccess: async (...args) => {
+            const access = await resolveRoutineRuntimeAccess(...args);
+            return { ...access, config: { ...access.config, model: 'faux/ordinary' } };
+          },
+          resolveModel: async () => ({ model: 'faux/ordinary' }), resolveCredential: async () => null,
+          handle: { id, async dispatch(req) {
+            handle = init(ChickpeaRoutineExecution, { id: state.routines.getRun(id)!.flueAgentEnvelope!.instanceId });
+            return handle.dispatch(req);
+          }, async read(receipt, opts) { return handle.read(receipt, opts); }, async abort() { await handle.abort(); } },
+        });
+        assert.deepEqual(events, []);
+        assert.equal(state.routines.getRun(id)!.status, 'no_op');
+      } finally {
+        await runtime.stop();
+        for (const stop of release) await stop();
+      }
+    }
+    await create();
+    await enroll(config, AGENT, model, engine);
+    if (scenario === 'memory replacement') {
+      await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'Previously 37.', expectedRevision: 0 }, 'system');
+    }
+    assert.equal((await store.getRoutine(routineId))!.state, 'paused');
+    await assert.rejects(() => create('run_refused'), /schedule|available/i);
+    assert.equal(state.routines.getRun('run_refused'), undefined);
+    // Only this fixture mints the new marker. Production still holds this schedule.
+    lane.db.run("UPDATE routines SET state='active', paused_reason=NULL WHERE id=?", routineId);
+    lane.db.run('UPDATE routine_runs SET status=\'queued\', finished_at=NULL, engine_run_json=? WHERE id=?',
+      JSON.stringify({ v: 1, agentId: AGENT, runsAsMembershipId: payer }), occurrenceId);
+    const { attempt } = await store.startAdmissionAttempt({
+      occurrenceId, owner: 'heartbeat', invokeStartedAt: at, leaseUntil: at + 30_000,
+    });
+    if (scenario === 'missing funding') lane.db.run('DELETE FROM config_agent_funding WHERE agent_id=?', AGENT);
+    const original = state.config.getAgent(AGENT);
+    const change = () => state.config.updateAgent(AGENT, { description: 'Counts items' }, original.revision,
+      { kind: 'creator', membershipId: payer });
+    // Configuration writes are message-only. Exercise the matching receipt path without adding a production tool.
+    function Agent(input: { id: string }) {
+      if (scenario === 'own edit') useTool({
+        name: 'apply_workspace_changes', description: 'Fixture', input: v.strictObject({}), output: v.string(),
+        run() {
+          const changed = change();
+          t.mock.method(state.management, 'getRequest', (id: string) => id === 'edit' && ({
+            actorMembershipId: payer, status: 'completed', operations: [
+              { kind: 'update_agent', agentId: AGENT, itemId: 'a', expectedRevision: original.revision },
+            ], result: { outcomes: [{ itemId: 'a', disposition: 'applied',
+              changed: [{ kind: 'agent', id: AGENT, revision: changed.revision }] }] },
+          }));
+          return { output: JSON.stringify({ ok: true, result: { operationId: 'edit' } }) };
+        },
+      });
+      return ChickpeaRoutineExecution(input);
+    }
+    Object.assign(Agent, ChickpeaRoutineExecution);
+    const runtime = await start({ agents: [Agent], providers: [], db: sqlite() });
+    let handle: AgentInstanceHandle;
+    const tool: FlueExecutionInterceptor = async (op, _context, next) => {
+      if (op.type === 'tool' && op.toolName === 'inspect_memory') {
+        events.push('inspect');
+        if (scenario === 'unrelated edit') change();
+        if (scenario.endsWith('during tool')) {
+          await store.control({ routineId, action: scenario === 'Disable during tool' ? 'disable' : 'pause', expectedVersion: state.routines.getRoutine(routineId)!.version, idempotencyKey: 'pause',
+            actorId: OWNER, actorClass: 'member' }, { kind: 'creator', membershipId: payer });
+        }
+      }
+      return next();
+    };
+    const hooks: [FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?][] = [
+      [responseMetadataInterceptor, observeResponseMetadata], [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
+      [presentationToolPolicyInterceptor, observePresentationToolPolicy],
+      [createModelAccessInterceptor({ lookup: ctx => lookupAttemptModelAccess(ctx, async () => env),
+        installationGrants: unexpected }), observeModelAccess],
+      [createNativeEngineInterceptor({ env: () => env })], [tool],
+    ];
+    const dispose = hooks.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
+    seen.mode = 'script';
+    seen.limit = scenario === 'plan refusal';
+    const before = scenario === 'own edit' ? [{ name: 'apply_workspace_changes', args: {} }]
+      : scenario === 'request 33' ? Array.from({ length: 32 }, () => inspect)
+      : scenario === 'memory replacement' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 1, body: '42' } }]
+      : scenario === 'memory save' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 0, body: '42' } }]
+      : scenario === 'file correction' || scenario === 'file continuation' ? [{ name: 'write', args: { path: 'scratch.txt', content: 'scratch' } }]
+      : ['channel', 'unrelated edit', 'Pause during tool', 'Disable during tool'].includes(scenario) ? [inspect] : [];
+    const last = scenario.startsWith('no op') ? { name: submit.name, args: { outcome: 'no_op', message: '' } } : submit;
+    seen.script = { calls: scenario === 'plain text' ? [] : scenario === 'file continuation' ? before : [...before, last,
+      ...scenario === 'file correction' ? [{ name: 'complete_file_delivery', args: { files: [] } }, submit] : []],
+      reply: 'Never deliver plain text.' };
+    const input = { env, store, occurrenceId, attempt };
+    const run = () => state.routines.getRun(occurrenceId)!;
+    const posts = () => lane.wire().filter(entry => entry.method === 'chat.postMessage');
+    const proxy: AgentInstanceHandle = {
+      id: 'fixture',
+      async dispatch(req) {
+        events.push('dispatch');
+        handle = init(Agent, { id: run().flueAgentEnvelope!.instanceId });
+        const copy = structuredClone(req) as typeof req & {
+          message: { body: string; attributes: Record<string, string>; tagName?: string };
+          initialData: { requestedModel: string };
+        };
+        if (scenario === 'malformed signal') copy.message.tagName = 'slack_message';
+        if (scenario === 'changed task') copy.message.body = 'Unrelated task\n' + copy.message.body;
+        if (scenario === 'changed principal') copy.message.attributes.namedPeople = 'UOTHER';
+        if (scenario === 'changed plan') copy.initialData.requestedModel = 'other/model';
+        const receipt = await handle.dispatch(copy);
+        if (scenario === 'lost dispatch' && events.filter(x => x === 'dispatch').length === 1) throw new Error('lost');
+        if (scenario === 'receipt race') await new Promise(resolve => setTimeout(resolve, 100));
+        return receipt;
+      },
+      async read(receipt, opts) { return handle.read(receipt, opts); },
+      async abort() { await handle.abort(); },
+    };
+    const execute = () => executeRoutineOccurrence(input, {
+      handle: proxy, usageRecordingEnabled: true, resolveModel: unexpected, resolveCredential: unexpected,
+      resolveWorkspaceDecision: unexpected, modelRoleReader: new Proxy(config, { get: () => unexpected }),
+    });
+    try {
+      if (scenario === 'missing receipt') t.mock.method(store, 'recordAgentReceipt', async () => ({}));
+      if (scenario === 'lost delivery') {
+        const write = store.recordAgentSettlement.bind(store);
+        const mock = t.mock.method(store, 'recordAgentSettlement', async (...args: Parameters<typeof write>) => {
+          await write(...args);
+          throw new Error('lost checkpoint response');
+        });
+        await assert.rejects(execute, /lost checkpoint response/);
+        mock.mock.restore();
+      }
+      if (scenario === 'lost dispatch') assert.equal(await execute(), 'resumable');
+      if (scenario.endsWith('during tool')) {
+        await execute().catch(() => {});
+        await drainEngineStops(state.routines, env, () => handle.abort());
+      } else if (scenario === 'duplicate observer') {
+        const outcomes = await Promise.all([execute(), execute()]);
+        assert.ok(outcomes.includes('completed'));
+      } else await execute();
+      assert.ok(!events.includes('workspace'), events.join(' '));
+      if (scenario === 'missing funding') {
+        assert.equal(run().status, 'failed');
+        assert.ok(!events.includes('dispatch'));
+        return;
+      }
+      if (scenario === 'old Agent' || scenario === 'old state') {
+        assert.ok(events.includes(scenario === 'old Agent' ? 'capability' : 'engine_prepare'));
+        assert.ok(!events.includes('dispatch'));
+        assert.equal(seen.spends, 0);
+        assert.equal(run().status, 'failed');
+        return;
+      }
+      assert.ok(events.includes('dispatch'), events.join(' '));
+      if (scenario.startsWith('changed ') || ['missing receipt', 'old lookup', 'malformed signal'].includes(scenario)) {
+        assert.ok(events.includes('engine_execution'), events.join(' ') + ' ' + run().status);
+        assert.equal(seen.spends, 0);
+        assert.equal(run().status, 'failed');
+        return;
+      }
+      if (scenario === '600 seconds') {
+        assert.ok(events.includes('permit'));
+        assert.equal(seen.spends, 0);
+        assert.equal(run().status, 'failed');
+        return;
+      }
+      assert.ok(seen.spends, events.join(' '));
+      if (scenario.endsWith('during tool')) {
+        assert.ok(events.includes('inspect'));
+        assert.equal(run().status, 'skipped');
+        assert.equal(seen.spends, 1);
+        assert.equal(posts().length, 0);
+        return;
+      }
+      if (scenario === 'request 33' || scenario === 'unrelated edit' || scenario === 'plain text' || scenario === 'edited during close') {
+        assert.equal(seen.spends, scenario === 'request 33' ? 32 : 1);
+        assert.equal(run().status, 'failed');
+        assert.doesNotMatch(JSON.stringify(posts()), /Never deliver|total is 42/);
+        return;
+      }
+      if (scenario === 'plan refusal') {
+        assert.equal(run().failureClass, 'spend_limited');
+        await execute();
+        assert.equal(posts().length, 1);
+        assert.match(JSON.stringify(posts()), /this workspace is out of usage\. It runs again on schedule once usage is added\./);
+        return;
+      }
+      if (['stop', 'erase', 'release', 'no op erase'].includes(scenario)) {
+        assert.equal(seen.spends, 1);
+        assert.equal(run().failureClass, 'internal_error');
+        assert.equal(run().status, 'failed');
+        assert.equal(run().flueAgentSettlement?.outcome, 'failed');
+        assert.equal(posts().length, 0);
+        return;
+      }
+      assert.equal(run().status, scenario === 'no op' ? 'no_op' : 'succeeded', JSON.stringify(run().flueAgentSettlement));
+      assert.equal(posts().length, scenario === 'no op' ? 0 : 1);
+      if (posts().length) {
+        assert.equal(posts()[0]!.body.channel, channelId);
+        if (direct) assert.equal(posts()[0]!.body.thread_ts, destination!.threadTs);
+        assert.match(JSON.stringify(posts()), /The total is 42/);
+      }
+      if (scenario === 'memory save') assert.equal(state.memory.getAgentMemory(AGENT).body, '42');
+      if (scenario === 'own edit') assert.deepEqual(checks.at(-1)?.editOperationIds, ['edit']);
+      if (scenario === 'channel') {
+        const report = seen.launches[0]!.report();
+        assert.match(report.stdin, /<signal type="schedule".*\n.*unattended/s);
+        assert.match(report.stdin, /Report the total/);
+        assert.equal(report.env.CLAUDE_CODE_OAUTH_TOKEN, seen.launches[0]!.placeholder);
+        for (const tool of ['inspect_memory', 'update_agent_memory', 'read_slack_canvas', 'recover_image', submit.name]) {
+          assert.ok(report.listed.includes(tool), tool);
+        }
+        assert.ok(!report.listed.some(name => /^(workspace_|generate_image|stream_answer|apply_workspace_changes)/.test(name)));
+      }
+      if (scenario === 'guard and ordinary') {
+        const listed = seen.launches[0]!.report().listed.map(name => name.replace(/^cp_\d+_/, ''));
+        assert.ok(ordinary.includes('browser_look') && ordinary.includes('browser_snapshot'));
+        assert.deepEqual(listed.sort(), [...ordinary.filter(name => name !== 'browser_look'), 'recover_image'].sort());
+      }
+      if (scenario === 'memory replacement') {
+        assert.match(seen.launches[0]!.report().stdin, /Previously 37/);
+        assert.doesNotMatch(JSON.stringify(seen.launches[1]!.report().resume), /Previously 37/);
+      }
+      assert.equal(seen.spends, scenario === 'file correction' || scenario === 'file continuation' ? 4 : before.length + 1);
+      assert.equal(seen.launches.length, scenario === 'memory replacement' || scenario === 'file continuation' ? 2 : 1);
+      assert.deepEqual(seen.link.slice(-3), ['stop', 'erase', 'release']);
+      const detail = (await usage.getOperation(occurrenceId))!;
+      assert.equal(detail.measurements.length, 1);
+      assert.equal(detail.measurements[0]!.providerRoute, engine);
+      assert.equal(detail.operation.credentialRefId, null);
+      assert.equal(detail.operation.requesterMembershipId, payer);
+      assert.equal(await execute(), 'superseded');
+    } finally {
+      await runtime.stop();
+      for (const stop of dispose) await stop();
+      useOfflineEngineLaneForTests(undefined);
+    }
+  }));
+}

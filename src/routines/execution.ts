@@ -406,6 +406,9 @@ async function executeObservedOccurrence(
           'The routine occurrence exceeded its execution deadline.',
         );
       }
+      if (runtimePlan.runtimeModelRoute?.source === 'native_engine') {
+        await (await import('./engine-dispatch.ts')).requireRoutineEngine(input.env, prepared.envelope.instanceId);
+      }
       let admitted: DispatchReceipt;
       try {
         admitted = await handle.dispatch({
@@ -499,6 +502,10 @@ async function executeObservedOccurrence(
       await (await import('./engine-report.ts')).occurrencePlanLimited(input.env, {
         occurrenceId: prepared.run.id, attemptId: prepared.envelope.attemptId, submissionId: receipt.submissionId,
       });
+    if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && error instanceof AgentRunError &&
+        (error.cause as { type?: unknown } | undefined)?.type === 'routine_engine_close') {
+      error = new RoutineRuntimeError('internal_error', 'The routine could not complete safely.');
+    }
     failureCause = runtimeFailure(error, false, limited).failureClass;
     // A model request the installation's admission refused, or the deployment
     // keyring not loading, ended the attempt: not the routine's failure.
@@ -596,6 +603,8 @@ async function prepareExecution(
   const frozenInitialData = input.run.flueAgentEnvelope
     ? executionInitialData(input.run.flueAgentEnvelope)
     : undefined;
+  const native = access.engine?.resolvedModel;
+  if (input.admission.engine && !frozenInitialData && !native) throw new Error('Engine funding unavailable.');
   const runtimeModel = frozenInitialData
     ? {
         model: frozenInitialData.runtimePlan.runtimeModel ?? frozenInitialData.runtimePlan.model,
@@ -603,14 +612,15 @@ async function prepareExecution(
           ? { providerAuthRoute: input.run.providerAuthRoute }
           : {}),
       }
-    : await resolveModel(access.config.agentId, access.config.model, {
+    : native ? { model: native.runtimeModel } : await resolveModel(access.config.agentId, access.config.model, {
         settings: settingsStore,
         env: input.env,
       });
   const runtimeModelRoute = frozenInitialData
     ? frozenInitialData.runtimePlan.runtimeModelRoute
-    : freezeRuntimeModelRoute(access.config.model, runtimeModel.providerAuthRoute, input.env);
+    : native?.runtimeModelRoute ?? freezeRuntimeModelRoute(access.config.model, runtimeModel.providerAuthRoute, input.env);
   const engine = runtimeModelRoute?.source === 'native_engine' ? runtimeModelRoute.engine : undefined;
+  if (input.admission.engine && !engine) throw new Error('Expected an engine dispatch.');
   const modelCredential = engine ? null : access.config.modelCredential ?? await (
     dependencies.resolveCredential ?? resolveModelCredentialAttribution
   )(
@@ -658,7 +668,7 @@ async function prepareExecution(
       // image role its workspace or per-Agent override resolves to.
       roles: dependencies.modelRoleReader ?? getConfigStore(input.env),
       resolveModel,
-      decideCodingWorkspace: dependencies.codingWorkspaceConfigured
+      decideCodingWorkspace: access.engine?.decideCodingWorkspace ?? (dependencies.codingWorkspaceConfigured
         ? async () => {
             const configured = await dependencies.codingWorkspaceConfigured!(access.config, input.env);
             const installed = (dependencies.sandboxInstalled ?? sandboxBindingInstalled)(input.env);
@@ -671,7 +681,7 @@ async function prepareExecution(
             access.config,
             input.env,
             settingsStore,
-          ),
+          )),
     });
     const installation = installationOwnershipOf(input.env);
     envelope = createEnvelope({
@@ -693,7 +703,7 @@ async function prepareExecution(
   // the coding workspace themselves, and the Agent releases it when its run
   // settles, so this relay prepares and releases nothing.
   executionInitialData(envelope);
-  const started = await input.store.prepareAgentDispatch({
+  const dispatch = {
     occurrenceId: input.run.id,
     attempt: input.attempt,
     startedAt,
@@ -705,7 +715,10 @@ async function prepareExecution(
     model: access.config.model,
     ...(runtimeModel.providerAuthRoute ? { providerAuthRoute: runtimeModel.providerAuthRoute } : {}),
     traceId: input.run.id,
-  });
+  };
+  const started = engine && !frozenInitialData
+    ? await (await import('./engine-dispatch.ts')).prepareEngineDispatch(input.env, dispatch)
+    : await input.store.prepareAgentDispatch(dispatch);
   if (started === 'superseded') throw new RoutineSupersededError();
   const run = await input.store.getRun(input.run.id);
   if (!run) throw new Error('Routine occurrence was not readable after admission.');
@@ -1099,7 +1112,10 @@ async function finalizeSettlement(
     usageCompleteness: settlement.usage?.completeness ?? 'not_reported',
   });
   captureScheduledRun(prepared, 'failed');
-  await recovery.deliverOneNotice(noticeInput(prepared), withCreditedBack(settlement.publicError, creditedBack));
+  if (settlement.failureClass !== 'internal_error' ||
+      executionInitialData(prepared.envelope).runtimePlan.runtimeModelRoute?.source !== 'native_engine') {
+    await recovery.deliverOneNotice(noticeInput(prepared), withCreditedBack(settlement.publicError, creditedBack));
+  }
   await recovery.reportOperatorIncident(prepared.store, prepared.run.id, 'execution', at);
   return 'completed';
 }

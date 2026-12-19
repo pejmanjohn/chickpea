@@ -138,16 +138,28 @@ export const installationAgentExtension = {
  * every connector's detail when it starts. A failure leaves the render to
  * fail its run, as a failed start would.
  */
+function creationPlanAgentObject(Base: AgentObjectClass): AgentObjectClass {
+  const Installation = installationAgentObject(Base) as new (...args: never[]) => {
+    onStart?(props?: unknown): unknown;
+  };
+  return class CreationPlanAgentObject extends Installation {
+    async onStart(props?: unknown): Promise<unknown> {
+      await preloadAllConnectorDetails().catch(() => undefined);
+      return super.onStart?.(props);
+    }
+  };
+}
+
 export const creationPlanAgentExtension = {
+  base: creationPlanAgentObject,
+  [FLUE_CLOUDFLARE_EXTENSION_BRAND]: true as const,
+};
+
+export const routineExecutionAgentExtension = {
   base: (Base: AgentObjectClass): AgentObjectClass => {
-    const Installation = installationAgentObject(Base) as new (...args: never[]) => {
-      onStart?(props?: unknown): unknown;
-    };
-    return class CreationPlanAgentObject extends Installation {
-      async onStart(props?: unknown): Promise<unknown> {
-        await preloadAllConnectorDetails().catch(() => undefined);
-        return super.onStart?.(props);
-      }
+    const Creation = creationPlanAgentObject(Base);
+    return class RoutineAgentObject extends Creation {
+      async chickpeaRoutineEngine(): Promise<1> { return 1; }
     };
   },
   [FLUE_CLOUDFLARE_EXTENSION_BRAND]: true as const,
