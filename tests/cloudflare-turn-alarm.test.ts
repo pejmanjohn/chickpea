@@ -16,6 +16,7 @@ import {
   turnJobRunSpeaker,
 } from '../src/slack/installation-execution.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
+import { permitsQueuedTurn } from '../src/slack/turn-payer.ts';
 import { removeEndedReceipts } from '../src/slack/turn-executor.ts';
 import {
   startRelayAlarmMetrics,
@@ -64,7 +65,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 
 // What the transplanted turn executor imports for stop records.
 const stopGlobals = {
-  isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
+  isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts, permitsQueuedTurn,
   webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable, webWaitOpen, WebTurnUnstaged,
   isWebTurnRefusal, logWebTurnRefused, isWebConversationId,
 };

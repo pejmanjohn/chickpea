@@ -15,6 +15,7 @@ import type { UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import { promisify } from '../src/state/async-facade.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { WebChatStoreLogic } from '../src/web-chat/store.ts';
+import { withWorld } from './helpers/web-chat-world.ts';
 import { type AdmissionFixture, dmTurn, withAdmissionFixture } from './helpers/admission-fixture.ts';
 
 /** The live web conversation each test runs in; the binding answers only a live generation. */
@@ -212,6 +213,29 @@ test('a thread in a web conversation is not handed to a created Agent', async ()
     await assert.rejects(handoff(WEB_CHANNEL), /web conversation thread is not handed/);
     assert.equal(await stores.config.getAgentThreadRoute('T1', WEB_CHANNEL, '6470.000100'), undefined);
     assert.equal((await handoff('D1')).assignment.agentId, 'agent_support', 'a Slack DM thread is handed over as before');
+  });
+});
+
+test('a web send from someone other than the engine payer is refused before any job, engine call or spend', async (t) => {
+  await withWorld(async (world) => {
+    await world.stores.config.updateAgent('agent_support', { model: 'anthropic/claude-sonnet-4-6' });
+    const get = t.mock.fn(() => { throw new Error('Unexpected engine RPC'); });
+    const requests = t.mock.method(world.stores.usage, 'recordModelRequest');
+    const platformEnv = {
+      ENGINE: { idFromName: (name: string) => name, get },
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([
+        { agentId: 'agent_support', engine: 'claude-code', ownerMembershipId: 'another_member' },
+      ]),
+    };
+    assert.deepEqual(await world.send('foreign', 'Hello there.', { platformEnv }), { outcome: 'not_admitted' });
+    assert.equal(world.count('turn_jobs'), 0);
+    assert.deepEqual(world.enqueued, []);
+    assert.equal(get.mock.callCount(), 0);
+    assert.equal(requests.mock.callCount(), 0);
+    platformEnv.CHICKPEA_NATIVE_ENGINES = JSON.stringify([
+      { agentId: 'agent_support', engine: 'claude-code', ownerMembershipId: world.membershipId },
+    ]);
+    assert.equal((await world.send('owner', 'Hello there.', { platformEnv })).outcome, 'accepted');
   });
 });
 

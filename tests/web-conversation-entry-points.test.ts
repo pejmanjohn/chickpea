@@ -15,7 +15,7 @@ import {
 import { ManagementStoreLogic } from '../src/management/store.ts';
 import { ManagementError } from '../src/management/types.ts';
 import type { SlackCanonicalAdmissionInput } from '../src/slack/claim-store.ts';
-import { oauthResumeTurnJobId } from '../src/slack/turn-jobs.ts';
+import { TurnJobStoreLogic, oauthResumeTurnJobId } from '../src/slack/turn-jobs.ts';
 import { resumeWebTurnAfterOAuth } from '../src/web-chat/admission.ts';
 import { type World, withWorld } from './helpers/web-chat-world.ts';
 
@@ -140,6 +140,7 @@ function carriesCoordinate(node: ts.Node, file: string, depth = 3, seen = new Se
 /** The candidates that refuse a web conversation, by the entry that proves it. */
 const CHECKED: Readonly<Record<string, string>> = {
   'SlackStateStore.admitCanonical': 'admitCanonical', 'SlackStateLogic.admitCanonical': 'admitCanonical',
+  'TurnJobStoreLogic.permitsPaidJob': 'paid web job',
   'SlackStateStore.admitEdit': 'admitEdit', 'SlackStateLogic.admitEdit': 'admitEdit',
   'SlackStateStore.enqueueTurn': 'enqueueTurn', 'TurnJobStoreLogic.enqueue': 'enqueueTurn',
   'SlackStateStore.steerTurn': 'steerTurn', 'TurnJobStoreLogic.steer': 'steerTurn',
@@ -212,6 +213,18 @@ const ENTRY_POINTS: ReadonlyArray<{ entry: string; refuses(world: World, work: W
     entry: 'admitCanonical',
     refuses: async ({ stores }, { canonical }) => {
       await assert.rejects(stores.slackState.admitCanonical(canonical), refusedEntry);
+    },
+  },
+  {
+    entry: 'paid web job',
+    refuses: async ({ stores, db, membershipId }, { canonical, queued }) => {
+      // Slack rejects the coordinate before payer verification. Web admission can queue
+      // its own turn, but the read-only payer check still requires that person's membership.
+      await assert.rejects(stores.slackState.admitCanonical(canonical), refusedEntry);
+      const jobs = new TurnJobStoreLogic(db);
+      const agentId = queued.assignment.agentId;
+      assert.equal(jobs.permitsPaidJob(queued, { agentId, ownerMembershipId: 'another_member' }), false);
+      assert.equal(jobs.permitsPaidJob(queued, { agentId, ownerMembershipId: membershipId }), true);
     },
   },
   {

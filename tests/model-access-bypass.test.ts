@@ -58,6 +58,11 @@ const ALLOWED = new Map<string, string>([
   ['src/openai-subscription/provider.ts', SUBSCRIPTION_LANE],
   ['src/openai-subscription/images-client.ts', SUBSCRIPTION_LANE],
   ['src/chatgpt-plan/protocol.ts', CHATGPT_PLAN_LANE],
+  ['src/sandbox/native/codex-driver.ts',
+    'Disabled Codex driver configures the CLI with the ChatGPT subscription URL and a placeholder token. It reads no model key.'],
+  ['src/sandbox/native/codex-outbound.ts',
+    'Disabled Codex policy rebuilds only a CLI POST to /codex/responses matching the placeholder, model, effort and tools ' +
+    'with the owner’s ChatGPT subscription credential. It performs no fetch.'],
   ['src/sandbox/native/engine-outbound.ts',
     'Native engine lane: sends a granted Claude Code request with its owner\'s subscription token, not a model key, ' +
     'so it is never funded by credits; only a standalone deployment that sets the engine variable and token reaches it.'],
