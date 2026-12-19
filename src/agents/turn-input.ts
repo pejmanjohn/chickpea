@@ -411,14 +411,9 @@ export const slackThreadCloudflareExtension = {
     class ChickpeaSlackThreadObject extends (
       installationAgentObject(Base) as new (...args: never[]) => AgentObjectInstance
     ) {
-      /**
-       * Host RPC: activate the object once its turn's plan froze, so the
-       * staging that follows finds it in memory. It writes nothing beyond the
-       * schema every activation's constructor ensures, and runs no start: the
-       * Agents SDK starts an object for a request, an alarm, or naming it,
-       * never for an RPC like this one.
-       */
+      /** Prime code before staging. Only SDK constructor schema setup can write on activation. */
       async chickpeaWake(sentAt?: unknown, turnJobId?: unknown): Promise<void> {
+        void import('./wake-imports.ts').then(m => m.primeAgent(!!this.env?.CHICKPEA_NATIVE_ENGINES)).catch(() => undefined);
         reportAgentObjectCall(this, 'wake', {
           sentAt: typeof sentAt === 'number' ? sentAt : undefined,
           turnJobId: typeof turnJobId === 'string' ? turnJobId : undefined,

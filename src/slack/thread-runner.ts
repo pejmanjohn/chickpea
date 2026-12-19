@@ -234,15 +234,11 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     return this.presentations;
   }
 
-  /**
-   * The state store's wake at a delivery's receipt: it activates this runner
-   * while the turn is admitted, so the hand-off finds it in memory. It only
-   * reports the activation and keeps the send time for that hand-off's lead;
-   * it writes nothing, and runs no job or alarm.
-   */
+  /** Prime code and record the receipt lead without running a job or writing storage. */
   async wake(sentAt: number, turnJobId?: string): Promise<void> {
     this.boot.call('wake', { sentAt, turnJobId });
     this.wokenAt = sentAt;
+    void import('./wake-imports.ts').then(m => m.primeRunner(!!(this.env as PlatformEnv)?.CHICKPEA_NATIVE_ENGINES)).catch(() => undefined);
   }
 
   async admit(job: ThreadRunnerJob): Promise<{ admitted: boolean; refused?: string }> {
