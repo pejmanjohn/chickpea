@@ -1,5 +1,6 @@
 import { clearFunding, scheduleKit } from './helpers/funded-schedule.ts';
-import { AGENT } from './helpers/agent-recipe-setup.ts';
+import { AGENT, CREATOR, recipeAgent } from './helpers/agent-recipe-setup.ts';
+import { reassignDirectRoutineAgent } from '../src/routines/agent-authority.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -576,7 +577,11 @@ test('direct routines require the exact Agent reference and respect the editor o
     await enroll(config, owner);
     const paused = (await store.getRoutine(saved.id))!;
     assert.equal(paused.state, 'paused');
-    const deletion = { action: 'delete' as const, routineId: saved.id, expectedVersion: paused.version };
+    const disabled = await store.control({
+      ...actor, routineId: saved.id, expectedVersion: paused.version, action: 'disable', idempotencyKey: 'routine:funding:disable',
+    }, editor);
+    await verify();
+    const deletion = { action: 'delete' as const, routineId: saved.id, expectedVersion: disabled.version };
     const tokenHash = hashRoutineValue('delete-funding');
     const previewHash = hashRoutineValue(JSON.stringify(deletion));
     await store.putConfirmation({ ...actor, confirmationId: 'rconfirm_funding', tokenHash, previewHash, draft: deletion });
@@ -708,7 +713,7 @@ test('direct routines require the exact Agent reference and respect the editor o
     }), accepted);
 
     const resumed = await store.control({
-      ...actor, routineId: active.id, action: 'resume', expectedVersion: active.version,
+      ...actor, routineId: active.id, action: 'resume', expectedVersion: (await store.getRoutine(active.id))!.version,
       idempotencyKey: 'routine:direct:resume',
     }, editor);
     const noticeRun = await store.createOccurrence({
@@ -2017,7 +2022,7 @@ test('a legacy active schedule cannot insert a manual occurrence on engine or un
   }
 });
 
-test('the released schedule reader keeps an unknown pause through a takeover and a due scan', async t => {
+test('a stored hold falls outside the released authority and due predicates', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.add();
@@ -2049,9 +2054,12 @@ test('a legacy Channel save followed by a refused bind leaves no live work, even
   for (let retry = 0; retry < 2; retry++) await assert.rejects(bind, /not available/);
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
   assert.equal(await f.config.getAgentScheduleReference(draft.routineId), undefined);
-  assert.equal((await f.routines.getRoutine(draft.routineId))?.state, 'paused');
+  const held = (await f.routines.getRoutine(draft.routineId))!;
+  assert.equal(held.state, 'paused');
+  assert.equal(held.version, 2);
+  assert.equal((await f.routines.listAuditEvents({ eventType: 'routine.auto_paused' })).length, 1);
   await assert.rejects(f.routines.control({
-    ...f.actor, routineId: draft.routineId, action: 'resume', expectedVersion: 1, idempotencyKey: 'legacy:resume',
+    ...f.actor, routineId: draft.routineId, action: 'resume', expectedVersion: held.version, idempotencyKey: 'legacy:resume',
   }, 'unverified'), /not available/);
   assert.deepEqual((await f.routines.claimDueSchedules({ now: NEXT_RUN, owner: 'test', limit: 1 })).runs, []);
 });
@@ -2068,4 +2076,46 @@ test('an old editor cannot change a held task or suspend the payer before the bi
   }, 'unverified'), /not available/);
   assert.deepEqual(await f.routines.getRoutine(routine.id), before);
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+});
+
+test('moving a running DM schedule cannot release the Agent it was dispatched on', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const { slackPresence: _, ...other } = recipeAgent({ id: 'agent_other', name: 'Other' });
+  await f.config.createAgent(other);
+  const destination = {
+    kind: 'direct_thread' as const, conversationId: 'D_MEMBER', threadTs: '1787853827.722389', ownerMembershipId: CREATOR,
+  };
+  const pending = await f.routines.save({
+    ...f.actor, channelId: destination.conversationId, destination, sourceVisibility: 'private',
+    draft: createDraft('routine_dm_move', { definition: definition({ authorityMode: 'live_direct_member_v1' }) }),
+    idempotencyKey: 'create:dm-move',
+  }, 'system');
+  const digest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
+  const reference = await f.config.putAgentScheduleReference({
+    scheduleId: pending.id, agentId: AGENT, workspaceId: pending.workspaceId, channelId: destination.conversationId,
+    destinationKind: 'direct_thread', destinationBindingDigest: digest, createdByMembershipId: CREATOR,
+    runsAsMembershipId: CREATOR, authorityReceiptId: 'receipt_dm_move', requiredConnectionAccountIds: [], state: 'active',
+  }, 0, 'system');
+  const active = await f.routines.activateDirectRoutine({
+    routineId: pending.id, expectedVersion: pending.version, expectedReferenceRevision: reference.revision,
+    destinationBindingDigest: digest,
+  }, 'system');
+  const run = await f.manual(active.id);
+  await f.routines.startAdmissionAttempt({
+    occurrenceId: run.id, owner: 'test', invokeStartedAt: run.queuedAt, leaseUntil: run.queuedAt + 5000,
+  });
+  assert.equal(await f.routines.beginOccurrence({
+    occurrenceId: run.id, flueRunId: 'flue_moved', startedAt: run.queuedAt + 1, resolvedAgentId: AGENT,
+  }), 'started');
+  await reassignDirectRoutineAgent({
+    scheduleId: active.id, agentId: other.id, ownerMembershipId: CREATOR, config: f.config, identity: f.dependencies.identity,
+  });
+  assert.equal((await f.config.getAgentScheduleReference(active.id))?.agentId, other.id);
+  await assert.rejects(enroll(f.config, AGENT), /conflict/);
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'ordinary');
+  assert.equal((await f.routines.getRun(run.id))?.status, 'running');
+  await f.routines.transitionRun({ occurrenceId: run.id, from: ['running'], to: 'succeeded', at: run.queuedAt + 2 });
+  await enroll(f.config, AGENT);
+  assert.equal((await f.routines.getRoutine(active.id))?.state, 'active');
 });

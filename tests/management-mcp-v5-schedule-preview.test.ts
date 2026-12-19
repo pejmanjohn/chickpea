@@ -695,17 +695,18 @@ test('a preview with ask_user returns the question as a component under the post
   assert.deepEqual(posted.posts?.map(({ text }) => text), [POST, 'Second finding.']);
 });
 
-test('a funded preview refuses before replay, member names, Slack or a test run', async t => {
+test('a preview checks Runs as before funding and refuses before replay, Slack or a test run', async t => {
   const h = await harness(t, 'preview-block');
   const routine = await h.schedule();
   h.settles({ outcome: 'succeeded', message: POST });
   await h.preview(routine.id, 'same_key');
+  const request = { scheduleId: routine.id, idempotencyKey: 'same_key' };
+  const before = errorOf(await h.member('preview_schedule', request), 'not_allowed');
   await enroll(h.f.config, AGENT);
   const reads = h.slack.calls.length;
-  for (const caller of [h.owner, h.member]) {
-    const result = await caller('preview_schedule', { scheduleId: routine.id, idempotencyKey: 'same_key' });
-    assert.equal(errorOf(result, 'not_allowed').message, 'The schedule Agent is not available to this member.');
-  }
+  const result = await h.owner('preview_schedule', request);
+  assert.equal(errorOf(result, 'not_allowed').message, 'The schedule Agent is not available to this member.');
+  assert.deepEqual(errorOf(await h.member('preview_schedule', request), 'not_allowed'), before);
   assert.equal(h.slack.calls.length, reads);
   assert.equal(h.instances.dispatched.length, 1);
 });

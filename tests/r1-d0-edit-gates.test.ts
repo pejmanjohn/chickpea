@@ -134,6 +134,10 @@ test('refusing a move to a funded Agent suspends neither choice', async t => {
   await assert.rejects(move(), /not available/);
   for (const id of [AGENT, other.id]) assert.equal((await config.getAgentFunding(id)).kind, 'engine');
   assert.deepEqual(await config.getAgentScheduleReference(original.scheduleId), original);
+  await clearFunding(config, other.id);
+  assert.equal((await move()).agentId, other.id);
+  assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+  assert.equal((await config.getAgentFunding(other.id)).kind, 'ordinary');
 });
 
 test('a stale write rolls back suspension and a failed suspension rolls back the write', async t => {

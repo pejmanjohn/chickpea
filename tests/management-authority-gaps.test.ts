@@ -161,13 +161,15 @@ test('a member edits, runs or creates a Channel routine only in a private Channe
     await assert.rejects(apply(f, mcp(f.owner), 'owner-run-other', [{
       itemId: 'run', kind: 'run_routine', workspaceId: f.workspaceId, channelId: 'G_OTHER', routineId: routine.id,
     }]), { code: 'schedule_command_failed' });
-    refused(await apply(f, mcp(f.member), 'member-run-other', [{
+    const memberRun = (key: string) => apply(f, mcp(f.member), key, [{
       itemId: 'run',
       kind: 'run_routine',
       workspaceId: f.workspaceId,
       channelId: 'G_OTHER',
       routineId: routine.id,
-    }]), 'run');
+    }]);
+    const outside = await memberRun('member-run-other');
+    refused(outside, 'run');
     refused(await apply(f, mcp(f.member), 'member-edit-other', [{
       ...channelRoutine(f, agent.id, 'G_OTHER'),
       routineId: routine.id,
@@ -185,6 +187,9 @@ test('a member edits, runs or creates a Channel routine only in a private Channe
     assert.equal(disposition(inRoom), 'applied', JSON.stringify(inRoom.outcomes));
 
     await (await import('./fixtures/engine-binding.ts')).enroll(f.config, agent.id);
+    const funded = await memberRun('member-run-funded');
+    refused(funded, 'funded run outside the Channel');
+    assert.equal(funded.outcomes[0]?.instruction, outside.outcomes[0]?.instruction);
     refused(await apply(f, mcp(f.owner), 'owner-funded-run', [{
       itemId: 'run', kind: 'run_routine', workspaceId: f.workspaceId, channelId: 'G_OTHER', routineId: routine.id,
     }]), 'funded run');

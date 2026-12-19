@@ -708,8 +708,10 @@ export interface RefreshGatewayClaimSetupInput {
   now: number;
 }
 
-/** Deletes an Agent's live routines inside the Agent delete's transaction. */
+/** Routine changes made inside the Agent transaction. */
 export interface AgentRoutineDeletion {
+  holdAgentSchedules(agentId: string, at: number): boolean;
+  holdSchedule(id: string, at: number): void;
   deleteAgentRoutines(agentId: string): void;
   /** Removes the routines the Agent's unresolved recipe start staged and never activated; returns their IDs. */
   deleteAgentWaitingRoutines(agentId: string): string[];
@@ -735,18 +737,6 @@ export function carryFunding(db: StateDb, id: string, revision: number, editor: 
 export const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available to this member.';
 
 export class UnboundScheduleError extends Error {}
-
-export function holdSchedule(db: StateDb, id: string, at: number): void {
-  db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
-          admission_owner = NULL, admission_lease_until = NULL
-          WHERE routine_id = ? AND status = 'queued'`, at, id);
-  if (db.run(`UPDATE routines SET state = 'paused', paused_at = ?, paused_by = NULL,
-          paused_reason = 'schedule_unavailable', next_run_at = NULL, projected_daily_starts = 0,
-          reservation_windows_json = '[]', updated_at = ?
-          WHERE id = ? AND state = 'active' AND deleted_at IS NULL`, at, at, id).changes) {
-    db.run('DELETE FROM routine_schedule_reservations WHERE routine_id = ?', id);
-  }
-}
 
 export class ConfigStoreLogic {
   schedulesBlocked(id: string): boolean {
@@ -824,6 +814,12 @@ export class ConfigStoreLogic {
       this.seedOnce(seed);
       this.migrateLegacyAgentAvatars();
     }
+  }
+
+  routinesInTransaction(): AgentRoutineDeletion | undefined {
+    // Standalone config stores can precede installation of the routine tables.
+    if (schemaInstallRequired(this.db) && !tableExists(this.db, 'routines')) return undefined;
+    return this.agentRoutines(this.sharedTransactionDb());
   }
 
   private sharedTransactionDb(): StateDb {
@@ -2559,9 +2555,7 @@ export class ConfigStoreLogic {
       } catch (error) {
         if (!(error instanceof UnboundScheduleError)) throw error;
         // Older Channel writers save before binding. Commit the hold even if the caller never compensates.
-        if (this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'routines'")) {
-          holdSchedule(this.db, input.scheduleId, Date.now());
-        }
+        this.routinesInTransaction()?.holdSchedule(input.scheduleId, Date.now());
         return error;
       }
     });
@@ -3284,7 +3278,7 @@ export class ConfigStoreLogic {
 
   /** In the caller's transaction: removes the routines the Agent's unresolved recipe start staged. The record is the caller's to clear. */
   private cancelRecipeStart(agentId: string): void {
-    if (tableExists(this.db, 'routines')) this.agentRoutines(this.sharedTransactionDb()).deleteAgentWaitingRoutines(agentId);
+    this.routinesInTransaction()?.deleteAgentWaitingRoutines(agentId);
   }
 
   /**
@@ -3295,8 +3289,9 @@ export class ConfigStoreLogic {
   private deleteAgentSchedules(agentId: string): void {
     // The routines an unresolved start of a recipe's schedules staged hold no reference, and go first.
     this.cancelRecipeStart(agentId);
-    if (tableExists(this.db, 'routines')) {
-      this.agentRoutines(this.sharedTransactionDb()).deleteAgentRoutines(agentId);
+    const routines = this.routinesInTransaction();
+    if (routines) {
+      routines.deleteAgentRoutines(agentId);
       const live = this.db.get(
         `SELECT r.id FROM routines r
          JOIN config_agent_schedule_references s ON s.schedule_id = r.id

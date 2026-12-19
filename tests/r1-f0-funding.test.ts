@@ -145,8 +145,11 @@ test('two SQLite writers starting from the same choice have one winner', async (
     const { routeForEnrollment } = await import('./tests/fixtures/engine-binding.ts');
     routeForEnrollment(workerData.change.agentId, workerData.change.actorMembershipId);
     const db = (await import('./src/state/node-state-db.ts')).openStateDb(workerData.path);
+    const { ConfigStoreLogic } = await import('./src/config/store.ts');
+    const { agentRoutineDeletion } = await import('./src/routines/store.ts');
+    const config = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
     parentPort.once('message', () => {
-      const result = writeAgentFunding({ db }, workerData.change);
+      const result = writeAgentFunding(config, workerData.change);
       db.close();
       parentPort.postMessage(result.outcome);
     });
@@ -262,6 +265,16 @@ test('enrollment cancels manual and timer work, releases reservations and needs 
   const held = (await f.routines.getRoutine(routine.id))!;
   assert.equal(held.state, 'paused');
   assert.equal(held.pausedReason, 'schedule_unavailable');
+  const pauses = await f.routines.listAuditEvents({ eventType: 'routine.auto_paused' });
+  const cancelled = await f.routines.listAuditEvents({ eventType: 'routine.occurrence_cancelled' });
+  assert.deepEqual(pauses.map(event => event.subjectId).sort(), [routine.id, 'routine_timer']);
+  assert.deepEqual(cancelled.map(event => event.subjectId).sort(), [manual.id, timer.id].sort());
+  for (const event of [...pauses, ...cancelled]) assert.equal(event.reasonCode, 'schedule_unavailable');
+  assert.equal(held.version, routine.version + 1);
+  assert.equal(pauses.find(event => event.subjectId === held.id)?.subjectVersion, held.version);
+  const revisions = await f.routines.listRevisions(routine.id);
+  assert.equal(revisions.length, 2);
+  assert.equal(revisions.find(revision => revision.version === held.version)?.actorClass, 'system');
   await assert.rejects(f.resume(held.version));
   await f.clear();
   assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');

@@ -171,7 +171,7 @@ import {
   SlackScheduleCommandError,
   type SlackScheduleCommand,
 } from '../routines/slack-command.ts';
-import { RoutineStateError, type RoutineDefinition, type RoutineStore } from '../routines/types.ts';
+import { RoutineStateError, SCHEDULE_UNAVAILABLE, type RoutineDefinition, type RoutineStore } from '../routines/types.ts';
 import {
   RoutineContentAccessResolver,
   routineContentReadable,
@@ -3332,7 +3332,7 @@ export class WorkspaceManagementService {
           outputPolicy: routine.outputPolicy,
           nextRunAt,
           nextRunTime: routineNextRunTime(nextRunAt, routine.timezone),
-          pausedReason: routine.pausedReason === 'schedule_unavailable' ? null : routine.pausedReason,
+          pausedReason: routine.pausedReason === SCHEDULE_UNAVAILABLE ? null : routine.pausedReason,
           disabledReason: routine.disabledReason,
           contentAccess: access,
           owningAgentId: reference.agentId,
@@ -3516,6 +3516,8 @@ export class WorkspaceManagementService {
             ? { allowIdempotentRoutineSaveReplay: true }
             : {}),
           ...(input.approvalBasis ? { approvalBasis: input.approvalBasis } : {}),
+          admittedScheduleAction: actor.origin.kind === 'slack' && input.acknowledgementOwner === 'caller' &&
+            input.approvalBasis === 'explicit_requester_command',
           ...(input.trustedReversibleOperationIds?.includes(operation.itemId)
             ? { trustedReversibleOperation: true }
             : {}),
@@ -6802,12 +6804,32 @@ export class WorkspaceManagementService {
     return (await import('../routines/schedule-availability.ts')).scheduleRefusal(this.stores.config, operation);
   }
 
-  /** Authorize one routine change, as Admin would; returns the routine's conversation. */
+  async preflightScheduleAction(context: ManagementActorContext, operation: ManagementRoutineOperation) {
+    const actor = await this.requireLiveActor(context, { cleanupRetention: false });
+    if (await this.actingAgentOperationHandoff(actor, operation)) return;
+    await this.requireRoutineMutation(actor, operation, { allowIdempotentSaveReplay: true });
+  }
+
   private async requireRoutineMutation(
     actor: LiveManagementActor,
     operation: ManagementRoutineOperation,
     options: { allowIdempotentSaveReplay?: boolean } = {},
-  ): Promise<string> {
+  ) {
+    const destination = await this.authorizeRoutineMutation(actor, operation, options);
+    if (operation.kind === 'save_routine' || operation.kind === 'run_routine' ||
+        (operation.kind === 'control_routine' && operation.action === 'resume')) {
+      const refusal = await this.scheduleRefusal(operation);
+      if (refusal) throw new ManagementError('forbidden', refusal);
+    }
+    return destination;
+  }
+
+  /** Only execution opens a new DM. Authorization and a refusal must leave it alone. */
+  private async authorizeRoutineMutation(
+    actor: LiveManagementActor,
+    operation: ManagementRoutineOperation,
+    options: { allowIdempotentSaveReplay?: boolean },
+  ): Promise<string | (() => Promise<string>)> {
     if (!this.stores.routines) {
       throw new ManagementError('invalid_request', 'Routine management is unavailable.');
     }
@@ -6826,15 +6848,9 @@ export class WorkspaceManagementService {
     ))) {
       throw new ManagementError('invalid_request', 'The routine was not found.');
     }
-    if (operation.kind === 'save_routine' || operation.kind === 'run_routine' ||
-        (operation.kind === 'control_routine' && operation.action === 'resume')) {
-      const refusal = await this.scheduleRefusal(operation);
-      if (refusal) throw new ManagementError('forbidden', refusal);
-    }
     const channelId = await this.routineMutationChannelId(actor, operation, existingRoutine);
-    const directRequest = operation.kind === 'save_routine' &&
-      (operation.destination?.kind === 'current_dm_thread' || operation.destination?.kind === 'initiator_dm');
-    const directRoutine = directRequest || existingRoutine?.destination.kind === 'direct_thread';
+    const directRoutine = typeof channelId !== 'string' || existingRoutine?.destination.kind === 'direct_thread' ||
+      (operation.kind === 'save_routine' && operation.destination?.kind === 'current_dm_thread');
     if (!directRoutine) {
       const channel = await this.stores.config.getChannel(operation.workspaceId, channelId);
       if (channel?.lifecycle === 'archived') {
@@ -6955,7 +6971,7 @@ export class WorkspaceManagementService {
     actor: LiveManagementActor,
     operation: ManagementRoutineOperation,
     existing: RoutineDefinition | undefined,
-  ): Promise<string> {
+  ): Promise<string | (() => Promise<string>)> {
     if (operation.kind === 'save_routine' && operation.destination?.kind === 'initiator_dm') {
       if (!reachesDmSchedulesByOwner(actor) || operation.channelId !== undefined || operation.routineId !== undefined) {
         throw new ManagementError('invalid_request', 'The private DM destination is unavailable.');
@@ -6991,17 +7007,19 @@ export class WorkspaceManagementService {
    * MCP schedule may post in, as a Slack schedule may post only in the DM
    * it was made in. Opening it posts nothing.
    */
-  private async initiatorDirectMessage(actor: LiveManagementActor, workspaceId: string): Promise<string> {
+  private async initiatorDirectMessage(actor: LiveManagementActor, workspaceId: string) {
     const threads = this.stores.directScheduleThreads;
     const user = await this.stores.identity.getUser(actor.userId);
     if (!threads || !user || user.slackTeamId !== workspaceId) {
       throw new ManagementError('invalid_request', 'The private DM destination is unavailable.');
     }
-    try {
-      return await threads.open({ workspaceId, slackUserId: user.slackUserId });
-    } catch (error) {
-      throw scheduleDmRefusal('schedule DM did not open', error);
-    }
+    return async () => {
+      try {
+        return await threads.open({ workspaceId, slackUserId: user.slackUserId });
+      } catch (error) {
+        throw scheduleDmRefusal('schedule DM did not open', error);
+      }
+    };
   }
 
   /**
@@ -7193,6 +7211,7 @@ export class WorkspaceManagementService {
     operation: ManagementOperation,
     options: {
       allowIdempotentRoutineSaveReplay?: boolean;
+      admittedScheduleAction?: boolean;
       approvalBasis?: 'explicit_requester_command';
       trustedReversibleOperation?: boolean;
       trustedSlackOriginGrant?: boolean;
@@ -7220,12 +7239,10 @@ export class WorkspaceManagementService {
       return { actor, operation, currentAgent: agent, agentEditable: true };
     }
     if (isRoutineOperation(operation)) {
-      await this.requireRoutineMutation(actor, operation, {
-        ...(operation.kind === 'save_routine' &&
-            options.allowIdempotentRoutineSaveReplay
-          ? { allowIdempotentSaveReplay: true }
-          : {}),
-      });
+      const replay = { allowIdempotentSaveReplay: operation.kind === 'save_routine' && !!options.allowIdempotentRoutineSaveReplay };
+      // Slack checked availability before reservation. Execution checks again, including on an alarm retry.
+      if (options.admittedScheduleAction) await this.authorizeRoutineMutation(actor, operation, replay);
+      else await this.requireRoutineMutation(actor, operation, replay);
       return { actor, operation, agentEditable: true };
     }
     if (operation.kind === 'set_workspace_model') {
@@ -7392,9 +7409,10 @@ export class WorkspaceManagementService {
     // authority compensation settled. The store's save idempotency record is
     // the proof that permits replay past the caller's now-stale version; an
     // unrelated stale edit still fails inside RoutineStore.save.
-    const channelId = await this.requireRoutineMutation(actor, operation, {
+    const destination = await this.requireRoutineMutation(actor, operation, {
       allowIdempotentSaveReplay: operation.kind === 'save_routine',
     });
+    const channelId = typeof destination === 'string' ? destination : await destination();
     const initiatorDm = operation.kind === 'save_routine' && operation.destination?.kind === 'initiator_dm'
       ? operation
       : undefined;
@@ -8761,7 +8779,8 @@ export class WorkspaceManagementService {
     }
     if (operation.kind === 'delete_routine') {
       const { RoutineService } = await import('../routines/service.ts');
-      const channelId = await this.requireRoutineMutation(actor, operation);
+      const destination = await this.requireRoutineMutation(actor, operation);
+      const channelId = typeof destination === 'string' ? destination : await destination();
       const seed = createHash('sha256').update(proposalId).digest('hex');
       const service = new RoutineService(this.stores.routines!, {
         confirmationId: () => `rconfirm_${seed.slice(0, 32)}`,

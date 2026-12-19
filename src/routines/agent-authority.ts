@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { getConfigStore, getIdentityStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
 import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
-import type { ConfigStore } from '../config/store.ts';
+import { SCHEDULE_AGENT_NOT_AVAILABLE, type ConfigStore } from '../config/store.ts';
 import type {
   AgentChannelGrant,
   AgentScheduleReference,
@@ -331,7 +331,7 @@ export async function reassignDirectRoutineAgent(input: {
     input.config.listAgentConnectionBindings(agent.id),
   ]);
   if ((await input.config.getAgentFunding(agent.id)).kind !== 'ordinary') {
-    throw new RoutineAuthorityError('agent_unavailable', 'The schedule Agent is not available to this member.');
+    throw new RoutineAuthorityError('agent_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
   }
   const recoverable = projectRecoverableConnectionAccounts(
     accounts,

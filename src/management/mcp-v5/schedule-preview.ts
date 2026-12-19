@@ -100,8 +100,6 @@ export async function previewSchedule(
   const context = await deps.context();
   const { snapshot, schedule } = await readSchedule(deps, context, input.scheduleId);
   if (schedule.state === 'deleted') gone();
-  const refusal = await deps.service.scheduleRefusal({ agentId: schedule.owningAgentId });
-  if (refusal) fail('not_allowed', refusal);
   const reading = await readAgentInCallerDm(deps, schedule.owningAgentId);
   const { actor, agent, stores } = reading;
   // Whom its runs run as now, which a take-over changes: its authority's member, not its creator.
@@ -110,6 +108,8 @@ export async function previewSchedule(
       nextStep: 'Tell the person. take_over_schedule makes it run as them.',
     });
   if (reference.runsAsMembershipId !== actor.membershipId) notRunsAs(await runsAsName(stores, snapshot, schedule, reference.runsAsMembershipId));
+  const refusal = await deps.service.scheduleRefusal({ agentId: schedule.owningAgentId });
+  if (refusal) fail('not_allowed', refusal);
   const history = await deps.service.runHistory(context) ??
     fail('temporarily_unavailable', 'Chickpea can\'t read schedules on this deployment right now.');
   const schedules: Schedules = history.sources.schedules;

@@ -19,7 +19,7 @@ async function reachesReservation(text: string, date = '2026-09-05T15:49', selec
       operation: { itemId: 'fixture', kind: 'save_routine', requiredConnectionAccountIds: [], agentId: 'agent_fixture', workspaceId: 'T_FIXTURE',
         destination: { kind: 'current_dm_thread' }, name: 'Private follow-up', description: '',
         taskText: selectedTask, schedule: { kind: 'once', localDateTime: date }, timezone: 'UTC', outputPolicy: 'post' },
-      dependencies: { service: { scheduleRefusal: async () => undefined }, now: () => Date.UTC(2026, 8, 5, 15, 43, 56), routines: {},
+      dependencies: { service: { preflightScheduleAction: async () => undefined }, now: () => Date.UTC(2026, 8, 5, 15, 43, 56), routines: {},
         management: { reserveRequest: async () => { reserved = true; throw sentinel; } } } as never,
     });
   } catch (error) {

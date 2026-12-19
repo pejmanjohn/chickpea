@@ -15,6 +15,8 @@ import type {
   RoutineSideEffectSummary,
 } from './recovery-types.ts';
 
+export const SCHEDULE_UNAVAILABLE = 'schedule_unavailable';
+
 export type RoutineState = 'pending_authority' | 'active' | 'paused' | 'disabled' | 'completed';
 type RoutineTriggerKind = 'schedule' | 'once';
 export type RoutineOutputPolicy = 'post' | 'post_on_change';

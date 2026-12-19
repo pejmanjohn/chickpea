@@ -56,6 +56,7 @@ import {
 } from './schedule.ts';
 import {
   RoutineStateError,
+  SCHEDULE_UNAVAILABLE,
   type ActivateDirectRoutineInput,
   type BeginRoutineOccurrenceInput,
   type CancelRoutineConfirmationInput,
@@ -1503,7 +1504,7 @@ export class RoutineStoreLogic {
         return required(this.getRoutine(replay.subjectId), 'Routine control replay was unavailable.');
       }
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
-      if (input.action === 'resume') this.requireScheduleAvailable(routine.id, routine.pausedReason === 'schedule_unavailable');
+      if (input.action === 'resume') this.requireScheduleAvailable(routine.id, routine.pausedReason === SCHEDULE_UNAVAILABLE);
       const target = targetState(input.action);
       if (routine.state === target) return routine;
       if (input.action !== 'resume') this.editSchedule(routine.id, editor);
@@ -1593,7 +1594,7 @@ export class RoutineStoreLogic {
       );
       this.copyRequestProvenance(routine.id, routine.version, nextVersion, definitionContent(routine));
       if (input.action === 'pause' || input.action === 'disable') {
-        this.cancelQueuedScheduledOccurrences(routine.id, input.action, at);
+        this.cancelQueuedOccurrences(routine.id, input.action, at);
       }
       const updated = required(this.getRoutine(routine.id), 'Routine was not readable after control.');
       this.appendRoutineAudit(
@@ -1621,7 +1622,7 @@ export class RoutineStoreLogic {
       const replay = this.runByIdempotencyKey(input.idempotencyKey);
       if (replay) return replay;
       const routine = this.requiredMutableRoutine(input.routineId, input.routineVersion);
-      if (routine.pausedReason === 'schedule_unavailable') scheduleUnavailable();
+      if (routine.pausedReason === SCHEDULE_UNAVAILABLE) scheduleUnavailable();
       if (
         ((input.triggerSource === 'schedule' || input.triggerSource === 'once') && routine.state !== 'active') ||
         (input.triggerSource === 'schedule' && routine.triggerKind !== 'schedule') ||
@@ -3261,6 +3262,37 @@ export class RoutineStoreLogic {
     return value === 'public' || value === 'private' ? value : 'unknown';
   }
 
+  holdAgentSchedules(agentId: string, at: number): boolean {
+    // A DM can move while an occurrence is still running on its previous Agent.
+    if (this.db.get(`SELECT 1 FROM routine_runs r
+        LEFT JOIN config_agent_schedule_references s ON s.schedule_id = r.routine_id
+        WHERE r.status IN ('admitting', 'running') AND (s.agent_id = ? OR r.resolved_agent_id = ?) LIMIT 1`,
+        agentId, agentId)) return false;
+    for (const { scheduleId } of this.config.listAgentScheduleReferences(agentId)) {
+      this.holdSchedule(scheduleId, at);
+    }
+    return true;
+  }
+
+  holdSchedule(id: string, at: number): void {
+    const routine = this.getRoutine(id);
+    if (!routine) return;
+    this.cancelQueuedOccurrences(id, SCHEDULE_UNAVAILABLE, at);
+    if (routine.state !== 'active' || routine.deletedAt !== null) return;
+    const version = routine.version + 1;
+    this.db.run(`UPDATE routines SET state = 'paused', version = ?, paused_at = ?, paused_by = NULL,
+        paused_reason = ?, next_run_at = NULL, projected_daily_starts = 0,
+        reservation_windows_json = '[]', updated_at = ?, updated_by = NULL WHERE id = ?`,
+      version, at, SCHEDULE_UNAVAILABLE, at, id);
+    this.db.run('DELETE FROM routine_schedule_reservations WHERE routine_id = ?', id);
+    const definition = definitionContent(routine);
+    this.insertRevision(id, version, definition, null, 'system', null, at);
+    this.copyRequestProvenance(id, routine.version, version, definition);
+    const paused = required(this.getRoutine(id), 'Paused routine was not readable.');
+    this.appendRoutineAudit(`routine:hold:${id}:${version}`, 'routine.auto_paused',
+      paused, null, 'system', definitionHash(routine), definitionHash(paused), at, SCHEDULE_UNAVAILABLE);
+  }
+
   /**
    * Deletes the live routines of an Agent that is itself being deleted. It runs
    * inside the caller's transaction, and the caller then removes the Agent's
@@ -3751,22 +3783,23 @@ export class RoutineStoreLogic {
     );
   }
 
-  /** Only unsubmitted scheduled work is safely cancellable by a control transition. */
-  private cancelQueuedScheduledOccurrences(
+  /** Member controls leave manual requests alone. An Agent hold must cancel those too. */
+  private cancelQueuedOccurrences(
     routineId: string,
-    action: 'pause' | 'disable',
+    action: 'pause' | 'disable' | typeof SCHEDULE_UNAVAILABLE,
     at: number,
   ): void {
+    const triggers = action === SCHEDULE_UNAVAILABLE ? '' : " AND trigger_source IN ('schedule', 'once')";
     const queued = this.db.all(
       `SELECT * FROM routine_runs
-       WHERE routine_id = ? AND status = 'queued' AND trigger_source IN ('schedule', 'once')`,
+       WHERE routine_id = ? AND status = 'queued'${triggers}`,
       routineId,
     ).map((row) => rowToRun(row as unknown as RunRow));
     if (queued.length === 0) return;
     this.db.run(
       `UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
          admission_owner = NULL, admission_lease_until = NULL
-       WHERE routine_id = ? AND status = 'queued' AND trigger_source IN ('schedule', 'once')`,
+       WHERE routine_id = ? AND status = 'queued'${triggers}`,
       at,
       routineId,
     );
@@ -3777,7 +3810,7 @@ export class RoutineStoreLogic {
         cancelled,
         `routine:control-cancel:${action}:${run.id}`,
         at,
-        `routine_${action}`,
+        action === SCHEDULE_UNAVAILABLE ? action : `routine_${action}`,
       );
     }
   }

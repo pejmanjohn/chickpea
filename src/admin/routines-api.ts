@@ -24,6 +24,7 @@ import {
 import { nodeRoutineSchedulerAvailable } from '../routines/runtime-state.ts';
 import {
   RoutineStateError,
+  SCHEDULE_UNAVAILABLE,
   type RoutineDefinition,
   type RoutineRun,
   type RoutineStore,
@@ -330,7 +331,7 @@ function readableRoutineDetail(
     authorityMode: routine.authorityMode,
     projectedDailyStarts: routine.projectedDailyStarts,
     pausedAt: routine.pausedAt,
-    pausedReason: routine.pausedReason === 'schedule_unavailable' ? null : routine.pausedReason,
+    pausedReason: routine.pausedReason === SCHEDULE_UNAVAILABLE ? null : routine.pausedReason,
     disabledAt: routine.disabledAt,
     disabledReason: routine.disabledReason,
     deletedAt: routine.deletedAt,
@@ -348,7 +349,7 @@ function redactedRoutineDetail(
     authorityMode: routine.authorityMode,
     projectedDailyStarts: routine.projectedDailyStarts,
     pausedAt: routine.pausedAt,
-    pausedReason: routine.pausedReason === 'schedule_unavailable' ? null : routine.pausedReason,
+    pausedReason: routine.pausedReason === SCHEDULE_UNAVAILABLE ? null : routine.pausedReason,
     disabledAt: routine.disabledAt,
     disabledReason: routine.disabledReason,
     deletedAt: routine.deletedAt,

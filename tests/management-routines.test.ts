@@ -271,7 +271,7 @@ test('a Slack schedule save the alarm retries is recorded as a Slack save, and i
   // A store error, not a refusal: the action stays pending for the alarm's retry.
   let failures = 1;
   const service = {
-    scheduleRefusal: f.service.scheduleRefusal.bind(f.service),
+    preflightScheduleAction: f.service.preflightScheduleAction.bind(f.service),
     applyWorkspaceChanges: async (input: Parameters<WorkspaceManagementService['applyWorkspaceChanges']>[0]) => {
       if (failures > 0) {
         failures -= 1;
@@ -1179,4 +1179,34 @@ test('a funded Slack request refuses before receipts or reactions on both attemp
   assert.equal(actions.mock.callCount(), 0);
   assert.equal(receipts.mock.callCount(), 0);
   assert.deepEqual(await f.routines.listRoutines(), []);
+});
+
+test('a Slack schedule request outside the Agent’s Channels cannot distinguish funding choices', async t => {
+  const { enroll } = await import('./fixtures/engine-binding.ts');
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  const channelId = 'C_OTHER';
+  const signal = { ...f.signal, channelId };
+  const invoke = () => invokeSlackScheduleAction({
+    signal, operation: { ...f.operation('Post the summary.'), channelId },
+    context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(signal) },
+    dependencies: { management: f.management, routines: f.routines, service: f.service, now: () => NOW },
+  });
+  const before = await invoke();
+  assert.equal(before.outcome, 'failed');
+  await enroll(f.config, SURFACE_AGENT);
+  assert.deepEqual(await invoke(), before);
+});
+
+test('a Slack save checks schedule availability before reservation and at execution only', async t => {
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  const availability = t.mock.method(f.service, 'scheduleRefusal');
+  const result = await invokeSlackScheduleAction({
+    signal: f.signal, operation: f.operation('Post the summary.'),
+    context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
+    dependencies: { management: f.management, routines: f.routines, service: f.service, now: () => NOW },
+  });
+  assert.equal(result.outcome, 'applied');
+  assert.equal(availability.mock.callCount(), 2);
 });

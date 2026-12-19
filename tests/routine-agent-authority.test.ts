@@ -968,6 +968,44 @@ test('connection repair leaves a funded schedule inactive until ordinary funding
   const repaired = await f.config.putAgentScheduleReference(original, paused.revision, 'system');
   assert.equal(repaired.state, 'paused');
   await f.clear();
-  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
-  assert.equal((await f.resume(routine.version)).state, 'active');
+  const held = (await f.routines.getRoutine(routine.id))!;
+  assert.equal(held.state, 'paused');
+  assert.equal((await f.resume(held.version)).state, 'active');
+});
+
+test('a takeover followed by disable and clearing funding runs at the next slot only after resume', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  await f.join();
+  await f.config.updateAgent(AGENT, { model: 'local-stub/hourly' }, undefined, 'system');
+  await f.config.ensureWorkspaceInstallation({ workspaceId: f.actor.workspaceId, transportMode: 'direct', defaultAgentId: AGENT });
+  const routine = await f.add('routine_hold', ADMIN);
+  await enroll(f.config, AGENT);
+  const reference = await reassignRoutineAgentAuthority({
+    scheduleId: routine.id, actorMembershipId: CREATOR, runsAsMembershipId: CREATOR,
+    config: f.config, identity: f.dependencies.identity,
+  });
+  assert.equal(reference.state, 'paused');
+  const held = (await f.routines.getRoutine(routine.id))!;
+  const disabled = await f.routines.control({
+    ...f.actor, actorId: ADMIN, routineId: routine.id, action: 'disable', expectedVersion: held.version,
+    idempotencyKey: 'disable:held',
+  }, { kind: 'member', membershipId: ADMIN });
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'unavailable');
+  await f.clear();
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'disabled');
+  const resumed = await f.resume(disabled.version);
+  const now = resumed.nextRunAt!;
+  const [run] = (await f.routines.claimDueSchedules({ now, owner: 'test', limit: 1 })).runs;
+  assert.equal(run?.status, 'queued');
+  const authority = await resolveRoutineAgentAuthority(resumed, undefined, {
+    config: f.config, identity: f.dependencies.identity,
+  });
+  assert.equal(authority.reference.runsAsMembershipId, CREATOR);
+  await f.routines.startAdmissionAttempt({ occurrenceId: run.id, owner: 'test', invokeStartedAt: now, leaseUntil: now + 5000 });
+  assert.equal(await f.routines.beginOccurrence({
+    occurrenceId: run.id, flueRunId: 'flue_resumed', startedAt: now + 1, resolvedAgentId: authority.agent.id,
+  }), 'started');
+  const finished = await f.routines.transitionRun({ occurrenceId: run.id, from: ['running'], to: 'succeeded', at: now + 2 });
+  assert.equal(finished.status, 'succeeded');
 });

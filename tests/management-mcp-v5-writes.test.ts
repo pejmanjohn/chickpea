@@ -1256,7 +1256,7 @@ test('MCP cannot promise a save, edit, resume or run on a funded Agent', async t
   const agentId = 'agent_research';
   await createFixtureAgent(f, agentId);
   await grantChannel(f, teamId, agentId, 'C_ROUTINE');
-  const save = { agentId, channelId: 'C_ROUTINE', name: 'Morning digest', task: 'Summarize new papers.',
+  const save = { agentId, channelId: 'C_ROUTINE', name: 'Morning digest', description: '', task: 'Summarize new papers.',
     when: { cron: '0 9 * * 1-5' }, timezone: 'UTC', post: 'always', requiredConnections: [] };
   structured(await call('save_schedule', { ...save, idempotencyKey: 'before' }));
   await enroll(f.config, agentId);
@@ -1269,4 +1269,30 @@ test('MCP cannot promise a save, edit, resume or run on a funded Agent', async t
     assert.equal(errorOf(result, 'not_allowed').message, 'The schedule Agent is not available to this member.');
   }
   assert.equal((await f.config.listAgentScheduleReferences(agentId)).length, 1);
+});
+
+test('an unauthorized schedule save gets the same refusal regardless of funding in either Channel or a DM', async t => {
+  const { f, as, teamId } = await harness(t, 'private-funding', { member: true });
+  const member = as('admin');
+  const agentId = 'agent_research';
+  await createFixtureAgent(f, agentId);
+  await grantChannel(f, teamId, agentId, 'C_GRANTED');
+  const refusals = async (key: string) => {
+    const errors = [];
+    for (const destination of [{ channelId: 'C_GRANTED' }, { channelId: 'C_OTHER' }, { dm: 'me' }]) {
+      const result = await member('save_schedule', {
+        agentId, ...destination, name: 'Morning digest', task: 'Summarize new papers.',
+        when: { cron: '0 9 * * 1-5' }, timezone: 'UTC', post: 'always', requiredConnections: [],
+        idempotencyKey: key + errors.length,
+      });
+      assert.equal(result.isError, true);
+      const { code, message } = result.structuredContent!.error!;
+      errors.push({ code, message });
+    }
+    return errors;
+  };
+  const before = await refusals('before');
+  assert.deepEqual(before.map(({ code }) => code), ['not_allowed', 'invalid_input', 'invalid_input']);
+  await enroll(f.config, agentId);
+  assert.deepEqual(await refusals('after'), before);
 });
