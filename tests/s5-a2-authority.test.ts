@@ -128,6 +128,34 @@ for (const [change, expected] of [
   });
 }
 
+test('only applied receipts from the requester can bridge every revision of the staged Agent', async t => {
+  const { context, stores, agent, actorMembershipId, requests } = await fixture(t);
+  const editor = { kind: 'creator' as const, membershipId: actorMembershipId };
+  const first = stores.config.updateAgent(agent.id, { instructions: 'Edited once' }, agent.revision, editor);
+  const second = stores.config.updateAgent(agent.id, { instructions: 'Edited twice' }, first.revision, editor);
+  const receipt = (expectedRevision: number) => ({
+    actorMembershipId, status: 'completed',
+    operations: [{ itemId: 'edit', kind: 'update_agent', agentId: agent.id, expectedRevision }],
+    result: { outcomes: [{ itemId: 'edit', disposition: 'applied',
+      changed: [{ kind: 'agent', id: agent.id, revision: expectedRevision + 1 }] }] },
+  });
+  const records = new Map([
+    ['first', receipt(agent.revision)], ['second', receipt(first.revision)],
+    ['foreign', { ...receipt(agent.revision), actorMembershipId: 'other' }],
+    ['proposal', { ...receipt(agent.revision), result: { outcomes: [] } }],
+  ]);
+  t.mock.method(stores.management, 'getRequest', (id: string) => records.get(id));
+  const check = (...editOperationIds: string[]) => engineStepRefusal({ ...context, editOperationIds });
+  for (const ids of [[], ['first'], ['foreign', 'second'], ['proposal', 'second'], ['second', 'first'], ['first', 'first']]) {
+    assert.equal(await check(...ids), 'agent_changed');
+  }
+  assert.equal(await check('first', 'second'), undefined);
+  assert.equal(requests.at(-1)?.agentRevision, agent.revision);
+  assert.doesNotMatch(JSON.stringify(requests), /Edited/);
+  stores.config.updateAgent(agent.id, { instructions: 'Edited separately' }, second.revision, editor);
+  assert.equal(await check('first', 'second'), 'agent_changed');
+});
+
 test('only the confirmed memory witness crosses the wire alongside identifiers and connection digests', async t => {
   const { context, requests, stores, agent } = await fixture(t);
   const saved = stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Private memory' }, 'system');
@@ -206,7 +234,13 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
           stopperUserId: queued.turn.userId!, cutoffTs: '1800000000.000002',
         }).outcome, 'stopped');
         break;
-      case 'edit': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system'); break;
+      case 'edit': {
+        const updated = config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system');
+        assert.equal(checkEngineAuthority(stores, {
+          ...request, early, agentRevision: updated.revision, editOperationIds: ['missing'],
+        }, env), 'route_changed', 'the caller cannot advance a frozen early plan');
+        break;
+      }
       case 'api': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system'); break;
       case 'funding': {
         const old = await ports.config.getAgentFunding(agent.id, actorMembershipId);

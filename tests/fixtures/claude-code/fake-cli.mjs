@@ -253,6 +253,15 @@ async function respond() {
     return;
   }
   await modelRequest();
+  if (mode === 'script') {
+    const script = JSON.parse(readFileSync(reportFile + '.script', 'utf8'));
+    for (const [index, { name, args }] of script.calls.entries()) {
+      await singleCall(use(name, args, 'toolu_edit_' + index));
+      await modelRequest();
+    }
+    answer(script.reply);
+    return;
+  }
   if (mode.startsWith('picture')) {
     let text;
     if (!report.resume) {

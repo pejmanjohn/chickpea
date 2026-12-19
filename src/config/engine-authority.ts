@@ -29,6 +29,7 @@ export interface EngineAuthorityRequest {
   actorMembershipId: string;
   selected: { id: string; digest: string }[];
   memoryEpoch: number;
+  editOperationIds?: string[];
   early?: import('../agents/turn-input.ts').EarlyReference;
   saved?: { nonce: string; digest: string };
 }
@@ -94,6 +95,26 @@ export function decideEngineAuthority(request: EngineAuthorityRequest, snapshot:
   return 'allowed';
 }
 
+// Advance only across this turn's successful, contiguous Agent writes. A
+// concurrent edit, a replay or a proposal cannot fill a gap in the chain.
+function revisionAfterEdits(stores: TagStateStores, request: EngineAuthorityRequest) {
+  let revision = request.agentRevision;
+  if (revision === undefined) return;
+  for (const id of request.editOperationIds ?? []) {
+    const edit = stores.management.getRequest(id);
+    if (edit?.status !== 'completed' || edit.actorMembershipId !== request.actorMembershipId) continue;
+    for (const outcome of edit.result?.outcomes ?? []) {
+      if (outcome.disposition !== 'applied') continue;
+      const op = edit.operations.find(item => item.itemId === outcome.itemId);
+      if (!op || (op.kind !== 'update_agent' && op.kind !== 'set_agent_image_model') ||
+          op.agentId !== request.agentId || op.expectedRevision !== revision) continue;
+      const changed = outcome.changed?.find(ref => ref.kind === 'agent' && ref.id === request.agentId);
+      if (changed?.revision === revision + 1) revision = changed.revision;
+    }
+  }
+  return revision === request.agentRevision ? undefined : revision;
+}
+
 /** All reads run in one synchronous turn of the state owner, without a public port or self-RPC. */
 export function checkEngineAuthority(stores: TagStateStores, request: EngineAuthorityRequest,
   env?: PlatformEnv,
@@ -108,17 +129,21 @@ export function checkEngineAuthority(stores: TagStateStores, request: EngineAuth
   if (!job) return 'turn_ended';
   if (job.stop?.role === 'stopped') return 'stopped';
 
+  const editedRevision = request.editOperationIds?.length &&
+    request.agentRevision === job.runtimePlan?.configurationRevision?.agent
+    ? revisionAfterEdits(stores, request) : undefined;
   if (job.earlyEngine && !job.earlyEngine.ordinary || request.early) {
-    if (!job.earlyEngine || !request.early || !matchesEarlyStart(stores, env, request, view)) return 'route_changed';
+    if (!job.earlyEngine || !request.early || !matchesEarlyStart(stores, env, request, view, editedRevision)) return 'route_changed';
   }
-  return checkLiveEngineAuthority(stores, request);
+  return checkLiveEngineAuthority(stores, editedRevision ? { ...request, agentRevision: editedRevision } : request);
 }
 
 function checkLiveEngineAuthority(stores: TagStateStores, request: EngineAuthorityRequest): EngineAuthorityDecision {
   const { config, identity, memory } = stores;
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
   // A related write can suspend funding without changing the definition.
-  if (replyFunding(config, agentId).kind === 'unavailable') return 'agent_changed';
+  const funding = replyFunding(config, agentId);
+  if (funding.kind !== 'engine' || funding.ownerMembershipId !== actorMembershipId) return 'agent_changed';
   const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),
     identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
   const user = membership && identity.getUser(membership.userId);
@@ -149,7 +174,7 @@ export interface StoredStart extends EngineStart {
 
 /** Exact dispatch only. The sole receiptless observation fallback is not authority for a start. */
 function live(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart,
-  view = stores.turnJobs.runnerView(input.turnJobId)) {
+  view = stores.turnJobs.runnerView(input.turnJobId), editedRevision?: number) {
   const { turnJobId, instanceId, submissionId } = input;
   const { job, executor, status } = view;
   const plan = job?.runtimePlan;
@@ -164,10 +189,12 @@ function live(stores: TagStateStores, env: PlatformEnv | undefined, input: Engin
       job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId) return;
   const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
   if (submissionId !== 'sub_ik_' + digest.slice(0, 32)) return;
-  const funding = readAgentFunding(stores.config, plan.agentId, plan.actorMembershipId);
+  const original = plan.configurationRevision;
+  const funding = readAgentFunding(stores.config, plan.agentId, plan.actorMembershipId, editedRevision ? original?.agent : undefined);
   if (funding.kind !== 'engine' || funding.ownerMembershipId !== plan.actorMembershipId ||
       stores.config.getAgent(plan.agentId).credentialIncarnation !== job.assignment.agent.credentialIncarnation) return;
-  try { engineAccess(env, plan, funding, turnJobId); }
+  const expected = original && editedRevision ? { ...plan, configurationRevision: { ...original, agent: editedRevision } } : plan;
+  try { engineAccess(env, expected, funding, turnJobId); }
   catch (error) {
     if (error instanceof EngineReplyRefused) return;
     throw error;
@@ -187,11 +214,11 @@ function live(stores: TagStateStores, env: PlatformEnv | undefined, input: Engin
 // Later live gates must continue to work beyond the first attach deadline.
 /** Revalidate the stored payer and the entire selected catalog at attach and every later gate. */
 function matchesEarlyStart(stores: TagStateStores, env: PlatformEnv | undefined, request: EngineAuthorityRequest,
-  view: import('../slack/turn-jobs.ts').RunnerTurnJobView) {
+  view: import('../slack/turn-jobs.ts').RunnerTurnJobView, editedRevision?: number) {
   const record = view.job?.earlyEngine;
   if (!record || record.ordinary || !isDeepStrictEqual(record.early, request.early) || request.instanceId !== record.instanceId ||
       request.submissionId !== record.submissionId) return false;
-  const current = live(stores, env, record, view);
+  const current = live(stores, env, record, view, editedRevision);
   return !!current && current.funding === record.funding && current.plan.agentId === request.agentId &&
     current.actor === request.actorMembershipId && current.plan.conversation.workspaceId === request.workspaceId;
 }

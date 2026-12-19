@@ -6,7 +6,9 @@ import { UnknownAgentError } from './errors.ts';
 import { knownEngine, validPin, decodeFunding, type Store, type Choice, type AgentFunding } from './agent-funding-read.ts';
 export type { AgentFunding, FundingEngine } from './agent-funding-read.ts';
 
-export function readAgentFunding({ db }: Store, agentId: string, creator?: string): AgentFunding {
+export function readAgentFunding({ db }: Store, agentId: string, creator?: string,
+  compareAtRevision?: number,
+): AgentFunding {
   const row = db.get(
     `SELECT a.credential_incarnation, a.creator_membership_id, a.agent_kind, a.revision,
             f.agent_id, f.credential_incarnation AS funding_incarnation,
@@ -16,9 +18,11 @@ export function readAgentFunding({ db }: Store, agentId: string, creator?: strin
   );
   if (!row || (creator !== undefined && (row.agent_kind !== 'user' || creator !== row.creator_membership_id))) throw new UnknownAgentError(agentId);
   // Include the incarnation so a deleted and recreated Agent cannot inherit a stale edit.
+  // A running turn may compare a carried choice at its original revision.
+  // Always validate the two live counters, even when comparing at an earlier one.
   const comparison = createHash('sha256').update(JSON.stringify([
-    agentId, row.revision, row.credential_incarnation, row.agent_id, row.funding_incarnation, row.engine_id, row.model_pin,
-    row.owner_membership_id, row.agent_revision, row.created_at, row.updated_at,
+    agentId, compareAtRevision ?? row.revision, row.credential_incarnation, row.agent_id, row.funding_incarnation,
+    row.engine_id, row.model_pin, row.owner_membership_id, compareAtRevision ?? row.agent_revision, row.created_at, row.updated_at,
   ])).digest('hex');
   return decodeFunding(row, comparison);
 }

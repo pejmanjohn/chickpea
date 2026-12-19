@@ -56,7 +56,7 @@ export interface SlackSubmission {
     terminal(completed: readonly CompletedSlackTool[], fileCheck: boolean): boolean;
     release(): Promise<boolean>;
   };
-  authorize(saved: AgentMemory | undefined, phase: Authorization): Promise<boolean>;
+  authorize(saved: AgentMemory | undefined, phase: Authorization, editOperationIds?: string[]): Promise<boolean>;
   open(expiresAt?: number, reason?: RelaunchReason): SlackHarnessLink;
 }
 
@@ -67,6 +67,7 @@ interface Session {
   completed: CompletedSlackTool[];
   completedBytes: number;
   saved?: AgentMemory;
+  editOperationIds?: string[];
   replacementMessage?: string;
   fileCheck?: string;
   nextSeq: number;
@@ -226,7 +227,7 @@ export class SlackHarnessTurn {
 
   private async authorize(session: Session, signal: AbortSignal, phase: Authorization) {
     this.check(session, signal);
-    const allowed = await bounded(this.submission.authorize(session.saved, phase), session.link.job.expiresAt, signal);
+    const allowed = await bounded(this.submission.authorize(session.saved, phase, session.editOperationIds), session.link.job.expiresAt, signal);
     this.check(session, signal);
     if (!allowed) throw new Error('Slack turn access ended.');
   }
@@ -331,6 +332,13 @@ export class SlackHarnessTurn {
       const bindings = bindTools(messages, this.submission, session.fileCheck);
       const { name, callId, args } = pending;
       const completed = { name, callId, args, ...response };
+      // Only take operation IDs from Flue's matching management tool results.
+      // The state owner reads the committed revisions, never model arguments.
+      if (!completed.error && (name === 'upload_skills' || name === 'manage_agent_skill' || name === 'import_skill' ||
+          name === 'apply_workspace_changes' || name === 'undo_workspace_change')) {
+        const receipt = v.safeParse(v.object({ operationId: v.string() }), managementResult(output));
+        if (receipt.success) (session.editOperationIds ??= []).push(receipt.output.operationId);
+      }
       const save = name === 'update_agent_memory' ? confirmedSave(session.completed, completed) : undefined;
       const replace = save && save.previous !== '' && !save.saved.body.startsWith(save.previous + '\n');
       if (save) session.saved = save.saved;

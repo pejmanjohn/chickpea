@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   createAssistantMessageEventStream, createProvider,
-  type AssistantMessage, type AssistantMessageEventStream, type Message, type Model, type StreamFunction,
+  type AssistantMessage, type AssistantMessageEventStream, type JsonObject, type Message, type Model, type StreamFunction,
 } from '@earendil-works/pi-ai';
 import { instrument, type FlueExecutionInterceptor } from '@flue/runtime';
 import { sqlite, start } from '@flue/runtime/node';
@@ -121,6 +121,8 @@ function pictureFixture() {
   return { raw, marker };
 }
 
+interface ScriptCall { name: string; args: JsonObject }
+
 interface Launch {
   mode: string;
   placeholder: string;
@@ -158,6 +160,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
     onWaiting: undefined as (() => void) | undefined,
     /** The next launch's fake CLI mode. */
     mode: 'answer',
+    script: undefined as { calls: ScriptCall[]; reply: string } | undefined,
     continueAnswer: undefined as Promise<void> | undefined,
     continueTool: undefined as Promise<void> | undefined,
   };
@@ -201,6 +204,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
             const reportFile = join(home, 'report.json');
             const binary = join(home, 'claude');
             const { mode } = seen;
+            if (mode === 'script') writeFileSync(reportFile + '.script', JSON.stringify(seen.script));
             if (entry.driver.id === 'codex') {
               const fake = fileURLToPath(new URL('./fixtures/codex/app-server.mjs', import.meta.url));
               writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' 'slack-${mode}' '${reportFile}' '${fixtureMessagesUrl}/v1/messages' "$@"\n`);
@@ -404,6 +408,7 @@ function piStandIn() {
   const requests: string[] = [];
   const stream: StreamFunction = (sent, context, options) => {
     requests.push(currentModelRequestPurpose() ?? 'unknown');
+    if (currentModelRequestPurpose() === 'attachment') return answer(sent, [{ type: 'text', text: 'A label skill.' }]);
     if (currentModelRequestPurpose() === 'intent') {
       return answer(sent, [{ type: 'text', text: JSON.stringify({ disposition: 'reply', reason: 'substantive_request' }) }]);
     }
@@ -501,8 +506,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       return next;
     },
   });
+  const skillFile = { id: 'F0000000LAB', name: 'SKILL.md', mimetype: 'text/plain',
+    url_private_download: 'https://files.slack.com/files-pri/T123-F0000000LAB/SKILL.md' };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (input, init) => {
+    if (String(input) === 'https://slack.com/api/files.info') return Promise.resolve(Response.json({ ok: true, file: skillFile }));
+    if (String(input) === skillFile.url_private_download) return Promise.resolve(new Response(
+      '---\nname: parcel-label\ndescription: Format a label.\n---\nPrint the zone first.\n'));
     assert.equal(new URL(input instanceof Request ? input.url : String(input)).hostname, '127.0.0.1', 'the lane is offline');
     if (String(input) === 'http://127.0.0.1/offline-model') return Promise.resolve(new Response('ok'));
     return originalFetch(input, init);
@@ -2158,6 +2168,133 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(recovered.shadows[0]?.mismatch, 'tool_roster');
           assert.ok(recovered.launches[0]!.report().listed.includes('propose_workspace_changes'));
           assert.ok(lane.db.get('SELECT uid FROM slack_agent_bindings WHERE instance_id = ?', fresh.instance)?.uid);
+        });
+
+        const authoring = { name: 'activate_skill', args: { name: 'agent-authoring' } };
+        const useLabel = { name: 'activate_skill', args: { name: 'parcel-label' } };
+        const instructions = 'Help the team. Prefer metric units.';
+        const owner = { kind: 'creator' as const, membershipId: lane.owner.membership.id };
+        const { config } = lane.stores;
+        const currentAgent = () => config.getAgent(AGENT);
+        const cards = (mark: number) => lane.wire(mark).filter(({ method, body }) =>
+          method === 'chat.postMessage' && JSON.stringify(body.blocks ?? []).includes('"Approve"')).length;
+
+        // Run the same tool script on both providers. Only the live revision and
+        // idempotency keys vary. The Slack delivery and every write are real.
+        async function scripted(engine: boolean, text: string, calls: ScriptCall[], reply: string, upload = false) {
+          resolutions = pi.requests.length = 0;
+          const before = pi.replies.length;
+          if (engine) standIn.seen.script = { calls, reply };
+          else {
+            for (const [i, { name, args }] of calls.entries()) {
+              pi.script.push(() => [{ type: 'toolCall', id: 'call_edit_' + i, name, arguments: args }]);
+            }
+            pi.script.push(() => [{ type: 'text', text: reply }]);
+          }
+          const turn = await say({ user: OWNER, text, mode: 'script', ...(upload ? { files: [skillFile] } : {}) });
+          if (engine) {
+            assert.deepEqual([resolutions, pi.requests], [0, []]);
+            assert.equal(turn.turnRow.credential, null);
+          }
+          const outputs = engine
+            ? turn.launches[0]!.report().calls.map(({ result }) => result.content[0]!.text)
+            : pi.replies.slice(before + 1).map(messages => JSON.stringify(messages.findLast(m => m.role === 'toolResult')?.content));
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, reply]]);
+          assert.equal(outputs.length, calls.length);
+          return { ...turn, outputs };
+        }
+
+        const skill = { name: 'parcel-label', description: 'Format a label.', instructions: 'Print the zone first.', enabled: true };
+        const manageLabel = () => ({
+          name: 'manage_agent_skill', args: { action: 'remove', skillName: skill.name, idempotencyKey: randomUUID() },
+        });
+        const apply = (expectedRevision: number, patch: Record<string, string>) => ({
+          name: 'apply_workspace_changes', args: { idempotencyKey: randomUUID(), operations: [
+            { itemId: 'edit', kind: 'update_agent', agentId: AGENT, expectedRevision, patch },
+          ] },
+        });
+
+        const parity = (name: string, run: (engine: boolean) => Promise<void>) =>
+          t.test('ordinary and subscription Slack self changes agree on ' + name, async () => {
+            setVariable(true);
+            const original = await currentAgent();
+            try {
+              for (const engine of [false, true]) {
+                const old = await config.getAgentFunding(AGENT, owner.membershipId);
+                assert.equal((await config.changeAgentFunding({
+                  agentId: AGENT, actorMembershipId: owner.membershipId, expectedRevision: (await currentAgent()).revision,
+                  expectedComparison: old.comparison,
+                  choice: engine ? { kind: 'engine', engine: 'claude-code', modelPin: AGENT_MODEL } : { kind: 'ordinary' },
+                })).outcome, 'written');
+                await run(engine);
+                await config.updateAgent(AGENT, { instructions: original.instructions, description: original.description ?? '',
+                  skills: original.skills }, undefined, owner);
+              }
+            } finally {
+              pi.script.length = pi.requests.length = resolutions = 0;
+              standIn.seen.early = '';
+              await enroll(config, AGENT, AGENT_MODEL);
+            }
+          });
+
+        await parity('install and activation', async engine => {
+          const result = await scripted(engine, 'Install the attached skill and try it.', [
+            { name: 'upload_skills', args: {} }, useLabel,
+          ], 'Installed. It activates on the next message.', true);
+          assert.equal(cards(result.mark), 0);
+          assert.match(result.outputs[0]!, /updated/);
+          assert.match(result.outputs[1]!, /not available/);
+          assert.equal((await currentAgent()).skills[0]?.name, skill.name);
+          const followup = await scripted(engine, 'Use parcel-label.', [useLabel], 'Zone 7');
+          assert.match(followup.outputs[0]!, /Print the zone first/);
+        });
+
+        await parity('remove', async engine => {
+          await config.updateAgent(AGENT, { skills: [skill] }, undefined, owner);
+          const result = await scripted(engine, 'Remove the parcel-label skill.', [manageLabel()], 'Removed the label skill.');
+          assert.equal(cards(result.mark), 0);
+          assert.match(result.outputs[0]!, /updated/);
+          assert.deepEqual((await currentAgent()).skills, []);
+        });
+
+        await parity('instructions', async engine => {
+          const seen = standIn.seen;
+          if (engine) {
+            seen.early = 'runner';
+            seen.requested = seen.starts = seen.spends = seen.released = 0;
+          }
+          const result = await scripted(engine, 'Add a preference for metric units to your instructions.',
+            [authoring, apply((await currentAgent()).revision, { instructions })], 'Added the preference.');
+          if (engine) assert.equal(seen.starts, 1);
+          assert.equal(cards(result.mark), 0);
+          assert.match(result.outputs[1]!, /applied/);
+          assert.equal((await currentAgent()).instructions, instructions);
+        });
+
+        await t.test('another member editing during a successful write ends the subscription turn', async () => {
+          const before = await currentAgent();
+          const seen = standIn.seen;
+          let edited = false;
+          seen.interrupt = async point => {
+            if (point !== 'authority' || edited || (await currentAgent()).revision === before.revision) return;
+            edited = true;
+            await config.updateAgent(AGENT, { instructions: 'Different instructions.' }, undefined,
+              { kind: 'member', membershipId: lane.member.membership.id });
+          };
+          try {
+            seen.script = { calls: [authoring, apply(before.revision, { instructions })], reply: 'Unreachable.' };
+            const turn = await say({ user: OWNER, text: 'Prefer metric units in your instructions.', mode: 'script' });
+            assert.ok(edited);
+            assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
+            assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.step_refused', refusal: 'agent_changed' }]);
+            assert.equal(turn.reports.length, 2);
+            assert.deepEqual([resolutions, pi.requests], [0, []]);
+          } finally {
+            seen.interrupt = undefined;
+            await config.updateAgent(AGENT, { instructions: before.instructions }, undefined, owner);
+            await enroll(config, AGENT, AGENT_MODEL);
+          }
         });
 
         await t.test('a creator mentioning a blocked Agent in another Agent’s thread gets one failure', async () => {

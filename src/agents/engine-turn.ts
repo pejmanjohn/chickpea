@@ -43,6 +43,7 @@ export interface EngineTurnContext {
   instanceId: string;
   submissionId: string;
   authority: EngineAuthority;
+  editOperationIds?: string[] | undefined;
   onStateRead?(): void;
   onStop?(): void;
 }
@@ -59,6 +60,7 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
   // The requester is the route's owner from here on, so the plan names one.
   if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
   const request = engineAuthorityRequest(turn, plan, plan.actorMembershipId, saved);
+  if (turn.editOperationIds) request.editOperationIds = turn.editOperationIds;
   if (staged.early) request.early = staged.early;
   turn.onStateRead?.();
   // The harness also bounds authorization by the remaining launch lifetime.
@@ -147,13 +149,13 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       terminal: (completed, fileCheck) => fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
       release,
     },
-    async authorize(saved, phase) {
+    async authorize(saved, phase, editOperationIds) {
       if (phase === 'answer') timing.answer ??= timing.start('close', 'answer_to_flue');
       const finish = timing.start('link', `authorize_${phase}`);
       let count = 0;
       try {
         const allowed = await authorizeEngineStep({
-          turnJobId, instanceId, submissionId, authority, onStop, onStateRead: () => { count++; },
+          turnJobId, instanceId, submissionId, authority, editOperationIds, onStop, onStateRead: () => { count++; },
         }, saved);
         finish(allowed ? 'ok' : 'refused', count);
         return allowed;

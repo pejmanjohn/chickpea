@@ -9457,6 +9457,9 @@
           ]
         },
         "early?": "#EarlyReference",
+        "editOperationIds?": {
+          "array": "string"
+        },
         "instanceId": "string",
         "memoryEpoch": "number",
         "saved?": {
