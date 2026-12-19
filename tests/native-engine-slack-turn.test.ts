@@ -2199,7 +2199,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const outputs = engine
             ? turn.launches[0]!.report().calls.map(({ result }) => result.content[0]!.text)
             : pi.replies.slice(before + 1).map(messages => JSON.stringify(messages.findLast(m => m.role === 'toolResult')?.content));
-          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, reply]]);
+          assert.deepEqual(turn.finals[0], [PUBLIC_CHANNEL, turn.root, reply]);
+          assert.equal(turn.finals.length, 1 + cards(turn.mark));
           assert.equal(outputs.length, calls.length);
           return { ...turn, outputs };
         }
@@ -2226,9 +2227,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   expectedComparison: old.comparison,
                   choice: engine ? { kind: 'engine', engine: 'claude-code', modelPin: AGENT_MODEL } : { kind: 'ordinary' },
                 })).outcome, 'written');
-                await run(engine);
-                await config.updateAgent(AGENT, { instructions: original.instructions, description: original.description ?? '',
-                  skills: original.skills }, undefined, owner);
+                try {
+                  await run(engine);
+                } finally {
+                  // Description changes also reconcile the fixture's Slack group.
+                  await config.updateAgent(AGENT, {
+                    instructions: original.instructions, description: original.description ?? '', skills: original.skills,
+                    slackPresence: original.slackPresence!,
+                  }, undefined, owner);
+                }
               }
             } finally {
               pi.script.length = pi.requests.length = resolutions = 0;
@@ -2277,6 +2284,20 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(cards(result.mark), 0);
           assert.match(result.outputs[1]!, /applied/);
           assert.equal((await currentAgent()).instructions, instructions);
+        });
+
+        await parity('review and addressed approval', async engine => {
+          const agent = await currentAgent();
+          const result = await scripted(engine, 'Propose a Parcel desk description and a preference for metric units.',
+            [authoring, apply(agent.revision, { instructions, description: 'Parcel desk' })], 'Please review both changes.');
+          assert.equal(cards(result.mark), 1);
+          assert.equal((await currentAgent()).revision, agent.revision);
+          const reply = await say({ user: OWNER, thread: result.root, text: '<!subteam^SSPROUT|@sprout> approve', mode: 'plain-text' });
+          assert.equal(reply.launches.length, 0);
+          assert.equal(reply.replyRows.length, 0);
+          assert.equal((await currentAgent()).description, 'Parcel desk');
+          assert.equal((await currentAgent()).instructions, instructions);
+          if (engine) assert.deepEqual([resolutions, pi.requests], [0, []]);
         });
 
         await t.test('another member editing during a successful write ends the subscription turn', async () => {

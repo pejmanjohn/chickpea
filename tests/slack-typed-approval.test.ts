@@ -260,7 +260,14 @@ test('the exact approval words approve without a model call', async () => {
     const proposalId = await proposeArchive();
     const { judge, calls } = model('{"approval":"other"}');
     assert.deepEqual(await typed(turn('<@U123> Approve.'), judge), { kind: 'approve', proposalId });
+    const { approvalTurn } = await import('../src/slack/turn-funding.ts');
+    const address = { agentUserGroupId: 'SCREW' };
+    const message = turn('<!subteam^SCREW|@crew>: approve');
+    assert.deepEqual(await typed(approvalTurn(message, address), judge), { kind: 'approve', proposalId });
+    assert.equal(message.text, '<!subteam^SCREW|@crew>: approve');
     assert.equal(calls.length, 0);
+    assert.equal(await typed(approvalTurn(turn('<!subteam^SOTHER> approve'), address), judge), undefined);
+    assert.equal(calls.length, 1);
   } finally {
     f.close();
   }

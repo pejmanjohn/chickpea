@@ -1,4 +1,6 @@
 import { forbidsOrdinaryCredentials } from '../config/model-access.ts';
+import { stripResolvedSlackCommandAddress, type SlackCommandAddress } from './command-address.ts';
+import type { NormalizedSlackTurn } from './types.ts';
 import type { TurnPayer } from './turn-payer.ts';
 import { classifySlackInteraction, classifySlackManagementApproval, resolveImmediateSlackInteractionIntent } from './interaction-intent.ts';
 import type { ConfigStore } from '../config/store.ts';
@@ -13,6 +15,13 @@ export async function jobFunding(env: PlatformEnv | undefined, { agentId }: Reso
 export function fundedAssignment(assignment: ResolvedAssignment, model: string) {
   const { modelCredential, ...rest } = assignment;
   return { ...rest, model, modelAttribution: { source: 'pinned' as const, providerId: model.split('/')[0]! } };
+}
+
+// The routed group can address an approval just as it can a stop command.
+// Keep the original message for storage and for an ordinary conversation turn.
+export function approvalTurn(turn: NormalizedSlackTurn, address: SlackCommandAddress) {
+  const text = stripResolvedSlackCommandAddress(turn.text, address);
+  return text === turn.text ? turn : { ...turn, text };
 }
 
 /** Approval keywords are handled before this judge. An ambiguous answer grants nothing. */

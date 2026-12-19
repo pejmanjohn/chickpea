@@ -201,7 +201,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // so attach the same non-secret credential attribution at admission time.
   // A model-resolution error still follows the existing sanitized-failure path.
   let { payer } = routed;
-  const { admissionJudges, fundedAssignment } = await import('../slack/turn-funding.ts');
+  const { admissionJudges, approvalTurn, fundedAssignment } = await import('../slack/turn-funding.ts');
   const { localOnly, classify, approve } = admissionJudges(payer);
   if (!payer && !assignment.modelCredential) {
     try {
@@ -421,9 +421,10 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // A stop phrase or check-in keeps its host meaning and is never judged.
   const typedApprovalJudged = typedByPerson && !browserActionAnswered && !steeringPhrase &&
     admissionTruth.eligible && Boolean(admittedActorMembershipId);
+  const addressed = typedApprovalJudged && !web ? approvalTurn(turn, commandAddress) : turn;
   const typedApproval = typedApprovalJudged && admittedActorMembershipId
     ? await resolveTypedSlackManagementApproval({
-        turn,
+        turn: addressed,
         assignment,
         actorMembershipId: admittedActorMembershipId,
         identity: stores.identity,
@@ -460,7 +461,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         },
       }).catch((err: unknown) => {
         // An exact approval fails the turn as before; other wording stays conversation.
-        if (shouldResolveSlackManagementApproval(turn.text)) throw err;
+        if (shouldResolveSlackManagementApproval(addressed.text)) throw err;
         console.warn('[chickpea] typed approval was not judged:', sanitizeError(err));
         return undefined;
       })
