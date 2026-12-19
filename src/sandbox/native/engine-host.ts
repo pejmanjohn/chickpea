@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { deploymentServesManyInstallations } from '../../config/installation-scope.ts';
-import { engineSandboxId, nativeEnginesConfigured, type NativeEngineId } from './engine-config.ts';
+import { connectEngine } from './engine-connection.ts';
+import { engineSandboxId, type NativeEngineId } from './engine-config.ts';
 import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredFileCheck } from './daemon-protocol.ts';
@@ -61,10 +61,7 @@ export function engineHost(
   dependencies: { sandbox?: EngineSandbox } = {},
 ): EngineHost {
   const id = engineSandboxId(turnJobId);
-  const connect = () => {
-    if (!nativeEnginesConfigured(env) || deploymentServesManyInstallations(env)) throw new EngineLinkRefused('unavailable');
-    return env.ENGINE.get(env.ENGINE.idFromName(id));
-  };
+  const connect = () => connectEngine(env, id);
   const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(connect);
   const opened: string[] = [];
   let owner: { turn: EngineTurnRef; first: EngineJob } | undefined;
@@ -139,7 +136,7 @@ export function engineHost(
         restore(completed, restoredFileCheck) {
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
-        async exchange(request) {
+        async exchange(request, terminal = false) {
           const { command } = request;
           let result: EngineLinkResult;
           if (command.kind === 'start') {
@@ -151,7 +148,9 @@ export function engineHost(
               permit = command.seq;
               report = undefined;
             }
-            result = await link({ op: 'exchange', request: { job: request.job, command } });
+            const release = terminal && command.kind === 'erase' && owner ? { ...owner, opened: [...opened] } : undefined;
+            result = await link({ op: 'exchange', request: { job: request.job, command }, ...(release ? { release } : {}) });
+            if (release && result.ok && result.released === true) releasing ??= Promise.resolve(true);
           }
           if (!result.ok) {
             console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: result.reason });

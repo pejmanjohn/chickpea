@@ -94,9 +94,11 @@ test('Worker reconstruction restores the claimed idle timeout', async t => {
 });
 
 test('the engine validates its instance before reserving and starts the selected shape', async t => {
+  const logs = t.mock.method(console, 'info', () => {});
   for (const shape of [undefined, 'standard-1', 'standard-2', 'standard-4', 'custom-4-2', '', 'lite', 'constructor']) {
     const { container, storage } = setup(t);
-    const ctx = { id: 'instance', container: container.api, storage, exports: { EngineOutbound: () => ({}) } };
+    const tasks: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (task: Promise<unknown>) => tasks.push(task), id: 'instance', container: container.api, storage, exports: { EngineOutbound: () => ({}) } };
     const env = {
       CHICKPEA_ENGINE_INSTANCE: shape, CHICKPEA_TENANCY: 'standalone',
       CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
@@ -113,5 +115,11 @@ test('the engine validates its instance before reserving and starts the selected
     assert.ok((await engine.engineLink({ op: 'prepare', turn, readyBy: Date.now() + 15_000, engine: 'claude-code' })).ok);
     assert.deepEqual(container.calls.started[0]?.instance,
       shape === 'custom-4-2' ? { vcpu: 4, memoryMib: 2048, diskMb: 4000 } : shape ?? 'standard-1');
+    const first = jobFor();
+    assert.ok((await engine.engineLink({ op: 'release', turn, first, opened: [first.submissionId] })).ok);
+    await Promise.all(tasks);
+    const trace = logs.mock.calls.at(-1)!.arguments[0];
+    assert.equal(trace.process, 'companion');
+    assert.equal(trace.spans.find((span: { phase: string }) => span.phase === 'container_start').instance, shape ?? 'standard-1');
   }
 });

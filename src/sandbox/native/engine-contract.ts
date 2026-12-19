@@ -23,6 +23,11 @@ const report = v.strictObject({
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
 });
 
+const releaseProof = {
+  turn: turnRef, first: job,
+  opened: v.pipe(v.array(job.entries.submissionId), v.minLength(1), v.maxLength(MAX_TURN_LAUNCHES)),
+};
+
 export const engineLinkCall = v.variant('op', [
   v.strictObject({
     op: v.literal('prepare'), turn: turnRef, engine: v.literal('claude-code'), readyBy: count,
@@ -42,6 +47,8 @@ export const engineLinkCall = v.variant('op', [
   }),
   v.strictObject({
     op: v.literal('exchange'),
+    /** Only with terminal erase. A repairable draft keeps its erased reservation. */
+    release: v.exactOptional(v.strictObject(releaseProof)),
     request: v.pipe(linkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
       const { job, command } = dataset.value;
       if (command.kind !== 'start') return { job, command };
@@ -49,9 +56,7 @@ export const engineLinkCall = v.variant('op', [
       return NEVER;
     })),
   }),
-  v.strictObject({ op: v.literal('release'), turn: turnRef, first: job,
-    unclaimedOnly: v.exactOptional(v.literal(true)),
-    opened: v.pipe(v.array(job.entries.submissionId), v.minLength(1), v.maxLength(MAX_TURN_LAUNCHES)) }),
+  v.strictObject({ op: v.literal('release'), ...releaseProof, unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
 export const engineEgressCall = v.variant('op', [
@@ -134,7 +139,7 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
 export type EngineEgressResult = { allow: true; seq: number; timing?: TimingRefs } | { allow: false };
 

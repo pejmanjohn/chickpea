@@ -33,7 +33,7 @@ export interface SlackHarnessLink {
   firstPermit?: true;
   job: LinkRequest['job'];
   restore?(completed: readonly CompletedSlackTool[], fileCheck?: RestoredFileCheck): void;
-  exchange(request: LinkRequest): Promise<unknown>;
+  exchange(request: LinkRequest, terminal?: boolean): Promise<unknown>;
 }
 
 type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix' | 'refresh';
@@ -45,7 +45,10 @@ export interface SlackSubmission {
   /** The Codex lab starts a separate export step without a transcript. */
   freshFileCheck?: boolean;
   /** Native steps must erase before returning even a draft to Flue. */
-  afterErase?(completed: readonly CompletedSlackTool[], fileCheck: boolean): Promise<void>;
+  cleanup?: {
+    terminal(completed: readonly CompletedSlackTool[], fileCheck: boolean): boolean;
+    release(): Promise<boolean>;
+  };
   authorize(saved: AgentMemory | undefined, phase: Authorization): Promise<boolean>;
   open(expiresAt?: number, reason?: RelaunchReason): SlackHarnessLink;
 }
@@ -62,6 +65,7 @@ interface Session {
   nextSeq: number;
   pending?: ToolCall & { seq: number };
   answer: string | undefined;
+  erased?: boolean;
 }
 
 // Slack management returns a JSON string. Flue serializes that string as the tool's text part.
@@ -135,21 +139,21 @@ async function bounded<T>(operation: Promise<T>, expiresAt: number, signal?: Abo
   }
 }
 
-async function send(link: SlackHarnessLink, command: Command, signal?: AbortSignal) {
+async function send(link: SlackHarnessLink, command: Command, signal?: AbortSignal, terminal = false) {
   const { job } = link;
   // Cleanup has its own deadline, even after the turn is stopped or expired.
   const expiresAt = command.kind === 'stop' || command.kind === 'erase' ? Date.now() + 6000 : job.expiresAt;
   for (;;) {
     if (Date.now() >= expiresAt) throw new Error('Slack worker expired.');
-    const progress = readProgress(job, await bounded(link.exchange({ job, command }), expiresAt, signal));
+    const progress = readProgress(job, await bounded(link.exchange({ job, command }, terminal), expiresAt, signal));
     if (command.kind !== 'stop' || progress.kind !== 'stopping') return progress;
     // Repeating Stop is safe while the worker waits for process exit.
     await timers.setTimeout(Math.max(0, Math.min(250, expiresAt - Date.now())));
   }
 }
 
-async function erase(link: SlackHarnessLink) {
-  if ((await send(link, { kind: 'erase' })).kind !== 'erased') throw new Error('Slack worker cleanup unconfirmed.');
+async function erase(link: SlackHarnessLink, terminal = false) {
+  if ((await send(link, { kind: 'erase' }, undefined, terminal)).kind !== 'erased') throw new Error('Slack worker cleanup unconfirmed.');
 }
 
 function text(content: string | { type: string; text?: string }[]) {
@@ -239,13 +243,21 @@ export class SlackHarnessTurn {
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
       throw new Error('Expected a new Slack follow-up.');
     }
-    const bindings = bindTools(messages, this.submission);
+    const bindings = this.submission.cleanup ? undefined : bindTools(messages, this.submission);
     await this.close();
-    this.session = {
-      link: this.submission.open(), prompt: prompt.message, bindings,
+    const session: Session = {
+      link: this.submission.open(), prompt: prompt.message, bindings: bindings ?? { tools: new Map(), reads: [] },
       completed: [], completedBytes: 0, nextSeq: 1, answer: undefined,
     };
-    return { kind: 'start', turn: { ...prompt, reads: bindings.reads, exactReadHistory: true } };
+    this.session = session;
+    // Project the mounted tools locally while the first state read is in flight.
+    // The separate permit still follows that decision, before any claim.
+    const [, projected] = await Promise.all([
+      this.authorize(session, signal, 'start'),
+      Promise.resolve().then(() => bindings ?? bindTools(messages, this.submission)),
+    ]);
+    session.bindings = projected;
+    return { kind: 'start', turn: { ...prompt, reads: projected.reads, exactReadHistory: true } };
   }
 
   private async result(messages: Message[], index: number, signal: AbortSignal): Promise<StepCommand> {
@@ -328,12 +340,13 @@ export class SlackHarnessTurn {
         job.fundingId !== previous.fundingId || job.expiresAt > previous.expiresAt || job.submissionId === previous.submissionId) {
       throw new Error('Unexpected Slack replacement.');
     }
-    this.session = { ...session, link, bindings, nextSeq: 1, answer: undefined };
+    this.session = { ...session, link, bindings, nextSeq: 1, answer: undefined, erased: false };
     await this.authorize(this.session, signal, 'refresh');
     if (completed.length) {
       if (!link.restore) throw new Error('Unexpected Slack replacement.');
       link.restore(completed, fileCheck);
     }
+    await this.authorize(this.session, signal, 'start');
     return { kind: 'start', turn: { instructions: getCurrentSystemPrompt(messages), message: session.replacementMessage ?? session.prompt,
       reads: bindings.reads, exactReadHistory: true } };
   }
@@ -370,7 +383,7 @@ export class SlackHarnessTurn {
       sent = latest;
     };
     for (;;) {
-      if (command.kind !== 'poll') await this.authorize(session, signal, command.kind);
+      if (command.kind !== 'poll' && command.kind !== 'start') await this.authorize(session, signal, command.kind);
       else this.check(session, signal);
       if (command.kind === 'start' && session.link.firstPermit) {
         await this.authorize(session, signal, 'permit');
@@ -392,7 +405,8 @@ export class SlackHarnessTurn {
       if (command.kind === 'start' && session.link.firstPermit && event.kind !== 'model') permitted = session.nextSeq++;
       this.check(session, signal);
       if (event.kind === 'running' || event.kind === 'stopping') {
-        let delay = 25;
+        // Native polls already hold at the daemon until progress or timeout.
+        let delay = session.link.firstPermit && command.kind !== 'poll' ? 0 : 25;
         if (event.kind === 'running' && event.prefix) {
           const { seq, text } = event.prefix;
           if (!stream || seq !== permitted || !text.startsWith(latest)) throw new Error('Unexpected Slack answer prefix.');
@@ -409,14 +423,21 @@ export class SlackHarnessTurn {
         if (!permitted || !event.text.startsWith(latest)) {
           throw new Error('Unexpected Slack answer.');
         }
-        await this.authorize(session, signal, 'answer');
-        // Cleanup has its own deadline. Stop suppresses delivery but cannot interrupt erase.
-        if (this.submission.afterErase) await erase(session.link);
-        session.answer = event.text;
-        if (this.submission.afterErase) {
-          await this.submission.afterErase(session.completed, !!session.fileCheck);
+        const cleanup = this.submission.cleanup;
+        if (cleanup) {
+          // Erase cannot disclose an answer and must finish even on Stop.
+          // Join both paths before close can attempt further cleanup.
+          const terminal = cleanup.terminal(session.completed, !!session.fileCheck);
+          const [checked, erased] = await Promise.allSettled([
+            this.authorize(session, signal, 'answer'), erase(session.link, terminal),
+          ]);
+          session.erased = erased.status === 'fulfilled';
+          if (checked.status === 'rejected') throw checked.reason;
+          if (erased.status === 'rejected') throw erased.reason;
+          if (terminal && !await cleanup.release()) throw new Error('Engine revocation unconfirmed.');
           await this.authorize(session, signal, 'answer');
-        }
+        } else await this.authorize(session, signal, 'answer');
+        session.answer = event.text;
         return event;
       }
       if (latest || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
@@ -444,11 +465,15 @@ export class SlackHarnessTurn {
 
   async close() {
     if (!this.session) return;
-    const { link, answer } = this.session;
+    const { link, answer, erased } = this.session;
+    if (erased) {
+      delete this.session;
+      return;
+    }
     if (!answer && (await send(link, { kind: 'stop' })).kind !== 'stopped') {
       throw new Error('Slack worker cleanup unconfirmed.');
     }
-    if (!answer || !this.submission.afterErase) await erase(link);
+    await erase(link);
     delete this.session;
   }
 }

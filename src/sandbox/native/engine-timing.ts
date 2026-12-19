@@ -16,7 +16,7 @@ const phases = [
   'readiness', 'active_commit', 'daemon_start', 'daemon_attach', 'daemon_poll', 'daemon_permit',
   'daemon_result', 'daemon_stop', 'daemon_erase', 'spend_commit', 'revoke', 'destroy',
   'body_read', 'grant_check', 'grant_spend', 'upstream_headers', 'first_sse', 'last_byte', 'usage_report',
-  'prepare', 'claim', 'prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request',
+  'prepare', 'claim', 'prepare_dispatch', 'prepare_ingress', 'claim_encode', 'prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request',
   'claim_parked', 'claim_booting', 'claim_none',
   'prepare_to_parked', 'owner_promotion', 'idle_promotion', 'readiness_retry', 'daemon_prepare', 'daemon_claim', 'daemon_restore',
 ] as const;
@@ -30,6 +30,7 @@ export interface EngineSpan {
   endMs: number;
   outcome: Outcome;
   count?: number;
+  instance?: 'standard-1' | 'standard-2' | 'standard-4' | 'custom-4-2';
 }
 export interface TimingRefs { turnRef: string; launchRef: string }
 export interface EngineTrace extends TimingRefs {
@@ -67,18 +68,21 @@ export class EngineTiming {
     return Math.max(0, round(current - this.origin));
   }
 
-  start(name: EngineSpan['name'], phase: Phase, startMs = this.now()) {
+  start(name: EngineSpan['name'], phase: Phase, startMs = this.now(), instance?: EngineSpan['instance']) {
     let done = false;
     return (outcome: Outcome = 'ok', count?: number, endMs = this.now()) => {
       if (done || this.flushed || !phases.includes(phase)) return;
       done = true;
       if (this.spans.length >= LIMIT) { this.dropped++; return; }
-      this.spans.push({ name, phase, startMs, endMs: Math.max(startMs, endMs), outcome, ...(count === undefined ? {} : { count }) });
+      this.spans.push({
+        name, phase, startMs, endMs: Math.max(startMs, endMs), outcome,
+        ...(instance ? { instance } : {}), ...(count === undefined ? {} : { count }),
+      });
     };
   }
 
-  sync<T>(name: EngineSpan['name'], phase: Phase, run: () => T): T {
-    const finish = this.start(name, phase);
+  sync<T>(name: EngineSpan['name'], phase: Phase, run: () => T, instance?: EngineSpan['instance']): T {
+    const finish = this.start(name, phase, this.now(), instance);
     try {
       const result = run();
       finish();

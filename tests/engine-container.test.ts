@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { EngineTiming } from '../src/sandbox/native/engine-timing.ts';
 import { setup, jobFor, turn, startCommand, type Job } from './fixtures/engine-container.ts';
 
 const start = (job = jobFor()) => ({ op: 'claim' as const, turn, request: { job, command: startCommand } });
@@ -235,9 +236,12 @@ test('owner and idle promotions overlap and both must finish before credit or in
     return owner.claim(...args);
   } });
   f.container.api.setInactivityTimeout = async () => { events.push('idle'); await idle.promise; };
+  const sync = t.mock.method(EngineTiming.prototype, 'sync');
   const claiming = f.link(start());
   await setImmediate();
   assert.deepEqual(events.sort(), ['idle', 'owner']);
+  assert.ok(sync.mock.calls.some(call => call.arguments[1] === 'claim_encode'));
+  assert.equal(f.container.calls.posted.some(message => message.kind === 'claim'), false);
   held.resolve();
   await setImmediate();
   assert.equal(f.grant(), undefined);
@@ -263,4 +267,52 @@ test('readiness charges probe time against the retry interval', async t => {
   assert.deepEqual(waits, [30]);
   assert.equal(probes, 3);
   assert.equal(f.container.launches.length, 1);
+});
+
+for (const method of ['interceptAllOutboundHttp', 'interceptOutboundHttps'] as const) {
+  test(method + ' timeout fails boot and releases the queue without starting a container', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = setup(t);
+    const held = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    f.container.api[method] = () => { started.resolve(); return held.promise; };
+    const preparing = f.link({ op: 'prepare', turn, engine: 'claude-code', readyBy: f.clock.now + 15_000 });
+    await started.promise;
+    let settled = false;
+    void preparing.then(() => { settled = true; });
+    t.mock.timers.tick(4999);
+    await setImmediate();
+    assert.equal(settled, false);
+    t.mock.timers.tick(1);
+    await setImmediate();
+    assert.equal(settled, true);
+    assert.deepEqual(await preparing, { ok: false, reason: 'lost' });
+    await f.alarm();
+    held.resolve();
+    await setImmediate();
+    assert.equal(f.container.calls.started.length, 0);
+  });
+}
+
+test('terminal erase needs the release proof for the exact turn and a closed spend latch', async t => {
+  const f = setup(t);
+  const { job } = await f.started();
+  const proof = { turn, first: job, opened: [job.submissionId] };
+  const send = (release: typeof proof, kind: 'erase' | 'poll' = 'erase') =>
+    f.link({ op: 'exchange', request: { job, command: { kind } }, release });
+  assert.equal((await send(proof)).ok, false);
+  assert.equal(f.grant()?.session, 'open');
+  assert.equal((await f.progress(job, { kind: 'stop' })).kind, 'stopped');
+  const count = f.container.calls.fetched;
+  assert.equal((await send(proof, 'poll')).ok, false);
+  assert.equal((await send({ ...proof, turn: { ...turn, flueSubmissionId: 'other' } })).ok, false);
+  assert.equal((await send({ ...proof, first: jobFor() })).ok, false);
+  assert.equal((await send({ ...proof, opened: [jobFor().submissionId] })).ok, false);
+  assert.equal(f.container.calls.fetched, count);
+  let atErase = 0;
+  f.container.state.beforeFetch = async () => { atErase = f.storage.transactions; };
+  const before = f.storage.transactions;
+  const result = await send(proof);
+  assert.equal(atErase, before, 'the stopped session needs no second stopping transaction');
+  assert.ok(result.ok && result.released);
 });

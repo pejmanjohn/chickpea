@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
+import timers from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { setup } from './fixtures/engine-container.ts';
 import type { EngineDeps } from '../src/sandbox/native/engine-container.ts';
@@ -552,7 +553,7 @@ test('Flue receives the answer and last usage while destroy is blocked, with the
   assert.equal(container.calls.started.length, 1);
   const main = traces.find(trace => trace.process === 'main')!;
   const end = main.spans.find(span => span.phase === 'answer_to_flue')!;
-  assert.ok(end.endMs >= main.spans.find(span => span.phase === 'release')!.endMs);
+  assert.ok(end.endMs >= main.spans.find(span => span.phase === 'erase')!.endMs);
   blocked.resolve();
   await Promise.all(tasks);
   assert.equal((await deps.store.read()).phase, 'retired');
@@ -618,13 +619,15 @@ test('a lost erase acknowledgment withholds the answer and preserves the last re
 for (const phase of ['erase', 'closing'] as const) {
   test('Stop during ' + phase + ' suppresses the answer and completes cleanup', async t => {
     const { answer, stop, turn, tasks, storage, deps, container, spend, last } = await answering(t);
+    const before = container.state.beforeFetch!;
+    container.state.beforeFetch = async body => {
+      await before(body);
+      if (phase === 'erase' && JSON.parse(body).request?.command.kind === 'erase') stop.abort(new Error('Stopped.'));
+    };
     const sync = storage.sync.bind(storage);
     storage.sync = async () => {
       await sync();
-      const slot = await deps.store.read();
-      if (phase === 'erase' ? slot.phase === 'active' && slot.grant.session === 'erased' : slot.phase === 'closing') {
-        stop.abort(new Error('Stopped.'));
-      }
+      if (phase === 'closing' && (await deps.store.read()).phase === 'closing') stop.abort(new Error('Stopped.'));
     };
     await assert.rejects(answer(), /Stopped/);
     assert.deepEqual(turn.takeReport(), last);
@@ -712,4 +715,79 @@ test('a vanished native route still discards its unopened prediction', async () 
   await turn.close();
   assert.equal(releases[0]?.unclaimedOnly, true);
   assert.equal(releases[0]?.turn.turnJobId, TURN);
+});
+
+test('a native answer checks authority during erase, then again after revocation', async () => {
+  const { host, seen } = fakeHost([{ kind: 'answer', text: 'Done' }]);
+  const live = authority().authority;
+  const checking = Promise.withResolvers<void>();
+  const decision = Promise.withResolvers<void>();
+  let checks = 0;
+  live.check = async () => {
+    if (++checks === 3) { checking.resolve(); await decision.promise; }
+    if (checks === 4) assert.equal(seen.released, 1);
+    return 'allowed';
+  };
+  const turn = open({ host, authority: live });
+  const step = turn.harness.step([system, request('Answer')], signal);
+  await checking.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  const during = [...seen.sent];
+  decision.resolve();
+  await step;
+  await turn.close();
+  assert.equal(checks, 4);
+  assert.deepEqual(during, ['start', 'erase']);
+});
+
+test('a final erase closes the grant with one durable write and one round trip', async t => {
+  const { answer, turn, storage, container, traces, engine, deps, last } = await answering(t);
+  engine.defer = () => {};
+  let before = 0;
+  const prior = container.state.beforeFetch!;
+  container.state.beforeFetch = async body => {
+    await prior(body);
+    if (JSON.parse(body).request?.command.kind === 'erase') before = storage.syncs;
+  };
+  assert.equal((await answer()).kind, 'answer');
+  assert.deepEqual(turn.takeReport(), last);
+  await turn.close();
+  assert.ok(before > 0);
+  assert.equal((await deps.store.read()).phase, 'closing');
+  const syncs = storage.syncs - before;
+  const spans = traces.find(trace => trace.process === 'main')!.spans;
+  const calls = spans.filter(span => span.phase === 'erase' || span.phase === 'release').length;
+  t.diagnostic(JSON.stringify({ syncs, calls }));
+  assert.deepEqual({ syncs, calls }, { syncs: 1, calls: 1 });
+});
+
+test('native tool projection overlaps start but claim waits for the separate permit', async t => {
+  const { host, seen } = fakeHost([{ kind: 'running' }, { kind: 'answer', text: 'Done' }]);
+  const live = authority().authority;
+  const events: string[] = [];
+  const waits: number[] = [];
+  t.mock.method(timers, 'setTimeout', async (ms: number) => { waits.push(ms); });
+  const starting = Promise.withResolvers<void>();
+  const permit = Promise.withResolvers<void>();
+  live.check = async () => {
+    events.push('check');
+    if (events.length === 1) await starting.promise;
+    else if (!seen.sent.length) await permit.promise;
+    return 'allowed';
+  };
+  const turn = open({ host, authority: live });
+  const messages = [{ ...system, toolsAdded: [{
+    name: READ, description: 'Lookup', get parameters() { events.push('bind'); return { type: 'object' }; },
+  }] }, request('Answer')];
+  const step = turn.harness.step(messages, signal);
+  await new Promise(resolve => setImmediate(resolve));
+  const duringStart = [...events];
+  starting.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(seen.sent, []);
+  permit.resolve();
+  await step;
+  await turn.close();
+  assert.deepEqual(duringStart, ['check', 'bind']);
+  assert.deepEqual(waits, []);
 });

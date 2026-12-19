@@ -93,7 +93,7 @@ for (const warm of [false, true]) {
       const prepared = trace.spans.find(span => span.phase === 'prepare_to_parked')!;
       assert.equal(prepared.startMs, 0);
       assert.ok(prepared.endMs >= trace.spans.find(span => span.phase === 'parked_verified')!.endMs);
-      for (const phase of ['owner_promotion', 'idle_promotion']) assert.ok(trace.spans.some(span => span.phase === phase));
+      for (const phase of ['prepare_ingress', 'owner_promotion', 'idle_promotion', 'claim_encode']) assert.ok(trace.spans.some(span => span.phase === phase));
     }
     for (const name of ['prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request']) {
       assert.ok(trace.spans.some(span => span.phase === name), name);

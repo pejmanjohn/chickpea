@@ -660,7 +660,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(new Set(turn.traces.map(t => t.launchRef)).size, 1);
           const expected = {
             main: ['step_to_link', 'authorize_start', 'authorize_permit', 'authorize_result', 'authorize_read',
-              'authorize_answer', 'claim', 'permit', 'result', 'poll', 'erase', 'release', 'answer_to_flue'],
+              'authorize_answer', 'claim', 'permit', 'result', 'poll', 'erase', 'answer_to_flue'],
             companion: ['reserve', 'container_start', 'inactivity_timeout', 'intercept_http', 'intercept_https',
               'readiness', 'active_commit', 'daemon_prepare', 'daemon_claim', 'claim_received', 'prepare_requested', 'parked_verified', 'claim_to_first_request', 'daemon_poll', 'daemon_permit', 'daemon_result',
               'daemon_erase', 'spend_commit', 'revoke', 'destroy'],
@@ -674,7 +674,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             for (const phase of expected[trace.process]) assert.ok(trace.spans.some(s => s.phase === phase), phase);
             for (const span of trace.spans) {
               assert.deepEqual(Object.keys(span).sort(), [
-                ...(span.count === undefined ? [] : ['count']), 'endMs', 'name', 'outcome', 'phase', 'startMs',
+                ...(span.count === undefined ? [] : ['count']), 'endMs', ...(span.phase === 'container_start' ? ['instance'] : []), 'name', 'outcome', 'phase', 'startMs',
               ]);
               assert.ok(span.startMs >= 0 && span.endMs >= span.startMs);
               if (span.phase.startsWith('authorize_')) assert.equal(span.count, 1);
@@ -684,7 +684,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Order 43: ${firstRaw}`]]);
           assert.equal(turn.footer, ENGINE_FOOTER);
           assert.deepEqual(turn.reads, [MCP_TOOLS.read], 'one tool call reached the connection, through Flue');
-          assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'erase']);
           assert.equal(turn.reports.length, 2);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'one row per model request, as the Worker counted it');
           assert.deepEqual(turn.turnRow, { status: 'completed', ...ENGINE_TURN });
@@ -827,7 +827,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const finals = lane.slack.finals().filter((entry) => entry.index >= turn.mark).map((entry) => [entry.threadTs, entry.text]);
           assert.deepEqual(finals, [[turn.root, 'Order 43: out for delivery']]);
           assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${late.ts}`), undefined);
-          assert.deepEqual(standIn.seen.link.slice(-6), ['claim', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(standIn.seen.link.slice(-5), ['claim', 'permit', 'result', 'permit', 'erase']);
           assert.equal(turn.launches.length, 1);
           assert.equal(standIn.seen.launches.at(-1), turn.launches[0], 'no engine started for the teammate');
           assert.ok(!turn.launches[0]!.report().stdin.includes('Also check order 44'), 'whose words never reached the owner\'s engine');
@@ -870,7 +870,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           orders.answers.push(new Error('Order 43 is unavailable.'), 'ships Friday');
           const turn = await say({ user: OWNER, text: 'Check orders 43 and 44.', mode: 'two-calls' });
           assert.deepEqual(turn.reads, [MCP_TOOLS.read, MCP_TOOLS.read]);
-          assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'result', 'permit', 'erase']);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 44: ships Friday']]);
           const [launch] = turn.launches;
           assert.deepEqual(launch!.report().calls.map(({ result }) => result), [

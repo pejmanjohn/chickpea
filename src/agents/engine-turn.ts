@@ -125,11 +125,10 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     turnJobId,
     tools: 'mounted',
     reserved: /^cp_/,
-    async afterErase(completed, fileCheck) {
-      // These tools can leave pending work in file-delivery-completion.
-      // Keep the erased grant for one authorized repair until operation exit.
-      if (!fileCheck && completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name))) return;
-      if (!await release()) throw new Error('Engine revocation unconfirmed.');
+    cleanup: {
+      // Keep the erased grant for one authorized file repair until operation exit.
+      terminal: (completed, fileCheck) => fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
+      release,
     },
     async authorize(saved, phase) {
       if (phase === 'answer') timing.answer ??= timing.start('close', 'answer_to_flue');

@@ -33,7 +33,7 @@ function jobFor() {
 }
 type Job = ReturnType<typeof jobFor>;
 
-function setup(preparation?: string) {
+function setup(preparation?: string, gates?: { model: Promise<void>; prefix: Promise<void>; answer: Promise<void> }) {
   const launches: EngineLaunch[] = [];
   const lists: string[][] = [];
   const counts = { stop: 0, erase: 0 };
@@ -46,7 +46,13 @@ function setup(preparation?: string) {
           await permit();
           await new Promise((resolve) => setTimeout(resolve, 80));
           const output = await running.reads[0]!.call({ order: '43' }, 'toolu_1');
+          if (gates) await gates.model;
           await permit();
+          if (gates) {
+            await gates.prefix;
+            running.onAnswerDelta?.('Order');
+            await gates.answer;
+          }
           return 'Order 43: ' + output;
         },
         retool(reads) { lists.push(reads.map(({ name }) => name)); },
@@ -327,4 +333,43 @@ test('boot prepares once before any command and only a matching keyed prepare co
   assert.ok(body?.ok && 'reply' in body);
   assert.equal((body.reply as { kind: string }).kind, 'verified');
   assert.deepEqual(launches, [launch]);
+});
+
+test('a held poll wakes on a read without a timer tick', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { progress } = setup();
+  const job = jobFor();
+  await progress(job, start);
+  const reading = progress(job, poll, 2000);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(80);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await Promise.race([reading.then(reply => reply.kind), new Promise(resolve => setImmediate(resolve))]), 'read');
+  await progress(job, { kind: 'stop' });
+});
+
+test('a held poll wakes for the next model request, prefix and answer without ticking the clock', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const model = Promise.withResolvers<void>();
+  const prefix = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  const { progress } = setup(undefined, { model: model.promise, prefix: prefix.promise, answer: answer.promise });
+  const job = jobFor();
+  async function observe(resume: () => void) {
+    const reading = progress(job, poll, 2000);
+    await new Promise(resolve => setImmediate(resolve));
+    resume();
+    return Promise.race([reading, new Promise(resolve => setImmediate(resolve))]);
+  }
+  await progress(job, start);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(80);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await progress(job, poll)).kind, 'read');
+  await progress(job, { kind: 'result', seq: 2, output: 'done' });
+  assert.deepEqual(await observe(model.resolve), { kind: 'model', seq: 3 });
+  await progress(job, { kind: 'permit', seq: 3, streamAnswer: true });
+  assert.deepEqual(await observe(prefix.resolve), { kind: 'running', prefix: { seq: 3, text: 'Order' } });
+  assert.deepEqual(await observe(answer.resolve), { kind: 'answer', text: 'Order 43: done' });
+  assert.equal(Date.now(), 1080);
 });

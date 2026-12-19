@@ -19,7 +19,6 @@ import { EngineTiming } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, PracticeWorker, type LinkRequest, type WorkerExecution } from './practice-worker.ts';
 
 const MAX_BODY = 4 * 1024 * 1024;
-const HOLD_INTERVAL_MS = 10;
 
 export interface DaemonOptions {
   boot: string;
@@ -42,7 +41,7 @@ export interface DaemonOutput {
   body?: DaemonHealth | DaemonReply;
 }
 
-type Session = { job: PracticeJob; worker: PracticeWorker; last?: string; latest?: symbol };
+type Session = { job: PracticeJob; worker: PracticeWorker; last?: string; latest?: symbol; wake?: () => void };
 type Reply = Awaited<ReturnType<PracticeWorker['receive']>>;
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -104,6 +103,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
       },
     }, {
       maxResultLength: MAX_ENGINE_RESULT_LENGTH, maxLaunchMs: ENGINE_TURN_MAX_MS,
+      changed() { current.wake?.(); },
       async firstPermit() {
         ready.resolve(true);
         if (restore) await gate.promise;
@@ -163,17 +163,31 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     const current = session;
     if (!current || current.job.submissionId !== request.job.submissionId) return refuse('foreign');
     const ticket = current.latest = Symbol();
-    let reply = await receive(current, request);
-    if (request.command.kind === 'poll' && holdMs > 0) {
-      const deadline = Date.now() + holdMs;
-      while (current.latest === ticket && (reply.progress.kind === 'running' || reply.progress.kind === 'stopping') &&
-          JSON.stringify(reply.progress) === current.last && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, HOLD_INTERVAL_MS));
-        reply = await receive(current, request);
+    current.wake?.();
+    const deadline = Date.now() + holdMs;
+    for (;;) {
+      // Subscribe before reading. A read, prefix or exit in the same
+      // microtask turn must not be lost between receive and the wait.
+      const changed = Promise.withResolvers<void>();
+      current.wake = changed.resolve;
+      try {
+        const reply = await receive(current, request);
+        const snapshot = JSON.stringify(reply.progress);
+        const remaining = deadline - Date.now();
+        if (current.latest !== ticket) return ok(reply);
+        if (request.command.kind !== 'poll' || remaining <= 0 || snapshot !== current.last ||
+            (reply.progress.kind !== 'running' && reply.progress.kind !== 'stopping')) {
+          current.last = snapshot;
+          return ok(reply);
+        }
+        const timer = setTimeout(changed.resolve, remaining);
+        try { await changed.promise; }
+        finally { clearTimeout(timer); }
+        if (current.latest !== ticket) return ok(reply);
+      } finally {
+        if (current.latest === ticket) delete current.wake;
       }
     }
-    if (current.latest === ticket) current.last = JSON.stringify(reply.progress);
-    return ok(reply);
   }
 
   // At most one lifecycle operation is outstanding. A slow proof or

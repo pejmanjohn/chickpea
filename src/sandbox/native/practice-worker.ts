@@ -105,7 +105,7 @@ export class PracticeWorker {
   constructor(
     private readonly route: PracticeRoute,
     private readonly execution: WorkerExecution,
-    private readonly limits: { maxResultLength?: number; maxLaunchMs?: number; firstPermit?(): Promise<void> } = {},
+    private readonly limits: { maxResultLength?: number; maxLaunchMs?: number; firstPermit?(): Promise<void>; changed?(): void } = {},
   ) {}
 
   async receive(raw: unknown) {
@@ -160,6 +160,7 @@ export class PracticeWorker {
     this.prefix = undefined;
     const result = Promise.withResolvers<string>();
     this.pending.push({ event, result });
+    this.limits.changed?.();
     return result.promise;
   }
 
@@ -179,6 +180,7 @@ export class PracticeWorker {
         onAnswerDelta: (delta) => {
           if (!this.prefix || this.prefix.text.length >= MAX_PREFIX) return;
           this.prefix.text += delta.slice(0, MAX_PREFIX - this.prefix.text.length);
+          this.limits.changed?.();
         },
         reads: this.bind(turn.reads),
       }, async () => {
@@ -214,6 +216,7 @@ export class PracticeWorker {
       if (exited) this.state = outcome;
       else this.timer = setTimeout(() => void this.finish(), 1000);
       this.stopping = undefined;
+      this.limits.changed?.();
     });
     return this.stopping;
   }

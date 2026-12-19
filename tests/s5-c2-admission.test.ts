@@ -1,3 +1,4 @@
+import { reachable } from './helpers/import-graph.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
@@ -190,6 +191,7 @@ for (const failure of [false, true]) {
     assert.ok(call?.op === 'prepare');
     assert.deepEqual(f.calls, [{ op: 'prepare', turn: await f.ref(), engine: 'claude-code', readyBy: call.readyBy }]);
     assert.equal(f.traces[0]?.spans[0]?.phase, 'prepare');
+    assert.equal(f.traces[0]?.spans[1]?.phase, 'prepare_dispatch');
   });
 }
 
@@ -650,4 +652,11 @@ test('an observation yield leaves the parked launch for Flue', async t => {
   assert.equal(await f.phase(), 'parked');
   await f.claim();
   assert.equal(f.grant()?.launches, 1);
+});
+
+test('the prepare path leaves demand-only modules unloaded', () => {
+  const graph = reachable(['src/sandbox/native/engine-prediction.ts'], false);
+  for (const name of ['engine-host', 'practice-worker', 'daemon-protocol']) {
+    assert.equal(graph.has('src/sandbox/native/' + name + '.ts'), false, name);
+  }
 });

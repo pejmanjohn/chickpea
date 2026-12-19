@@ -252,3 +252,19 @@ test('a link reply without the grant count cannot certify a step', async () => {
   const link = host.open(turn);
   await assert.rejects(link.exchange({ job: link.job, command: { kind: 'poll' } }), EngineLinkRefused);
 });
+
+test('only explicit confirmation on a terminal erase can replace the release RPC', async () => {
+  for (const terminal of [true, false]) for (const confirmed of [true, false, 'false']) {
+    const { host, calls } = stand(() => ({ ok: true, spent: 0, ...(confirmed ? { released: confirmed as true } : {}) }));
+    const first = host.open(turn);
+    const last = host.open(turn, first.job.expiresAt);
+    await last.exchange({ job: last.job, command: { kind: 'erase' } }, terminal);
+    const call = calls[0]!;
+    assert.ok(call.op === 'exchange');
+    assert.deepEqual(call.release, terminal ? {
+      first: first.job, turn, opened: [first.job.submissionId, last.job.submissionId],
+    } : undefined);
+    assert.ok(await host.release());
+    assert.deepEqual(ops(calls), terminal && confirmed === true ? ['erase'] : ['erase', 'release']);
+  }
+});

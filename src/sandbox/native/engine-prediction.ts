@@ -9,7 +9,8 @@ import type { PendingTurnJob } from '../../slack/turn-jobs.ts';
 import type { engineTimingOrigin } from './engine-clock.ts';
 import { nativeEnginesConfigured, type EngineRoute } from './engine-routes.ts';
 import type { EngineTurnRef } from './engine-contract.ts';
-import { engineHost } from './engine-host.ts';
+import { engineSandboxId } from './engine-config.ts';
+import { connectEngine } from './engine-connection.ts';
 import { EngineTiming } from './engine-timing.ts';
 
 export interface EngineAdmissionFacts {
@@ -79,15 +80,22 @@ export async function preparePrediction(
   if (typeof predicted === 'string') return record(predicted);
   if (Date.now() >= cutoff) return record('expired');
   const late = Promise.withResolvers<undefined>();
+  let dispatched: number | undefined;
   const timer = setTimeout(late.resolve, Math.max(0, cutoff - Date.now()));
   try {
-    const request = engineHost(env, job.id).prepare(predicted, cutoff);
+    // A single empty prepare needs neither a demand job nor a reconnecting host.
+    const target = connectEngine(env, engineSandboxId(job.id));
+    dispatched = timing.now();
+    const request = target.engineLink({ op: 'prepare', engine: 'claude-code', turn: predicted, readyBy: cutoff });
     record('requested');
     const result = await Promise.race([request, late.promise]);
     finish(!result ? 'error' : result.ok ? 'ok' : 'refused');
+  } catch {
+    finish('error');
   } finally {
     clearTimeout(timer);
     finish('error');
+    if (dispatched !== undefined) timing.start('link', 'prepare_dispatch', 0)('ok', undefined, dispatched);
     timing.flush('main', { turnRef: turnRef!, launchRef: randomUUID() });
   }
 }
@@ -101,10 +109,13 @@ export async function releasePrediction(
   // Even if a new deployment has removed this route, the original assignment
   // still identifies its spare. A release cannot create a container.
   const instanceId = deriveSlackTurnInstanceId(job.turn, job.assignment, installationOwnershipOf(env));
+  const [{ engineHost }, flueSubmissionId] = await Promise.all([
+    import('./engine-host.ts'), slackTurnSubmissionId(instanceId, job.id),
+  ]);
   await engineHost(env, job.id).release({
     unclaimedOnly: !stop,
     turn: {
-      turnJobId: job.id, instanceId, flueSubmissionId: await slackTurnSubmissionId(instanceId, job.id),
+      turnJobId: job.id, instanceId, flueSubmissionId,
       agentId, ownerMembershipId, apiModel: model.slice('anthropic/'.length),
     },
   });
