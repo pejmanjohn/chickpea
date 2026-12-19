@@ -2424,8 +2424,11 @@ export class SlackAgentViewPresentation {
       } catch (error) {
         const rejectedContent = definiteContentRejection(error);
         if (!streamNoLongerOpen(error) && !rejectedContent) throw error;
-        // Slack permanently refused this coordinate or content. Retrying
-        // the update would leave the run without a visible answer.
+        // Slack refuses the saved coordinate outright (no message, a sealed
+        // or conflicting stream, an uneditable message) or refuses this
+        // content there for good (`msg_too_long`): a retry would fail the
+        // same way until the run is abandoned with no visible answer. Post
+        // the terminal once, fresh.
         console.warn(
           '[chickpea] Slack Agent View stream is unrecoverable; posting the final fresh: ' +
           safeSlackErrorCode(error),
@@ -2557,8 +2560,10 @@ export class SlackAgentViewPresentation {
         this.options.answerMarks?.retire(presentation);
       } catch (error) {
         if (!definiteContentRejection(error)) throw error;
-        // The stopped stream still shows the divergent prefix. Remove it
-        // when possible before posting the final fresh.
+        // Slack refused this content at the coordinate for good
+        // (`msg_too_long`, malformed blocks): the stopped stream still shows
+        // the divergent prefix and a retry would fail the same way. Remove
+        // it when Slack lets us and post the terminal once, fresh.
         console.warn(
           '[chickpea] Slack Agent View stream correction was rejected; posting the final fresh: ' +
           safeSlackErrorCode(error),
