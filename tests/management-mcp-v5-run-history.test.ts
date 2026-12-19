@@ -1677,12 +1677,19 @@ test('a schedule run shows its steps too, with Cloud\'s Channel schedule run inc
   const w = await linkWorld(t, 'steps-schedule');
   const { post, postTs } = await budgetPost(w, { ledger: false });
   await w.share.usage.putRunSteps({
-    operationId: post.operationId, steps: [{ kind: 'tool', service: 'Acme CRM', tool: 'update_deal', outcome: 'ok', wrote: 'yes' }],
+    operationId: post.operationId, steps: [
+      { kind: 'tool', service: 'Acme CRM', tool: 'list_deals', outcome: 'ok', wrote: 'no', responseCut: 'saved' },
+      { kind: 'tool', service: 'Acme CRM', tool: 'update_deal', outcome: 'ok', wrote: 'yes' },
+    ],
     moreSteps: 0, read: ['Acme CRM'], source: 'stream',
   });
   const scheduled = structured(await w.call('get_agent_run', { slackUrl: permalink(ADS, postTs) })) as Detail;
   assert.deepEqual(scheduled.where.kind, 'schedule');
-  assert.deepEqual(scheduled.steps, [{ kind: 'tool', service: 'Acme CRM', tool: 'update_deal', outcome: 'ok', wrote: 'yes' }]);
+  assert.deepEqual(scheduled.steps, [
+    { kind: 'tool', service: 'Acme CRM', tool: 'list_deals', outcome: 'ok', wrote: 'no', responseCut: 'saved' },
+    { kind: 'tool', service: 'Acme CRM', tool: 'update_deal', outcome: 'ok', wrote: 'yes' },
+  ]);
+  assert.match(scheduled.nextStep, /responseCut/);
   assert.deepEqual(scheduled.read, ['Acme CRM']);
   assert.match(scheduled.nextStep, /steps lists each write/);
 });
