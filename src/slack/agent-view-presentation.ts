@@ -1002,8 +1002,11 @@ export class SlackAgentViewPresentation {
 
   /** Record the thread's title and set it, through `sent` when that call already went with this title. */
   async setTitle(candidate: string, sent?: SentTitle): Promise<void> {
+    // A late checklist may have arrived since the send. Keep the exact title
+    // Slack received, and read the row after the network wait.
+    if (sent) await sent.outcome;
     let presentation = await this.requirePresentation();
-    const title = deriveSlackThreadTitle(candidate, presentation.plan?.tasks[0]?.title);
+    const title = sent?.title ?? deriveSlackThreadTitle(candidate, presentation.plan?.tasks[0]?.title);
     const valueHash = hash(title);
     if (!presentation.title) {
       presentation = await this.transition(presentation, {

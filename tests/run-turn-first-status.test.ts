@@ -766,8 +766,15 @@ test('a confident Clef react_only takes the classifier\'s reaction and target an
   classifierAnswer = JSON.stringify({ disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'thread_root' });
   holdClassifierAnswer = async (timeline) => { timeline.push('classifier:answered'); };
   await withScriptedClassifier(async () => {
-    const { timeline, recordedIntents, reactionsAdded } = await firstStatusTimeline('dm', null, {}, classifiedAssignment);
+    const usage: string[] = [];
+    const { timeline, recordedIntents, reactionsAdded } = await firstStatusTimeline('dm', null, {
+      usageRecordingEnabled: true,
+      usageStore: { admitOperation: async () => { usage.push('admitted'); } } as unknown as SqliteUsageStore,
+      onTitle: () => currentTimeline.push('titleDone'),
+    }, classifiedAssignment);
     assert.equal(timeline.includes('agentPrompt'), false, `no dispatch: ${timeline.join(' ')}`);
+    assert.deepEqual(usage, []);
+    assert.ok(timeline.includes('titleDone') && timeline.indexOf('titleDone') < timeline.indexOf('slack:reactions.add'), timeline.join(' '));
     assert.deepEqual(recordedIntents, [
       { disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'thread_root' },
     ]);
@@ -1318,5 +1325,22 @@ test('runner dispatches during the single opening write and joins it before the 
     assert.ok(timeline.lastIndexOf('slack:assistant.threads.setStatus') > ack);
   } finally {
     holdCustomStatus = undefined;
+  }
+});
+
+test('the title may still be in flight at dispatch but finishes before terminal delivery', async () => {
+  holdSlackWrite = async (method, timeline) => {
+    if (method !== 'assistant.threads.setTitle') return;
+    await waitUntil(() => timeline.includes('agentPrompt'));
+    timeline.push('titleDone');
+  };
+  try {
+    const { timeline, presentation } = await firstStatusTimeline('thread_follow_up', null);
+    const dispatch = timeline.indexOf('agentPrompt');
+    const title = timeline.indexOf('titleDone');
+    assert.ok(dispatch >= 0 && dispatch < title && title < timeline.indexOf('slack:chat.startStream'), timeline.join(' '));
+    assert.equal(presentation?.title?.outcome, 'set');
+  } finally {
+    holdSlackWrite = undefined;
   }
 });

@@ -1610,9 +1610,7 @@ async function runTurnAttempt(
     ? admittedStatusShown.then(() =>
         statusTurn.setStatus(foldActivityStatus(followUps, 'start')).catch(() => false))
     : admittedStatusShown;
-  let openingDone = false;
-  void openingStatusShown.then(() => { openingDone = true; });
-  let titleSet: Promise<void> | undefined;
+  let joinTitle: (() => Promise<void>) | undefined;
   // Once per turn; a failed hint never holds back the task's progress.
   let codingTaskSignalled = false;
   const signalCodingTaskStarted = async () => {
@@ -2058,12 +2056,15 @@ async function runTurnAttempt(
       await finishDelivery('failed');
       return;
     }
-    titleSet = personTypedText
-      ? Promise.resolve(titleSent).then(sent => agentViewPresentation?.setTitle(turn.text, sent)).catch(() => {
-          console.warn('[chickpea] Slack Agent View title could not be recorded');
-        })
-      : undefined;
-    if (!dispatchExpected) await titleSet;
+    // The network call is already chained behind status and lease. Record
+    // its result once, outside concurrent edits to the presentation row.
+    if (personTypedText && agentViewPresentation) {
+      let recorded: Promise<void> | undefined;
+      joinTitle = () => recorded ??= Promise.resolve(titleSent)
+        .then(sent => agentViewPresentation.setTitle(turn.text, sent))
+        .catch(() => { console.warn('[chickpea] Slack Agent View title could not be recorded'); });
+    }
+    if (!dispatchExpected || options.replayText !== undefined) await joinTitle?.();
     if (turn.managementApprovalProposalId && options.replayText === undefined &&
         options.invokeManagementApproval && !options.managementApproval) {
       const persisted = await workLifecycle?.prepareExecution('Slack management approval');
@@ -2182,7 +2183,7 @@ async function runTurnAttempt(
       }
     }
     if (intent?.disposition === 'react_only') {
-      await titleSet;
+      await joinTitle?.();
       const prepared = await workLifecycle?.prepareExecution(
         `Slack reaction response: ${intent.reaction}`,
       );
@@ -2216,7 +2217,6 @@ async function runTurnAttempt(
     }
     if (usageRecordingEnabled && options.replayText === undefined) await openUsageRecorder();
     timeline?.mark('usageAdmission');
-    if (!overlapOpening || openingDone) await titleSet;
     const working = intent?.disposition === 'work';
     // Empty for a `work` basis Clef decided: its labels can only come late.
     const workChecklist = intent?.disposition === 'work' && intent.checklist.length > 0 ? intent.checklist : undefined;
@@ -2233,8 +2233,8 @@ async function runTurnAttempt(
         console.warn('[chickpea] Slack late native plan attachment failed');
       });
     }
-    // Labels owed after a Clef `work` basis. Started after the title, as the
-    // early plan is; the store refuses them once a stream or a terminal
+    // Labels owed after a Clef `work` basis. The store refuses them
+    // once a stream or a terminal
     // delivery began, and the reply then stands without a plan.
     latePlan = judgment?.lateChecklist.then(async (labels) => {
       if (!labels) return;
@@ -2582,7 +2582,7 @@ async function runTurnAttempt(
         } finally {
           await streamAgeChecks?.stop();
           await openingStatusShown;
-          await titleSet;
+          await joinTitle?.();
           await executionPrepared?.catch(() => undefined);
         }
         text = sandboxUnavailableFallback
@@ -2996,7 +2996,7 @@ async function runTurnAttempt(
   } finally {
     // An attempt that ended before its opening status writes landed leaves none in flight.
     await openingStatusShown;
-    await titleSet;
+    await joinTitle?.();
     await usageRecording;
     await publicDeliveries;
     // A yielded turn is still running: it ends nothing a reattaching attempt
