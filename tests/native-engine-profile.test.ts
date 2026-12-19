@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
@@ -156,4 +156,48 @@ test('only the explicit native-engine deploy command dispatches through the guar
   const result = runHarness(harness, ['native-engine', '--secrets-file', '/placeholder'], env);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), '["deploy","--secrets-file","/placeholder"]');
+});
+
+test('bound main deploy forwards only validated Slack answer release settings alongside the overlay', t => {
+  const { harness, args, env, enableOverlay } = mainDeployment(t);
+  enableOverlay();
+  const host = 'CHICKPEA_SLACK_ANSWER_RELEASE:host';
+  const chars = 'CHICKPEA_SLACK_ANSWER_RELEASE_CHARS:';
+  for (const flags of [
+    ['--var', host, '--var', chars + '400'],
+    ['--var=' + chars + '100', '--var=' + host],
+    ['--var', host, '--var', chars + '4000'],
+    ['--var', host],
+  ]) {
+    const result = runHarness(harness, [...args, ...flags], env);
+    assert.equal(result.status, 0, result.stderr);
+    const deploy = commands(harness.logPath).filter(line => line.startsWith('wrangler:["deploy"')).at(-1);
+    assert.ok(deploy);
+    assert.deepEqual(JSON.parse(deploy.slice('wrangler:'.length)), ['deploy', ...flags]);
+  }
+});
+
+test('bound main deploy refuses invalid Slack settings, other vars and engine secrets before upload', t => {
+  const { harness, args, env, enableOverlay } = mainDeployment(t);
+  enableOverlay();
+  const host = 'CHICKPEA_SLACK_ANSWER_RELEASE:host';
+  const chars = 'CHICKPEA_SLACK_ANSWER_RELEASE_CHARS:';
+  function refused(flags: string[], message: string) {
+    const result = runHarness(harness, [...args, ...flags], env);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stderr.trim(), message);
+  }
+  for (const value of ['', 'HOST', 'host:fake-secret']) {
+    refused(['--var', 'CHICKPEA_SLACK_ANSWER_RELEASE:' + value], 'CHICKPEA_SLACK_ANSWER_RELEASE must be host.');
+  }
+  for (const value of ['', '99', '4001', '100.5', '1e3', '400:fake-secret']) {
+    refused(['--var', host, '--var=' + chars + value], 'CHICKPEA_SLACK_ANSWER_RELEASE_CHARS must be an integer from 100 to 4000.');
+  }
+  refused(['--var', chars + '400'], 'CHICKPEA_SLACK_ANSWER_RELEASE_CHARS requires CHICKPEA_SLACK_ANSWER_RELEASE:host.');
+  refused(['--var', host, '--var', 'CHICKPEA_SLACK_ANSWER_RELEASE_OTHER:host'],
+    'Only the route list and --profile are supported for native engine deployments.');
+  for (const name of ['NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH']) {
+    refused(['--var', host, '--var', name + ':fake-secret'], 'Engine bindings cannot be supplied as Worker variables.');
+  }
+  assert.equal(existsSync(harness.logPath), false);
 });

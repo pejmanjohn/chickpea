@@ -188,6 +188,8 @@ try {
     || deployArgs.includes('--dry-run') || process.env.CI || process.env.WORKERS_CI)) {
     throw new Error('Native engines require a claimed standalone QA deployment.');
   }
+  let hostRelease = false;
+  let releaseChars = false;
   // Consume the lane's --var here so Wrangler cannot override the reviewed overlay after the build.
   for (let i = 0; i < deployArgs.length; i++) {
     const arg = deployArgs[i];
@@ -205,10 +207,30 @@ try {
       if (/^(?:NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
         throw new Error('Engine bindings cannot be supplied as Worker variables.');
       }
+      if (engineEnabled && value?.startsWith('CHICKPEA_SLACK_ANSWER_RELEASE:')) {
+        if (value !== 'CHICKPEA_SLACK_ANSWER_RELEASE:host') {
+          throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE must be host.');
+        }
+        hostRelease = true;
+        if (arg === '--var') i++;
+        continue;
+      }
+      if (engineEnabled && value?.startsWith('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS:')) {
+        const chars = value.slice('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS:'.length);
+        if (!/^[0-9]+$/.test(chars) || Number(chars) < 100 || Number(chars) > 4000) {
+          throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS must be an integer from 100 to 4000.');
+        }
+        releaseChars = true;
+        if (arg === '--var') i++;
+        continue;
+      }
     }
     if (engineEnabled && (arg !== '--profile' || !/^[a-zA-Z0-9_-]+$/.test(deployArgs[++i] ?? ''))) {
       throw new Error('Only the route list and --profile are supported for native engine deployments.');
     }
+  }
+  if (releaseChars && !hostRelease) {
+    throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS requires CHICKPEA_SLACK_ANSWER_RELEASE:host.');
   }
   if (installationLane) {
     if (!explicitProductionTarget || requestedDeploymentTarget) throw new Error('A borrowed installation uses the ordinary explicitly selected Worker in its isolated installation checkout.');
