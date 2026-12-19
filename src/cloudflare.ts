@@ -1889,7 +1889,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       ? this.call((stores) => stores.turnJobs.dispatchableNow(turnJob.id))
       : undefined;
     const handedOver = ready?.ok && ready.value
-      ? await this.admitToRunner(ready.value, 'admission').catch(() => false)
+      ? await this.admitToRunner(ready.value, true).catch(() => false)
       : false;
     if (!handedOver) {
       await this.armAlarmNoLaterThan(this.admissionWakeAt(), true);
@@ -3417,7 +3417,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
    * the next alarm to admit again. A turn's first hand-off may show its status
    * first (showStatusAtHandoff); a hand-off made again never does.
    */
-  private async admitToRunner(job: PendingTurnJob, firstHandoff?: 'admission' | 'alarm'): Promise<boolean> {
+  private async admitToRunner(job: PendingTurnJob, firstHandoff = false): Promise<boolean> {
     const stores = this.stores;
     const threadKey = slackAgentThreadKey(job.turn, job.assignment);
     const runner = threadRunnerStub(this.env as PlatformEnv, threadKey);
@@ -3440,10 +3440,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       installation, botUserId: slackInstallation?.botUserId, inventory: stores.objectInventory,
     });
     const env = this.env as PlatformEnv;
-    // Installation recovery can reset executor to alarm before attempt one.
-    // Only the admission transaction proves this is the first assignment.
-    if (env?.ENGINE && firstHandoff && !this.firstHandoffs.has(job.id)) {
-      this.engineBackground(prepareAtHandoff(env, job, firstHandoff === 'admission', web, agentWake?.instanceId, stores.turnJobs));
+    if (env?.CHICKPEA_NATIVE_ENGINES) {
+      // Both assignment paths hold the row from before assignRunner. A
+      // reconnect keeps its preflight failure on that snapshot until assignment.
+      const fresh = firstHandoff && !job.recoveryReason && !this.firstHandoffs.has(job.id);
+      this.engineBackground(prepareAtHandoff(env, job, fresh, web, agentWake?.instanceId, stores.turnJobs));
     }
     let admissionStatus: AdmissionStatusMark | undefined;
     if (firstHandoff && !web) {
@@ -3562,7 +3563,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   ): Promise<number> {
     let dispatched = 0;
     const admitAll = async (jobs: PendingTurnJob[], firstHandoff: boolean) => {
-      const admitted = await Promise.all(jobs.map((job) => this.admitToRunner(job, firstHandoff ? 'alarm' : undefined)));
+      const admitted = await Promise.all(jobs.map((job) => this.admitToRunner(job, firstHandoff)));
       dispatched += admitted.filter(Boolean).length;
     };
     if (readmitHandoffs) {

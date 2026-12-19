@@ -1,11 +1,16 @@
+import { randomUUID } from 'node:crypto';
+import { engineRouteFor } from '../../agents/engine-route.ts';
 import { deriveSlackTurnInstanceId } from '../../agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../../agents/turn-input.ts';
 import { installationOwnershipOf } from '../../config/installation-scope.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
+import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import type { PendingTurnJob } from '../../slack/turn-jobs.ts';
-import type { EngineRoute } from './engine-routes.ts';
+import type { engineTimingOrigin } from './engine-clock.ts';
+import { nativeEnginesConfigured, type EngineRoute } from './engine-routes.ts';
 import type { EngineTurnRef } from './engine-contract.ts';
 import { engineHost } from './engine-host.ts';
+import { EngineTiming } from './engine-timing.ts';
 
 export interface EngineAdmissionFacts {
   firstHandoff: boolean;
@@ -43,6 +48,48 @@ export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
   if (!f.actor || f.actor !== f.creator || f.actor !== route.ownerMembershipId) return 'owner';
   if (!turnJobId || !instanceId || !flueSubmissionId) return 'reference';
   return { turnJobId, instanceId, flueSubmissionId, agentId, ownerMembershipId: f.actor, apiModel: model.slice('anthropic/'.length) };
+}
+
+export async function preparePrediction(
+  env: PlatformEnv, job: PendingTurnJob, model: string | undefined,
+  facts: Pick<EngineAdmissionFacts, 'firstHandoff' | 'web' | 'instanceId' | 'queuedBehind'>,
+  origin: ReturnType<typeof engineTimingOrigin>,
+) {
+  const { agent, agentId } = job.assignment;
+  const { instanceId } = facts;
+  const turnRef = opaqueTurnRef(job.id);
+  const record = (outcome: Skip | 'requested' | 'expired') => {
+    try {
+      console.info({ event: 'chickpea.native_engine.handoff', turnRef, outcome });
+    } catch { /* Logging cannot interrupt the prepare request. */ }
+  };
+  const cutoff = origin.anchorMs + 15_000;
+  const timing = new EngineTiming(origin);
+  const finish = timing.start('link', 'prepare', 0);
+  const route = model && agentId === agent.id ? engineRouteFor(env, agentId, model) : undefined;
+  const predicted = engineAdmission({
+    ...facts, pending: job.executor === undefined && !job.handoff && job.attempts === 0,
+    runnable: !!instanceId, dispatched: job.dispatchStartedAt !== undefined ||
+      !!(job.dispatchEnvelope || job.dispatchReceipt || job.flueSettlement || job.runtimePlan || job.agentInstanceId),
+    enabled: agent.enabled, lifecycle: agent.lifecycle, binding: nativeEnginesConfigured(env),
+    turnJobId: job.id, flueSubmissionId: route && instanceId && facts.firstHandoff && !facts.web
+      ? await slackTurnSubmissionId(instanceId, job.id) : undefined,
+    agentId, actor: job.turn.actorMembershipId, creator: agent.creatorMembershipId, model, route,
+  });
+  if (typeof predicted === 'string') return record(predicted);
+  if (Date.now() >= cutoff) return record('expired');
+  const late = Promise.withResolvers<undefined>();
+  const timer = setTimeout(late.resolve, Math.max(0, cutoff - Date.now()));
+  try {
+    const request = engineHost(env, job.id).prepare(predicted, cutoff);
+    record('requested');
+    const result = await Promise.race([request, late.promise]);
+    finish(!result ? 'error' : result.ok ? 'ok' : 'refused');
+  } finally {
+    clearTimeout(timer);
+    finish('error');
+    timing.flush('main', { turnRef: turnRef!, launchRef: randomUUID() });
+  }
 }
 
 export async function releasePrediction(

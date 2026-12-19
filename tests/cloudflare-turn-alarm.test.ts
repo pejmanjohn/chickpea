@@ -8,6 +8,9 @@ import {
   MAX_DEPENDENCY_RETRY_AFTER_MS,
   retryableDependencyRetryAfterMs,
 } from '../src/slack/transport/types.ts';
+import { useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
+import { prepareAtHandoff } from '../src/slack/engine-admission.ts';
 import { drainAlarmTurnJobs } from '../src/slack/alarm-turn-drain.ts';
 import {
   carriedGatewayIdentity,
@@ -463,7 +466,7 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
   const { alarmYieldIsFree } = await import('../src/slack/alarm-turn-drain.ts');
   const alarmMethods = [
     'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'alarm', 'drainRelayAlarm', 'dispatchToRunners', 'admitToRunner', 'wakeAgentAtHandoff',
-    'showStatusAtHandoff', 'dispatchingWhile', 'deliverStopNotices', 'keepWarmTickAt', 'hold',
+    'engineBackground', 'showStatusAtHandoff', 'dispatchingWhile', 'deliverStopNotices', 'keepWarmTickAt', 'hold',
   ].map((name) => {
     const method = (stateClass as ts.ClassDeclaration).members.find((member) =>
       ts.isMethodDeclaration(member) && member.name.getText(source) === name);
@@ -495,6 +498,8 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     ...stopGlobals,
     Date, setTimeout, clearTimeout, AbortController, Promise,
     ResidencyHold, storeResidencyHoldMs, emitResidencyHold: () => undefined,
+    prepareAtHandoff, admissionAgentInstance, CHICKPEA_SLACK_AGENT_BINDING: 'AGENT',
+    wakeSlackAgentObject: async () => undefined,
     MAX_TURN_DRAIN_BATCH: 16,
     RUNNER_DISPATCH_MAX_PAGES: 16,
     admissionStatusPresentation,
@@ -1214,6 +1219,44 @@ test("the default runner executor keeps a store warm whose newest person's turn 
   assert.equal(record.relayAlarms.at(-1)!.outcome, 'idle');
   assert.equal(record.relayAlarms.at(-1)!.keepWarm, true);
   assert.equal(record.alarmAt, NOW + KEEP_WARM_TICK_MS, 'the tick is the alarm it armed');
+});
+
+test('gateway inbox admission prepares the engine once during the alarm hand-off', async t => {
+  const job = maintenanceTurnJob('inbox');
+  const { agentId, agent } = job.assignment;
+  const ownerMembershipId = 'member_creator';
+  const calls: string[] = [];
+  const tasks: Promise<void>[] = [];
+  const { probe, record } = await alarmHarness([], {
+    onInboxDrain(count, jobs, onAdmitted) {
+      if (count !== 1) return;
+      jobs.set(job.id, {
+        id: job.id, attempts: 0, progress: {},
+        turn: { ...job.turn, thread: 'thread', actorMembershipId: ownerMembershipId },
+        assignment: {
+          ...job.assignment, model: 'anthropic/claude-sonnet', runtimeContract: 'chickpea-v1',
+          agent: { ...agent, lifecycle: 'active', creatorMembershipId: ownerMembershipId },
+        },
+      });
+      onAdmitted?.();
+      onAdmitted?.();
+    },
+  });
+  const env = Object.assign(probe.env, {
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId, ownerMembershipId, engine: 'claude-code' }]),
+    ENGINE: { idFromName: String, get: () => ({
+      async engineLink({ op }: { op: string }) { calls.push(op); return { ok: true }; },
+    }) },
+  });
+  useOfflineEngineLaneForTests(env);
+  t.after(() => useOfflineEngineLaneForTests(undefined));
+  Object.assign(probe.ctx, { waitUntil: (task: Promise<void>) => tasks.push(task) });
+  Object.assign(probe.stores, { objectInventory: { recordAgentInstance() {} } });
+  Object.assign((probe.stores as { turnJobs: object }).turnJobs, { queuedBehind: () => false });
+  await probe.alarm();
+  await Promise.all(tasks);
+  assert.equal(record.relayAlarms[0]?.jobsDispatched, 1);
+  assert.deepEqual(calls, ['prepare']);
 });
 
 test('the default runner executor hands each admitted turn over at once, side by side with admissions in flight', async () => {

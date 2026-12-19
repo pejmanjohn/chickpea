@@ -1908,7 +1908,7 @@ export class TurnJobStoreLogic {
    */
   assignRunner(id: string): boolean {
     return this.db.run(
-      `UPDATE turn_jobs SET executor = 'handoff'
+      `UPDATE turn_jobs SET executor = 'handoff', recovery_reason = NULL
        WHERE id = ? AND executor = 'alarm' AND ${PENDING_ROW}`,
       id,
     ).changes === 1;
@@ -2871,12 +2871,18 @@ export class TurnJobStoreLogic {
    * checkpoints and the attempt counter stay intact so the relay reattaches
    * instead of paying for a second model run. Ledger-owned turns keep their
    * Work recovery boundary until a coordinated Run + Turn recovery API exists.
+   * Installation preflight can fail before attempt one. Keep the reason on
+   * undispatched Slack retries until assignRunner, even across repeated
+   * reconnects or an executor switch. Web stop delivery uses its own rule
+   * for recoveryReason, so leave web rows unchanged.
    */
   retrySlackInstallationRecovery(workspaceId: string): number {
     validateBoundedString(workspaceId, 'Slack workspace id', 160);
     return this.db.run(
       `UPDATE turn_jobs
-       SET status = 'pending', recovery_reason = NULL, executor = 'alarm'
+       SET status = 'pending', executor = 'alarm',
+           recovery_reason = CASE WHEN dispatch_started_at IS NULL
+             AND NOT ${webConversationIdSql("json_extract(turn_json, '$.channelId')")} THEN recovery_reason END
        WHERE delivered = 0
          AND status = 'recovery_required'
          AND recovery_reason = 'slack_installation_unavailable'

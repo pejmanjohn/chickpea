@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
 
+import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
 import { engineAdmission, type EngineAdmissionFacts } from '../src/sandbox/native/engine-prediction.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { openEngineTurn } from '../src/agents/engine-turn.ts';
@@ -81,7 +82,11 @@ function fixture(t: TestContext) {
   });
   const phase = async () => (await f.deps.store.read()).phase;
   const traces: EngineTrace[] = [];
-  t.mock.method(console, 'info', (trace: EngineTrace) => traces.push(trace));
+  const decisions: unknown[] = [];
+  t.mock.method(console, 'info', (record: EngineTrace | { event: string }) => {
+    if (record.event === 'chickpea.native_engine.handoff') decisions.push(record);
+    else if ('spans' in record) traces.push(record);
+  });
   async function gone(expected = 'cold') {
     for (let i = 0; i < 100 && await phase() !== expected; i++) await setImmediate();
     assert.equal(await phase(), expected);
@@ -100,7 +105,11 @@ function fixture(t: TestContext) {
     timing.flush('main', { turnRef: 'turn_' + 'a'.repeat(24), launchRef: timing.launchRef });
     return host;
   }
-  return { ...f, job, calls, sandbox, env, instanceId, ref, traces, prepare, claim, phase, gone };
+  return { ...f, job, calls, sandbox, env, instanceId, ref, traces, decisions, prepare, claim, phase, gone };
+}
+
+function decision(outcome: string) {
+  return { event: 'chickpea.native_engine.handoff', turnRef: opaqueTurnRef(turnJobId), outcome };
 }
 
 type Fixture = ReturnType<typeof fixture>;
@@ -146,7 +155,7 @@ function handoff(t: TestContext, f: Fixture) {
     boundedStopCall: async (stop: Promise<boolean>) => ({ acknowledged: await stop }), STOP_NOTICE_DELIVERY_TIMEOUT_MS: 100,
   }) as new () => {
     admitSlackTurn(input: object): Promise<{ ok: boolean }>;
-    dispatchToRunners(stores: unknown, newTurns: boolean): Promise<number>;
+    dispatchToRunners(stores: unknown, newTurns: boolean, readmit?: boolean): Promise<number>;
     deliverStopNotices(): Promise<void>;
   };
   function restart() {
@@ -193,31 +202,38 @@ test('an unconfirmed hand-off discards speculation and the alarm re-admits after
   await f.gone();
   h.runner.admit = async () => ({ refused: false });
   assert.equal(await h.restart().dispatchToRunners(h.stores, true), 1);
+  await Promise.all(h.tasks);
   assert.equal(f.calls.filter(call => call.op === 'prepare').length, 1);
+  assert.deepEqual(f.decisions, [decision('requested'), decision('handoff')]);
   await f.claim();
   assert.equal(f.grant()?.launches, 2);
 });
 
-const cases: Array<[string, (f: Fixture) => void]> = [
-  ['web', f => { f.job.turn.channelId = 'Dweb_aaaaaaaaaaaaaaaa'; }],
-  ['already dispatched', f => { f.job.dispatchStartedAt = 0; }],
-  ['prior attempt', f => { f.job.attempts = 1; }],
-  ['disabled', f => { f.job.assignment.agent.enabled = false; }],
-  ['archived', f => { f.job.assignment.agent.lifecycle = 'archived'; }],
-  ['ordinary', f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, agentId: 'other' }]); }],
-  ['teammate', f => { f.job.turn.actorMembershipId = 'other'; }],
-  ['different payer', f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, ownerMembershipId: 'other' }]); }],
-  ['unsupported model', f => { f.job.assignment.model = 'openai/gpt'; }],
-  ['missing creator', f => { delete f.job.assignment.agent.creatorMembershipId; }],
-  ['missing binding', f => { Reflect.deleteProperty(f.env, 'ENGINE'); }],
-  ['missing effective model', f => { delete f.job.assignment.model; }],
-  ['missing lifecycle', f => { delete f.job.assignment.agent.lifecycle; }],
+const cases: Array<[string, string | undefined, (f: Fixture) => void]> = [
+  ['web', 'web', f => { f.job.turn.channelId = 'Dweb_aaaaaaaaaaaaaaaa'; }],
+  ['already dispatched', 'dispatched', f => { f.job.dispatchStartedAt = 0; }],
+  ['prior attempt', 'not_head', f => { f.job.attempts = 1; }],
+  ['disabled', 'inactive', f => { f.job.assignment.agent.enabled = false; }],
+  ['archived', 'inactive', f => { f.job.assignment.agent.lifecycle = 'archived'; }],
+  ['ordinary', undefined, f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, agentId: 'other' }]); }],
+  ['teammate', 'owner', f => { f.job.turn.actorMembershipId = 'other'; }],
+  ['different payer', 'owner', f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, ownerMembershipId: 'other' }]); }],
+  ['unsupported model', 'route', f => { f.job.assignment.model = 'openai/gpt'; }],
+  ['missing creator', 'owner', f => { delete f.job.assignment.agent.creatorMembershipId; }],
+  ['missing binding', 'binding', f => { Reflect.deleteProperty(f.env, 'ENGINE'); }],
+  ['missing effective model', 'route', f => { delete f.job.assignment.model; }],
+  ['missing lifecycle', 'inactive', f => { delete f.job.assignment.agent.lifecycle; }],
 ];
-for (const [name, change] of cases) {
+for (const [name, reason, change] of cases) {
   test('no speculative link for ' + name, async t => {
     const f = fixture(t);
     change(f);
-    await prepareAtHandoff(f.env, f.job, true, isWebConversationId(f.job.turn.channelId), f.instanceId, { queuedBehind: () => false });
+    let reads = 0;
+    await prepareAtHandoff(f.env, f.job, true, isWebConversationId(f.job.turn.channelId), f.instanceId, {
+      queuedBehind() { reads++; return false; },
+    });
+    assert.deepEqual(f.decisions, reason ? [decision(reason)] : []);
+    if (name === 'ordinary') assert.equal(reads, 0);
     assert.deepEqual(f.calls, []);
   });
 }
@@ -232,6 +248,8 @@ test('queued jobs, alarm retries, missing wakes and recovery after dispatch neve
   h.turnJobs.assignRunner(f.job.id);
   h.db.run('UPDATE turn_jobs SET dispatch_started_at = 1 WHERE id = ?', f.job.id);
   await h.restart().dispatchToRunners(h.stores, true);
+  await Promise.all(h.tasks);
+  assert.deepEqual(f.decisions, ['not_head', 'handoff', 'not_head', 'handoff'].map(decision));
   assert.deepEqual(f.calls, []);
 });
 
@@ -429,17 +447,65 @@ for (const wins of [false, true]) {
   });
 }
 
-test('installation recovery can reset the executor before attempt one without duplicating preparation', async t => {
+test('a gateway job survives eviction before assignment and duplicate deliveries during and after it', async t => {
   const f = fixture(t);
   const h = handoff(t, f);
-  await h.admit();
+  assert.equal(h.turnJobs.enqueue(f.job), true);
+  const restarted = h.restart();
+  const first = restarted.dispatchToRunners(h.stores, true, false);
+  assert.equal(h.turnJobs.enqueue(f.job), false);
+  assert.equal(await restarted.dispatchToRunners(h.stores, true, false), 0);
+  assert.equal(await first, 1);
+  assert.equal(await h.restart().dispatchToRunners(h.stores, true), 0);
   await Promise.all(h.tasks);
-  h.turnJobs.markRecoveryRequired(turnJobId, 'slack_installation_unavailable');
-  assert.equal(h.turnJobs.retrySlackInstallationRecovery(f.job.turn.workspaceId), 1);
-  assert.equal(await h.restart().dispatchToRunners(h.stores, true), 1);
-  await Promise.all(h.tasks);
-  assert.equal(f.calls.filter(call => call.op === 'prepare').length, 1);
+  assert.deepEqual(f.calls.map(call => call.op), ['prepare']);
+  assert.deepEqual(f.decisions, [decision('requested')]);
 });
+
+test('an alarm hand-off behind a runner-owned job stays cold', async t => {
+  const f = fixture(t);
+  const h = handoff(t, f);
+  const ahead = { ...f.job, id: 'ahead', evtKey: 'evt:ahead', msgKey: 'msg:ahead' };
+  assert.ok(h.turnJobs.enqueue(ahead));
+  assert.ok(h.turnJobs.assignRunner(ahead.id));
+  h.turnJobs.confirmRunner(ahead.id);
+  assert.ok(h.turnJobs.enqueue(f.job));
+  assert.equal(await h.probe.dispatchToRunners(h.stores, true), 1);
+  await Promise.all(h.tasks);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.decisions, [decision('not_head')]);
+});
+
+for (const direct of [false, true]) {
+  test('installation recovery before attempt one cannot repeat ' + (direct ? 'direct' : 'gateway') + ' preparation', async t => {
+    const f = fixture(t);
+    const h = handoff(t, f);
+    if (direct) await h.admit();
+    else {
+      h.turnJobs.enqueue(f.job);
+      assert.equal(await h.probe.dispatchToRunners(h.stores, true), 1);
+    }
+    await Promise.all(h.tasks);
+    assert.deepEqual(f.decisions, [decision('requested')]);
+    for (let retry = 0; retry < 2; retry++) {
+      h.turnJobs.markRecoveryRequired(turnJobId, 'slack_installation_unavailable');
+      assert.equal(h.turnJobs.retrySlackInstallationRecovery(f.job.turn.workspaceId), 1);
+      assert.equal(h.turnJobs.runnerView(turnJobId).job?.attempts, 0);
+      // Another failed preflight in alarm fallback mode must not erase the retry.
+      if (retry === 1) {
+        h.turnJobs.markRecoveryRequired(turnJobId, 'slack_installation_unavailable');
+        assert.equal(h.turnJobs.retrySlackInstallationRecovery(f.job.turn.workspaceId), 1);
+      }
+      const stores = { ...h.stores, turnJobs: new TurnJobStoreLogic(h.db) };
+      const restarted = Object.assign(h.restart(), { stores });
+      assert.equal(await restarted.dispatchToRunners(stores, true), 1);
+      assert.equal(stores.turnJobs.runnerView(turnJobId).job?.recoveryReason, undefined);
+      await Promise.all(h.tasks);
+    }
+    assert.deepEqual(f.decisions, ['requested', 'handoff', 'handoff'].map(decision));
+    assert.equal(f.calls.filter(call => call.op === 'prepare').length, 1);
+  });
+}
 
 test('discard racing an owner reservation cannot prevent a valid cold claim', async t => {
   const f = fixture(t);
