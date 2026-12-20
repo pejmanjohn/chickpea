@@ -16,6 +16,11 @@ import {
   configureModelAccessResolver, configureModelRequestRecorder, createModelAccessInterceptor,
   observeModelAccess, resetModelAccessForTests,
 } from '../src/config/model-access.ts';
+import {
+  configureInstallationAdmission, INSTALLATION_ADMISSION_TTL_MS, resetInstallationAdmissionForTests,
+} from '../src/config/installation-admission.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { registeredPiProvider, registerPiProvider } from '../src/config/pi-provider-registry.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
@@ -34,7 +39,7 @@ const timestamp = '100.000001';
 const grant = { providerId: 'local-stub' as const, installationId: 'test', runId: 'ordinary',
   credentialRefId: 'workspace', credentialVersion: 1, fundingSource: 'customer' as const };
 
-async function fixture(t: TestContext, engine: NativeEngineId) {
+async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv) {
   const model = engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6';
   const id = model.split('/')[1]!;
   const route = { agentId: agent.id, engine, ownerMembershipId: owner };
@@ -114,6 +119,7 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
         async erase() { events.push('erase'); },
       }));
       state.container.state.history = true;
+      state.container.state.verify = async () => { if (fail === 'suspend') fail = 'suspended'; };
       let dropped = false;
       const host = engineHost(undefined, turnJobId, { sandbox: { async engineLink(call) {
         const result = await state.link(call);
@@ -129,7 +135,7 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
         return result;
       } } });
       const turn = openEngineTurn({
-        env: undefined, plan, instanceId, submissionId, turnJobId, host, shadow: { reason: 'thread_history' },
+        env, plan, instanceId, submissionId, turnJobId, host, shadow: { reason: 'thread_history' },
         authority: {
           staged: () => ({ instanceId, submissionId, turnJobId, runtimePlan: plan }),
           route: () => route,
@@ -188,10 +194,46 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
   }
   return { ask, fill, checkLogs, events, records, sent, granted, deadlines, model, pi, get reads() { return reads; },
     smallWindow(small = true) { workspaceModel = small ? 'local-stub/small' : 'local-stub/ordinary'; },
+    get suspended() { return fail === 'suspended'; },
     get resolved() { return resolved; }, fail(reason: string) { fail = reason; } };
 }
 
 for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' a suspension during summary boot records no spend', async t => {
+    const installationId = 'inst_summary';
+    const f = await fixture(t, engine, scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId }));
+    await f.fill(false);
+    const before = f.records.length;
+    f.fail('suspend');
+    resetInstallationAdmissionForTests({ now: () => f.suspended ? INSTALLATION_ADMISSION_TTL_MS : 0 });
+    t.after(() => resetInstallationAdmissionForTests());
+    configureInstallationAdmission(async () => f.suspended ? 'refused' : 'admitted');
+    await assert.rejects(f.ask('Current question', true));
+    assert.ok(f.suspended);
+    assert.deepEqual(f.events, []);
+    assert.equal(f.records.length, before);
+    f.checkLogs([3, 'history', 'refused']);
+  });
+
+  test(engine + ' checks installation admission again before the prefix summary launch', async t => {
+    const installationId = 'inst_summary';
+    const f = await fixture(t, engine, scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId }));
+    await f.fill(true);
+    const before = f.records.length;
+    const reads: string[] = [];
+    resetInstallationAdmissionForTests({ now: () => f.sent.length * INSTALLATION_ADMISSION_TTL_MS });
+    t.after(() => resetInstallationAdmissionForTests());
+    configureInstallationAdmission(async id => {
+      reads.push(id);
+      return f.sent.length ? 'refused' : 'admitted';
+    });
+    await assert.rejects(f.ask('Current question', true));
+    assert.deepEqual(reads, [installationId, installationId]);
+    assert.deepEqual(f.events, ['summary', 'erase']);
+    assert.deepEqual(f.records.slice(before).map(row => row.purpose), ['compaction']);
+    f.checkLogs([3, 'history', 'ok'], [3, 'prefix', 'refused']);
+  });
+
   test(engine + ' uses only the creator for the cut and reply, and both routes read the summary', async t => {
     const f = await fixture(t, engine);
     const split = engine === 'codex';
