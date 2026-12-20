@@ -6,9 +6,12 @@ interface NativeFollowUp {
   received(): Promise<void>;
 }
 
-export function takeNativeFollowUp(headId: string) {
+export function takeNativeFollowUp(headId: string, active: () => boolean) {
   const boundary = toolBoundaries.getStore();
-  if (!boundary?.pending || boundary.workEnded) return;
+  if (!boundary || boundary.workEnded) return;
+  // The offer belongs to this launch. A replacement link has to offer steering again.
+  boundary.canSteer = id => id === headId && active();
+  if (!boundary.pending) return;
   const pending = boundary.pending;
   // A refused or lost input stays unconfirmed for its own queued turn.
   boundary.pending = 'sent';
@@ -17,6 +20,7 @@ export function takeNativeFollowUp(headId: string) {
 
 interface ToolBoundary {
   pending?: NativeFollowUp | 'sent';
+  canSteer?: (headId: string) => boolean;
   /** Model tool calls running now: Pi runs a batch's calls in parallel. */
   running: number;
   /** A successful stream_answer or posted question: the response does no more work (endsResponseWork). */

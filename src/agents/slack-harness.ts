@@ -598,7 +598,7 @@ export class SlackHarnessTurn {
         if (permitted) throw new Error('Unexpected second Slack model request.');
         permitted = event.seq;
         const followUp = afterTool && session.link.followUp && !session.sentFollowUp
-          ? (await import('../slack/tool-boundary.ts')).takeNativeFollowUp(this.submission.turnJobId)
+          ? (await import('../slack/tool-boundary.ts')).takeNativeFollowUp(this.submission.turnJobId, () => this.session === session)
           : undefined;
         if (followUp) session.sentFollowUp = { seq: event.seq, ...followUp };
         command = { kind: 'permit', seq: event.seq, ...(stream ? { streamAnswer: true } : {}),

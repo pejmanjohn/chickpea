@@ -39,7 +39,7 @@ import {
   rememberInProcessTurnInput, readStagedSlackTurnInput, readStagedTurnInputJson,
   slackThreadCloudflareExtension, stageSlackTurnInputOnAgentObject,
 } from '../src/agents/turn-input.ts';
-import { channel } from '../src/channels/slack.ts';
+import { admitSetupWake, channel } from '../src/channels/slack.ts';
 import { configureModelRequestRecorder, currentModelRequestPurpose, observeModelAccess } from '../src/config/model-access.ts';
 import { configureModelAccessResolver } from '../src/config/model-access.ts';
 import { registerPiProvider } from '../src/config/pi-provider-registry.ts';
@@ -51,7 +51,7 @@ import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/mem
 import { engineSandboxId, nativeEnginesConfigured } from '../src/sandbox/native/engine-config.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
 import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
-import { setNodeTurnRelayWakeDefaults } from '../src/slack/node-turn-relay.ts';
+import { registerNodeSetupWakeAdmitter, setNodeTurnRelayWakeDefaults } from '../src/slack/node-turn-relay.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
 import { runTurn } from '../src/slack/run-turn.ts';
 import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
@@ -1256,7 +1256,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const codex = engine === 'codex';
           const seen = standIn.seen;
           await t.test(engine + ' joins only the creator at the tool boundary and leaves undelivered input queued', async () => {
-            const receipts = codex ? ['pinned'] : ['pinned', 'stream', 'assistant', 'answer', 'result'];
+            const receipts = codex ? ['pinned'] : ['pinned', 'stream', 'assistant', 'answer', 'result', 'unnamed'];
             for (const path of ['accepted', 'history', 'old daemon', 'refused', 'stop', ...receipts]) {
               const twoRounds = receipts.includes(path);
               const previous = 'Read the fruit catalog.';
@@ -1331,7 +1331,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 const frames = codex ? first.frames() : [];
                 const sent = codex ? frames.filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text)
                   : first.report().followUps ?? [];
-                const accepted = twoRounds || path === 'accepted' || path === 'history';
+                const accepted = (twoRounds && path !== 'unnamed') || path === 'accepted' || path === 'history';
                 assert.equal(first.grantLaunches, 1);
                 if (thread) assert.equal(turn.shadows[0]?.reason, 'thread_history');
                 else assert.equal(turn.shadows[0]?.match.signals, true);
@@ -1361,7 +1361,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   assert.match(JSON.stringify(codex ? frames : first.report().calls), /warehouse receipt/);
                 }
                 assert.equal(seen.launches.length - launches, waiting ? 2 : 1, path);
-                assert.equal(seen.spends - start, stopped ? 1 : waiting || twoRounds ? 3 : 2, path);
+                assert.equal(seen.spends - start, stopped ? 1 : 1 + turn.reads.length + Number(waiting), path);
                 assert.equal(pi.requests.length, piStart);
                 assert.deepEqual(turn.reads, Array(twoRounds ? 2 : 1).fill(MCP_TOOLS.read));
                 const replies = lane.slack.finals().filter(f => f.index >= turn.mark);
@@ -1378,6 +1378,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                     : next.report().stdin;
                   const request = text.split('Current Slack request (this is the only current user intent')[1];
                   assert.ok(request?.includes(creatorText) && !request.includes(memberText));
+                  if (path === 'unnamed') assert.equal(replies[1]!.text, 'OK');
                 }
                 assert.equal(standIn.grant(), undefined);
               } finally {
@@ -3157,6 +3158,64 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.deepEqual([resolutions, pi.requests], [0, []]);
             assert.equal(pi.replies.length, replies);
             assert.deepEqual(await pendingTurns(), []);
+          });
+        }
+        for (const [engine, pin] of fundedEngines) {
+          await t.test(engine + ' applies a teammate’s connection approval but refuses the setup wake', async () => {
+            const { invokeSlackWorkspaceManagementTool } = await import('../src/management/slack-tools.ts');
+            const { createLiveWorkspaceManagementService } = await import('../src/management/live-service.ts');
+            const { identity, management } = lane.stores;
+            setVariable(true);
+            laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', engine);
+            await enroll(config, AGENT, pin, engine);
+            const first = await say({ user: OWNER, text: 'Review this thread.', mode: engine === 'codex' ? 'answer' : 'plain-text' });
+            const id = 'catalog-' + engine;
+            const ts = timestamp();
+            // Funding changes advance the Agent revision. Make the held proposal against the current revision.
+            const proposal = await invokeSlackWorkspaceManagementTool({
+              identity, service: createLiveWorkspaceManagementService(undefined, { identity, overrides: { config, management } }),
+              signal: {
+                agentId: AGENT, workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: first.root, conversationKind: 'channel',
+                slackUserId: MEMBER, eventId: 'Ev_' + ts, messageTs: ts, turnJobId: 'msg:' + PUBLIC_CHANNEL + ':' + ts,
+                requesterText: 'Add the catalog connection.',
+              },
+              name: 'apply_workspace_changes', args: { idempotencyKey: randomUUID(), operations: [{
+                itemId: 'connect', kind: 'update_agent', agentId: AGENT, expectedRevision: (await currentAgent()).revision,
+                patch: { apiConnections: [{
+                  id, displayName: 'Catalog ' + engine, allowedHosts: ['catalog.example.test'], pathPrefixes: ['/orders'],
+                  authMode: 'credential', headerName: 'X-Api-Key', headerValuePrefix: '', allowedMethods: ['GET'], enabled: true,
+                }] },
+              }] },
+            });
+            assert.ok(proposal.ok, JSON.stringify(proposal));
+            const proposalId = (proposal.result as import('../src/management/types.ts').ManagementApplyResult).outcomes[0]?.proposalId;
+            assert.ok(proposalId, JSON.stringify(proposal));
+            assert.equal((await management.getChangeSetProposal(proposalId))?.status, 'pending');
+            const wakes: unknown[] = [];
+            registerNodeSetupWakeAdmitter(async (request, env) => {
+              const result = await admitSetupWake(request, env);
+              wakes.push([request.setupOperationId, request.wake.slackUserId, result]);
+              return result;
+            });
+            const start = standIn.seen.spends;
+            const mark = Number(lane.db.get('SELECT MAX(rowid) AS last FROM turn_jobs')!.last);
+            pi.requests.length = resolutions = 0;
+            try {
+              const reply = await say({ user: MEMBER, thread: first.root, text: 'approve' });
+              const applied = await management.getChangeSetProposal(proposalId);
+              assert.equal(applied?.result?.outcomes[0]?.disposition, 'applied', JSON.stringify(reply.finals));
+              const account = (await config.listConnectionAccounts(TEAM)).find(a => a.providerId === id);
+              assert.ok(account && (await config.listAgentConnectionBindings(AGENT)).some(b => b.connectionAccountId === account.id));
+              assert.deepEqual(wakes, [[proposalId + '.approved', MEMBER, 'refused']]);
+              assert.equal(reply.finals.length, 2);
+              assert.match(reply.finals[0]![2]!, /^Applied the approved changes/);
+              assert.ok(lane.wire(reply.mark).some(row => JSON.stringify(row.body.blocks ?? []).includes('"Add key"')));
+              assert.deepEqual(lane.db.all('SELECT id FROM turn_jobs WHERE rowid > ?', mark).map(row => row.id), [reply.turnJobId]);
+              assert.deepEqual(await pendingTurns(), []);
+              assert.deepEqual([reply.launches, reply.replyRows, standIn.seen.spends - start, resolutions, pi.requests], [[], [], 0, 0, []]);
+            } finally {
+              registerNodeSetupWakeAdmitter(admitSetupWake);
+            }
           });
         }
         assert.deepEqual(await pendingTurns(), []);

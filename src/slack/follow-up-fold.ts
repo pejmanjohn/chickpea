@@ -162,10 +162,11 @@ export function useSlackFollowUpFold(input: {
   // past the gate answers no.
   const waiting = async () => {
     const { cycles } = current();
-    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || input.blocked() || toolBoundaries.getStore()?.pending) return false;
+    const boundary = toolBoundaries.getStore();
+    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || input.blocked() || boundary?.pending) return false;
+    if (input.native && !boundary?.canSteer?.(validTurnJobId(attributes.turnJobId))) return false;
     if (!(await claim('turn', cycles, true))?.messages.length) return false;
     // The step returns for these messages, so its boundary pulls whenever the last check was.
-    const boundary = toolBoundaries.getStore();
     if (boundary) delete boundary.pulledAt;
     return true;
   };

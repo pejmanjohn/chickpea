@@ -203,6 +203,9 @@ async function respond() {
   let viewed;
   async function modelRequest(stream = false) {
     if (!process.env.ANTHROPIC_BASE_URL) return;
+    if (receipt === 'pinned' && consumed.length) {
+      print({ type: 'system', subtype: 'status', status: 'requesting', user_message_uuids: consumed });
+    }
     const response = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
       method: 'POST', body: JSON.stringify({ viewed, placeholder: process.env.CLAUDE_CODE_OAUTH_TOKEN, model: flags.get('--model') }),
     });
