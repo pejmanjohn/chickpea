@@ -32,6 +32,7 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
   'src/config/api-oauth-custom.ts': ['connector.'],
   'src/config/api-oauth.ts': ['connector.'],
   'src/config/cf-state-proxies.ts': [],
+  'src/config/codex-connection.ts': ['engine_subscription_state.codex.'],
   'src/config/composio-settings.ts': ['managed.composio.'],
   'src/config/connection-key-move.ts': ['connection-account.'],
   'src/config/connection-secret-store.ts': [],
@@ -93,6 +94,10 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
  * copy of a conversation's text, or keeps it as it would for a Slack DM.
  */
 const SETTINGS_EXEMPT: ReadonlyArray<{ reason: string; families: readonly string[] }> = [
+  {
+    reason: 'Member sign-in timing and revision data belong to the membership and contain no conversation key or text.',
+    families: ['engine_subscription_state.codex.'],
+  },
   {
     reason: 'Images and screenshots a run made, under a one-way hash of the workspace, Agent, channel and file ' +
       'thread, and a purge is given only the workspace and channel. Kept until the 24-hour sweep, as for a DM.',
