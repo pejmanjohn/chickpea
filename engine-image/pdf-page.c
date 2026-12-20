@@ -34,7 +34,8 @@ static void require(int ok, int status) {
 }
 
 // Cairo and Poppler skip an image whose buffer does not fit under RLIMIT_AS and still draw the
-// rest of the page. Any failed allocation ends the helper instead, so no page comes back partial.
+// rest of the page. Any failed allocation ends the helper instead. Two other partial pages remain:
+// an image with a side of 32,767 px or more, and an image whose stream is cut short.
 extern void *__libc_malloc(size_t);
 extern void *__libc_calloc(size_t, size_t);
 extern void *__libc_realloc(void *, size_t);

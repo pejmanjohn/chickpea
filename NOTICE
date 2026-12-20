@@ -1,4 +1,5 @@
 Chickpea
 Copyright (c) 2026 Pejman Pour-Moezzi
 
-The PDF page helper source is Apache-2.0. A distributed helper binary links Poppler (GPL) and is licensed GPL-3.0-only.
+The PDF page helper source (engine-image/pdf-page.c) is Apache-2.0. Built into the engine image it links Poppler (GPL), which makes that binary GPL-3.0-only.
+This matters when a prebuilt engine image is distributed. See "Publish" in docs/runbooks/releasing.md for what must accompany it.
