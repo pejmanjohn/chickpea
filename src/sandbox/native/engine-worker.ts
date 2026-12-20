@@ -1,6 +1,7 @@
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
 import { companionRoutes, selected, specs } from './engine-spec.ts';
+import { joinThinkingBudget } from './engine-link-budget.ts';
 import { SpareRouter } from './engine-spare.ts';
 import type { Forward, PoolAction, PoolEngine, PoolOwner, Vacancy } from './engine-pool.ts';
 import type { EngineId } from './engine-driver.ts';
@@ -82,14 +83,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     if (ctx.container?.running) ctx.blockConcurrencyWhile(() => this.#router?.restore() ?? this.#state.restoreInactivity());
   }
 
-  engineLink(call: EngineLinkCall, maxThinkingTokens?: number) {
-    // Rejoin the budget before strict validation, routing and launch hashing.
-    if (maxThinkingTokens !== undefined && call?.op === 'claim') {
-      const { command } = call.request;
-      call = { ...call, request: { ...call.request, command: {
-        ...command, turn: { ...command.turn, maxThinkingTokens },
-      } } };
-    }
+  engineLink(input: EngineLinkCall, maxThinkingTokens?: number) {
+    const call = joinThinkingBudget(input, maxThinkingTokens);
     return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => ({ ok: false, reason: 'unavailable' } as const));
   }
   async spare(action: PoolAction | Forward | Vacancy) {

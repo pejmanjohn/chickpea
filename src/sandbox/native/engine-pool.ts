@@ -25,7 +25,10 @@ export type Binding = v.InferOutput<typeof binding>;
 export type Blank = Pool['slots'][number];
 export type Vacancy = { op: 'vacant' };
 export type PoolAction = { op: 'fill' | 'drop' | 'probe'; ticket: Ticket };
-export type Forward = { op: 'forward'; retry?: true; history?: true; followUp?: true; media?: true; codexMedia?: true; maxImageBytes?: number; binding: Binding; prepare: Prepare; call: EngineLinkCall };
+export type Forward = {
+  op: 'forward'; retry?: true; history?: true; followUp?: true; media?: true; codexMedia?: true; maxImageBytes?: number;
+  binding: Binding; prepare: Prepare; call: EngineLinkCall; maxThinkingTokens?: number;
+};
 export interface PoolEngine {
   spare(action: PoolAction | Forward | Vacancy): Promise<EngineLinkResult>;
 }

@@ -10,6 +10,7 @@ import { within, type BlankBoot, type EngineDeps, type EngineState } from './eng
 import {
   engineLinkCall, engineRecord, type EngineEgressCall, type EngineLinkCall, type EngineLinkResult, type EngineTurnRef, type Prepare,
 } from './engine-contract.ts';
+import { joinThinkingBudget, splitThinkingBudget } from './engine-link-budget.ts';
 import { placeholder } from './engine-grant.ts';
 import { binding, FULL, QUIET, RETRY, retryDelay, slotName, ticket, type Forward, type PoolAction, type PoolEngine, type PoolOwner, type Ticket, type Vacancy } from './engine-pool.ts';
 import { MAX_ENGINE_IMAGE_BYTES, readProgress } from './practice-worker.ts';
@@ -146,7 +147,8 @@ export class SpareRouter {
     if (route?.kind !== 'remote') return denied;
     const { bound, prepare } = route;
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
-      op: 'forward', history: true, followUp: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare, call,
+      op: 'forward', history: true, followUp: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare,
+      ...splitThinkingBudget(call),
       ...(bound.ticket.engine === 'codex' ? { codexMedia: true } : {}), ...(retry ? { retry: true } : {}),
     });
     let result: EngineLinkResult;
@@ -196,7 +198,7 @@ export class SpareRouter {
     if (action.op === 'forward') {
       if (!await this.serial(() => this.attach(action))) return denied;
       // Validation exceptions retain the input. Keep them off the relay RPC.
-      const parsed = v.safeParse(engineLinkCall, action.call);
+      const parsed = v.safeParse(engineLinkCall, joinThinkingBudget(action.call, action.maxThinkingTokens));
       if (!parsed.success) return denied;
       const call = parsed.output;
       if ('turn' in call && !this.allows(call.turn)) return denied;

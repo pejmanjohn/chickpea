@@ -10,14 +10,15 @@ import { json } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fauxAssistantMessage, fauxToolCall, type Message } from '@earendil-works/pi-ai';
-import { SlackHarnessTurn } from '../src/agents/slack-harness.ts';
-import { commandDigests } from '../src/agents/submission-digest.ts';
+import { engineSettings } from '../src/agents/engine-settings.ts';
+import { SlackHarnessTurn, type SlackSubmission } from '../src/agents/slack-harness.ts';
+import { commandDigests, submissionDigests } from '../src/agents/submission-digest.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { ENGINE_TURN_MAX_MS } from '../src/sandbox/native/daemon-protocol.ts';
-import { engineHost } from '../src/sandbox/native/engine-host.ts';
+import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
 import { prepareExecution } from '../src/sandbox/native/daemon.ts';
-import { engineOwnerId, engineSandboxId } from '../src/sandbox/native/engine-config.ts';
+import { engineOwnerId, engineSandboxId, occurrenceId, occurrenceRef } from '../src/sandbox/native/engine-config.ts';
 import { type EngineLinkCall, type EngineRecord, type Prepare } from '../src/sandbox/native/engine-contract.ts';
 import { QUIET, slotName, type Pool } from '../src/sandbox/native/engine-pool.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
@@ -538,6 +539,111 @@ test('a Codex blank answers only local startup, binds a Codex grant and rejects 
   assert.equal(f.grant()?.turn.engine, 'codex');
   await rpc.engineLink({ op: 'release', first, turn: ref, opened: [first.submissionId] });
   await l.settle();
+});
+
+test('early start and reattachment keep the Claude budget outside both strict claim projections', async t => {
+  const { stageAndStart } = await import('../src/slack/early-engine.ts');
+  const l = lane(t);
+  await l.job('seed').start();
+  await l.settle();
+  const spare = l.spare();
+  const { ref, prepare } = l.job('early');
+  const turn = { ...prepare.turn, apiModel: 'claude-haiku-4-5' };
+  const model = 'anthropic/' + turn.apiModel;
+  const settings = engineSettings({ model, effort: 'low' }, 'claude-code');
+  const command = { ...startCommand, turn: { ...startCommand.turn, ...settings, exactReadHistory: true as const } };
+  const { instructions, message: user, reads: tools } = command.turn;
+  const body = { instructions, tools, user, signals: { harness: 'claude-code', model, ...settings } };
+  const plan = { model, agentId: turn.agentId, actorMembershipId: turn.ownerMembershipId, conversation: { surface: 'channel_thread' },
+    runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' } } as Parameters<typeof stageAndStart>[2];
+  const input = {
+    env: {
+      ENGINE: l.env.ENGINE, CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES, CF_VERSION_METADATA: { id: 'build' },
+      TAG_STATE: { getByName: () => ({
+        async engineStart({ early }: { early: unknown }) { return { ok: true, value: early }; },
+      }) },
+    },
+    state: {}, firstStart: { runner: true, creator: true, person: true, attempt: 1, stopped: () => false },
+  } as unknown as Parameters<typeof stageAndStart>[0];
+  const staged = { turnJobId: turn.turnJobId, instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
+    shadow: { reason: 'static_if_same_build', lastInputAt: Date.now(), renderMs: 1, digests: submissionDigests(body) },
+  } as Parameters<typeof stageAndStart>[1];
+  const relay = l.engine(ref);
+  assert.ok((await relay.engineLink({ ...prepare, turn })).ok);
+  const main = t.mock.method(relay, 'engineLink');
+  const remote = t.mock.method(l.engine(spare), 'spare');
+  await stageAndStart(input, staged, plan, body, true, async build => build,
+    { attachBy: Date.now() + 10_000, expiresAt: Date.now() + 300_000 });
+  input.pendingStart?.finish();
+  assert.ok(staged.early);
+  const start = main.mock.calls.find(c => c.arguments[0].op === 'claim');
+  assert.ok((await start?.result)?.ok);
+  const host = engineHost(l.env, turn.turnJobId);
+  const link = host.open(turn, undefined, undefined, staged.early);
+  await link.exchange({ job: link.job, command });
+  const fixture = l.fixtures.get(spare)!;
+  assert.ok(fixture.grant()?.consumer);
+  assert.deepEqual(fixture.grant()?.claude, settings);
+  assert.equal(fixture.container.calls.posted.filter(c => c.kind === 'claim').length, 1);
+  for (const claims of [
+    main.mock.calls.map(({ arguments: [call, maxThinkingTokens] }) => ({ call, maxThinkingTokens })),
+    remote.mock.calls.flatMap(({ arguments: [action] }) => action.op === 'forward' ? [action] : []),
+  ]) {
+    const budgets = claims.flatMap(({ call, maxThinkingTokens }) => {
+      if (call.op !== 'claim') return [];
+      assert.ok(!('maxThinkingTokens' in call.request.command.turn));
+      return [maxThinkingTokens];
+    });
+    assert.deepEqual(budgets, [2048, 2048]);
+  }
+  assert.ok(await host.release());
+  await l.settle();
+});
+
+test('ordinary and scheduled tool-free starts and restores carry the Claude budget into execution', async t => {
+  const apiModel = 'claude-haiku-4-5';
+  const model = 'anthropic/' + apiModel;
+  const settings: NonNullable<SlackSubmission['settings']> = engineSettings({ model, effort: 'low' }, 'claude-code');
+  assert.equal(settings.maxThinkingTokens, 2048);
+  for (const scheduled of [false, true]) {
+    const id = occurrenceId('scheduled');
+    const key = scheduled ? occurrenceRef(id) : turn.turnJobId;
+    const ref = engineSandboxId(key);
+    const seen: [number, number | undefined, boolean][] = [];
+    const l = lane(t, async launch => ({
+      async execute(running, permit) {
+        await permit();
+        seen.push([running.reads.length, running.maxThinkingTokens, !!launch.restore]);
+        return 'Summary';
+      },
+      async stop() { return true; }, async erase() {},
+    }), ref);
+    const rpc = t.mock.method(l.engine(ref), 'engineLink');
+    const expiresAt = Date.now() + 300_000;
+    const host = engineHost(l.env, turn.turnJobId);
+    const occurrence = occurrenceHost(l.env, { occurrenceId: id, instanceId: turn.instanceId, agentId: turn.agentId,
+      engine: 'claude-code', model, runsAsMembershipId: turn.ownerMembershipId, submissionId: turn.flueSubmissionId,
+      firstJobId: crypto.randomUUID(), expiresAt });
+    for (const restore of [false, true]) {
+      const link = scheduled ? occurrence.open() : host.open({ ...turn, apiModel }, expiresAt);
+      if (restore) link.restore!([{ name: 'lookup', callId: 'lookup_1', args: {}, output: 'Ready' }]);
+      const { job } = link;
+      const command = { kind: 'start' as const, turn: { instructions: 'Summarize.', message: 'Notes', ...settings, reads: [] } };
+      let progress = readProgress(job, await link.exchange({ job, command }));
+      if (progress.kind === 'model') progress = readProgress(job, await link.exchange({ job, command: { kind: 'permit', seq: 1 } }));
+      while (progress.kind === 'running') progress = readProgress(job, await link.exchange({ job, command: { kind: 'poll' } }));
+      assert.deepEqual(progress, { kind: 'answer', text: 'Summary' });
+      assert.deepEqual(l.fixtures.get(ref)!.grant()?.claude, settings);
+      await link.exchange({ job, command: { kind: 'erase' } });
+    }
+    assert.deepEqual(seen, [[0, 2048, false], [0, 2048, true]]);
+    for (const { arguments: [call, cap] } of rpc.mock.calls) if (call.op === 'claim') {
+      assert.equal(cap, 2048);
+      assert.ok(!('maxThinkingTokens' in call.request.command.turn));
+    }
+    assert.ok(await (scheduled ? occurrence : host).release());
+    await l.settle();
+  }
 });
 
 for (const first of ['runner', 'flue'] as const) {
