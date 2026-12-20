@@ -164,7 +164,7 @@ function freshTagStateStubs(env: PlatformEnv | undefined): FreshTagStateStubs {
 
 export function getConfigStore(env?: PlatformEnv): ConfigStore {
   if (isCloudflareTarget()) {
-    return new CfConfigStore(freshTagStateStubs(env));
+    return new CfConfigStore(freshTagStateStubs(env), env);
   }
   cachedConfigStore = nodeCached(cachedConfigStore, (path) => new SqliteConfigStore(path, agentRoutineDeletion));
   return cachedConfigStore.store;

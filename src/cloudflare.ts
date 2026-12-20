@@ -1997,9 +1997,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.turnJobs.recordFlueSettlement(id, settlement));
   }
 
-  async engineStart(request: Parameters<TagStateRpc['engineStart']>[0]) {
+  async engineStart(request: Parameters<TagStateRpc['engineStart']>[0], scoped?: true) {
     const { authorizeEarlySource } = await import('./config/engine-source.ts');
-    return this.call(stores => authorizeEarlySource(stores, this.env as PlatformEnv, request));
+    return this.call(stores => authorizeEarlySource(stores, this.env as PlatformEnv, request, scoped === true));
   }
 
   async engineRejected(membershipId: string, id: string) {
@@ -2007,10 +2007,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call(stores => rejectEngineCredential(stores, this.env as PlatformEnv, membershipId, id));
   }
 
-  async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0]): ReturnType<TagStateRpc['engineAuthority']> {
+  async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0], scoped?: true): ReturnType<TagStateRpc['engineAuthority']> {
     const { authorizeEngineSource } = await import('./config/engine-source.ts');
     return this.call(stores => {
-      const decision = authorizeEngineSource(stores, this.env as PlatformEnv, request);
+      const decision = authorizeEngineSource(stores, this.env as PlatformEnv, request, scoped === true);
       return request.kind === 'occurrence' ? { kind: 'occurrence', v: 1, decision } as const : decision;
     });
   }
@@ -3531,7 +3531,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       installation, botUserId: slackInstallation?.botUserId, inventory: stores.objectInventory,
     });
     const env = this.env as PlatformEnv;
-    if (env?.CHICKPEA_NATIVE_ENGINES) {
+    if (installation ? env?.ENGINE : env?.CHICKPEA_NATIVE_ENGINES) {
       // Both assignment paths hold the row from before assignRunner. A
       // reconnect keeps its preflight failure on that snapshot until assignment.
       const fresh = firstHandoff && !job.recoveryReason;

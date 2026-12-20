@@ -4,7 +4,7 @@ import { engineBounds } from '../slack/turn-jobs.ts';
 import { isDeepStrictEqual } from 'node:util';
 import type { SlackSubmission } from '../agents/slack-harness.ts';
 import { installationRefusesWork, InstallationNotAdmittedError } from './installation-admission.ts';
-import { deploymentServesManyInstallations } from './installation-scope.ts';
+import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import { engineAccess, EngineReplyRefused } from '../agents/engine-route.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.ts';
@@ -56,7 +56,8 @@ export interface OccurrenceAuthority {
 
 type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
 export type EngineDecision = EngineAuthorityDecision | { kind: 'member'; member: import('../sandbox/native/engine-contract.ts').EngineMember };
-export type EngineAuthorityReply = EngineDecision | { kind: 'occurrence'; v: 1; decision: EngineDecision };
+export type ScopedEngineDecision = EngineDecision | { kind: 'installation'; installationId: string; member?: never };
+export type EngineAuthorityReply = ScopedEngineDecision | { kind: 'occurrence'; v: 1; decision: ScopedEngineDecision };
 
 export type EngineAuthorityDecision =
   | 'allowed' | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'stopped'
@@ -149,6 +150,7 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
 ): EngineAuthorityDecision {
   const { config, identity } = stores;
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
+  if (plan.installation?.installationId !== requireInstallationScope(env)?.installationId) return 'route_changed';
   const funding = earlyFunding ?? config.turnFunding(agentId);
   if (earlyFunding) config.loadEngineCatalog(agentId);
   if (funding.kind !== 'engine' || funding.ownerMembershipId !== actorMembershipId) return 'agent_changed';

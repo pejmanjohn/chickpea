@@ -1,3 +1,4 @@
+import { engineEnrolled } from '../config/installation-admission.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { chooseFirstStart } from '../agents/early-submission.ts';
@@ -5,7 +6,7 @@ import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { Submission } from '../agents/submission-digest.ts';
 import { agentReadsHistory, slackTurnSubmissionId, serializeSlackTurnInput, type EarlyReference, type SlackTurnInputV1 } from '../agents/turn-input.ts';
 import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { assertInstallationOwnership, deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { engineSandboxId, isOccurrenceRef } from '../sandbox/native/engine-config.ts';
@@ -25,14 +26,15 @@ async function within<T>(promise: Promise<T>, ms: number) {
   finally { clearTimeout(timer); }
 }
 
-function identity(plan: RuntimePlanV2, turnJobId: string, instanceId: string, flueSubmissionId: string) {
+function identity(env: PromptSlackAgentInput['env'], plan: RuntimePlanV2, turnJobId: string, instanceId: string, flueSubmissionId: string) {
   if (isOccurrenceRef(turnJobId) || plan.runtimeModelRoute?.source !== 'native_engine' || !plan.actorMembershipId) throw new Error('Missing engine route.');
+  assertInstallationOwnership(plan.installation, env);
   const { engine } = plan.runtimeModelRoute;
   const turn: EngineTurnRef = {
     turnJobId, instanceId, flueSubmissionId, agentId: plan.agentId, ownerMembershipId: plan.actorMembershipId,
     ...(engine === legacyEngine ? {} : { engine }), apiModel: plan.model.slice(specs[engine].provider.length),
   };
-  const hostId = engineSandboxId(turnJobId);
+  const hostId = engineSandboxId(turnJobId, requireInstallationScope(env)?.installationId);
   function job(early: EarlyReference): EngineJob {
     return { hostId, instanceId, submissionId: early.executionId, expiresAt: early.expiresAt,
       generation: 1, model: plan.model, harness: engine, fundingId: turn.ownerMembershipId };
@@ -45,7 +47,7 @@ export async function readsHistory(env: PromptSlackAgentInput['env'], plan: Runt
   try {
     const { CHICKPEA_SLACK_AGENT_BINDING } = await import('./bounded-agent-observation.ts');
     if (!await agentReadsHistory(env, CHICKPEA_SLACK_AGENT_BINDING, instanceId, turnJobId)) return false;
-    const { turn, engine, hostId } = identity(plan, turnJobId, instanceId, await slackTurnSubmissionId(instanceId, turnJobId));
+    const { turn, engine, hostId } = identity(env, plan, turnJobId, instanceId, await slackTurnSubmissionId(instanceId, turnJobId));
     const result = await within(connectEngine(env, hostId).engineLink({
       op: 'prepare', turn, engine, readyBy: Date.now() + 15_000,
     }), 15_000);
@@ -58,7 +60,7 @@ export async function readsHistory(env: PromptSlackAgentInput['env'], plan: Runt
 export async function releaseEarly(env: PromptSlackAgentInput['env'], plan: RuntimePlanV2,
   { turnJobId, instanceId, submissionId, early }: import('../config/engine-authority.ts').EngineStart, mode: 'stop' | 'failed' | 'unattached' = 'failed') {
   const stop = mode === 'stop';
-  const { turn, hostId, job } = identity(plan, turnJobId, instanceId, submissionId);
+  const { turn, hostId, job } = identity(env, plan, turnJobId, instanceId, submissionId);
   try {
     const release = async (fence: boolean) => connectEngine(env, hostId).engineLink({ op: 'release', turn, first: job(early),
       opened: [early.executionId], ...(fence ? { stop: true } : {}), ...(mode === 'unattached' ? { unattachedOnly: true } : {}) });
@@ -99,7 +101,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   const { env, firstStart, state } = input;
   const hosted = deploymentServesManyInstallations(env);
   if (hosted && firstStart && body && fresh) await (await import('../config/engine-authority.ts')).requireEngineAdmission(env);
-  const { turn, hostId, engine, job } = identity(plan, turnJobId, instanceId, submissionId);
+  const { turn, hostId, engine, job } = identity(env, plan, turnJobId, instanceId, submissionId);
   const link = () => connectEngine(env, hostId);
   const build = cloudflareWorkerVersionId(env);
   const mark = { event: 'chickpea.native_engine.early_start', turnRef: opaqueTurnRef(turnJobId) };
@@ -110,21 +112,28 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     } catch { return false; }
   };
   let member: import('../sandbox/native/engine-contract.ts').EngineMember | undefined;
+  let deploymentId: string | undefined;
   let authorityStartAt: number | undefined;
   let authorityEndAt: number | undefined;
   const authorize = async (early: EarlyReference, ordinary = false) => {
     const request = { turnJobId, instanceId, submissionId, early, ...(ordinary ? { ordinary: true as const } : {}) };
-    const call = async () => tagStateStub(env).engineStart(request);
+    const call = async () => tagStateStub(env).engineStart(request, true);
     const result = await within(call().catch(call), 5000).catch(() => undefined);
     if (!ordinary) authorityEndAt = Date.now();
     if (!result?.ok || !result.value) return false;
     const value = result.value;
-    if ('member' in value) {
-      if (ordinary || !value.member || !isDeepStrictEqual(value.early, early)) return false;
+    if ('installationId' in value || 'member' in value) {
+      const scope = 'member' in value ? value.member?.scope.installationId : value.installationId;
+      if (!scope || ordinary || !isDeepStrictEqual(value.early, early) ||
+          (hosted ? scope !== requireInstallationScope(env)?.installationId : deploymentId && deploymentId !== scope)) return false;
+      if (!hosted) deploymentId = scope;
+      if (!('member' in value)) return !member;
+
+      if (!value.member) return false;
       if (member && (value.member.contextId !== member.contextId || value.member.scope.installationId !== member.scope.installationId ||
           value.member.scope.membershipId !== member.scope.membershipId)) return false;
       member = value.member;
-    } else if ((!ordinary && member) || !isDeepStrictEqual(value, early)) return false;
+    } else if ((!ordinary && (member || hosted || deploymentId)) || !isDeepStrictEqual(value, early)) return false;
     return true;
   };
   const candidate = async () => {
@@ -155,7 +164,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   // An older state has no transient bounds, even when its RPC proxy
   // synthesizes callable properties for methods that do not exist.
   const reason = await chooseFirstStart(firstStart, plan, shadow.reason,
-    !!env && !hosted, fresh, probe, bounds ? build : undefined, candidate);
+    !!env && engineEnrolled(env, { agentId: plan.agentId, ownerMembershipId: plan.actorMembershipId, engine }), fresh, probe, bounds ? build : undefined, candidate);
   const early = staged.early;
   if (!early || !input.pendingStart || !body) {
     console.info({ ...mark, reason });
@@ -186,5 +195,5 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
       ...(maxThinkingTokens ? { maxThinkingTokens } : {}) } };
   console.info({ ...mark, reason, authorityStartAt, authorityEndAt, startSentAt: Date.now() });
   // Dispatch proceeds immediately. Only the consumer observes the execution.
-  void link().engineLink({ op: 'claim', turn, ...(member ? { member } : {}), request: { job: job(early), command }, attachBy: early.attachBy }).catch(() => {});
+  void link().engineLink({ op: 'claim', turn, ...(deploymentId ? { deploymentId } : {}), ...(member ? { member } : {}), request: { job: job(early), command }, attachBy: early.attachBy }).catch(() => {});
 }

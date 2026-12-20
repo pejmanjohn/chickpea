@@ -1,8 +1,10 @@
+import { assertInstallationOwnership } from '../config/installation-scope.ts';
+import { engineEnv } from '../config/installation-admission.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as v from 'valibot';
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../agents/names.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
-import type { EngineDecision, OccurrenceAuthority } from '../config/engine-authority.ts';
+import type { ScopedEngineDecision, OccurrenceAuthority } from '../config/engine-authority.ts';
 import type { TagStateRpc } from '../config/state-rpc.ts';
 import { ENGINE_TURN_MAX_MS } from '../sandbox/native/daemon-protocol.ts';
 import { engineId } from '../sandbox/native/engine-spec.ts';
@@ -32,6 +34,7 @@ export function runningEngine(store: RoutineStoreLogic, id: string) {
   if (marker?.v !== 1 || !marker.firstJobId || marker.agentId !== run.resolvedAgentId ||
       marker.runsAsMembershipId !== run.resolvedRunsAsMembershipId) return;
   const { runtimePlan: plan } = parseRoutineExecutionInitialData(envelope.initialData);
+  assertInstallationOwnership(plan.installation, engineEnv(store.db));
   if (plan.runtimeModelRoute?.source !== 'native_engine' || plan.agentId !== marker.agentId ||
       plan.actorMembershipId !== marker.runsAsMembershipId) return;
   const { instanceId, attemptId } = envelope;
@@ -112,13 +115,15 @@ export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: s
       occurrenceId: target.occurrenceId, attemptId: execution.attemptId };
     return {
       target, ...(envelope ? { envelope } : {}),
-      async check(): Promise<EngineDecision> {
+      async check(): Promise<ScopedEngineDecision> {
         try {
-          const result = await stub.engineAuthority(subject);
+          const result = await stub.engineAuthority(subject, true);
           if (result?.ok !== true || Object.keys(result).length !== 2) return 'turn_ended';
           const answer = result.value;
           if (typeof answer !== 'object' || answer?.kind !== 'occurrence' || answer.v !== 1 ||
               Object.keys(answer).length !== 3) return 'turn_ended';
+          if (typeof answer.decision === 'object' && answer.decision?.kind === 'installation' &&
+              typeof answer.decision.installationId === 'string' && answer.decision.installationId) return answer.decision;
           if (typeof answer.decision === 'object') return answer.decision?.kind === 'member' && answer.decision.member ? answer.decision : 'turn_ended';
           switch (answer.decision) {
             case 'allowed': case 'stopped': case 'agent_changed': case 'route_changed': case 'not_owner':

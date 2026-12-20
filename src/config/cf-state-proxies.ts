@@ -1,3 +1,4 @@
+import { bindEngineEnv, engineEnrollment } from './installation-admission.ts';
 import type { AgentEditor } from './store.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
 import {
@@ -504,9 +505,9 @@ export function replaySafeStateRpc(method: string, op?: string): boolean {
 
 /** Each engine gate samples state once. Never batch, memoize or retry this call. */
 export async function engineAuthorityVia(stub: TagStateRpc, request: import('./engine-authority.ts').EngineAuthorityRequest) {
-  const result = await sentRpc('engineAuthority', stub.engineAuthority(request));
+  const result = await sentRpc('engineAuthority', stub.engineAuthority(request, true));
   return result?.ok === true && Object.keys(result).length === 2 &&
-    (typeof result.value === 'string' || result.value?.kind === 'member') ? result.value : 'turn_ended';
+    (typeof result.value === 'string' || result.value?.kind === 'member' || result.value?.kind === 'installation') ? result.value : 'turn_ended';
 }
 
 async function rpcVia<T>(
@@ -1589,7 +1590,7 @@ export class CfManagementStore implements ManagementStore {
 }
 
 export class CfConfigStore implements ConfigStore {
-  constructor(private readonly stub: TagStateStubSource) {}
+  constructor(private readonly stub: TagStateStubSource, private readonly engineEnv?: Record<string, unknown>) {}
 
   async listAgents(): Promise<CustomAgentConfig[]> {
     return rpcVia(this.stub,'configListAgents', (stub) => stub.configListAgents());
@@ -1616,12 +1617,12 @@ export class CfConfigStore implements ConfigStore {
               !/^(The RPC receiver does not implement the method "?configGetAgentFunding"?\.?|stub\.configGetAgentFunding is not a function)$/
                 .test(error.message)) throw error;
           const { deploymentRoute } = await import('../slack/turn-payer.ts');
-          return { ok: true, value: { kind: deploymentRoute(undefined, id) ? 'unavailable' : 'ordinary', comparison: '' } };
+          return { ok: true, value: { kind: engineEnrollment(this.engineEnv)?.routes.length || deploymentRoute(this.engineEnv, id) ? 'unavailable' : 'ordinary', comparison: '' } };
         }));
     if (creator === undefined && funding.kind === 'engine') {
-      await (await import('../slack/turn-payer.ts')).loadEngineCatalog(id, new CfSettingsStore(this.stub));
+      await (await import('../slack/turn-payer.ts')).loadEngineCatalog(id, new CfSettingsStore(this.stub), this.engineEnv);
     }
-    return funding;
+    return bindEngineEnv(funding, this.engineEnv);
   }
 
   async changeAgentFunding(change: AgentFundingChange): Promise<AgentFundingResult> {

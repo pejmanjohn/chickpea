@@ -105,6 +105,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     },
     async authorize() {
       const decision = await check();
+      if (typeof decision === 'object' && decision.kind === 'installation') return host.authorizeSource(undefined, decision.installationId);
       return typeof decision === 'object' ? host.authorizeSource(decision.member) : decision === 'allowed' && host.authorizeSource();
     },
     open(_expiresAt, reason) {

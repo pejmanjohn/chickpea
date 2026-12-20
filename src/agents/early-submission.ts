@@ -272,9 +272,9 @@ export interface FirstStartFacts {
 
 /** Every exclusion precedes the readiness probe. Only the exact E2 blank can return a hit. */
 export async function chooseFirstStart(facts: FirstStartFacts | undefined, plan: RuntimePlanV2,
-  reason: ShadowReason, standalone: boolean, fresh: boolean, parked: () => Promise<boolean>,
+  reason: ShadowReason, eligibleDeployment: boolean, fresh: boolean, parked: () => Promise<boolean>,
   runnerBuild: string | undefined, stage: () => Promise<string | void>) {
-  if (!facts?.runner || !standalone) return 'deployment';
+  if (!facts?.runner || !eligibleDeployment) return 'deployment';
   if (!fresh || facts.recovery || facts.attempt !== 1) return 'recovery';
   if (!facts.person || facts.command || plan.conversation.surface === 'test') return 'surface';
   if (!facts.creator || !plan.actorMembershipId) return 'owner';
