@@ -2045,3 +2045,59 @@ test('a bound spare confirms history only through a current daemon and relay', a
     await l.settle();
   }
 });
+
+test('a page relay requires the existing binding and never attaches a spare for a render', async t => {
+  const { SpareRouter } = await import('../src/sandbox/native/engine-spare.ts');
+  const { EngineState } = await import('../src/sandbox/native/engine-container.ts');
+  const { randomUUID } = await import('node:crypto');
+  const l = lane(t);
+  const { first, ref, prepare } = l.job('page-relay');
+  const binding = { ref, readyBy: prepare.readyBy, expiresAt: prepare.readyBy + 60_000,
+    ticket: { owner: payer, id: randomUUID(), engine: 'claude-code' as const } };
+  const call = { op: 'render' as const, job: first, boot: randomUUID(), seq: 2, page: 1, pages: 1,
+    pdf: new TextEncoder().encode('%PDF-1.7') };
+  const action = { op: 'forward' as const, pdfPage: true as const, prepare, binding, call };
+  const { storage, deps } = setup(t);
+  const state = new EngineState(deps);
+  const link = t.mock.method(state, 'link', async () => ({ ok: true as const }));
+  const router = new SpareRouter({ storage, owner: () => l.owner, engine: l.engine,
+    here: () => true, eligible: () => true, configured: () => true }, deps, state);
+  assert.equal((await router.spare(action)).ok, false);
+  storage.route = { kind: 'bound', bound: binding };
+  assert.equal((await router.spare({ ...action, retry: true })).ok, false);
+  assert.equal((await router.spare({ ...action, binding: { ...binding, ref: engineSandboxId('foreign') } })).ok, false);
+  assert.equal(link.mock.callCount(), 0);
+  assert.ok((await router.spare(action)).ok);
+  assert.equal(link.mock.callCount(), 1);
+  assert.equal(storage.writes, 0);
+});
+
+test('a render never chooses a route or retries a disconnected spare', async t => {
+  const { randomUUID } = await import('node:crypto');
+  const l = lane(t);
+  const job = l.job('page-router');
+  const router = l.engine(job.ref);
+  const storage = l.fixtures.get(job.ref)!.storage;
+  const call = { op: 'render' as const, job: job.first, boot: randomUUID(), seq: 2, page: 1, pages: 1,
+    pdf: new TextEncoder().encode('%PDF-1.7') };
+  const pops = t.mock.method(l.owner, 'pop');
+  assert.equal((await router.engineLink(call)).ok, false);
+  assert.equal(storage.route, undefined);
+  storage.route = { kind: 'pending', prepare: job.prepare };
+  l.restart(job.ref);
+  assert.equal((await l.engine(job.ref).engineLink(call)).ok, false);
+  assert.equal(pops.mock.callCount(), 0);
+  assert.equal(storage.writes, 0);
+  l.restart(job.ref);
+  const ticket = { owner: payer, id: randomUUID(), engine: 'claude-code' as const };
+  storage.route = { kind: 'remote', prepare: job.prepare,
+    bound: { ticket, ref: job.ref, readyBy: job.prepare.readyBy, expiresAt: job.prepare.readyBy + 60_000 } };
+  const forwarded = t.mock.method(l.engine(slotName(ticket)), 'spare', async () => {
+    throw Object.assign(new Error('lost'), { retryable: true });
+  });
+  assert.equal((await l.engine(job.ref).engineLink(call)).ok, false);
+  assert.equal(forwarded.mock.callCount(), 1);
+  assert.deepEqual(forwarded.mock.calls[0]?.arguments[0], { op: 'forward', pdfPage: true, media: true,
+    history: true, followUp: true, maxImageBytes: 8388608, binding: (storage.route as { bound: unknown }).bound,
+    prepare: job.prepare, call });
+});

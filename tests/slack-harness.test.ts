@@ -1450,3 +1450,22 @@ test('a correction after the first draft keeps the original upload in place with
     await turn.close();
   });
 });
+
+test('a page cannot return after its pending read is closed or start after expiry', async t => {
+  const waiting = Promise.withResolvers<Uint8Array>();
+  let calls = 0;
+  const { turn } = harness([{ kind: 'model', seq: 1 }, { ...fileRead, args: { file: 'file:1', page: 2 } }],
+    undefined, undefined, 'mounted', { media: true, maxImageBytes: 8388608,
+      renderPage() { return ++calls === 1 ? waiting.promise : Promise.resolve(undefined); } });
+  await turn.step(pictureMessages, signal);
+  const render = turn.pictureReceiver!.renderPage!;
+  const bytes = new Uint8Array(1);
+  const later = render('call', bytes, 2, 3);
+  const now = t.mock.method(Date, 'now', () => Number.MAX_SAFE_INTEGER);
+  try { assert.equal(await render('call', bytes, 2, 3), undefined); }
+  finally { now.mock.restore(); }
+  await turn.close();
+  waiting.resolve(bytes);
+  assert.equal(await later, undefined);
+  assert.equal(calls, 1);
+});
