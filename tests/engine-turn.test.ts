@@ -763,6 +763,32 @@ test('native tool projection overlaps start but claim waits for the separate per
   assert.deepEqual(waits, []);
 });
 
+test('a Slack answer stays withheld after every cleanup inspection finds the container', async t => {
+  const { answer, turn, container, deps, calls, spend } = await answering(t);
+  const lingering = await container.api.inspect();
+  assert.ok(lingering);
+  const before = container.state.beforeFetch!;
+  container.state.beforeFetch = async body => {
+    await before(body);
+    if (JSON.parse(body).request?.command.kind === 'erase') {
+      container.api.inspect = async () => lingering;
+      throw new Error('Lost daemon.');
+    }
+  };
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  async function advance() {
+    for (let elapsed = 0; elapsed < 18_000; elapsed += 100) {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(100);
+    }
+  }
+  await Promise.all([assert.rejects(answer(), { reason: 'lost' }).then(() => turn.close()), advance()]);
+  assert.ok(calls.filter(kind => kind === 'erase').length > 1);
+  const slot = await deps.store.read();
+  assert.ok(slot.phase === 'closing' && slot.pendingErase && !slot.erased?.cleanup && !slot.erased?.digest);
+  assert.deepEqual(await spend(), { allow: false });
+});
+
 test('a waiting answer resumes after an inconclusive platform inspection and companion restart', async t => {
   const { answer, turn, container, deps, restart, last, spend } = await answering(t);
   const inspect = container.api.inspect;

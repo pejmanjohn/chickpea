@@ -87,7 +87,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
     const container: EngineContainer = {
       images: { engine: image },
       get running() { return daemon !== undefined; },
-      async inspect() { return daemon ? { image, labels } : null; },
+      async inspect() { return daemon || (seen.lose === 'cleanup' && seen.destroyed) ? { image, labels } : null; },
       async interceptAllOutboundHttp() {},
       async interceptOutboundHttps() {},
       async setInactivityTimeout() {},
@@ -102,6 +102,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
             method: request.method, path: new URL(request.url).pathname,
             key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body,
           });
+          if (kind === 'erase' && seen.lose === 'cleanup') throw new Error('Lost daemon reply.');
           return output.body === undefined
             ? new Response(null, { status: output.status })
             : Response.json(output.body, { status: output.status,

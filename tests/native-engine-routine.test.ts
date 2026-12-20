@@ -51,7 +51,7 @@ const cases = [
   'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
   'edited before claim', 'edited before claim Codex', 'unrelated edit',
   ...['stop', 'erase', 'release'].flatMap(kind => ['Claude', 'Codex'].map(engine => 'lost ' + kind + ' ' + engine)),
-  'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
+  'Pause during tool', 'stop', 'erase', 'release', 'cleanup never confirmed', 'missing receipt', 'receipt race', 'lost dispatch',
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'long Claude', 'long Codex', 'deadline',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
   'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
@@ -328,6 +328,7 @@ for (const scenario of cases) {
     if (looking) openPicturePage(t, () => viewport);
     seen.mode = looking || images ? 'picture-script' : 'script';
     seen.limit = scenario === 'plan refusal';
+    if (scenario === 'cleanup never confirmed') seen.lose = 'cleanup';
     const before = looking ? [look]
       : scenario.startsWith('long ') ? Array.from({ length: 34 }, () => inspect)
       : scenario === 'memory replacement' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 1, body: '42' } }]
@@ -603,12 +604,17 @@ for (const scenario of cases) {
         assert.equal(lane.wire().filter(entry => entry.method === 'chat.update').length, 1);
         return;
       }
-      if (['stop', 'erase', 'release', 'no op erase'].includes(scenario)) {
+      if (['stop', 'erase', 'release', 'no op erase', 'cleanup never confirmed'].includes(scenario)) {
         assert.equal(seen.spends, 1);
         assert.equal(run().failureClass, 'internal_error');
         assert.equal(run().status, 'failed');
         assert.equal(run().flueAgentSettlement?.outcome, 'failed');
         assert.equal(posts().length, 0);
+        if (scenario === 'cleanup never confirmed') {
+          assert.ok(seen.erased > 0);
+          assert.ok(events.filter(kind => kind === 'erase').length > 1);
+          assert.ok(seen.destroyed > 1);
+        }
         return;
       }
       assert.equal(run().status, scenario === 'no op' ? 'no_op' : 'succeeded', JSON.stringify(run().flueAgentSettlement));
