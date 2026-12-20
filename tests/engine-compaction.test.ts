@@ -93,7 +93,8 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
         async execute(turn, permit) {
           await permit();
           const claim = state.grant()!;
-          const spend = { op: 'spend' as const, placeholder, model: id };
+          const spend = { op: 'spend' as const, placeholder, model: id,
+            ...(engine === 'codex' ? { acceptsCodexOperator: true as const } : {}) };
           assert.ok((await state.egress(spend)).allow);
           assert.ok(!(await state.egress(spend)).allow, 'automatic second request denied');
           deadlines.push(claim.job.expiresAt);

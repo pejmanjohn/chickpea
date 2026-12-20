@@ -34,7 +34,7 @@ import { registerFlueAgents } from '@flue/runtime/internal';
 import { sqlite, start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
-import { enroll, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { enroll, operatorMode, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { TurnTimeline } from '../src/observability/turn-timeline.ts';
 import { opaqueTurnRef, ModelStepMarks } from '../src/observability/runtime-latency.ts';
 import { responseMetadataInterceptor, observeResponseMetadata } from '../src/usage/response-metadata.ts';
@@ -377,6 +377,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       let stateEntries = 0;
       const setVariable = (present: boolean) => {
         laneEnv = {
+          ...operatorMode,
           CF_VERSION_METADATA: { id: 'fixture-build' },
           TAG_STATE: { getByName: () => ({
             async engineStart(request: EngineStart) {

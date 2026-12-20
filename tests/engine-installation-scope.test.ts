@@ -487,7 +487,7 @@ test('standalone authority carries the stored installation without changing the 
   const { authorizeEngineSource } = await import('../src/config/engine-source.ts');
   const installationId = 'deployment_' + 'q'.repeat(32);
   f.stores.settings.setSetting('slack.gateway.deploymentIdentity.v1', JSON.stringify({ version: 1, deploymentId: installationId }));
-  const result = authorizeEngineSource(f.stores, { ...f.env, ...operatorMode }, f.slack, true);
+  const result = authorizeEngineSource(f.stores, f.env, f.slack, true);
   assert.deepEqual(result, { kind: 'installation', installationId });
   const r = setup(t);
   const host = engineHost(undefined, turn.turnJobId, { sandbox: { engineLink: r.link } });

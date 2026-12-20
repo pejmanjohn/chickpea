@@ -5,6 +5,9 @@
  * Agent whose model's provider has no key. Fixtures name an Agent, a place and
  * an actor, as a run plan built without a Slack event is asked for them.
  */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { RoutineRun } from '../../src/routines/types.ts';
 import type { EffectiveSlackConfig } from '../../src/config/effective-config.ts';
 import type { ResolvedAssignment } from '../../src/config/types.ts';
@@ -102,13 +105,16 @@ function channelIdOf(place: LanePlace): string {
   return place.kind === 'channel' ? CHANNEL : directChannelId(place.with);
 }
 
-export async function withRunPlanLane<T>(scenario: (lane: RunPlanLane) => Promise<T>): Promise<T> {
+export async function withRunPlanLane<T>(scenario: (lane: RunPlanLane) => Promise<T>, { sharedStore = false } = {}): Promise<T> {
   const saved = new Map([...SCRUBBED_ENV, ...STORE_ENV].map((key) => [key, process.env[key]]));
   for (const key of SCRUBBED_ENV) delete process.env[key];
   for (const key of STORE_ENV) process.env[key] = ':memory:';
+  // Codex funding reads the settings credential inventory from the config connection.
+  const dir = sharedStore ? mkdtempSync(join(tmpdir(), 'run-plan-')) : undefined;
+  if (dir) process.env.TAG_DB_PATH = process.env.SLACK_STATE_DB_PATH = join(dir, 'state.sqlite');
   closeNodeStateStores();
-  const stores = resolveStores();
   try {
+    const stores = resolveStores();
     await seed(stores);
     return await scenario({
       stores,
@@ -133,6 +139,7 @@ export async function withRunPlanLane<T>(scenario: (lane: RunPlanLane) => Promis
     });
   } finally {
     closeNodeStateStores();
+    if (dir) rmSync(dir, { recursive: true, force: true });
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { MCP_ACCOUNT, MCP_TOOLS } from './test-run-lane.ts';
 import type { Fetcher } from '@cloudflare/workers-types';
+import { joinThinkingBudget } from '../../src/sandbox/native/engine-link-budget.ts';
 import { EngineTiming } from '../../src/sandbox/native/engine-timing.ts';
 import { EngineMemory, availableOwner } from '../fixtures/engine-storage.ts';
 import { EngineStore } from '../../src/sandbox/native/engine-store.ts';
@@ -167,7 +168,8 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
     });
 
     async function modelRequest(placeholder: string, model: string) {
-      const spent = await state.egress({ op: 'spend', placeholder, model });
+      const spent = await state.egress({ op: 'spend', placeholder, model,
+        ...(grant()?.turn.engine === 'codex' ? { acceptsCodexOperator: true } : {}) });
       if (!spent.allow) return;
       if (seen.early) seen.events.push('request');
       seen.requested ||= performance.now();
@@ -230,7 +232,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
           await modelRequest(seen.launches.at(-1)!.placeholder, MODEL_ID);
         }
         if (command?.kind === 'result' && command.images) seen.pictureResults++;
-        const result = await state.link(call);
+        const result = await state.link('requiresCodexOperator' in call ? joinThinkingBudget(call) : call);
         if (call.op === 'prepare' && seen.oldRelay && result.ok) Reflect.deleteProperty(result, 'history');
         if (call.op === 'claim' && seen.noMedia && result.ok) delete result.media;
         if (call.op === 'release' && result.ok && seen.lose === 'dispatch') {
@@ -251,7 +253,8 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
         }
         if (call.op === 'claim' && call.replaces && result.ok) {
           const previous = seen.launches.at(-2)!;
-          seen.launches.at(-1)!.previousAllowed = (await state.egress({ op: 'check', placeholder: previous.placeholder })).allow;
+          seen.launches.at(-1)!.previousAllowed = (await state.egress({ op: 'check', placeholder: previous.placeholder,
+            ...(call.turn.engine === 'codex' ? { acceptsCodexOperator: true } : {}) })).allow;
         }
         if (command?.kind === 'poll' && result.ok && result.report?.state === 'started') seen.onWaiting?.();
         return result;

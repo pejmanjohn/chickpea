@@ -4,10 +4,13 @@ import { bindTurnPayerEnv, deploymentRoute } from '../../src/slack/turn-payer.ts
 import { boundPayerEnv } from '../../src/config/agent-funding-read.ts';
 import { QA_TARGETS } from '../../src/config/qa-targets.ts';
 
-export const operatorMode = {
+export const codexOperatorMode = {
   CHICKPEA_ENV_TARGET: QA_TARGETS[0], CHICKPEA_ENV_CLAIM_NONCE: 'fixture',
   CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
-  CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
+};
+
+export const operatorMode = {
+  ...codexOperatorMode, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
 };
 
 export function useOfflineEngineLaneForTests(env: Parameters<typeof setEngineLane>[0]) {

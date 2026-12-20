@@ -53,13 +53,14 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.deepEqual(observer.job, first);
     await observer.exchange({ job: observer.job, command: startCommand });
     assert.equal(container.launches.length, 1);
+    const consent = engine === 'codex' ? { acceptsCodexOperator: true as const } : {};
     const model = claim.turn.apiModel;
     for (const count of [16, 16, 1, 0]) {
       const placeholder = container.launches.at(-1)!.placeholder;
       for (let i = 0; i < count; i++) {
         const seq = 2 * i + 1;
         if (i) await session.exchange({ job: session.job, command: { kind: 'permit', seq } });
-        const spend = () => egress({ op: 'spend', placeholder, model, seq });
+        const spend = () => egress({ ...consent, op: 'spend', placeholder, model, seq });
         assert.equal((await spend()).allow, true);
         assert.equal((await spend()).allow, false);
       }
@@ -72,14 +73,14 @@ for (const engine of ['claude-code', 'codex'] as const) {
     }
     const placeholder = container.launches.at(-1)!.placeholder;
     assert.equal(grant()?.spent, 33);
-    assert.equal((await egress({ op: 'spend', placeholder, model })).allow, true);
+    assert.equal((await egress({ ...consent, op: 'spend', placeholder, model })).allow, true);
     assert.equal(grant()?.launches, 4);
     grant()!.spent = 65_536;
     await session.exchange({ job: session.job, command: { kind: 'permit', seq: 3 } });
-    assert.equal((await egress({ op: 'spend', placeholder, model })).allow, false);
+    assert.equal((await egress({ ...consent, op: 'spend', placeholder, model })).allow, false);
     assert.ok(!calls.some(call => call.op === 'prepare'));
     clock.now = first.expiresAt;
-    assert.equal((await egress({ op: 'check', placeholder })).allow, false);
+    assert.equal((await egress({ ...consent, op: 'check', placeholder })).allow, false);
   });
 }
 

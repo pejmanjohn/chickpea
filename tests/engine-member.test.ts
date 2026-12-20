@@ -633,7 +633,7 @@ test('Codex authority rechecks the actual invocation even with a funded store re
   bindTurnPayerEnv(() => env);
   for (const request of [f.subject, f.slack]) {
     assert.equal(authorizeEngineSource(f.stores, env, request), 'allowed');
-    assert.notEqual(authorizeEngineSource(f.stores, f.env, request), 'allowed');
+    assert.notEqual(authorizeEngineSource(f.stores, { ...env, [codexSwitch]: undefined }, request), 'allowed');
   }
 });
 
