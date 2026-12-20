@@ -220,9 +220,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   const rpcIds = new Set<unknown>();
   let queued = 0;
   let serial = Promise.resolve();
-  let permits = 0;
+  let modelSteps = 0;
   let echoBytes = 0;
-  let continuation = false;
+  let batchContinuation = false;
 
   function live() {
     if (stopping || !running || !child.pid || child.exitCode !== null || child.signalCode !== null) {
@@ -329,8 +329,10 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   }
   async function permit() {
     live();
-    check(turn && permits < launch.maxModelRequests, 'permit_limit');
-    permits++;
+    // Each reply needs fresh authority, but the pin drains the entire batch
+    // before reporting usage and sending one continuation request.
+    if (!batchContinuation) modelSteps++;
+    check(turn && modelSteps <= launch.maxModelRequests, 'permit_limit');
     const credit = () => Promise.race([turn!.requestPermit(queued ? steer : undefined), failed.promise]);
     try { await (timing ? timing.measure('cli', 'permit_wait', credit) : credit()); }
     catch (error) { if (!stopping) capture(error, 'permit'); throw error; }
@@ -358,12 +360,8 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         result = { output: error.output };
       }
       output(result.output);
-      // Codex drains all tools before thread/tokenUsage/updated. One
-      // continuation permit covers the whole batch, even for serial RPCs.
-      if (queued === 1 && !continuation) {
-        await permit();
-        continuation = true;
-      }
+      await permit();
+      batchContinuation = true;
       const contentItems: object[] = [{ type: 'inputText', text: result.output }];
       for (const { mediaType, bytes } of result.images ?? []) {
         // 0.179.0 echoes the original data URL in item/completed, even when it resizes for the model.
@@ -436,7 +434,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     } else if (method === 'thread/tokenUsage/updated') {
       validateUsage(p.tokenUsage);
       check(!queued, 'batch');
-      continuation = false;
+      batchContinuation = false;
     } else if (method === 'item/agentMessage/delta') {
       check(typeof p.delta === 'string', 'delta');
       if (finalId && id(p.itemId, 'delta_id') === finalId && text === undefined) {

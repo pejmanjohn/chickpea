@@ -49,6 +49,13 @@ function finish(text = 'OK') {
     turn: { id: 'turn', status: mode === 'failed' ? 'failed' : 'completed' },
   });
 }
+const batch = ['batch', 'batch-limit', 'slack-batch-parallel', 'slack-batch-serial'].includes(mode);
+let replies = 0;
+function batchCall(n) {
+  const call = tool(n, slackRead);
+  if (slackRead) call.params.arguments = { order: String(40 + n) };
+  return call;
+}
 let slackRead;
 let script;
 let injected = [];
@@ -96,6 +103,10 @@ createInterface({ input: process.stdin }).on('line', async line => {
     }
     send({ id, result: { turn: { id: 'turn', status: 'inProgress' } } });
     await model();
+    if (batch) {
+      if (mode === 'slack-batch-serial') return send(batchCall(1));
+      return process.stdout.write([3, 2, 1].map(n => JSON.stringify(batchCall(n)) + '\n').join(''));
+    }
     switch (mode) {
       case 'slack-deadline':
         return finish(params.input[0].text.match(/The shipping deadline is (\w+)\./)?.[1] ?? 'Unknown');
@@ -174,6 +185,16 @@ createInterface({ input: process.stdin }).on('line', async line => {
     injected = params.items;
     restored = injected.filter(item => item.type === 'function_call').length;
     send({ id, result: {} });
+  } else if (batch) {
+    replies++;
+    if (replies < 3) {
+      if (mode === 'slack-batch-serial') send(batchCall(replies + 1));
+      return;
+    }
+    reportUsage();
+    await model();
+    if (mode === 'batch-limit' && replies === 3) return send(batchCall(4));
+    finish();
   } else if (calls) {
     const [text, image] = result.contentItems;
     assert.deepEqual(text, { type: 'inputText', text: text.text });

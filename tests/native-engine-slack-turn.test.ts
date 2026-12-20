@@ -1,4 +1,5 @@
 import { fakeClefEnv } from './helpers/fake-clef.ts';
+import { authorizeEgress } from '../src/sandbox/native/engine-grant.ts';
 import { catalogDigest } from '../src/sandbox/native/codex-outbound.ts';
 import { setNodeRoutineSchedulerAvailable } from '../src/routines/runtime-state.ts';
 import { look, openPicturePage } from './helpers/engine-picture.ts';
@@ -1805,6 +1806,93 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.equal(turn.turnRow.credential, null);
             assert.match(turn.footer!, /via Codex/);
             assert.equal(resolutions, 0);
+          });
+        }
+        for (const path of ['parallel calls', 'serial calls', 'Stop', 'revocation']) {
+          await t.test('Codex three-call batch with ' + path, async () => {
+            const serial = path === 'serial calls';
+            const interrupted = path === 'Stop' || path === 'revocation';
+            const before = standIn.seen.spends;
+            const correction = 'Use the south depot instead.';
+            const closed: number[] = [];
+            let followUp: Promise<void> | undefined;
+            const route = laneEnv!.CHICKPEA_NATIVE_ENGINES!;
+            orders.answers.push('first receipt', new Error('second unavailable'), 'last receipt');
+            try {
+              const turn = await say({
+                user: OWNER, text: 'Check orders 41, 42 and 43.', mode: serial ? 'batch-serial' : 'batch-parallel',
+                async during(root) {
+                  const checkCredit = async () => {
+                    const grant = standIn.grant()!;
+                    const { placeholder, turn: { apiModel: model }, permittedSeq: seq } = grant;
+                    assert.equal(grant.closedSeq, seq);
+                    assert.equal(grant.spent, 1);
+                    assert.equal(authorizeEgress(structuredClone(grant), { op: 'spend', placeholder, model, seq }).allow, false);
+                    closed.push(seq);
+                  };
+                  orders.during = async () => {
+                    orders.during = async () => {
+                      await checkCredit();
+                      if (path === 'revocation') {
+                        standIn.seen.interrupt = async point => {
+                          if (point === 'authority') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines;
+                        };
+                      } else if (path === 'Stop') await deliver({
+                        type: 'agent_session_stopped', channel: PUBLIC_CHANNEL, thread_ts: root, user: OWNER,
+                        event_ts: timestamp(), streaming_message_ts: [],
+                      });
+                      else orders.during = checkCredit;
+                    };
+                    if (serial) {
+                      const ts = timestamp();
+                      followUp = deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel',
+                        user: OWNER, thread_ts: root, ts, text: correction });
+                      const until = Date.now() + 5000;
+                      while (!lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${ts}`)) {
+                        assert.ok(Date.now() < until, 'creator message was queued');
+                        await new Promise(resolve => setTimeout(resolve, 10));
+                      }
+                    }
+                  };
+                },
+              });
+              await followUp;
+              assert.deepEqual(turn.reads, Array(interrupted ? 2 : 3).fill(MCP_TOOLS.read));
+              assert.deepEqual(closed, interrupted ? [3] : [3, 5]);
+              assert.equal(standIn.grant(), undefined);
+              assert.equal(turn.launches.length, 1);
+              const frames = turn.launches[0]!.frames();
+              const results = frames.filter(frame => 'result' in frame);
+              assert.equal(standIn.seen.spends - before, interrupted ? 1 : 2);
+              assert.deepEqual(turn.reports.map(r => r.seq), interrupted ? [1] : [1, 7]);
+              if (interrupted) {
+                assert.deepEqual(turn.link.slice(-3), ['stop', 'erase', 'release']);
+                assert.deepEqual(results, [{ id: 3, result: {
+                  success: true, contentItems: [{ type: 'inputText', text: 'first receipt' }],
+                } }]);
+                if (path === 'revocation') assert.ok(turn.traces.some(t => t.spans.some(
+                  s => s.phase === 'authorize_result' && s.outcome === 'refused',
+                )));
+                return;
+              }
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
+              assert.deepEqual(results, (serial ? [1, 2, 3] : [3, 2, 1]).map((id, index) => ({
+                id, result: { success: index !== 1, contentItems: [
+                  { type: 'inputText', text: ['first receipt', 'second unavailable', 'last receipt'][index] },
+                ] },
+              })));
+              const steers = frames.filter(frame => frame.method === 'turn/steer');
+              assert.equal(steers.length, serial ? 1 : 0);
+              if (serial) assert.ok(steers[0]!.params.input[0]!.text.includes(correction));
+              const [first, last] = turn.reports.map(r => ({ ...usageOf(r), provider: 'codex', model: 'gpt-6.1-terra' }));
+              const empty = { ...first, id: null, input: 0, output: 0, cached: 0, written: 0 };
+              assert.deepEqual(turn.replyRows, [first, empty, empty, last]);
+            } finally {
+              standIn.seen.interrupt = undefined;
+              laneEnv!.CHICKPEA_NATIVE_ENGINES = route;
+              orders.answers.length = 0;
+              orders.during = undefined;
+            }
           });
         }
         await memberControls('codex');

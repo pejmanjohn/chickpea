@@ -120,17 +120,54 @@ test('one claim binds the isolated catalog and releases text after the permit', 
   }
 });
 
-for (const mode of ['tool', 'double']) test('one continuation permit for ' + mode, async () => {
+for (const mode of ['tool', 'double']) test('one continuation permit for ' + (mode === 'double' ? 'each queued tool' : mode), async () => {
   using f = fixture(mode);
   const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
   assert.equal(await run.result, 'OK');
   assert.deepEqual(f.events, ['permit', 'start call_0', 'end call_0',
-    ...(mode === 'double' ? ['start call_1', 'end call_1'] : []), 'permit', 'OK']);
+    ...(mode === 'double' ? ['permit', 'start call_1', 'end call_1'] : []), 'permit', 'OK']);
   assert.deepEqual(f.frames().slice(4), (mode === 'double' ? [0, 1] : [0]).map(id => ({
     id, result: { success: true, contentItems: [{ type: 'inputText', text: 'result ' + id }] },
   })));
   await run.erase();
 });
+
+for (const failure of ['stop', 'permit', 'tool_call', 'permit_limit']) {
+  test('a queued Codex batch releases no further result after ' + failure, async t => {
+    using f = fixture(failure === 'permit_limit' ? 'batch-limit' : 'batch');
+    const timing = new EngineTiming();
+    const warn = t.mock.method(console, 'warn', () => {});
+    const ac = new AbortController();
+    const reads: number[] = [];
+    let permits = 0;
+    const run = (await codexDriver.prepare({ ...f.launch, timing, maxModelRequests: 2 })).claim({
+      ...f.turn, signal: ac.signal,
+      reads: [{ ...echo, async call(args) {
+        reads.push(Number(args.n));
+        if (args.n === 2 && failure === 'tool_call') throw new Error('private tool detail');
+        return String(args.n);
+      } }],
+      async requestPermit() {
+        if (++permits === 3) {
+          if (failure === 'stop') ac.abort();
+          if (failure === 'permit') throw new Error('private refusal');
+        }
+        return permits;
+      },
+    });
+    await assert.rejects(run.result);
+    await run.erase();
+    const drained = failure === 'permit_limit';
+    assert.deepEqual(reads, drained ? [3, 2, 1, 4] : [3, 2]);
+    assert.deepEqual(f.frames().filter(m => m.result).map(m => m.id), drained ? [3, 2, 1] : [3]);
+    assert.equal(permits, drained ? 4 : failure === 'tool_call' ? 2 : 3);
+    const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: '11111111-1111-4111-b111-111111111111' };
+    emitCodexFailure(refs, timing.snapshot());
+    assert.deepEqual(warn.mock.calls.map(c => c.arguments[0]), failure === 'stop' ? [] : [
+      { event: 'chickpea.codex.failure', ...refs, errorCode: 'codex_protocol', reason: failure },
+    ]);
+  });
+}
 
 test('a tool failure is returned with its call identity and error status', async () => {
   using f = fixture('tool');
