@@ -87,7 +87,8 @@ async function attach(servers) {
 }
 
 const init = { commands: [], models: [], agents: [], claude_code_version: '2.1.345', session_state: 'idle' };
-let agents, received;
+let agents, received, receipt = 'pinned';
+const consumed = [];
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
   const { type, request_id, request, message } = JSON.parse(line);
@@ -97,7 +98,10 @@ for await (const line of lines) {
     (report.followUps ??= []).push(message.content);
     save();
     print({ type: 'command_lifecycle', command_uuid: uuid, state: 'queued', session_id: session });
-    if (mode !== 'refuse-steer') received = [uuid];
+    if (mode !== 'refuse-steer') {
+      received = [uuid];
+      consumed.push(uuid);
+    }
     continue;
   }
   if (type === 'user') {
@@ -235,8 +239,18 @@ async function respond() {
     return reply.result.content[0].text;
   }
 
+  function assistant(block) {
+    if (received && (receipt === 'pinned' || receipt === 'stream')) {
+      print({ type: 'stream_event', event: { type: 'message_start' }, user_message_uuids: received });
+    }
+    const ids = receipt === 'pinned' || receipt === 'assistant' ? received
+      : receipt === 'answer' && block.type === 'text' ? consumed : undefined;
+    print({ type: 'assistant', user_message_uuids: ids, message: { content: [block] } });
+    received = undefined;
+  }
+
   async function singleCall(request) {
-    print({ type: 'assistant', message: { content: [request] } });
+    assistant(request);
     return call(request);
   }
 
@@ -249,8 +263,9 @@ async function respond() {
   }
 
   function answer(text) {
-    print({ type: 'assistant', user_message_uuids: received, message: { content: [{ type: 'text', text }] } });
-    print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session });
+    assistant({ type: 'text', text });
+    const ids = receipt === 'pinned' || receipt === 'result' ? consumed : undefined;
+    print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session, user_message_uuids: ids });
   }
 
   if (mode === 'host' || mode === 'host-tool' || mode === 'host-activate') {
@@ -275,6 +290,7 @@ async function respond() {
   }
   if (mode === 'script' || mode === 'picture-script') {
     const script = JSON.parse(readFileSync(reportFile + '.script', 'utf8'));
+    receipt = script.receipt ?? 'pinned';
     let text;
     // A later edit in the same thread must not reuse a durable generation call ID.
     const prefix = mode === 'picture-script' ? 'toolu_picture_' + process.pid + '_' : 'toolu_edit_';

@@ -72,6 +72,40 @@ test('the worker holds each model or read for a matching receipt across coordina
   assert.deepEqual(events, ['launch', 'request', 'received']);
 });
 
+test('a steer receipt between the host poll and its tool result survives until reported on a read', async () => {
+  let received: (() => void) | undefined;
+  const { send } = setup(async (turn, permit) => {
+    const read = () => turn.reads[0]!.call({});
+    await permit();
+    await read();
+    await permit(async (_, acknowledge) => { received = acknowledge; });
+    await read();
+    await permit();
+    await read();
+    await permit();
+    return 'Done';
+  }, undefined, { limits: { media: true } });
+  const respond = async (command: unknown) => {
+    await send(command);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  await send(start);
+  await respond({ kind: 'permit', seq: 1 });
+  await respond({ kind: 'result', seq: 2, output: 'first' });
+  await respond({ kind: 'permit', seq: 3, followUp: 'Check the other depot.' });
+  assert.deepEqual(await send(poll), { kind: 'read', seq: 4, name: 'lookup', args: {} });
+  assert.ok(received);
+  received();
+  await respond({ kind: 'result', seq: 4, output: 'second' });
+  await respond({ kind: 'permit', seq: 5 });
+  const reported = await send(poll);
+  assert.deepEqual(await send(poll), reported);
+  await respond({ kind: 'result', seq: 6, output: 'third' });
+  await respond({ kind: 'permit', seq: 7 });
+  assert.deepEqual(await send(poll), { kind: 'answer', text: 'Done' });
+  assert.deepEqual(reported, { kind: 'read', seq: 6, name: 'lookup', args: {}, received: 3 });
+});
+
 test('an explicit answer permit exposes a bounded prefix and leaves the full final answer intact', async () => {
   for (const stream of [false, true]) {
     const paragraph = 'a'.repeat(16_383);

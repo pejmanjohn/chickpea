@@ -85,6 +85,7 @@ interface Session {
   compacted: number;
   replacementMessage?: string;
   followUps?: string;
+  sentFollowUp?: { seq: number; text: string; received(): Promise<void> };
   fileCheck?: string;
   nextSeq: number;
   pending?: ToolCall & { seq: number; preamble?: string; picture?: EngineImage };
@@ -503,7 +504,6 @@ export class SlackHarnessTurn {
     let firstDeadline: number | undefined;
     const due = () => Math.max(this.nextPrefix, firstDeadline ?? 0);
     let permitted: number | undefined;
-    let followUp: ReturnType<typeof import('../slack/tool-boundary.ts').takeNativeFollowUp>;
     let sent = '';
     let latest = '';
     const flush = async () => {
@@ -563,10 +563,12 @@ export class SlackHarnessTurn {
         continue;
       }
       if ((event.kind === 'answer' || event.kind === 'read') && event.received !== undefined) {
-        if (!followUp || permitted !== event.received) throw new Error('Unexpected Slack follow-up receipt.');
+        // Claude Code can name a folded message on the result after further tool calls.
+        const followUp = session.sentFollowUp;
+        if (followUp?.seq !== event.received) throw new Error('Unexpected Slack follow-up receipt.');
+        delete session.sentFollowUp;
         session.followUps = (session.followUps ?? '') + '\n\n' + followUp.text;
         await followUp.received();
-        followUp = undefined;
       }
       if (event.kind === 'answer') {
         if (!permitted || !event.text.startsWith(latest)) {
@@ -595,9 +597,10 @@ export class SlackHarnessTurn {
       if (event.kind === 'model') {
         if (permitted) throw new Error('Unexpected second Slack model request.');
         permitted = event.seq;
-        if (afterTool && session.link.followUp) {
-          followUp = (await import('../slack/tool-boundary.ts')).takeNativeFollowUp(this.submission.turnJobId);
-        }
+        const followUp = afterTool && session.link.followUp && !session.sentFollowUp
+          ? (await import('../slack/tool-boundary.ts')).takeNativeFollowUp(this.submission.turnJobId)
+          : undefined;
+        if (followUp) session.sentFollowUp = { seq: event.seq, ...followUp };
         command = { kind: 'permit', seq: event.seq, ...(stream ? { streamAnswer: true } : {}),
           ...(followUp ? { followUp: followUp.text } : {}) };
         continue;
@@ -633,6 +636,7 @@ export class SlackHarnessTurn {
   async close() {
     if (!this.session) return;
     delete this.session.pending;
+    delete this.session.sentFollowUp;
     const { link, answer, erased } = this.session;
     if (erased) {
       delete this.session;

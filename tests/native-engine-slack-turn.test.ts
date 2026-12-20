@@ -1256,7 +1256,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const codex = engine === 'codex';
           const seen = standIn.seen;
           await t.test(engine + ' joins only the creator at the tool boundary and leaves undelivered input queued', async () => {
-            for (const path of ['accepted', 'history', 'old daemon', 'refused', 'stop']) {
+            const receipts = codex ? ['pinned'] : ['pinned', 'stream', 'assistant', 'answer', 'result'];
+            for (const path of ['accepted', 'history', 'old daemon', 'refused', 'stop', ...receipts]) {
+              const twoRounds = receipts.includes(path);
               const previous = 'Read the fruit catalog.';
               const detail = 'The depot closes at noon.';
               let thread: string | undefined;
@@ -1284,10 +1286,16 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               let event: Record<string, unknown> | undefined;
               seen.oldDaemon = path === 'old daemon';
               orders.answers.push('warehouse receipt');
+              if (twoRounds) {
+                orders.answers.push('second depot receipt');
+                const name = codex ? '$READ' : READ;
+                seen.script = { calls: ['43', '44'].map(order => ({ name, args: { order } })), reply: 'OK', receipt: path };
+              }
               try {
                 const turn = await say({
                   ...(thread ? { thread } : {}),
-                  user: OWNER, text: 'Look up my parcel.', mode: path === 'refused' ? 'refuse-steer' : codex ? 'tool' : 'answer',
+                  user: OWNER, text: 'Look up my parcel.',
+                  mode: twoRounds ? 'script' : path === 'refused' ? 'refuse-steer' : codex ? 'tool' : 'answer',
                   async during(root) {
                     orders.during = async () => {
                       const member = {
@@ -1323,7 +1331,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 const frames = codex ? first.frames() : [];
                 const sent = codex ? frames.filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text)
                   : first.report().followUps ?? [];
-                const accepted = path === 'accepted' || path === 'history';
+                const accepted = twoRounds || path === 'accepted' || path === 'history';
                 assert.equal(first.grantLaunches, 1);
                 if (thread) assert.equal(turn.shadows[0]?.reason, 'thread_history');
                 else assert.equal(turn.shadows[0]?.match.signals, true);
@@ -1353,11 +1361,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   assert.match(JSON.stringify(codex ? frames : first.report().calls), /warehouse receipt/);
                 }
                 assert.equal(seen.launches.length - launches, waiting ? 2 : 1, path);
-                assert.equal(seen.spends - start, stopped ? 1 : waiting ? 3 : 2, path);
+                assert.equal(seen.spends - start, stopped ? 1 : waiting || twoRounds ? 3 : 2, path);
                 assert.equal(pi.requests.length, piStart);
-                assert.deepEqual(turn.reads, [MCP_TOOLS.read]);
+                assert.deepEqual(turn.reads, Array(twoRounds ? 2 : 1).fill(MCP_TOOLS.read));
                 const replies = lane.slack.finals().filter(f => f.index >= turn.mark);
                 assert.equal(replies.length, waiting ? 2 : 1, path);
+                if (twoRounds) {
+                  assert.equal(replies[0]!.text, 'OK', path);
+                  assert.match(JSON.stringify(codex ? frames : first.report().calls), /second depot receipt/);
+                }
                 if (stopped) assert.equal(replies[0]!.text,
                   `Stopped by <@${MEMBER}>.\n\n1 message was not read and can be sent again.`);
                 if (waiting) {
@@ -1372,6 +1384,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 orders.during = undefined;
                 if (thread) lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
                 seen.oldDaemon = false;
+                seen.script = undefined;
               }
             }
           });

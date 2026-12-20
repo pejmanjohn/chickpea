@@ -163,6 +163,7 @@ export class PracticeWorker {
   private readonly pending: Pending[] = [];
   private sequence = 0;
   private received: number | undefined;
+  private reported: number | undefined;
   private prefix: { seq: number; text: string } | undefined;
   private state: WorkerState = { kind: 'stopped' };
   private timer?: ReturnType<typeof setTimeout>;
@@ -207,7 +208,9 @@ export class PracticeWorker {
         if ((head.event.kind === 'model') !== (command.kind === 'permit')) throw new Error('Wrong practice response.');
         if (command.kind === 'result' && command.reads) this.execution.retool?.(this.bind(command.reads));
         this.pending.shift();
-        this.received = undefined;
+        // The SDK can acknowledge input after a read was polled but before its tool returns.
+        if (this.received === this.reported) this.received = undefined;
+        this.reported = undefined;
         if (command.kind === 'permit' && command.streamAnswer) this.prefix = { seq: command.seq, text: '' };
         if (command.kind === 'result' && command.error) head.result.reject(new ToolFailure(command.output));
         else head.result.resolve(command.kind === 'result'
@@ -225,6 +228,7 @@ export class PracticeWorker {
     if (command.kind === 'stop' && this.state.kind === 'answer') this.state = { kind: 'stopped' };
     const progress = this.pending[0]?.event ?? this.state;
     if (this.received && (progress.kind === 'read' || progress.kind === 'answer')) {
+      this.reported = this.received;
       return { job, progress: { ...progress, received: this.received } };
     }
     return { job, progress };

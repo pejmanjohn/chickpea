@@ -56,7 +56,7 @@ let restored = 0;
 function scriptedCall(index) {
   const request = script.calls[index];
   if (!request) return finish();
-  const call = tool(index, request.name);
+  const call = tool(index, request.name === '$READ' ? slackRead : request.name);
   call.params.callId = 'call_' + (restored + index);
   call.params.arguments = request.args;
   send(call);

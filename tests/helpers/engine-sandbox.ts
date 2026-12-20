@@ -74,7 +74,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
     toolResults: [] as string[],
     catalogs: [] as string[][],
     repair: undefined as ScriptCall[] | undefined,
-    script: undefined as { calls: ScriptCall[]; reply: string; wholeTurn?: boolean } | undefined,
+    script: undefined as { calls: ScriptCall[]; reply: string; wholeTurn?: boolean; receipt?: string } | undefined,
     continueAnswer: undefined as Promise<void> | undefined,
     continueTool: undefined as Promise<void> | undefined,
   };
