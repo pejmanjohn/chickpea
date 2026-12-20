@@ -480,9 +480,20 @@ export class SlackHarnessTurn {
   }
 
   get pictureReceiver() {
-    const link = this.session?.link;
-    return link?.media && link.maxImageBytes
-      ? { maxBytes: link.maxImageBytes, attach: this.attachPicture.bind(this) } : undefined;
+    const session = this.session;
+    const link = session?.link;
+    if (!link?.media || !link.maxImageBytes) return;
+    const render = link.renderPage;
+    const pending = session?.pending;
+    const renderPage = render && pending?.name === 'read_slack_file'
+      ? async (id: string, pdf: Uint8Array, page: number, pages: number, signal?: AbortSignal) => {
+          if (this.session?.pending !== pending || pending.callId !== id || pending.args.page !== page ||
+              pending.args.offset !== undefined || pending.args.view === true || pending.picture) return;
+          if (Date.now() >= link.job.expiresAt || signal?.aborted) return;
+          const jpeg = await bounded(render(pending.seq, pdf, page, pages), link.job.expiresAt, signal);
+          if (this.session?.pending === pending && !pending.picture) return jpeg;
+        } : undefined;
+    return { maxBytes: link.maxImageBytes, attach: this.attachPicture.bind(this), ...(renderPage ? { renderPage } : {}) };
   }
 
   /** Flue records just the receipt. Keep the image only until this call returns. */

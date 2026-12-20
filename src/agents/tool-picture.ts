@@ -10,13 +10,14 @@ const full = 'I’ve viewed as many pictures as fit in one reply. Please ask abo
 type AttachedImages = Extract<ImageArtifactResult, { attached: true }>;
 
 /** Only the receipt goes back through Flue. The pending call owns the bytes. */
-export function toolPicture(callId: string, data: Uint8Array, ordinal = 1, result?: AttachedImages): string {
+export function toolPicture(callId: string, data: Uint8Array, ordinal: number | string = 1, result?: AttachedImages): string {
   const receiver = currentPictureReceiver();
   if (!receiver) return unavailable;
   if (data.byteLength > receiver.maxBytes) return tooLarge;
   const kind = sniffFileKind('', data);
   if (kind.kind !== 'image') return unsupported;
-  const receipt = `Picture ${ordinal} (${kind.mimeType.slice(6).toUpperCase()}) is attached to this result.`;
+  const label = typeof ordinal === 'number' ? `Picture ${ordinal}` : ordinal;
+  const receipt = `${label} (${kind.mimeType.slice(6).toUpperCase()}) is attached to this result.`;
   try {
     const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64');
     const output = result ? { ...result, picture: receipt } : receipt;

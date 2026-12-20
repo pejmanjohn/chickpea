@@ -465,6 +465,8 @@ test('a scan, mixed Office copy, text PDF and zip share the request despite a ba
     };
   });
   assert.deepEqual(reads, ids);
+  assert.match(frame, /read_slack_file.*physical page.*all pages for a short whole-document/i);
+  assert.doesNotMatch(frame, /reader returns text only/);
   assert.match(frame, /file:1.*"pages":3.*"missingText":"1-3".*Page 1 of 3.*Page 3 of 3/);
   assert.match(frame, /file:2 \| Upload 2/);
   assert.match(frame, /file:3.*talk.pptx.*"pages":5.*"missingText":"2-3,5".*first.*fourth/);

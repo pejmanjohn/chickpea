@@ -37,7 +37,7 @@ function harness(
   authorize: ConstructorParameters<typeof SlackHarnessTurn>[0]['authorize'] = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
-  capabilities: Pick<SlackHarnessLink, 'media' | 'maxResultLength' | 'retool' | 'firstPermit'> = {},
+  capabilities: Pick<SlackHarnessLink, 'media' | 'renderPage' | 'maxImageBytes' | 'maxResultLength' | 'retool' | 'firstPermit'> = {},
   reserved?: RegExp,
   fileCheckMode: boolean | 'workspace' = false,
   host = false,
@@ -1168,6 +1168,40 @@ test('only the pending read gets a picture, once, and a replacement can read it 
   assert.equal(turn.attachPicture('again', picture, receipt), 'attached');
   assert.deepEqual(await turn.step([...resumed, ...returned('again')], signal), { kind: 'answer', text: 'done' });
   assert.deepEqual(sent.filter(c => c.kind === 'result').map(c => 'images' in c && c.images), [[picture], false, [picture]]);
+  await turn.close();
+}));
+
+test('a physical page stays with its pending read and its replay charge survives a relaunch', () => withConversation(async () => {
+  const args = { file: 'file:1', page: 2 };
+  const page = { ...fileRead, args };
+  const receipt = 'map.pdf, page 2 of 3 (JPEG) is attached to this result.';
+  const data = new Uint8Array(100);
+  const sequences: number[] = [];
+  const { turn, sent, restores } = harness([
+    { kind: 'model', seq: 1 }, page,
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'draft' },
+    { kind: 'model', seq: 1 }, { ...page, callId: 'again' },
+  ], undefined, undefined, 'mounted', {
+    media: true, maxImageBytes: 8388608,
+    async renderPage(seq) { sequences.push(seq); return data; },
+  });
+  await turn.step(pictureMessages, signal);
+  const receiver = turn.pictureReceiver;
+  assert.ok(receiver?.renderPage);
+  assert.equal(await receiver.renderPage('other', data, 2, 3), undefined);
+  assert.equal(await receiver.renderPage('call', data, 1, 3), undefined);
+  assert.equal(await receiver.renderPage('call', data, 2, 3), data);
+  const jpeg = { mediaType: 'image/jpeg' as const, bytes: 'a'.repeat(680000) };
+  assert.equal(receiver.attach('call', jpeg, receipt), 'attached');
+  const first = [...pictureMessages, fauxAssistantMessage(fauxToolCall(page.name, args, { id: 'call' }), { stopReason: 'toolUse' }),
+    { ...result, toolName: page.name, content: [{ type: 'text' as const, text: JSON.stringify(receipt) }] }];
+  await turn.step(first, signal);
+  await turn.step([...first, fauxAssistantMessage('draft'), fileCheck()], signal);
+  assert.equal(await receiver.renderPage('call', data, 2, 3), undefined);
+  assert.deepEqual(sequences, [2]);
+  assert.deepEqual(restores[0], [{ name: page.name, args, callId: 'call', output: JSON.stringify(receipt) }]);
+  assert.deepEqual(sent.filter(c => c.kind === 'result').map(c => 'images' in c && c.images), [[jpeg]]);
+  assert.equal(turn.pictureReceiver!.attach('again', jpeg, 'r'.repeat(5300000)), 'full');
   await turn.close();
 }));
 

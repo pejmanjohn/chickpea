@@ -1,9 +1,11 @@
+import { manifestFileLabel } from './message-text.ts';
+import type { FileHandle } from './thread-files.ts';
 import { currentPictureReceiver } from '../agents/native-engine-provider.ts';
 import { toolPicture, tooLarge, unavailable, unsupported } from '../agents/tool-picture.ts';
 import { sniffFileKind } from '../files/magic.ts';
-import { readForAnalysis, safeFailureCode, validateReadEnvelope } from './attachment-normalization.ts';
+import { MAX_SLACK_ATTACHMENT_BYTES, validatePdf, readForAnalysis, safeFailureCode, validateReadEnvelope } from './attachment-normalization.ts';
 import type { GatewayAttachmentRead } from './gateway/client.ts';
-import type { ReadSlackFileToolOptions } from './slack-file-tool.ts';
+import { archiveMember, downloadFailureMessage, pdfFailureMessage, pdfText, type ReadSlackFileToolOptions } from './slack-file-tool.ts';
 
 /** A view never enters the opened-file cache. An ordinary file still gets its normal read. */
 export async function viewSlackPicture(
@@ -48,4 +50,54 @@ export async function viewSavedPicture(
   if (!currentPictureReceiver()) return unavailable;
   const saved = await read(handle).catch(() => undefined);
   return saved ? toolPicture(callId, saved.bytes) : unavailable;
+}
+
+/** Refetch for a visual read. The opened-file cache keeps text, never a rendered page. */
+export async function viewSlackPage(
+  options: ReadSlackFileToolOptions, fileId: string, file: FileHandle, path: string | undefined,
+  page: number, callId: string, signal?: AbortSignal,
+) {
+  const render = currentPictureReceiver()?.renderPage;
+  if (!render) return unavailable;
+  let read: GatewayAttachmentRead;
+  try {
+    read = await readForAnalysis(await options.client(), fileId, MAX_SLACK_ATTACHMENT_BYTES, signal);
+    if (read.bytes?.byteLength > MAX_SLACK_ATTACHMENT_BYTES) return tooLarge;
+    validateReadEnvelope(read, fileId, MAX_SLACK_ATTACHMENT_BYTES);
+  } catch (error) {
+    signal?.throwIfAborted();
+    const code = safeFailureCode(error);
+    if (code === 'attachment_byte_limit_exceeded' || code === 'attachment_too_large') return tooLarge;
+    return JSON.stringify({ ok: false, error: downloadFailureMessage(error) });
+  }
+  const name = manifestFileLabel(read.filename);
+  const fail = (error: string) => JSON.stringify({ ok: false, name, error });
+  let bytes = read.bytes;
+  let count: number;
+  try {
+    if (read.representation === 'zip_original') {
+      if (!path) return fail('Pass the exact path of the PDF inside the archive.');
+      const member = await archiveMember(bytes, path, true);
+      if (!member.ok) return JSON.stringify({ ...member, name });
+      bytes = member.content;
+      if (sniffFileKind(path, bytes).kind !== 'pdf') return fail('Use page only for a PDF.');
+    } else {
+      if (path !== undefined) return fail(`${file} is not a zip archive. Leave path out to read it.`);
+      if (read.representation !== 'pdf_original' && read.representation !== 'slack_pdf_conversion') {
+        return fail('Use page only for a PDF.');
+      }
+      validatePdf(read);
+    }
+    count = (await pdfText(bytes, signal)).count;
+  } catch (error) {
+    signal?.throwIfAborted();
+    return fail(pdfFailureMessage(error));
+  }
+  if (page > count) return fail(`Choose a page from 1 to ${count}.`);
+  signal?.throwIfAborted();
+  const jpeg = await render(callId, bytes, page, count, signal).catch(() => undefined);
+  signal?.throwIfAborted();
+  if (!jpeg) return unavailable;
+  const label = [file, name, path, `page ${page} of ${count}`].filter(Boolean).join(', ');
+  return toolPicture(callId, jpeg, label);
 }

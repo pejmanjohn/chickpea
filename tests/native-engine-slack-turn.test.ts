@@ -1522,6 +1522,62 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(standIn.grant(), undefined);
         });
 
+        for (const engine of ['claude-code', 'codex']) {
+          await t.test(engine + ' sees a PDF page and restores just the receipt on a follow-up', async t => {
+            if (engine === 'codex') await codexTurn(t);
+            const checkPrivate = observePictures(t);
+            const { seen } = standIn;
+            const { makeTextPdf } = await import('./helpers/pdf.ts');
+            const { MemoryImage } = await import('image-in-browser/lib/src/image/image.js');
+            const { JpegEncoder } = await import('image-in-browser/lib/src/formats/jpeg-encoder.js');
+            const jpeg = new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
+            const encoded = Buffer.from(jpeg).toString('base64');
+            const marker = randomUUID();
+            const pdf = Buffer.concat([makeTextPdf(['', '']), Buffer.from('%' + marker)]);
+            const file = { id: 'F123SCAN', name: 'scan.pdf', mimetype: 'application/pdf', size: pdf.length };
+            const url = 'https://files.slack.com/files-pri/TTEST-F123SCAN/scan.pdf';
+            const fetch = globalThis.fetch;
+            t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+              if (String(input) === 'https://slack.com/api/files.info') return Response.json({ ok: true, file: { ...file, url_private: url } });
+              if (String(input) === url) return new Response(pdf, { headers: { 'content-type': file.mimetype } });
+              return fetch(input, init);
+            });
+            const pages: number[] = [];
+            seen.render = async (bytes, page, count) => {
+              assert.deepEqual(Buffer.from(bytes), pdf);
+              assert.equal(count, 2);
+              pages.push(page);
+              return jpeg;
+            };
+            const previousResults = seen.pictureResults;
+            t.after(() => {
+              seen.render = undefined;
+              seen.pictureResults = previousResults;
+            });
+            const ask = (page: number, thread?: string) => {
+              seen.script = { calls: [{ name: 'read_slack_file', args: { file: 'file:1', page } }], reply: '' };
+              return say({ user: OWNER, text: 'Which color on page ' + page + '?', mode: 'picture-script',
+                ...(thread ? { thread } : { files: [file] }) });
+            };
+            const first = await ask(2);
+            assert.deepEqual(pages, [2]);
+            assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'Purple.']]);
+            assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: encoded });
+            assert.match(seen.viewed[0]![0]!.text!, /scan.pdf.*page 2 of 2/i);
+            lane.slack.configure({ slack: { repliesPages: [{ messages: [
+              { user: OWNER, ts: first.root, text: 'Which color on page 2?', files: [file] },
+            ] }] } });
+            t.after(() => { lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } }); });
+            const second = await ask(1, first.root);
+            assert.deepEqual(pages, [2, 1]);
+            const prior = engine === 'codex' ? JSON.stringify(second.launches[0]!.frames()) : second.launches[0]!.report().stdin;
+            assert.match(prior, /scan.pdf.*page 2 of 2/i);
+            assert.ok(!prior.includes(encoded));
+            assert.deepEqual(second.replyRows.map(row => row.provider), [engine, engine]);
+            checkPrivate([marker, encoded], [first.finals, second.finals, prior]);
+          });
+        }
+
         await t.test('unchecked shell work resumes the call, output and draft before the file check and posts only the new answer', async () => {
           const turn = await say({ user: OWNER, text: 'Run printf finished and tell me the output.', mode: 'file-check' });
           assert.deepEqual(turn.launches.map((launch) => launch.grantLaunches), [1, 2]);

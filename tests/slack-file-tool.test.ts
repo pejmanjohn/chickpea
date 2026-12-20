@@ -391,3 +391,123 @@ test('a saved variation needs no Slack download and sends only a receipt through
     assert.equal(reads, 6);
   });
 });
+
+async function pageReader(
+  files: Record<string, GatewayAttachmentRead | Error>, check: (read: (data: {
+    file: string; page?: number; offset?: number; view?: boolean; path?: string;
+  }) => Promise<string>, pages: number[], receipts: unknown[], downloads: ReadCall[], tool: ReturnType<typeof fileTool>) => Promise<void>,
+  capability: 'page' | 'text' | 'full' = 'page',
+) {
+  const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
+  const { MemoryImage } = await import('image-in-browser/lib/src/image/image.js');
+  const { JpegEncoder } = await import('image-in-browser/lib/src/formats/jpeg-encoder.js');
+  const jpeg = new JpegEncoder(75).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
+  const receipts: unknown[] = [], pages: number[] = [], downloads: ReadCall[] = [];
+  const tool = createReadSlackFileTool({
+    instanceId: 'pages-' + ++instance, turnKey: 'one', pictures: true,
+    fileIds: fileHandleIds(Object.keys(files).slice(0, 1), Object.keys(files).slice(1)), client: async () => reader(files, downloads),
+  });
+  await withEngineTurn({
+    pictureReceiver: {
+      maxBytes: MAX_SLACK_ATTACHMENT_BYTES,
+      ...(capability === 'text' ? {} : {
+        async renderPage(id: string, bytes: Uint8Array, page: number, count: number) {
+          assert.equal(id, 'read-' + callId);
+          assert.equal(count, 2);
+          assert.equal(Buffer.from(bytes.subarray(0, 5)).toString(), '%PDF-');
+          pages.push(page);
+          return jpeg;
+        },
+      }),
+      attach(id, image, receipt) {
+        assert.equal(id, 'read-' + callId);
+        assert.deepEqual(image, { mediaType: 'image/jpeg', bytes: Buffer.from(jpeg).toString('base64') });
+        if (capability === 'full') return 'full';
+        receipts.push(receipt);
+        return 'attached';
+      },
+    },
+    harness: { async step() { throw new Error('unexpected inference'); } },
+    takeReport: () => undefined, async close() {},
+  }, async () => check(async data => String(await tool.run({ data, toolCallId: 'read-' + ++callId,
+    log: { info() {}, warn() {}, error() {} } })), pages, receipts, downloads, tool));
+}
+
+test('physical pages are opt-in, separate from offset, and can show a diagram on an earlier mixed PDF', async () => {
+  const { is } = await import('valibot');
+  const files = { F0FIRST001: pdfRead('F0FIRST001', 'map.pdf', ['caption', '']), F0NEXT0001: textRead('F0NEXT0001', 'later.txt', 'later') };
+  await pageReader(files, async (read, pages, receipts, downloads, tool) => {
+    const file = 'file:1';
+    const ordinary = fileTool(Object.keys(files), reader(files));
+    assert.ok(is(tool.input!, { file, page: 1 }));
+    assert.ok(!is(ordinary.input!, { file, page: 1 }));
+    assert.ok(!is(ordinary.input!, { file, view: true }));
+    for (const page of [0, -1, 1.5, '1']) assert.ok(!is(tool.input!, { file, page }));
+    assert.match(tool.description, /physical page/i);
+    assert.match(await read({ file, page: 1, offset: 0 }), /offset/);
+    assert.match(await read({ file, page: 1, view: true }), /view/);
+    assert.equal(downloads.length, 0);
+    assert.match(await read({ file, page: 3 }), /1.*2/);
+    const text = JSON.parse(await read({ file, offset: 1 }));
+    assert.match(text.text, /^-- Page 1 of 2.*caption/s);
+    assert.match(text.note, /page.*2/i);
+    for (const page of [2, 1]) {
+      const output = await read({ file, page });
+      assert.match(output, new RegExp('map.pdf.*page ' + page + ' of 2.*JPEG', 'i'));
+      assert.equal(output, receipts.at(-1));
+      assert.doesNotMatch(output, /caption|base64|F0FIRST001/);
+    }
+    assert.deepEqual(pages, [2, 1]);
+  });
+});
+
+test('Slack Office copies, pending conversion, limits, wrong magic and picture capacity share the reader', async () => {
+  const files = {
+    F0SLIDE001: { ...pdfRead('F0SLIDE001', 'board.pptx', ['', '']), representation: 'slack_pdf_conversion' as const },
+    F0WAIT0001: failure('conversion_pending'),
+    F0BAD00001: { ...pdfRead('F0BAD00001', 'bad.pdf', ['']), bytes: encode('fake') },
+    F0HUGE0001: { ...pdfRead('F0HUGE0001', 'huge.pdf', ['']), bytes: new Uint8Array(MAX_SLACK_ATTACHMENT_BYTES + 1) },
+    F0LONG0001: pdfRead('F0LONG0001', 'long.pdf', Array(101).fill('')),
+  };
+  await pageReader(files, async (read, pages) => {
+    const view = (i: number) => read({ file: 'file:' + i, page: 1 });
+    assert.match(await view(1), /board.pptx.*page 1 of 2.*JPEG/i);
+    assert.match(await view(2), /still preparing/);
+    assert.match(await view(3), /damaged/);
+    assert.match(await view(4), /too large to view/);
+    assert.match(await view(5), /100 pages/);
+    for (let n = 5; n < 20; n++) await read({ file: 'file:1' });
+    assert.match(await view(1), /20 file reads/);
+    assert.deepEqual(pages, [1]);
+  });
+  await pageReader(files, async read => {
+    assert.match(await read({ file: 'file:1', page: 2 }), /as many pictures as fit/);
+  }, 'full');
+  await pageReader(files, async read => {
+    const text = JSON.parse(await read({ file: 'file:1', page: 2 }));
+    assert.match(text.note, /no text layer/);
+    assert.match(text.text, /Page 2 of 2/);
+  }, 'text');
+});
+
+test('a page inside a zip needs the exact PDF member and respects the inflation limit', async () => {
+  const path = 'reports/April.pdf';
+  const bytes = buildZip([
+    { path, content: makeTextPdf(['', 'second']) },
+    { path: 'notes.txt', content: 'no picture' },
+    { path: 'large.pdf', content: 'short', declaredSize: MAX_SLACK_ATTACHMENT_BYTES + 1 },
+    { path: 'x'.repeat(270) + '.pdf', content: makeTextPdf(['', '']) },
+  ]);
+  await pageReader({ F0ZIP00001: { fileId: 'F0ZIP00001', filename: 'reports.zip', representation: 'zip_original',
+    contentType: 'application/zip', bytes } }, async (read, pages, receipts) => {
+    const view = (path: string) => read({ file: 'file:1', path, page: 2 });
+    assert.match(await view('April.pdf'), /exact path/);
+    assert.match(await view('x'.repeat(255) + '…'), /exact path/);
+    assert.match(await view('large.pdf'), /over the .*limit/);
+    assert.doesNotMatch(await view('notes.txt'), /JPEG/);
+    const output = await view(path);
+    assert.match(output, /reports.zip.*reports\/April.pdf.*page 2 of 2.*JPEG/i);
+    assert.deepEqual(receipts, [output]);
+    assert.deepEqual(pages, [2]);
+  });
+});

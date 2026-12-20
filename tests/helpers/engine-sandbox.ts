@@ -55,6 +55,7 @@ interface Launch {
 export async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
+    render: undefined as import('../../src/sandbox/native/daemon.ts').DaemonOptions['render'],
     limit: false, elapsed: 0,
     noMedia: false, oldRelay: false, oldDaemon: false as boolean | 'claude-only', pictureResults: 0,
     viewed: [] as { type: string; text?: string; data?: string; mimeType?: string }[][],
@@ -95,6 +96,13 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
         return { async fetch(request) {
           assert.equal(port, ENGINE_DAEMON_PORT);
           if (!daemon) throw new TypeError('connection refused');
+          if (request.url.endsWith('/page')) {
+            const binding = request.headers.get('x-chickpea-pdf-page')!;
+            const output = await daemon.handle({ method: 'POST', path: '/page', key: request.headers.get(ENGINE_KEY_HEADER)!,
+              body: binding, pdf: new Uint8Array(await request.arrayBuffer()), signal: request.signal });
+            return new Response(output.jpeg ? Uint8Array.from(output.jpeg) : null, { status: output.status,
+              headers: { 'content-type': 'image/jpeg', 'x-chickpea-pdf-page': binding } });
+          }
           const body = await request.text();
           const kind = JSON.parse(body).request?.command?.kind;
           if (kind === 'poll' || kind === 'result') await seen.interrupt?.(kind);
@@ -107,6 +115,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
             ? new Response(null, { status: output.status })
             : Response.json(output.body, { status: output.status,
               headers: seen.oldDaemon === true ? {} : {
+                ...(seen.render ? { 'x-chickpea-pdf-page': '1' } : {}),
                 'x-chickpea-image-bytes': '8388608', ...(!seen.oldDaemon ? { 'x-chickpea-codex-image-bytes': '8388608', 'x-chickpea-thread-history': '1', 'x-chickpea-follow-up': 'codex claude-code' } : {}),
               } });
         } };
@@ -115,7 +124,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
         labels = options.labels;
         const timing = new EngineTiming();
         daemon = { handle: engineDaemon({
-          timing,
+          timing, ...(seen.render ? { render: seen.render } : {}),
           boot: randomUUID(), preparation: options.env.CHICKPEA_ENGINE_PREPARE, key: options.env.CHICKPEA_ENGINE_KEY!,
           async execution(launch, entry) {
             const home = mkdtempSync(join(directory, 'launch-'));
