@@ -6,7 +6,7 @@ import { SpareRouter } from './engine-spare.ts';
 import type { Forward, PoolAction, PoolEngine, PoolOwner, Vacancy } from './engine-pool.ts';
 import type { EngineId } from './engine-driver.ts';
 import { engineInstance, engineOwnerCap, engineOwnerId, engineSandboxId, engineUntil } from './engine-config.ts';
-import { EngineState, type EngineContainer, type EngineDeps } from './engine-container.ts';
+import { EngineState, pageRefused, type EngineContainer, type EngineDeps } from './engine-container.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineTurnRef, EngineRpc, OwnerRpc } from './engine-contract.ts';
 import { engineModelOutbound } from './engine-outbound.ts';
 import { EngineStore, type EngineStorage } from './engine-store.ts';
@@ -85,7 +85,11 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
 
   engineLink(input: EngineLinkCall, maxThinkingTokens?: number, member?: import('./engine-contract.ts').EngineMember) {
     const call = joinThinkingBudget(input, maxThinkingTokens, member);
-    return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => ({ ok: false, reason: 'unavailable' } as const));
+    return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => {
+      // EngineState.link never throws, so a render lost here failed in the router or its relay hop.
+      if (call.op === 'render') pageRefused('relay');
+      return { ok: false, reason: 'unavailable' } as const;
+    });
   }
   async spare(action: PoolAction | Forward | Vacancy) {
     return this.#router?.spare(action) ?? { ok: false, reason: 'unavailable' } as const;

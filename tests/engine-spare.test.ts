@@ -507,9 +507,15 @@ test('PDF capability must survive both hops of a spare claim', async t => {
     });
     const job = l.job('pdf');
     assert.ok((await job.start()).ok);
+    l.logs.mock.resetCalls();
     const claim = await job.claim();
     assert.ok(claim.ok && claim.media);
     assert.equal(!!claim.pageBoot, older === 'neither');
+    // A lane tail cannot see main's lines. The companion says when a claim went back without pages.
+    const withheld = l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+      .filter(line => line?.event === 'chickpea.native_engine.page_offer');
+    assert.deepEqual(withheld, older === 'neither' ? [] : [{ event: 'chickpea.native_engine.page_offer', process: 'companion',
+      outcome: 'withheld', reason: older }], older);
     await job.release();
     await l.settle();
   }
@@ -520,6 +526,7 @@ test('a Codex spare advertises pictures only through a relay that can send them'
     const l = lane(t);
     await l.owner.pop(payer, engineSandboxId('seed'), 'codex', Date.now() + 15_000);
     await l.settle();
+    l.fixtures.get(l.spare())!.container.state.render = async () => undefined;
     const spare = l.engine(l.spare());
     const send = spare.spare.bind(spare);
     if (older) t.mock.method(spare, 'spare', (action: Parameters<typeof send>[0]) => {
@@ -531,10 +538,36 @@ test('a Codex spare advertises pictures only through a relay that can send them'
     const first = { ...job.first, harness: 'codex', model: 'openai/gpt-5.5' };
     const rpc = l.engine(job.ref);
     assert.ok((await rpc.engineLink({ ...job.prepare, turn: ref, engine: 'codex' })).ok);
+    l.logs.mock.resetCalls();
     const claim = await rpc.engineLink({ op: 'claim', turn: ref, request: { job: first, command: startCommand } });
     assert.ok(claim.ok);
     assert.equal(claim.media, older ? undefined : true);
     assert.equal(claim.maxImageBytes, older ? undefined : 8 * 1024 * 1024);
+    assert.equal(!!claim.pageBoot, !older);
+    assert.deepEqual(l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+      .filter(line => line?.event === 'chickpea.native_engine.page_offer').map(line => line.reason), older ? ['relay'] : []);
+    await rpc.engineLink({ op: 'release', first, turn: ref, opened: [first.submissionId] });
+    await l.settle();
+  }
+});
+
+test('a Codex claim without the daemon picture limit says the page was withheld, not refused', async t => {
+  for (const codexImages of [false, true]) {
+    const l = lane(t);
+    const job = l.job('codex-direct');
+    const ref = { ...job.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
+    const first = { ...job.first, harness: 'codex', model: 'openai/gpt-5.5' };
+    const rpc = l.engine(job.ref);
+    const { state } = l.fixtures.get(job.ref)!.container;
+    state.render = async () => undefined;
+    state.codexImages = codexImages;
+    l.logs.mock.resetCalls();
+    const claim = await rpc.engineLink({ op: 'claim', turn: ref, request: { job: first, command: startCommand } });
+    assert.ok(claim.ok);
+    assert.equal(!!claim.pageBoot, codexImages);
+    assert.deepEqual(l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+      .filter(line => line?.event === 'chickpea.native_engine.page_offer'),
+    codexImages ? [] : [{ event: 'chickpea.native_engine.page_offer', process: 'companion', outcome: 'withheld', reason: 'codex_images' }]);
     await rpc.engineLink({ op: 'release', first, turn: ref, opened: [first.submissionId] });
     await l.settle();
   }
@@ -2066,12 +2099,18 @@ test('a page relay requires the existing binding and never attaches a spare for 
   const link = t.mock.method(state, 'link', async () => ({ ok: true as const }));
   const router = new SpareRouter({ storage, owner: () => l.owner, engine: l.engine,
     here: () => true, eligible: () => true, configured: () => true }, deps, state);
+  const logs = t.mock.method(console, 'info', () => {});
+  const refused = () => logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+    .filter(line => line?.event === 'chickpea.native_engine.page_render').map(line => [line.process, line.outcome, line.reason]);
   assert.equal((await router.spare(action)).ok, false);
   storage.route = { kind: 'bound', bound: binding };
   assert.equal((await router.spare({ op: 'forward', prepare, binding, call })).ok, false);
   assert.equal((await router.spare({ ...action, retry: true })).ok, false);
   assert.equal((await router.spare({ ...action, binding: { ...binding, ref: engineSandboxId('foreign') } })).ok, false);
+  assert.equal((await router.spare({ ...action, call: { ...call, page: 0 } })).ok, false);
   assert.equal(link.mock.callCount(), 0);
+  // One companion line for each refusal, since main's own lines do not reach a lane's tail.
+  assert.deepEqual(refused(), Array(5).fill(['companion', 'refused', 'relay']));
   assert.ok((await router.spare(action)).ok);
   assert.equal(link.mock.callCount(), 1);
   assert.equal(storage.writes, 0);
@@ -2086,11 +2125,16 @@ test('a render never chooses a route or retries a disconnected spare', async t =
   const call = { op: 'render' as const, job: job.first, boot: randomUUID(), seq: 2, page: 1, pages: 1,
     pdf: new TextEncoder().encode('%PDF-1.7') };
   const pops = t.mock.method(l.owner, 'pop');
+  const refused = () => l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+    .filter(line => line?.event === 'chickpea.native_engine.page_render').map(line => [line.process, line.outcome, line.reason]);
   assert.equal((await router.engineLink(call)).ok, false);
+  assert.deepEqual(refused(), [['companion', 'refused', 'state']]);
   assert.equal(storage.route, undefined);
   storage.route = { kind: 'pending', prepare: job.prepare };
   l.restart(job.ref);
+  l.logs.mock.resetCalls();
   assert.equal((await l.engine(job.ref).engineLink(call)).ok, false);
+  assert.deepEqual(refused(), [['companion', 'refused', 'route']]);
   assert.equal(pops.mock.callCount(), 0);
   assert.equal(storage.writes, 0);
   l.restart(job.ref);
@@ -2100,14 +2144,17 @@ test('a render never chooses a route or retries a disconnected spare', async t =
   const forwarded = t.mock.method(l.engine(slotName(ticket)), 'spare', async () => {
     throw Object.assign(new Error('lost'), { retryable: true });
   });
+  l.logs.mock.resetCalls();
   assert.equal((await l.engine(job.ref).engineLink(call)).ok, false);
+  assert.deepEqual(refused(), [['companion', 'refused', 'relay']]);
   assert.equal(forwarded.mock.callCount(), 1);
   assert.deepEqual(forwarded.mock.calls[0]?.arguments[0], { op: 'forward', pdfPage: true, media: true,
     history: true, followUp: true, maxImageBytes: 8388608, binding: (storage.route as { bound: unknown }).bound,
     prepare: job.prepare, call });
 });
 
-for (const funding of ['operator', 'member']) test(funding + ' page render preserves authority across direct, spare and rebuilt engines', async t => {
+// Member credentials exist only for Claude Code.
+for (const engine of ['claude-code', 'codex'] as const) for (const funding of engine === 'codex' ? ['operator'] : ['operator', 'member']) test(engine + ' ' + funding + ' page render preserves authority across direct, spare and rebuilt engines', async t => {
   const { sealEngineCredential } = await import('../src/config/engine-credential.ts');
   const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
   const scope = { membershipId: turn.ownerMembershipId, installationId: 'fixture', engine: 'claude-code' as const };
@@ -2117,7 +2164,9 @@ for (const funding of ['operator', 'member']) test(funding + ' page render prese
   const jpeg = new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
   const command = { ...startCommand, turn: { ...startCommand.turn, reads: [{ ...startCommand.turn.reads[0]!, name: 'read_slack_file' }] } };
   const pdf = new TextEncoder().encode('%PDF-1.7 synthetic');
-  for (const path of ['cold', 'cold, rebuilt', 'spare', 'early spare', 'early spare, spare rebuilt', 'early spare, relay rebuilt']) {
+  // An early claim needs a full seat, so every early start is a spare hit.
+  for (const path of ['cold', 'cold, rebuilt', 'spare', 'early spare', 'early spare, concurrent', 'early spare, attach rebuilt',
+    'early spare, spare rebuilt', 'early spare, relay rebuilt']) {
     let renders = 0;
     const spare = path.includes('spare');
     const l = lane(t, async () => ({
@@ -2130,12 +2179,15 @@ for (const funding of ['operator', 'member']) test(funding + ' page render prese
       async erase() {},
     }), spare ? undefined : engineSandboxId('page'), false, async () => { renders++; return jpeg.slice(); });
     if (spare) {
-      await l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
+      await l.owner.pop(payer, engineSandboxId('seed'), engine, Date.now() + 15_000);
       await l.settle();
     }
-    const { ref, prepare, start, first } = l.job('page');
+    const { ref, prepare: claude, first: claudeJob } = l.job('page');
+    const prepare = engine === 'codex'
+      ? { ...claude, engine, turn: { ...claude.turn, engine, agentId: 'agent_b', apiModel: 'gpt-5.5' } } : claude;
+    const first = engine === 'codex' ? { ...claudeJob, harness: engine, model: 'openai/gpt-5.5' } : claudeJob;
     const name = spare ? l.spare() : ref;
-    assert.ok((await start()).ok);
+    assert.ok((await l.engine(ref).engineLink(prepare)).ok);
     await l.settle();
     const member = funding === 'member' ? { ...sealed, scope, authorizedAt: Date.now() } : undefined;
     const rpc = () => connectEngine({ CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES,
@@ -2145,10 +2197,15 @@ for (const funding of ['operator', 'member']) test(funding + ' page render prese
     first.expiresAt = Date.now() + ENGINE_TURN_MAX_MS;
     const early = path.startsWith('early') ? { executionId: first.submissionId, permit: 1 as const, expiresAt: first.expiresAt,
       attachBy: Date.now() + 10_000, lastInputAt: Date.now(), digests: commandDigests(first, command) } : undefined;
-    if (early) assert.ok((await rpc().engineLink({ op: 'claim', ...(member ? { member } : {}), turn: prepare.turn, request: { job: first, command },
-      attachBy: early.attachBy })).ok);
+    // Dispatch does not wait for the early claim, so the attach can overtake it.
+    const claimed = early && rpc().engineLink({ op: 'claim', ...(member ? { member } : {}), turn: prepare.turn,
+      request: { job: first, command }, attachBy: early.attachBy });
+    if (claimed && !path.endsWith('concurrent')) assert.ok((await claimed).ok);
+    // The early claim and the turn's attach can reach different isolates.
+    if (path.endsWith('attach rebuilt')) l.restart(name);
     const link = host.open(prepare.turn, undefined, undefined, early);
     await link.exchange({ job: link.job, command });
+    if (claimed) assert.ok((await claimed).ok, path);
     assert.ok(link.renderPage, path);
     const attached = l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
       .filter(line => line?.event === 'chickpea.native_engine.early_attach');

@@ -226,7 +226,18 @@ function helperFields(helper: PageResult | 'unreadable' | undefined) {
   if (helper === undefined) return {};
   if (helper === 'unreadable') return { helperOutcome: 'unreadable' };
   return { helperOutcome: helper.outcome, helperMs: helper.ms, helperBytes: helper.bytes,
-    ...(helper.code === undefined ? {} : { helperCode: helper.code }), ...(helper.nr === undefined ? {} : { helperNr: helper.nr }) };
+    ...(helper.code === undefined ? {} : { helperCode: helper.code }), ...(helper.nr === undefined ? {} : { helperNr: helper.nr }),
+    ...(helper.proof === undefined ? {} : { helperProof: helper.proof }) };
+}
+
+/** A render the companion refused before EngineState.render. Main's own lines do not reach a lane's tail. */
+export function pageRefused(reason: 'invalid' | 'recover' | 'route' | 'relay') {
+  console.info({ event: 'chickpea.native_engine.page_render', process: 'companion', outcome: 'refused', reason });
+}
+
+/** A claim that reached main without the page capability: never offered, as opposed to refused. */
+export function pageWithheld(reason: 'daemon' | 'codex_images' | 'relay') {
+  console.info({ event: 'chickpea.native_engine.page_offer', process: 'companion', outcome: 'withheld', reason });
 }
 
 export class EngineState {
@@ -342,13 +353,16 @@ export class EngineState {
     let demand: EngineTurnRef | undefined;
     let opening: CompanionTiming | undefined;
     let admitted: ReturnType<EngineTiming['start']> | undefined;
+    let page: 'invalid' | 'recover' | undefined = raw.op === 'render' ? 'invalid' : undefined;
     try {
       const origin = engineTimingOrigin();
       const at = origin.anchorMs;
       const call = v.parse(engineLinkCall, raw);
       if (call.op === 'release') return await this.release(call);
       if (call.op === 'render') {
+        page = 'recover';
         await this.recoverPage(call);
+        page = undefined;
         return await this.serial(() => this.render(call));
       }
       if (call.op === 'exchange' && call.release && call.request.command.kind !== 'erase') return refuse('no_grant');
@@ -444,11 +458,16 @@ export class EngineState {
       if (result.ok && call.member) result.member = true;
       if (call.op !== 'claim' || !result.ok) return result;
       if (call.occurrenceReport) result.occurrenceReport = 1;
-      // Earlier v5 daemons advertise only Claude's picture limit.
-      if (selected(call.turn) === 'codex' && !this.instance?.codexImages) return result;
       const pageBoot = this.pageBoot;
+      // Earlier v5 daemons advertise only Claude's picture limit.
+      if (selected(call.turn) === 'codex' && !this.instance?.codexImages) {
+        if (!call.occurrenceReport) pageWithheld(pageBoot ? 'codex_images' : 'daemon');
+        return result;
+      }
+      if (!pageBoot && !call.occurrenceReport) pageWithheld('daemon');
       return { ...result, media: true, ...(pageBoot && !call.occurrenceReport ? { pageBoot } : {}), ...(this.instance?.maxImageBytes ? { maxImageBytes: this.instance.maxImageBytes } : {}) };
     } catch {
+      if (page) pageRefused(page);
       admitted?.('error');
       return refuse('unavailable');
     } finally {

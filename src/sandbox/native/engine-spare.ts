@@ -6,7 +6,7 @@ import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { isSandboxDisconnect } from '../reconnect.ts';
 import { enginePlaceholder } from './daemon-protocol.ts';
 import { engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
-import { within, type BlankBoot, type EngineDeps, type EngineState } from './engine-container.ts';
+import { pageRefused, pageWithheld, within, type BlankBoot, type EngineDeps, type EngineState } from './engine-container.ts';
 import {
   engineLinkCall, engineRecord, type EngineEgressCall, type EngineLinkCall, type EngineLinkResult, type EngineTurnRef, type Prepare,
 } from './engine-contract.ts';
@@ -144,7 +144,10 @@ export class SpareRouter {
     // Forwarding can complete a previously committed binding at the spare.
     const route = call.op === 'render' || call.op === 'prepare' && call.probe ? await this.read() : await this.serial(() => this.choose(call));
     if (route?.kind === 'local' || (!route && call.op === 'render')) return this.state.link(call);
-    if (route?.kind !== 'remote') return denied;
+    if (route?.kind !== 'remote') {
+      if (call.op === 'render') pageRefused('route');
+      return denied;
+    }
     const { bound, prepare } = route;
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
       op: 'forward', pdfPage: true, history: true, followUp: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare,
@@ -198,12 +201,18 @@ export class SpareRouter {
     if (action.op === 'forward') {
       // Validation exceptions retain the input. Keep them off the relay RPC.
       const parsed = v.safeParse(engineLinkCall, joinThinkingBudget(action.call, action.maxThinkingTokens, action.member));
-      if (!parsed.success) return denied;
+      if (!parsed.success) {
+        if ((action.call as { op?: unknown } | undefined)?.op === 'render') pageRefused('relay');
+        return denied;
+      }
       const call = parsed.output;
       if (call.op === 'render') {
         const route = await this.read();
         if (action.pdfPage !== true || action.retry || route?.kind !== 'bound' ||
-            !isDeepStrictEqual(route.bound, action.binding)) return denied;
+            !isDeepStrictEqual(route.bound, action.binding)) {
+          pageRefused('relay');
+          return denied;
+        }
         return this.state.link(call);
       }
       if (!await this.serial(() => this.attach(action))) return denied;
@@ -222,7 +231,10 @@ export class SpareRouter {
       if (result.ok && !action.history) delete result.history;
       if (result.ok && !action.followUp) delete result.followUp;
       if (result.ok && (action.media !== true || (slot.engine === 'codex' && action.codexMedia !== true))) delete result.media;
-      if (result.ok && (action.pdfPage !== true || !result.media)) delete result.pageBoot;
+      if (result.ok && result.pageBoot && (action.pdfPage !== true || !result.media)) {
+        delete result.pageBoot;
+        pageWithheld('relay');
+      }
       if (result.ok && (!result.media || !action.maxImageBytes || action.maxImageBytes < MAX_ENGINE_IMAGE_BYTES)) {
         delete result.maxImageBytes;
       }

@@ -1,19 +1,38 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type { Readable } from 'node:stream';
-import { checkPrivileges, PDF_HELPER } from './engine-bootstrap.ts';
+import { privilegeFailure, statusField, PDF_HELPER } from './engine-bootstrap.ts';
 import { pagePdf } from './daemon-protocol.ts';
-import { pageJpeg, type PageOutcome, type PageResult } from './pdf-page.ts';
+import { pageJpeg, type PageOutcome, type PageResult, type ProofCheck } from './pdf-page.ts';
 import { MAX_ENGINE_IMAGE_BYTES } from './practice-worker.ts';
 
-const filters = (status: string) => Number(/^Seccomp_filters:\s+(\d+)$/m.exec(status)?.[1]);
-// The container runtime may already have installed a filter on the daemon.
-const prove = (pid: number) =>
-  verify(readFileSync('/proc/' + pid + '/status', 'utf8'), filters(readFileSync('/proc/self/status', 'utf8')));
+export class ProofFailure extends Error {
+  constructor(readonly check: ProofCheck) { super('Missing renderer isolation.'); }
+}
 
-export function verify(status: string, parentFilters: number) {
-  checkPrivileges(status, 65534);
-  if (!/^Seccomp:\s+2$/m.test(status) || filters(status) !== parentFilters + 1) throw new Error('Missing renderer isolation.');
+const prove = (pid: number) =>
+  verify(readFileSync('/proc/' + pid + '/status', 'utf8'), readFileSync('/proc/self/status', 'utf8'));
+
+/**
+ * The helper's status against its parent's. The runtime may already have
+ * installed filters on the daemon, so a filter count must be exactly one more.
+ * Without the count line on both (before Linux 5.9), only a daemon with no
+ * filter at all can prove that the helper's filter is its own.
+ */
+export function proofFailure(status: string, parent: string): ProofCheck | undefined {
+  const privilege = privilegeFailure(status, 65534);
+  if (privilege) return privilege;
+  if (statusField(status, 'Seccomp') !== '2') return 'seccomp_mode';
+  const child = statusField(status, 'Seccomp_filters');
+  const above = statusField(parent, 'Seccomp_filters');
+  if (child === undefined && above === undefined) return statusField(parent, 'Seccomp') === '0' ? undefined : 'filters_absent';
+  if (child === undefined || above === undefined) return 'filters_absent';
+  if (!/^\d{1,4}$/.test(child) || !/^\d{1,4}$/.test(above) || Number(child) !== Number(above) + 1) return 'filters_count';
+}
+
+export function verify(status: string, parent: string) {
+  const failed = proofFailure(status, parent);
+  if (failed) throw new ProofFailure(failed);
 }
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
@@ -28,6 +47,7 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
   let bytes = 0;
   let nr: number | undefined;
   let code: number | null = null;
+  let check: ProofCheck | undefined;
   try {
     if (signal.aborted) { outcome = 'stopped'; return; }
     if (!pagePdf(pdf) || !Number.isSafeInteger(page) || !Number.isSafeInteger(pages) ||
@@ -71,8 +91,9 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
             proof(child.pid);
             verified = true;
             stdin.end(pdf);
-          } catch {
+          } catch (error) {
             outcome = 'unproven';
+            if (error instanceof ProofFailure) check = error.check;
             return stop();
           }
         }
@@ -110,15 +131,16 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
       for (const chunk of chunks) chunk.fill(0);
     }
   } finally {
-    const result = logRender(outcome, Math.round(performance.now() - start), bytes, code, nr);
+    const result = logRender(outcome, Math.round(performance.now() - start), bytes, code, nr, check);
     report?.(result);
   }
 }
 
-function logRender(outcome: Outcome, ms: number, bytes: number, code: number | null, nr?: number): PageResult {
+function logRender(outcome: Outcome, ms: number, bytes: number, code: number | null, nr?: number, check?: ProofCheck): PageResult {
   const exited = code !== null && Number.isInteger(code) && code > 0 && code <= 255;
   const refused = outcome === 'refused_call' && nr !== undefined && nr <= 4095;
-  const result = { outcome, ms, bytes, ...(exited ? { code } : {}), ...(refused ? { nr } : {}) };
+  const proof = outcome === 'unproven' && check ? { proof: check } : {};
+  const result = { outcome, ms, bytes, ...(exited ? { code } : {}), ...(refused ? { nr } : {}), ...proof };
   console.info(JSON.stringify({ event: 'chickpea.native_engine.page_render', ...result }));
   return result;
 }

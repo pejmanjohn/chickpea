@@ -54,31 +54,40 @@ export const PAGE_RESULT_HEADER = 'x-chickpea-page-result';
 export const PAGE_OUTCOMES = ['ok', 'refused_call', 'blank', 'no_memory', 'no_ready', 'unproven', 'bad_output',
   'timeout', 'stopped', 'signal', 'invalid'] as const;
 export type PageOutcome = typeof PAGE_OUTCOMES[number];
-export type PageResult = { outcome: PageOutcome; ms: number; bytes: number; code?: number; nr?: number };
+/** Which isolation check refused the helper: a /proc status field name or a fixed seccomp word. */
+export const PROOF_CHECKS = ['Uid', 'Gid', 'Groups', 'NoNewPrivs', 'CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb',
+  'seccomp_mode', 'filters_absent', 'filters_count'] as const;
+export type ProofCheck = typeof PROOF_CHECKS[number];
+export type PageResult = { outcome: PageOutcome; ms: number; bytes: number; code?: number; nr?: number; proof?: ProofCheck };
 
 const LIMITS = { ms: 600_000, bytes: 2 * MAX_ENGINE_IMAGE_BYTES, code: 255, nr: 4095 };
 type Field = keyof typeof LIMITS;
 const fields = (result: PageResult) => (Object.keys(LIMITS) as Field[]).filter(name => result[name] !== undefined);
 const integer = (value: unknown, max: number): value is number => Number.isSafeInteger(value) && value as number >= 0 && value as number <= max;
 const valid = (result: PageResult) => PAGE_OUTCOMES.includes(result.outcome) &&
-  fields(result).every(name => integer(result[name], LIMITS[name])) && (result.nr === undefined || result.outcome === 'refused_call');
+  fields(result).every(name => integer(result[name], LIMITS[name])) && (result.nr === undefined || result.outcome === 'refused_call') &&
+  (result.proof === undefined || (result.outcome === 'unproven' && PROOF_CHECKS.includes(result.proof)));
 
 /** One render's bounded status for the companion: fixed names and integers only. */
 export function formatPageResult(result: PageResult) {
   if (!valid(result)) return;
-  return ['outcome=' + result.outcome, ...fields(result).map(name => name + '=' + result[name])].join(';');
+  return ['outcome=' + result.outcome, ...fields(result).map(name => name + '=' + result[name]),
+    ...(result.proof ? ['proof=' + result.proof] : [])].join(';');
 }
 
-/** Anything outside the fixed names and ranges is unreadable as a whole. */
+/** Anything outside the fixed names and ranges is unreadable as a whole. A proof word this version does not know is left out. */
 export function parsePageResult(header: string | null): PageResult | 'unreadable' | undefined {
   if (header === null) return;
   const parsed: Record<string, string | number> = {};
   for (const part of header.split(';')) {
-    const match = /^(outcome|ms|bytes|code|nr)=([a-z_]{1,16}|0|[1-9]\d{0,8})$/.exec(part);
+    const match = /^(outcome|ms|bytes|code|nr)=([a-z_]{1,16}|0|[1-9]\d{0,8})$/.exec(part) ?? /^(proof)=([A-Za-z_]{1,16})$/.exec(part);
     if (!match || match[1]! in parsed) return 'unreadable';
-    parsed[match[1]!] = match[1] === 'outcome' ? match[2]! : Number(match[2]);
+    parsed[match[1]!] = match[1] === 'outcome' || match[1] === 'proof' ? match[2]! : Number(match[2]);
   }
-  const { outcome, ms, bytes, code, nr } = parsed;
-  const result = { outcome, ms, bytes, ...(code === undefined ? {} : { code }), ...(nr === undefined ? {} : { nr }) } as PageResult;
+  const { outcome, ms, bytes, code, nr, proof } = parsed;
+  if (proof !== undefined && outcome !== 'unproven') return 'unreadable';
+  const known = PROOF_CHECKS.includes(proof as ProofCheck);
+  const result = { outcome, ms, bytes, ...(code === undefined ? {} : { code }), ...(nr === undefined ? {} : { nr }),
+    ...(known ? { proof } : {}) } as PageResult;
   return typeof outcome === 'string' && ms !== undefined && bytes !== undefined && valid(result) ? result : 'unreadable';
 }

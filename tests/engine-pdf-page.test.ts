@@ -188,27 +188,58 @@ test('a keyed binary page needs a live claim and exact boot, generation, page an
   assert.equal(runs, 1);
 });
 
-test('the renderer requires an isolated identity and exactly one new seccomp filter', async () => {
-  const { verify } = await import('../src/sandbox/native/pdf-renderer.ts');
-  const status = ['Uid: 65534 65534 65534 65534', 'Gid: 65534 65534 65534 65534', 'Groups: ', 'NoNewPrivs: 1',
-    ...['Inh', 'Prm', 'Eff', 'Bnd', 'Amb'].map(name => 'Cap' + name + ': 0000000000000000'),
-    'Seccomp: 2', 'Seccomp_filters: 3'].join('\n');
-  verify(status, 2);
-  for (const changed of ['65534', 'CapEff: 0000000000000000', 'Seccomp: 2', 'Seccomp_filters: 3']) {
-    assert.throws(() => verify(status.replace(changed, changed + '1'), 2));
+test('the renderer proof names the one check that failed and never a status value', async () => {
+  const { proofFailure, verify, ProofFailure } = await import('../src/sandbox/native/pdf-renderer.ts');
+  const ids = '65534 65534 65534 65534';
+  const zero = '0000000000000000';
+  const lines = (fields: Record<string, string | undefined>) =>
+    Object.entries(fields).filter(([, value]) => value !== undefined).map(([name, value]) => name + ':\t' + value).join('\n');
+  const helper = { Name: 'pdf-page', Uid: ids, Gid: ids, Groups: '', NoNewPrivs: '1',
+    CapInh: zero, CapPrm: zero, CapEff: zero, CapBnd: zero, CapAmb: zero, Seccomp: '2', Seccomp_filters: '3' };
+  const daemon = { Name: 'node', Uid: '0 0 0 0', CapInh: zero, Seccomp: '2', Seccomp_filters: '2' };
+  const check = (child: Record<string, string | undefined>, parent: Record<string, string | undefined> = daemon) =>
+    proofFailure(lines(child), lines(parent));
+  assert.equal(check(helper), undefined);
+  verify(lines(helper), lines(daemon));
+  // A runtime that starts root with inheritable capabilities: a uid change alone leaves CapInh set.
+  const failures: [Record<string, string | undefined>, string][] = [
+    [{ Uid: '65534 0 65534 65534' }, 'Uid'], [{ Gid: '0 0 0 0' }, 'Gid'], [{ Groups: '65534' }, 'Groups'],
+    [{ NoNewPrivs: '0' }, 'NoNewPrivs'], [{ CapInh: '00000000a80425fb' }, 'CapInh'], [{ CapPrm: '0000000000000001' }, 'CapPrm'],
+    [{ CapEff: '0000000000000001' }, 'CapEff'], [{ CapBnd: '000001ffffffffff' }, 'CapBnd'], [{ CapAmb: '0000000000000400' }, 'CapAmb'],
+    [{ CapAmb: undefined }, 'CapAmb'], [{ Seccomp: '0' }, 'seccomp_mode'], [{ Seccomp: undefined }, 'seccomp_mode'],
+    [{ Seccomp_filters: '2' }, 'filters_count'], [{ Seccomp_filters: '4' }, 'filters_count'], [{ Seccomp_filters: 'x' }, 'filters_count'],
+    [{ Seccomp_filters: undefined }, 'filters_absent'],
+  ];
+  for (const [change, word] of failures) {
+    assert.equal(check({ ...helper, ...change }), word, JSON.stringify(change));
+    assert.throws(() => verify(lines({ ...helper, ...change }), lines(daemon)),
+      (error: unknown) => error instanceof ProofFailure && error.check === word && !error.message.includes(String(Object.values(change)[0])));
   }
-  assert.throws(() => verify(status, 3));
-  assert.throws(() => verify(status, 1));
-  assert.throws(() => verify(status.replace('Seccomp_filters: 3', ''), 2));
+  // A duplicated line is not one answer.
+  assert.equal(proofFailure(lines(helper) + '\nCapInh:\t' + zero, lines(daemon)), 'CapInh');
+  assert.equal(proofFailure(lines(helper) + '\nSeccomp:\t2', lines(daemon)), 'seccomp_mode');
+  // The count line on one side only proves nothing.
+  assert.equal(check(helper, { ...daemon, Seccomp_filters: undefined }), 'filters_absent');
+  assert.equal(check(helper, { ...daemon, Seccomp_filters: undefined, Seccomp: '0' }), 'filters_absent');
+  // Without the count line on both, only a daemon with no filter at all lets the helper's mode 2 prove its own filter.
+  const old = { ...helper, Seccomp_filters: undefined };
+  assert.equal(check(old, { ...daemon, Seccomp_filters: undefined, Seccomp: '0' }), undefined);
+  assert.equal(check(old, { ...daemon, Seccomp_filters: undefined, Seccomp: '2' }), 'filters_absent');
+  assert.equal(check(old, { ...daemon, Seccomp_filters: undefined, Seccomp: undefined }), 'filters_absent');
+  assert.equal(check({ ...old, Seccomp: '0' }, { ...daemon, Seccomp_filters: undefined, Seccomp: '0' }), 'seccomp_mode');
+  assert.equal(check({ ...old, CapInh: '0000000000000400' }, { ...daemon, Seccomp_filters: undefined, Seccomp: '0' }), 'CapInh');
+  // With the count line on both, a daemon without filters still needs exactly one.
+  assert.equal(check({ ...helper, Seccomp_filters: '1' }, { ...daemon, Seccomp: '0', Seccomp_filters: '0' }), undefined);
+  assert.equal(check({ ...helper, Seccomp_filters: '2' }, { ...daemon, Seccomp: '0', Seccomp_filters: '0' }), 'filters_count');
 });
 
 test('renderer verifies before input, reaps the group and emits only bounded status fields', async t => {
   const { spawn } = await import('node:child_process');
-  const { renderPage } = await import('../src/sandbox/native/pdf-renderer.ts');
+  const { renderPage, ProofFailure } = await import('../src/sandbox/native/pdf-renderer.ts');
   const logs = t.mock.method(console, 'info', () => {});
   const signals = t.mock.method(process, 'kill');
   const modes = {
-    success: 'ok', denied: 'unproven', abort: 'stopped', timeout: 'timeout', excess: 'invalid',
+    success: 'ok', denied: 'unproven', inherited: 'unproven', abort: 'stopped', timeout: 'timeout', excess: 'invalid',
     death: 'signal', malformed: 'bad_output', wrong: 'invalid', nonzero: 'invalid', blank: 'blank',
     trap: 'refused_call', range: 'refused_call', short: 'refused_call', flood: 'refused_call',
     reported: 'invalid', memory: 'no_memory', setup: 'no_ready',
@@ -263,11 +294,12 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
     const result = await renderPage(pdf, 2, 2, controller.signal, launch, () => {
       early = !!input?.writableEnded;
       if (mode === 'denied') throw new Error('proof failed');
+      if (mode === 'inherited') throw new ProofFailure('CapInh');
       if (mode === 'abort') setImmediate(() => controller.abort());
       proved = true;
     }, mode === 'timeout' ? 500 : 3000, result => { reported = result; });
     assert.equal(early, false);
-    assert.equal(proved, !['wrong', 'denied', 'setup'].includes(mode));
+    assert.equal(proved, !['wrong', 'denied', 'inherited', 'setup'].includes(mode));
     if (mode === 'success') assert.deepEqual(Uint8Array.from(result!), jpeg);
     else assert.equal(result, undefined, mode);
     if (['timeout', 'abort', 'excess'].includes(mode)) {
@@ -283,7 +315,8 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
     const { event: _event, ...fields } = line;
     assert.deepEqual(reported, fields, mode);
     assert.deepEqual(line, { event: 'chickpea.native_engine.page_render', outcome, ms: line.ms, bytes: line.bytes,
-      ...(code ? { code } : {}), ...(mode === 'trap' ? { nr: 298 } : mode === 'flood' ? { nr: 4095 } : {}) }, mode);
+      ...(code ? { code } : {}), ...(mode === 'trap' ? { nr: 298 } : mode === 'flood' ? { nr: 4095 } : {}),
+      ...(mode === 'inherited' ? { proof: 'CapInh' } : {}) }, mode);
   }
 });
 
@@ -509,6 +542,10 @@ test('the helper result reaches the companion line and nothing else', async t =>
     [{ outcome: 'blank', ms: 11, bytes: 0, code: 78 }, { helperOutcome: 'blank', helperMs: 11, helperBytes: 0, helperCode: 78 }],
     [{ outcome: 'no_ready', ms: 2, bytes: 0, code: 14 }, { helperOutcome: 'no_ready', helperMs: 2, helperBytes: 0, helperCode: 14 }],
     [{ outcome: 'timeout', ms: 6001, bytes: 0 }, { helperOutcome: 'timeout', helperMs: 6001, helperBytes: 0 }],
+    [{ outcome: 'unproven', ms: 120, bytes: 0, proof: 'CapInh' }, { helperOutcome: 'unproven', helperMs: 120, helperBytes: 0, helperProof: 'CapInh' }],
+    [{ outcome: 'unproven', ms: 120, bytes: 0, proof: 'filters_absent' },
+      { helperOutcome: 'unproven', helperMs: 120, helperBytes: 0, helperProof: 'filters_absent' }],
+    [{ outcome: 'unproven', ms: 120, bytes: 0 }, { helperOutcome: 'unproven', helperMs: 120, helperBytes: 0 }],
     [undefined, {}],
   ] as const;
   for (const [report, expected] of cases) {
@@ -532,6 +569,8 @@ test('a hostile helper result logs only the fixed fallback', async t => {
     'outcome=bogus;ms=1;bytes=0', 'outcome=ok;ms=1;bytes=99999999999', 'outcome=ok;ms=x;bytes=0', 'outcome=ok;ms=1;bytes=0;note=hi',
     'outcome=ok;ms=1;bytes=0 trailing', 'outcome=no_memory;ms=1;bytes=0;nr=5', 'outcome=ok;ms=1;bytes=0;ms=2', 'outcome=ok;ms=1;bytes=20000000',
     'outcome=refused_call;ms=1;bytes=0;nr=4096', 'outcome=blank;ms=1;bytes=0;code=256', 'outcome=ok;ms=1', 'outcome=ok;ms=1;bytes=0;' + 'x'.repeat(120),
+    'outcome=ok;ms=1;bytes=0;proof=CapInh', 'outcome=ok;ms=1;bytes=0;proof=Seccomp_later', 'outcome=unproven;ms=1;bytes=0;proof=CapInh;proof=Uid', 'outcome=unproven;ms=1;bytes=0;proof=Cap-Inh',
+    'outcome=unproven;ms=1;bytes=0;proof=' + 'A'.repeat(17), 'outcome=unproven;ms=1;bytes=0;proof=0000000000000400',
   ];
   for (const pageResult of hostile) {
     const f = await active(t, async () => jpeg.slice());
@@ -544,4 +583,38 @@ test('a hostile helper result logs only the fixed fallback', async t => {
     assert.ok(result.ok);
     assert.deepEqual(Object.keys(result), ['ok', 'pageBoot', 'seq', 'jpeg']);
   }
+});
+
+test('the proof word survives the header round trip and an unknown word is left out', async () => {
+  const { formatPageResult, parsePageResult, PROOF_CHECKS } = await import('../src/sandbox/native/pdf-page.ts');
+  for (const proof of PROOF_CHECKS) {
+    const header = formatPageResult({ outcome: 'unproven', ms: 106, bytes: 0, proof });
+    assert.equal(header, 'outcome=unproven;ms=106;bytes=0;proof=' + proof);
+    assert.deepEqual(parsePageResult(header!), { outcome: 'unproven', ms: 106, bytes: 0, proof });
+  }
+  assert.equal(formatPageResult({ outcome: 'ok', ms: 1, bytes: 0, proof: 'CapInh' }), undefined);
+  assert.equal(formatPageResult({ outcome: 'unproven', ms: 1, bytes: 0, proof: 'CapInh: 00000400' as never }), undefined);
+  assert.deepEqual(parsePageResult('outcome=unproven;ms=1;bytes=0;proof=Seccomp_later'), { outcome: 'unproven', ms: 1, bytes: 0 });
+});
+
+test('every render the companion refuses before its handler leaves one companion line', async t => {
+  const f = await active(t, async () => jpeg.slice());
+  const logs = t.mock.method(console, 'info', () => {});
+  const lines = () => helperLine(logs.mock.calls).map(({ outcome, reason }) => [outcome, reason]);
+  for (const bad of [{ page: 2.5 }, { pages: 101 }, { path: '/tmp/foreign' }]) {
+    logs.mock.resetCalls();
+    assert.equal((await f.link({ ...f.call, ...bad } as typeof f.call)).ok, false);
+    assert.deepEqual(lines(), [['refused', 'invalid']], JSON.stringify(bad));
+  }
+  // A rebuilt object asks the daemon again first. A failure there is not silent either.
+  f.restart();
+  const read = t.mock.method(f.deps.store, 'read', async () => { throw new Error('storage'); }, { times: 1 });
+  logs.mock.resetCalls();
+  assert.equal((await f.link(f.call)).ok, false);
+  assert.equal(read.mock.callCount(), 1);
+  assert.deepEqual(lines(), [['refused', 'recover']]);
+  // A render that reaches the handler still logs exactly once.
+  logs.mock.resetCalls();
+  assert.equal((await f.link({ ...f.call, seq: f.call.seq + 1 })).ok, false);
+  assert.deepEqual(lines(), [['refused', 'read']]);
 });

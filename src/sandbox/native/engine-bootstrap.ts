@@ -78,19 +78,27 @@ export async function trustContainerCA(
   throw new Error('No container CA.');
 }
 
-export function checkPrivileges(status: string, uid = ENGINE_UID) {
+export const PRIVILEGE_FIELDS = ['Uid', 'Gid', 'Groups', 'NoNewPrivs', 'CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'] as const;
+export type PrivilegeField = typeof PRIVILEGE_FIELDS[number];
+
+/** The value of a /proc status field that appears exactly once, with runs of whitespace collapsed. */
+export function statusField(status: string, name: string) {
+  const matches = status.split('\n').filter(line => line.startsWith(name + ':'));
+  return matches.length === 1 ? matches[0]!.slice(name.length + 1).trim().replace(/\s+/g, ' ') : undefined;
+}
+
+/** The first field that is not the dropped identity, or undefined. Names only, never a value. */
+export function privilegeFailure(status: string, uid = ENGINE_UID): PrivilegeField | undefined {
   const ids = Array(4).fill(uid).join(' ');
-  const fields: Record<string, string> = {
-    Uid: ids, Gid: ids, Groups: '', NoNewPrivs: '1',
-    CapInh: '0000000000000000', CapPrm: '0000000000000000', CapEff: '0000000000000000',
-    CapBnd: '0000000000000000', CapAmb: '0000000000000000',
+  const zero = '0000000000000000';
+  const expected: Record<PrivilegeField, string> = {
+    Uid: ids, Gid: ids, Groups: '', NoNewPrivs: '1', CapInh: zero, CapPrm: zero, CapEff: zero, CapBnd: zero, CapAmb: zero,
   };
-  for (const [name, value] of Object.entries(fields)) {
-    const matches = status.split('\n').filter(line => line.startsWith(name + ':'));
-    if (matches.length !== 1 || matches[0]!.slice(name.length + 1).trim().replace(/\s+/g, ' ') !== value) {
-      throw new Error('Unsafe engine privileges.');
-    }
-  }
+  return PRIVILEGE_FIELDS.find(name => statusField(status, name) !== expected[name]);
+}
+
+export function checkPrivileges(status: string, uid = ENGINE_UID) {
+  if (privilegeFailure(status, uid)) throw new Error('Unsafe engine privileges.');
 }
 
 function executable(path: string) {
