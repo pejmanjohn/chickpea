@@ -347,3 +347,37 @@ test('off-route Codex traffic does not reach the grant', async () => {
   }
   assert.equal(lookups, 0);
 });
+
+test('Codex startup during activation stays local until the grant sync completes', async t => {
+  const f = setup(t);
+  f.container.state.holdTools = true;
+  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
+  const env = {
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('credential before verification'); },
+  };
+  const send = engineOutbound({ now: Date.now, async fetch() { return assert.fail('forwarded before verification'); } });
+  const props = { containerId: owner, engine: 'codex' };
+  const sync = f.storage.sync.bind(f.storage);
+  const statuses: number[] = [];
+  const paths = ['codex/models?client_version=0.179.0', 'wham/accounts/check', 'wham/settings/user'];
+  f.storage.sync = async () => {
+    const grant = f.grant();
+    if (!statuses.length && grant?.permittedSeq === 1) {
+      const { placeholder } = grant;
+      for (const path of paths) {
+        const request = new Request(base + path, { headers: { ...headers, authorization: 'Bearer ' + placeholder } });
+        statuses.push((await send(request, env, props)).status);
+      }
+      statuses.push((await send(responses(placeholder), env, props)).status);
+      statuses.push((await send(new Request(base + paths[0], { headers }), env, props)).status);
+    }
+    await sync();
+  };
+  assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
+  assert.deepEqual(statuses, [404, 404, 404, 520, 520]);
+  assert.equal(f.grant()!.spent, 0);
+  assert.equal((await f.egress({ op: 'check', placeholder: f.grant()!.placeholder })).allow, true);
+});

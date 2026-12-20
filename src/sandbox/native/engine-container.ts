@@ -188,6 +188,7 @@ export class EngineState {
   private demands = new Set<EngineTurnRef>();
   private tail = Promise.resolve();
   private verified: string | undefined;
+  private activatingCodex: string | undefined;
 
   constructor(private readonly deps: EngineDeps) {}
 
@@ -328,8 +329,9 @@ export class EngineState {
       const decide = (slot: Slot) => {
         if (!live(slot) || !validPlaceholder(selected('turn' in slot ? slot.turn : slot.grant.turn), call.placeholder)) return deny;
         // Startup GETs are local only. Zero cannot authorize a POST.
-        if (call.op === 'check' && live(slot) && slot.phase !== 'active' && this.instance?.epoch === slot.epoch &&
-            container.running && this.valid(slot) &&
+        // The active row can be readable while activate still awaits storage.sync().
+        const startup = slot.phase !== 'active' || (this.activatingCodex === slot.epoch && slot.grant.session === 'open');
+        if (call.op === 'check' && startup && this.instance?.epoch === slot.epoch && container.running && this.valid(slot) &&
             constantTimeTextEqual('turn' in slot ? slot.placeholder : slot.grant.placeholder, call.placeholder)) return { allow: true, seq: 0 } as const;
         if (slot.phase !== 'active' || (call.op !== 'report' && this.verified !== slot.epoch) || !container.running || !this.valid(slot)) return deny;
         return authorizeEgress(slot.grant, call);
@@ -560,16 +562,21 @@ export class EngineState {
   private async activate(slot: Live, grant: EngineGrant, boot: string, timing: CompanionTiming) {
     const { epoch, key, image, claim } = slot;
     this.verified = undefined;
-    const committed = await timing.measure('boot', 'active_commit', () => this.deps.store.change(record => {
-      const current = record.slot;
-      if (slot.phase === 'parked' && current.phase === 'draining' && current.epoch === epoch) return false;
-      if (!live(current) || current.epoch !== epoch || current.phase !== slot.phase) throw new Error('Lost binding.');
-      if (!this.valid(current)) return false;
-      record.slot = { phase: 'active', epoch, key, image, claim, grant: { ...grant, permittedSeq: 1 }, boot };
-      return true;
-    }));
-    if (committed) this.verified = epoch;
-    return committed;
+    if (selected(grant.turn) === 'codex') this.activatingCodex = epoch;
+    try {
+      const committed = await timing.measure('boot', 'active_commit', () => this.deps.store.change(record => {
+        const current = record.slot;
+        if (slot.phase === 'parked' && current.phase === 'draining' && current.epoch === epoch) return false;
+        if (!live(current) || current.epoch !== epoch || current.phase !== slot.phase) throw new Error('Lost binding.');
+        if (!this.valid(current)) return false;
+        record.slot = { phase: 'active', epoch, key, image, claim, grant: { ...grant, permittedSeq: 1 }, boot };
+        return true;
+      }));
+      if (committed) this.verified = epoch;
+      return committed;
+    } finally {
+      this.activatingCodex = undefined;
+    }
   }
 
   private async promote(slot: Live, grant: EngineGrant, timing: CompanionTiming) {
