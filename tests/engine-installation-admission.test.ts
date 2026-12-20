@@ -24,7 +24,7 @@ import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { scheduledEngineAccess } from '../src/routines/engine-turn.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { binding, defaultBody, endpoint, headers, inputSchema } from './fixtures/codex/request.ts';
-import { occurrenceId } from '../src/sandbox/native/engine-config.ts';
+import { nativeEnginesConfigured, occurrenceId } from '../src/sandbox/native/engine-config.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import type { NativeEngineId } from '../src/sandbox/native/engine-routes.ts';
 import { stageAndStart } from '../src/slack/early-engine.ts';
@@ -130,7 +130,7 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
     return link(call);
   } } });
   const native = createNativeEngineInterceptor({
-    env: () => env, ...(standalone ? {} : { configured: () => true }), staged: () => staged,
+    env: () => env, ...(standalone ? {} : { configured: nativeEnginesConfigured }), staged: () => staged,
     open(input) {
       seen.opened++;
       return openEngineTurn({ ...input, host, authority: {
@@ -385,6 +385,7 @@ test('boot can exercise the same attempt and permit authority without a companio
 test('an injected opener cannot bypass the default enrollment gate', async t => {
   const { env, staged } = fixture(t, 'claude-code');
   const { instanceId, submissionId, turnJobId } = staged;
+  assert.ok(submissionId);
   const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
   const work = createWorkModelInvocationInterceptor({ resolveTarget: async () => ({
     turnJobId, instanceId, submissionId, generation: turnJobId,

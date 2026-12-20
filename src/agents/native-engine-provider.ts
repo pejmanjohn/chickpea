@@ -220,7 +220,7 @@ const engineStep: StreamFunction = (model, context, options) => {
 export interface EngineInterceptorDependencies {
   /** The Agent object's env. */
   env(): unknown;
-  configured(env: unknown): boolean;
+  configured(env: unknown): env is PlatformEnv;
   staged(turnJobId: string): SlackTurnInput | undefined;
   open(input: OpenEngineTurn): EngineTurn;
 }
@@ -258,7 +258,7 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
     // The render resolves the model at once, so its provider exists before the render does.
     registerNativeEngineModel(route.engine, plan.runtimeModel.slice(route.engine.length + 1));
     const turn = open({
-      env: platformEnv as PlatformEnv, plan, turnJobId, instanceId, submissionId,
+      env: platformEnv, plan, turnJobId, instanceId, submissionId,
       ...(input?.early ? { early: input.early } : {}),
       ...(input?.shadow ? { shadow: input.shadow } : {}),
     });
