@@ -10,9 +10,11 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <linux/capability.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <seccomp.h>
 #include <poppler.h>
 #include <jpeglib.h>
@@ -102,6 +104,14 @@ static void isolate(int parent) {
     while (prctl(PR_CAPBSET_READ, cap, 0, 0, 0) >= 0)
         require(prctl(PR_CAPBSET_DROP, cap++, 0, 0, 0) == 0, EXIT_CAPABILITIES);
     require(cap > 0 && errno == EINVAL, EXIT_CAPABILITIES);
+    // Becoming 65534 clears permitted, effective and ambient but keeps inheritable, which some
+    // runtimes give root. Empty it and ambient while permitted still holds SETUID and SETGID.
+    struct __user_cap_header_struct header = {.version = _LINUX_CAPABILITY_VERSION_3};
+    struct __user_cap_data_struct sets[_LINUX_CAPABILITY_U32S_3];
+    require(syscall(SYS_capget, &header, sets) == 0, EXIT_CAPABILITIES);
+    for (int i = 0; i < _LINUX_CAPABILITY_U32S_3; ++i) sets[i].inheritable = 0;
+    require(syscall(SYS_capset, &header, sets) == 0, EXIT_CAPABILITIES);
+    require(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) == 0, EXIT_CAPABILITIES);
     require(setgroups(0, NULL) == 0 && setresgid(RENDER_UID, RENDER_UID, RENDER_UID) == 0, EXIT_IDENTITY);
     require(setresuid(RENDER_UID, RENDER_UID, RENDER_UID) == 0, EXIT_IDENTITY);
     // Changing credentials clears the parent-death signal. Arm it afterwards.
