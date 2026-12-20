@@ -236,7 +236,7 @@ function interrupted(file, name, print) {
   print({ interrupted: { command, name, CHICKPEA_ENGINE_UNTIL, startedAt } });
 }
 
-async function park(api, name, record) {
+async function park(api, name, record, sleep) {
   const base = '/workers/scripts/' + name;
   const inventory = await api(base + '/settings').catch(() => undefined);
   const slots = (Array.isArray(inventory?.bindings) ? inventory.bindings : []).flatMap(item =>
@@ -258,8 +258,7 @@ async function park(api, name, record) {
   const body = new FormData();
   body.set('settings', JSON.stringify({ bindings: [
     { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
-    // Both secrets were overwritten above. Drop Codex entirely so a later
-    // member deployment cannot inherit a write-only secret binding.
+    // Keep the Claude sentinel. Omission alone need not remove a secret.
     ...ownerBinding, replacements[0],
     ...Object.entries(inert).map(([name, text]) => ({ type: 'plain_text', name, text })),
   ] }));
@@ -271,7 +270,24 @@ async function park(api, name, record) {
   }
   if (failure) throw failure;
   try {
-    const { resources, id } = await currentVersion(api, name);
+    // The inert patch can preserve unnamed secrets. Delete only keys we
+    // overwrote, once each, then poll the serving version, never the DELETE.
+    const remove = async (key, label) => {
+      try { await api(base + '/secrets/' + key, 'DELETE', { missing: 'cleanup' }); }
+      catch (error) { throw new CompanionError(label + ' removal unconfirmed. ' + reason(error)); }
+    };
+    for (const slot of slots) await remove(slot, 'Credential ring');
+    let after = await currentVersion(api, name);
+    if (after.resources.bindings.some(item => item.name === codexSecret)) {
+      await remove(codexSecret, 'Codex operator');
+      after = await currentVersion(api, name);
+    }
+    for (let retry = 0; retry < 4 && after.resources.bindings.some(item =>
+      item.name?.startsWith(ringPrefix) || item.name === codexSecret); retry++) {
+      await sleep(5000);
+      after = await currentVersion(api, name);
+    }
+    const { resources, id } = after;
     requireState(!resources.bindings.some(item => item.name?.startsWith(ringPrefix)), 'Credential ring removal unconfirmed.');
     const claude = resources.bindings.filter(item => item.name === secret);
     requireState(claude.length === 1 && claude[0].type === 'secret_text', 'Could not confirm parked secret binding.');
@@ -628,7 +644,7 @@ export async function nativeEngineCommand(args, {
       await mainMutation.complete(after.id, window);
       print(cleanup ? { memberSlot: false } : { mainWorkerSecrets: { ...mainWorkerSecrets, [removal]: false } });
     } else if (parking) {
-      const result = await park(api, name, record);
+      const result = await park(api, name, record, sleep);
       if (!result.parked) {
         print({ name, tokenReplaced: true, parked: false });
         throw new CompanionError('The token was replaced but parked settings are unconfirmed. ' + result.readbackError);
@@ -662,7 +678,7 @@ export async function nativeEngineCommand(args, {
         parking = true;
         let outcome;
         try {
-          const result = await park(api, name, record);
+          const result = await park(api, name, record, sleep);
           outcome = result.parked ? 'Automatic park succeeded.'
             : 'Automatic park failed verification. The token was replaced. ' + result.readbackError + ' Verify immediately.';
         } catch (failure) {

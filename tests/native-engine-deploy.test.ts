@@ -70,6 +70,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
+    retainSecrets: false, staleRing: [] as string[], companionVersion: 'version-companion', failedRemoval: '',
     mainCodex: false, keepCodex: false, keepSwitch: false, keepRing: false, wrongRing: false, censusVersion: '', censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
@@ -110,6 +111,7 @@ function harness(t: TestContext) {
     sleep: async () => {
       events.push('poll');
       state.lag = false;
+      state.staleRing = [];
       if (state.listingLags > 0 && --state.listingLags === 0) state.tags = [];
     },
     beginMain: async () => ({
@@ -257,7 +259,7 @@ function harness(t: TestContext) {
         if (state.missing) return Response.json({ success: false }, { status: 404 });
         if (state.failPark || state.failedKey === key) return Response.json({ success: false }, { status: 403 });
         if (key === secret) state.uploadedValue = placeholder;
-        else state.codex = placeholder;
+        else if (key === codexSecret) state.codex = placeholder;
         state.containers = undefined;
         return ok({});
       }
@@ -277,8 +279,8 @@ function harness(t: TestContext) {
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
         if (!state.dropped) {
           state.vars = state.keepSwitch ? { ...inert, ...{ [codexSwitch]: 'on' } } : inert;
-          if (!state.keepRing) state.ring = [];
-          if (!retained && !state.keepCodex) state.codex = '';
+          if (!state.retainSecrets && !state.keepRing) state.ring = [];
+          if (!retained && !state.retainSecrets && !state.keepCodex) state.codex = '';
         }
         state.containers = undefined;
         return ok({});
@@ -289,6 +291,16 @@ function harness(t: TestContext) {
         else if (path === '/workers/services/' + name + '?force=false') {
           if (state.failDelete) return Response.json({ success: false }, { status: 409 });
           state.exists = false;
+        } else if (path.startsWith('/workers/scripts/' + name + '/secrets/')) {
+          const key = path.split('/').at(-1)!;
+          if (state.failedRemoval === key) return Response.json({ success: false }, { status: 403 });
+          if (key === codexSecret && state.codex) {
+            if (!state.keepCodex) state.codex = '';
+          } else if (state.ring.includes(key)) {
+            if (state.lag) state.staleRing.push(key);
+            if (!state.keepRing) state.ring = state.ring.filter(slot => slot !== key);
+          } else return new Response(null, { status: 404 });
+          state.companionVersion += '-removed';
         } else if (path === '/workers/scripts/' + lane + '/secrets/' + state.mainKey) {
           state.leftover = false;
           state.version = 'updated-main';
@@ -306,7 +318,7 @@ function harness(t: TestContext) {
           class_name: state.ownerClass, namespace_id: state.ownerId, script_name: state.ownerScript }] : []),
         { name: 'ENGINE', type: 'durable_object_namespace', class_name: 'NativeEngine', namespace_id: id, script_name: name },
         { name: secret, type: 'secret_text', text: token },
-        ...state.ring.map(name => ({ name: state.wrongRing && name.endsWith('_FIXTURE')
+        ...[...state.ring, ...state.staleRing].map(name => ({ name: state.wrongRing && name.endsWith('_FIXTURE')
           ? 'CHICKPEA_CREDENTIAL_KEY_ENGINE_OTHER' : name, type: 'secret_text' })),
         ...(state.codex ? [{ name: codexSecret, type: 'secret_text' }] : []),
         ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
@@ -333,7 +345,7 @@ function harness(t: TestContext) {
       ];
       if (path === '/workers/scripts/' + lane + '/settings') return ok({ bindings: mainBindings });
       for (const worker of [lane, name]) {
-        const version = worker === lane ? state.version : 'version-companion';
+        const version = worker === lane ? state.version : state.companionVersion;
         if (path === '/workers/scripts/' + worker + '/deployments' && state.moved && !state.changedAfterUpload) return ok({});
         if (path === '/workers/scripts/' + worker + '/deployments') return ok({ deployments: [{ versions: [{ percentage: 100, version_id: version }] }] });
         if (path === '/workers/scripts/' + lane + '/versions/' + registration.servingVersion && state.version !== registration.servingVersion) {
@@ -1097,10 +1109,52 @@ test('member mode refuses an operator credential and a simultaneous operator swi
   await assert.rejects(h.run('deploy'), /Disable the operator/);
 });
 
+test('member park removes retained secrets after revocation and records only the settled version', async t => {
+  const h = memberMode(t);
+  const slots = [...h.state.ring];
+  h.state.retainSecrets = h.state.lag = true;
+  await h.run('park');
+  const base = '/workers/scripts/' + name;
+  assert.deepEqual(h.state.puts, [secret, codexSecret, ...slots]);
+  assert.deepEqual(h.mutations.slice(0, 5), [...Array(4).fill(base + '/secrets'), base + '/settings']);
+  assert.deepEqual(h.mutations.slice(5).sort(), [...slots, codexSecret].map(key => base + '/secrets/' + key).sort());
+  assert.deepEqual(h.state.vars, inert);
+  assert.deepEqual(h.state.ring, []);
+  assert.equal(h.state.codex, '');
+  assert.equal(h.events.filter(event => event === 'poll').length, 1);
+  await h.run('verify');
+  const report = h.output.at(-1) as { credentialRing: boolean; sentinel: object };
+  assert.equal(report.credentialRing, false);
+  assert.deepEqual(report.sentinel, { [secret]: true, [codexSecret]: 'absent' });
+  assert.ok(!JSON.stringify(h.output).includes(slots[1]!));
+});
+
+test('member park tolerates a ring already absent at DELETE', async t => {
+  const h = memberMode(t);
+  const slots = [...h.state.ring];
+  await h.run('park');
+  assert.deepEqual(h.mutations.slice(5), slots.map(key => '/workers/scripts/' + name + '/secrets/' + key));
+  assert.ok(h.events.includes('commit'));
+});
+
+test('member park reports a failed removal without disclosing the slot or writing a receipt', async t => {
+  const h = memberMode(t);
+  h.state.retainSecrets = true;
+  h.state.failedRemoval = h.state.ring[1]!;
+  await assert.rejects(h.run('park'), (error: Error) =>
+    /ring removal unconfirmed.*403/i.test(error.message) && !error.message.includes(h.state.failedRemoval));
+  assert.deepEqual(h.state.vars, inert);
+  assert.deepEqual(h.output.at(-1), { name, tokenReplaced: true, parked: false });
+  assert.equal(existsSync(join(h.directory, 'native-engine-secret-status.json')), false);
+  assert.ok(!h.events.includes('commit'));
+});
+
 test('park refuses readback that retained a member slot', async t => {
   const h = memberMode(t);
   h.state.keepRing = true;
   await assert.rejects(h.run('park'), /removal unconfirmed/);
+  assert.equal(h.events.filter(event => event === 'poll').length, 4);
+  assert.equal(h.mutations.filter(path => path.includes('/secrets/')).length, 2);
 });
 
 test('wrong dedicated slot at deploy readback forces parking', async t => {
