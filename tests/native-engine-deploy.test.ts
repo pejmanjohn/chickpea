@@ -70,6 +70,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
+    authorityLag: 0, authorityCalls: 0, pendingIntent: false, changedIntent: false, wrongAuthority: false, loseWhileWaiting: false,
     retainSecrets: false, staleRing: [] as string[], companionVersion: 'version-companion', failedRemoval: '',
     mainCodex: false, keepCodex: false, keepSwitch: false, keepRing: false, wrongRing: false, censusVersion: '', censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
@@ -91,6 +92,9 @@ function harness(t: TestContext) {
     CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
     CHICKPEA_NATIVE_ENGINES: vars.CHICKPEA_NATIVE_ENGINES, CHICKPEA_ENGINE_UNTIL: vars.CHICKPEA_ENGINE_UNTIL,
   };
+  const authorityPrefix = 'CHICKPEA_ENV_' + registration.target.toUpperCase() + '_LIVE_AUTHORITY';
+  env[authorityPrefix + '_URL'] = 'https://example.invalid/census';
+  env[authorityPrefix + '_READ_TOKEN'] = 'fabricated';
   const calls: string[][] = [];
   const events: unknown[] = [];
   const mutations: string[] = [];
@@ -108,16 +112,34 @@ function harness(t: TestContext) {
   } });
   const tools = {
     signals, holdUntil: () => state.sharedEnd,
-    sleep: async () => {
+    sleep: async (ms: number) => {
+      state.clock += ms;
+      if (state.loseWhileWaiting) state.lost = true;
       events.push('poll');
       state.lag = false;
       state.staleRing = [];
       if (state.listingLags > 0 && --state.listingLags === 0) state.tags = [];
     },
-    beginMain: async () => ({
-      recheck: () => events.push('main fence'),
-      complete: (version: string) => events.push('receipt ' + version),
-    }),
+    beginMain: async () => {
+      const intentDigest = 'test-intent';
+      if (state.pendingIntent) writeFileSync(join(directory, 'deploy-intent.json'),
+        JSON.stringify({ intentDigest }), { mode: 0o600 });
+      return {
+        intentDigest, recheck: () => events.push('main fence'),
+        complete: (version: string) => {
+          if (state.authorityLag || state.wrongAuthority) throw Object.assign(new Error(), { code: 'LIVE_AUTHORITY_BRIDGE_UNAVAILABLE' });
+          events.push('receipt ' + version);
+          registration.servingVersion = version;
+        },
+      };
+    },
+    reconcileMain: async () => {
+      events.push('reconcile');
+      assert.equal(state.authorityLag, 0);
+      rmSync(join(directory, 'deploy-intent.json'));
+      registration.servingVersion = state.version;
+      return true;
+    },
     env, now: () => state.clock, print: (value: unknown) => output.push(value),
     claim: (_target: string, options: { ownerHeadMayMove: boolean }) => {
       if (state.lost) throw new Error('CLAIM_OWNER_MISMATCH');
@@ -238,6 +260,20 @@ function harness(t: TestContext) {
     },
     async fetchImpl(url: string, init: RequestInit) {
       if (url === 'https://example.invalid/census') {
+        assert.equal(init.redirect, 'error');
+        const headers = new Headers(init.headers);
+        assert.equal(headers.get('Authorization'), 'Bearer fabricated');
+        if (!headers.has('X-Chickpea-Member-Cleanup')) {
+          state.authorityCalls++;
+          if (state.authorityLag && --state.authorityLag) {
+            if (state.authorityLag === 1) return Response.json({ target: registration.target,
+              transportAuthority: { versionId: registration.servingVersion, healthy: true } });
+            return Response.json({ stage: 'session_version' }, { status: 503 });
+          }
+          return Response.json({ target: state.wrongAuthority ? 'other' : registration.target,
+            transportAuthority: { versionId: state.version, healthy: true } });
+        }
+        if (state.changedIntent) writeFileSync(join(directory, 'deploy-intent.json'), JSON.stringify({ intentDigest: 'other' }));
         return Response.json({ version: state.censusVersion || state.version, target: registration.target, empty: state.censusEmpty });
       }
       const base = 'https://api.cloudflare.com/client/v4/accounts/' + account;
@@ -1174,9 +1210,6 @@ test('upload failure redacts even a transformed representation of the slot', asy
 function cleanupFixture(t: TestContext) {
   const h = harness(t);
   delete h.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
-  const prefix = 'CHICKPEA_ENV_' + h.registration.target.toUpperCase() + '_LIVE_AUTHORITY';
-  h.env[prefix + '_URL'] = 'https://example.invalid/census';
-  h.env[prefix + '_READ_TOKEN'] = 'fabricated';
   h.state.mainKey = 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE';
   h.state.leftover = true;
   return h;
@@ -1373,4 +1406,75 @@ test('member verify refuses a stale Codex credential even with a matching ring a
   await h.run('deploy');
   h.state.codex = 'present';
   await assert.rejects(h.run('verify'), new RegExp(codexSwitch));
+});
+
+for (const action of ['remove-member-slot', 'remove-main-secret']) {
+  test(action + ' waits for the gateway to serve the new version before completing once', async t => {
+    const h = action === 'remove-member-slot' ? cleanupFixture(t) : harness(t);
+    h.state.leftover = true;
+    h.state.authorityLag = 3;
+    await h.run(action);
+    assert.equal(h.state.authorityCalls, 3);
+    assert.equal(h.events.filter(event => event === 'poll').length, 2);
+    assert.deepEqual(h.events.filter(event => String(event).startsWith('receipt ')), ['receipt updated-main']);
+    assert.equal(h.mutations.length, 1);
+    if (action === 'remove-member-slot') assert.deepEqual(h.output.at(-1), { memberSlot: false });
+  });
+}
+
+test('member removal timeout owes only reconciliation and a rerun never issues a second DELETE', async t => {
+  const h = cleanupFixture(t);
+  h.state.authorityLag = Infinity;
+  h.state.pendingIntent = true;
+  h.env.CHICKPEA_DEPLOY_READINESS_TIMEOUT_MS = '5000';
+  await assert.rejects(h.run('remove-member-slot'), (error: Error) =>
+    /slot.*already removed.*reconciliation/i.test(error.message) && !/retry|fixture/i.test(error.message));
+  assert.equal(h.state.authorityCalls, 3);
+  assert.equal(h.state.leftover, false);
+  assert.equal(h.state.clock - now, 5000);
+  assert.equal(h.mutations.length, 1);
+  assert.ok(!h.events.includes('receipt updated-main'));
+  h.state.authorityLag = 0;
+  await h.run('remove-member-slot');
+  assert.equal(h.events.filter(event => event === 'reconcile').length, 1);
+  assert.equal(h.registration.servingVersion, h.state.version);
+  assert.deepEqual(h.output.at(-1), { memberSlot: false });
+  assert.equal(h.mutations.length, 1);
+});
+
+test('member removal cannot settle on a different authority or after losing the claim', async t => {
+  for (const lost of [false, true]) {
+    const h = cleanupFixture(t);
+    h.state.wrongAuthority = true;
+    h.state.loseWhileWaiting = lost;
+    h.env.CHICKPEA_DEPLOY_READINESS_TIMEOUT_MS = '4000';
+    await assert.rejects(h.run('remove-member-slot'), lost ? /CLAIM_OWNER_MISMATCH/ : /already removed.*reconciliation/);
+    assert.equal(h.state.authorityCalls, lost ? 1 : 2);
+    assert.ok(!h.events.includes('receipt updated-main'));
+    assert.equal(h.mutations.length, 1);
+  }
+});
+
+test('an absent member slot still requires an empty current census and never starts a mutation', async t => {
+  const h = cleanupFixture(t);
+  h.state.leftover = h.state.censusEmpty = false;
+  await assert.rejects(h.run('remove-member-slot'), /empty credential census/);
+  h.state.censusEmpty = true;
+  await h.run('remove-member-slot');
+  assert.deepEqual(h.output, [{ memberSlot: false }]);
+  assert.equal(h.mutations.length, 0);
+  assert.ok(!h.events.includes('main fence'));
+});
+
+test('a cleanup rerun cannot reconcile an intent that changed during the census', async t => {
+  const h = cleanupFixture(t);
+  h.state.pendingIntent = true;
+  h.state.authorityLag = Infinity;
+  h.env.CHICKPEA_DEPLOY_READINESS_TIMEOUT_MS = '1000';
+  await assert.rejects(h.run('remove-member-slot'), /already removed/);
+  h.state.authorityLag = 0;
+  h.state.changedIntent = true;
+  await assert.rejects(h.run('remove-member-slot'), /intent changed/);
+  assert.ok(!h.events.includes('reconcile'));
+  assert.equal(h.mutations.length, 1);
 });

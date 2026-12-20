@@ -2174,7 +2174,7 @@ async function readProductionFleetRuntimeAuthorities(request, { env, fetchImpl, 
 /** Marks a non-target lane whose live authority did not answer. */
 export const UNOBSERVED_LANE = 'chickpea.unobservedLane';
 
-async function readBoundedAuthorityJson(response) {
+export async function readBoundedAuthorityJson(response) {
   const reader = response.body?.getReader();
   if (!reader) throw new Error('missing authority body');
   const chunks = [];
