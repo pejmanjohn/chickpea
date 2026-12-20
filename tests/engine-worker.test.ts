@@ -327,6 +327,16 @@ test('standalone member readiness and boot require the ring, live route, owner a
   assert.equal(await rpc.codexMemberReady(ref.ownerMembershipId, 'engine_other'), false);
   assert.equal(await check(), true);
   assert.equal(await rpc.codexMemberReady('other', member.envelope.keyId), false);
+  // Readiness loads a well-formed key but has only the key ID to compare with main.
+  const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
+  const alternate = generateCredentialKeyring(member.envelope.keyId);
+  const load = t.mock.fn(() => alternate.keys[member.envelope.keyId]!);
+  const slot = 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE';
+  const original = Object.getOwnPropertyDescriptor(env, slot)!;
+  Object.defineProperty(env, slot, { get: load });
+  assert.equal(await check(), true);
+  assert.equal(load.mock.callCount(), 1);
+  Object.defineProperty(env, slot, original);
   for (const [key, value] of Object.entries({ CHICKPEA_TENANCY: 'installation', CHICKPEA_ENGINE_UNTIL: '0',
     NATIVE_ENGINE_CODEX_AUTH: 'disabled', CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: 'bad',
     CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',

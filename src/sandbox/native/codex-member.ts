@@ -1,7 +1,8 @@
 import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
 
-// Check names only on the launch path. A member grant can never be downgraded
-// to an operator grant, including on a partially replaced deployment.
+// Routing and launch admission check binding names. Readiness also loads and
+// validates the companion's single key and compares its current ID with main's
+// selector. It neither compares key bytes across Workers nor opens an envelope.
 export function codexMemberConfigured(env: object) {
   const slots = Object.getOwnPropertyNames(env).filter(name => name.startsWith('CHICKPEA_CREDENTIAL_KEY_'));
   return slots.length === 2 && slots.includes('CHICKPEA_CREDENTIAL_KEY_CURRENT_ID') &&
