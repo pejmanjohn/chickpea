@@ -5,7 +5,6 @@ import * as v from 'valibot';
 
 import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope, type CurrentRequestEnvelope } from '../memory/tool-policy.ts';
-import type { AgentMemory } from '../memory/types.ts';
 import { MAX_PREVIOUS_ANSWER_LENGTH, MAX_RESTORED_CALLS, type RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 import {
   MAX_CLAUDE_PICTURE_HISTORY_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_ENGINE_RESULT_LENGTH, MAX_IMAGE_BASE64,
@@ -69,7 +68,7 @@ export interface SlackSubmission {
     terminal(completed: readonly CompletedSlackTool[], fileCheck: boolean): boolean;
     release(): Promise<boolean>;
   };
-  authorize(saved: AgentMemory | undefined, phase: Authorization, editOperationIds?: string[]): Promise<boolean>;
+  authorize(phase: Authorization): Promise<boolean>;
   open(expiresAt?: number, reason?: RelaunchReason): SlackHarnessLink;
 }
 
@@ -80,8 +79,6 @@ interface Session {
   completed: CompletedSlackTool[];
   completedBytes: number;
   compacted: number;
-  saved?: AgentMemory;
-  editOperationIds?: string[];
   replacementMessage?: string;
   fileCheck?: string;
   nextSeq: number;
@@ -98,11 +95,6 @@ function managementResult(output: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-// An admitted epoch is one greater than the revision it read. Only this submission's own save can advance it.
-export function slackMemoryCurrent(memoryEpoch: number, current: AgentMemory, saved?: AgentMemory) {
-  return saved ? saved.revision === memoryEpoch && isDeepStrictEqual(current, saved) : current.revision + 1 === memoryEpoch;
 }
 
 function memoryInSignal(body: string) {
@@ -161,8 +153,7 @@ function confirmedSave(completed: readonly CompletedSlackTool[], write: Complete
   if (!before.success || before.output.agentId !== read.args.agentId || before.output.revision !== write.args.expectedRevision) return;
   const receipt = appliedMemoryReceipt(managementResult(write.output), before.output.agentId);
   if (!receipt || receipt.revision !== before.output.revision + 1) return;
-  const saved = { agentId: before.output.agentId, revision: receipt.revision, body: write.args.body };
-  return { previous: before.output.body, saved, receipt };
+  return { previous: before.output.body, body: write.args.body, receipt };
 }
 
 // Codex reserves mcp__ and message_user. Reserve cp_ for generated aliases.
@@ -281,7 +272,7 @@ export class SlackHarnessTurn {
 
   private async authorize(session: Session, signal: AbortSignal, phase: Authorization) {
     this.check(session, signal);
-    const allowed = await bounded(this.submission.authorize(session.saved, phase, session.editOperationIds), session.link.job.expiresAt, signal);
+    const allowed = await bounded(this.submission.authorize(phase), session.link.job.expiresAt, signal);
     this.check(session, signal);
     if (!allowed) throw new Error('Slack turn access ended.');
   }
@@ -388,22 +379,14 @@ export class SlackHarnessTurn {
       const bindings = bindTools(messages, this.submission, session.fileCheck);
       const { name, callId, args } = pending;
       const completed = { name, callId, args, ...response };
-      // Only take operation IDs from Flue's matching management tool results.
-      // The state owner reads the committed revisions, never model arguments.
-      if (!completed.error && (name === 'upload_skills' || name === 'manage_agent_skill' || name === 'import_skill' ||
-          name === 'apply_workspace_changes' || name === 'undo_workspace_change')) {
-        const receipt = v.safeParse(v.object({ operationId: v.string() }), managementResult(output));
-        if (receipt.success) (session.editOperationIds ??= []).push(receipt.output.operationId);
-      }
       const save = name === 'update_agent_memory' ? confirmedSave(session.completed, completed) : undefined;
-      const replace = save && save.previous !== '' && !save.saved.body.startsWith(save.previous + '\n');
-      if (save) session.saved = save.saved;
+      const replace = save && save.previous !== '' && !save.body.startsWith(save.previous + '\n');
       if (replace) {
         // The old prompt, inspection and change diff can all contain removed text.
         const old = memoryInSignal(save.previous);
         const parts = session.prompt.split(old);
         if (!old || parts.length !== 2) throw new Error('Cannot isolate the old Slack memory.');
-        session.replacementMessage = parts.join(memoryInSignal(save.saved.body));
+        session.replacementMessage = parts.join(memoryInSignal(save.body));
         session.completed = session.completed.map(withholdCall);
         session.compacted = session.completed.length;
         session.completedBytes = session.completed.reduce((bytes, item) => bytes + Buffer.byteLength(JSON.stringify(item)), 0);
@@ -604,7 +587,7 @@ export class SlackHarnessTurn {
         !isDeepStrictEqual(pending.args, args)) throw new Error('Unexpected routine result.');
     const expires = session.link.job.expiresAt;
     if (Date.now() >= expires || !await bounded(
-      this.submission.authorize(session.saved, 'answer', session.editOperationIds), expires,
+      this.submission.authorize('answer'), expires,
     ) || Date.now() >= expires) throw new Error('Routine access ended.');
   }
 

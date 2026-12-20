@@ -5,7 +5,6 @@ import {
 } from '../config/engine-authority.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
-import type { AgentMemory } from '../memory/types.ts';
 import type { EngineRoute } from '../sandbox/native/engine-config.ts';
 import { MAX_TURN_LAUNCHES, type EngineReport } from '../sandbox/native/engine-contract.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
@@ -44,7 +43,6 @@ export interface EngineTurnContext {
   instanceId: string;
   submissionId: string;
   authority: EngineAuthority;
-  editOperationIds?: string[] | undefined;
   onStateRead?(): void;
   onStop?(): void;
 }
@@ -52,7 +50,7 @@ export interface EngineTurnContext {
 export type EngineStepRefusal = Exclude<EngineAuthorityDecision, 'allowed'>;
 
 /** The first reason the engine may not act for this turn now, if any. */
-export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMemory): Promise<EngineStepRefusal | undefined> {
+export async function engineStepRefusal(turn: EngineTurnContext): Promise<EngineStepRefusal | undefined> {
   const { authority } = turn;
   const staged = authority.staged(turn.turnJobId);
   if (staged?.submissionId !== turn.submissionId || staged.instanceId !== turn.instanceId) return 'not_staged';
@@ -60,8 +58,7 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
   const refused = engineRouteRefusal(authority.route(plan.agentId, plan.model), plan);
   // The requester is the route's owner from here on, so the plan names one.
   if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
-  const request = engineAuthorityRequest(turn, plan, plan.actorMembershipId, saved);
-  if (turn.editOperationIds) request.editOperationIds = turn.editOperationIds;
+  const request = engineAuthorityRequest(turn, plan, plan.actorMembershipId);
   if (staged.early) request.early = staged.early;
   turn.onStateRead?.();
   // The harness also bounds authorization by the remaining launch lifetime.
@@ -73,7 +70,7 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
       case 'allowed': return undefined;
       case 'stopped': turn.onStop?.(); return 'turn_ended';
       case 'not_staged': case 'route_changed': case 'not_owner': case 'agent_changed':
-      case 'memory_changed': case 'member_inactive': case 'connection_changed': return decision;
+      case 'member_inactive': return decision;
       default: return 'turn_ended';
     }
   } catch {
@@ -83,8 +80,8 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
   }
 }
 
-export async function authorizeEngineStep(turn: EngineTurnContext, saved?: AgentMemory): Promise<boolean> {
-  const refusal = await engineStepRefusal(turn, saved);
+export async function authorizeEngineStep(turn: EngineTurnContext): Promise<boolean> {
+  const refusal = await engineStepRefusal(turn);
   if (refusal) console.warn({ event: 'chickpea.native_engine.step_refused', refusal });
   return refusal === undefined;
 }
@@ -152,14 +149,14 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       terminal: (completed, fileCheck) => fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
       release,
     },
-    async authorize(saved, phase, editOperationIds) {
+    async authorize(phase) {
       if (phase === 'answer') timing.answer ??= timing.start('close', 'answer_to_flue');
       const finish = timing.start('link', `authorize_${phase}`);
       let count = 0;
       try {
         const allowed = await authorizeEngineStep({
-          turnJobId, instanceId, submissionId, authority, editOperationIds, onStop, onStateRead: () => { count++; },
-        }, saved);
+          turnJobId, instanceId, submissionId, authority, onStop, onStateRead: () => { count++; },
+        });
         finish(allowed ? 'ok' : 'refused', count);
         return allowed;
       } catch (error) {

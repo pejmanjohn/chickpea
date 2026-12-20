@@ -1552,7 +1552,7 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
     let results = 0;
     const harness = new SlackHarnessTurn({
       turnJobId, tools: 'mounted', open: () => host.open(prepare.turn, undefined, undefined, early),
-      async authorize(_, phase) {
+      async authorize(phase) {
         if (phase === 'result') results++;
         if (phase === 'answer') assert.equal((await spend()).allow, false, 'answer already fenced spend');
         return true;

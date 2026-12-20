@@ -112,18 +112,16 @@ export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: s
       occurrenceId: target.occurrenceId, attemptId: execution.attemptId };
     return {
       target, ...(envelope ? { envelope } : {}),
-      async check(saved?: OccurrenceAuthority['saved'], editOperationIds?: string[]): Promise<EngineAuthorityDecision> {
+      async check(): Promise<EngineAuthorityDecision> {
         try {
-          const result = await stub.engineAuthority({
-            ...subject, ...(saved ? { saved } : {}), ...(editOperationIds ? { editOperationIds } : {}),
-          });
+          const result = await stub.engineAuthority(subject);
           if (result?.ok !== true || Object.keys(result).length !== 2) return 'turn_ended';
           const answer = result.value;
           if (typeof answer !== 'object' || answer?.kind !== 'occurrence' || answer.v !== 1 ||
               Object.keys(answer).length !== 3) return 'turn_ended';
           switch (answer.decision) {
             case 'allowed': case 'stopped': case 'agent_changed': case 'route_changed': case 'not_owner':
-            case 'memory_changed': case 'member_inactive': case 'connection_changed': return answer.decision;
+            case 'member_inactive': return answer.decision;
             default: return 'turn_ended';
           }
         } catch { return 'turn_ended'; }

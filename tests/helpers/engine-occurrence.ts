@@ -19,7 +19,7 @@ const failure: RoutineAgentSettlementV1 = {
   publicError: 'Task failed.', toolCallCount: 0, usage: null,
 };
 
-export async function fixture(t: TestContext, receipt = true) {
+export async function fixture(t: TestContext, receipt = true, engine: 'claude-code' | 'codex' = 'claude-code') {
   const kit = await scheduleKit();
   const { db, actor } = kit;
   t.after(() => db.close());
@@ -35,14 +35,14 @@ export async function fixture(t: TestContext, receipt = true) {
   const payer = owner.membership.id;
   Object.assign(turn, { workspaceId: WORKSPACE, channelId: CHANNEL, actorMembershipId: payer });
   const agentId = 'agent_engine';
-  const model = 'anthropic/claude-sonnet-4-6';
+  const model = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-4-6';
   config.createAgent({ id: agentId, name: 'Reader', instructions: 'Read.', enabled: true,
     creatorMembershipId: payer, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
-  const route = { agentId, ownerMembershipId: payer, engine: 'claude-code' as const };
+  const route = { agentId, ownerMembershipId: payer, engine };
   const env = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
   useOfflineEngineLaneForTests(env);
   t.after(() => useOfflineEngineLaneForTests(undefined));
-  await enroll(ports.config, agentId, model);
+  await enroll(ports.config, agentId, model, engine);
   const account = config.putConnectionAccount({
     id: 'connection_orders', providerId: 'orders-mcp', label: 'Orders', workspaceId: WORKSPACE,
     ownerKind: 'team', createdByMembershipId: payer, secretRefId: 'secret_orders', lifecycle: 'ready',

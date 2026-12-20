@@ -8,7 +8,6 @@ import type { EngineTurn } from '../agents/engine-turn.ts';
 import { assertRuntimePlanInstallation } from '../agents/runtime-plan.ts';
 import { parseRoutineExecutionInitialData, type RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { SlackHarnessTurn } from '../agents/slack-harness.ts';
-import { engineAuthorityRequest } from '../config/engine-authority.ts';
 import { assertInstallationOwnership } from '../config/installation-scope.ts';
 import { ModelAccessError } from '../config/model-access.ts';
 import { getConfigStore, type PlatformEnv } from '../config/state-backend.ts';
@@ -96,11 +95,8 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
       terminal: (calls, fileCheck) => fileCheck || !calls.some(call => FILE_DELIVERY_PENDING_TOOLS.has(call.name)),
       release: host.release,
     },
-    async authorize(saved, _phase, edits) {
-      const witness = saved && engineAuthorityRequest(
-        { turnJobId, instanceId, submissionId }, plan, target.runsAsMembershipId, saved,
-      ).saved;
-      return await check(witness, edits) === 'allowed';
+    async authorize() {
+      return await check() === 'allowed';
     },
     open(_expiresAt, reason) {
       if (terminal || (opened && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools))) return refuse();

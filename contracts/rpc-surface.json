@@ -9453,9 +9453,7 @@
       "union": [
         "\"agent_changed\"",
         "\"allowed\"",
-        "\"connection_changed\"",
         "\"member_inactive\"",
-        "\"memory_changed\"",
         "\"not_owner\"",
         "\"not_staged\"",
         "\"route_changed\"",
@@ -9467,9 +9465,7 @@
       "union": [
         "\"agent_changed\"",
         "\"allowed\"",
-        "\"connection_changed\"",
         "\"member_inactive\"",
-        "\"memory_changed\"",
         "\"not_owner\"",
         "\"not_staged\"",
         "\"route_changed\"",
@@ -9488,33 +9484,9 @@
       "object": {
         "actorMembershipId": "string",
         "agentId": "string",
-        "agentRevision": {
-          "union": [
-            "number",
-            "undefined"
-          ]
-        },
         "early?": "#EarlyReference",
-        "editOperationIds?": {
-          "array": "string"
-        },
         "instanceId": "string",
         "kind?": "\"slack_turn\"",
-        "memoryEpoch": "number",
-        "saved?": {
-          "object": {
-            "digest": "string",
-            "nonce": "string"
-          }
-        },
-        "selected": {
-          "array": {
-            "object": {
-              "digest": "string",
-              "id": "string"
-            }
-          }
-        },
         "submissionId": "string",
         "turnJobId": "string",
         "workspaceId": "string"
@@ -15728,18 +15700,9 @@
     "OccurrenceAuthority": {
       "object": {
         "attemptId": "string",
-        "editOperationIds?": {
-          "array": "string"
-        },
         "instanceId": "string",
         "kind": "\"occurrence\"",
         "occurrenceId": "string",
-        "saved?": {
-          "object": {
-            "digest": "string",
-            "nonce": "string"
-          }
-        },
         "submissionId": "string",
         "v": "1"
       }

@@ -82,9 +82,9 @@ async function fixture(t: TestContext, early = false) {
 }
 
 for (const [change, expected] of [
-  ['related edit', 'agent_changed'], ['remove owner', 'member_inactive'], ['edit agent', 'agent_changed'], ['revoke connection', 'connection_changed'],
+  ['remove owner', 'member_inactive'], ['edit agent', undefined], ['revoke connection', undefined],
   ['suspend access', 'member_inactive'], ['remove Slack binding', 'member_inactive'],
-  ['stop', 'turn_ended'], ['deliver', 'turn_ended'], ['replace memory', 'memory_changed'],
+  ['stop', 'turn_ended'], ['deliver', 'turn_ended'], ['replace memory', undefined],
 ] as const) {
   test('the next authorization sees a live change after an await — ' + change, async t => {
     const { context, requests, db, stores, queued, agent, account, actorMembershipId } = await fixture(t);
@@ -96,10 +96,6 @@ for (const [change, expected] of [
     assert.equal(await engineStepRefusal(context), undefined);
     await Promise.resolve();
     switch (change) {
-      case 'related edit':
-        config.suspendAgentFunding(agent.id, 'other_editor');
-        assert.equal(config.getAgent(agent.id).revision, agent.revision);
-        break;
       case 'remove owner':
         db.run("UPDATE identity_memberships SET status = 'removed' WHERE membership_id = ?", actorMembershipId);
         break;
@@ -125,45 +121,10 @@ for (const [change, expected] of [
     assert.equal(await engineStepRefusal(context), expected);
     assert.equal(requests.length, 3);
     assert.deepEqual(requests[0], requests[2]);
+    if (!expected) assert.deepEqual(Object.keys(requests[2]!).sort(),
+      ['actorMembershipId', 'agentId', 'instanceId', 'submissionId', 'turnJobId', 'workspaceId']);
   });
 }
-
-test('only applied receipts from the requester can bridge every revision of the staged Agent', async t => {
-  const { context, stores, agent, actorMembershipId, requests } = await fixture(t);
-  const editor = { kind: 'creator' as const, membershipId: actorMembershipId };
-  const first = stores.config.updateAgent(agent.id, { instructions: 'Edited once' }, agent.revision, editor);
-  const second = stores.config.updateAgent(agent.id, { instructions: 'Edited twice' }, first.revision, editor);
-  const receipt = (expectedRevision: number) => ({
-    actorMembershipId, status: 'completed',
-    operations: [{ itemId: 'edit', kind: 'update_agent', agentId: agent.id, expectedRevision }],
-    result: { outcomes: [{ itemId: 'edit', disposition: 'applied',
-      changed: [{ kind: 'agent', id: agent.id, revision: expectedRevision + 1 }] }] },
-  });
-  const records = new Map([
-    ['first', receipt(agent.revision)], ['second', receipt(first.revision)],
-    ['foreign', { ...receipt(agent.revision), actorMembershipId: 'other' }],
-    ['proposal', { ...receipt(agent.revision), result: { outcomes: [] } }],
-  ]);
-  t.mock.method(stores.management, 'getRequest', (id: string) => records.get(id));
-  const check = (...editOperationIds: string[]) => engineStepRefusal({ ...context, editOperationIds });
-  for (const ids of [[], ['first'], ['foreign', 'second'], ['proposal', 'second'], ['second', 'first'], ['first', 'first']]) {
-    assert.equal(await check(...ids), 'agent_changed');
-  }
-  assert.equal(await check('first', 'second'), undefined);
-  assert.equal(requests.at(-1)?.agentRevision, agent.revision);
-  assert.doesNotMatch(JSON.stringify(requests), /Edited/);
-  stores.config.updateAgent(agent.id, { instructions: 'Edited separately' }, second.revision, editor);
-  assert.equal(await check('first', 'second'), 'agent_changed');
-});
-
-test('only the confirmed memory witness crosses the wire alongside identifiers and connection digests', async t => {
-  const { context, requests, stores, agent } = await fixture(t);
-  const saved = stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Private memory' }, 'system');
-  assert.equal(await engineStepRefusal(context, saved), undefined);
-  assert.equal(await engineStepRefusal(context, { ...saved, body: 'Other' }), 'memory_changed');
-  assert.doesNotMatch(JSON.stringify(requests), /Private|Other|lookup|https|secret_orders/);
-  assert.notEqual(requests[0]!.saved!.nonce, requests[1]!.saved!.nonce);
-});
 
 test('missing jobs, failed calls, invalid envelopes, malformed decisions and timeouts fail closed without retry', async t => {
   const { context, requests, reply } = await fixture(t);
@@ -234,14 +195,13 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
           stopperUserId: queued.turn.userId!, cutoffTs: '1800000000.000002',
         }).outcome, 'stopped');
         break;
-      case 'edit': {
-        const updated = config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system');
-        assert.equal(checkEngineAuthority(stores, {
-          ...request, early, agentRevision: updated.revision, editOperationIds: ['missing'],
-        }, env), 'route_changed', 'the caller cannot advance a frozen early plan');
-        break;
-      }
-      case 'api': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system'); break;
+      case 'edit':
+      case 'api':
+        if (change === 'edit') config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system');
+        else config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
+        assert.equal(attach(), 'allowed');
+        assert.deepEqual(start(), early);
+        return;
       case 'funding': {
         const old = await ports.config.getAgentFunding(agent.id, actorMembershipId);
         assert.equal((await ports.config.changeAgentFunding({ agentId: agent.id, actorMembershipId,

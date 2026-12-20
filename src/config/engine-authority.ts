@@ -7,19 +7,12 @@ import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
-import { readAgentFunding } from './agent-funding.ts';
+import { readAgentFunding, type AgentFunding } from './agent-funding.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import { replyFunding } from './agent-funding-read.ts';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
-
-import { compileApiConnections, compileManagedConnections, compileMcpConnections, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
-import {
-  activeConnectionMembership, connectionActorMatches, projectEffectiveConnectionAccounts,
-  projectEffectiveApiConnections, projectEffectiveManagedConnections, projectEffectiveMcpConnections,
-} from '../connections/runtime.ts';
-import type { AgentMemory } from '../memory/types.ts';
+import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import { activeConnectionMembership, connectionActorMatches } from '../connections/runtime.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
-import type { CustomAgentConfig, McpConnectionConfig } from './types.ts';
+import type { CustomAgentConfig } from './types.ts';
 
 export interface EngineAuthorityRequest {
   kind?: 'slack_turn';
@@ -27,14 +20,9 @@ export interface EngineAuthorityRequest {
   instanceId: string;
   submissionId: string;
   agentId: string;
-  agentRevision: number | undefined;
   workspaceId: string;
   actorMembershipId: string;
-  selected: { id: string; digest: string }[];
-  memoryEpoch: number;
-  editOperationIds?: string[];
-  early?: import('../agents/turn-input.ts').EarlyReference;
-  saved?: { nonce: string; digest: string };
+  early?: EarlyReference;
 }
 
 export interface OccurrenceAuthority {
@@ -44,8 +32,6 @@ export interface OccurrenceAuthority {
   attemptId: string;
   instanceId: string;
   submissionId: string;
-  editOperationIds?: string[];
-  saved?: { nonce: string; digest: string };
 }
 
 type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
@@ -53,117 +39,59 @@ export type EngineAuthorityReply = EngineAuthorityDecision | { kind: 'occurrence
 
 export type EngineAuthorityDecision =
   | 'allowed' | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'stopped'
-  | 'agent_changed' | 'memory_changed' | 'member_inactive' | 'connection_changed';
-
-// Plan records contain JSON values. Object insertion order is immaterial, array order is not.
-function connectionDigest(connection: RuntimePlanV2['mcpConnections'][number]) {
-  const canonical = JSON.stringify(connection, (_, value) =>
-    value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
-      : value);
-  return createHash('sha256').update(canonical).digest('hex');
-}
-
-function memoryDigest(memory: AgentMemory, nonce: string) {
-  return createHmac('sha256', nonce).update(JSON.stringify([memory.agentId, memory.revision, memory.body])).digest('hex');
-}
+  | 'agent_changed' | 'member_inactive';
 
 export function engineAuthorityRequest(
   turn: Pick<EngineAuthorityRequest, 'turnJobId' | 'instanceId' | 'submissionId'>,
   plan: RuntimePlanV2,
   actorMembershipId: string,
-  saved?: AgentMemory,
 ): EngineAuthorityRequest {
-  // Only the harness can supply a confirmed save. Never send its text or a stable fingerprint.
-  const nonce = saved && randomUUID();
   return {
     turnJobId: turn.turnJobId, instanceId: turn.instanceId, submissionId: turn.submissionId,
-    workspaceId: plan.conversation.workspaceId, actorMembershipId,
-    agentId: plan.agentId, agentRevision: plan.configurationRevision?.agent,
-    selected: plan.mcpConnections.map(connection => ({ id: connection.id, digest: connectionDigest(connection) })),
-    memoryEpoch: plan.memoryEpoch,
-    ...(saved && nonce ? { saved: { nonce, digest: memoryDigest(saved, nonce) } } : {}),
+    workspaceId: plan.conversation.workspaceId, actorMembershipId, agentId: plan.agentId,
   };
 }
 
 interface EngineSnapshot {
   liveTurnJobId: string | undefined;
-  agent: Pick<CustomAgentConfig, 'enabled' | 'lifecycle' | 'revision'>;
-  memory: AgentMemory;
+  agent: Pick<CustomAgentConfig, 'enabled' | 'lifecycle'>;
   activeMember: boolean;
-  connections: McpConnectionConfig[];
 }
 
 export function decideEngineAuthority(request: EngineAuthorityRequest, snapshot: EngineSnapshot): EngineAuthorityDecision {
   if (snapshot.liveTurnJobId !== request.turnJobId) return 'turn_ended';
-  const { agent, memory } = snapshot;
-  if (!agent.enabled || agent.lifecycle !== 'active' || agent.revision !== request.agentRevision) return 'agent_changed';
-  // Same rule as slackMemoryCurrent, with the entire confirmed save represented by its witness.
-  const { saved, memoryEpoch } = request;
-  if (saved
-    ? memory.revision !== memoryEpoch || memoryDigest(memory, saved.nonce) !== saved.digest
-    : memory.revision + 1 !== memoryEpoch) return 'memory_changed';
-  if (!snapshot.activeMember) return 'member_inactive';
-  const current = compileMcpConnections(snapshot.connections);
-  for (const held of request.selected) {
-    const live = current.find(connection => connection.id === held.id);
-    if (!live || connectionDigest(live) !== held.digest) return 'connection_changed';
-  }
-  return 'allowed';
-}
-
-// Advance only across this turn's successful, contiguous Agent writes. A
-// concurrent edit, a replay or a proposal cannot fill a gap in the chain.
-function revisionAfterEdits(stores: TagStateStores, request: EngineAuthorityRequest, staged: RuntimePlanV2 | undefined) {
-  let revision = request.agentRevision;
-  if (!request.editOperationIds?.length || revision === undefined || revision !== staged?.configurationRevision?.agent) return;
-  for (const id of request.editOperationIds) {
-    const edit = stores.management.getRequest(id);
-    if (edit?.status !== 'completed' || edit.actorMembershipId !== request.actorMembershipId) continue;
-    for (const outcome of edit.result?.outcomes ?? []) {
-      if (outcome.disposition !== 'applied') continue;
-      const op = edit.operations.find(item => item.itemId === outcome.itemId);
-      if (!op || (op.kind !== 'update_agent' && op.kind !== 'set_agent_image_model') ||
-          op.agentId !== request.agentId || op.expectedRevision !== revision) continue;
-      const changed = outcome.changed?.find(ref => ref.kind === 'agent' && ref.id === request.agentId);
-      // A single presentation edit also reconciles Slack presence. Its
-      // receipt names the final revision after those system writes.
-      if (changed?.revision && changed.revision > revision) revision = changed.revision;
-    }
-  }
-  return revision === request.agentRevision ? undefined : revision;
-}
-
-function planAtRevision(plan: RuntimePlanV2, editedRevision?: number) {
-  const original = plan.configurationRevision;
-  return original && editedRevision ? { ...plan, configurationRevision: { ...original, agent: editedRevision } } : plan;
+  if (!snapshot.agent.enabled || snapshot.agent.lifecycle !== 'active') return 'agent_changed';
+  return snapshot.activeMember ? 'allowed' : 'member_inactive';
 }
 
 /** All reads run in one synchronous turn of the state owner, without a public port or self-RPC. */
 export function checkEngineAuthority(stores: TagStateStores, request: EngineAuthoritySubject,
   env?: PlatformEnv,
 ): EngineAuthorityDecision {
-  const facts = resolveSubject(stores, request, env);
+  const facts = resolveSubject(stores, request);
   if (typeof facts === 'string') return facts;
   return checkLiveEngineAuthority(stores, facts, env);
 }
 
-type AuthorityFacts = { request: EngineAuthorityRequest; plan?: RuntimePlanV2; editedRevision?: number | undefined };
+interface AuthorityFacts {
+  request: EngineAuthorityRequest;
+  plan: RuntimePlanV2;
+  incarnation?: string | undefined;
+  earlyFunding?: AgentFunding;
+}
 type Resolution = AuthorityFacts | Exclude<EngineAuthorityDecision, 'allowed'>;
 
-function resolveSubject(stores: TagStateStores, subject: EngineAuthoritySubject, env?: PlatformEnv): Resolution {
+function resolveSubject(stores: TagStateStores, subject: EngineAuthoritySubject): Resolution {
   switch (subject.kind) {
     case undefined:
-    case 'slack_turn': return resolveSlack(stores, subject, env);
+    case 'slack_turn': return resolveSlack(stores, subject);
     case 'occurrence': {
       const current = resolveOccurrence(stores.routines, subject);
       if (!current || current === 'stopped') return current ?? 'turn_ended';
       const { target, plan } = current;
       const request = engineAuthorityRequest({ ...target, turnJobId: occurrenceRef(target.occurrenceId) },
         plan, target.runsAsMembershipId);
-      if (subject.saved) request.saved = subject.saved;
-      if (subject.editOperationIds) request.editOperationIds = subject.editOperationIds;
-      return { request, plan, editedRevision: revisionAfterEdits(stores, request, plan) };
+      return { request, plan };
     }
     default:
       subject satisfies never;
@@ -171,7 +99,7 @@ function resolveSubject(stores: TagStateStores, subject: EngineAuthoritySubject,
   }
 }
 
-function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest, env?: PlatformEnv): Resolution {
+function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest): Resolution {
   const { turnJobs } = stores;
   const { instanceId, submissionId, turnJobId } = request;
   if (!turnJobId || isOccurrenceRef(turnJobId)) return 'turn_ended';
@@ -183,43 +111,42 @@ function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest, e
   if (!job) return 'turn_ended';
   if (job.stop?.role === 'stopped') return 'stopped';
 
-  const editedRevision = revisionAfterEdits(stores, request, job.runtimePlan);
+  const plan = job.runtimePlan;
+  if (!plan || plan.agentId !== request.agentId || plan.conversation.workspaceId !== request.workspaceId ||
+      job.assignment.agentId !== plan.agentId || job.turn.actorMembershipId !== request.actorMembershipId ||
+      plan.actorMembershipId !== request.actorMembershipId) return 'not_staged';
   if (job.earlyEngine && !job.earlyEngine.ordinary || request.early) {
-    if (!job.earlyEngine || !request.early || !matchesEarlyStart(stores, env, request, view, editedRevision)) return 'route_changed';
+    const current = matchingEarlyStart(stores, request, view);
+    if (!current) return 'route_changed';
+    return { request, plan, earlyFunding: current.funding, incarnation: job.assignment.agent.credentialIncarnation };
   }
-  return { request, editedRevision };
+  return { request, plan, incarnation: job.assignment.agent.credentialIncarnation };
 }
 
-function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, editedRevision }: AuthorityFacts,
+function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incarnation, earlyFunding }: AuthorityFacts,
   env?: PlatformEnv,
 ): EngineAuthorityDecision {
-  const { config, identity, memory } = stores;
+  const { config, identity } = stores;
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
-  // A related write can suspend funding without changing the definition.
-  const funding = plan ? config.turnFunding(agentId) : replyFunding(config, agentId);
+  const funding = earlyFunding ?? config.turnFunding(agentId);
+  if (earlyFunding) config.loadEngineCatalog(agentId);
   if (funding.kind !== 'engine' || funding.ownerMembershipId !== actorMembershipId) return 'agent_changed';
+  const agent = config.getAgent(agentId);
+  if (!isOccurrenceRef(request.turnJobId) && incarnation !== agent.credentialIncarnation) return 'agent_changed';
   const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),
     identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
   const user = membership && identity.getUser(membership.userId);
   const activeMember = Boolean(membership && user && user.slackTeamId === workspaceId &&
     connectionActorMatches(actorMembershipId, membership,
       identity.resolveSlackIdentity(workspaceId, user.slackUserId, membership.organizationId)));
-  const accounts = projectEffectiveConnectionAccounts(
-    config.listConnectionAccounts(workspaceId), config.listAgentConnectionBindings(agentId), actorMembershipId,
-  );
-  const decision = decideEngineAuthority(editedRevision ? { ...request, agentRevision: editedRevision } : request, {
-    liveTurnJobId, agent: config.getAgent(agentId), memory: memory.getAgentMemory(agentId),
-    activeMember, connections: projectEffectiveMcpConnections(accounts),
-  });
-  // Slack checks its staged route at Flue. A routine stages its plan here.
-  if (decision === 'allowed' && plan) {
-    try { engineAccess(env, planAtRevision(plan, editedRevision), funding, request.submissionId); }
-    catch (error) {
-      if (error instanceof EngineReplyRefused) return error.reason === 'not_owner' ? 'not_owner' : 'route_changed';
-      throw error;
-    }
+  const decision = decideEngineAuthority(request, { liveTurnJobId, agent, activeMember });
+  if (decision !== 'allowed') return decision;
+  try { engineAccess(env, plan, funding, request.submissionId); }
+  catch (error) {
+    if (error instanceof EngineReplyRefused) return error.reason === 'not_owner' ? 'not_owner' : 'route_changed';
+    throw error;
   }
-  return decision;
+  return 'allowed';
 }
 
 export interface EngineStart {
@@ -236,8 +163,8 @@ export interface StoredStart extends EngineStart {
 }
 
 /** Exact dispatch only. The sole receiptless observation fallback is not authority for a start. */
-function live(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart,
-  view = stores.turnJobs.runnerView(input.turnJobId), editedRevision?: number) {
+function live(stores: TagStateStores, input: EngineStart,
+  view = stores.turnJobs.runnerView(input.turnJobId)) {
   const { turnJobId, instanceId, submissionId } = input;
   const { job, executor, status } = view;
   const plan = job?.runtimePlan;
@@ -252,38 +179,19 @@ function live(stores: TagStateStores, env: PlatformEnv | undefined, input: Engin
       job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId) return;
   const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
   if (submissionId !== 'sub_ik_' + digest.slice(0, 32)) return;
-  const original = plan.configurationRevision;
-  const funding = readAgentFunding(stores.config, plan.agentId, plan.actorMembershipId, editedRevision ? original?.agent : undefined);
-  if (funding.kind !== 'engine' || funding.ownerMembershipId !== plan.actorMembershipId ||
-      stores.config.getAgent(plan.agentId).credentialIncarnation !== job.assignment.agent.credentialIncarnation) return;
-  stores.config.loadEngineCatalog(plan.agentId);
-  try { engineAccess(env, planAtRevision(plan, editedRevision), funding, turnJobId); }
-  catch (error) {
-    if (error instanceof EngineReplyRefused) return;
-    throw error;
-  }
-  const selected = new Set(plan.connectionAccountIds);
-  const accounts = projectEffectiveConnectionAccounts(
-    stores.config.listConnectionAccounts(plan.conversation.workspaceId),
-    stores.config.listAgentConnectionBindings(plan.agentId), plan.actorMembershipId,
-  ).filter(item => selected.has(item.account.id));
-  if (accounts.length !== selected.size ||
-      !isDeepStrictEqual(compileApiConnections(projectEffectiveApiConnections(accounts)), plan.apiConnections) ||
-      !isDeepStrictEqual(compileManagedConnections(projectEffectiveManagedConnections(accounts)), plan.managedConnections ?? [])) return;
-  return { job, plan, funding: funding.comparison, actor: plan.actorMembershipId };
+  const funding = readAgentFunding(stores.config, plan.agentId, plan.actorMembershipId, plan.configurationRevision?.agent);
+  if (funding.kind === 'engine') return { job, plan, funding, actor: plan.actorMembershipId };
 }
 
 // This record binds identity, not time. The engine fences late attaches.
 // Later live gates must continue to work beyond the first attach deadline.
-/** Revalidate the stored payer and the entire selected catalog at attach and every later gate. */
-function matchesEarlyStart(stores: TagStateStores, env: PlatformEnv | undefined, request: EngineAuthorityRequest,
-  view: import('../slack/turn-jobs.ts').RunnerTurnJobView, editedRevision?: number) {
+function matchingEarlyStart(stores: TagStateStores, request: EngineAuthorityRequest,
+  view: import('../slack/turn-jobs.ts').RunnerTurnJobView) {
   const record = view.job?.earlyEngine;
   if (!record || record.ordinary || !isDeepStrictEqual(record.early, request.early) || request.instanceId !== record.instanceId ||
-      request.submissionId !== record.submissionId) return false;
-  const current = live(stores, env, record, view, editedRevision);
-  return !!current && current.funding === record.funding && current.plan.agentId === request.agentId &&
-    current.actor === request.actorMembershipId && current.plan.conversation.workspaceId === request.workspaceId;
+      request.submissionId !== record.submissionId) return;
+  const current = live(stores, record, view);
+  if (current?.funding.comparison === record.funding) return current;
 }
 
 export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart): EarlyReference | null {
@@ -302,14 +210,16 @@ export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | 
         JSON.stringify({ ...prior, ordinary: true }), input.turnJobId);
       return early;
     }
-    const current = live(stores, env, input);
+    const current = live(stores, input);
     if (!current || current.job.attempts !== 1 || current.job.dispatchReceipt || current.plan.mcpConnections.length) return null;
     const bounds = engineBounds(current.job.dispatchStartedAt!);
     if (bounds.attachBy <= now || early.attachBy !== bounds.attachBy || early.expiresAt !== bounds.expiresAt) return null;
     const request = engineAuthorityRequest(input, current.plan, current.actor);
-    if (checkLiveEngineAuthority(stores, { request }) !== 'allowed') return null;
+    if (checkLiveEngineAuthority(stores, {
+      request, plan: current.plan, earlyFunding: current.funding, incarnation: current.job.assignment.agent.credentialIncarnation,
+    }, env) !== 'allowed') return null;
     const { turnJobId, instanceId, submissionId } = input;
-    const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, funding: current.funding };
+    const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, funding: current.funding.comparison };
     const prior = current.job.earlyEngine;
     if (prior) return isDeepStrictEqual(prior, record) ? prior.early : null;
     const update = db.run('UPDATE turn_jobs SET early_engine_json = ? WHERE id = ? AND early_engine_json IS NULL',

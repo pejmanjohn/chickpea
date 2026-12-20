@@ -8,7 +8,7 @@ import { fixture } from './helpers/engine-occurrence.ts';
 
 for (const [change, decision] of [
   ['membership', 'member_inactive'], ['overlay', 'member_inactive'], ['binding', 'member_inactive'],
-  ['memory', 'memory_changed'], ['agent', 'agent_changed'], ['funding', 'agent_changed'], ['MCP', 'connection_changed'],
+  ['memory', 'allowed'], ['agent', 'allowed'], ['MCP', 'allowed'],
 ] as const) {
   test('Slack and occurrence authority both observe a changed ' + change, async t => {
     const { stores, slack, subject, db, env, payer, account, agent } = await fixture(t);
@@ -26,7 +26,6 @@ for (const [change, decision] of [
       case 'binding': t.mock.method(stores.identity, 'resolveSlackIdentity', () => undefined); break;
       case 'memory': stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'New' }, 'system'); break;
       case 'agent': stores.config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system'); break;
-      case 'funding': stores.config.suspendAgentFunding(agent.id, 'other_editor'); break;
       case 'MCP': stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system'); break;
     }
     check(decision);
@@ -112,42 +111,33 @@ test('winning prepare owns one private job through reattachment and bounds it by
   assert.equal(execution?.firstJobId, first.firstJobId);
 });
 
-test('the same payer edits bridge the frozen revision for Slack and occurrence authority only with matching receipts', async t => {
-  const { agent, stores, subject, env, payer, slack } = await fixture(t);
-  const { executionReply, lookupOccurrenceExecution } = await import('../src/routines/engine-execution.ts');
-  const { instanceId, submissionId } = subject;
-  const execution = await lookupOccurrenceExecution({
-    async routinesExecute(input: RoutineRpcRequest) {
-      assert.ok(input.kind === 'engine_execution');
-      return { ok: true, value: executionReply(stores.routines, input) };
-    },
-    async engineAuthority(input: typeof subject) {
-      return { ok: true, value: { kind: 'occurrence', v: 1, decision: checkEngineAuthority(stores, input, env) } };
-    },
-  } as unknown as TagStateRpc, instanceId, submissionId);
-  assert.ok(execution);
-  const editor = { kind: 'creator' as const, membershipId: payer };
-  const first = stores.config.updateAgent(agent.id, { instructions: 'First' }, agent.revision, editor);
-  const second = stores.config.updateAgent(agent.id, { instructions: 'Second' }, first.revision, editor);
-  const receipt = (expectedRevision: number, actorMembershipId = payer) => ({
-    actorMembershipId, status: 'completed',
-    operations: [{ itemId: 'edit', kind: 'update_agent', agentId: agent.id, expectedRevision }],
-    result: { outcomes: [{ itemId: 'edit', disposition: 'applied',
-      changed: [{ kind: 'agent', id: agent.id, revision: expectedRevision + 1 }] }] },
-  });
-  const records = new Map([
-    ['first', receipt(agent.revision)], ['second', receipt(first.revision)], ['foreign', receipt(agent.revision, 'other')],
-  ]);
-  t.mock.method(stores.management, 'getRequest', (id: string) => records.get(id));
-  const check = async (expected: string, editOperationIds?: string[]) => {
-    assert.equal(checkEngineAuthority(stores, editOperationIds ? { ...slack, editOperationIds } : slack, env), expected);
-    assert.equal(await execution.check(undefined, editOperationIds), expected);
-  };
-  await check('agent_changed');
-  await check('agent_changed', ['foreign', 'second']);
-  await check('agent_changed', ['second', 'first']);
-  await check('allowed', ['first', 'second']);
-  await check('agent_changed');
-  stores.config.updateAgent(agent.id, { instructions: 'Separate edit' }, second.revision, editor);
-  await check('agent_changed', ['first', 'second']);
-});
+for (const engine of ['claude-code', 'codex'] as const) {
+  for (const change of ['clear', 'repin', 'owner', 'incarnation', 'route', 'inactive', 'delete'] as const) {
+    test(engine + ' — a teammate edit preserves both frozen plans until the payer changes — ' + change, async t => {
+      const { agent, db, stores, subject, env, slack, payer, account } = await fixture(t, true, engine);
+      stores.config.updateAgent(agent.id, {}, agent.revision, { kind: 'member', membershipId: 'other' });
+      const decide = () => [slack, subject].map(input => checkEngineAuthority(stores, input, env));
+      assert.deepEqual(decide(), ['allowed', 'allowed']);
+      for (const wrong of [{ actorMembershipId: 'other' }, { workspaceId: 'other' }, { agentId: 'other' }]) {
+        assert.notEqual(checkEngineAuthority(stores, { ...slack, ...wrong }, env), 'allowed');
+      }
+      switch (change) {
+        case 'clear': db.run('DELETE FROM config_agent_funding WHERE agent_id = ?', agent.id); break;
+        case 'repin':
+          db.run("UPDATE config_agent_funding SET model_pin = ? WHERE agent_id = ?",
+            engine === 'codex' ? 'openai/gpt-6.1-sol' : 'anthropic/claude-opus-4-6', agent.id);
+          break;
+        case 'owner': db.run("UPDATE config_agent_funding SET owner_membership_id = 'other'"); break;
+        case 'incarnation': db.run("UPDATE config_agents SET credential_incarnation = ? WHERE id = ?",
+          'agent_' + '0'.repeat(32), agent.id); break;
+        case 'route': env.CHICKPEA_NATIVE_ENGINES = '[]'; break;
+        case 'inactive': db.run("UPDATE identity_memberships SET status = 'removed' WHERE membership_id = ?", payer); break;
+        case 'delete':
+          stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
+          assert.ok(stores.config.deleteAgent(agent.id));
+          break;
+      }
+      for (const result of decide()) assert.notEqual(result, 'allowed');
+    });
+  }
+}

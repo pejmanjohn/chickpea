@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import timers from 'node:timers/promises';
 import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 
-import { SlackHarnessTurn, slackHarnessPrompt, slackMemoryCurrent, type CompletedSlackTool, type SlackHarnessLink } from '../src/agents/slack-harness.ts';
+import { SlackHarnessTurn, slackHarnessPrompt, type CompletedSlackTool, type SlackHarnessLink } from '../src/agents/slack-harness.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { promptMemoryText } from '../src/slack/web-client-context.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
@@ -284,7 +284,7 @@ test('a hundred pieces per second need four prefix checks and a separate immedia
   const run = await streamingTurn([...Array.from({ length: 100 }, (_, i) => () => {
     t.mock.timers.tick(10);
     return piece(i + 1);
-  }), answer], async (_, phase) => {
+  }), answer], async (phase) => {
     if (phase === 'prefix' || phase === 'answer') checks.push(Date.now());
     return true;
   });
@@ -299,7 +299,7 @@ test('revocation during a held poll suppresses the pending prefix at the next wi
   const checks: number[] = [];
   const parts: string[] = [];
   const polling = Promise.withResolvers<void>();
-  const run = await streamingTurn([piece(1), () => { polling.resolve(); return piece(2); }, pending.promise], async (_, phase) => {
+  const run = await streamingTurn([piece(1), () => { polling.resolve(); return piece(2); }, pending.promise], async (phase) => {
     if (phase === 'prefix') checks.push(Date.now());
     return Date.now() < 1080;
   });
@@ -320,7 +320,7 @@ test('Stop during a batch authorization suppresses all held text', async t => {
   const run = await streamingTurn([piece(1), piece(2), () => {
     t.mock.timers.tick(250);
     return piece(3);
-  }], async (_, phase) => {
+  }], async (phase) => {
     if (phase === 'prefix' && Date.now() >= 1250) abort.abort();
     return true;
   });
@@ -414,8 +414,8 @@ async function replacingSave(posts: number) {
     request(block),
   ];
   const progress: LinkProgress[] = [];
-  let current = { agentId: 'a', revision: 0, body: previous };
-  const setup = harness(progress, async (saved) => saved ? saved.body === current.body : current.revision === 0, undefined, 'mounted');
+  const current = { agentId: 'a', revision: 0, body: previous };
+  const setup = harness(progress, async phase => { assert.equal(typeof phase, 'string'); return true; }, undefined, 'mounted');
   const step = () => setup.turn.step(messages, signal);
   const management = (value: unknown) => JSON.stringify(JSON.stringify({ ok: true, result: value }));
   const receipt = management({ operationId: 'op', status: 'completed', outcomes: [{
@@ -434,7 +434,6 @@ async function replacingSave(posts: number) {
   await finish('inspect_memory', 'inspect', { agentId: 'a' }, management(current));
   const args = { expectedRevision: 0, body: 'New note.' };
   await finish('update_agent_memory', 'save', args, receipt);
-  current = { agentId: 'a', revision: 1, body: args.body };
   seq = 0;
   return {
     ...setup, args,
@@ -446,11 +445,6 @@ async function replacingSave(posts: number) {
     answer() {
       progress.push({ kind: 'model', seq: ++seq }, { kind: 'answer', text: 'Saved.' });
       return step();
-    },
-    async saveAgain() {
-      const body = 'Another note.';
-      await finish('update_agent_memory', 'again', { expectedRevision: 0, body }, receipt);
-      current = { ...current, body };
     },
   };
 }
@@ -477,14 +471,6 @@ test('replacing memory restores earlier posts, failures and inspections without 
   await turn.close();
 });
 
-test('a withheld inspection cannot certify another save in the same turn', async () => {
-  const { turn, restores, saveAgain, answer } = await replacingSave(0);
-  await saveAgain();
-  assert.equal(restores[0]![0]!.output, withheld);
-  await assert.rejects(answer(), /access ended/);
-  await turn.close();
-});
-
 test('the replacement history retains a 65th call including the save', async () => {
   const full = await replacingSave(62);
   await full.answer();
@@ -496,10 +482,10 @@ test('the replacement history retains a 65th call including the save', async () 
   await overflow.turn.close();
 });
 
-test('only the inspected Agent and a matching applied save can advance the admitted memory revision', async () => {
-  for (const mode of ['saved', 'replace', 'changed', 'other body', 'other Agent', 'wrong revision', 'conflict', 'malformed', 'other tool']) {
+test('only a matching applied save replaces the prompt, without sending the body to authority', async () => {
+  for (const mode of ['saved', 'replace', 'other Agent', 'wrong revision', 'conflict', 'malformed', 'other tool']) {
     const own = { agentId: 'a', revision: 1, body: 'Keep the note.' };
-    let current = { agentId: 'a', revision: 0, body: mode === 'replace' ? 'Old note.' : '' };
+    const current = { agentId: 'a', revision: 0, body: mode === 'saved' ? '' : 'Old note.' };
     const block = agentMemoryPromptBlock(current.body);
     const original = block ? request(promptMemoryText(block).replaceAll('<', '&lt;').replaceAll('>', '&gt;')) : question;
     const inspect = mode === 'other tool' ? 'lookup' : 'inspect_memory';
@@ -510,7 +496,7 @@ test('only the inspected Agent and a matching applied save can advance the admit
       { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: inspect, callId: 'read', args: inspectArgs },
       { kind: 'model', seq: 3 }, { kind: 'read', seq: 4, name: write, callId: 'save', args: saveArgs },
       { kind: 'model', seq: mode === 'replace' ? 1 : 5 }, { kind: 'answer', text: 'Saved.' },
-    ], async (saved) => slackMemoryCurrent(1, current, saved), undefined, 'mounted');
+    ], async phase => { assert.equal(typeof phase, 'string'); return true; }, undefined, 'mounted');
     const messages: Message[] = [{ ...system, toolsAdded: [inspect, write].map((name) => ({ ...tool, name })) }, original];
     const finish = (name: string, id: string, args: typeof inspectArgs | typeof saveArgs, value: unknown) => {
       const text = value === null ? 'invalid' : JSON.stringify(JSON.stringify({ ok: true, result: value }));
@@ -520,7 +506,6 @@ test('only the inspected Agent and a matching applied save can advance the admit
     await turn.step(messages, signal);
     finish(inspect, 'read', inspectArgs, current);
     await turn.step(messages, signal);
-    current = mode === 'changed' ? { ...own, revision: 2 } : mode === 'other body' ? { ...own, body: 'Other.' } : own;
     finish(write, 'save', saveArgs, mode === 'malformed' ? null : {
       operationId: 'operation', status: 'completed', outcomes: [{
         operationKind: write, disposition: mode === 'conflict' ? 'conflict' : 'applied',
@@ -539,11 +524,11 @@ test('only the inspected Agent and a matching applied save can advance the admit
       await turn.close();
       continue;
     }
-    if (mode === 'saved') assert.deepEqual(await next, { kind: 'answer', text: 'Saved.' });
-    else await assert.rejects(next, /access ended/);
+    assert.deepEqual(await next, { kind: 'answer', text: 'Saved.' });
+    assert.deepEqual(restores, []);
     await turn.close();
     assert.deepEqual(sent.slice(4).map(({ kind }) => kind),
-      mode === 'saved' ? ['result', 'permit', 'erase'] : ['stop', 'erase']);
+      ['result', 'permit', 'erase']);
   }
 });
 
@@ -864,7 +849,7 @@ test('host spends its first check on a whole word, before answer authorization, 
     { kind: 'model', seq: 1 },
     ...['B', 'Blu', 'Blue '].map(text => ({ kind: 'running' as const, prefix: { seq: 1, text } })),
     { kind: 'answer', text: 'Blue sky.' },
-  ], async (_, phase) => {
+  ], async (phase) => {
     checks.push(phase);
     if (phase === 'answer') { word.resolve(); return finish.promise; }
     return true;
@@ -888,7 +873,7 @@ for (const mode of ['disabled', 'refused', 'stop', 'foreign', 'mismatch', 'dupli
       { kind: 'running', prefix: { seq: mode === 'foreign' ? 2 : 1, text: 'Blue ' } },
       ...(mode === 'duplicate permit' ? [{ kind: 'model' as const, seq: 2 }] : []),
       { kind: 'answer', text: 'Red sky.' },
-    ], async (_, phase) => {
+    ], async (phase) => {
       if (phase !== 'prefix') return true;
       if (mode === 'stop') abort.abort();
       return mode !== 'refused';
@@ -948,7 +933,7 @@ test('file repair disables host snapshots on both the inline start and the expli
 test('a declared prefix still gets checked and delivered if first-word loading fails', async () => {
   const checks: string[] = [];
   const parts: string[] = [];
-  const run = await streamingTurn([piece(1), { kind: 'answer', text: 'xyz' }], async (_, phase) => {
+  const run = await streamingTurn([piece(1), { kind: 'answer', text: 'xyz' }], async (phase) => {
     checks.push(phase);
     return true;
   });
@@ -1009,7 +994,7 @@ test('a bound host prefix waits for the hold and live authority, then checks suf
       () => { t.mock.timers.tick(249); return hostPrefix(paragraph + 'one '); },
       () => { t.mock.timers.tick(1); return hostPrefix(paragraph + 'one two '); },
       { kind: 'answer', text: paragraph + 'one two three' },
-    ], async (_, phase) => {
+    ], async (phase) => {
       if (phase !== 'prefix') return true;
       checks.push(Date.now());
       checking.resolve();
@@ -1036,7 +1021,7 @@ test('a short host prefix yields to tool work or a final and a checked prefix st
         { kind: 'model', seq: 1 }, hostPrefix('Café '),
         ...(end === 'late tool' ? [hostPrefix(paragraph)] : []),
         end === 'answer' ? { kind: 'answer', text: 'Café noir.' } : read,
-      ], async (_, phase) => { checks.push(phase); return true; }, undefined, undefined, {}, undefined, false, true);
+      ], async (phase) => { checks.push(phase); return true; }, undefined, undefined, {}, undefined, false, true);
       const step = await turn.step([system, question], signal, delta => parts.push(delta));
       assert.deepEqual(parts, end === 'late tool' ? [paragraph] : []);
       assert.equal(checks.includes('prefix'), end === 'late tool');
@@ -1054,7 +1039,7 @@ test('a held host prefix never escapes refusal, Stop or a superseding model requ
       const { turn } = harness([
         { kind: 'model', seq: 1 }, hostPrefix('Café '),
         mode === 'model' ? { kind: 'model', seq: 2 } : hostPrefix(paragraph),
-      ], async (_, phase) => {
+      ], async (phase) => {
         if (phase !== 'prefix') return true;
         checks.push(phase);
         if (mode === 'stop') abort.abort();
@@ -1078,7 +1063,7 @@ test('a pending engine poll still checks a stalled host batch at its deadline', 
     const emitted: string[] = [];
     const { turn } = harness([
       { kind: 'model', seq: 1 }, () => { polling.resolve(); return hostPrefix('Café '); }, poll.promise,
-    ], async (_, phase) => {
+    ], async (phase) => {
       if (phase === 'prefix') checks.push(Date.now());
       return true;
     }, undefined, undefined, {}, undefined, false, true);
@@ -1111,7 +1096,7 @@ test('a native preamble delays the next step until the writer can flush, even du
         polling.resolve();
         return { kind: 'running', prefix: { seq: 3, text: paragraph } };
       }, poll.promise,
-    ], async (_, phase) => {
+    ], async (phase) => {
       if (phase === 'prefix') checks.push(Date.now());
       return true;
     }, undefined, undefined, {}, undefined, false, true);
