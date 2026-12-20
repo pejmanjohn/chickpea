@@ -1,0 +1,183 @@
+import type { Message, ToolCall, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai';
+import { agentMemoryPromptBlock } from '../memory/runtime.ts';
+import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
+import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { pins } from '../sandbox/native/engine-routes.ts';
+import { claudeHistory, codexHistory, type HistoryItem, type ThreadHistory } from '../sandbox/native/thread-history.ts';
+import {
+  MAX_ENGINE_MESSAGES_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_CODEX_TEXT_BYTES, MAX_CLAUDE_PICTURE_HISTORY_BYTES,
+  type LinkRequest,
+} from '../sandbox/native/practice-worker.ts';
+import { promptMemoryText } from '../slack/web-client-context.ts';
+import type { CompletedSlackTool } from './slack-harness.ts';
+import type { RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
+
+type Replay = { completed: CompletedSlackTool[]; fileCheck: RestoredFileCheck | undefined };
+type Start = Extract<LinkRequest['command'], { kind: 'start' }>['turn'];
+type Exchange = { items: HistoryItem[]; outputTokens: number };
+
+const unescape = (text: string) => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+
+function userText(message: UserMessage) {
+  return typeof message.content === 'string' ? message.content :
+    message.content.length === 1 && message.content[0]?.type === 'text' ? message.content[0].text : '';
+}
+
+// Read the host's exact frame only to *remove* earlier copies. A quoted
+// frame cannot supply memory. The only current block is in the new request.
+const [before, after] = promptMemoryText(agentMemoryPromptBlock('\0')!).split('\0');
+function memory(text: string) {
+  const body = unescape(text.slice(text.indexOf('>') + 1));
+  const start = body.indexOf(before!);
+  if (start < 0) return '';
+  const offset = start + before!.length;
+  const end = body.indexOf(after!, offset);
+  return end < 0 ? '' : body.slice(offset, end);
+}
+
+// Only the host-owned attribute contains the person's words without the old
+// prompt, memory, manifests, policy or instructions. Never parse quoted rows as signals.
+function userData(text: string): HistoryItem | undefined {
+  const summary = /^<compaction type="context_summary">\n([^<>]*)\n<\/compaction>$/.exec(text);
+  if (summary) return { role: 'summary', text: unescape(summary[1]!) };
+  if (!text.startsWith('<slack_message ')) return;
+  const request = parseModelVisibleCurrentRequestEnvelope(text);
+  if (!request) return;
+  const header = text.slice(0, text.indexOf('>'));
+  const words = / requesterText="([^"]*)"/.exec(header)?.[1];
+  const speaker = `<@${request.slackActorId}> at ${request.slackMessageTs}`;
+  return { role: 'user', text: words ? speaker + ': ' + unescape(words.replaceAll('&quot;', '"')) : speaker };
+}
+
+// These surfaces can include earlier memory, undo diffs or connection
+// setup material, even when the operation failed.
+const privateCalls = new Set([
+  'inspect_memory', 'update_agent_memory', 'inspect_workspace', 'apply_workspace_changes', 'propose_workspace_changes',
+  'undo_workspace_change', 'get_operation', 'export_workspace_recipe', 'preview_workspace_recipe',
+  'prepare_connector_setup', 'inspect_connection', 'save_connection_key', 'try_connection',
+]);
+
+function historicalCall(call: ToolCall, result: ToolResultMessage) {
+  const { name } = call;
+  if (privateCalls.has(name)) {
+    return { name, args: {}, output: 'Earlier arguments and output withheld.', error: result.isError };
+  }
+  const output = result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n').toWellFormed();
+  return { name, args: call.arguments, output: output || (result.content.some(p => p.type === 'image') ? '(picture omitted)' : ''), error: result.isError };
+}
+
+function activeExchanges(messages: Message[], end: number) {
+  const exchanges: Exchange[] = [];
+  const blocks = new Set<string>();
+  let exchange: Exchange | undefined;
+  for (let index = 0; index < end; index++) {
+    const message = messages[index]!;
+    if (message.role === 'user') {
+      if (isCurrentRequestContinuationMarker(message)) continue;
+      const text = userText(message);
+      const item = userData(text);
+      if (item?.role === 'summary') {
+        exchanges.length = 0;
+        blocks.clear();
+      } else if (item) {
+        const block = memory(text);
+        if (block) blocks.add(block);
+      }
+      if (item) {
+        exchange = { items: [item], outputTokens: 0 };
+        exchanges.push(exchange);
+      }
+      continue;
+    }
+    if (message.role !== 'assistant' || message.stopReason === 'error' || message.stopReason === 'aborted') continue;
+    const calls = message.content.filter(part => part.type === 'toolCall');
+    const batch = [];
+    for (const [i, call] of calls.entries()) {
+      const result = messages[index + 1 + i];
+      if (index + 1 + i >= end || result?.role !== 'toolResult' || result.toolCallId !== call.id || result.toolName !== call.name) break;
+      batch.push(historicalCall(call, result));
+    }
+    if (batch.length !== calls.length) continue;
+    const text = message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
+    if (!text && !batch.length) continue;
+    if (!exchange) {
+      exchange = { items: [], outputTokens: 0 };
+      exchanges.push(exchange);
+    }
+    if (text) exchange.items.push({ role: 'assistant', text });
+    if (batch.length) exchange.items.push({ role: 'tools', calls: batch });
+    exchange.outputTokens += message.usage.output;
+    index += batch.length;
+  }
+  return { exchanges, blocks };
+}
+
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+// The CLI adds its own catalog wrappers, identifiers and environment.
+// Reserve these separately from the UTF-8 link and model window.
+function fitHistory(exchanges: Exchange[], job: LinkRequest['job'], turn: Start,
+  restored?: Replay): ThreadHistory | undefined {
+  if (!exchanges.length) return;
+  const codex = job.harness === 'codex';
+  const model = resolveActiveCatalogRoute(job.model, pins[codex ? 'codex' : 'claude-code'].lane)?.model;
+  const window = model?.contextWindow ?? 200_000;
+  const output = turn.maxOutputTokens ?? model?.maxTokens ?? 32_000;
+  const replay = restored ? bytes(restored.completed) : 0;
+  const fixed = bytes(turn) + 16_384 + turn.reads.length * 128 + replay +
+    (restored ? bytes(restored.fileCheck ?? {}) + restored.completed.length * 256 : 0);
+  // Codex counts image bytes separately. Keep room for the rest of the
+  // current job. Claude shares its allowance between pictures and results.
+  const wire = codex ? MAX_CODEX_TEXT_BYTES - Math.max(0, MAX_ENGINE_HISTORY_BYTES - replay)
+    : MAX_ENGINE_MESSAGES_BYTES - MAX_CLAUDE_PICTURE_HISTORY_BYTES;
+  let room = Math.min(wire, MAX_ENGINE_LINK_BYTES) - fixed;
+  let tokens = Math.floor(window * (codex ? 0.9 : 1)) - output - Math.ceil(fixed / 3);
+  let omitted = exchanges.length;
+  for (; omitted > 0; omitted--) {
+    const exchange = exchanges[omitted - 1]!;
+    const { items } = exchange;
+    if (bytes(items) > room) break;
+    const piece = { items, omitted: 0 };
+    const encoded = codex ? codexHistory(piece, new Set()) : undefined;
+    const size = encoded ? bytes(encoded) + 80 * encoded.length : bytes(claudeHistory(piece));
+    room -= size;
+    tokens -= Math.max(exchange.outputTokens, Math.ceil(size / 3));
+    if (room < 0 || tokens < 0) break;
+  }
+  return { omitted, items: exchanges.slice(omitted).flatMap(exchange => exchange.items) };
+}
+
+export type ActiveHistory = ReturnType<typeof activeHistory>;
+
+export function activeHistory(messages: Message[], end: number) {
+  const { exchanges, blocks } = activeExchanges(messages, end);
+  let omitted = 0;
+  function withdraw(previous: string, current: string) {
+    if (previous === current) return;
+    const removed = previous.split('\n').map(s => s.trim()).filter(s => s && !current.includes(s))
+      .map(s => JSON.stringify(s).slice(1, -1));
+    const last = exchanges.findLastIndex(exchange => {
+      const data = JSON.stringify(exchange.items);
+      return removed.some(s => data.includes(s));
+    });
+    if (last >= 0) {
+      exchanges.splice(0, last + 1);
+      omitted += last + 1;
+    }
+  }
+  const trigger = messages[end];
+  const current = trigger?.role === 'user' ? memory(userText(trigger)) : '';
+  for (const block of blocks) withdraw(block, current);
+  return {
+    withdraw,
+    fit(job: LinkRequest['job'], turn: Start, restored?: Replay) {
+      const history = fitHistory(exchanges, job, turn, restored);
+      if (!history) return omitted ? { omitted, items: [] } : undefined;
+      if (history.omitted) {
+        exchanges.splice(0, history.omitted);
+        omitted += history.omitted;
+      }
+      return { ...history, omitted };
+    },
+  };
+}

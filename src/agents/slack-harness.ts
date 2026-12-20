@@ -57,6 +57,7 @@ export interface SlackSubmission {
   settings?: Pick<Extract<Command, { kind: 'start' }>['turn'], 'effort' | 'maxOutputTokens'>;
   prompt?(messages: Message[]): ReturnType<typeof slackHarnessPrompt>;
   shadow?: unknown;
+  history?: boolean;
   hostRelease?(): AnswerReleaseSetting | false;
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
@@ -76,6 +77,7 @@ export interface SlackSubmission {
 interface Session {
   link: SlackHarnessLink;
   prompt: string;
+  history?: import('./engine-history.ts').ActiveHistory;
   bindings: ReturnType<typeof bindTools>;
   completed: CompletedSlackTool[];
   completedBytes: number;
@@ -221,7 +223,7 @@ function text(content: string | { type: string; text?: string }[]) {
 }
 
 /** runTurn supplies bounded visible history. Keep only this job's Slack signals, including late corrections. */
-export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
+export function slackHarnessPrompt(messages: Message[], turnJobId: string, boundary?: (index: number) => void) {
   const signals: string[] = [];
   let attachment: CurrentRequestEnvelope | undefined;
   let check: { message: string; request: CurrentRequestEnvelope } | undefined;
@@ -248,6 +250,7 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
     if (check && !signals.length && !isDeepStrictEqual(check.request, request)) throw new Error('Mismatched Slack file check.');
     attachment = file ? request : undefined;
     signals.push(message);
+    boundary?.(i);
   }
   if (!signals.length || attachment) throw new Error('Expected the current Slack turn.');
   return {
@@ -281,7 +284,9 @@ export class SlackHarnessTurn {
   }
 
   private async start(messages: Message[], signal: AbortSignal): Promise<StepCommand> {
-    const prompt = (this.submission.prompt ?? slackHarnessPrompt)(messages, this.submission.turnJobId);
+    let boundary = 0;
+    const prompt = this.submission.prompt?.(messages) ??
+      slackHarnessPrompt(messages, this.submission.turnJobId, index => { boundary = index; });
     // Flue appends this environment line from its own clock. Pin only that line
     // on the first native submission to the instant staged with the delivery.
     const staged = this.submission.shadow;
@@ -326,7 +331,20 @@ export class SlackHarnessTurn {
       Promise.resolve().then(() => bindings ?? bindTools(messages, this.submission)),
     ]);
     session.bindings = projected;
-    return { kind: 'start', turn: { ...prompt, ...this.submission.settings, reads: projected.reads, exactReadHistory: true } };
+    if (boundary && this.submission.history) {
+      const { activeHistory } = await import('./engine-history.ts');
+      session.history = activeHistory(messages, boundary);
+    }
+    return this.project(session, { ...prompt, ...this.submission.settings, reads: projected.reads, exactReadHistory: true });
+  }
+
+  private project(session: Session, turn: Extract<Command, { kind: 'start' }>['turn'],
+    restored?: { completed: CompletedSlackTool[]; fileCheck: RestoredFileCheck | undefined }): StepCommand {
+    if (session.history) {
+      const history = session.history.fit(session.link.job, turn, restored);
+      if (history) turn.history = history;
+    }
+    return { kind: 'start', turn };
   }
 
   get pictureReceiver() {
@@ -390,6 +408,7 @@ export class SlackHarnessTurn {
         const parts = session.prompt.split(old);
         if (!old || parts.length !== 2) throw new Error('Cannot isolate the old Slack memory.');
         session.replacementMessage = parts.join(memoryInSignal(save.body));
+        session.history?.withdraw(save.previous, save.body);
         session.completed = session.completed.map(withholdCall);
         session.compacted = session.completed.length;
         session.completedBytes = session.completed.reduce((bytes, item) => bytes + Buffer.byteLength(JSON.stringify(item)), 0);
@@ -443,8 +462,10 @@ export class SlackHarnessTurn {
     await this.authorize(this.session, signal, 'start');
     const omitted = session.completed.length - completed.length;
     const notice = omitted ? `\n\n${omitted} earlier tool calls omitted. Do not repeat completed actions.` : '';
-    return { kind: 'start', turn: { ...this.submission.settings, instructions: getCurrentSystemPrompt(messages), message: (session.replacementMessage ?? session.prompt) + notice,
-      reads: bindings.reads, exactReadHistory: true } };
+    return this.project(this.session, {
+      ...this.submission.settings, instructions: getCurrentSystemPrompt(messages),
+      message: (session.replacementMessage ?? session.prompt) + notice, reads: bindings.reads, exactReadHistory: true,
+    }, { completed, fileCheck });
   }
 
   async step(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<SlackHarnessStep> {
