@@ -203,10 +203,12 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
   const logs = t.mock.method(console, 'info', () => {});
   const signals = t.mock.method(process, 'kill');
   const modes = {
-    success: 'ok', denied: 'invalid', abort: 'stopped', timeout: 'timeout', excess: 'invalid',
-    death: 'signal', malformed: 'invalid', wrong: 'invalid', nonzero: 'invalid', blank: 'blank',
-    trap: 'refused_call', range: 'refused_call', short: 'refused_call',
+    success: 'ok', denied: 'unproven', abort: 'stopped', timeout: 'timeout', excess: 'invalid',
+    death: 'signal', malformed: 'bad_output', wrong: 'invalid', nonzero: 'invalid', blank: 'blank',
+    trap: 'refused_call', range: 'refused_call', short: 'refused_call', flood: 'refused_call',
+    reported: 'invalid', memory: 'no_memory', setup: 'no_ready',
   };
+  const codes: Record<string, number> = { nonzero: 1, setup: 13, blank: 78, memory: 79 };
   for (const [mode, outcome] of Object.entries(modes)) {
     let pid = 0, proved = false, early = false;
     const controller = new AbortController();
@@ -220,12 +222,21 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
       const child = spawn(process.execPath, ['-e', `
         const fs = require('node:fs');
         const mode = process.argv[1];
+        if (mode === 'setup') process.exit(13);
         fs.writeSync(3, mode === 'wrong' ? 'X' : 'R');
         process.stdin.resume();
         process.stdin.on('end', () => {
           if (mode === 'timeout' || mode === 'abort') return setInterval(() => {}, 1000);
           if (mode === 'death') return process.kill(process.pid, 'SIGKILL');
           if (mode === 'blank') return process.exit(78);
+          if (mode === 'memory') return process.exit(79);
+          if (mode === 'reported') fs.writeSync(3, Buffer.from([42, 1, 0, 0]));
+          if (mode === 'flood') {
+            const report = Buffer.alloc(64);
+            report.writeUInt32LE(4095);
+            fs.writeSync(3, report);
+            return process.exit(77);
+          }
           if (['trap', 'range', 'short'].includes(mode)) {
             fs.writeSync(3, Buffer.from([42, mode === 'range' ? 16 : 1]));
             if (mode !== 'short') fs.writeSync(3, Buffer.alloc(2));
@@ -250,7 +261,7 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
       proved = true;
     }, mode === 'timeout' ? 500 : 3000);
     assert.equal(early, false);
-    assert.equal(proved, mode !== 'wrong' && mode !== 'denied');
+    assert.equal(proved, !['wrong', 'denied', 'setup'].includes(mode));
     if (mode === 'success') assert.deepEqual(Uint8Array.from(result!), jpeg);
     else assert.equal(result, undefined, mode);
     if (['timeout', 'abort', 'excess'].includes(mode)) {
@@ -262,8 +273,9 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
     assert.ok(Number.isSafeInteger(line.ms) && line.ms >= 0);
     assert.ok(Number.isSafeInteger(line.bytes) && line.bytes >= 0);
     if (result) assert.equal(line.bytes, jpeg.length);
+    const code = outcome === 'refused_call' ? 77 : codes[mode];
     assert.deepEqual(line, { event: 'chickpea.native_engine.page_render', outcome, ms: line.ms, bytes: line.bytes,
-      ...(mode === 'trap' ? { nr: 298 } : {}) }, mode);
+      ...(code ? { code } : {}), ...(mode === 'trap' ? { nr: 298 } : mode === 'flood' ? { nr: 4095 } : {}) }, mode);
   }
 });
 

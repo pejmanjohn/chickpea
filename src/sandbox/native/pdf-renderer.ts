@@ -8,7 +8,8 @@ import { MAX_ENGINE_IMAGE_BYTES } from './practice-worker.ts';
 
 const filters = (status: string) => Number(/^Seccomp_filters:\s+(\d+)$/m.exec(status)?.[1]);
 // The container runtime may already have installed a filter on the daemon.
-const inherited = process.platform === 'linux' ? filters(readFileSync('/proc/self/status', 'utf8')) : NaN;
+const prove = (pid: number) =>
+  verify(readFileSync('/proc/' + pid + '/status', 'utf8'), filters(readFileSync('/proc/self/status', 'utf8')));
 
 export function verify(status: string, parentFilters: number) {
   checkPrivileges(status, 65534);
@@ -16,15 +17,18 @@ export function verify(status: string, parentFilters: number) {
 }
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
-type Outcome = 'ok' | 'refused_call' | 'blank' | 'timeout' | 'stopped' | 'signal' | 'invalid';
+type Outcome = 'ok' | 'refused_call' | 'blank' | 'no_memory' | 'no_ready' | 'unproven' | 'bad_output' |
+  'timeout' | 'stopped' | 'signal' | 'invalid';
+// Fixed statuses from engine-image/pdf-page.c.
+const EXITS: Partial<Record<number, Outcome>> = { 77: 'refused_call', 78: 'blank', 79: 'no_memory' };
 
 export async function renderPage(pdf: Uint8Array, page: number, pages: number, signal: AbortSignal,
-  launch: Launch = spawn, prove = (pid: number) => verify(readFileSync('/proc/' + pid + '/status', 'utf8'), inherited),
-  timeout = 6_000) {
+  launch: Launch = spawn, proof = prove, timeout = 6_000) {
   const start = performance.now();
   let outcome: Outcome = 'invalid';
   let bytes = 0;
   let nr: number | undefined;
+  let code: number | null = null;
   try {
     if (signal.aborted) { outcome = 'stopped'; return; }
     if (!pagePdf(pdf) || !Number.isSafeInteger(page) || !Number.isSafeInteger(pages) ||
@@ -33,7 +37,7 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
       cwd: '/', env: {}, detached: true, stdio: ['pipe', 'pipe', 'ignore', 'pipe'],
     });
     const { stdin, stdout } = child;
-    const proof = child.stdio[3] as Readable | null;
+    const ready = child.stdio[3] as Readable | null;
     const chunks: Buffer[] = [];
     let verified = false;
     let reported = false;
@@ -41,7 +45,7 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
     const stop = () => {
       if (failed) return;
       failed = true;
-      proof?.destroy();
+      ready?.destroy();
       if (child.pid && child.exitCode === null && child.signalCode === null) {
         try { process.kill(-child.pid, 'SIGKILL'); }
         catch { child.kill('SIGKILL'); }
@@ -52,31 +56,34 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
     const timer = setTimeout(() => { if (!failed) outcome = 'timeout'; stop(); }, timeout);
     signal.addEventListener('abort', cancel, { once: true });
     try {
-      for (const pipe of [child, stdin, stdout, proof]) pipe?.on('error', stop);
-      if (!stdin || !stdout || !proof) {
+      for (const pipe of [child, stdin, stdout, ready]) pipe?.on('error', stop);
+      if (!stdin || !stdout || !ready) {
         stop();
         await closed;
         return;
       }
-      proof.on('readable', () => {
+      ready.on('readable', () => {
         if (failed) return;
         if (!verified) {
-          const ready = proof.read(1) as Buffer | null;
-          if (!ready) return;
-          if (!child.pid || ready[0] !== 82) return stop();
+          const byte = ready.read(1) as Buffer | null;
+          if (!byte) return;
+          if (!child.pid || byte[0] !== 82) return stop();
           try {
-            prove(child.pid);
+            proof(child.pid);
             verified = true;
             stdin.end(pdf);
-          } catch { return stop(); }
+          } catch {
+            outcome = 'unproven';
+            return stop();
+          }
         }
         // After readiness the only valid payload is SIGSYS's little-endian syscall number.
         if (reported) return;
-        const word = proof.read(4) as Buffer | null;
+        const word = ready.read(4) as Buffer | null;
         if (word) {
           reported = true;
           if (word.length === 4) nr = word.readUInt32LE();
-          proof.destroy();
+          ready.destroy();
         }
       });
       stdout.on('data', (chunk: Buffer) => {
@@ -84,18 +91,19 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
         if (!verified || failed || bytes > MAX_ENGINE_IMAGE_BYTES) return stop();
         chunks.push(chunk);
       });
-      const code = await closed;
+      code = await closed;
       if (failed || signal.aborted) return;
-      if (code === 77) { outcome = 'refused_call'; return; }
-      if (code === 78) { outcome = 'blank'; return; }
       if (child.signalCode) {
         outcome = ['SIGALRM', 'SIGXCPU'].includes(child.signalCode) ? 'timeout' : 'signal';
         return;
       }
-      if (code !== 0 || !verified || reported) return;
+      if (code !== 0) { outcome = (code !== null && EXITS[code]) || (verified ? 'invalid' : 'no_ready'); return; }
+      if (!verified) { outcome = 'no_ready'; return; }
+      if (reported) return;
       const data = Buffer.concat(chunks, bytes);
       const valid: boolean = pageJpeg(data);
       if (valid) { outcome = 'ok'; return data; }
+      outcome = 'bad_output';
       data.fill(0);
     } finally {
       clearTimeout(timer);
@@ -103,11 +111,13 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
       for (const chunk of chunks) chunk.fill(0);
     }
   } finally {
-    logRender(outcome, Math.round(performance.now() - start), bytes, nr);
+    logRender(outcome, Math.round(performance.now() - start), bytes, code, nr);
   }
 }
 
-function logRender(outcome: Outcome, ms: number, bytes: number, nr?: number) {
+function logRender(outcome: Outcome, ms: number, bytes: number, code: number | null, nr?: number) {
+  const exited = code !== null && Number.isInteger(code) && code > 0 && code <= 255;
   const refused = outcome === 'refused_call' && nr !== undefined && nr <= 4095;
-  console.info(JSON.stringify({ event: 'chickpea.native_engine.page_render', outcome, ms, bytes, ...(refused ? { nr } : {}) }));
+  console.info(JSON.stringify({ event: 'chickpea.native_engine.page_render', outcome, ms, bytes,
+    ...(exited ? { code } : {}), ...(refused ? { nr } : {}) }));
 }
