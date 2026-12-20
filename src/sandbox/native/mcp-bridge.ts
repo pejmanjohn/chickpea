@@ -54,6 +54,7 @@ export async function startMcpBridge(
   }
   // The host binds one pending tool and its continuation permit at a time.
   let tail = Promise.resolve();
+  let pending = false;
   let changed = false;
   let onListed: (() => void) | undefined;
 
@@ -160,8 +161,12 @@ export async function startMcpBridge(
       tail = done.promise;
       try {
         await previous;
-        if (!closing && !res.destroyed) await call(res, rpc.id, callable ? params : undefined);
+        if (!closing && !res.destroyed) {
+          pending = true;
+          await call(res, rpc.id, callable ? params : undefined);
+        }
       } finally {
+        pending = false;
         done.resolve();
       }
       return;
@@ -181,6 +186,7 @@ export async function startMcpBridge(
   let closing: Promise<void> | undefined;
   return {
     url: `http://127.0.0.1:${port}${path}`,
+    get pending() { return pending; },
     // A parked list, even another empty one, cannot confirm this claim.
     async mount(next: PrivateTurn['reads'], ms: number) {
       reads = next;

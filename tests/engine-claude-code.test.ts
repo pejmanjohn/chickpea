@@ -16,6 +16,7 @@ import { WORKSPACE_DIR } from '../src/sandbox/workspace-lifecycle.ts';
 
 import { privatePreview } from './fixtures/engine-media.ts';
 import { setup as setupContainer, turn as engineTurn } from './fixtures/engine-container.ts';
+import { EngineTiming, type EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import { engineHost } from '../src/sandbox/native/engine-host.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
@@ -154,9 +155,10 @@ test('partial text comes only from top-level text deltas', async () => {
   assert.ok(!existsSync(fake.launch.home));
 });
 
-test('Stop during a read kills the whole process group, waits for exit, and erase then removes the home', async () => {
+test('Stop during a read kills the whole process group, waits for exit, and erase then removes the home', async t => {
   using fake = fakeLaunch('stop-mid-read');
-  const { send, until, start } = coordinator(fake.launch);
+  const timing = new EngineTiming();
+  const { send, until, start } = coordinator({ ...fake.launch, timing });
   await start();
   await send({ kind: 'permit', seq: 1 });
   assert.equal((await until('read')).kind, 'read');
@@ -168,6 +170,21 @@ test('Stop during a read kills the whole process group, waits for exit, and eras
   assert.ok(existsSync(fake.launch.home));
   assert.deepEqual(await send({ kind: 'erase' }), { kind: 'erased' });
   assert.ok(!existsSync(fake.launch.home));
+  const outcomes: string[] = [];
+  t.mock.method(console, 'info', (trace: EngineTrace) => {
+    for (const span of trace.spans) if (span.phase === 'exit' || span.phase === 'close') outcomes.push(span.outcome);
+  });
+  const flush = (clock: EngineTiming) => clock.flush('daemon', { turnRef: 'turn_' + 'a'.repeat(24), launchRef: randomUUID() });
+  flush(timing);
+  using failed = fakeLaunch('exit-nonzero');
+  const crash = new EngineTiming();
+  const other = coordinator({ ...failed.launch, timing: crash });
+  await other.start();
+  await other.send({ kind: 'permit', seq: 1 });
+  await other.until('stopped');
+  await other.send({ kind: 'erase' });
+  flush(crash);
+  assert.deepEqual(outcomes, ['refused', 'refused', 'error', 'error']);
 });
 
 for (const mode of ['exit-nonzero', 'is-error']) {
