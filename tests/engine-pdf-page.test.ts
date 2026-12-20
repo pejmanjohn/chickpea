@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { setImmediate as tick } from 'node:timers/promises';
 import { once } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import { JpegEncoder } from 'image-in-browser/lib/src/formats/jpeg-encoder.js';
@@ -182,43 +183,278 @@ test('a keyed binary page needs a live claim and exact boot, generation, page an
   assert.equal(runs, 1);
 });
 
-test('renderer verifies before input, reaps success, abort, timeout, excessive output and death', async t => {
+test('the renderer requires an isolated identity and exactly one new seccomp filter', async () => {
+  const { verify } = await import('../src/sandbox/native/pdf-renderer.ts');
+  const status = ['Uid: 65534 65534 65534 65534', 'Gid: 65534 65534 65534 65534', 'Groups: ', 'NoNewPrivs: 1',
+    ...['Inh', 'Prm', 'Eff', 'Bnd', 'Amb'].map(name => 'Cap' + name + ': 0000000000000000'),
+    'Seccomp: 2', 'Seccomp_filters: 3'].join('\n');
+  verify(status, 2);
+  for (const changed of ['65534', 'CapEff: 0000000000000000', 'Seccomp: 2', 'Seccomp_filters: 3']) {
+    assert.throws(() => verify(status.replace(changed, changed + '1'), 2));
+  }
+  assert.throws(() => verify(status, 3));
+  assert.throws(() => verify(status, 1));
+  assert.throws(() => verify(status.replace('Seccomp_filters: 3', ''), 2));
+});
+
+test('renderer verifies before input, reaps the group and emits only bounded status fields', async t => {
   const { spawn } = await import('node:child_process');
-  for (const mode of ['success', 'denied', 'abort', 'timeout', 'excess', 'death', 'malformed']) {
-    let pid = 0, proved = false;
+  const { renderPage } = await import('../src/sandbox/native/pdf-renderer.ts');
+  const logs = t.mock.method(console, 'info', () => {});
+  const signals = t.mock.method(process, 'kill');
+  const modes = {
+    success: 'ok', denied: 'invalid', abort: 'stopped', timeout: 'timeout', excess: 'invalid',
+    death: 'signal', malformed: 'invalid', wrong: 'invalid', nonzero: 'invalid', blank: 'blank',
+    trap: 'refused_call', range: 'refused_call', short: 'refused_call',
+  };
+  for (const [mode, outcome] of Object.entries(modes)) {
+    let pid = 0, proved = false, early = false;
     const controller = new AbortController();
-    const launch: NonNullable<Parameters<typeof import('../src/sandbox/native/pdf-renderer.ts').renderPage>[4]> = (path, args, options) => {
+    let input: import('node:stream').Writable | null = null;
+    const launch: NonNullable<Parameters<typeof renderPage>[4]> = (path, args, options) => {
       assert.equal(path, '/opt/chickpea/engine/pdf-page');
       assert.deepEqual(args, ['2', '2', String(process.pid)]);
       assert.deepEqual(options.env, {});
+      assert.deepEqual(options.stdio, ['pipe', 'pipe', 'ignore', 'pipe']);
       assert.equal(options.detached, true);
       const child = spawn(process.execPath, ['-e', `
         const fs = require('node:fs');
-        fs.writeSync(3, 'R');
-        fs.closeSync(3);
+        const mode = process.argv[1];
+        fs.writeSync(3, mode === 'wrong' ? 'X' : 'R');
         process.stdin.resume();
         process.stdin.on('end', () => {
-          const mode = process.argv[1];
           if (mode === 'timeout' || mode === 'abort') return setInterval(() => {}, 1000);
           if (mode === 'death') return process.kill(process.pid, 'SIGKILL');
-          if (mode === 'excess') return process.stdout.write(Buffer.alloc(8388609));
+          if (mode === 'blank') return process.exit(78);
+          if (['trap', 'range', 'short'].includes(mode)) {
+            fs.writeSync(3, Buffer.from([42, mode === 'range' ? 16 : 1]));
+            if (mode !== 'short') fs.writeSync(3, Buffer.alloc(2));
+            return process.exit(77);
+          }
+          if (mode === 'excess') {
+            process.stdout.write(Buffer.alloc(8388609));
+            return setInterval(() => {}, 1000);
+          }
+          if (mode === 'nonzero') process.exitCode = 1;
           process.stdout.write(mode === 'malformed' ? 'invalid' : Buffer.from(process.argv[2], 'base64'));
         });`, mode, Buffer.from(jpeg).toString('base64')], options);
       pid = child.pid!;
+      input = child.stdin;
       return child;
     };
-    const f = await active(t, async (bytes, page, count, signal) => {
-      const { renderPage } = await import('../src/sandbox/native/pdf-renderer.ts');
-      return renderPage(bytes, page, count, AbortSignal.any([signal, controller.signal]), launch, () => {
-        proved = true;
-        if (mode === 'denied') throw new Error('proof failed');
-        if (mode === 'abort') setImmediate(() => controller.abort());
-      }, mode === 'timeout' ? 500 : 3000);
-    });
-    const result = await f.link(f.call);
-    assert.ok(proved);
-    assert.equal(result.ok, mode === 'success');
-    if (result.ok) assert.deepEqual(result.jpeg, jpeg);
+    logs.mock.resetCalls();
+    const result = await renderPage(pdf, 2, 2, controller.signal, launch, () => {
+      early = !!input?.writableEnded;
+      if (mode === 'denied') throw new Error('proof failed');
+      if (mode === 'abort') setImmediate(() => controller.abort());
+      proved = true;
+    }, mode === 'timeout' ? 500 : 3000);
+    assert.equal(early, false);
+    assert.equal(proved, mode !== 'wrong' && mode !== 'denied');
+    if (mode === 'success') assert.deepEqual(Uint8Array.from(result!), jpeg);
+    else assert.equal(result, undefined, mode);
+    if (['timeout', 'abort', 'excess'].includes(mode)) {
+      assert.ok(signals.mock.calls.some(({ arguments: [id, sig] }) => id === -pid && sig === 'SIGKILL'));
+    }
     assert.throws(() => process.kill(-pid, 0), { code: 'ESRCH' });
+    assert.equal(logs.mock.callCount(), 1);
+    const line = JSON.parse(String(logs.mock.calls[0]!.arguments[0]));
+    assert.ok(Number.isSafeInteger(line.ms) && line.ms >= 0);
+    assert.ok(Number.isSafeInteger(line.bytes) && line.bytes >= 0);
+    if (result) assert.equal(line.bytes, jpeg.length);
+    assert.deepEqual(line, { event: 'chickpea.native_engine.page_render', outcome, ms: line.ms, bytes: line.bytes,
+      ...(mode === 'trap' ? { nr: 298 } : {}) }, mode);
+  }
+});
+
+async function pendingPage(t: TestContext, render: NonNullable<DaemonOptions['render']>) {
+  const boot = randomUUID(), key = randomUUID(), job = jobFor();
+  const handle = engineDaemon({ key, boot, render, execution: async () => ({
+    ...await execution(),
+    async execute(current, permit) {
+      await permit();
+      const read = () => current.reads[0]!.call({ file: 'file:1', page: 2 });
+      await read();
+      return read();
+    },
+  }) });
+  const post = async (message: object) => {
+    const { body } = await handle({ method: 'POST', path: '/link', key, body: JSON.stringify({ v: ENGINE_DAEMON_PROTOCOL, ...message }) });
+    assert.ok(body?.ok && 'reply' in body);
+    return body.reply;
+  };
+  const prepared = await post({ kind: 'prepare', launch: { placeholder: placeholder({}), maxModelRequests: 8 }, engine: job.harness });
+  const send = (command: object) => post({ kind: 'command', holdMs: 0, request: { job, command } });
+  await post({ kind: 'claim', nonce: (prepared as { nonce: string }).nonce, firstPermit: 1, request: { job, command } });
+  t.after(async () => { await send({ kind: 'stop' }); });
+  const page = (seq: number, bytes = pdf.slice(), id = job.submissionId) => handle({
+    method: 'POST', path: '/page', key, body: [boot, id, 1, seq, 2, 2].join('/'), pdf: bytes,
+  });
+  return { send, page, handle, boot, key, job };
+}
+
+test('the daemon checks the binding before reading the body and clears its copy after rejection', async t => {
+  const { PracticeWorker } = await import('../src/sandbox/native/practice-worker.ts');
+  const claimed = t.mock.method(PracticeWorker.prototype, 'claimPage');
+  const { handle, key, boot, job, page } = await pendingPage(t, async () => pdf.slice());
+  let consumed = false;
+  for (const body of [[boot, randomUUID(), 1, 2, 2, 2], [boot, job.submissionId, 1, 3, 2, 2]]) {
+    const response = await handle({ method: 'POST', key, path: '/page', body: body.join('/'),
+      pdf: async () => { consumed = true; throw new Error('unexpected body read'); } });
+    assert.equal(response.status, 409);
+  }
+  assert.equal(consumed, false);
+  assert.equal(claimed.mock.callCount(), 1);
+  const bytes = pdf.slice();
+  assert.equal((await page(2, bytes)).status, 422);
+  assert.ok(bytes.every(n => n === 0));
+});
+
+test('daemon Stop cannot acknowledge cleanup before the renderer closes', async t => {
+  const closed = Promise.withResolvers<void>();
+  const began = Promise.withResolvers<AbortSignal>();
+  const { send, page } = await pendingPage(t, async (_pdf, _page, _count, signal) => {
+    began.resolve(signal);
+    await closed.promise;
+    return jpeg.slice();
+  });
+  const rendering = page(2);
+  const signal = await began.promise;
+  let done = false;
+  const stop = send({ kind: 'stop' }).then(reply => { done = true; return reply; });
+  await tick();
+  try {
+    assert.ok(signal.aborted);
+    assert.equal(done, false);
+  } finally { closed.resolve(); }
+  assert.equal((await rendering).status, 422);
+  assert.deepEqual((await stop as { progress: object }).progress, { kind: 'stopped' });
+});
+
+test('returning a tool result aborts its page and the next read must wait for close', async t => {
+  const closed = Promise.withResolvers<void>();
+  let active: AbortSignal | undefined;
+  const { send, page } = await pendingPage(t, async (_pdf, _page, _count, signal) => {
+    active = signal;
+    await closed.promise;
+    return jpeg.slice();
+  });
+  const rendering = page(2);
+  await send({ kind: 'result', seq: 2, output: 'cancelled' });
+  await tick();
+  try {
+    assert.ok(active?.aborted);
+    const next = page(3);
+    closed.resolve();
+    assert.equal((await next).status, 409);
+    assert.equal((await rendering).status, 422);
+    assert.equal((await page(3)).status, 200);
+  } finally { closed.resolve(); }
+});
+
+test('companion Stop interrupts a held page fetch before the serial queue advances', async t => {
+  const f = await active(t, async () => jpeg.slice());
+  const started = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  const port = f.container.api.getTcpPort(4319);
+  f.container.api.getTcpPort = () => ({ async fetch(request) {
+    if (!request.url.endsWith('/page')) return port.fetch(request);
+    started.resolve(request.signal);
+    await release.promise;
+    return new Response(null, { status: 422 });
+  } });
+  const rendering = f.link(f.call);
+  const signal = await started.promise;
+  const stop = f.progress(f.call.job, { kind: 'stop' });
+  await tick();
+  const aborted = signal.aborted;
+  release.resolve();
+  await Promise.all([stop, rendering]);
+  assert.ok(aborted);
+});
+
+test('the connection wrapper passes only the PDF member to the current read and no thinking argument', async () => {
+  const boot = randomUUID();
+  const received: unknown[][] = [];
+  const host = engineHost({
+    CHICKPEA_NATIVE_ENGINES: '[]',
+    ENGINE: { idFromName: String, get: () => ({
+      async engineLink(...args: [import('../src/sandbox/native/engine-contract.ts').EngineLinkCall, number?]) {
+        received.push(args);
+        const [call] = args;
+        return call.op === 'render'
+          ? { ok: true, pageBoot: boot, seq: received.length === 2 ? 42 : call.seq, jpeg }
+          : { ok: true, spent: 0, media: true, pageBoot: boot };
+      },
+    }) },
+  }, turn.turnJobId);
+  const link = host.open(turn);
+  await link.exchange({ job: link.job, command: { ...command, turn: { ...command.turn, maxThinkingTokens: 2048 } } });
+  assert.equal(received[0]![1], 2048);
+  const archive = new Uint8Array(pdf.length + 16);
+  archive.set(pdf, 8);
+  const member = archive.subarray(8, -8);
+  assert.ok(link.renderPage);
+  assert.equal(await link.renderPage(2, member, 2, 2), undefined);
+  assert.deepEqual(await link.renderPage(2, member, 2, 2), jpeg);
+  assert.deepEqual(received[2], [{ op: 'render', job: link.job, boot, seq: 2, page: 2, pages: 2, pdf }]);
+  assert.equal((received[2]![0] as { pdf: Uint8Array }).pdf.buffer.byteLength, pdf.length);
+  const stopping = link.exchange({ job: link.job, command: { kind: 'stop' } });
+  assert.equal(link.renderPage, undefined);
+  await stopping;
+});
+
+test('only a matching unexpired file read can claim a page at the worker', async t => {
+  const { PracticeWorker } = await import('../src/sandbox/native/practice-worker.ts');
+  for (const name of ['lookup', 'read_slack_file']) {
+    const job = jobFor();
+    const worker = new PracticeWorker(job, await execution(), { firstPermit: async () => {} });
+    t.after(async () => { await worker.receive({ job, command: { kind: 'stop' } }); });
+    await worker.receive({ job, command: { ...command, turn: { ...command.turn, reads: [{ ...command.turn.reads[0], name }] } } });
+    await tick();
+    const claim = (page: number) => worker.claimPage(job.submissionId, 1, 2, page);
+    assert.equal(claim(1), undefined);
+    const now = t.mock.method(Date, 'now', () => job.expiresAt);
+    try { assert.equal(claim(2), undefined); } finally { now.mock.restore(); }
+    assert.equal(!!claim(2), name === 'read_slack_file');
+  }
+});
+
+test('the companion checks page count, session, occurrence and consumption before sending the PDF', async t => {
+  const { engineSandboxId, occurrenceId, occurrenceRef } = await import('../src/sandbox/native/engine-config.ts');
+  const { engineLinkCall } = await import('../src/sandbox/native/engine-contract.ts');
+  const { is } = await import('valibot');
+  const f = await active(t, async () => jpeg.slice());
+  assert.ok(is(engineLinkCall, f.call));
+  assert.ok(!is(engineLinkCall, { ...f.call, pages: 1 }));
+  const grant = f.grant()!;
+  const before = f.container.calls.fetched;
+  grant.session = 'stopping';
+  assert.equal((await f.link(f.call)).ok, false);
+  grant.session = 'open';
+  const previous = grant.turn.turnJobId;
+  grant.turn.turnJobId = occurrenceRef(occurrenceId('test'));
+  grant.job.hostId = engineSandboxId(grant.turn.turnJobId);
+  assert.equal((await f.link({ ...f.call, job: { ...grant.job } })).ok, false);
+  grant.turn.turnJobId = previous;
+  grant.job.hostId = f.call.job.hostId;
+  assert.equal(f.container.calls.fetched, before);
+  assert.ok((await f.link(f.call)).ok);
+  assert.equal((await f.link(f.call)).ok, false);
+  assert.equal(f.container.calls.fetched, before + 1);
+});
+
+test('page JPEG checks reject malformed quantization, foreign segments, a second frame and excess bytes', async () => {
+  const { pageJpeg } = await import('../src/sandbox/native/pdf-page.ts');
+  const image = Buffer.from(jpeg);
+  const frame = image.indexOf(Buffer.from([255, 192]));
+  const table = image.indexOf(Buffer.from([255, 219]));
+  assert.ok(pageJpeg(image));
+  const insert = (at: number, bytes: Uint8Array) => Buffer.concat([image.subarray(0, at), bytes, image.subarray(at)]);
+  assert.ok(!pageJpeg(insert(table, Buffer.from([255, 219, 0, 2]))));
+  assert.ok(!pageJpeg(insert(table, Buffer.from([255, 225, 0, 2]))));
+  assert.ok(!pageJpeg(insert(frame, image.subarray(frame, frame + 19))));
+  for (const n of [MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_IMAGE_BYTES + 1]) {
+    assert.equal(pageJpeg(insert(image.length - 2, Buffer.alloc(n - image.length))), n === MAX_ENGINE_IMAGE_BYTES);
   }
 });
