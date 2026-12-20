@@ -69,7 +69,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
-    codex: '', puts: [] as string[], expectedAuth: '',
+    ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
@@ -195,7 +195,7 @@ function harness(t: TestContext) {
         state.upload = command[2]!;
         assert.equal(statSync(state.upload).mode & 0o077, 0);
         const payload = JSON.parse(readFileSync(state.upload, 'utf8'));
-        assert.deepEqual(Object.keys(payload), state.expectedAuth ? [secret, codexSecret] : [secret]);
+        assert.deepEqual(Object.keys(payload), [...(state.expectedAuth ? [secret, codexSecret] : [secret]), ...state.ring]);
         if (state.expectedAuth) {
           assert.equal(payload[codexSecret], state.expectedAuth);
           state.codex = payload[codexSecret];
@@ -242,7 +242,7 @@ function harness(t: TestContext) {
       if (init.method === 'PUT') {
         mutations.push(path);
         assert.equal(path, '/workers/scripts/' + name + '/secrets');
-        const key = state.puts.length % 2 ? codexSecret : secret;
+        const key = state.ring.length ? [secret, codexSecret, ...state.ring][state.puts.length]! : state.puts.length % 2 ? codexSecret : secret;
         state.puts.push(key);
         assert.deepEqual(JSON.parse(String(init.body)), { name: key, type: 'secret_text', text: placeholder });
         if (state.signal) {
@@ -268,7 +268,7 @@ function harness(t: TestContext) {
           ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
-        if (!state.dropped) state.vars = inert;
+        if (!state.dropped) { state.vars = inert; state.ring = []; }
         state.containers = undefined;
         return ok({});
       }
@@ -295,6 +295,7 @@ function harness(t: TestContext) {
           class_name: state.ownerClass, namespace_id: state.ownerId, script_name: state.ownerScript }] : []),
         { name: 'ENGINE', type: 'durable_object_namespace', class_name: 'NativeEngine', namespace_id: id, script_name: name },
         { name: secret, type: 'secret_text', text: token },
+        ...state.ring.map(name => ({ name, type: 'secret_text' })),
         ...(state.codex ? [{ name: codexSecret, type: 'secret_text' }] : []),
         ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
       ];
@@ -370,7 +371,7 @@ test('post-deploy readback does not park when disabled observability or its enab
     h.state.exists = h.state.app = false;
     Object.assign(h.state.settings, settings);
     await h.run('deploy');
-    assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars, image: shownImage });
+    assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false });
     assert.deepEqual(h.mutations, []);
   }
 });
@@ -439,7 +440,7 @@ test('verify reads live vars and policy without treating public exposure as priv
   const h = harness(t);
   await h.run('verify');
   assert.deepEqual(h.calls, [auth]);
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
     sentinel: { [secret]: 'unknown', [codexSecret]: 'absent' } }]);
   assert.deepEqual(h.events, []);
   h.state.exposed = true;
@@ -450,7 +451,7 @@ test('verify omits the image when the parked version has no containers entry', a
   const h = harness(t);
   await h.run('park');
   await h.run('verify');
-  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, credentialRing: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
     sentinel: { [secret]: true, [codexSecret]: true } });
 });
 
@@ -472,7 +473,7 @@ test('verify flags a leftover main Worker token by name without disclosing its v
   const h = harness(t);
   h.state.leftover = true;
   await h.run('verify');
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, mainWorkerSecrets: { [secret]: true, [codexSecret]: false },
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, mainWorkerSecrets: { [secret]: true, [codexSecret]: false },
     sentinel: { [secret]: 'unknown', [codexSecret]: 'absent' } }]);
   assert.deepEqual(h.mutations, []);
 });
@@ -1024,4 +1025,25 @@ test('a build cannot extend the activation past the validated token lifetime', a
   await assert.rejects(h.run('deploy'), /Invalid NATIVE_ENGINE_CODEX_AUTH/);
   assert.equal(h.state.upload, '');
   assert.deepEqual(h.mutations, []);
+});
+
+test('companion plan accepts only complete Worker credential slots and prints presence alone', async t => {
+  const h = harness(t);
+  const slot = Buffer.alloc(32, 7).toString('base64url');
+  const data = { CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'fixture', CHICKPEA_CREDENTIAL_KEY_FIXTURE: slot };
+  const file = join(h.directory, 'operator.json');
+  writeFileSync(file, JSON.stringify({ ...data, OTHER_SECRET: 'unrelated' }), { mode: 0o600 });
+  Object.assign(h.env, { CHICKPEA_DEPLOY_SECRETS_FILE: file });
+  await h.run('plan');
+  assert.ok(JSON.stringify(h.output).includes('"credentialRing":true'));
+  for (const value of ['fixture', slot]) assert.ok(!JSON.stringify(h.output).includes(value));
+  h.state.ring = Object.keys(data);
+  await h.run('deploy');
+  await h.run('verify');
+  assert.ok((h.output.at(-1) as { credentialRing: boolean }).credentialRing);
+  for (const value of ['fixture', slot, 'unrelated']) assert.ok(!JSON.stringify(h.output).includes(value));
+  await h.run('park');
+  assert.equal(h.state.puts.length, 4);
+  writeFileSync(file, JSON.stringify({ ...data, CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'absent' }));
+  await assert.rejects(h.run('plan'), /credential ring/);
 });

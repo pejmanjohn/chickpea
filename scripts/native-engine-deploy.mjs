@@ -18,6 +18,7 @@ import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTarg
 import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
 import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
 import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret, codexSecret } from './lib/native-engine-readback.mjs';
+import { OPERATOR_SECRETS_ENV, readOperatorSecretsFile, currentSlot, ringPrefix, ringSlot } from './lib/deploy-operator-secrets.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
 import { readPrivateJson, writePrivateJson, writePrivateText } from './lib/upgrade-receipt.mjs';
@@ -231,11 +232,14 @@ function interrupted(file, name, print) {
 
 async function park(api, name, record) {
   const base = '/workers/scripts/' + name;
+  const inventory = await api(base + '/settings').catch(() => undefined);
+  const slots = (Array.isArray(inventory?.bindings) ? inventory.bindings : []).flatMap(item =>
+    typeof item?.name === 'string' && ringSlot.test(item.name) ? [item.name] : []);
   const replacements = [secret, codexSecret].map(name => ({ type: 'secret_text', name, text: parked }));
   // Remove spending authority first, even if the settings endpoint rejects the binding update.
   // Each PUT creates a version. Serialize them, attempting both even after a failed response.
   let failure;
-  for (const replacement of replacements) {
+  for (const replacement of [...replacements, ...slots.map(name => ({ type: 'secret_text', name, text: parked }))]) {
     try { await api(base + '/secrets', 'PUT', { body: JSON.stringify(replacement) }); }
     catch (error) { failure ??= error; }
   }
@@ -260,6 +264,7 @@ async function park(api, name, record) {
   if (failure) throw failure;
   try {
     const { resources, id } = await currentVersion(api, name);
+    requireState(!resources.bindings.some(item => item.name?.startsWith(ringPrefix)), 'Credential ring removal unconfirmed.');
     for (const { name } of replacements) {
       const matches = resources.bindings.filter(item => item.name === name);
       requireState(matches.length === 1 && matches[0].type === 'secret_text', 'Could not confirm parked secret binding.');
@@ -396,19 +401,26 @@ export async function nativeEngineCommand(args, {
   const lane = { target, ...worktree };
   const sharedEnd = plan ? holdUntil(lane) : undefined;
   const requested = plan || deploy ? activeVars(env, now(), authority.claim.expiresAt, sharedEnd) : undefined;
+  const operator = (plan || deploy) && env[OPERATOR_SECRETS_ENV]
+    ? readOperatorSecretsFile(env[OPERATOR_SECRETS_ENV], { existingSlots: new Set() }) : {};
+  const ring = Object.keys(operator).filter(name => name.startsWith(ringPrefix));
   if (plan) {
-    print({ name, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
+    print({ name, credentialRing: ring.length > 0, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
       steps: ['Check the claimed account and lane', 'Build and push the staged engine image', 'Recompute expiry against the request, 24 hours and the lane claim',
         'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
   }
   const { values, auth: codex, sensitive } = deploy ? planSecret(file) : { values: {}, sensitive: [] };
+  for (const name of ring) {
+    values[name] = operator[name];
+    if (name !== currentSlot) sensitive.push(operator[name]);
+  }
   const supplied = codexSecret in values;
   // Avoid matching short selectors inside unrelated identifiers. Retain
   // substring checks for long IDs and for credentials of any length.
   const containsSecret = value => sensitive.some(part => value.includes(part)) ||
-    (codex && (codex.accountId.length >= 8 ? value.includes(codex.accountId) :
-      value.split(/[^\w-]+/).includes(codex.accountId)));
+    [codex?.accountId, operator[currentSlot]].some(id => id && (id.length >= 8 ? value.includes(id) :
+      value.split(/[^\w-]+/).includes(id)));
   function checkSecrets(vars) {
     requireState(!supplied || matchesAccount(codex, vars.CHICKPEA_ENGINE_UNTIL),
       'Invalid NATIVE_ENGINE_CODEX_AUTH.');
@@ -428,7 +440,7 @@ export async function nativeEngineCommand(args, {
   // Cloudflare redacts secret_text. Only attribute a write to the exact serving version.
   const receipt = join(evidence, 'native-engine-secret-status.json');
   const record = (id, claude, codex) => writePrivateJson(receipt, { name, id, [secret]: claude, [codexSecret]: codex });
-  const redactions = [...sensitive, codex?.accountId, env.CLOUDFLARE_API_TOKEN];
+  const redactions = [...sensitive, operator[currentSlot], codex?.accountId, env.CLOUDFLARE_API_TOKEN];
   let parking = command === 'park';
   let uploading = false;
   const status = { command, name, CHICKPEA_ENGINE_UNTIL: '0', startedAt: now() };
@@ -522,7 +534,7 @@ export async function nativeEngineCommand(args, {
           sentinel[key] = saved?.name === name && saved.id === id && typeof saved[key] === 'boolean' ? saved[key] : 'unknown';
         }
       } });
-      print({ ...report, mainWorkerSecrets, sentinel });
+      print({ credentialRing: false, ...report, mainWorkerSecrets, sentinel });
       requireState(report.exists === Boolean(report.application), report.exists
         ? 'Missing companion container application.' : 'Orphan companion application. Run delete after unbinding main.');
       if (report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && main.some(item => item.name === 'ENGINE')) {
@@ -585,7 +597,7 @@ export async function nativeEngineCommand(args, {
       let report;
       try {
         await uploadSecret(directory, values, run, signals);
-        report = await inspect(api, name, repository, { image, vars, codex: supplied }, {
+        report = await inspect(api, name, repository, { image, vars, codex: supplied, ring }, {
           onVersion: id => record(id, values[secret] === parked, supplied ? false : 'unknown'),
         });
         fence();

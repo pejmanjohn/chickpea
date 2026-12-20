@@ -1137,7 +1137,7 @@ async function prepareDeploymentAuthority(artifact, secretNames, preservedSetupA
     [SETUP_CAPABILITY_ISSUED_AT_BINDING]: String(setup.issuedAt),
   };
   writeFileSync(artifact.configPath, `${JSON.stringify(artifact.config, null, 2)}\n`);
-  return { generatedSecrets, setup };
+  return { generatedSecrets, setup, existingSlots: secretNames };
 }
 
 async function bindDeploymentActivation(artifact) {
@@ -1545,10 +1545,11 @@ try {
   // same atomic secrets file, so one deploy yields one live version and the
   // receipt keeps matching the Worker. Names are logged; values never are.
   const operatorSecrets = process.env[OPERATOR_SECRETS_ENV]
-    ? readOperatorSecretsFile(process.env[OPERATOR_SECRETS_ENV])
+    ? readOperatorSecretsFile(process.env[OPERATOR_SECRETS_ENV], selectedEnvironmentTarget && process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on'
+      ? { existingSlots: deploymentAuthority?.existingSlots } : {})
     : undefined;
   if (operatorSecrets) {
-    console.log(`Deploying with operator secrets: ${Object.keys(operatorSecrets).join(', ')}`);
+    console.log(`Deploying with operator secrets: ${Object.keys(operatorSecrets).filter(name => !name.startsWith(CREDENTIAL_KEY_PREFIX)).join(', ')}`);
   }
   // A claimed lane also carries the standing provider keys from the
   // operator's lane secrets file, so a rebuilt lane regains them. An explicit

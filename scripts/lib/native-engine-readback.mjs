@@ -1,3 +1,4 @@
+import { ringPrefix, currentSlot, ringSlot } from './deploy-operator-secrets.mjs';
 import { engineUntil } from '../../src/sandbox/native/engine-config.ts';
 import { engineRoutes } from './native-engine-profile.mjs';
 
@@ -197,6 +198,12 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     expect('application.scheduling_policy', app.scheduling_policy, 'durable_object');
     expect('application.durable_objects.namespace_id', app.durable_objects?.namespace_id, engine.namespace_id);
   }
+  const ring = resources.bindings.filter(item => item?.name?.startsWith(ringPrefix));
+  const names = new Set(ring.map(item => item.name));
+  requireState(!ring.length || (names.size === ring.length && names.has(currentSlot) && names.size > 1 &&
+    ring.every(item => ringSlot.test(item.name) && item.type === 'secret_text')), 'Invalid credential ring bindings.');
+  if (expected?.ring) requireState(names.size === expected.ring.length && expected.ring.every(name => names.has(name)),
+    'Credential ring binding mismatch.');
   binding(resources.bindings, secret, 'secret_text');
   const codex = resources.bindings.some(item => item.name === codexSecret);
   if (codex || expected?.codex) binding(resources.bindings, codexSecret, 'secret_text');
@@ -205,7 +212,7 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     vars[key] = binding(resources.bindings, key, 'plain_text').text;
     if (expected) expect(key + '.text', vars[key], expected.vars[key]);
   }
-  expect('resources.bindings.length', resources.bindings.length, (legacy ? 5 : 6) + Number(codex));
+  expect('resources.bindings.length', resources.bindings.length, (legacy ? 5 : 6) + Number(codex) + ring.length);
   expect('CHICKPEA_TENANCY.text', vars.CHICKPEA_TENANCY, 'standalone');
   const parked = vars.CHICKPEA_ENGINE_UNTIL === '0';
   if (parked) expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, '[]');
@@ -232,5 +239,5 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
   }
   await checkExposure(api, name, environment);
   onVersion?.(id, codex);
-  return { ...report, publicRoute: false, vars };
+  return { ...report, publicRoute: false, vars, credentialRing: ring.length > 0 };
 }
