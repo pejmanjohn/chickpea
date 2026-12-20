@@ -107,7 +107,7 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
     body: JSON.stringify(codex ? defaultBody : { ...messagesRequest.body, output_config: { effort: 'medium' } }),
   }), {
     ENGINE: { idFromString: String, get: () => ({ engineEgress: egress }) },
-    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(runtime.deps.until),
+    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(runtime.deps.until),
     NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture', NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture', accountId: 'fixture' }),
   }, { containerId: 'a'.repeat(64), engine });
   let issued = 0;

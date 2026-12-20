@@ -1,5 +1,10 @@
 import type { EngineLinkCall, EngineMember } from './engine-contract.ts';
 
+export function codexPayment(input: EngineLinkCall) {
+  return input?.installationId === undefined && (input?.op === 'claim' ||
+    input?.op === 'exchange' && input.request?.command?.kind === 'permit') && input.request?.job?.harness === 'codex';
+}
+
 // Older companions reject extra projection keys, but ignore a trailing RPC
 // argument or an unknown field on the spare forwarding envelope.
 export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCall; maxThinkingTokens?: number; member?: EngineMember; deploymentId?: string } {
@@ -12,7 +17,8 @@ export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCa
   const { member, ...rest } = input;
   // Unlike a budget, a payer cannot be ignored. An old peer must reject
   // the projection before a parked claim can spend its first permit.
-  const call = member ? Object.assign(rest, { requiresMember: true }) : input;
+  const call = member ? Object.assign(rest, { requiresMember: true }) :
+    codexPayment(input) ? Object.assign(rest, { requiresCodexOperator: true }) : input;
   const extra = member ? { member } : {};
   if (call.op !== 'claim') return { call, ...extra };
   const { command } = call.request;
@@ -24,6 +30,11 @@ export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCa
 // Rejoin before strict validation, routing and launch hashing at each hop.
 export function joinThinkingBudget(input: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember, deploymentId?: string): EngineLinkCall {
   if (deploymentId !== undefined) input = { ...input, deploymentId };
+  if (codexPayment(input)) {
+    if (!('requiresCodexOperator' in input) || input.requiresCodexOperator !== true || member) throw new Error('Invalid engine link.');
+    const { requiresCodexOperator: _, ...rest } = input;
+    input = rest;
+  }
   let call = input;
   if (member) {
     if (!input || !('requiresMember' in input) || input.requiresMember !== true ||

@@ -78,7 +78,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       });
       const response = await send(request, {
         ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
-        CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+        CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
         NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture', NATIVE_ENGINE_CODEX_AUTH: '{"accessToken":"fixture","accountId":"test"}',
       }, { containerId: 'a'.repeat(64), engine });
       assert.equal(response.status, status);

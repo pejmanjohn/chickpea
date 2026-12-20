@@ -1,3 +1,4 @@
+import { codexPayment } from './engine-link-budget.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
@@ -485,6 +486,7 @@ export class EngineState {
         opening = undefined;
         return this.command(call, at, joined, timing, slot.phase === 'parked' ? slot.epoch : undefined);
       });
+      if (result.ok && codexPayment(call)) result.codexOperator = true;
       if (result.ok && call.member) result.member = true;
       if (call.op !== 'claim' || !result.ok) return result;
       if (call.occurrenceReport) result.occurrenceReport = 1;

@@ -88,14 +88,16 @@ export const engineLinkCall = v.variant('op', [
 ]);
 
 export const engineEgressCall = v.variant('op', [
-  v.strictObject({ ...installation, op: v.literal('check'), placeholder: enginePlaceholder }),
-  v.strictObject({ ...installation, op: v.literal('spend'), acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
+  v.strictObject({ ...installation, op: v.literal('check'), acceptsCodexOperator: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder }),
+  v.strictObject({ ...installation, op: v.literal('spend'), acceptsCodexOperator: v.exactOptional(v.literal(true)), acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
   v.strictObject({ ...installation, op: v.literal('report'), placeholder: enginePlaceholder, report }),
 ]);
 
 const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
   ...installation,
+  // Pre-switch grants remain readable for cleanup but cannot authorize Codex.
+  codexOperator: v.exactOptional(v.literal(true)),
   member: v.exactOptional(member), source: v.exactOptional(hex),
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
@@ -183,9 +185,9 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; installationId?: string; member?: true; memberRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; installationId?: string; codexOperator?: true; member?: true; memberRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal; pendingCleanup?: true };
-export type EngineEgressResult = { allow: true; installationId?: string; deploymentId?: string; ownerMembershipId?: string; seq: number; requiresMember?: true; member?: EngineMember; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
+export type EngineEgressResult = { allow: true; installationId?: string; codexOperator?: true; deploymentId?: string; ownerMembershipId?: string; seq: number; requiresMember?: true; member?: EngineMember; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
   engineLink(call: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember, deploymentId?: string): Promise<EngineLinkResult>;

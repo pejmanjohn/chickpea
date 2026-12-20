@@ -15,6 +15,7 @@ import { SlackHarnessTurn, type SlackSubmission } from '../src/agents/slack-harn
 import { commandDigests, submissionDigests } from '../src/agents/submission-digest.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { ENGINE_TURN_MAX_MS } from '../src/sandbox/native/daemon-protocol.ts';
+import { operatorMode } from './fixtures/engine-binding.ts';
 import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { splitThinkingBudget, joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
@@ -60,7 +61,7 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1], execution
   const fixtures = new Map<string, ReturnType<typeof setup>>();
   const engines = new Map<string, InstanceType<typeof NativeEngine>>();
   const env = {
-    CHICKPEA_ENGINE_OWNER_CAP: '4',
+    ...operatorMode, CHICKPEA_ENGINE_OWNER_CAP: '4',
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 200_000_000),
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([
       { agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' },
@@ -536,7 +537,8 @@ test('a Codex spare advertises pictures only through a relay that can send them'
     const job = l.job('codex');
     const ref = { ...job.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
     const first = { ...job.first, harness: 'codex', model: 'openai/gpt-5.5' };
-    const rpc = l.engine(job.ref);
+    l.engine(job.ref);
+    const rpc = connectEngine(l.env, job.ref);
     assert.ok((await rpc.engineLink({ ...job.prepare, turn: ref, engine: 'codex' })).ok);
     l.logs.mock.resetCalls();
     const claim = await rpc.engineLink({ op: 'claim', turn: ref, request: { job: first, command: startCommand } });
@@ -588,7 +590,8 @@ test('a Codex blank answers only local startup, binds a Codex grant and rejects 
   const b = l.job('codex');
   const ref = { ...b.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
   const first = { ...b.first, harness: 'codex', model: 'openai/gpt-5.5' };
-  const rpc = l.engine(b.ref);
+  l.engine(b.ref);
+  const rpc = connectEngine(l.env, b.ref);
   assert.ok((await rpc.engineLink({ ...b.prepare, turn: ref, engine: 'codex' })).ok);
   const claim = { op: 'claim' as const, turn: ref, request: { job: first, command: startCommand } };
   assert.equal((await rpc.engineLink({ ...claim, turn: { ...ref, ownerMembershipId: 'other' } })).ok, false);

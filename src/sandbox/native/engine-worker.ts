@@ -2,13 +2,13 @@ import { companionEnrollment } from '../../config/installation-admission.ts';
 import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
-import { companionRoutes, selected, specs } from './engine-spec.ts';
-import { joinThinkingBudget } from './engine-link-budget.ts';
+import { codexOperatorConfigured, companionRoutes, selected } from './engine-spec.ts';
+import { codexPayment, joinThinkingBudget } from './engine-link-budget.ts';
 import { SpareRouter } from './engine-spare.ts';
 import type { Forward, PoolAction, PoolEngine, PoolOwner, Vacancy } from './engine-pool.ts';
 import type { EngineId } from './engine-driver.ts';
 import { engineInstance, engineOwnerCap, engineOwnerId, engineSandboxId, engineUntil } from './engine-config.ts';
-import { EngineState, pageRefused, type EngineContainer, type EngineDeps } from './engine-container.ts';
+import { EngineState, pageRefused, pageWithheld, type EngineContainer, type EngineDeps } from './engine-container.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineTurnRef, EngineRpc, OwnerRpc } from './engine-contract.ts';
 import { engineModelOutbound } from './engine-outbound.ts';
 import { EngineStore, type EngineStorage } from './engine-store.ts';
@@ -31,6 +31,7 @@ interface CompanionEnv {
   CHICKPEA_ENGINE_UNTIL: string;
   CHICKPEA_NATIVE_ENGINES: string;
   CHICKPEA_TENANCY: string;
+  CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED?: string;
   NATIVE_ENGINE_CODEX_AUTH?: string;
   NATIVE_ENGINE_CLAUDE_TOKEN?: string;
 }
@@ -58,8 +59,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const routes = (engine: EngineId) => {
       const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
       if (enrollment) return enrollment.routes;
-      const required = specs[engine].requiredBinding;
-      return !required || Object.hasOwn(env, required) ? standalone : [];
+      return engine !== 'codex' || codexOperatorConfigured(env) ? standalone : [];
     };
     const configured = ({ engine, owner }: { engine: EngineId; owner: string }) => {
       return routes(engine).some(r => r.engine === engine && engineOwnerId(r.ownerMembershipId, installationId) === owner);
@@ -92,7 +92,17 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   }
 
   engineLink(input: EngineLinkCall, maxThinkingTokens?: number, member?: import('./engine-contract.ts').EngineMember, deploymentId?: string) {
-    const call = joinThinkingBudget(input, maxThinkingTokens, member, deploymentId);
+    let call;
+    try { call = joinThinkingBudget(input, maxThinkingTokens, member, deploymentId); }
+    catch {
+      if (input?.op === 'render') pageRefused('invalid');
+      if (input?.op === 'claim' && !input.occurrenceReport && codexPayment(input)) pageWithheld('relay');
+      return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
+    }
+    if (codexPayment(call) && !codexOperatorConfigured(this.env)) {
+      if (call.op === 'claim' && !call.occurrenceReport) pageWithheld('relay');
+      return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
+    }
     return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => {
       // EngineState.link never throws, so a render lost here failed in the router or its relay hop.
       if ((call as EngineLinkCall | undefined)?.op === 'render') pageRefused('relay');

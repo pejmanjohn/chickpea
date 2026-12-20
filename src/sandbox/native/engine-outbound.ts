@@ -7,7 +7,7 @@ import { rejectionId } from './engine-rejection.ts';
 
 import { containerRef, EngineTiming, validRefs, type TimingRefs } from './engine-timing.ts';
 import { engineUntil } from './engine-config.ts';
-import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.ts';
+import { codexOperatorConfigured, engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import { codexAuth } from './codex-auth.ts';
 import { codexEndpoint, codexPathLabel, decideCodexEgress, codexUsageScanner, type CodexDecision } from './codex-outbound.ts';
@@ -420,6 +420,7 @@ interface OutboundEnv {
   CHICKPEA_ENGINE_UNTIL: string;
   CHICKPEA_ENGINE_MEMBER_KEY_ID?: string;
   NATIVE_ENGINE_CLAUDE_TOKEN?: string;
+  CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED?: string;
   NATIVE_ENGINE_CODEX_AUTH?: string;
 }
 
@@ -614,8 +615,8 @@ async function answer(
   const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
   if (enrollment && !enrollment.routes.some(route => route.engine === engine)) return denied('denied_request');
   const scope = installationId ? { installationId } : {};
-  const { requiredBinding } = specs[engine];
-  if (!enrollment && requiredBinding && !Object.hasOwn(env, requiredBinding)) return denied('denied_grant');
+  const operator = !enrollment && engine === 'codex';
+  const consent = operator ? { acceptsCodexOperator: true as const } : {};
   const policy = policies[specs[engine].policy];
   const decision = policy.identify(request);
   if (!decision) return denied('denied_request');
@@ -626,7 +627,7 @@ async function answer(
   const stub = env.ENGINE.get(id);
   // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
-    () => stub.engineEgress({ op: 'check', placeholder, ...scope }, decision.local), result => !result.allow);
+    () => stub.engineEgress({ op: 'check', placeholder, ...scope, ...consent }, decision.local), result => !result.allow);
   if (arrival.allow && (decision.local || engine === 'codex')) timing.refs = arrival.timing;
   if (!arrival.allow || arrival.installationId !== installationId || (!arrival.seq && !decision.local)) return denied('denied_grant');
   // A standalone spare was intercepted before its first claim. Only a current peer
@@ -639,16 +640,22 @@ async function answer(
   if ('response' in checked) return checked;
   if ('kind' in checked) {
     if (!arrival.seq || !arrival.binding || request.signal.aborted || Date.now() >= until) return denied('denied_grant');
+    if (operator && (!arrival.codexOperator || arrival.requiresMember || !codexOperatorConfigured(env))) return denied('denied_grant');
     return codexModels(checked, env, deps, arrival.seq);
   }
   const spend = await timing.measure('provider', 'grant_spend',
-    () => stub.engineEgress({ op: 'spend', placeholder, ...authority, model: checked.model, seq: arrival.seq,
+    () => stub.engineEgress({ op: 'spend', placeholder, ...authority, ...consent, model: checked.model, seq: arrival.seq,
       ...(arrival.requiresMember ? { acceptsMember: true as const } : {}) }), result => !result.allow);
   if (spend.allow) timing.refs = spend.timing ?? timing.refs;
   if (!spend.allow || spend.installationId !== installationId || spend.deploymentId !== arrival.deploymentId ||
       spend.ownerMembershipId !== owner ||
       !!arrival.requiresMember !== !!spend.member || enrollment && engine === 'claude-code' &&
       (spend.member?.scope.installationId !== installationId || spend.member?.scope.membershipId !== owner)) return denied('denied_grant');
+  // Count a valid POST before testing this invocation's arrangement. Never read
+  // operator auth for a legacy grant, a member, or an ambiguous deployment.
+  if (operator && (!arrival.codexOperator || !spend.codexOperator || spend.member || !codexOperatorConfigured(env))) {
+    return denied('denied_grant');
+  }
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
     const call = { op: 'report' as const, placeholder, ...authority, report: { ...report, seq: spend.seq } };

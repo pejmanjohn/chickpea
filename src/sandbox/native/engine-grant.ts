@@ -89,6 +89,7 @@ export function launchGrant(
     ...(installationId ? { installationId } : {}), ...(standalone ? { deploymentId: standalone } : {}),
     turn, first: previous?.first ?? job, job, launchDigest: digest, expiresAt, session: 'open',
     launches: (previous?.launches ?? 0) + 1, spent: previous?.spent ?? 0, spentSeq: 0, permittedSeq: 0,
+    ...(!installationId && selected(turn) === 'codex' ? { codexOperator: true as const } : {}),
     ...(call.member && source ? { member: call.member, source } : {}),
     placeholder: placeholder(turn),
     ...(specs[selected(turn)].fixedTools ? { catalog: {
@@ -136,6 +137,8 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
     grant.report = report;
     return { allow: true, seq: report.seq };
   }
+  const operator = !grant.installationId && selected(grant.turn) === 'codex';
+  if (operator !== !!grant.codexOperator || operator !== !!call.acceptsCodexOperator) return deny;
   if (!!grant.source !== !!grant.member) return deny;
   if (call.op === 'spend') {
     // A pre-member outbound Worker must not spend and attach its operator credential.
@@ -152,6 +155,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
   }
   const binding = call.op === 'check' && grant.catalog && { model: grant.turn.apiModel, ...grant.catalog };
   return { allow: true, seq: grant.permittedSeq,
+    ...(operator ? { codexOperator: true as const } : {}),
     ...(grant.member ? call.op === 'spend' ? { member: grant.member } : { requiresMember: true as const } : {}),
     ...(call.op === 'spend' && isOccurrenceRef(grant.turn.turnJobId) ? { occurrenceReport: 1 as const } : {}),
     ...(call.op === 'check' && grant.claude ? { claude: grant.claude } : {}),

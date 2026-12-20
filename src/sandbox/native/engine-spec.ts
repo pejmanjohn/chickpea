@@ -16,6 +16,13 @@ export const specs = {
     policy: 'responses', requiredBinding: 'NATIVE_ENGINE_CODEX_AUTH',
   },
 } as const satisfies Record<EngineId, object>;
+// Check names only. Credential getters may run only at the authorized send.
+export function codexOperatorConfigured(env: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED?: string }) {
+  return env.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED === 'on' &&
+    Object.hasOwn(env, specs.codex.requiredBinding) && !Object.hasOwn(env, 'CHICKPEA_ENGINE_MEMBER_KEY_ID') &&
+    !Object.getOwnPropertyNames(env).some(key => key.startsWith('CHICKPEA_CREDENTIAL_KEY_'));
+}
+
 export const engineIds = Object.keys(specs) as EngineId[];
 export const engineId = v.picklist(engineIds);
 export const legacyEngine: EngineId = 'claude-code';

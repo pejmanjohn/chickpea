@@ -352,6 +352,15 @@ test('older companion cannot acknowledge a hosted claim but standalone keeps its
   assert.equal(calls[1]?.installationId, 'a');
 });
 
+test('an older companion cannot acknowledge a standalone Codex claim at its legacy address', async t => {
+  const l = hosted(t, 'codex');
+  const ENGINE = { idFromName: String, get: () => ({ async engineLink() { return { ok: true, spent: 0 }; } }) };
+  const legacy = engineHost({ ...operatorMode, ENGINE, CHICKPEA_NATIVE_ENGINES: '[]' }, turn.turnJobId);
+  const first = legacy.open(l.subject);
+  await assert.rejects(first.exchange({ job: first.job, command: l.command }));
+  assert.equal(first.job.hostId, engineSandboxId(turn.turnJobId));
+});
+
 test('only the enrolled installation can connect its member and load its own catalog', async t => {
   const f = await fixture(t);
   const env = (installationId: string) => scopeInstallationEnv({ ...f.env, ...many }, { installationId });
@@ -567,6 +576,7 @@ test('enrollment requires an environment even when tenancy is undeclared', () =>
 
 test('an offered hosted Codex route cannot enroll, start, spend or select a seat', async t => {
   const l = hosted(t, 'codex');
+  Object.assign(l.env, { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on' });
   const env = l.scoped('a');
   const owner = l.payer('a');
   const target = l.object(l.ref('a'));
@@ -883,6 +893,7 @@ test('each crossed render leaves one companion refusal before the page handler',
     assert.deepEqual(events, [{ event: 'chickpea.native_engine.page_render', process: 'companion', outcome: 'refused', reason }]);
   }
   await refused('invalid', () => state.link(crossed));
+  await refused('invalid', () => relay.engineLink(call, undefined, {} as never));
   await refused('route', () => relay.engineLink(crossed));
   await refused('route', () => relay.engineLink({ ...call, job: { ...job, hostId: l.ref('b') } }));
   await refused('relay', () => spare.spare({ ...forward, call: crossed }));
