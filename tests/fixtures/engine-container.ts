@@ -39,7 +39,7 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
   const daemons: Array<{ key: string; handle(input: DaemonInput): Promise<DaemonOutput> }> = [];
   const jobs = new Map<string, Job>();
   const inputs: string[] = [];
-  const state = { holdTools: false, initialize: async () => {}, verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
+  const state = { history: false, holdTools: false, initialize: async () => {}, verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
 
   function boot(key: string, preparation?: string) {
     const name = randomUUID();
@@ -111,7 +111,8 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
           key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body,
         });
         return output.body === undefined ? new Response(null, { status: output.status }) : Response.json(output.body, {
-          status: output.status, headers: { 'x-chickpea-image-bytes': '8388608', 'x-chickpea-codex-image-bytes': '8388608' },
+          status: output.status, headers: { 'x-chickpea-image-bytes': '8388608', 'x-chickpea-codex-image-bytes': '8388608',
+            ...(state.history ? { 'x-chickpea-thread-history': '1' } : {}) },
         });
       }
     },

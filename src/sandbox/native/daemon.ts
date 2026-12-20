@@ -10,7 +10,7 @@ import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV,
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { legacyEngine } from './engine-spec.ts';
 import {
-  bootPreparation, CODEX_IMAGE_BYTES_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
+  bootPreparation, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
@@ -327,6 +327,7 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
       res.writeHead(status, {
         'content-type': 'application/json', [ENGINE_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
         [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
+        [THREAD_HISTORY_HEADER]: '1',
       }).end(JSON.stringify(reply));
     })().catch(() => {
       if (!res.headersSent) res.writeHead(500);

@@ -6,7 +6,7 @@ import { engineTimingOrigin } from './engine-clock.ts';
 import { EngineTiming, emitCodexFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { CODEX_IMAGE_BYTES_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
   type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
@@ -180,6 +180,8 @@ class CompanionTiming extends EngineTiming {
 export class EngineState {
   // Only this isolate can finish an in-flight preparation. A surviving
   // active session must authenticate again after eviction.
+  // Process-local like the blank proof. A new boot must advertise for itself.
+  private historyBoot: string | undefined;
   private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number; codexImages?: boolean } | undefined;
   private joined?: { epoch: string; boot: string; nonce: string };
   private pending?: { epoch: string; boot: string; message: Delivery; prediction?: Claim };
@@ -252,6 +254,7 @@ export class EngineState {
       if (call.op === 'claim' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
       if (call.op === 'claim') {
         const scheduled = isOccurrenceRef(call.turn.turnJobId);
+        if (call.request.command.turn.history && (scheduled || call.attachBy !== undefined)) return refuse('no_grant');
         if (scheduled !== (call.occurrenceReport === 1) || (scheduled && call.attachBy !== undefined)) return refuse('no_grant');
         if (call.consumer && !call.attachBy || call.attachBy !== undefined &&
             (call.replaces || call.attachBy <= now() || call.attachBy > now() + 15_000 || call.attachBy > job.expiresAt)) return refuse('no_grant');
@@ -504,6 +507,10 @@ export class EngineState {
     return { boot, nonce };
   }
 
+  private prepared(boot: string): EngineLinkResult {
+    return this.historyBoot === boot ? { ok: true, history: true } : { ok: true };
+  }
+
   private async prepare(call: Prepare, origin: ReturnType<typeof engineTimingOrigin>): Promise<EngineLinkResult> {
     const { store } = this.deps;
     const before = await store.read();
@@ -515,7 +522,7 @@ export class EngineState {
       }
       return before.phase === 'parked' && this.instance?.epoch === before.epoch && this.valid(before) &&
         same(before.turn, call.turn)
-        ? { ok: true } : refuse('busy');
+        ? this.prepared(before.boot) : refuse('busy');
     }
     const timing = new CompanionTiming(call.turn, randomUUID(), origin);
     timing.start('boot', 'prepare_ingress', 0)();
@@ -543,7 +550,7 @@ export class EngineState {
         return false;
       });
       if (joined) this.joined = { epoch, ...proof };
-      return { ok: true };
+      return this.prepared(proof.boot);
     } catch {
       parked('error');
       // No input has been delivered. A joined demand may still use its
@@ -1040,6 +1047,7 @@ export class EngineState {
       signal: request.signal, onOversize: () => new Error('Oversized daemon reply.'),
     });
     const reply = v.parse(daemonReply, JSON.parse(body));
+    if (response.headers.get(THREAD_HISTORY_HEADER) === '1') this.historyBoot = reply.boot;
     if (instance && Number(response.headers.get(ENGINE_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {
       instance.maxImageBytes = MAX_ENGINE_IMAGE_BYTES;
     }

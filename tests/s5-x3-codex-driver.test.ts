@@ -436,3 +436,36 @@ for (const mode of ['init-error', 'unexpected']) {
       c.arguments[0].spans.some((s: { reason?: string }) => s.reason === reason)));
   });
 }
+
+for (const cold of [false, true]) {
+  test('prior work waits for permission and stays outside live Codex calls on ' + (cold ? 'restore' : 'claim'), async () => {
+    using f = fixture();
+    f.turn.history = { omitted: 4, items: [
+      { role: 'user', text: 'Prior request' },
+      { role: 'tools', calls: [{ name: 'withdrawn', args: { key: 42 }, output: 'private page', error: false }] },
+      { role: 'assistant', text: 'Prior answer' },
+    ] };
+    if (cold) f.turn.restore = [{ ...restore[0]!, callId: 'cp_history_1' }];
+    const gate = Promise.withResolvers<number>();
+    f.turn.requestPermit = () => { f.events.push('permit'); return gate.promise; };
+    const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+    await f.until('permit');
+    assert.doesNotMatch(JSON.stringify(f.frames()), /private page|withdrawn/);
+    gate.resolve(1);
+    assert.equal(await run.result, 'OK');
+    await run.erase();
+    assert.deepEqual(f.events, ['permit', 'OK']);
+    const items = f.frames().find(m => m.method === 'thread/inject_items')?.params.items;
+    assert.match(items?.[0].content[0].text ?? '', /4 earlier exchanges omitted/);
+    assert.equal(items[1].content[0].text, 'Prior request');
+    assert.equal(items[2].name, 'withdrawn');
+    assert.equal(items[2].arguments, '{"key":42}');
+    assert.deepEqual(items[3], { type: 'function_call_output', call_id: items[2].call_id, output: 'private page' });
+    assert.equal(items[4].content[0].text, 'Prior answer');
+    if (cold) {
+      assert.equal(items[5].content[0].text, f.turn.message);
+      assert.notEqual(items[6].call_id, items[2].call_id);
+      assert.equal(items[7].output, 'previous');
+    } else assert.equal(f.frames().at(-1).params.input[0].text, f.turn.message);
+  });
+}

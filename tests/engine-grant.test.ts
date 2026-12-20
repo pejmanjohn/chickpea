@@ -245,3 +245,16 @@ test('a changed retry cannot replace the prompt and a late report cannot overwri
   }
   assert.ok(!(await report(1, 'final')).allow);
 });
+
+test('the grant binds the prior transcript but retains only its digest', async t => {
+  const { link, grant, clock, container } = setup(t);
+  const job = jobFor(clock.now + 15_000);
+  const claim = (text: string) => link({ op: 'claim', turn, request: { job, command: { ...startCommand, turn: {
+    ...startCommand.turn, history: { omitted: 0, items: [{ role: 'assistant', text }] },
+  } } } });
+  assert.ok((await claim('private receipt')).ok, 'a history field is accepted on the start');
+  assert.ok((await claim('private receipt')).ok);
+  assert.equal((await claim('different receipt')).ok, false);
+  assert.equal(container.launches.length, 1);
+  assert.doesNotMatch(JSON.stringify([grant(), container.calls.posted.filter(call => call.kind === 'prepare')]), /private receipt/);
+});

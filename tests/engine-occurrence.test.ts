@@ -5,7 +5,7 @@ import { engineSandboxId, engineOwnerId, occurrenceId } from '../src/sandbox/nat
 import type { EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
 import { placeholder as freshPlaceholder } from '../src/sandbox/native/engine-grant.ts';
 import * as hosts from '../src/sandbox/native/engine-host.ts';
-import { setup, startCommand, turn } from './fixtures/engine-container.ts';
+import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 
 function fixture(t: TestContext, engine: 'claude-code' | 'codex' = 'claude-code') {
   const runtime = setup(t);
@@ -146,4 +146,15 @@ test('a misdirected occurrence prepare cannot pop a spare', async t => {
   assert.equal((await router.link({ op: 'prepare', engine: 'claude-code', readyBy: clock.now + 1000,
     turn: { ...turn, turnJobId: 'occurrence/v1/' + turn.turnJobId } })).ok, false);
   assert.equal(storage.route, undefined);
+});
+
+test('the same transcript accepted by Slack cannot seed a schedule', async t => {
+  const { host, link } = fixture(t);
+  const command = { ...startCommand, turn: { ...startCommand.turn, history: { omitted: 1, items: [] } } };
+  assert.deepEqual(await link({ op: 'claim', turn: host.turn, occurrenceReport: 1, request: {
+    job: host.open().job, command,
+  } }), { ok: false, reason: 'no_grant' });
+  const slack = setup(t);
+  const job = jobFor(slack.clock.now + 15_000);
+  assert.ok((await slack.link({ op: 'claim', turn, request: { job, command } })).ok);
 });

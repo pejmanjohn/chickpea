@@ -315,6 +315,8 @@ function processFor(launch: DriverLaunch) {
     try {
       const model = modelName(turn.model);
       turn.signal.throwIfAborted();
+      const message = async () => turn.history
+        ? (await import('./thread-history.ts')).claudeHistory(turn.history) + turn.message : turn.message;
       const system = turn.instructions + '\n\n' + TOOL_INSTRUCTION;
       let sessionId: string;
       if (restore?.length) {
@@ -339,7 +341,7 @@ function processFor(launch: DriverLaunch) {
         await permit();
         const fd = openSync(path, 'wx', 0o600);
         try {
-          writeFileSync(fd, history(home, sessionId, turn.message, restore, fileCheck?.previousAnswer));
+          writeFileSync(fd, history(home, sessionId, await message(), restore, fileCheck?.previousAnswer));
           fchownSync(fd, uid, gid);
         } finally { closeSync(fd); }
         await verify();
@@ -385,7 +387,7 @@ function processFor(launch: DriverLaunch) {
       await verify();
       if (!bridge.matches(names)) throw new Error('MCP catalog changed before input.');
       turn.signal.throwIfAborted();
-      const content = restore?.length ? fileCheck?.continuation ?? CONTINUATION : turn.message;
+      const content = restore?.length ? fileCheck?.continuation ?? CONTINUATION : await message();
       released = true;
       timing.sync('cli', 'stdin_sent', () => inbox.resolve({
         type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content },

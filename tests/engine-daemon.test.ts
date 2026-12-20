@@ -439,6 +439,7 @@ test('the daemon HTTP reader reserves the larger body limit for picture results'
   const response = await post(body);
   assert.equal(response.headers.get('x-chickpea-image-bytes'), String(data.length));
   assert.ok(response.headers.has('x-chickpea-codex-image-bytes'));
+  assert.equal(response.headers.get('x-chickpea-thread-history'), '1');
   assert.deepEqual(await response.json(), { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'foreign' });
   assert.equal((await post(message(poll).padEnd(MAX_ENGINE_LINK_BYTES + 1))).status, 413);
   assert.equal((await post(body.padEnd(MAX_ENGINE_MEDIA_LINK_BYTES + 1))).status, 413);

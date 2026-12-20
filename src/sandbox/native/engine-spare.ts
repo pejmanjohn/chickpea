@@ -146,7 +146,7 @@ export class SpareRouter {
     if (route?.kind !== 'remote') return denied;
     const { bound, prepare } = route;
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
-      op: 'forward', media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare, call,
+      op: 'forward', history: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare, call,
       ...(bound.ticket.engine === 'codex' ? { codexMedia: true } : {}), ...(retry ? { retry: true } : {}),
     });
     let result: EngineLinkResult;
@@ -211,6 +211,7 @@ export class SpareRouter {
       }
       const result = await this.state.link(call);
       // An older relay passes claim replies through but rejects pictures on the way back.
+      if (result.ok && !action.history) delete result.history;
       if (result.ok && (action.media !== true || (slot.engine === 'codex' && action.codexMedia !== true))) delete result.media;
       if (result.ok && (!result.media || !action.maxImageBytes || action.maxImageBytes < MAX_ENGINE_IMAGE_BYTES)) {
         delete result.maxImageBytes;

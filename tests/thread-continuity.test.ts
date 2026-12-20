@@ -943,3 +943,34 @@ test('native workspace staging needs a direct-tool reader and still accepts old 
     assert.deepEqual(parseSlackTurnInput(readStagedTurnInputJson(sql, writer.turnJobId)).runtimePlan, writer.runtimePlan);
   }
 });
+
+test('a history-aware Agent advertises support only to runners that ask for it', async () => {
+  const Agent = agentObject(sqlStorage());
+  const object = new Agent({ id: { name: 'history' } }, {});
+  const wake = (...args: unknown[]) => Reflect.apply(object.chickpeaWake, object, args);
+  assert.equal(await wake(1, 'old'), true);
+  assert.equal(await wake(1, 'old', 'direct'), 'direct');
+  assert.equal(await wake(1, 'new', undefined, true), 'history');
+});
+
+test('history support is checked on the specific Agent object, including a guest and a held reader', async t => {
+  const owner = deriveRuntimePlanInstanceId(plan());
+  const guest = deriveRuntimePlanInstanceId(plan({
+    assignment: { threadGuest: true, agentId: 'guest', agent: { ...AGENT, id: 'guest' } },
+  }));
+  assert.notEqual(owner, guest);
+  const Agent = agentObject(sqlStorage());
+  const current = new Agent({ id: { name: owner } }, {});
+  const old = { async chickpeaWake() { return true; } };
+  const visited: string[] = [];
+  const env = { FLUE: { idFromName: (name: string) => name, get(name: string) {
+    visited.push(name);
+    return name === owner ? current : old;
+  } } };
+  t.mock.getter(Object.getPrototypeOf(navigator), 'userAgent', () => 'Cloudflare-Workers');
+  const input = await import('../src/agents/turn-input.ts');
+  assert.ok('agentReadsHistory' in input, 'no negotiation before thinning Slack rows');
+  assert.equal(await input.agentReadsHistory(env, 'FLUE', owner, 'a'), true);
+  assert.equal(await input.agentReadsHistory(env, 'FLUE', guest, 'b'), false);
+  assert.deepEqual(visited, [owner, guest]);
+});

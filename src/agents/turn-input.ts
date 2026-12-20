@@ -401,13 +401,13 @@ export const slackThreadCloudflareExtension = {
       installationAgentObject(Base) as new (...args: never[]) => AgentObjectInstance
     ) {
       /** Prime code before staging. Only SDK constructor schema setup can write on activation. */
-      async chickpeaWake(sentAt?: unknown, turnJobId?: unknown, workspace?: 'direct'): Promise<true | 'direct' | void> {
+      async chickpeaWake(sentAt?: unknown, turnJobId?: unknown, workspace?: 'direct', history?: true): Promise<true | 'direct' | 'history' | void> {
         void import('./wake-imports.ts').then(m => m.primeAgent(!!this.env?.CHICKPEA_NATIVE_ENGINES)).catch(() => undefined);
         reportAgentObjectCall(this, 'wake', {
           sentAt: typeof sentAt === 'number' ? sentAt : undefined,
           turnJobId: typeof turnJobId === 'string' ? turnJobId : undefined,
         });
-        return workspace === 'direct' ? 'direct' : true;
+        return history === true ? 'history' : workspace === 'direct' ? 'direct' : true;
       }
 
       /**
@@ -473,7 +473,7 @@ export const slackThreadCloudflareExtension = {
 interface AgentObjectNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): {
-    chickpeaWake(sentAt: number, turnJobId?: string, workspace?: 'direct'): Promise<true | 'direct' | void>;
+    chickpeaWake(sentAt: number, turnJobId?: string, workspace?: 'direct', history?: true): Promise<true | 'direct' | 'history' | void>;
     chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow'],
       candidate?: StageCandidate): Promise<string | void>;
   };
@@ -488,6 +488,13 @@ function agentObjectNamespace(
     throw new Error(`Agent object binding ${bindingName} is unavailable.`);
   }
   return binding;
+}
+
+export async function agentReadsHistory(env: Record<string, unknown> | undefined,
+  bindingName: string, instanceId: string, turnJobId: string) {
+  if (!isCloudflareTarget()) return true;
+  const binding = agentObjectNamespace(env, bindingName);
+  return await binding.get(binding.idFromName(instanceId)).chickpeaWake(Date.now(), turnJobId, undefined, true) === 'history';
 }
 
 /**

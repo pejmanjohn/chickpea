@@ -496,8 +496,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         approvalPolicy: 'never', sandbox: 'read-only', environments: [], isolatedDynamicTools: true, dynamicTools: catalog(reads),
       });
       let message = input.message;
+      const items: object[] = [];
       if (input.restore?.length) {
-        const items: object[] = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: message }] }];
+        items.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text: message }] });
         for (const restored of input.restore) {
           const call = id(restored.callId, 'restore_id');
           check(!calls.has(call), 'restore_duplicate');
@@ -507,11 +508,16 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         }
         if (input.fileCheck) items.push({ type: 'message', role: 'assistant',
           content: [{ type: 'output_text', text: input.fileCheck.previousAnswer }] });
-        await request('thread/inject_items', { threadId, items });
         message = input.fileCheck?.continuation ?? 'Continue the same Slack request using the completed tool results above.';
       } else check(!input.fileCheck, 'restore_file');
       if (!input.restore?.length) await permit();
       await verify();
+      if (input.history || items.length) {
+        // Reserve the restored IDs first. Neither set can be reused by a live call.
+        const earlier = input.history ? (await import('./thread-history.ts')).codexHistory(input.history, calls) : [];
+        await request('thread/inject_items', { threadId, items: earlier.concat(items) });
+        await verify();
+      }
       timing?.start('cli', 'input_released')();
       await request('turn/start', { threadId, input: [{ type: 'text', text: message }], effort: input.effort ?? 'medium' });
       const result = await Promise.race([answer.promise, failed.promise]);

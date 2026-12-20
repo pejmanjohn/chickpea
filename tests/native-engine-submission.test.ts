@@ -286,6 +286,7 @@ test('one change at a time is attributed to the changed part', () => {
   assert.equal(diff({ tools: [a, { ...b, inputSchema: { required: [], type: 'object' } }] }), 'none');
   assert.equal(diff({ instructions: 'One\nThree' }), 'instructions');
   assert.equal(diff({ user: 'bye' }), 'user');
+  assert.equal(diff({ history: { omitted: 1, items: [] } }), 'user');
   assert.equal(diff({ signals: { ...start.signals, effort: 'high' } }), 'signals');
 });
 

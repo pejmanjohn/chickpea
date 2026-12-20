@@ -7,6 +7,7 @@ export interface Submission {
   instructions: string;
   tools: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[];
   user: string;
+  history?: import('../sandbox/native/thread-history.ts').ThreadHistory;
   signals: { harness: string; model: string; effort: import('../config/model-effort.ts').ModelEffort | null; maxOutputTokens?: number; streamAnswer?: true };
 }
 
@@ -17,10 +18,10 @@ export function canonicalSubmissionPart(value: unknown): string {
     : item);
 }
 
-export function submissionDigests({ instructions, tools, user, signals }: Submission) {
+export function submissionDigests({ instructions, tools, user, history, signals }: Submission) {
   const hash = (part: unknown) => sha256HexNode(canonicalSubmissionPart(part));
   return {
-    instructions: hash(instructions), tools: hash(tools), user: hash(user), signals: hash(signals),
+    instructions: hash(instructions), tools: hash(tools), user: hash(history ? { user, history } : user), signals: hash(signals),
     roster: hash(tools.map(tool => tool.name).sort()),
     order: hash(tools.map(tool => tool.name)), schemas: hash(tools.map(tool => tool.inputSchema)),
   };
@@ -45,7 +46,7 @@ export function compareSubmission(early: Digests, actual: Digests) {
 // Personal connection, thread files, board, browser and API connection
 // remain readable from older staged shadows.
 const reason = v.picklist([
-  'static_if_same_build', 'unbound_instance', 'file_repair', 'unverified_version',
+  'thread_history', 'static_if_same_build', 'unbound_instance', 'file_repair', 'unverified_version',
   'static', 'remote_mcp', 'managed_connector', 'personal_connection', 'attachment', 'thread_files',
   'thread_memory', 'thread_change_tools', 'board', 'browser', 'api_connection', 'unsupported_delivery',
   'render_failed', 'load_failed',
@@ -64,9 +65,9 @@ export function parseSubmissionShadow(value: unknown): SubmissionShadow {
 }
 
 export function commandDigests(job: LinkRequest['job'], command: Extract<LinkRequest['command'], { kind: 'start' }>) {
-  const { instructions, message, reads, effort, maxOutputTokens } = command.turn;
+  const { instructions, message, history, reads, effort, maxOutputTokens } = command.turn;
   return submissionDigests({
-    instructions, tools: reads, user: message,
+    instructions, tools: reads, user: message, ...(history ? { history } : {}),
     signals: { harness: job.harness, model: job.model, effort: effort ?? null, ...(maxOutputTokens ? { maxOutputTokens } : {}), ...(command.streamAnswer ? { streamAnswer: true } : {}) },
   });
 }

@@ -487,6 +487,7 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
   'agents/turn-input.ts': {
     covered: "slack_agent, recorded when the turn freezes its plan, or by admission just before its wake (admissionAgentInstance)",
     sites: [
+      "return await binding.get(binding.idFromName(instanceId)).chickpeaWake(Date.now(), turnJobId, undefined, true) === 'history';",
       'await binding.get(binding.idFromName(instanceId)).chickpeaWake(sentAt, turnJobId);',
       'const stub = binding.get(binding.idFromName(input.instanceId));',
     ],

@@ -9,6 +9,7 @@ export { ENGINE_TURN_MAX_MS } from './engine-clock.ts';
 export const MAX_TURN_MODEL_REQUESTS = 65_536;
 export const ENGINE_KEY_HEADER = 'x-chickpea-engine-key';
 export const ENGINE_IMAGE_BYTES_HEADER = 'x-chickpea-image-bytes';
+export const THREAD_HISTORY_HEADER = 'x-chickpea-thread-history';
 export const CODEX_IMAGE_BYTES_HEADER = 'x-chickpea-codex-image-bytes';
 export const MAX_HOLD_MS = 10_000;
 

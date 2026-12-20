@@ -38,7 +38,7 @@ const { EngineOwner, EngineOutbound, NativeEngine } = await import('../src/sandb
 type Exchange = Extract<EngineLinkCall, { op: 'exchange' }>['request']['command'];
 const payer = engineOwnerId(turn.ownerMembershipId);
 const id = (name: string) => createHash('sha256').update(name).digest('hex');
-function lane(t: TestContext, execution?: Parameters<typeof setup>[1], executionRef?: string) {
+function lane(t: TestContext, execution?: Parameters<typeof setup>[1], executionRef?: string, history = false) {
   const logs = t.mock.method(console, 'info', () => {});
   const storage = new EngineMemory();
   const tasks: Promise<unknown>[] = [];
@@ -74,6 +74,7 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1], execution
       if (!fixtures.has(name)) {
         const target = executionRef ? name === executionRef : name.startsWith('spare/');
         fixtures.set(name, setup(t, target ? execution : undefined));
+        fixtures.get(name)!.container.state.history = history;
         if (target) execution = undefined;
       }
       const f = fixtures.get(name)!;
@@ -1881,3 +1882,25 @@ for (const attached of [false, true]) {
     }
   });
 }
+
+test('a bound spare confirms history only through a current daemon and relay', async t => {
+  for (const peer of ['daemon', 'relay', 'current']) {
+    const l = lane(t, undefined, undefined, peer !== 'daemon');
+    await l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
+    await l.settle();
+    const name = l.spare();
+    const spare = l.engine(name);
+    const send = spare.spare.bind(spare);
+    if (peer === 'relay') t.mock.method(spare, 'spare', (action: Parameters<typeof send>[0]) => {
+      if (action.op === 'forward') Reflect.deleteProperty(action, 'history');
+      return send(action);
+    });
+    const job = l.job('follow-up');
+    const result = await job.start();
+    assert.ok(result.ok);
+    assert.equal(Reflect.get(result, 'history'), peer === 'current' ? true : undefined, peer);
+    assert.equal(l.fixtures.get(name)!.grant(), undefined);
+    await job.release();
+    await l.settle();
+  }
+});

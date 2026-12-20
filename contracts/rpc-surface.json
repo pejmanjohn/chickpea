@@ -429,6 +429,7 @@
                       "\"static_if_same_build\"",
                       "\"thread_change_tools\"",
                       "\"thread_files\"",
+                      "\"thread_history\"",
                       "\"thread_memory\"",
                       "\"unbound_instance\"",
                       "\"unsupported_delivery\"",
@@ -468,11 +469,17 @@
               "name": "workspace",
               "optional": true,
               "type": "\"direct\""
+            },
+            {
+              "name": "history",
+              "optional": true,
+              "type": "true"
             }
           ],
           "returns": {
             "union": [
               "\"direct\"",
+              "\"history\"",
               "true",
               "void"
             ]
@@ -24764,6 +24771,7 @@
                 "\"static_if_same_build\"",
                 "\"thread_change_tools\"",
                 "\"thread_files\"",
+                "\"thread_history\"",
                 "\"thread_memory\"",
                 "\"unbound_instance\"",
                 "\"unsupported_delivery\"",
