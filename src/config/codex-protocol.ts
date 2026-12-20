@@ -61,7 +61,7 @@ export async function requestDevice(send: typeof fetch, deadline: number) {
   const value = await post(send, '/api/accounts/deviceauth/usercode', { client_id: client }, deadline);
   if (value?.user_code !== undefined && value.usercode !== undefined) throw new AuthorizationFailed();
   const seconds = value?.interval === undefined ? '0' : value.interval;
-  if (typeof seconds !== 'string' || !/^\d+$/.test(seconds.trim()) || !Number.isSafeInteger(Number(seconds) * 1000)) {
+  if (typeof seconds !== 'string' || !/^\d+$/.test(seconds.trim()) || Number(seconds) > 60) {
     throw new AuthorizationFailed();
   }
   return { deviceAuthId: field(value?.device_auth_id), userCode: field(value?.user_code ?? value?.usercode),

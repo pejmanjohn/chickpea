@@ -418,6 +418,17 @@ test('the code endpoint accepts the alias and chooses five seconds for zero or o
   }
 });
 
+test('device intervals above sixty seconds fail without storing an attempt', async t => {
+  const { request, begin, fake, row, raw } = await fixture(t);
+  for (const interval of ['100000', '61']) {
+    fake.code = async () => Response.json({ ...device, interval });
+    assert.deepEqual(await request('POST', 502, start), { error: 'authorization_failed' });
+    assert.ok(!row('codex-pending') && !raw());
+  }
+  fake.code = async () => Response.json({ ...device, interval: '60' });
+  assert.equal((await begin()).nextPollAt, Date.now() + 60000);
+});
+
 test('device disabled is terminal, transient and truncated responses and over-limit JSON disclose nothing', async t => {
   const { request, fake, calls } = await fixture(t);
   fake.code = async () => new Response('fabricated', { status: 404 });
