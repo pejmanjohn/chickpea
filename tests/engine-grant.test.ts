@@ -225,6 +225,8 @@ test('a replacement forwards its completed calls and previous answer without per
   assert.deepEqual(container.launches.map((launch) => launch.restore), [undefined, restore]);
   assert.deepEqual(container.launches.map((launch) => launch.fileCheck), [undefined, restoredFileCheck]);
   assert.doesNotMatch(JSON.stringify(grant()), /saved the note|Check files|toolu_1/);
+  // The restore is still parked. Claim it so stopSessions can reach its worker.
+  await progress(request.job, { kind: 'permit', seq: 1 });
 });
 
 test('a changed retry cannot replace the prompt and a late report cannot overwrite a newer response', async t => {

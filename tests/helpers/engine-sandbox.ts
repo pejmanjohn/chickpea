@@ -84,7 +84,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
   function createInstance(ref: string) {
     const storage = new EngineMemory();
     let daemon: { handle(input: DaemonInput): Promise<DaemonOutput> } | undefined;
-
+    let stopSession: DaemonInput | undefined;
     let labels: Record<string, string> = {};
     const image = 'test@sha256:' + 'a'.repeat(64);
     const container: EngineContainer = {
@@ -108,6 +108,13 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
           const body = await request.text();
           const message = JSON.parse(body);
           const kind = message.request?.command?.kind;
+          if (kind === 'start') {
+            const { job } = message.request;
+            stopSession = {
+              method: 'POST', path: '/link', key: request.headers.get(ENGINE_KEY_HEADER)!,
+              body: JSON.stringify({ v: message.v, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } }),
+            };
+          }
           // The interrupted request never finishes. Return a real poll promptly
           // so the test can observe its started report and deliver Stop.
           const shortPoll = kind === 'poll' && (seen.mode === 'stop-mid-read' || seen.mode === 'stop-stream');
@@ -117,6 +124,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
             key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined,
             body: shortPoll ? JSON.stringify({ ...message, holdMs: 10 }) : body,
           });
+          if (kind === 'erase' || kind === 'stop') stopSession = undefined;
           if (kind === 'erase' && seen.lose === 'cleanup') throw new Error('Lost daemon reply.');
           return output.body === undefined
             ? new Response(null, { status: output.status })
@@ -165,7 +173,14 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
           },
         }) };
       },
-      async destroy() { seen.destroyed++; daemon = undefined; },
+      async destroy() {
+        // Expiry can destroy the container without an explicit Stop. Its
+        // in-process daemon would otherwise keep the worker and CLI alive.
+        seen.destroyed++;
+        if (stopSession) await daemon?.handle(stopSession);
+        stopSession = undefined;
+        daemon = undefined;
+      },
     };
     const state = new EngineState({
       fullSeat: () => !!seen.early, owner: () => ({ ...availableOwner, async release() { seen.returned++; } }), cap: () => 4,
