@@ -187,21 +187,53 @@ function canonical(value: unknown) {
 // Codex 0.179.0 (tools/src/json_schema.rs and json_schema/types.rs) drops
 // these constraints and rewrites const in Slack's mounted schemas. Project
 // only the trusted catalog. The request must match the wire schema exactly.
-const omitted = new Set(['minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'maxItems']);
+// The pin measures normalized UTF-8 JSON per function and stops as soon as
+// it fits (tools/src/json_schema/compaction.rs).
+const passes = ['normalize', 'descriptions', 'definitions', 'deep', 'compositions'] as const;
+type Pass = typeof passes[number];
+const composition = ['anyOf', 'oneOf', 'allOf'];
+const complex = [...composition, 'items', 'properties', 'additionalProperties', '$ref'];
+const omitted = new Set(['minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'maxItems', 'format', 'propertyNames']);
 
-function wireSchema(value: unknown): unknown {
+function wireSchema(value: unknown) {
+  let schema = value;
+  for (const pass of passes) {
+    schema = project(schema, pass, 0);
+    if (Buffer.byteLength(JSON.stringify(schema)) <= 5_000) break;
+  }
+  return schema;
+}
+
+function project(value: unknown, pass: Pass, depth: number): unknown {
   if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(wireSchema);
-  const schema: Record<string, unknown> = Object.fromEntries(Object.entries(value).filter(([key]) => !omitted.has(key)));
-  for (const [key, child] of Object.entries(schema)) {
-    if (key === 'const') {
+  if (Array.isArray(value)) return value.map(child => project(child, pass, depth));
+  const schema = { ...value } as Record<string, unknown>;
+  if (pass === 'deep' && depth >= 3 && complex.some(key => Object.hasOwn(schema, key))) return {};
+  if (pass === 'compositions' && composition.some(key => Object.hasOwn(schema, key))) return {};
+  if (pass === 'definitions') {
+    if (typeof schema.$ref === 'string' && /^#\/(?:\$defs|definitions)\//.test(schema.$ref)) return {};
+    if (!depth) {
+      delete schema.$defs;
+      delete schema.definitions;
+    }
+  }
+  if (pass === 'descriptions') delete schema.description;
+  if (pass === 'normalize') {
+    for (const key of omitted) delete schema[key];
+    if (Object.hasOwn(schema, 'const')) {
+      schema.enum = [schema.const];
       delete schema.const;
-      schema.enum = [child];
       schema.type ??= 'string';
-    } else if ((key === 'properties' || key === '$defs' || key === 'definitions') && child && typeof child === 'object') {
-      schema[key] = Object.fromEntries(Object.entries(child).map(([name, field]) => [name, wireSchema(field)]));
-    } else if (key === 'items' || key === 'additionalProperties' || key === 'anyOf' || key === 'oneOf' || key === 'allOf') {
-      schema[key] = wireSchema(child);
+    }
+    if (schema.type === 'object') schema.properties ??= {};
+    if (schema.type === 'array') schema.items ??= { type: 'string' };
+  }
+  const child = (field: unknown) => project(field, pass, depth + 1);
+  for (const [key, field] of Object.entries(schema)) {
+    if ((key === 'properties' || key === '$defs' || key === 'definitions') && field && typeof field === 'object') {
+      schema[key] = Object.fromEntries(Object.entries(field).map(([name, value]) => [name, child(value)]));
+    } else if (key === 'items' || key === 'additionalProperties' || composition.includes(key)) {
+      schema[key] = child(field);
     }
   }
   return schema;

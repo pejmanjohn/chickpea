@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { codexHistory } from '../src/sandbox/native/thread-history.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { catalogDigest, codexUsageScanner, decideCodexEgress, type CodexUsage } from '../src/sandbox/native/codex-outbound.ts';
 
@@ -466,4 +467,67 @@ test('Lite replays a completed tool call with reasoning and commentary', async (
   assert.equal(await replay(reasoning, { ...commentary, content: [{ ...commentary.content[0], annotations: [{}] }] }), 'deny');
   assert.equal(await replay(reasoning, { ...commentary, status: 'failed' }), 'deny');
   assert.equal(await replay(reasoning, commentary, { ...call, status: 'in_progress' }), 'deny');
+});
+
+for (const lite of [false, true]) {
+  test((lite ? 'Lite' : 'classic') + ' binds the changed catalog independently of injected and restored calls', async () => {
+    const history = codexHistory({ omitted: 0, items: [
+      { role: 'user', text: 'Earlier question' },
+      { role: 'tools', calls: ['retired_tool', 'no longer valid'].map(name => ({ name, args: {}, output: 'Done', error: false })) },
+      { role: 'assistant', text: 'Earlier reply' },
+    ] }, new Set()).map((item, i) => ({ ...item, id: 'item_' + i }));
+    const restored = [...history, ...body.input];
+    const { added, check } = liteRequest();
+    const send = (tools: object[], digest: string, input = restored) => lite
+      ? check({ input: [{ ...added, tools: [{ ...added.tools[0], tools }] }, ...input] }, 'true', digest)
+      : decideCodexEgress(new Request(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, input, tools }) }),
+        { ...binding, tools: digest });
+    const first = catalogDigest(binding.tools);
+    assert.equal((await send([tool], first, history)).kind, 'responses');
+
+    const operation = { type: 'object', properties: { kind: { type: 'string', enum: ['a'.repeat(5100)] } } };
+    const schema = (variant: object) => ({ type: 'object', properties: {
+      operations: { type: 'array', items: { oneOf: [variant] }, minItems: 1 },
+    }, required: ['operations'] });
+    const name = 'apply_workspace_changes';
+    const inputSchema = { ...schema(operation), description: 'Change settings' };
+    const next = catalogDigest([...binding.tools, { name, description: tool.description, inputSchema }]);
+    const compact = { ...tool, name, parameters: schema({}) };
+    assert.equal((await send([tool, compact], next)).kind, 'responses');
+    for (const tools of [[tool], [tool, compact, { ...tool, name: 'retired_tool' }],
+      [tool, compact, { ...tool, name: 'historical_tool' }], [tool, compact, compact],
+      [tool, { ...compact, parameters: inputSchema }], [tool, { ...compact, parameters: schema({ type: 'string' }) }],
+      [tool, { ...compact, description: 'other' }]]) {
+      assert.deepEqual(await send(tools, next), { kind: 'deny', reason: 'tools' });
+    }
+    assert.deepEqual(await send([tool, compact], first), { kind: 'deny', reason: 'tools' });
+  });
+}
+
+test('pinned compaction measures normalized UTF-8 bytes and stops after the first sufficient pass', async () => {
+  const child = { type: 'object', properties: { description: { type: 'string' } } };
+  const base = { type: 'object', properties: { nested: { type: 'array', items: { anyOf: [child] } } } };
+  const description = '界' + 'a'.repeat(5000 - Buffer.byteLength(JSON.stringify({ ...base, description: '界' })));
+  const check = (inputSchema: object, parameters: object) => decideCodexEgress(new Request(endpoint, {
+    method: 'POST', headers, body: JSON.stringify({ ...body, tools: [{ ...tool, parameters }] }),
+  }), { ...binding, tools: [{ ...binding.tools[0]!, inputSchema }] });
+  const exact = { ...base, description };
+  assert.equal((await check({ ...exact, maxLength: 123 }, exact)).kind, 'responses');
+  const over = { ...base, description: description + 'a' };
+  assert.equal((await check(over, base)).kind, 'responses');
+  assert.deepEqual(await check(over, over), { kind: 'deny', reason: 'tools' });
+  assert.deepEqual(await check(exact, base), { kind: 'deny', reason: 'tools' });
+});
+
+test('the pin discards large local definitions before pruning remaining compositions', async () => {
+  const huge = { type: 'string', enum: ['x'.repeat(5100)] };
+  const local = { $ref: '#/$defs/choice' };
+  const schema = (choice: object) => ({ type: 'object', properties: { choice } });
+  const withDefs = { ...schema({ anyOf: [local] }), $defs: { choice: huge } };
+  const check = (inputSchema: object, parameters: object) => decideCodexEgress(new Request(endpoint, {
+    method: 'POST', headers, body: JSON.stringify({ ...body, tools: [{ ...tool, parameters }] }),
+  }), { ...binding, tools: catalogDigest([{ ...binding.tools[0]!, inputSchema }]) });
+  assert.equal((await check(withDefs, schema({ anyOf: [{}] }))).kind, 'responses');
+  assert.deepEqual(await check(withDefs, schema({})), { kind: 'deny', reason: 'tools' });
+  assert.equal((await check(schema({ anyOf: [huge] }), schema({}))).kind, 'responses');
 });

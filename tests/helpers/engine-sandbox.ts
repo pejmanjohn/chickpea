@@ -34,11 +34,12 @@ interface ScriptCall { name: string; args: JsonObject }
 interface Launch {
   mode: string;
   placeholder: string;
+  digest?: string;
   spent?: number;
   grantLaunches?: number;
   previousAllowed?: boolean;
   resultReads?: string[];
-  frames(): { method: string; params: { effort?: string; baseInstructions: string; developerInstructions: string; input: { text: string }[] } }[];
+  frames(): { method: string; params: { dynamicTools: { name: string; description: string; inputSchema: object }[]; effort?: string; baseInstructions: string; developerInstructions: string; input: { text: string }[] } }[];
   report(): {
     pid: number;
     effort?: string;
@@ -73,7 +74,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
     toolResults: [] as string[],
     catalogs: [] as string[][],
     repair: undefined as ScriptCall[] | undefined,
-    script: undefined as { calls: ScriptCall[]; reply: string } | undefined,
+    script: undefined as { calls: ScriptCall[]; reply: string; wholeTurn?: boolean } | undefined,
     continueAnswer: undefined as Promise<void> | undefined,
     continueTool: undefined as Promise<void> | undefined,
   };
@@ -120,7 +121,11 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
             const reportFile = join(home, 'report.json');
             const binary = join(home, 'claude');
             const { mode } = seen;
-            if (mode === 'script' || mode === 'picture-script') writeFileSync(reportFile + '.script', JSON.stringify(seen.script));
+            if (mode === 'script' || mode === 'picture-script') {
+              const { script } = seen;
+              const skip = script?.wholeTurn && launch.restore?.length;
+              writeFileSync(reportFile + '.script', JSON.stringify(skip && script ? { ...script, calls: script.calls.slice(skip) } : script));
+            }
             if (entry.driver.id === 'codex') {
               const fake = fileURLToPath(new URL('../fixtures/codex/app-server.mjs', import.meta.url));
               writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' 'slack-${mode}' '${reportFile}' '${fixtureMessagesUrl}/v1/messages' "$@"\n`);
@@ -159,6 +164,8 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
       seen.spends++;
       const { seq } = spent;
       const launch = seen.launches.find(item => item.placeholder === placeholder)!;
+      const digest = grant()!.catalog?.digest;
+      if (digest) launch.digest = digest;
       launch.spent = grant()!.spent;
       launch.grantLaunches = grant()!.launches;
       const request = seen.reports.length + 1;

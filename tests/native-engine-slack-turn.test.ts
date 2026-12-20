@@ -1,3 +1,6 @@
+import { fakeClefEnv } from './helpers/fake-clef.ts';
+import { catalogDigest } from '../src/sandbox/native/codex-outbound.ts';
+import { setNodeRoutineSchedulerAvailable } from '../src/routines/runtime-state.ts';
 import { look, openPicturePage } from './helpers/engine-picture.ts';
 import { portsForBegin } from '../src/slack/legacy-turn-store.ts';
 import type { TurnExecutionPorts } from '../src/slack/turn-executor.ts';
@@ -1777,7 +1780,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           }
         });
 
-        async function codexPictures(t: TestContext) {
+        async function codexTurn(t: TestContext) {
           await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
           laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
           t.after(async () => {
@@ -1787,7 +1790,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         }
 
         await t.test('Codex receives the original Slack upload and does not download it for an old daemon', async t => {
-          await codexPictures(t);
+          await codexTurn(t);
           const checkPrivate = observePictures(t);
           const { seen } = standIn;
           const { raw, marker } = pictureFixture();
@@ -1820,7 +1823,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         for (const engine of ['Claude', 'Codex']) await t.test('browser_look sends only the captured JPEG to the pending ' + engine + ' call', async t => {
-          if (engine === 'Codex') await codexPictures(t);
+          if (engine === 'Codex') await codexTurn(t);
           const checkPrivate = observePictures(t);
           const marker = 'private-viewport-' + randomUUID();
           let viewport = await phonePicture(2048, marker);
@@ -1865,7 +1868,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         for (const engine of ['Claude', 'Codex']) await t.test('generate_image shows ' + engine + ' the staged output of generation and editing without a vision call', async t => {
-          if (engine === 'Codex') await codexPictures(t);
+          if (engine === 'Codex') await codexTurn(t);
           const checkPrivate = observePictures(t);
           const { seen } = standIn;
           imageGrants = 0;
@@ -2424,6 +2427,62 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             { itemId: 'edit', kind: 'update_agent', agentId: AGENT, expectedRevision, patch },
           ] },
         });
+
+        for (const start of ['runner', 'baseline'] as const) for (const action of ['schedule', 'edit', 'activate'] as const) {
+          await t.test('Codex management catalog on ' + start + ' start, ' + action, async t => {
+            await codexTurn(t);
+            const { seen } = standIn;
+            const before = await currentAgent();
+            const schedule = action === 'schedule';
+            const refresh = action === 'activate';
+            const name = 'Dispatch ' + start;
+            const clef = fakeClefEnv('reply', { manage: refresh ? 0 : 1 });
+            Object.assign(laneEnv!, clef.env);
+            setNodeRoutineSchedulerAvailable(true);
+            t.after(async () => {
+              delete laneEnv!.AI;
+              setNodeRoutineSchedulerAvailable(false);
+              seen.script = undefined;
+              seen.worker = false;
+              seen.early = '';
+              if (!schedule) await config.updateAgent(AGENT, { instructions: before.instructions }, undefined, owner);
+            });
+            seen.worker = true;
+            seen.early = start;
+            seen.requested = seen.stage = seen.starts = seen.spends = seen.released = 0;
+            seen.script = { wholeTurn: true, calls: schedule ? [{ name: 'manage_scheduled_work', args: {
+              action: 'create', name, taskText: 'Post "Dispatch ready".', requiredConnectionAccountIds: [],
+              scheduleKind: 'cron', cronExpression: '*/5 * * * *', timezone: 'UTC',
+            } }] : [authoring, apply(before.revision, { instructions })], reply: 'OK' };
+            const turn = await say({ user: OWNER, mode: 'script', text: schedule
+              ? 'Post "Dispatch ready" here every five minutes UTC. Name the schedule ' + name + '.'
+              : 'Add a preference for metric units to your instructions.' });
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
+            assert.equal(clef.managementCalls.length, 1);
+            assert.equal(seen.starts, Number(start === 'runner'));
+            assert.equal(turn.launches.length, refresh ? 2 : 1);
+            assert.equal(turn.shadows[0]?.mismatch, 'none');
+            assert.equal(turn.turnRow.credential, null);
+            if (schedule) assert.equal(lane.db.get('SELECT state FROM routines WHERE name = ?', name)?.state, 'active');
+            else assert.equal((await currentAgent()).instructions, instructions);
+            const last = turn.launches.at(-1)!;
+            if (refresh) {
+              assert.equal(last.previousAllowed, false);
+              assert.ok(last.frames().some(frame => frame.method === 'thread/inject_items'));
+              assert.notEqual(turn.launches[0]!.digest, last.digest);
+            }
+            const tools = last.frames().find(frame => frame.method === 'thread/start')!.params.dynamicTools;
+            assert.ok(tools.some(tool => tool.name === 'apply_workspace_changes'));
+            assert.equal(last.digest, catalogDigest(tools.map(tool => {
+              if (!['apply_workspace_changes', 'propose_workspace_changes'].includes(tool.name)) return tool;
+              // 0.179.0 emits empty alternatives in both oversized operations unions.
+              const schema = structuredClone(tool.inputSchema) as { properties: { operations: { items: { oneOf: object[] } } } };
+              const { items } = schema.properties.operations;
+              items.oneOf = items.oneOf.map(() => ({}));
+              return { ...tool, inputSchema: schema };
+            })));
+          });
+        }
 
         const parity = (name: string, run: (engine: boolean) => Promise<void>) =>
           t.test('ordinary and subscription Slack self changes agree on ' + name, async () => {
