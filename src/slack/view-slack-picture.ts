@@ -98,6 +98,6 @@ export async function viewSlackPage(
   const jpeg = await render(callId, bytes, page, count, signal).catch(() => undefined);
   signal?.throwIfAborted();
   if (!jpeg) return unavailable;
-  const label = [file, name, path, `page ${page} of ${count}`].filter(Boolean).join(', ');
+  const label = [file, name, path && manifestFileLabel(path), `page ${page} of ${count}`].filter(Boolean).join(', ');
   return toolPicture(callId, jpeg, label);
 }

@@ -468,6 +468,7 @@ test('Slack Office copies, pending conversion, limits, wrong magic and picture c
     F0BAD00001: { ...pdfRead('F0BAD00001', 'bad.pdf', ['']), bytes: encode('fake') },
     F0HUGE0001: { ...pdfRead('F0HUGE0001', 'huge.pdf', ['']), bytes: new Uint8Array(MAX_SLACK_ATTACHMENT_BYTES + 1) },
     F0LONG0001: pdfRead('F0LONG0001', 'long.pdf', Array(101).fill('')),
+    F0MIME0001: { ...pdfRead('F0MIME0001', 'fake.pdf', ['', '']), contentType: 'text/plain' },
   };
   await pageReader(files, async (read, pages) => {
     const view = (i: number) => read({ file: 'file:' + i, page: 1 });
@@ -476,7 +477,8 @@ test('Slack Office copies, pending conversion, limits, wrong magic and picture c
     assert.match(await view(3), /damaged/);
     assert.match(await view(4), /too large to view/);
     assert.match(await view(5), /100 pages/);
-    for (let n = 5; n < 20; n++) await read({ file: 'file:1' });
+    assert.match(await view(6), /damaged/);
+    for (let n = 6; n < 20; n++) await read({ file: 'file:1' });
     assert.match(await view(1), /20 file reads/);
     assert.deepEqual(pages, [1]);
   });
@@ -504,9 +506,9 @@ test('a page inside a zip needs the exact PDF member and respects the inflation 
     assert.match(await view('April.pdf'), /exact path/);
     assert.match(await view('x'.repeat(255) + '…'), /exact path/);
     assert.match(await view('large.pdf'), /over the .*limit/);
-    assert.doesNotMatch(await view('notes.txt'), /JPEG/);
+    assert.match(await view('notes.txt'), /only for a PDF/);
     const output = await view(path);
-    assert.match(output, /reports.zip.*reports\/April.pdf.*page 2 of 2.*JPEG/i);
+    assert.match(output, /reports.zip.*reports-April.pdf.*page 2 of 2.*JPEG/i);
     assert.deepEqual(receipts, [output]);
     assert.deepEqual(pages, [2]);
   });
