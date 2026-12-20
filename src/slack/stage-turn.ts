@@ -76,6 +76,12 @@ export async function stageTurnInputForDispatch(
     } catch {
       turnInput.shadow = { reason: 'load_failed', lastInputAt, renderMs: Date.now() - lastInputAt };
     }
+    // Staging already records why the runner could not predict the start.
+    // A held instance can have private history even after its binding expires.
+    if (input.firstStart?.history) turnInput.shadow.reason = 'thread_history';
+    else if (body && (envelope.uid !== null || !envelope.initialData || envelope.previousBinding || !envelope.freshInstance)) {
+      turnInput.shadow.reason = 'unbound_instance';
+    }
     const { stageAndStart } = await import('./early-engine.ts');
     return stageAndStart(input, turnInput, runtimePlan, body, fresh, stage, envelope.engineBounds);
   }

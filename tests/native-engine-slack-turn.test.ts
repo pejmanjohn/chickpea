@@ -370,8 +370,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             },
           }) },
           ENGINE: {
-            idFromName(name: string) { if (!standIn.seen.early) assert.equal(name, engineSandboxId(stagedReads.at(-1)!)); return name; },
-            get: (name: string) => standIn.forTurn(name),
+            idFromName(name: string) { return name; },
+            get: (name: string) => ({
+              engineLink(call: Parameters<ReturnType<typeof standIn.forTurn>['engineLink']>[0]) {
+                if (!standIn.seen.early && call.op !== 'prepare') assert.equal(name, engineSandboxId(stagedReads.at(-1)!));
+                return standIn.forTurn(name).engineLink(call);
+              },
+            }),
           },
           ...(present ? { CHICKPEA_NATIVE_ENGINES: engines } : {}),
         };
@@ -490,7 +495,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 try {
                   return await promptSlackThreadAgent({ ...input,
                     dispatchAllowed: async () => {
-                      if (seen.early === 'runner' || seen.early === 'held') {
+                      if (seen.early === 'runner') {
                         while (!seen.requested && performance.now() - seen.stage < 3000) await new Promise(resolve => setTimeout(resolve, 2));
                         assert.ok(seen.requested, 'the first request arrived while dispatch was blocked');
                       }
@@ -1572,7 +1577,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           };
         }
 
-        await t.test('a Slack picture reaches the CLI on upload and on an early follow-up', async t => {
+        await t.test('a Slack picture reaches the CLI on upload and only its receipt is replayed on a follow-up', async t => {
           const { raw, marker } = pictureFixture();
           const jpegMarker = 'private-jpeg-' + randomUUID();
           const checkPrivate = observePictures(t);
@@ -1619,9 +1624,12 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             seen.spends = seen.starts = seen.requested = 0;
             const later = await say({ user: OWNER, text: 'Look at the picture again.', thread: first.root, mode: 'picture' });
             assert.deepEqual(later.finals, [[PUBLIC_CHANNEL, first.root, 'Purple.']]);
-            assert.equal(later.shadows[0]?.mismatch, 'none');
+            assert.equal(later.shadows[0]?.mismatch, 'user');
             assert.ok(later.shadows[0]?.match.tools);
-            assert.equal(later.link.filter(op => op === 'claim').length, 2);
+            assert.equal(later.link.filter(op => op === 'claim').length, 1);
+            const prior = later.launches[0]!.report().stdin.split('</prior_work>')[0]!;
+            assert.match(prior, /PNG.*attached/i);
+            assert.ok(!prior.includes(raw.toString('base64')));
             assert.match(later.launches[0]!.report().stdin, /handle=file:1.*sample.png/);
             assert.equal(downloads, 2);
             assert.equal(seen.viewed.length, 2);
@@ -1867,7 +1875,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         for (const engine of ['claude-code', 'codex'] as const) {
-          await t.test(engine + ' starts fresh and held turns before dispatch only with matching builds and a bound spare', async () => {
+          await t.test(engine + ' starts only proven fresh turns before dispatch with matching builds and a bound spare', async () => {
             if (engine === 'codex') {
               await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
               laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
@@ -1882,8 +1890,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               let thread: string | undefined;
               let instance: string | undefined;
               const reasons = {
-                baseline: 'deployment', runner: 'eligible', held: 'eligible', flue: 'eligible',
-                expired: 'unbound_instance', miss: 'miss', older: 'different_build', missing: 'missing_build',
+                baseline: 'deployment', runner: 'eligible', held: 'thread_history', flue: 'thread_history',
+                expired: 'thread_history', miss: 'miss', older: 'different_build', missing: 'missing_build',
                 retry: 'recovery', dynamic: 'remote_mcp',
               };
               for (const order of Object.keys(reasons) as (keyof typeof reasons)[]) {
@@ -1916,18 +1924,18 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 }
                 if (followUp) assert.equal(turn.instance, instance);
                 assert.deepEqual(decisions.slice(decision), [reasons[order]], order);
-                assert.deepEqual(seen.events, order === 'runner' || order === 'held'
+                assert.deepEqual(seen.events, order === 'runner'
                   ? ['stage', 'request', 'dispatch'] : ['stage', 'dispatch', 'request'], order);
                 assert.ok(seen.requested > 0 && seen.stage > 0);
                 info('offline-gap', engine, order, seen.requested - seen.stage);
                 assert.deepEqual([seen.spends, seen.released], [1, 1]);
-                const cold = order === 'expired' || order === 'retry' || order === 'dynamic';
+                const cold = order === 'retry' || order === 'dynamic';
                 assert.deepEqual(turn.link, early ? ['prepare', 'claim', 'claim', 'erase'] :
                   cold ? ['claim', 'permit', 'erase'] :
                   order === 'miss' ? ['prepare', 'claim', 'permit', 'erase'] : ['prepare', 'claim', 'erase']);
-                assert.equal(turn.shadows[0]?.reason, order === 'expired' || order === 'dynamic'
+                assert.equal(turn.shadows[0]?.reason, followUp || order === 'dynamic'
                   ? reasons[order] : 'static_if_same_build');
-                if (order !== 'dynamic') assert.equal(turn.shadows[0]?.mismatch, 'none');
+                if (order !== 'dynamic') assert.equal(turn.shadows[0]?.mismatch, followUp ? 'user' : 'none');
                 assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
                 assert.equal(turn.reports.length, 1);
                 assert.equal(turn.reads.length, 0);
@@ -1965,8 +1973,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               seen.consumers.clear();
               const turn = await streamedTurn(mode, thread);
               thread = turn.root;
-              assert.equal(seen.consumers.size, 1);
-              assert.equal(turn.shadows[0]?.mismatch, 'none');
+              assert.equal(seen.consumers.size, mode === 'host' ? 1 : 0);
+              assert.equal(turn.shadows[0]?.mismatch, mode === 'host' ? 'none' : 'user');
               assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'authorize_prefix')));
               assert.deepEqual([seen.spends, seen.released], [mode === 'host' ? 1 : 2, 1]);
               if (mode === 'host') {
@@ -2194,15 +2202,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           }
         });
 
-        await t.test('Codex first and continuing starts match without remote MCP', async () => {
+        await t.test('Codex predictions exclude continuing user history without remote MCP', async () => {
           await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
           laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
           try {
             const first = await say({ user: OWNER, text: 'When does the warehouse open?' });
             const second = await say({ user: OWNER, text: 'And tomorrow?', thread: first.root });
             for (const turn of [first, second]) {
-              assert.equal(turn.shadows[0]?.reason, 'static');
-              assert.equal(turn.shadows[0]?.mismatch, 'none');
+              assert.equal(turn.shadows[0]?.reason, turn === first ? 'static' : 'thread_history');
+              assert.equal(turn.shadows[0]?.mismatch, turn === first ? 'none' : 'user');
             }
           } finally {
             setVariable(true);
@@ -2219,14 +2227,14 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(next.instance, first.instance);
           assert.match(next.launches[0]!.report().systemPrompt, /export-only file delivery repair/);
           assert.equal(next.shadows[0]?.mismatch, 'instructions');
-          assert.equal(next.shadows[0]?.reason, 'file_repair');
+          assert.equal(next.shadows[0]?.reason, 'thread_history');
         });
 
         await t.test('a prior failed stream leaves a held thread dynamic', async () => {
           const first = await say({ user: OWNER, text: 'When does the warehouse open?', mode: 'stream' });
           assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, AGENT_FAILURE_TEXT]]);
           const next = await say({ user: OWNER, text: 'And Friday?', thread: first.root, mode: 'plain-text' });
-          assert.equal(next.shadows[0]?.reason, 'thread_change_tools');
+          assert.equal(next.shadows[0]?.reason, 'thread_history');
         });
 
         await t.test('a held native thread repeats memory in its second prompt despite Flue holding it', async () => {
@@ -2239,10 +2247,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.ok(report.stdin.includes('The warehouse opens at nine.'));
             assert.ok(!report.systemPrompt.includes('The warehouse opens at nine.'));
             assert.equal(turn.shadows.length, 1);
-            assert.equal(turn.shadows[0]?.mismatch, 'none');
+            assert.equal(turn.shadows[0]?.mismatch, turn === first ? 'none' : 'user');
           }
           assert.equal(first.shadows[0]?.reason, 'static');
-          assert.equal(second.shadows[0]?.reason, 'static');
+          assert.equal(second.shadows[0]?.reason, 'thread_history');
         });
 
         await t.test('a late false receipt cannot hide real Flue activation from the next render', async () => {
@@ -2262,8 +2270,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             String(seed.instance))?.mirror_job_id, newer.turnJobId);
           const next = await say({ user: OWNER, text: 'And Friday?', thread: seed.root, mode: 'plain-text' });
           assert.ok(next.launches[0]!.report().listed.includes('propose_workspace_changes'));
-          assert.equal(next.shadows[0]?.reason, 'static');
-          assert.equal(next.shadows[0]?.mismatch, 'none');
+          assert.equal(next.shadows[0]?.reason, 'thread_history');
+          assert.equal(next.shadows[0]?.mismatch, 'user');
         });
 
         await t.test('the runner shadow matches the native start with memory and detects held change tools', async () => {
@@ -2280,14 +2288,14 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.ok(held.launches[0]!.report().listed.includes(name));
           }
           assert.equal(held.shadows.length, 1);
-          assert.equal(held.shadows[0]?.reason, 'static');
-          assert.equal(held.shadows[0]?.mismatch, 'none');
+          assert.equal(held.shadows[0]?.reason, 'thread_history');
+          assert.equal(held.shadows[0]?.mismatch, 'user');
           // Simulate binding expiry while the deterministic Flue instance survives.
           assert.ok(typeof fresh.instance === 'string');
           lane.db.run('UPDATE slack_agent_bindings SET updated_at = 0 WHERE instance_id = ?', fresh.instance);
           const recovered = await say({ user: OWNER, text: 'And Saturday?', thread: fresh.root, mode: 'plain-text' });
           assert.equal(recovered.instance, fresh.instance);
-          assert.equal(recovered.shadows[0]?.reason, 'unbound_instance');
+          assert.equal(recovered.shadows[0]?.reason, 'thread_history');
           assert.equal(recovered.shadows[0]?.mismatch, 'tool_roster');
           assert.ok(recovered.launches[0]!.report().listed.includes('propose_workspace_changes'));
           assert.ok(lane.db.get('SELECT uid FROM slack_agent_bindings WHERE instance_id = ?', fresh.instance)?.uid);

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { chooseFirstStart } from '../agents/early-submission.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { Submission } from '../agents/submission-digest.ts';
-import { serializeSlackTurnInput, type EarlyReference, type SlackTurnInputV1 } from '../agents/turn-input.ts';
+import { agentReadsHistory, slackTurnSubmissionId, serializeSlackTurnInput, type EarlyReference, type SlackTurnInputV1 } from '../agents/turn-input.ts';
 import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
@@ -38,6 +38,21 @@ function identity(plan: RuntimePlanV2, turnJobId: string, instanceId: string, fl
       generation: 1, model: plan.model, harness: engine, fundingId: turn.ownerMembershipId };
   }
   return { turn, hostId, engine, job };
+}
+
+/** Negotiate against the blank process before dropping any visible Slack rows. */
+export async function readsHistory(env: PromptSlackAgentInput['env'], plan: RuntimePlanV2, turnJobId: string, instanceId: string) {
+  try {
+    const { CHICKPEA_SLACK_AGENT_BINDING } = await import('./bounded-agent-observation.ts');
+    if (!await agentReadsHistory(env, CHICKPEA_SLACK_AGENT_BINDING, instanceId, turnJobId)) return false;
+    const { turn, engine, hostId } = identity(plan, turnJobId, instanceId, await slackTurnSubmissionId(instanceId, turnJobId));
+    const result = await within(connectEngine(env, hostId).engineLink({
+      op: 'prepare', turn, engine, readyBy: Date.now() + 15_000,
+    }), 15_000);
+    return result?.ok && result.history === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function releaseEarly(env: PromptSlackAgentInput['env'], plan: RuntimePlanV2,

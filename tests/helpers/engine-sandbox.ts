@@ -55,7 +55,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
     limit: false, elapsed: 0,
-    noMedia: false, oldDaemon: false as boolean | 'claude-only', pictureResults: 0,
+    noMedia: false, oldRelay: false, oldDaemon: false as boolean | 'claude-only', pictureResults: 0,
     viewed: [] as { type: string; text?: string; data?: string; mimeType?: string }[][],
     stopped: 0, erased: 0, destroyed: 0, returned: 0,
     interrupt: undefined as ((point: string) => Promise<void>) | undefined,
@@ -105,7 +105,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
             ? new Response(null, { status: output.status })
             : Response.json(output.body, { status: output.status,
               headers: seen.oldDaemon === true ? {} : {
-                'x-chickpea-image-bytes': '8388608', ...(!seen.oldDaemon ? { 'x-chickpea-codex-image-bytes': '8388608' } : {}),
+                'x-chickpea-image-bytes': '8388608', ...(!seen.oldDaemon ? { 'x-chickpea-codex-image-bytes': '8388608', 'x-chickpea-thread-history': '1' } : {}),
               } });
         } };
       },
@@ -214,6 +214,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
         }
         if (command?.kind === 'result' && command.images) seen.pictureResults++;
         const result = await state.link(call);
+        if (call.op === 'prepare' && seen.oldRelay && result.ok) Reflect.deleteProperty(result, 'history');
         if (call.op === 'claim' && seen.noMedia && result.ok) delete result.media;
         if (call.op === 'release' && result.ok && seen.lose === 'dispatch') {
           seen.lose = 'released';

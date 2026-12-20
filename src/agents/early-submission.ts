@@ -269,6 +269,7 @@ export function renderSubmission(input: RenderInputs): Submission {
 }
 
 export interface FirstStartFacts {
+  history?: boolean;
   runner: boolean;
   attempt: number;
   person: boolean;

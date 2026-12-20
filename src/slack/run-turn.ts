@@ -1937,7 +1937,13 @@ async function runTurnAttempt(
     ? turnEnvelopeBuilder(runtimePlanDecision?.runtimePlan, settingsStore, options.appStores?.config, platformEnv, timeline)
     : {};
   const readTurnContext = async () => {
-    const continuationRead = readThreadContinuation(options, runtimePlanDecision, turn);
+    const native = engineRoute?.source === 'native_engine';
+    const history = native && platformEnv && runtimePlanDecision && dispatchExpected && !stoppedBeforeDispatch &&
+      options.turnId && options.replayText === undefined &&
+      turnRequestTs(turn) !== runtimePlanDecision.runtimePlan.conversation.threadTs &&
+      await (await import('./early-engine.ts')).readsHistory(platformEnv, runtimePlanDecision.runtimePlan,
+        options.turnId, runtimePlanDecision.instanceId);
+    const continuationRead = native && !history ? undefined : readThreadContinuation(options, runtimePlanDecision, turn);
     // A hand-off's context stands in for the thread's messages only while the
     // transcript holds no earlier turn of the thread; without one, the
     // messages are read (or were, beside the preparation) without waiting
@@ -1967,7 +1973,7 @@ async function runTurnAttempt(
       : context;
     // A frozen plan's turn carries the memory only when the thread's
     // transcript lacks it; without a plan, every prompt carries it.
-    const memory = runtimePlanDecision
+    const placement = runtimePlanDecision
       ? promptMemory({
           block: preparedMemory?.promptBlock,
           memoryEpoch: runtimePlanDecision.runtimePlan.memoryEpoch,
@@ -1976,6 +1982,10 @@ async function runTurnAttempt(
       : preparedMemory?.promptBlock
         ? { placement: 'prompt' as const, replacesEarlier: false }
         : { placement: 'none' as const };
+    // The replay contains no old memory blocks, including unchanged ones.
+    const memory = native && preparedMemory?.promptBlock
+      ? { placement: 'prompt' as const, replacesEarlier: placement.placement === 'prompt' && placement.replacesEarlier }
+      : placement;
     const continuityNote = continuation && runtimePlanDecision
       ? threadContinuityNote({
           previous: continuation,
@@ -1985,7 +1995,7 @@ async function runTurnAttempt(
           memory: memory.placement,
         })
       : undefined;
-    return { frozenHandoff, context, promptContext, continuityNote, memory };
+    return { frozenHandoff, context, promptContext, continuityNote, memory, history };
   };
 
   // 1. Visible work: set best-effort native status. A rejection degrades to
@@ -2286,7 +2296,7 @@ async function runTurnAttempt(
       await statusTurn.setStatus(initialStatus);
     }
 
-    const { frozenHandoff, context, promptContext, continuityNote, memory } =
+    const { frozenHandoff, context, promptContext, continuityNote, memory, history } =
       await (contextRead ?? readTurnContext());
     review.context = promptContext;
     // A frozen plan reaches the render with the turn's staged input, so the
@@ -2516,6 +2526,7 @@ async function runTurnAttempt(
             message: executionPrompt,
             state: options.flueDispatch!,
             ...(engineRoute?.source === 'native_engine' ? { firstStart: {
+              history: !!history,
               ...(options.registerEngineStop ? { register: options.registerEngineStop } : {}),
               runner: options.engineRunnerAttempt !== undefined, attempt: options.engineRunnerAttempt ?? 0,
               person: personTypedText && !isWebConversationId(turn.channelId) && !turn.reaction && !turn.approvedBrowserActionId,
@@ -3356,7 +3367,8 @@ function turnEnvelopeBuilder(
  * The thread instance's previous turn, if this turn continues its transcript.
  * A failed read degrades to a full bounded context: repeating rows the
  * transcript holds is harmless; omitting ones it lacks is not. A native
- * engine starts fresh each turn.
+ * engine starts fresh each turn. It can use the same watermark only
+ * after both the Agent and its blank process confirm transcript support.
  */
 async function readThreadContinuation(
   options: Pick<RunTurnOptions, 'getThreadContinuation' | 'replayText'>,
@@ -3364,8 +3376,7 @@ async function readThreadContinuation(
   turn: NormalizedSlackTurn,
 ): Promise<SlackThreadContinuation | undefined> {
   if (
-    !decision || !options.getThreadContinuation || options.replayText !== undefined ||
-    decision.runtimePlan.runtimeModelRoute?.source === 'native_engine'
+    !decision || !options.getThreadContinuation || options.replayText !== undefined
   ) return undefined;
   try {
     return await options.getThreadContinuation(

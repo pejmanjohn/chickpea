@@ -137,6 +137,8 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const onStop = () => { stopped = true; };
   const harness = new SlackHarnessTurn({
     turnJobId, settings: engineSettings(plan, engine, input.env),
+    history: !input.early && !!input.shadow && typeof input.shadow === 'object' &&
+      'reason' in input.shadow && input.shadow.reason === 'thread_history',
     // A legacy or size-limited stage has no prediction. Still count its first start.
     shadow: input.early ? { renderMs: 0, reason: 'static', ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
       ...input.early } : input.shadow ?? null,
