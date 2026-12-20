@@ -555,6 +555,7 @@ export async function getAgent(
     websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host, level, enabled }) => ({ loginId, site: host, level, enabled })),
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,
+      ...(!grant.enabled ? { enabled: false as const } : {}),
     })),
     channels: channels.map(({ channelId, label }) => ({ channelId, ...(label ? { name: label } : {}) })),
     ...(links ? { links: {

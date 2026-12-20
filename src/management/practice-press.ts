@@ -1,7 +1,8 @@
 import { cardButtonIndex, cardRequestButtonAt, cardSetSettled, cardSettlementsOf, findCard } from '../slack/ui/card-set.ts';
 import { encodeFormValues } from '../slack/ui/render-form.ts';
 import { uiResponseTurnText } from '../slack/ui/render.ts';
-import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
+import { MAX_DISPLAY_COMPONENTS } from '../slack/ui/display-tools.ts';
+import { displaySurfaceId, postSurfaceSlot, uiSurfaceId, type UiSurfaceRecord } from '../slack/ui/surface.ts';
 import type { PracticePress } from './test-run-types.ts';
 
 /**
@@ -21,7 +22,25 @@ export type PressedCapture =
 export function pressCaptured(captured: readonly UiSurfaceRecord[], press: PracticePress, at: number): PressedCapture {
   const asked = [press.card !== undefined || press.button !== undefined, press.option !== undefined, press.nextStep !== undefined, press.form !== undefined]
     .filter(Boolean).length;
-  if (asked !== 1) return refuse('Name one press: a card and its button, an option, a nextStep, or a form\'s values.');
+  if (asked + Number(!!press.onPost) !== 1) return refuse('Name one press: a card and its button, an option, a nextStep, or a form\'s values.');
+  if (press.onPost) {
+    // Match the slots assigned by repliedComponents, including a card set after a chart.
+    const { post, ...choice } = press.onPost;
+    const kind = choice.option !== undefined ? 'question' : choice.nextStep !== undefined ? 'actions' : choice.form ? 'form' : 'cards';
+    const matches = captured.filter(({ id, turnJobId, spec }) => {
+      if (spec.kind !== kind) return false;
+      if (kind !== 'cards') return id === uiSurfaceId(turnJobId, postSurfaceSlot(post, 'interactive'));
+      for (let i = 0; i < MAX_DISPLAY_COMPONENTS; i++) if (id === displaySurfaceId(turnJobId, i, post)) return true;
+      return false;
+    });
+    if (matches.length !== 1) return refuse('That post has no unique matching component.');
+    const settled = pressCaptured(matches, { ...choice, byUserId: press.byUserId }, at);
+    if (!settled.ok) return settled;
+    return {
+      ok: true, question: `On post ${post}: ${settled.question}`,
+      captured: captured.map(item => item === matches[0] ? settled.captured[0]! : item),
+    };
+  }
   if (press.card !== undefined || press.button !== undefined) return pressCard(captured, press, at);
   if (press.option !== undefined) return pressOption(captured, press.option, press.byUserId, at);
   if (press.nextStep !== undefined) return pressNextStep(captured, press.nextStep, press.byUserId, at);

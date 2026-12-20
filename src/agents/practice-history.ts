@@ -12,7 +12,8 @@ import { CONNECTION_REQUEST_TOOL_NAME } from '../connections/request-tool.ts';
 import { currentRequestTimeLines } from '../slack/context-format.ts';
 import { escapeSlackControlCharacters } from '../slack/message-format.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../web/names.ts';
-import { practiceLine } from './practice-steps.ts';
+import { practiceLine, practiceReply } from './practice-steps.ts';
+import { routinePostNumbers } from './routine-result.ts';
 
 /** The quoted turns, with their heading, in UTF-8 bytes at most; the oldest turns go first. */
 export const PRACTICE_HISTORY_BYTES = 48 * 1024;
@@ -48,11 +49,12 @@ export function practiceMessage(
   question: string,
   earlier: readonly PracticeTurn[],
   asked?: PracticeAskedTime,
+  pressedPost?: number,
 ): { message: string; quoted: number } {
   const blocks: string[] = [];
   let bytes = byteLength(PRACTICE_HISTORY_HEADING);
   for (const turn of [...earlier].reverse()) {
-    const block = turnBlock(turn);
+    const block = turnBlock(turn, pressedPost);
     bytes += byteLength(`\n\n${block}`);
     if (bytes > PRACTICE_HISTORY_BYTES) break;
     blocks.unshift(block);
@@ -69,7 +71,13 @@ export function practiceMessage(
   };
 }
 
-function turnBlock({ turn, question, reply, steps, moreSteps }: PracticeTurn): string {
+function turnBlock({ turn, question, reply, routineResult, steps, moreSteps }: PracticeTurn, pressedPost?: number): string {
+  // A preview stores its posts separately from its reply. Use the same numbering as the visible posts, skipping blanks.
+  if (pressedPost && routineResult) {
+    const named = routinePostNumbers(routineResult)[pressedPost - 1];
+    const texts = [routineResult.message, ...routineResult.moreMessages ?? []];
+    if (named) reply = practiceReply(texts[named - 1]!.trim()).reply;
+  }
   return [
     `Turn ${turn}. They asked:`, quoted(question), 'You answered:', quoted(reply),
     escapeSlackControlCharacters(practiceDigest(steps, moreSteps)),

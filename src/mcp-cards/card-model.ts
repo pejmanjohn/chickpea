@@ -321,7 +321,7 @@ export function outdated(state: { seq: number }, made: Call): boolean {
  * A result with the tokens a card host gave the card in `_meta` back where
  * the shapes name them, so a card reads every result the same way.
  */
-function withHeld(result: ToolResult): ToolResult {
+export function withHeld(result: ToolResult): ToolResult {
   const held = result._meta?.['chickpea/held'];
   const content = result.structuredContent;
   if (!isRecord(held) || !isRecord(content)) return result;

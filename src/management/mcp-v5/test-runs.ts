@@ -204,7 +204,7 @@ async function ask(
     agentId: string;
     question?: string | undefined;
     practiceId?: string | undefined;
-    press?: Omit<PracticePress, 'byUserId'> | undefined;
+    press?: z.infer<typeof schemas.practiceAgentInput>['press'];
     idempotencyKey?: string | undefined;
   },
   timing: TestRunTiming,
@@ -258,7 +258,9 @@ async function ask(
     idempotencyKey: input.idempotencyKey ?? `minted_${token(20)}`,
     slackUserId: member.id,
     ...(knownTimezone(member.timezone) ? { timezone: member.timezone } : {}),
-    ...(input.press ? { press: { ...input.press, byUserId: member.id } } : {}),
+    ...(input.press ? { press: input.press.post === undefined
+      ? { ...input.press, byUserId: member.id }
+      : { onPost: { ...input.press, post: input.press.post }, byUserId: member.id } } : {}),
   });
   const started = await store.start(request);
   if (started.kind === 'ended') ended();

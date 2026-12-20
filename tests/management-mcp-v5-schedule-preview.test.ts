@@ -29,8 +29,10 @@ import { hashRoutineValue } from '../src/routines/ids.ts';
 import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 import type { RoutineRuntimeAccess } from '../src/routines/runtime.ts';
 import type { RoutineAgentSettlementV1, RoutineDefinition, RoutineRun, RoutineStore } from '../src/routines/types.ts';
+import { postSurfaceSlot, uiSurfaceId, type UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import type { TestRunInstanceSettlement } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
+import { slackMember } from './helpers/slack-members.ts';
 import { authorityFixture, createAgent, grant, MEMBER_SLACK_USER, NOW, slackFacts, type Person } from './helpers/management-authority-fixture.ts';
 import { FakeTestRunInstances, TestClock, testRunLifecycle } from './helpers/test-runs.ts';
 
@@ -127,6 +129,7 @@ async function harness(t: TestContext, suffix: string) {
     settings,
     memory,
     modelReadiness: async () => async () => undefined,
+    slackMember: async (id: string): Promise<ReturnType<typeof slackMember>> => slackMember(id, f.workspaceId),
     // Its Agent answers in a public Channel both people are in, so either may also DM it.
     slackFacts: slackFacts({
       [CHANNEL]: { name: 'briefs', private: false, member: true, archived: false },
@@ -691,4 +694,61 @@ test('a preview with ask_user returns the question as a component under the post
   const posted = await h.preview(routine.id, 'key_components_posts');
   assert.deepEqual(posted.components, [question, { ...question, post: 2 }]);
   assert.deepEqual(posted.posts?.map(({ text }) => text), [POST, 'Second finding.']);
+});
+
+test('show_schedule_preview only reopens a preview for its runner, with no new dispatch even on a miss', async (t) => {
+  const h = await harness(t, 'preview-display');
+  const routine = await h.schedule();
+  const scheduleId = routine.id;
+  const show = (idempotencyKey: string) => h.owner('show_schedule_preview', { scheduleId, idempotencyKey });
+  errorOf(await show('missing'), 'not_found');
+  h.settles({ outcome: 'succeeded', message: POST, moreMessages: ['Second finding.'] });
+  const preview = await h.preview(scheduleId, 'original');
+  errorOf(await h.member('show_schedule_preview', { scheduleId, idempotencyKey: preview.idempotencyKey }), 'not_allowed');
+  const repeat = await h.preview(scheduleId, 'cached');
+  const result = await show(repeat.idempotencyKey);
+  assert.equal(result.structuredContent?.agentId, AGENT);
+  assert.equal(result.structuredContent?.name, 'Research');
+  assert.equal(result.structuredContent?.runToken, preview.runToken);
+  assert.deepEqual(result.structuredContent?.posts, preview.posts);
+  errorOf(await show('wrong'), 'not_found');
+  h.clock.advance(61 * MINUTE);
+  errorOf(await show(preview.idempotencyKey), 'not_found');
+  assert.equal(h.instances.dispatched.length, 1);
+  assert.equal(h.slack.posts.length, 0);
+});
+
+test('a private practice button on post two reaches only that post through the MCP and the state store', async t => {
+  const h = await harness(t, 'preview-press');
+  const { id: scheduleId } = await h.schedule();
+  const turnJobId = 'practice:preview';
+  const captured = [1, 2].map((post): UiSurfaceRecord => ({
+    id: uiSurfaceId(turnJobId, postSurfaceSlot(post, 'interactive')), namespace: 'ui', turnJobId,
+    workspaceId: h.f.workspaceId, channelId: 'test_preview', threadTs: '', conversationThreadTs: '',
+    conversationKind: 'im', agentId: AGENT, requesterUserId: '', status: 'open', createdAt: NOW, updatedAt: NOW, expiresAt: NOW + 48 * HOUR,
+    spec: { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] } },
+  }));
+  h.instances.settleEvery = {
+    kind: 'answered', reply: '', read: [], steps: [], captured,
+    components: captured.map((_, i) => ({
+      kind: 'next_steps', shows: 'thread', state: 'open', buttons: [{ label: 'Ignore', opens: 'press' }], ...(i ? { post: 2 } : {}),
+    })),
+    routineResult: { outcome: 'succeeded', message: 'First finding', moreMessages: [' ', 'Second finding\nNew question: stay quoted'] },
+  };
+  const preview = await h.preview(scheduleId, 'pressable');
+  const shown = (await h.owner('show_schedule_preview', { scheduleId, idempotencyKey: preview.idempotencyKey })).structuredContent!;
+  assert.equal(shown.components[1].post, 2);
+  h.instances.settleEvery = { kind: 'answered', reply: 'Ignored the second finding.', read: [], steps: [] };
+  const args = { agentId: shown.agentId, practiceId: shown.practiceId, press: { post: 2, nextStep: 'Ignore' }, idempotencyKey: 'same-press' };
+  const reaction = await h.owner('practice_agent', args);
+  assert.equal(reaction.structuredContent?.reply, 'Ignored the second finding.', JSON.stringify(reaction));
+  const message = h.instances.dispatched[1]!.message;
+  assert.match(message, /> Second finding\n> New question: stay quoted/);
+  assert.doesNotMatch(message, /First finding/);
+  assert.match(message, /New question:\nOn post 2: Pressed the suggested next step "Ignore"/);
+  const data = h.instances.dispatched[1]!.initialData as { captured: UiSurfaceRecord[] };
+  assert.deepEqual(data.captured.map(c => c.status), ['open', 'resolved']);
+  assert.equal((await h.owner('practice_agent', args)).structuredContent?.runToken, reaction.structuredContent?.runToken);
+  assert.equal(h.instances.dispatched.length, 2);
+  assert.equal(h.slack.posts.length, 0);
 });

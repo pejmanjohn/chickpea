@@ -42,6 +42,9 @@ const CARD_TOOLS: Record<string, CardName> = {
   ].map((tool) => [tool, 'agent-card' as const])),
   connect_service: 'connect-card',
   reconnect_service: 'connect-card',
+  show_access_picker: 'access-card',
+  show_schedule_preview: 'preview-card',
+  show_agent_setup: 'setup-card',
   show_test_report: 'report-card',
 };
 
@@ -214,9 +217,9 @@ test('a retired card version reads as one static card that asks the person to as
   assert.match(retired, /^<!doctype html>/);
   assert.equal(retired.match(/<p>([^<]*)<\/p>/)?.[1], 'This card is from an older version of Chickpea. Ask again to see it.');
   assert.doesNotMatch(retired, /<(?:script|button|a|form|input|img|link|iframe)\b|\bon\w+=|url\(/i, 'no buttons, calls, links, pictures or loads');
-  // The report card is new in contract 5.1.0: its first version is its oldest, and none is retired.
-  assert.deepEqual(CARD_NAMES.filter((card) => cardVersions(card)[0] === 1), ['report-card']);
-  for (const card of CARD_NAMES.filter((name) => name !== 'report-card')) {
+  // These cards started at v1 and have no retired versions.
+  assert.deepEqual(CARD_NAMES.filter((card) => cardVersions(card)[0] === 1), ['report-card', 'access-card', 'preview-card', 'setup-card']);
+  for (const card of CARD_NAMES.filter((name) => cardVersions(name)[0] !== 1)) {
     const oldest = cardVersions(card)[0]!;
     // Agent card v1 to v11, connect card v1 to v9 and health card v1 to v6 never reached a production chat.
     assert.ok(oldest > 1, `${card} has retired versions`);
