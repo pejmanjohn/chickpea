@@ -1961,6 +1961,10 @@ test('review includes late Slack delivery but excludes withdrawals that arrived 
   const trigger = { workspaceId: w.workspaceId, channelId, threadTs: run.messageTs, messageTs: run.messageTs };
   await recordDeliveredSlackAgentMessage(w.f.config, trigger,
     { agentId: AGENT, runtimeContract: 'chickpea-v1' }, { messageTs: ts(5), text: 'Only staging.' });
+  await reconcileSlackPublicContextMutation(w.f.config, w.workspaceId, {
+    type: 'message', channel: channelId, subtype: 'message_changed', ts: ts(6),
+    message: { type: 'message', channel: channelId, thread_ts: run.messageTs, ts: ts(5), bot_id: 'B_AGENT' },
+  });
   const event = {
     type: 'message', channel: channelId, channel_type: 'channel', thread_ts: run.messageTs, user: 'U_HUMAN',
     text: 'When?', ts: ts(6),

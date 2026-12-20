@@ -732,6 +732,8 @@ export class ConfigStoreLogic {
       for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json', 'public_reply', 'reply_to_ts']) {
         addColumnIfMissing(this.db, 'config_slack_public_context', column, 'TEXT');
       }
+      this.db.exec(`CREATE INDEX IF NOT EXISTS config_slack_public_context_message_idx
+        ON config_slack_public_context(workspace_id, channel_id, message_ts)`);
       // Additive: older code never reads the column, so no schema-version bump.
       if (tableExists(this.db, 'config_agents')) {
         addColumnIfMissing(
@@ -2066,12 +2068,22 @@ export class ConfigStoreLogic {
   }
 
   private withdrawnBeforeThreadKnown(input: SlackPublicContextEntryInput): SlackPublicContextRow | undefined {
-    if (input.rootTs === input.messageTs || !input.channelId.startsWith('C')) return;
-    return this.db.get(
-      `SELECT * FROM config_slack_public_context
-       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ? AND public_reply = 'withdrawn'`,
-      input.workspaceId, input.channelId, input.messageTs, input.messageTs,
-    ) as unknown as SlackPublicContextRow | undefined;
+    if (!input.channelId.startsWith('C')) return;
+    const { workspaceId, channelId, messageTs } = input;
+    const marker = this.db.get(
+      `SELECT * FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ''
+         AND (message_ts = ? OR CAST(? AS REAL) <= (
+           SELECT CAST(message_ts AS REAL) FROM config_slack_public_context
+           WHERE workspace_id = ? AND channel_id = ? AND root_ts = ''
+           ORDER BY CAST(message_ts AS REAL) DESC LIMIT 1 OFFSET ?
+         )) LIMIT 1`,
+      workspaceId, channelId, messageTs, messageTs, workspaceId, channelId, MAX_STORED_SLACK_PUBLIC_CONTEXT_ROWS - 1,
+    );
+    if (!marker || this.db.get(
+      'SELECT 1 FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?',
+      workspaceId, channelId, input.rootTs, messageTs,
+    )) return;
+    return { ...marker, root_ts: input.rootTs, message_ts: messageTs } as unknown as SlackPublicContextRow;
   }
 
   deleteSlackPublicContextMessage(
@@ -2087,17 +2099,24 @@ export class ConfigStoreLogic {
         workspaceId, channelId, messageTs,
       ) : undefined;
       const thread = parent ? String(parent.root_ts) : rootTs;
-      // With no parent or matching row, retain only the withdrawn key in a channel
-      // we already record. A later original is checked against this timestamp.
+      const recorded = this.db.get(
+        'SELECT MAX(updated_at) AS at FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?',
+        workspaceId, channelId, thread,
+      );
+      // An empty root holds a bounded set of unplaced deletions. Never start a record for an unrelated channel.
+      const at = recorded?.at ?? this.db.get(
+        "SELECT updated_at FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts > '' LIMIT 1",
+        workspaceId, channelId,
+      )?.updated_at;
+      if (at == null) return false;
+      const key = recorded?.at == null ? '' : thread;
       const result = this.db.run(
         `INSERT OR REPLACE INTO config_slack_public_context
            (workspace_id, channel_id, root_ts, message_ts, role, text, public_reply, updated_at)
-         SELECT ?, ?, ?, ?, 'human', '', 'withdrawn', MAX(updated_at)
-         FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND (root_ts = ? OR ?)
-         HAVING COUNT(*) > 0`,
-        workspaceId, channelId, thread, messageTs, workspaceId, channelId, thread, thread === messageTs && !parent ? 1 : 0,
+         VALUES (?, ?, ?, ?, 'human', '', 'withdrawn', ?)`,
+        workspaceId, channelId, key, messageTs, key ? Number(at) : Date.now(),
       );
-      if (result.changes) this.trimSlackPublicContextRoot(workspaceId, channelId, thread);
+      if (result.changes) this.trimSlackPublicContextRoot(workspaceId, channelId, key);
       return result.changes === 1;
     }
     return this.db.run(

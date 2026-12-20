@@ -64,5 +64,19 @@ test('an existing extension marker still upgrades retained context before writes
     attached.putSlackPublicContext(retry);
     assert.equal(attached.seedSlackPublicContext([retry]), 0);
     assert.deepEqual(attached.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), edited.slice(0, 1));
+    const root = { ...input, messageTs: input.rootTs };
+    await reconcileSlackPublicContextMutation(attached, input.workspaceId, {
+      type: 'message', subtype: 'message_changed', channel: input.channelId, ts: '1007.000001',
+      message: { type: 'message', channel: input.channelId, ts: root.messageTs, subtype: 'tombstone', text: 'This message was deleted.' },
+    });
+    attached.putSlackPublicContext(root);
+    assert.deepEqual(attached.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), edited.slice(0, 1));
+    for (let ts = 2000; ts < 3000; ts++) {
+      const deleted = ts + '.000001';
+      attached.deleteSlackPublicContextMessage(input.workspaceId, input.channelId, deleted, deleted);
+    }
+    assert.ok(db.all('SELECT * FROM config_slack_public_context').length <= 204);
+    attached.putSlackPublicContext(retry);
+    assert.deepEqual(attached.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), edited.slice(0, 1));
   } finally { db.close(); }
 });

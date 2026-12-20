@@ -264,20 +264,23 @@ export async function reconcileSlackPublicContextMutation(
     : message?.ts;
   const rootTs = message?.thread_ts ?? messageTs;
   if (!messageTs || !rootTs) return true;
-  if (event.subtype === 'message_deleted') {
+  if (event.subtype === 'message_deleted' || (event.channel.startsWith('C') && message?.subtype === 'tombstone')) {
     await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
     return true;
   }
   const existing = (await store.listSlackPublicContext(workspaceId, event.channel, rootTs))
     .find((entry) => entry.messageTs === messageTs);
-  // Slack can echo an Agent update before the authoritative delivery is recorded.
-  if (!existing && (message?.bot_id || message?.app_id || message?.bot_profile || message?.subtype === 'bot_message')) return true;
+  // Only delivery can replace an Agent message. Slack can echo a partial update first.
+  if (existing?.role === 'agent') return true;
+  const bot = message?.bot_id || message?.app_id || message?.bot_profile || message?.subtype === 'bot_message';
+  if (!existing && bot) return true;
   // The same projection a read uses, so an alert whose text lives in its
   // attachments, or a file share without a caption, survives its own edit.
   const text = message ? slackMessageText(message) : '';
   const files = slackFileSummaries(message?.files);
   const { images, fileRefs } = recordedSlackFiles(message?.files);
   if (!text && files.length === 0) {
+    if (bot || existing?.role === 'app') return true;
     await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
     return true;
   }
@@ -287,11 +290,6 @@ export async function reconcileSlackPublicContextMutation(
     }
     return true;
   }
-  // The delivery path records every message an Agent posts or updates, with
-  // the files it shared. Slack's copy only adds rendering, and the notice
-  // that attaches a reply's file, marked edited, may not describe the file,
-  // so a rewrite from it would drop the image the delivery recorded.
-  if (existing.role === 'agent') return true;
   // Slack also sends message_changed for link previews and reply counts.
   // Without an edit, nothing the record holds changed: keep its version.
   if (!message?.edited && existing.text === text &&

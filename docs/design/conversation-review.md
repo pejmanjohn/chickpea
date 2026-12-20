@@ -24,8 +24,9 @@ For a withdrawal in a recorded public thread, replace the row with a
 content-free marker under the same message key. A mutation can arrive
 before the original event. Keep the marker inside the same row bound and
 expiry, hide it from readers and refuse later writes to that key. When
-Slack supplies only a deleted timestamp, check that key within the
-recorded channel even if the original event arrives later. No content
+Slack supplies only a deleted timestamp and the parent is unknown,
+keep up to 200 such keys together per recorded channel under an empty
+root. Once full, withhold unseen messages older than that range. No content
 or user identity survives deletion. Delivery records the trigger timestamp
 so an answer posted after settlement can be linked to its own question.
 Older deliveries without attribution retain the settlement cutoff.
