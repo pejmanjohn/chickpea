@@ -6,8 +6,8 @@ import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamable
 import type { BetterAuthMcpOAuthClient, BetterAuthMcpOAuthClients } from '../src/auth/better-auth-backend.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { completeMcpOAuthAuthorization, startMcpOAuthAuthorization } from '../src/config/mcp-oauth.ts';
-import { SqliteSettingsStore } from '../src/config/settings-store.ts';
-import { SqliteConfigStore } from '../src/config/store.ts';
+import { SettingsStoreLogic, type SqliteSettingsStore } from '../src/config/settings-store.ts';
+import { ConfigStoreLogic, type ConfigStore } from '../src/config/store.ts';
 import {
   createManagedConnectionProviderRegistry,
   type ManagedConnectionProvider,
@@ -27,6 +27,8 @@ import {
   type ManagementReceiptOutboxRecord,
 } from '../src/management/types.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import { fakeMcpOAuthProvider } from './helpers/fake-mcp-oauth-provider.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
@@ -54,13 +56,14 @@ async function harness(
     slackUserId: 'U_COLLEAGUE',
     displayName: 'Colleague',
   })).resolution;
-  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  // Funding reads the credential inventory in the installation's database.
+  const db = openStateDb(':memory:');
+  const settings: SqliteSettingsStore = promisify(new SettingsStoreLogic(db), { close: () => db.close() });
+  const config: ConfigStore = promisify(new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] }), { close() {} });
   const management = new SqliteManagementStore(':memory:');
-  const settings = new SqliteSettingsStore(':memory:');
   const usage = new SqliteUsageStore(':memory:');
   t.after(() => {
     identity.close();
-    config.close();
     management.close();
     settings.close();
     usage.close();

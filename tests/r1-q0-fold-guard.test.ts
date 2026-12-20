@@ -1,3 +1,4 @@
+import { SettingsStoreLogic } from '../src/config/settings-store.ts';
 import { ConfigStoreLogic, type ConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { writeAgentFunding, readAgentFunding } from '../src/config/agent-funding.ts';
@@ -54,6 +55,7 @@ function queue(t: import('node:test').TestContext, ...jobs: TurnJob[]) {
 function fundedQueue(t: import('node:test').TestContext, engine: Engine, ...jobs: TurnJob[]) {
   const lane = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ ...route, engine }]), ENGINE: unusedEngineBinding };
   const db = openStateDb(':memory:');
+  new SettingsStoreLogic(db);
   const config = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
   config.createAgent(recipeAgent({ id: route.agentId, creatorMembershipId: route.ownerMembershipId }));
   useOfflineEngineLaneForTests(lane);
