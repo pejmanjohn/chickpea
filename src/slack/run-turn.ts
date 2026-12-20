@@ -1725,7 +1725,7 @@ async function runTurnAttempt(
       store: options.usageStore ?? options.appStores?.usage ?? getUsageStore(platformEnv),
       ...(options.flueDispatch?.flueSettlement
         ? { replaySettlementAt: options.flueDispatch.flueSettlement.settledAt } : {}),
-      billingRunId: () => options.flueDispatch?.dispatchReceipt?.submissionId,
+      billingRunId: () => options.flueDispatch?.dispatchReceipt?.submissionId ?? options.flueDispatch?.earlySubmissionId,
       runSteps: () => stepsTracker?.steps(),
       ...(options.runId ? { runId: options.runId } : {}),
       ...(platformEnv ? { platformEnv } : {}),

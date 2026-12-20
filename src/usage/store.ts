@@ -503,7 +503,19 @@ export class UsageStoreLogic {
     return this.db.run(
       `INSERT INTO usage_model_requests (${MODEL_REQUEST_COLUMNS})
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(request_id) DO NOTHING`,
+       ON CONFLICT(request_id) DO UPDATE SET
+         input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
+         cache_read_tokens=excluded.cache_read_tokens, cache_write_tokens=excluded.cache_write_tokens,
+         provider_response_id=excluded.provider_response_id
+       WHERE provider IN ('codex','claude-code') AND provider=excluded.provider AND purpose='reply' AND purpose=excluded.purpose
+         AND outcome IN ('error','stopped') AND funding_source='customer' AND funding_source=excluded.funding_source
+         AND installation_id=excluded.installation_id AND run_id=excluded.run_id AND agent_id IS excluded.agent_id AND model=excluded.model
+         AND list_price_usd_micros IS NULL AND excluded.list_price_usd_micros IS NULL
+         AND (provider_response_id IS NULL OR provider_response_id=excluded.provider_response_id)
+         AND input_tokens<=excluded.input_tokens AND output_tokens<=excluded.output_tokens
+         AND cache_read_tokens<=excluded.cache_read_tokens AND cache_write_tokens<=excluded.cache_write_tokens
+         AND (input_tokens<excluded.input_tokens OR output_tokens<excluded.output_tokens
+           OR cache_read_tokens<excluded.cache_read_tokens OR cache_write_tokens<excluded.cache_write_tokens)`,
       record.requestId,
       record.installationId,
       record.runId,
@@ -536,8 +548,7 @@ export class UsageStoreLogic {
     const unreported = `usage_completeness = 'not_reported' AND operation_status IN ('failed', 'interrupted')
       AND estimate_completeness IN ('unknown', 'complete')`;
     const incomplete = `(operation_status='interrupted' AND usage_unknown_reason='stream_interrupted'
-      OR operation_status='failed' AND usage_unknown_reason='provider_request_unknown'
-        AND EXISTS (SELECT 1 FROM usage_operations o WHERE o.operation_id=usage_measurements.operation_id AND o.operation_kind='routine_run'))`;
+      OR operation_status='failed' AND usage_unknown_reason='provider_request_unknown')`;
     const run = this.db.get(
       `SELECT COUNT(*) AS measurements, COUNT(CASE WHEN ${unreported} THEN 1 END) AS unreported,
         MAX(CASE WHEN ${incomplete}

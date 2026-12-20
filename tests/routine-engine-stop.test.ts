@@ -7,15 +7,23 @@ import { RoutineStoreLogic } from '../src/routines/store.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
 import type { EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
 import { unusedEngineBinding } from './fixtures/engine-binding.ts';
-import { START } from './helpers/agent-recipe-setup.ts';
+import { localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { RoutineUsageRecorder } from '../src/usage/runtime-recorder.ts';
+import { CHANNEL, START, WORKSPACE } from './helpers/agent-recipe-setup.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 import { scheduleKit } from './helpers/funded-schedule.ts';
 
 for (const action of ['pause', 'disable'] as const) {
   test(action + ' fences an engine attempt before receipt, across restart, Resume and a late observer', async t => {
-    const { db, stores, subject, control, afterEngineStop, state, attach, prepare, settle, env } = await fixture(t, false);
+    const { db, stores, subject, plan, agent, control, afterEngineStop, state, attach, prepare, settle, env } = await fixture(t, false);
     const { occurrenceId, instanceId, submissionId } = subject;
     const first = state();
+    const { usage } = localGatewayAppStores(stores);
+    await new RoutineUsageRecorder({
+      operationId: occurrenceId, executionId: 'exec:' + occurrenceId, startedAt: START, agentId: agent.id, agentLabel: 'Reader',
+      routineId: 'routine_hold', routineLabel: 'Read', workspaceId: WORKSPACE, channelId: CHANNEL,
+      requestedModel: plan.model, engine: 'claude-code', store: usage, credentialRefId: null, credentialVersion: null,
+    }).admit();
     control(action);
     assert.deepEqual(state(), { ...first, stopPending: true });
     assert.equal(afterEngineStop.mock.calls[0]?.result, true);
@@ -37,18 +45,24 @@ for (const action of ['pause', 'disable'] as const) {
       idFromName: (name: string) => name,
       get: () => ({ async engineLink(call: EngineLinkCall) {
         calls.push(call);
-        if (calls.length === 1) throw new Error('lost release');
-        return { ok: true as const };
+        if (calls.length <= 2) throw new Error('lost release');
+        return { ok: true as const, spent: 2, report: { seq: 3, responseId: 'msg_2', state: 'started' as const,
+          usage: { input: 13, output: 1, cacheRead: 2, cacheWrite: 0 } } };
       } }),
     } };
     const cleanup = () => drainEngineStops(restored, binding, async id => { aborted.push(id); });
     await cleanup();
     assert.equal(restored.getRun(occurrenceId)?.status, 'running');
     assert.equal(state().stopPending, true);
+    assert.equal((await usage.getOperation(occurrenceId))!.measurements.length, 0);
+    assert.deepEqual(calls, [calls[0], calls[0]]);
     await cleanup();
     await cleanup();
     assert.deepEqual(aborted, [instanceId, instanceId]);
-    assert.equal(calls.length, 2);
+    assert.deepEqual(calls, [calls[0], calls[0], calls[0]]);
+    const detail = (await usage.getOperation(occurrenceId))!;
+    assert.deepEqual(detail.measurements.map(m => [m.operationStatus, m.usageCompleteness, m.totalTokens, m.estimateCompleteness]),
+      [['interrupted', 'partial', 16, 'not_priced']]);
     const stop = calls[0]!;
     assert.ok(stop.op === 'release' && stop.stop && !stop.unclaimedOnly);
     assert.equal(stop.turn.flueSubmissionId, submissionId);

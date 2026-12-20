@@ -116,7 +116,10 @@ const claim = v.strictObject({ owner: hex, ref: text, expiresAt: count });
 const spare = { epoch, image: text, key: hex, claim, turn: turnRef, placeholder: enginePlaceholder, readyBy: count };
 // A lost terminal erase reply is recoverable after destruction. No input,
 // daemon key, job contents or spend authority survive in the receipt.
-const erased = v.exactOptional(v.strictObject({ digest: v.exactOptional(hex), cleanup: v.exactOptional(hex), spent: count, report: v.exactOptional(report) }));
+const erased = v.exactOptional(v.strictObject({
+  digest: v.exactOptional(hex), cleanup: v.exactOptional(hex), observer: v.exactOptional(hex),
+  spent: count, report: v.exactOptional(report),
+}));
 export const engineRecord = v.strictObject({
   version: v.literal(2),
   slot: v.variant('phase', [

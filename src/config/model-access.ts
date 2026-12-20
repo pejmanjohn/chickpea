@@ -926,8 +926,10 @@ function settleRequest(
   async function buildRecord(final: AssistantMessage): Promise<ModelRequestRecord> {
     const finishedAt = Date.now();
     const report = await reader?.report() ?? NO_PROVIDER_REPORT;
+    const requestId = cell.purpose === 'reply' && cell.occurrence?.takeRequestId();
     const record = modelRequestRecord({
-      ...request, attribution: cell.attribution, purpose: cell.purpose, message: final, ...report, finishedAt,
+      ...request, requestId: requestId || request.requestId, attribution: cell.attribution,
+      purpose: cell.purpose, message: final, ...report, finishedAt,
     });
     const offListPrice = mode &&
       (offList(record.providerServiceTier, mode.listPricedServiceTiers) ||

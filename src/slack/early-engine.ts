@@ -76,7 +76,7 @@ export async function releaseEarly(env: PromptSlackAgentInput['env'], plan: Runt
     if (result.spent) {
       const { recordOrphanRequest } = await import('../config/model-access.ts');
       const { usageInstallationId } = await import('../usage/model-requests.ts');
-      const report = stop && result.report?.state !== 'unknown' ? result.report : undefined;
+      const report = result.report?.state !== 'unknown' ? result.report : undefined;
       const usage = report?.usage;
       await recordOrphanRequest(env, {
         requestId: early.executionId, attemptId: early.executionId, runId: submissionId, agentId: plan.agentId,
@@ -128,6 +128,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     try { serializeSlackTurnInput({ ...staged, early }); }
     catch { return; }
     state.earlyEngine = true;
+    state.earlySubmissionId = submissionId;
     staged.early = early;
     input.pendingStart = {
       cancel: () => releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }),
@@ -157,6 +158,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     // before ordinary authorization. No start or dispatch has been sent yet.
     if (reason === 'eligible' || !await authorize(early, true)) throw new Error('Early engine proof expired.');
     delete state.earlyEngine;
+    delete state.earlySubmissionId;
     delete staged.early;
     delete input.pendingStart;
     console.info({ ...mark, reason, authorityStartAt, authorityEndAt });

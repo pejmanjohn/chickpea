@@ -198,10 +198,10 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
               onStateRead: () => { count++; } });
             finish('refused', count);
           }
-          if (stopped) {
+          if (stopped || args[1].aborted || error instanceof EngineLinkRefused) {
             // Collect the last report before the provider ends the request.
             // close() retries if this confirmation is lost.
-            await harness.close().catch(() => {});
+            await harness.close().catch(() => release());
           }
           timing.answer?.(stopped ? 'refused' : 'error');
           throw error;

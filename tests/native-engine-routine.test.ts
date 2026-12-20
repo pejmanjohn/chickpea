@@ -17,7 +17,7 @@ import { loadModelCatalog } from '../src/model-catalog/refresh.ts';
 import { lookupAttemptModelAccess } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { checkEngineAuthority, type OccurrenceAuthority } from '../src/config/engine-authority.ts';
-import { configureModelAccessResolver, createModelAccessInterceptor, observeModelAccess } from '../src/config/model-access.ts';
+import { configureModelRequestRecorder, configureModelAccessResolver, createModelAccessInterceptor, observeModelAccess } from '../src/config/model-access.ts';
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import { presentationToolPolicyInterceptor, observePresentationToolPolicy } from '../src/slack/presentation-tool-policy.ts';
 import { observeResponseMetadata, responseMetadataInterceptor } from '../src/usage/response-metadata.ts';
@@ -182,6 +182,7 @@ for (const scenario of cases) {
       await lane.stores.settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, 'sk-offline-image-decoy');
       await config.putWorkspaceModelRole({ workspaceId: TEAM, role: 'image', modelId: 'openai/gpt-image-2.5-flare' }, 0);
     }
+    configureModelRequestRecorder(record => usage.recordModelRequest(record));
     configureModelAccessResolver({ async resolve(grant) {
       if (images && grant.providerId === 'openai' && grant.runId === 'image-generation') {
         imageGrants++;
@@ -646,6 +647,11 @@ for (const scenario of cases) {
       }
       assert.equal(seen.spends, scenario === 'file correction' || scenario === 'file continuation' ? 4 : before.length + 1);
       assert.equal(seen.launches.length, scenario === 'memory replacement' || scenario === 'file continuation' ? 2 : 1);
+      if (scenario === 'memory replacement' || scenario === 'Codex look') {
+        const first = JSON.parse(String(lane.db.get('SELECT engine_run_json FROM routine_runs WHERE id=?', occurrenceId)!.engine_run_json)).firstJobId;
+        const ids = lane.db.all("SELECT request_id FROM usage_model_requests WHERE purpose='reply' ORDER BY rowid");
+        assert.deepEqual(ids.map(row => row.request_id), seen.reports.map((_, i) => i ? first + ':' + (i + 1) : first));
+      }
       const cleanup = ['stop', 'erase', 'release'].flatMap(kind =>
         scenario.startsWith('lost ' + kind + ' ') ? [kind, kind] : [kind]);
       assert.deepEqual(seen.link.slice(-cleanup.length), cleanup);

@@ -11,18 +11,16 @@ export async function recordCleanupUsage(
   host: ReturnType<typeof occurrenceHost>, outcome: 'stopped' | 'error',
 ) {
   const { target, admission, run } = current;
-  // Only the first request has an identity both the observer and Stop can reconstruct.
-  // Later requests count from the provider's own rows, even when they arrive after Stop.
-  let report;
-  try { report = host.takeReport(); } catch { /* A gap has no safe request identity. */ }
+  // The spend count survives replacement. Permit numbers start over.
+  const report = host.takeReport();
   if (outcome === 'error' && (!report || report.state === 'unknown')) return report?.refusal;
   const usage = new UsageStoreLogic(store.db);
   if (!usage.getOperation(run.id)) return;
   const at = store.now();
-  if (report?.seq === 1 && report.state !== 'unknown') {
+  if (report && report.state !== 'unknown') {
     const { input, output, cacheRead, cacheWrite } = report.usage;
     usage.recordModelRequest({
-      requestId: target.firstJobId, attemptId: target.firstJobId, runId: target.submissionId, agentId: target.agentId,
+      requestId: host.requestId, attemptId: target.firstJobId, runId: target.submissionId, agentId: target.agentId,
       installationId: usageInstallationId(env), provider: target.engine, model: host.turn.apiModel,
       purpose: 'reply', fundingSource: 'customer', outcome, finishedAt: at,
       inputTokens: input, outputTokens: { total: output, reasoning: null }, cacheReadTokens: cacheRead,

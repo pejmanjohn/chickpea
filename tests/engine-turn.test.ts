@@ -776,3 +776,18 @@ test('a waiting answer resumes after an inconclusive platform inspection and com
   await turn.close();
   assert.equal(container.calls.started.length, 1);
 });
+
+test('an interrupted second request recovers its outbound report before the provider settles', async t => {
+  const { answer, turn, container, last, spend } = await answering(t);
+  const before = container.state.beforeFetch!;
+  container.state.beforeFetch = async body => {
+    await before(body);
+    if (JSON.parse(body).request?.command.kind === 'permit') container.state.reachable = false;
+    if (!container.state.reachable) throw new Error('Lost engine.');
+  };
+  await assert.rejects(answer());
+  assert.deepEqual(turn.takeReport(), last);
+  assert.equal(turn.takeReport(), undefined);
+  await turn.close();
+  assert.deepEqual(await spend(), { allow: false });
+});

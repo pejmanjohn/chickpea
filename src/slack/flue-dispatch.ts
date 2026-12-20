@@ -239,6 +239,7 @@ export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): 
 
 export interface SlackFlueDispatchState {
   earlyEngine?: boolean;
+  earlySubmissionId?: string;
   dispatchEnvelope?: FlueDispatchEnvelopeV1;
   dispatchReceipt?: FlueDispatchReceiptV1;
   flueSettlement?: FlueSettlementCheckpointV1;

@@ -317,3 +317,27 @@ test('a silent release can still be confirmed within the original six seconds', 
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0], calls[1]);
 });
+
+test('a replacement after early attach recovers only its own interrupted spend', async () => {
+  const { host, calls } = stand(call => {
+    if (call.op === 'release' && !call.consumer) return { ok: true, spent: 2, report: report(1) };
+    if (call.op === 'claim' && !call.replaces) return { ok: true, spent: 1, report: report(1) };
+    return { ok: true, spent: 1 };
+  });
+  const { submissionDigests } = await import('../src/agents/submission-digest.ts');
+  const expiresAt = Date.now() + 60_000;
+  const first = host.open(turn, expiresAt, undefined, {
+    executionId: crypto.randomUUID(), expiresAt, attachBy: Date.now() + 1000, permit: 1, lastInputAt: Date.now(),
+    digests: submissionDigests({ instructions: startTurn.instructions, user: startTurn.message, tools: [],
+      signals: { harness: 'claude-code', model: 'anthropic/' + turn.apiModel, effort: null } }),
+  });
+  const command = { kind: 'start' as const, turn: startTurn };
+  await first.exchange({ job: first.job, command });
+  assert.deepEqual(host.takeReport(), report(1));
+  const second = host.open(turn, expiresAt);
+  await second.exchange({ job: second.job, command });
+  assert.equal(await host.release(), true);
+  assert.deepEqual(host.takeReport(), report(1));
+  assert.equal(host.takeReport(), undefined);
+  assert.deepEqual(ops(calls), ['claim', 'claim', 'release']);
+});

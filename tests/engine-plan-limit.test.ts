@@ -101,24 +101,30 @@ test('only the spent occurrence sequence can close future permits and replacemen
   assert.equal(f.container.launches.length, 1);
 });
 
-test('failed CLI cleanup and a lost release preserve the exact scheduled report across eviction without proving erase', async t => {
-  const f = occurrence(t);
-  const placeholder = await f.start();
-  await f.egress({ op: 'spend', model: turn.apiModel, placeholder });
-  await f.egress({ op: 'report', placeholder, report: refused });
-  f.container.state.running = false;
-  await f.host.release();
-  assert.equal(f.onPlanLimit.mock.callCount(), 1);
-  f.restart();
-  await f.deps.store.rearm();
-  const retry = occurrenceHost(undefined, f.target, { sandbox: f.sandbox });
-  assert.equal(await retry.stop(), true);
-  assert.deepEqual(retry.takeReport(), refused);
-  const wrong = occurrenceHost(undefined, { ...f.target, firstJobId: randomUUID() }, { sandbox: f.sandbox });
-  assert.equal(await wrong.stop(), false);
-  assert.equal(wrong.takeReport(), undefined);
-  assert.equal((await f.link({ op: 'exchange', request: { job: f.session.job, command: { kind: 'erase' } } })).ok, false);
-});
+for (const outcome of ['lost CLI', 'confirmed cleanup']) {
+  test('only the exact scheduled observer recovers usage after ' + outcome, async t => {
+    const f = occurrence(t);
+    const placeholder = await f.start();
+    await f.egress({ op: 'spend', model: turn.apiModel, placeholder });
+    await f.egress({ op: 'report', placeholder, report: refused });
+    if (outcome === 'lost CLI') f.container.state.running = false;
+    else for (const kind of ['stop', 'erase'] as const) await f.session.exchange({ job: f.session.job, command: { kind } });
+    await f.host.release();
+    assert.equal(f.onPlanLimit.mock.callCount(), 1);
+    f.restart();
+    await f.deps.store.rearm();
+    const retry = occurrenceHost(undefined, f.target, { sandbox: f.sandbox });
+    assert.equal(await retry.stop(), true);
+    assert.deepEqual(retry.takeReport(), refused);
+    const stale = occurrenceHost(undefined, { ...f.target, submissionId: randomUUID() }, { sandbox: f.sandbox });
+    await stale.stop();
+    assert.equal(stale.takeReport(), undefined);
+    const wrong = occurrenceHost(undefined, { ...f.target, firstJobId: randomUUID() }, { sandbox: f.sandbox });
+    assert.equal(await wrong.stop(), false);
+    assert.equal(wrong.takeReport(), undefined);
+    assert.equal((await f.link({ op: 'exchange', request: { job: f.session.job, command: { kind: 'erase' } } })).ok, outcome === 'confirmed cleanup');
+  });
+}
 
 test('an occurrence needs a versioned claim in both directions before permit one, Slack still spends without a report extension', async t => {
   const f = occurrence(t);

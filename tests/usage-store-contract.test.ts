@@ -639,3 +639,41 @@ test('activity attributions list public customer work in range, oldest first, wi
     store.close();
   }
 });
+
+for (const provider of ['codex', 'claude-code']) {
+  test(provider + ' failed interactive usage accepts late observed counts once and keeps its price unknown', async () => {
+    const store = new SqliteUsageStore(':memory:');
+    try {
+      const identity = { requestedProvider: provider, credentialRefId: null, credentialVersion: null };
+      await store.admitOperation(operation('op_native', identity));
+      const failed = terminal('op_native', {
+        ...identity, billingRunId: 'sub_native', providerRoute: provider, status: 'failed',
+        returnedModel: null, returnedProvider: null, usageCompleteness: 'not_reported',
+        inputTokens: null, outputTokens: null, totalTokens: null, usageUnknownReason: 'provider_request_unknown',
+      });
+      await store.recordTerminal(failed);
+      const request = {
+        requestId: 'req_native', attemptId: 'attempt', runId: 'sub_native', installationId: 'installation',
+        agentId: 'agent_default', purpose: 'reply', provider, model: 'gpt-4.1-mini', fundingSource: 'customer',
+        outcome: 'error', inputTokens: 0, outputTokens: { total: 0, reasoning: null },
+        cacheReadTokens: 0, cacheWriteTokens: { total: 0, oneHour: null }, priceUnknownReason: 'price_unknown',
+        priceVersionId: null, listPriceUsdMicros: null, providerCostUsdMicros: null, providerResponseId: null,
+        providerServiceTier: null, providerInferenceGeo: null, finishedAt: START + 2000,
+      } as const;
+      await store.recordModelRequest(request);
+      assert.equal((await store.getOperation('op_native'))!.measurements[0]!.totalTokens, null);
+      const observed = { ...request, providerResponseId: 'msg_1', inputTokens: 13 };
+      await store.recordModelRequest({ ...observed, runId: 'other' });
+      assert.equal((await store.getModelRequest(request.requestId))!.inputTokens, 0);
+      await store.recordModelRequest(observed);
+      await store.recordModelRequest({ ...observed, inputTokens: 14, providerResponseId: 'other' });
+      await store.recordModelRequest(request);
+      await store.recordTerminal(failed);
+      const detail = (await store.getOperation('op_native'))!;
+      assert.deepEqual(detail.measurements.map(m => [m.usageCompleteness, m.totalTokens, m.estimateCompleteness,
+        m.estimateAmountMicros]), [['partial', 13, 'not_priced', null]]);
+    } finally {
+      store.close();
+    }
+  });
+}

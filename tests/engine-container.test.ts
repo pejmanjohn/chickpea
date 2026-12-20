@@ -591,3 +591,22 @@ test('a lost daemon Stop proves cleanup only for the exact job after the alarm c
   assert.equal((await f.progress(job, { kind: 'erase' })).kind, 'erased');
   assert.equal(f.container.calls.started.length, 1);
 });
+
+test('a retired engine keeps the interrupted report for its observer without certifying erase', async t => {
+  const f = setup(t);
+  const { job, placeholder } = await f.started();
+  const report = { seq: 1, state: 'started' as const, responseId: 'msg',
+    usage: { input: 14, output: 0, cacheWrite: 0, cacheRead: 2 } };
+  assert.ok((await f.egress({ op: 'spend', placeholder, model: turn.apiModel })).allow);
+  assert.ok((await f.egress({ op: 'report', placeholder, report })).allow);
+  f.container.state.reachable = false;
+  assert.equal((await f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } })).ok, false);
+  f.restart();
+  assert.equal((await f.deps.store.read()).phase, 'retired');
+  const other = await f.link({ ...release(job), turn: { ...turn, flueSubmissionId: 'other' } });
+  assert.ok(!other.ok || !other.report);
+  const receipt = await f.link(release(job));
+  assert.deepEqual(receipt, { ok: true, spent: 1, report });
+  assert.deepEqual(await f.link(release(job)), receipt);
+  assert.equal((await f.link({ op: 'exchange', request: { job, command: { kind: 'erase' } } })).ok, false);
+});

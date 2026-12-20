@@ -25,6 +25,7 @@ import { lookupOccurrenceExecution } from './engine-execution.ts';
 import { prepareOccurrenceReports } from './engine-report.ts';
 
 export interface ScheduledTurn extends EngineTurn {
+  takeRequestId(): string | undefined;
   useSavedImage: ReturnType<typeof savedImageReader>;
   workspace: typeof scheduledWorkspace;
   instanceId: string;
@@ -124,6 +125,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     }
   }
 
+  let requestId: string | undefined;
   const occurrence: ScheduledTurn = {
     useSavedImage: savedImageReader(),
     workspace: scheduledWorkspace,
@@ -136,7 +138,17 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
       verified = true;
     },
     get pictureReceiver() { return harness.pictureReceiver; },
-    harness, takeReport: host.takeReport, onPlanLimit: reports.onPlanLimit,
+    harness, onPlanLimit: reports.onPlanLimit,
+    takeReport() {
+      const report = host.takeReport();
+      requestId = report ? host.requestId : undefined;
+      return report;
+    },
+    takeRequestId() {
+      const id = requestId;
+      requestId = undefined;
+      return id;
+    },
     async finish(result, callId) {
       checkRoutineFiles();
       await (terminal ??= harness.finishRoutine(result, callId, close));

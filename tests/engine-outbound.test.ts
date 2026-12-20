@@ -1006,3 +1006,24 @@ test('Messages retains its own cap for picture history and refuses one extra byt
   assert.equal(f.tokenReads(), 1);
   assert.equal(f.forwarded.length, 1);
 });
+
+test('a lost final usage write retries just the observation on a fresh stub', async t => {
+  const { env, send, forwarded, calls, opened } = setup(t);
+  const get = env.ENGINE.get;
+  let dropped = false;
+  env.ENGINE.get = id => {
+    const stub = get(id);
+    return { async engineEgress(call) {
+      if (call.op === 'report' && call.report.state === 'final' && !dropped) {
+        dropped = true;
+        throw new Error('lost observation');
+      }
+      return stub.engineEgress(call);
+    } };
+  };
+  assert.equal((await send(h0Request())).text, STREAM);
+  assert.deepEqual(opened, [OWNER, OWNER]);
+  assert.equal(forwarded.length, 1);
+  assert.deepEqual(calls.map(call => call.op), ['check', 'spend', 'report', 'report']);
+  assert.deepEqual(calls.at(-1), { op: 'report', placeholder: PLACEHOLDER, report: { ...FINAL, seq: SEQ } });
+});

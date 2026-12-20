@@ -33,6 +33,7 @@ async function harness(t: TestContext) {
   const updates: string[] = [];
   const stops: EngineLinkCall[] = [];
   let report: EngineReport | undefined;
+  let spent = 1;
   let refusePost = false;
   const client = { chat: {
     async postMessage({ text }: { text: string }) {
@@ -49,7 +50,7 @@ async function harness(t: TestContext) {
   const env = { ...f.env, ENGINE: { idFromName: String, get: () => ({
     async engineLink(call: EngineLinkCall) {
       stops.push(call);
-      return { ok: true, spent: 1, report };
+      return { ok: true, spent, report };
     },
   }) }, TAG_STATE: { getByName: () => stub } };
   const stub = {
@@ -124,7 +125,7 @@ async function harness(t: TestContext) {
     return stores.routines.getRun(occurrenceId)!;
   };
   return { ...f, initial, routines, usage, deps, next, run, stub, stops, posts, updates, binding: env,
-    refusePost: () => { refusePost = true; }, setReport: (r: EngineReport) => { report = r; },
+    refusePost: () => { refusePost = true; }, setReport: (r: EngineReport, count = 1) => { report = r; spent = count; },
     definition: () => stores.routines.getRoutine(initial.routineId)! };
 }
 
@@ -324,3 +325,22 @@ test('a later refusal keeps known usage from an earlier paid step without claimi
   assert.deepEqual(detail.measurements.map(m => [m.operationStatus, m.usageCompleteness, m.totalTokens, m.estimateCompleteness]),
     [['failed', 'partial', 9, 'not_priced']]);
 });
+
+for (const seq of [1, 5]) {
+  test('Stop recovers a second spend at permit ' + seq + ' even without the observer', async t => {
+    const h = await harness(t);
+    await h.run('lost');
+    await request(h, 'claude-code');
+    h.setReport({ ...partial, seq }, 2);
+    h.control('pause');
+    await drainEngineStops(h.stores.routines, h.binding, async () => {});
+    const id = h.state().firstJobId + ':2';
+    const recovered = await h.usage.getModelRequest(id);
+    assert.equal(recovered?.providerResponseId, partial.responseId);
+    assert.ok(recovered?.purpose === 'reply');
+    await h.usage.recordModelRequest({ ...recovered, purpose: 'reply', attemptId: 'late_observer' });
+    const detail = (await h.usage.getOperation(h.initial.id))!;
+    assert.deepEqual(detail.measurements.map(m => [m.totalTokens, m.usageCompleteness, m.estimateCompleteness]),
+      [[26, 'partial', 'not_priced']]);
+  });
+}

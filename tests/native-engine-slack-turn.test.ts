@@ -2714,6 +2714,11 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               assert.equal(seen.spends, fault === 'armed' || fault === 'refused' ? 0 : fault === 'vendor-error' ? 2 : 1);
               if (fault === 'dispatch' || fault === 'lost-spare') {
                 assert.deepEqual(turn.replyRows.map(r => [r.provider, r.model, r.outcome]), [['claude-code', MODEL_ID, 'error']]);
+                assert.equal(turn.reports.length, 1);
+                const usage = lane.db.get('SELECT usage_completeness, total_tokens FROM usage_measurements WHERE operation_id = ?', turn.turnJobId);
+                assert.deepEqual([usage?.usage_completeness, usage?.total_tokens],
+                  ['partial', Object.values(turn.reports[0]!.usage).reduce((a, b) => a + b, 0)]);
+                assert.equal(turn.replyRows[0]!.input, turn.reports[0]!.usage.input);
               }
               assert.equal(standIn.grant(), undefined);
               assert.equal(resolutions, 0);

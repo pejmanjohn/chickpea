@@ -73,6 +73,16 @@ function cleanupDigest({ job, consumer }: Pick<EngineGrant, 'job' | 'consumer'>)
   return createHash('sha256').update(JSON.stringify([job, consumer])).digest('hex');
 }
 
+function observerDigest(turn: EngineTurnRef, first: EngineGrant['first'], last: string | undefined, consumer?: string) {
+  // A reconstructed occurrence Stop knows the winning first job even after replacement.
+  const job = isOccurrenceRef(turn.turnJobId) ? first.submissionId : last;
+  return createHash('sha256').update(JSON.stringify([turn, first, job, consumer])).digest('hex');
+}
+
+function observed({ spent, report, turn, first, job, consumer }: EngineGrant) {
+  return report ? { spent, report, observer: observerDigest(turn, first, job.submissionId, consumer) } : { spent };
+}
+
 type Command = Exclude<EngineLinkCall, Release | Prepare>;
 // Check both before waiting (destruction can be slow) and inside the
 // command queue (another erase may have committed while we waited).
@@ -913,8 +923,7 @@ export class EngineState {
             }
             record.slot = this.closing(current);
             if (record.slot.phase === 'closing') {
-              const { spent, report } = current.grant;
-              record.slot.erased = { digest: eraseDigest(call), cleanup: cleanupDigest(current.grant), spent, ...(report ? { report } : {}) };
+              record.slot.erased = { digest: eraseDigest(call), cleanup: cleanupDigest(current.grant), ...observed(current.grant) };
             }
             return current.grant;
           }));
@@ -1123,10 +1132,10 @@ export class EngineState {
       // A nonterminal erase can beat cancellation to the daemon. Confirm
       // cleanup on retry without inventing a terminal release proof.
       ...(slot.grant.session === 'erased' && slot.grant.stopped ? { erased: {
-        cleanup: cleanupDigest(slot.grant), spent: slot.grant.spent, ...(slot.grant.report ? { report: slot.grant.report } : {}),
-      } } : isOccurrenceRef(slot.grant.turn.turnJobId) && slot.grant.report ? {
+        cleanup: cleanupDigest(slot.grant), ...observed(slot.grant),
+      } } : slot.grant.report ? {
         // Lost CLI. Keep the report without either proof that could acknowledge erase.
-        erased: { spent: slot.grant.spent, report: slot.grant.report },
+        erased: observed(slot.grant),
       } : {}),
       collectAt: collectionTime(this.deps, { expiresAt }) };
   }
@@ -1145,8 +1154,7 @@ export class EngineState {
           same(slot.grant.job, cleanup.request.job) && slot.grant.session === 'stopping' &&
           (!slot.grant.consumer || slot.grant.consumer === cleanup.consumer) &&
           (!cleanup.release || ownsGrant(cleanup.release, slot.grant))) {
-        const { spent, report } = slot.grant;
-        record.slot.pendingErase = { cleanup: cleanupDigest(slot.grant), spent, ...(report ? { report } : {}),
+        record.slot.pendingErase = { cleanup: cleanupDigest(slot.grant), ...observed(slot.grant),
           ...(cleanup.release ? { digest: eraseDigest(cleanup) } : {}) };
       }
       return slot.epoch;
@@ -1223,10 +1231,14 @@ export class EngineState {
       if (slot.phase === 'closing' || slot.phase === 'retired') {
         if (slot.firstId !== first.submissionId) return undefined;
         spent = slot.spent;
-        if (isOccurrenceRef(turn.turnJobId) && slot.erased) {
+        if (slot.erased && (slot.erased.observer
+          ? slot.erased.observer === observerDigest(turn, first, opened.at(-1), consumer)
+          : isOccurrenceRef(turn.turnJobId))) {
           spent = slot.erased.spent;
           orphan = slot.erased.report;
-        } else if (spent && slot.erased?.cleanup === cleanupDigest({ job: first })) orphan = slot.erased.report;
+        } else if (spent && !slot.erased?.observer && slot.erased?.cleanup === cleanupDigest({ job: first })) {
+          orphan = slot.erased.report;
+        }
         return null;
       }
       if ('turn' in slot) {
@@ -1250,7 +1262,8 @@ export class EngineState {
         slot.grant.cancelAt ??= this.deps.now() + RETRY_MS;
         return slot.grant;
       }
-      if (isOccurrenceRef(turn.turnJobId)) {
+      if (isOccurrenceRef(turn.turnJobId) || slot.grant.report && slot.grant.session !== 'erased' &&
+          slot.grant.consumer === consumer && slot.grant.job.submissionId === opened.at(-1)) {
         spent = slot.grant.spent;
         orphan = slot.grant.report;
       } else if (slot.grant.attachBy && !slot.grant.consumer) spent = slot.grant.spent;

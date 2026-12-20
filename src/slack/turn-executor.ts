@@ -359,7 +359,7 @@ export async function executeTurnJob(
   // This attempt saw the Agent delegate a coding task.
   let codingTaskSeen = false;
   const flueDispatch = {
-    ...(job.earlyEngine && !job.earlyEngine.ordinary ? { earlyEngine: true } : {}),
+    ...(job.earlyEngine && !job.earlyEngine.ordinary ? { earlyEngine: true, earlySubmissionId: job.earlyEngine.submissionId } : {}),
     ...(job.dispatchEnvelope ? { dispatchEnvelope: job.dispatchEnvelope } : {}),
     ...(job.dispatchReceipt ? { dispatchReceipt: job.dispatchReceipt } : {}),
     ...(job.flueSettlement ? { flueSettlement: job.flueSettlement } : {}),

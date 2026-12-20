@@ -599,8 +599,16 @@ async function answer(
   if (!spend.allow) return denied('denied_grant');
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
-    const stored = await timing.measure('provider', 'usage_report',
-      () => stub.engineEgress({ op: 'report', placeholder, report: { ...report, seq: spend.seq } }), result => !result.allow);
+    const call = { op: 'report' as const, placeholder, report: { ...report, seq: spend.seq } };
+    const stored = await timing.measure('provider', 'usage_report', async () => {
+      try { return await stub.engineEgress(call); }
+      catch (error) {
+        if (error && typeof error === 'object' &&
+            ('overloaded' in error && error.overloaded || 'name' in error && error.name === 'AbortError')) throw error;
+        // Only the observation is replayable. Never repeat spend or the POST.
+        return env.ENGINE.get(id).engineEgress(call);
+      }
+    }, result => !result.allow);
     if (!stored.allow) throw new Error('The grant ended before its usage was stored.');
     latest = report;
   };

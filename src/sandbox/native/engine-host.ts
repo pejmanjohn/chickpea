@@ -101,6 +101,7 @@ export function occurrenceHost(
     open: (timing?: MainTiming) => host.open(turn, expiresAt, timing),
     stop: () => host.stop(turn, expiresAt),
     takeReport: host.takeReport,
+    get requestId() { return host.spent > 1 ? firstJobId + ':' + host.spent : firstJobId; },
     release: () => host.release(),
   };
 }
@@ -110,7 +111,7 @@ function createHost(
   turnJobId: string,
   dependencies: { sandbox?: EngineSandbox; onPlanLimit?(): Promise<void> },
   firstJobId?: string,
-): EngineHost & { stop(turn: EngineTurnRef, expiresAt: number): Promise<boolean> } {
+): EngineHost & { readonly spent: number; stop(turn: EngineTurnRef, expiresAt: number): Promise<boolean> } {
   const id = engineSandboxId(turnJobId);
   const connect = () => connectEngine(env, id);
   const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(connect);
@@ -183,10 +184,10 @@ function createHost(
     try {
       const result = await Promise.race([link({
         op: 'release', ...target, ...(stop ? { stop: true } : {}),
-        ...(consumer ? { consumer } : {}), ...(predicted?.unclaimedOnly ? { unclaimedOnly: true } : {}),
+        ...(consumer && opened.length === 1 ? { consumer } : {}), ...(predicted?.unclaimedOnly ? { unclaimedOnly: true } : {}),
         opened: !stop && !predicted && opened.length ? [...opened] : [target.first.submissionId],
       }), late.promise]);
-      if (firstJobId && result?.ok && result.spent && result.spent > accounted) {
+      if (result?.ok && result.spent && result.spent > accounted && (firstJobId || permit !== undefined && result.report?.seq === permit)) {
         spent = result.spent;
         report = result.report;
         if (report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit') await dependencies.onPlanLimit?.();
@@ -205,6 +206,7 @@ function createHost(
   }
 
   return {
+    get spent() { return spent; },
     stop: (turn, expiresAt) => release(undefined, { turn, first: jobFor(turn, expiresAt, firstJobId) }),
     async prepare(turn, readyBy = Date.now() + 15_000) {
       if (releasing || owner || turn.turnJobId !== turnJobId) return { ok: false, reason: 'no_grant' };
@@ -297,7 +299,8 @@ function createHost(
       report = undefined;
       permit = undefined;
       // A second tool in the same response can close a step without a spend.
-      if (!taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new Error('Unreported model request.');
+      // A reconstructed Stop observes only the last spend. It never drives a step.
+      if (owner && !taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new Error('Unreported model request.');
       accounted = spent;
       return taken;
     },
