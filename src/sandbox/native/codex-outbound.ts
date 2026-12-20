@@ -296,11 +296,19 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
   if (!codexEndpoint(request)) return { kind: 'deny', reason: 'route' };
   if (method === 'GET' && (request.url !== MODELS || !model)) return { kind: 'local', placeholder, status: 404 };
   const agent = headers.get('user-agent');
+  if (method === 'GET') {
+    if (request.body || (headers.get('content-length') ?? '0') !== '0') return { kind: 'deny', reason: 'headers' };
+    // The app-server refresh worker can start before initialize and reach us after permit.
+    if (headers.get('originator') === 'codex_cli_rs' && headers.get('accept') === '*/*' &&
+        !headers.has('if-none-match') && agent && !agent.includes(placeholder) &&
+        /^codex_cli_rs\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown$/.test(agent)) {
+      return { kind: 'local', placeholder, status: 404 };
+    }
+  }
   if (headers.get('originator') !== 'chickpea' || !agent ||
       !/^chickpea\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown \(chickpea; 1\)$/.test(agent) ||
       agent.includes(placeholder)) return { kind: 'deny', reason: 'headers' };
   if (method === 'GET') {
-    if (request.body || (headers.get('content-length') ?? '0') !== '0') return { kind: 'deny', reason: 'headers' };
     return { kind: 'models', placeholder, rebuild({ accessToken, accountId }) {
       return new Request(MODELS, {
         method: 'GET', redirect: 'manual', signal,

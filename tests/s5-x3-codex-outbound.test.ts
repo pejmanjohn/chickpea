@@ -300,6 +300,23 @@ test('Codex refusals log the safe code and parameter independently, never provid
 
 const modelsUrl = base + 'codex/models?client_version=0.179.0';
 
+test('the stock pre-initialize catalog refresh stays local even if it arrives after permit', async () => {
+  const startup = {
+    originator: 'codex_cli_rs', accept: '*/*',
+    'user-agent': 'codex_cli_rs/0.179.0 (Debian 13.0.0; x86_64) unknown',
+  };
+  const read = (extra = {}, url = modelsUrl) =>
+    decideCodexEgress(new Request(url, { headers: { ...headers, ...startup, ...extra } }), binding);
+  assert.deepEqual(await read(), { kind: 'local', status: 404, placeholder });
+  for (const patch of [
+    { originator: 'chickpea' }, { 'user-agent': headers['user-agent'] }, { 'user-agent': startup['user-agent'] + ' extra' },
+    { authorization: 'Bearer private' }, { 'chatgpt-account-id': 'other' }, { cookie: 'private' },
+    { 'content-length': '1' }, { accept: 'application/json' }, { 'if-none-match': 'private' },
+  ]) assert.equal((await read(patch)).kind, 'deny');
+  assert.equal((await read({}, modelsUrl + '&extra')).kind, 'deny');
+  assert.equal((await decide({}, { ...startup, accept: 'text/event-stream' })).kind, 'deny');
+});
+
 test('only a verified Codex launch can read model metadata, without spending or disclosing either credential', async t => {
   const logs = t.mock.method(console, 'log', () => {});
   let reads = 0;
