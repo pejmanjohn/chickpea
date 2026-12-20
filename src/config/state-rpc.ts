@@ -1,3 +1,4 @@
+import type { CodexRequest, CodexResult } from './codex-connection.ts';
 import type { EngineConnectionRequest, EngineConnectionResult } from './engine-credential.ts';
 import type { AgentEditor } from './store.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
@@ -762,6 +763,7 @@ export interface TagStateRpc {
     key: string,
     values: readonly string[],
   ): Promise<StateRpcResult<string[]>>;
+  codexConnection(request: CodexRequest): Promise<StateRpcResult<CodexResult>>;
   engineConnection(request: EngineConnectionRequest): Promise<StateRpcResult<EngineConnectionResult>>;
   encryptedCredentialGet(
     key: string,

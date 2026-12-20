@@ -1358,6 +1358,20 @@
             ]
           }
         },
+        "codexConnection": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#CodexRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#CodexResult"
+            ]
+          }
+        },
         "configActivateChickpeaCutover": {
           "params": [
             {
@@ -8035,6 +8049,217 @@
           }
         }
       }
+    },
+    "CodexActive": {
+      "object": {
+        "expiresAt": "number",
+        "generation": "string",
+        "revision": "string"
+      }
+    },
+    "CodexActor": {
+      "object": {
+        "membershipId": "string",
+        "organizationId": "string",
+        "userId": "string"
+      }
+    },
+    "CodexChecked": {
+      "object": {
+        "attempt": "string",
+        "baseG": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "deadline": "number",
+        "installationId": "string",
+        "proof": "string"
+      }
+    },
+    "CodexRequest": {
+      "union": [
+        {
+          "object": {
+            "access": "#SlackSecretEnvelope",
+            "active": "#CodexActive",
+            "actor": "#CodexActor",
+            "checked": "#CodexChecked",
+            "kind": "\"commit\"",
+            "refresh": "#SlackSecretEnvelope"
+          }
+        },
+        {
+          "object": {
+            "actor": "#CodexActor",
+            "attempt": "string",
+            "expectedVersion": "string",
+            "kind": "\"inspect\""
+          }
+        },
+        {
+          "object": {
+            "actor": "#CodexActor",
+            "checked": "#CodexChecked",
+            "kind": {
+              "union": [
+                "\"cancel\"",
+                "\"poll\""
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "actor": "#CodexActor",
+            "checked": "#CodexChecked",
+            "kind": {
+              "union": [
+                "\"exchange\"",
+                "\"wait\""
+              ]
+            },
+            "nextPollAt": "number"
+          }
+        },
+        {
+          "object": {
+            "actor": "#CodexActor",
+            "envelope": "#SlackSecretEnvelope",
+            "interval": "number",
+            "kind": "\"publish\"",
+            "reservation": "#CodexReservation",
+            "revision": "string"
+          }
+        },
+        {
+          "object": {
+            "actor": "#CodexActor",
+            "expectedVersion": "string",
+            "kind": "\"disconnect\""
+          }
+        },
+        {
+          "object": {
+            "actor": "#CodexActor",
+            "expectedVersion": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": "\"start\""
+          }
+        },
+        {
+          "object": {
+            "actor": "#CodexActor",
+            "kind": "\"abandon\"",
+            "reservation": "#CodexReservation"
+          }
+        },
+        {
+          "object": {
+            "actor": "#CodexActor",
+            "kind": "\"status\""
+          }
+        }
+      ]
+    },
+    "CodexReservation": {
+      "object": {
+        "attempt": "string",
+        "baseG": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "deadline": "number",
+        "installationId": "string"
+      }
+    },
+    "CodexResult": {
+      "union": [
+        {
+          "object": {
+            "checked": "#CodexChecked",
+            "interval": "number",
+            "row": "#EncryptedCredentialRevision"
+          }
+        },
+        {
+          "object": {
+            "error": {
+              "union": [
+                "\"authorization_expired\"",
+                "\"conflict\"",
+                "\"forbidden\"",
+                "\"unavailable\""
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "exchange": "true"
+          }
+        },
+        {
+          "object": {
+            "expiresAt": "number",
+            "nextPollAt": "number",
+            "waiting": "#CodexStatus"
+          }
+        },
+        {
+          "object": {
+            "nextPollAt": "number",
+            "proceed": "true"
+          }
+        },
+        {
+          "object": {
+            "reservation": "#CodexReservation"
+          }
+        },
+        {
+          "object": {
+            "status": "#CodexStatus"
+          }
+        }
+      ]
+    },
+    "CodexStatus": {
+      "union": [
+        {
+          "object": {
+            "createdAt": "number",
+            "pending": "boolean",
+            "state": "\"connected\"",
+            "updatedAt": "number",
+            "version": {
+              "union": [
+                "null",
+                "string"
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "pending": "boolean",
+            "state": "\"disconnected\"",
+            "version": {
+              "union": [
+                "null",
+                "string"
+              ]
+            }
+          }
+        }
+      ]
     },
     "CodingWorkerBinding": {
       "union": [
