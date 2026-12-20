@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   createAssistantMessageEventStream, parseToolCallArguments, type AssistantMessage, type ToolCall, type Usage,
 } from '@earendil-works/pi-ai';
+import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { markUnspentEngineRequest } from '../config/model-access.ts';
 import { HistoryOverflow, type SlackHarnessStep } from './slack-harness.ts';
 
@@ -61,8 +62,9 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
     } catch (error) {
       const reason = signal.aborted ? 'aborted' : 'error';
       const final: AssistantMessage = { ...(text ? partial() : base), ...report, stopReason: reason,
-        errorMessage: signal.aborted ? 'Slack turn stopped.' : error instanceof HistoryOverflow ? '(request_too_large)' : 'Slack worker failed.' };
-      if (error instanceof HistoryOverflow && !report) markUnspentEngineRequest(final);
+        errorMessage: signal.aborted ? 'Slack turn stopped.' : error instanceof InstallationNotAdmittedError ? error.message :
+          error instanceof HistoryOverflow ? '(request_too_large)' : 'Slack worker failed.' };
+      if (!report && (error instanceof HistoryOverflow || error instanceof InstallationNotAdmittedError)) markUnspentEngineRequest(final);
       stream.push({ type: 'error', reason, error: final });
     } finally {
       stream.end();

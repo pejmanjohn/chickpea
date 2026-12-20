@@ -7,6 +7,7 @@ import {
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
 import { noteStoppedPrompt } from '../observability/prompt.ts';
+import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
 import { currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
@@ -133,13 +134,15 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
       stream.push({ type: 'done', reason: 'stop', message: {
         ...message(model), content: [{ type: 'text', text: step.text }], responseId: report.responseId, usage: reportedUsage(report),
       } });
-    } catch {
+    } catch (error) {
       // Flue accepts an aborted completion as text. Only error prevents
       // a partial or empty summary from becoming a canonical record.
       const final: AssistantMessage = {
-        ...message(model), stopReason: 'error', errorMessage: 'Slack worker failed.',
+        ...message(model), stopReason: 'error',
+        errorMessage: error instanceof InstallationNotAdmittedError ? error.message : 'Slack worker failed.',
         ...(report && report.state !== 'unknown' ? { responseId: report.responseId, usage: reportedUsage(report) } : {}),
       };
+      if (error instanceof InstallationNotAdmittedError && !report) unspent = true;
       attempt.finish(signal.aborted || turn.stopped?.() ? 'stopped' : !attempt.turn ? 'unmatched' : unspent ? 'refused' : 'failed');
       if (unspent) markUnspentEngineRequest(final);
       stream.push({ type: 'error', reason: 'error', error: final });
