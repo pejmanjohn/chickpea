@@ -1,4 +1,5 @@
-import { clampThinkingLevel } from '@earendil-works/pi-ai';
+import { clampThinkingLevel, type Model } from '@earendil-works/pi-ai';
+import { adjustMaxTokensForThinking } from '@earendil-works/pi-ai/api/simple-options';
 import { isModelEffort, type ModelEffort } from '../config/model-effort.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { ENGINE_MAX_OUTPUT_TOKENS } from '../sandbox/native/practice-worker.ts';
@@ -17,5 +18,11 @@ export function engineSettings(plan: Pick<RuntimePlanV2, 'model' | 'effort'>, en
   const mapped = model?.thinkingLevelMap?.[requested];
   const effort: ModelEffort = isModelEffort(mapped) ? mapped :
     requested === 'xhigh' || requested === 'max' ? 'high' : requested;
-  return { effort, maxOutputTokens: Math.min(model?.maxTokens ?? ENGINE_MAX_OUTPUT_TOKENS, ENGINE_MAX_OUTPUT_TOKENS) };
+  const maxOutputTokens = Math.min(model?.maxTokens ?? ENGINE_MAX_OUTPUT_TOKENS, ENGINE_MAX_OUTPUT_TOKENS);
+  // Pi selects budget thinking unless the route explicitly requests adaptive thinking.
+  // Claude Code can omit effort in budget mode. Bind the same limit we give the client.
+  const claude = model as Model<'anthropic-messages'> | undefined;
+  if (claude?.compat?.forceAdaptiveThinking === true) return { effort, maxOutputTokens };
+  const { thinkingBudget } = adjustMaxTokensForThinking(undefined, maxOutputTokens, requested);
+  return { effort, maxOutputTokens, maxThinkingTokens: thinkingBudget };
 }

@@ -63,7 +63,7 @@ type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix
 
 export interface SlackSubmission {
   env?: PlatformEnv | undefined;
-  settings?: Pick<Extract<Command, { kind: 'start' }>['turn'], 'effort' | 'maxOutputTokens'>;
+  settings?: Pick<Extract<Command, { kind: 'start' }>['turn'], 'effort' | 'maxOutputTokens' | 'maxThinkingTokens'>;
   prompt?(messages: Message[]): ReturnType<typeof slackHarnessPrompt>;
   shadow?: unknown;
   history?: boolean;

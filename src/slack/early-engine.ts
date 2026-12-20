@@ -171,10 +171,11 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   const timer = setTimeout(() => void releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, 'unattached'),
     Math.max(0, early.attachBy + CLOCK_MARGIN_MS - Date.now()));
   input.pendingStart.finish = () => clearTimeout(timer);
-  const { streamAnswer: stream, effort, maxOutputTokens } = body.signals;
+  const { streamAnswer: stream, effort, maxOutputTokens, maxThinkingTokens } = body.signals;
   const command = { kind: 'start' as const, ...(stream ? { streamAnswer: true as const } : {}),
     turn: { instructions: body.instructions, message: body.user, reads: [...body.tools], exactReadHistory: true as const,
-      ...(effort ? { effort } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}) } };
+      ...(effort ? { effort } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}),
+      ...(maxThinkingTokens ? { maxThinkingTokens } : {}) } };
   console.info({ ...mark, reason, authorityStartAt, authorityEndAt, startSentAt: Date.now() });
   // Dispatch proceeds immediately. Only the consumer observes the execution.
   void link().engineLink({ op: 'claim', turn, request: { job: job(early), command }, attachBy: early.attachBy }).catch(() => {});

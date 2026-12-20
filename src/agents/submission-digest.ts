@@ -20,7 +20,10 @@ export interface Submission {
   tools: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[];
   user: string;
   history?: import('../sandbox/native/thread-history.ts').ThreadHistory;
-  signals: { harness: string; model: string; effort: import('../config/model-effort.ts').ModelEffort | null; maxOutputTokens?: number; streamAnswer?: true };
+  signals: {
+    harness: string; model: string; effort: import('../config/model-effort.ts').ModelEffort | null;
+    maxOutputTokens?: number; maxThinkingTokens?: number; streamAnswer?: true;
+  };
 }
 
 // JSON object key order is immaterial. Array order (including tool order) is part of the contract.
@@ -77,10 +80,11 @@ export function parseSubmissionShadow(value: unknown): SubmissionShadow {
 }
 
 export function commandDigests(job: LinkRequest['job'], command: Extract<LinkRequest['command'], { kind: 'start' }>) {
-  const { instructions, message, history, reads, effort, maxOutputTokens } = command.turn;
+  const { instructions, message, history, reads, effort, maxOutputTokens, maxThinkingTokens } = command.turn;
   return submissionDigests({
     instructions, tools: reads, user: message, ...(history ? { history } : {}),
-    signals: { harness: job.harness, model: job.model, effort: effort ?? null, ...(maxOutputTokens ? { maxOutputTokens } : {}), ...(command.streamAnswer ? { streamAnswer: true } : {}) },
+    signals: { harness: job.harness, model: job.model, effort: effort ?? null, ...(maxOutputTokens ? { maxOutputTokens } : {}),
+      ...(maxThinkingTokens ? { maxThinkingTokens } : {}), ...(command.streamAnswer ? { streamAnswer: true } : {}) },
   });
 }
 
