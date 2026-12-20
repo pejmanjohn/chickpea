@@ -2211,7 +2211,7 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['
     const early = path.startsWith('early') ? { executionId: first.submissionId, permit: 1 as const, expiresAt: first.expiresAt,
       attachBy: Date.now() + 10_000, lastInputAt: Date.now(), digests: commandDigests(first, command) } : undefined;
     // Dispatch does not wait for the early claim, so the attach can overtake it.
-    const claimed = early && rpc().engineLink({ op: 'claim', ...(member ? { member } : {}), turn: prepare.turn,
+    const claimed = early && rpc().engineLink({ op: 'claim', ...(personal ? { deploymentId: personal.member.scope.installationId } : {}), ...(member ? { member } : {}), turn: prepare.turn,
       request: { job: first, command }, attachBy: early.attachBy });
     if (claimed && !path.endsWith('concurrent')) assert.ok((await claimed).ok);
     // The early claim and the turn's attach can reach different isolates.
@@ -2299,9 +2299,9 @@ for (const strip of ['seal', 'acknowledgement']) test('Codex relay refuses a str
   const { ref, prepare, first } = l.job('member');
   const target = { ...prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
   const relay = l.engine(ref);
+  const spare = l.engine(l.spare());
   assert.ok((await relay.engineLink({ ...prepare, turn: target, engine: 'codex' })).ok);
   await l.settle();
-  const spare = l.engine(l.spare());
   const forward = spare.spare.bind(spare);
   let calls = 0;
   spare.spare = async action => {

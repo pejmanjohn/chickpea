@@ -22,7 +22,7 @@ const { NativeEngine, EngineOutbound, default: worker } = await import('../src/s
 hooks.deregister();
 
 test('the companion exposes only the engine and spare RPCs and alarm, no public service or Sandbox SDK', () => {
-  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'constructor', 'engineEgress', 'engineLink', 'spare']);
+  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'codexMemberReady', 'constructor', 'engineEgress', 'engineLink', 'spare']);
   assert.equal(worker.fetch().status, 404);
   const graph = reachable(['src/sandbox/native/engine-worker.ts'], true);
   for (const dependency of ['@cloudflare/sandbox', 'src/work/admission.ts', 'node:sqlite', 'node:child_process']) {
@@ -323,9 +323,10 @@ test('standalone member readiness and boot require the ring, live route, owner a
     ENGINE: { idFromName: () => id, get: () => rpc }, ENGINE_OWNER: { getByName: () => availableOwner } };
   const rpc = new NativeEngine({ id, container: f.container.api, storage: f.storage,
     exports: { EngineOutbound: () => ({}) } } as never, env as never);
-  const check = () => rpc.codexMemberReady(ref.ownerMembershipId);
+  const check = () => rpc.codexMemberReady(ref.ownerMembershipId, member.envelope.keyId);
+  assert.equal(await rpc.codexMemberReady(ref.ownerMembershipId, 'engine_other'), false);
   assert.equal(await check(), true);
-  assert.equal(await rpc.codexMemberReady('other'), false);
+  assert.equal(await rpc.codexMemberReady('other', member.envelope.keyId), false);
   for (const [key, value] of Object.entries({ CHICKPEA_TENANCY: 'installation', CHICKPEA_ENGINE_UNTIL: '0',
     NATIVE_ENGINE_CODEX_AUTH: 'disabled', CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: 'bad',
     CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',

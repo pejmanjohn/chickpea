@@ -348,11 +348,18 @@ for (const renewal of ['same', 'changed', 'operator', 'codex']) test('early clai
     await dispatch;
   } finally { launch.pendingStart?.finish(); }
   assert.equal(checks, 2);
+  if (p) await new Promise(resolve => setImmediate(resolve));
   assert.equal(claims.length, 1);
   assert.ok(JSON.stringify(claims).includes(sealed.envelope.ciphertext));
   assert.equal(reads, 0);
   const stored = JSON.stringify([staged, turnJobs.runnerView(turnJobId)]);
   for (const value of [sealed.contextId, sealed.revision, sealed.envelope.ciphertext]) assert.ok(!stored.includes(value));
+  if (p) {
+    t.mock.method(Date, 'now', () => p.member.expiresAt);
+    assert.equal(authorizeEarlySource(stores, env, input), null);
+    const { CODEX_STATE_PREFIX } = await import('../src/config/engine-credential-keys.ts');
+    assert.equal(stores.settings.getSetting(CODEX_STATE_PREFIX + actorMembershipId), undefined);
+  }
 });
 
 for (const stored of [false, true]) test('standalone early dispatch with stored identity = ' + stored, async t => {

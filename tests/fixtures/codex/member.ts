@@ -16,7 +16,7 @@ export async function pair(membershipId: string, options: {
   generation?: string; expiresAt?: number; accountId?: string; tokenAccount?: string; token?: string;
 } = {}) {
   const { generation: contextId = crypto.randomUUID(), expiresAt = Date.now() + 600_000, accountId = 'fabricated_account' } = options;
-  const revision = crypto.randomUUID();
+  const revision: string = crypto.randomUUID();
   const scope = { installationId, membershipId, engine: 'codex' as const };
   const payload = { exp: Math.ceil(expiresAt / 1000), ['https://api.openai.com/auth']: { chatgpt_account_id: options.tokenAccount ?? accountId } };
   const accessToken = options.token ?? 'fabricated.' + Buffer.from(JSON.stringify(payload)).toString('base64url') + '.unsigned';

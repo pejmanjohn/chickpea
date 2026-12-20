@@ -1,3 +1,5 @@
+import { authorizeEngineSource, rejectEngineCredential } from '../src/config/engine-source.ts';
+import { joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
 import { fakeClefEnv } from './helpers/fake-clef.ts';
 import { authorizeEgress } from '../src/sandbox/native/engine-grant.ts';
 import { catalogDigest } from '../src/sandbox/native/codex-outbound.ts';
@@ -422,16 +424,22 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               return { ok: true, value };
             },
             ...(standIn.seen.lose === 'missing-method' ? { engineStart: undefined } : {}),
+            async engineRejected(owner: string, id: string) {
+              return { ok: true, value: rejectEngineCredential(state, laneEnv, owner, id) };
+            },
             async engineAuthority(request: EngineAuthorityRequest) {
               stateEntries++;
               await standIn.seen.interrupt?.('authority');
+              if (standIn.seen.refuseCatalog) return { ok: true, value: authorizeEngineSource(state, laneEnv, request) };
               return { ok: true, value: checkEngineAuthority(state, structuredClone(request), laneEnv) };
             },
           }) },
           ENGINE: {
             idFromName(name: string) { return name; },
             get: (name: string) => ({
-              engineLink(call: Parameters<ReturnType<typeof standIn.forTurn>['engineLink']>[0]) {
+              async codexMemberReady() { return !!standIn.seen.refuseCatalog; },
+              engineLink(...args: Parameters<typeof joinThinkingBudget>) {
+                const call = standIn.seen.refuseCatalog ? joinThinkingBudget(...args) : args[0];
                 if (!standIn.seen.early && call.op !== 'prepare') assert.equal(name, engineSandboxId(stagedReads.at(-1)!));
                 return standIn.forTurn(name).engineLink(call);
               },
@@ -1717,6 +1725,57 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         await t.test('Codex teammate is silent', async () => {
           const turn = await say({ user: MEMBER, text: 'Check order 43.' });
           assert.deepEqual([turn.launches, turn.finals], [[], []]);
+        });
+        await t.test('a rejected Codex catalog ends the member connection before any model request', async t => {
+          const { companion, memberMode, pair } = await import('./fixtures/codex/member.ts');
+          const { base, headers } = await import('./fixtures/codex/request.ts');
+          const { engineOutbound } = await import('../src/sandbox/native/engine-outbound.ts');
+          const { bindTurnPayerEnv } = await import('../src/config/agent-funding-read.ts');
+          const payer = lane.owner.membership.id;
+          const p = await pair(payer);
+          const gateway = 'slack.gateway.deploymentIdentity.v1';
+          const prior = state.settings.getSetting(gateway);
+          p.save(state);
+          delete laneEnv!.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED;
+          Object.assign(laneEnv!, memberMode);
+          t.after(bindTurnPayerEnv(() => laneEnv));
+          t.after(() => {
+            standIn.seen.refuseCatalog = undefined;
+            if (prior === undefined) state.settings.deleteSetting(gateway);
+            else state.settings.setSetting(gateway, prior);
+          });
+          const requests: string[] = [];
+          const statuses: number[] = [];
+          const before = standIn.seen.spends;
+          const send = engineOutbound({ now: Date.now, async fetch(input) {
+            requests.push(new Request(input).method);
+            return new Response(null, { status: 401 });
+          } });
+          standIn.seen.refuseCatalog = async (engine, placeholder) => {
+            for (let i = 0; i < 2; i++) {
+              const result = await send(new Request(base + 'codex/models?client_version=0.179.0', {
+                headers: { ...headers, authorization: 'Bearer ' + placeholder },
+              }), { ...companion, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+                ENGINE: { idFromString: String, get: () => ({ engineEgress: engine.egress.bind(engine) }) },
+              }, { engine: 'codex', containerId: 'a'.repeat(64) });
+              statuses.push(result.status);
+            }
+          };
+          const other = await say({ user: MEMBER, text: 'Check order 43.' });
+          assert.deepEqual([other.launches, other.finals, requests], [[], [], []]);
+          for (const launches of [1, 0]) {
+            const turn = await say({ user: OWNER, text: 'Check order 43.' });
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
+            assert.equal(turn.launches.length, launches);
+            // The failed Agent step still records an error, without vendor usage.
+            assert.deepEqual(turn.replyRows.map(row => [row.outcome, row.id, row.input, row.output, row.cached, row.written]),
+              launches ? [['error', null, 0, 0, 0, 0]] : []);
+            assert.deepEqual(requests, ['GET']);
+            assert.deepEqual(statuses, [401, 404]);
+            assert.equal(standIn.seen.spends, before);
+            assert.equal(state.config.turnFunding(AGENT).kind, 'unavailable');
+            assert.equal(state.settings.getSetting('engine_subscription_state.codex.' + payer), undefined);
+          }
         });
         setVariable(true);
         await t.test('Codex funding and a Claude-only allow-list reserve one creator failure', async () => {

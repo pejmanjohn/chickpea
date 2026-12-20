@@ -329,6 +329,10 @@ test('only a verified Codex launch can read model metadata, without spending or 
     },
     ENGINE: { idFromString: String, get: () => ({
       async engineEgress(call: unknown) {
+        if ((call as { op: string }).op === 'models') {
+          assert.deepEqual(call, { op: 'models', seq: 1, placeholder, acceptsCodexOperator: true });
+          return { allow: true, codexOperator: true, seq: 1 };
+        }
         assert.deepEqual(call, { op: 'check', placeholder, acceptsCodexOperator: true });
         return active ? { allow: true, codexOperator: true, seq: 1, binding: { model, effort: 'low', digest: catalogDigest(binding.tools) } }
           : { allow: true, seq: 0 };

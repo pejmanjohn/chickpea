@@ -58,6 +58,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
   const closed = new AbortController();
   const seen = {
     render: undefined as import('../../src/sandbox/native/daemon.ts').DaemonOptions['render'],
+    refuseCatalog: undefined as ((state: EngineState, placeholder: string) => Promise<void>) | undefined,
     limit: false, elapsed: 0,
     noMedia: false, oldRelay: false, oldDaemon: false as boolean | 'claude-only', pictureResults: 0,
     viewed: [] as { type: string; text?: string; data?: string; mimeType?: string }[][],
@@ -189,6 +190,10 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
     });
 
     async function modelRequest(placeholder: string, model: string) {
+      if (seen.refuseCatalog) {
+        await seen.refuseCatalog(state, placeholder);
+        return;
+      }
       const spent = await state.egress({ op: 'spend', placeholder, model,
         ...(grant()?.turn.engine === 'codex' ? { acceptsCodexOperator: true } : {}) });
       if (!spent.allow) return;

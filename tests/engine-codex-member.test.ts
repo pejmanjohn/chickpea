@@ -104,17 +104,23 @@ test('Codex uses one synced member spend each for reply, tool and replacement su
   assert.ok(!JSON.stringify(r.storage.value).includes(r.member.envelope.ciphertext));
 });
 
-for (const status of [200, 401]) test('Codex reserves one list under open credit, never reports it, status ' + status, async t => {
+for (const status of [200, 401, 403, 429]) test('Codex reserves one list under open credit without model usage, status ' + status, async t => {
   const r = await runtime(t);
   await r.launch();
   r.seen.status = status;
   const check = await r.egress({ op: 'check', placeholder: r.grant()!.placeholder, acceptsCodexMember: true });
   assert.ok(check.allow && check.requiresMember && !check.member);
-  assert.deepEqual((await Promise.all([r.request(true), r.request(true)])).sort(), [status, 404]);
+  assert.deepEqual((await Promise.all([r.request(true), r.request(true)])).sort(), [status, 404].sort());
   assert.equal(r.grant()?.spent, 0);
   assert.ok(!r.grant()?.report);
+  assert.equal(await r.request(true), 404);
+  if (status !== 200) {
+    assert.equal(r.grant()?.listRejected, status === 401 ? rejectionId(r.member) : undefined);
+    assert.deepEqual(r.seen.sends, ['GET']);
+    assert.equal(r.seen.opens, 1);
+    return;
+  }
   assert.equal(await r.request(), status);
-  assert.equal(r.grant()?.report?.refusal?.kind, status === 401 ? 'rejected' : undefined);
   if (status === 200) {
     await r.progress(r.job, { kind: 'result', seq: 2, output: 'ok' });
     assert.ok((await r.permit(3)).ok);
@@ -261,14 +267,8 @@ for (const phase of ['boot', 'tool']) for (const reason of ['disconnect', 'remov
   });
 }
 
-for (const status of [401, 403, 429]) test('real rejection receipt deletes only the matching pair and pending attempt on 401, status ' + status, async t => {
-  const f = await state(t);
+async function sessionFor(t: TestContext, f: Awaited<ReturnType<typeof state>>) {
   const r = await runtime(t, f.p);
-  const pending = codexConnection(f.db, f.stores, f.env, { kind: 'start', actor: f.actor, expectedVersion: digest(r.member.contextId, null) });
-  assert.ok('reservation' in pending);
-  const published = codexConnection(f.db, f.stores, f.env, { kind: 'publish', actor: f.actor, reservation: pending.reservation,
-    revision: crypto.randomUUID(), envelope: r.member.envelope, interval: 1 });
-  assert.ok('waiting' in published);
   const decision = f.check();
   assert.ok(typeof decision === 'object');
   let deletes = 0;
@@ -285,16 +285,46 @@ for (const status of [401, 403, 429]) test('real rejection receipt deletes only 
   const session = host.open(r.ref, r.job.expiresAt);
   await session.exchange({ job: session.job, command });
   await session.exchange({ job: session.job, command: { kind: 'permit', seq: 1 } });
+  return { ...r, async finish() {
+    await session.exchange({ job: session.job, command: { kind: 'stop' } });
+    await host.release();
+    return deletes;
+  } };
+}
+
+for (const list of [true, false]) for (const status of [401, 403, 429]) test(
+  (list ? 'list' : 'model') + ' receipt deletes only the matching pair and pending attempt on 401, status ' + status, async t => {
+  const f = await state(t);
+  const r = await sessionFor(t, f);
+  const pending = codexConnection(f.db, f.stores, f.env, { kind: 'start', actor: f.actor, expectedVersion: digest(r.member.contextId, null) });
+  assert.ok('reservation' in pending);
+  const published = codexConnection(f.db, f.stores, f.env, { kind: 'publish', actor: f.actor, reservation: pending.reservation,
+    revision: crypto.randomUUID(), envelope: r.member.envelope, interval: 1 });
+  assert.ok('waiting' in published);
   r.seen.status = status;
   r.seen.limit = status === 429;
-  assert.equal(await r.request(), status);
-  await session.exchange({ job: session.job, command: { kind: 'stop' } });
-  await host.release();
-  assert.deepEqual(r.seen.sends, ['POST']);
+  assert.equal(await r.request(list), status);
+  if (list) {
+    assert.equal(await r.request(true), 404);
+    assert.equal(r.grant()?.spent, 0);
+    assert.ok(!r.grant()?.report);
+  }
+  const deletes = await r.finish();
+  assert.deepEqual(r.seen.sends, [list ? 'GET' : 'POST']);
   assert.equal(deletes, status === 401 ? 1 : 0);
   for (const key of codexKeys(f.payer)) assert.equal(!!f.stores.settings.getEncryptedCredentialRevision(key), status !== 401);
   assert.equal(!!f.stores.settings.getSetting(CODEX_STATE_PREFIX + f.payer), status !== 401);
   assert.equal(f.funding(), status === 401 ? 'unavailable' : 'engine');
+  if (status === 401) {
+    const { engineRunPlanOptions, EngineReplyRefused } = await import('../src/agents/engine-route.ts');
+    const { agentFailureTextIn } = await import('../src/slack/web-client-presenter.ts');
+    const options = (actor: string) => engineRunPlanOptions(f.env, f.agent.id, f.stores.config.turnFunding(f.agent.id), actor);
+    assert.throws(() => options(f.payer), e => e instanceof EngineReplyRefused && e.reason !== 'not_owner');
+    assert.throws(() => options('teammate'), e => e instanceof EngineReplyRefused && e.reason === 'not_owner');
+    assert.equal(agentFailureTextIn('C123'), 'I reached the Slack thread, but the agent run failed before completion. I did not expose internal error details in Slack.');
+    assert.equal(typeof f.check(), 'string');
+    assert.equal(r.seen.sends.length, 1);
+  }
 });
 
 test('both hops require a separate member, a strict projection and a positive reply', async t => {
@@ -348,4 +378,111 @@ test('a scheduled occurrence and a Slack request spend independently on the same
   assert.deepEqual([a.grant()?.spent, b.grant()?.spent], [1, 1]);
   await session.exchange({ job: session.job, command: { kind: 'stop' } });
   await host.release();
+});
+
+for (const change of ['revision', 'reconnect', 'concurrent', 'limit']) test('list 401 across ' + change, async t => {
+  const f = await state(t);
+  const a = await sessionFor(t, f);
+  const b = await sessionFor(t, f);
+  a.seen.status = b.seen.status = 401;
+  a.seen.limit = b.seen.limit = change === 'limit';
+  assert.deepEqual(await Promise.all([a.request(true), b.request(true)]), [401, 401]);
+  assert.equal(a.grant()?.listRejected, change === 'limit' ? undefined : rejectionId(a.member));
+  if (change === 'revision') (await pair(f.payer, { generation: f.p.member.contextId })).save(f.stores);
+  if (change === 'reconnect') (await pair(f.payer, { accountId: 'other' })).save(f.stores);
+  const [x, y] = await Promise.all([a.finish(), b.finish()]);
+  assert.equal(x + y, change === 'concurrent' ? 1 : 0);
+  assert.equal(f.funding(), change === 'concurrent' ? 'unavailable' : 'engine');
+  assert.deepEqual([...a.seen.sends, ...b.seen.sends], ['GET', 'GET']);
+});
+
+test('a scheduled gate retires the expired pair without a Slack gate', async t => {
+  const f = await state(t);
+  assert.equal(typeof f.check(f.subject), 'object');
+  t.mock.method(Date, 'now', () => f.p.member.expiresAt);
+  assert.equal(typeof f.check(f.subject), 'string');
+  assert.equal(f.stores.settings.getSetting(CODEX_STATE_PREFIX + f.payer), undefined);
+});
+
+test('a run-now requester must still be the payer at the occurrence gate', async t => {
+  const f = await state(t);
+  assert.equal(typeof f.check(f.subject), 'object');
+  f.db.run('UPDATE routine_runs SET engine_run_json = ? WHERE id = ?',
+    JSON.stringify({ ...f.state(), requesterMembershipId: 'other' }), f.subject.occurrenceId);
+  assert.equal(typeof f.check(f.subject), 'string');
+});
+
+test('the list rejection is valid for the live epoch, permit and exact reserved access seal only', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  const grant = r.grant()!;
+  const base = { placeholder: grant.placeholder, deploymentId: grant.deploymentId!, seq: 1, acceptsCodexMember: true as const };
+  for (const patch of [{ seq: 3 }, { deploymentId: 'other' }, { acceptsCodexMember: undefined }, { acceptsCodexOperator: true as const }]) {
+    assert.ok(!(await r.egress({ op: 'models', ...base, ...patch } as Parameters<typeof r.egress>[0])).allow);
+  }
+  const read = await r.egress({ op: 'models', ...base });
+  assert.ok(read.allow && read.listEpoch && read.member);
+  const { listSeal } = await import('../src/sandbox/native/engine-rejection.ts');
+  const call = { op: 'listRejected' as const, ...base, epoch: read.listEpoch, seal: listSeal(read.member) };
+  for (const patch of [{ epoch: crypto.randomUUID() }, { seq: 2 }, { placeholder: grant.placeholder + 'x' },
+    { seal: listSeal({ ...read.member, envelope: { ...read.member.envelope, ciphertext: 'changed' } }) }]) {
+    assert.ok(!(await r.egress({ ...call, ...patch })).allow);
+    assert.ok(!r.grant()?.listRejected);
+  }
+  assert.ok((await r.egress(call)).allow);
+  assert.ok(!(await r.egress(call)).allow);
+  assert.ok(!r.grant()?.member && !r.grant()?.report);
+  assert.equal(await r.request(), 520);
+  assert.deepEqual(r.seen.sends, []);
+});
+
+test('a list reservation that loses its permit during sync never reaches the opener', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  const sync = r.storage.sync.bind(r.storage);
+  r.storage.sync = async () => {
+    await sync();
+    if (r.grant()?.modelsRead) r.grant()!.closedSeq = 1;
+  };
+  assert.equal(await r.request(true), 404);
+  assert.equal(r.seen.opens, 0);
+  assert.equal(r.grant()?.spent, 0);
+});
+
+test('a replay cannot cross arrangements, change generation or advance the permit clock', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  assert.ok(!(await r.link({ op: 'exchange', request: { job: r.job, command: { kind: 'permit', seq: 1 } } })).ok);
+  assert.ok(!(await r.permit(1, { ...r.member, contextId: crypto.randomUUID() })).ok);
+  assert.ok((await r.permit(1, { ...r.member, authorizedAt: r.member.authorizedAt + 100 })).ok);
+  assert.equal(r.grant()?.member?.authorizedAt, r.member.authorizedAt);
+  assert.throws(() => joinThinkingBudget(Object.assign(r.claim(), { requiresCodexOperator: true })));
+});
+
+test('operator list refusal has no member receipt or key read', async t => {
+  const r = setup(t);
+  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  assert.ok((await r.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
+  let reads = 0, sends = 0, opens = 0;
+  const env = new Proxy({
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: r.egress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(r.deps.until),
+    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
+    get NATIVE_ENGINE_CODEX_AUTH() {
+      reads++;
+      return JSON.stringify({ accessToken: 'fabricated', accountId: 'operator' });
+    },
+  }, { get(target, key, receiver) {
+    if (String(key).startsWith('CHICKPEA_CREDENTIAL_KEY_')) opens++;
+    return Reflect.get(target, key, receiver);
+  } });
+  const send = engineOutbound({ now: Date.now, async fetch() { sends++; return new Response(null, { status: 401 }); } });
+  const read = () => send(new Request(base + 'codex/models?client_version=0.179.0', {
+    headers: { ...headers, authorization: 'Bearer ' + r.grant()!.placeholder },
+  }), env, { engine: 'codex', containerId: 'a'.repeat(64) });
+  assert.equal((await read()).status, 401);
+  assert.equal((await read()).status, 404);
+  assert.deepEqual([sends, reads, opens], [1, 1, 0]);
+  assert.equal(r.grant()?.spent, 0);
+  assert.ok(!r.grant()?.listRejected && !r.grant()?.report);
 });

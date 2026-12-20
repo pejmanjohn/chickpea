@@ -520,7 +520,7 @@ test('verify omits the image when the parked version has no containers entry', a
   const h = harness(t);
   await h.run('park');
   await h.run('verify');
-  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, credentialRing: false, codexOperatorPaysIfUnconnected: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, credentialRing: false, codexMember: false, codexOperatorPaysIfUnconnected: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
     sentinel: { [secret]: true, [codexSecret]: 'absent' } });
 });
 
