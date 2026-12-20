@@ -10682,10 +10682,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (routine.deletedAt !== null || reference.state === 'archived') {
         return c.json({ error: 'not_found' }, 404);
       }
-      if (action === 'resume' && (await import('../slack/turn-payer.ts')).scheduleRoute(
-        reference.agentId, reference.runsAsMembershipId, await config.getAgentFunding(reference.agentId),
-      ) === 'unavailable') {
-        return c.json({ error: 'routine_action_unavailable' }, 403);
+      if (action === 'resume') {
+        const { scheduleRefusal } = await import('../routines/schedule-availability.ts');
+        if (await scheduleRefusal(config, { action, actorMembershipId: principal.membershipId }, reference)) {
+          return c.json({ error: 'routine_action_unavailable' }, 403);
+        }
       }
       const expectedVersion = parsed.output.expectedVersion;
       if (expectedVersion === routine.version) {

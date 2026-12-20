@@ -830,8 +830,8 @@ export class RoutineStoreLogic {
     return { v: 1, agentId, runsAsMembershipId };
   }
 
-  private requireScheduleAvailable(id: string, requireBinding = false) {
-    if (this.scheduleEngine(id, requireBinding) === false) scheduleUnavailable();
+  private requireScheduleAvailable(id: string) {
+    if (this.scheduleEngine(id) === false) scheduleUnavailable();
   }
 
   private currentEngineBinding(routine: RoutineDefinition) {
@@ -1557,7 +1557,12 @@ export class RoutineStoreLogic {
         return required(this.getRoutine(replay.subjectId), 'Routine control replay was unavailable.');
       }
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
-      if (input.action === 'resume') this.requireScheduleAvailable(routine.id, routine.pausedReason === SCHEDULE_UNAVAILABLE);
+      if (input.action === 'resume') {
+        const engine = this.scheduleEngine(routine.id, routine.pausedReason === SCHEDULE_UNAVAILABLE);
+        if (engine === false || (engine && (typeof editor !== 'object' || editor.membershipId !== engine.runsAsMembershipId))) {
+          scheduleUnavailable();
+        }
+      }
       const target = targetState(input.action);
       const at = this.now();
       if (input.action !== 'resume') {

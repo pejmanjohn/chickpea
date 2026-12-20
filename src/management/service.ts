@@ -6815,7 +6815,7 @@ export class WorkspaceManagementService {
     }
   }
 
-  async scheduleRefusal(operation: { agentId?: string; routineId?: string; actorMembershipId?: string; kind?: string }) {
+  async scheduleRefusal(operation: { agentId?: string; routineId?: string; actorMembershipId?: string; kind?: string; action?: string }) {
     return (await import('../routines/schedule-availability.ts')).scheduleRefusal(this.stores.config, operation);
   }
 

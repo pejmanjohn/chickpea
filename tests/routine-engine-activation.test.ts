@@ -118,6 +118,38 @@ test('an accepted teammate edit preserves sibling claims and does not authorize 
 });
 
 for (const engine of ['claude-code', 'codex'] as const) {
+  for (const reason of ['personal pause', 'schedule_unavailable']) {
+    test(engine + ' only the payer can Resume after a ' + reason, async t => {
+      const f = await setup(t);
+      t.after(routeForEnrollment(AGENT, CREATOR, engine));
+      const control = (action: 'pause' | 'resume', actorMembershipId: string, expectedVersion: number) =>
+        executeSlackScheduleCommand({
+          kind: 'control', action, actionKey: action + expectedVersion, itemId: 'control',
+          actorUserId: actorMembershipId, actorMembershipId, routineId: f.routine.id, expectedVersion,
+        }, { config: f.config, routines: f.routines, identity: f.dependencies.identity, schedulingAvailable: true, env: undefined });
+      if (reason === 'schedule_unavailable') f.routineLogic.holdSchedule(f.routine.id, START);
+      await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
+      if (reason === 'personal pause') await control('pause', CREATOR, 1);
+      const paused = (await f.routines.getRoutine(f.routine.id))!;
+      assert.equal(paused.state, 'paused');
+      if (reason === 'schedule_unavailable') assert.equal(paused.pausedReason, reason);
+      const refusal = { code: 'routine_action_unavailable', message: 'The schedule Agent is not available to this member.' };
+      await assert.rejects(control('resume', ADMIN, paused.version), refusal);
+      await assert.rejects(f.routines.control({ ...f.actor, routineId: paused.id, expectedVersion: paused.version,
+        action: 'resume', idempotencyKey: 'resume:direct' }, { kind: 'member', membershipId: ADMIN }), refusal);
+      assert.deepEqual(await f.routines.getRoutine(paused.id), paused);
+      assert.deepEqual((await f.routines.claimDueSchedules(f.due)).runs, []);
+      const resumed = (await control('resume', CREATOR, paused.version)).routine;
+      assert.equal(resumed.state, 'active');
+      const [run] = (await f.routines.claimDueSchedules({ ...f.due, now: resumed.nextRunAt! })).runs;
+      assert.equal(f.marker(run!.id).runsAsMembershipId, CREATOR);
+      const stopped = (await control('pause', ADMIN, resumed.version)).routine;
+      assert.equal(stopped.state, 'paused');
+      await f.clear();
+      assert.equal((await control('resume', ADMIN, stopped.version)).routine.state, 'active');
+    });
+  }
+
   test(engine + ' still refuses Admin Run now, replay and transfer after the Admin edits the Agent', async t => {
     const f = await setup(t);
     t.after(routeForEnrollment(AGENT, CREATOR, engine));

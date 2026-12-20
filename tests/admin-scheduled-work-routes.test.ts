@@ -1,6 +1,6 @@
 import { scheduleKit } from './helpers/funded-schedule.ts';
-import { AGENT } from './helpers/agent-recipe-setup.ts';
-import { enroll } from './fixtures/engine-binding.ts';
+import { ADMIN, AGENT, CREATOR, START } from './helpers/agent-recipe-setup.ts';
+import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1429,3 +1429,46 @@ test('the audit route refuses funded resume before asking the routine store to w
     error: 'routine_action_unavailable', message: 'The schedule Agent is not available to this member.',
   });
 });
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  for (const page of ['agent', 'audit']) {
+    test(engine + ' Admin ' + page + ' schedule control checks the paying creator on Resume only', async t => {
+      t.mock.method(Date, 'now', () => START);
+      t.after(routeForEnrollment(AGENT, CREATOR, engine));
+      const f = await scheduleKit();
+      t.after(() => f.db.close());
+      const routine = await f.add();
+      await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
+      const path = page === 'agent' ? 'agents/' + AGENT + '/schedules' : 'audit/scheduled_work/routines';
+      const control = (membershipId: string, action: 'pause' | 'resume', expectedVersion: number) => {
+        const app = createAdminRoutes({
+          store: f.config, routines: f.routines, work: promisify(new WorkStoreLogic(f.db), { close() {} }),
+          ...testAdminAuthority(TOKEN, undefined, undefined, {
+            userId: 'user_' + membershipId, membershipId, organizationId: 'org_oss', role: 'owner',
+            authenticatorKind: 'test_slack_session', credentialId: 'session_' + membershipId,
+            correlationId: 'request_test', machine: false,
+          }),
+          routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }),
+        });
+        return app.request('http://localhost/admin/api/' + path + '/' + routine.id + '/control', {
+          method: 'POST', headers: testAdminHeaders(TOKEN, {
+            'content-type': 'application/json', 'idempotency-key': action + membershipId,
+          }),
+          body: JSON.stringify({ action, expectedVersion }),
+        });
+      };
+      const pause = await control(ADMIN, 'pause', routine.version);
+      assert.equal(pause.status, 200, await pause.clone().text());
+      const paused = (await f.routines.getRoutine(routine.id))!;
+      const writes = t.mock.method(f.routines, 'control');
+      const refused = await control(ADMIN, 'resume', paused.version);
+      assert.equal(refused.status, 403, await refused.clone().text());
+      assert.equal((await refused.json() as { error: string }).error, 'routine_action_unavailable');
+      assert.equal(writes.mock.callCount(), 0);
+      assert.deepEqual(await f.routines.getRoutine(routine.id), paused);
+      const resumed = await control(CREATOR, 'resume', paused.version);
+      assert.equal(resumed.status, 200, await resumed.clone().text());
+      assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
+    });
+  }
+}

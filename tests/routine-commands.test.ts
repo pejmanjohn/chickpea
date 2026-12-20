@@ -741,16 +741,22 @@ for (const runsAs of [CREATOR, ADMIN]) test(runsAs === CREATOR
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
 });
 
-test('a nonpayer run or clone stops before resolving authority or saving an orphan', async t => {
+for (const engine of ['claude-code', 'codex'] as const) test(engine + ' refuses nonpayer run, clone and resume before a write', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
-  t.after(routeForEnrollment(AGENT, CREATOR));
+  t.after(routeForEnrollment(AGENT, CREATOR, engine));
   await f.join();
   const { id, workspaceId, channelId } = await f.add();
-  await enroll(f.config, AGENT);
+  await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
   const agent = await f.config.getAgent(AGENT);
   const unexpected = t.mock.fn(async () => { throw new Error('unexpected authority lookup'); });
-  for (const action of ['run', 'clone']) {
+  const control = t.mock.method(f.routines, 'control');
+  for (const action of ['run', 'clone', 'resume']) {
+    if (action === 'resume') {
+      await f.routines.control({ ...f.actor, routineId: id, expectedVersion: 1,
+        action: 'pause', idempotencyKey: 'pause:creator' }, { kind: 'member', membershipId: CREATOR });
+      control.mock.resetCalls();
+    }
     const reply = await handleRoutineSlackRequestImpl({
       ...turn('!routines ' + action + ' ' + id), workspaceId, channelId, userId: 'U0ADMIN', actorMembershipId: ADMIN,
     }, undefined, {
@@ -760,6 +766,7 @@ test('a nonpayer run or clone stops before resolving authority or saving an orph
     });
     assert.equal(reply, 'The schedule Agent is not available to this member.');
     assert.equal(unexpected.mock.callCount(), 0);
+    assert.equal(control.mock.callCount(), 0);
     assert.equal(f.allRoutines().length, 1);
   }
 });
