@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import timers from 'node:timers/promises';
 import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 
+import { textFile, uploadMessages } from './helpers/engine-uploads.ts';
 import { SlackHarnessTurn, slackHarnessPrompt, type CompletedSlackTool, type SlackHarnessLink } from '../src/agents/slack-harness.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { promptMemoryText } from '../src/slack/web-client-context.ts';
@@ -406,7 +407,7 @@ test('a worker cannot invoke a tool absent from the selected set', async () => {
 const withheld = "This call completed earlier in this turn and must not be repeated (arguments and output withheld because the Agent's memory was replaced).";
 const failed = "This call failed earlier in this turn and must not be repeated (arguments and output withheld because the Agent's memory was replaced).";
 
-async function replacingSave(posts: number, prior: Message[] = []) {
+async function replacingSave(posts: number, prior: Message[] = [], upload = false) {
   const previous = 'Private old memory.';
   const block = promptMemoryText(agentMemoryPromptBlock(previous)!).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const names = ['post_message', 'inspect_memory', 'update_agent_memory'];
@@ -421,6 +422,11 @@ async function replacingSave(posts: number, prior: Message[] = []) {
     assert.equal(typeof phase, 'string');
     return true;
   }, undefined, 'mounted', {}, undefined, false, false, !!prior.length);
+  if (upload) {
+    messages.pop();
+    messages.push(...await uploadMessages(setup.turn, ['FNOTE001', 'FNOTE002'], async id =>
+      textFile(id, id === 'FNOTE001' ? previous : 'Unaffected excerpt.'), { body: promptMemoryText(agentMemoryPromptBlock(previous)!) }));
+  }
   const step = () => setup.turn.step(messages, signal);
   const management = (value: unknown) => JSON.stringify(JSON.stringify({ ok: true, result: value }));
   const receipt = management({ operationId: 'op', status: 'completed', outcomes: [{
@@ -1265,4 +1271,97 @@ test('refreshing the catalog preserves prior calls separately from the new job',
   assert.deepEqual(starts[0]!.turn.history, starts[1]!.turn.history);
   assert.deepEqual(restores.map(calls => calls.map(c => c.callId)), [['call']]);
   await turn.close();
+});
+
+test('a file preview survives memory replacement and file repair without reviving withdrawn lines', async () => {
+  await withConversation(async () => {
+    const { turn, sent, restores, answer, checkFiles } = await replacingSave(1, [
+      request('Old', 'old'), fauxAssistantMessage('Private old memory.'),
+      request('Recent', 'recent'), call(), result,
+    ], true);
+    await answer();
+    await checkFiles();
+    const starts = sent.filter(command => command.kind === 'start');
+    assert.equal(starts.length, 3);
+    for (const { turn } of starts) assert.match(turn.message, /Unaffected excerpt/);
+    assert.equal(starts[0]!.turn.message.match(/Private old memory/g)?.length, 2);
+    for (const start of starts.slice(1)) {
+      assert.match(start.turn.message, /New note/);
+      assert.doesNotMatch(JSON.stringify(start), /Private old memory/);
+      assert.match(JSON.stringify(start.turn.history), /blue/);
+    }
+    assert.doesNotMatch(JSON.stringify(restores), /Unaffected excerpt|Private old memory/);
+    await turn.close();
+  });
+});
+
+test('only the bound upload pair gets excerpts and a later correction stays last across catalog refresh', async () => {
+  await withConversation(async () => {
+    for (const altered of ['none', 'listing', 'request', 'job']) {
+      const { turn, sent } = harness([
+        { kind: 'model', seq: 1 }, { ...read, name: 'orders' },
+        { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Done.' },
+      ], undefined, undefined, 'mounted');
+      let reads = 0;
+      const pair = await uploadMessages(turn, ['FNOTE001'], async id => {
+        reads++;
+        return textFile(id, 'First dispatch detail.');
+      });
+      if (altered !== 'none') {
+        const index = altered === 'listing' ? 1 : 0;
+        const content = pair[index]!.content;
+        const raw = typeof content === 'string' ? content : content[0]!.type === 'text' ? content[0]!.text : '';
+        pair[index] = user(altered === 'job' ? raw.replace(turnJobId, 'earlier')
+          : altered === 'listing' ? raw.replace('Upload 1', 'Another upload') : raw.replace('FNOTE001', 'FNOTE002'));
+      }
+      const messages = [system, ...pair, request('Actually, summarize only.')];
+      if (altered === 'job') {
+        await assert.rejects(turn.step(messages, signal), /Expected the current Slack turn/);
+        assert.equal(reads, 0);
+        continue;
+      }
+      await turn.step(messages, signal);
+      const update: Message = { role: 'system', timestamp: 1, content: '', toolsAdded: [{ ...tool, name: 'describe' }] };
+      await turn.step([...messages, call(), result, update], signal);
+      const starts = sent.filter(command => command.kind === 'start');
+      assert.equal(starts.length, 2);
+      for (const { turn } of starts) {
+        assert.equal(turn.message.match(/First dispatch detail/g)?.length ?? 0, altered === 'none' ? 1 : 0);
+        assert.ok(turn.message.endsWith(String(messages.at(-1)!.content)));
+      }
+      assert.equal(reads, altered === 'none' ? 1 : 0);
+      await turn.close();
+    }
+  });
+});
+
+test('escaped excerpts fit before active history, shrink beside the catalog and yield to the listing at the edge', async () => {
+  await withConversation(async () => {
+    for (const room of [70_000, 6000, 80]) {
+      const { turn, sent } = harness([{ kind: 'model', seq: 1 }, { kind: 'answer', text: 'OK' }],
+        undefined, undefined, 'mounted', {}, undefined, false, false, true);
+      const pair = await uploadMessages(turn, ['FNOTE001'], async id => textFile(id, 'bluebird ' + '🪶"\n'.repeat(12000)));
+      const prior = [request('old', 'old'), fauxAssistantMessage('x'.repeat(80_000)), request('recent', 'recent'), call(), result];
+      const canonical = slackHarnessPrompt([system, ...pair], turnJobId);
+      const projected = { ...canonical, reads: [{ name: tool.name, description: '', inputSchema: tool.parameters }], exactReadHistory: true };
+      const budget = (200_000 * 0.9 - 32_000) * 3 - 16_384 - 128;
+      const padding = budget - Buffer.byteLength(JSON.stringify(projected)) - room;
+      const mounted = { ...system, toolsAdded: [{ ...tool, description: 'x'.repeat(padding) }] };
+      await turn.step([...prior, mounted, ...pair], signal);
+      assert.ok(sent[0]?.kind === 'start');
+      const { history, ...start } = sent[0].turn;
+      if (room === 80) assert.equal(start.message, canonical.message);
+      else {
+        assert.match(start.message, /bluebird/);
+        const count = start.message.match(/🪶/gu)?.length ?? 0;
+        assert.ok(room === 6000 ? count > 100 && count < 1000 : count > 1000);
+        assert.ok(Buffer.byteLength(JSON.stringify(start)) <= budget);
+        assert.match(start.message, /"truncated":true/);
+      }
+      assert.equal(history?.omitted, room === 70_000 ? 1 : 2);
+      assert.doesNotMatch(JSON.stringify(history), /bluebird/);
+      if (room === 70_000) assert.match(JSON.stringify(history), /blue/);
+      await turn.close();
+    }
+  });
 });

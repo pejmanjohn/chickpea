@@ -186,7 +186,10 @@ function piStandIn() {
       vision.push(context.messages);
       return answer(sent, [{ type: 'text', text: 'A violet circle.' }]);
     }
-    if (currentModelRequestPurpose() === 'attachment') return answer(sent, [{ type: 'text', text: 'A label skill.' }]);
+    if (currentModelRequestPurpose() === 'attachment') {
+      if (pending.forbidVision) throw new Error('Unexpected attachment inspection.');
+      return answer(sent, [{ type: 'text', text: 'A label skill.' }]);
+    }
     if (currentModelRequestPurpose() === 'intent') {
       if (JSON.stringify(context.messages).includes('Judge only whether the person')) {
         return answer(sent, [{ type: 'text', text: JSON.stringify({ approval: pending.approval ?? 'other' }) }]);
@@ -2128,7 +2131,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             seen.early = 'dynamic';
             const ignored = await say({ user: OWNER, text: 'Just say OK.', files: [file], mode: 'plain-text' });
             assert.deepEqual(ignored.finals, [[PUBLIC_CHANNEL, ignored.root, 'OK']]);
-            assert.equal(lookups, 0, 'the upload hook does not read files');
+            assert.equal(lookups, 1, 'without a thread image record, classify the unknown upload from metadata');
+            assert.equal(downloads, 0, 'the intake never downloads the picture');
             assert.match(ignored.launches[0]!.report().stdin, /New uploads.*view: true/);
             const first = await say({ user: OWNER, text: 'What color is this?', files: [file], mode: 'picture' });
             assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'Purple.']]);
@@ -2226,6 +2230,40 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           t.after(async () => {
             laneEnv!.CHICKPEA_NATIVE_ENGINES = engines;
             await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+          });
+        }
+
+        for (const engine of ['claude-code', 'codex']) {
+          await t.test(engine + ' answers a file fact from its first request without inspection or stored excerpts', async t => {
+            if (engine === 'codex') await codexTurn(t);
+            const checkPrivate = observePictures(t);
+            const marker = 'private-excerpt-' + randomUUID();
+            const day = 'Day' + randomUUID().slice(0, 8);
+            const data = 'The shipping deadline is ' + day + '. ' + marker;
+            const file = { id: 'F123DATES', name: 'dates.txt', mimetype: 'text/plain', size: data.length };
+            const url = 'https://files.slack.com/files-pri/TTEST-F123DATES/dates.txt';
+            let downloads = 0;
+            const fetch = globalThis.fetch;
+            t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+              if (String(input) === 'https://slack.com/api/files.info') return Response.json({ ok: true, file: { ...file, url_private: url } });
+              if (String(input) === url) {
+                downloads++;
+                return new Response(data, { headers: { 'content-type': file.mimetype } });
+              }
+              return fetch(input, init);
+            });
+            const turn = await say({ user: OWNER, text: 'Which day is the shipping deadline?', files: [file], mode: 'deadline' });
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, day]]);
+            assert.equal(downloads, 1);
+            assert.equal(turn.launches.length, 1);
+            const launch = turn.launches[0]!;
+            const first = engine === 'codex' ? launch.frames().find(f => f.method === 'turn/start')!.params.input[0]!.text
+              : launch.report().stdin;
+            assert.ok(first.includes(marker) && first.includes('dates.txt'));
+            assert.equal(turn.link.includes('result'), false);
+            assert.equal(turn.turnRow.credential, null);
+            assert.deepEqual(turn.replyRows.map(row => row.provider), [engine]);
+            checkPrivate([marker], [turn.finals, turn.traces, turn.shadows]);
           });
         }
 
