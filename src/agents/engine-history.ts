@@ -12,7 +12,7 @@ import { promptMemoryText } from '../slack/web-client-context.ts';
 import type { CompletedSlackTool } from './slack-harness.ts';
 import type { RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 
-export type HistoryRoute = Pick<LinkRequest['job'], 'harness' | 'model'>;
+export type HistoryRoute = Pick<LinkRequest['job'], 'harness' | 'model'> & { env?: import('../config/state-backend.ts').PlatformEnv | undefined };
 type Replay = { completed: CompletedSlackTool[]; fileCheck: RestoredFileCheck | undefined };
 type Start = Extract<LinkRequest['command'], { kind: 'start' }>['turn'];
 type Exchange = { items: HistoryItem[]; outputTokens: number };
@@ -128,7 +128,7 @@ function historyBytes(piece: ThreadHistory, codex: boolean) {
 // Reserve these separately from the UTF-8 link and model window.
 export function engineRoom(job: HistoryRoute, turn: Start, restored?: Replay, history?: ActiveHistory) {
   const codex = job.harness === 'codex';
-  const model = resolveActiveCatalogRoute(job.model, pins[codex ? 'codex' : 'claude-code'].lane)?.model;
+  const model = resolveActiveCatalogRoute(job.model, pins[codex ? 'codex' : 'claude-code'].lane, job.env)?.model;
   const window = model?.contextWindow ?? 200_000;
   const output = turn.maxOutputTokens ?? model?.maxTokens ?? 32_000;
   const replay = restored ? bytes(restored.completed) : 0;

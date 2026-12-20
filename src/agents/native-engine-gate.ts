@@ -1,6 +1,6 @@
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
-import { nativeEnginesConfigured } from '../sandbox/native/engine-routes.ts';
+import { enginesConfigured } from '../config/installation-admission.ts';
 import { agentObjectEnv } from './turn-input.ts';
 
 /**
@@ -9,6 +9,6 @@ import { agentObjectEnv } from './turn-input.ts';
  * read, and that module never loads.
  */
 export const nativeEngineInterceptor: FlueExecutionInterceptor = async (operation, context, next) => {
-  if (!nativeEnginesConfigured(agentObjectEnv())) return next();
+  if (!enginesConfigured(agentObjectEnv())) return next();
   return (await import('./native-engine-provider.ts')).engineTurnInterceptor(operation, context, next);
 };

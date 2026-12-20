@@ -31,7 +31,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionContext, FlueExecutionInterceptor, FlueObservation, LlmTurnPurpose } from '@flue/runtime';
 
-import { requireInstallationAdmitted } from './installation-admission.ts';
+import { engineEnrolled, requireInstallationAdmitted } from './installation-admission.ts';
 import { deploymentServesManyInstallations, installationScopeOf } from './installation-scope.ts';
 import {
   admitRunTask,
@@ -151,6 +151,7 @@ interface ModelAccessCell {
   readonly occurrence?: ScheduledTurn;
   readonly earlyRequest?: { id?: string };
   readonly engineModel?: string | undefined;
+  readonly engineOwner?: string | undefined;
   readonly instanceId: string | undefined;
   readonly hosted: boolean;
   readonly installationId: string | undefined;
@@ -236,6 +237,18 @@ export type ModelRequestRecorder = (record: ModelRequestRecord, env: PlatformEnv
 const RECORD_BUDGET_MS = 2_000;
 
 const cells = new AsyncLocalStorage<ModelAccessCell>();
+export function engineCatalogAttempt() {
+  const cell = cells.getStore();
+  if (cell?.hosted) return { env: cell.env, model: enrolledEngine(cell) ? cell.engineModel : undefined };
+}
+
+function enrolledEngine(cell: ModelAccessCell) {
+  const engine = cell.engineModel?.split('/')[0];
+  const agentId = cell.attribution.agentId;
+  return (engine === 'codex' || engine === 'claude-code') && !!agentId && !!cell.engineOwner &&
+    engineEnrolled(cell.env, { agentId, ownerMembershipId: cell.engineOwner, engine });
+}
+
 export const scheduledEngineTurn = () => cells.getStore()?.occurrence;
 let resolver: ModelAccessResolver | undefined;
 let recorder: ModelRequestRecorder | undefined;
@@ -302,7 +315,7 @@ export function forbidsOrdinaryCredentials(
 
 /** What the trusted host knows about one attempt before its first model call. */
 export type AttemptModelAccess = { readonly runId?: string; readonly runKind?: RunKind } & (
-  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly occurrence?: ScheduledTurn; readonly earlyRequestId?: string; readonly agentId: string }
+  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly ownerMembershipId?: string | undefined; readonly occurrence?: ScheduledTurn; readonly earlyRequestId?: string; readonly agentId: string }
   /** The grant persisted with the attempt's run. */
   | { readonly env: PlatformEnv | undefined; readonly grant: ModelAccessGrant; readonly agentId?: string }
   /** The run's model brings its own deployment credential (standalone lanes only). */
@@ -333,7 +346,7 @@ export function createModelAccessInterceptor(
   return async (operation, context, next) => {
     if (operation.type === 'model') {
       const cell = cells.getStore();
-      if (!cell || (cell.hosted && cell.bound.size === 0)) {
+      if (!cell || (cell.hosted && cell.bound.size === 0 && !enrolledEngine(cell))) {
         throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
       }
       if (!cell.compactionTurns.delete(operation.turnId)) return next();
@@ -358,6 +371,7 @@ export function createModelAccessInterceptor(
       grants, attempt.env, hosted, context.instanceId, runId, attempt.agentId ?? null, 'reply', attempt.runKind,
       'engineModel' in attempt ? attempt.engineModel : undefined,
       'earlyRequestId' in attempt ? attempt.earlyRequestId : undefined,
+      'engineModel' in attempt ? attempt.ownerMembershipId : undefined,
     );
     const chatFee = cell.fees?.postChatFee();
     try {
@@ -529,6 +543,7 @@ async function resolveCell(
   runKind?: RunKind,
   engineModel?: string,
   earlyRequestId?: string,
+  engineOwner?: string,
 ): Promise<ModelAccessCell> {
   const bound = new Map<ModelAccessProviderId, BoundAccess>();
   for (const grant of grants) {
@@ -547,7 +562,7 @@ async function resolveCell(
     : undefined;
   return Object.freeze({
     ...(earlyRequestId ? { earlyRequest: { id: earlyRequestId } } : {}),
-    engineModel, instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
+    engineModel, engineOwner, instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
     records: new Set<Promise<void>>(), runAdmission: { by: 'none' as ModelAccessCell['runAdmission']['by'] },
   });
 }
@@ -742,7 +757,7 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
     throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
   }
   const providerId = modelAccessProviderId(registeredId);
-  if (!providerId && cell.hosted) throw providerNotOffered(registeredId);
+  if (!providerId && cell.hosted && !enrolledEngine(cell)) throw providerNotOffered(registeredId);
   const bound = providerId ? cell.bound.get(providerId) : undefined;
   if (providerId && !bound) {
     throw new ModelAccessError(

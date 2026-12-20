@@ -471,9 +471,10 @@ export class SlackHarnessTurn {
 
   private project(session: Session, turn: Extract<Command, { kind: 'start' }>['turn'],
     restored?: { completed: CompletedSlackTool[]; fileCheck: RestoredFileCheck | undefined }): StepCommand {
-    session.uploads?.project(session.link.job, turn, restored, session.history);
+    const route = { model: session.link.job.model, harness: session.link.job.harness, env: this.submission.env };
+    session.uploads?.project(route, turn, restored, session.history);
     if (session.history) {
-      const history = session.history.fit(session.link.job, turn, restored);
+      const history = session.history.fit(route, turn, restored);
       if (history) turn.history = history;
     }
     return { kind: 'start', turn };

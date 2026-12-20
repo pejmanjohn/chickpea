@@ -7,9 +7,9 @@ import {
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
 import { noteStoppedPrompt } from '../observability/prompt.ts';
-import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
+import { enginesConfigured, InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
-import { currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
+import { engineCatalogAttempt, currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { registerPiProvider } from '../config/pi-provider-registry.ts';
@@ -71,20 +71,31 @@ export function currentPictureReceiver() {
 export function registerNativeEngineModel(engine: NativeEngineId, modelId: string): void {
   const models = registered.get(engine) ?? new Map<string, Model<Api>>();
   if (models.has(modelId)) return;
-  const spec = specs[engine];
-  const source = resolveActiveCatalogRoute(spec.provider + modelId, spec.lane)?.model;
-  models.set(modelId, {
-    id: modelId, name: source?.name ?? modelId, provider: engine, api: source?.api ?? spec.api, baseUrl: ENGINE_BASE_URL,
-    reasoning: source?.reasoning ?? false, input: ['text'],
-    contextWindow: source?.contextWindow ?? 200_000, maxTokens: source?.maxTokens ?? 32_000,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  });
+  const materialize = (modelId: string, env?: PlatformEnv): Model<Api> => {
+    const spec = specs[engine];
+    const source = resolveActiveCatalogRoute(spec.provider + modelId, spec.lane, env)?.model;
+    return {
+      id: modelId, name: source?.name ?? modelId, provider: engine, api: source?.api ?? spec.api, baseUrl: ENGINE_BASE_URL,
+      reasoning: source?.reasoning ?? false, input: ['text'],
+      contextWindow: source?.contextWindow ?? 200_000, maxTokens: source?.maxTokens ?? 32_000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+  };
+  models.set(modelId, materialize(modelId));
   registered.set(engine, models);
   const name = NATIVE_ENGINE_NAMES[engine];
-  registerPiProvider(createProvider({
+  const provider = createProvider({
     id: engine, name, auth: { apiKey: { name, resolve: async () => ({ auth: {} }) } },
     models: [...models.values()], api: { stream: engineStep, streamSimple: engineStep },
-  }));
+  });
+  // Flue shares one provider per engine. Resolve hosted limits in the calling attempt.
+  const current = () => {
+    const attempt = engineCatalogAttempt();
+    if (!attempt) return provider.getModels();
+    const id = attempt.model?.split('/')[1];
+    return id && attempt.model === engine + '/' + id && models.has(id) ? [materialize(id, attempt.env)] : [];
+  };
+  registerPiProvider({ ...provider, getModels: current, getAllModels: current });
 }
 
 function message(model: Model<Api>): AssistantMessage {
@@ -222,7 +233,7 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
   const { env = agentObjectEnv, staged = readStagedSlackTurnInput, open = openEngineTurn } = given;
   return async (operation, context, next) => {
     const platformEnv = env();
-    if (!nativeEnginesConfigured(platformEnv)) return next();
+    if (!enginesConfigured(platformEnv) && !(given.open && nativeEnginesConfigured(platformEnv))) return next();
     // An operation nested in the turn's own shares its engine.
     if (operation.type !== 'agent' || turns.getStore()) return next();
     if (context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME) {

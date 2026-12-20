@@ -1,10 +1,11 @@
+import { engineEnrollment, enginesConfigured } from '../config/installation-admission.ts';
 import { pins } from '../sandbox/native/engine-routes.ts';
 import { deploymentRoute, turnPayer, type TurnPayer } from '../slack/turn-payer.ts';
 import type { AgentFunding } from '../config/agent-funding.ts';
 import type { FrozenRuntimeModelRoute, ResolvedRuntimeModel } from '../config/runtime-model.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
-import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-config.ts';
+import { parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-config.ts';
 import type { AgentRunPlanRequest } from './run-plan-resolution.ts';
 import type { SlackRunPresentation } from '../slack/run-presentations.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
@@ -26,8 +27,8 @@ export function useOfflineEngineLaneForTests(env: PlatformEnv | undefined): void
 /** The Agent's engine on this deployment, if the variable names it and the deployment can run one. */
 export function engineRouteFor(given: PlatformEnv | undefined, agentId: string, canonicalModel: string): EngineRoute | undefined {
   const env = given ?? offlineLane;
-  if (!nativeEnginesConfigured(env)) return undefined;
-  const routes = parseEngineRoutes(env?.CHICKPEA_NATIVE_ENGINES);
+  if (!enginesConfigured(env)) return undefined;
+  const routes = engineEnrollment(env)?.routes ?? parseEngineRoutes(env?.CHICKPEA_NATIVE_ENGINES);
   if (routes.length === 0) return unavailable('invalid_variable');
   const route = deploymentRoute(env, agentId);
   return !route || pins[route.engine].pattern.test(canonicalModel) ? route : unavailable('model_mismatch');
@@ -145,5 +146,5 @@ export function blockedRetry(payer: TurnPayer, plan: RuntimePlanV2, modelRepairT
 export function engineAccess(env: PlatformEnv | undefined, plan: RuntimePlanV2, funding: AgentFunding, runId: string) {
   const reason = frozenRefusal(turnPayer(env, plan.agentId, funding), plan);
   if (reason) return refuseReply(reason);
-  return { env, engineModel: plan.runtimeModel!, agentId: plan.agentId, runId, runKind: 'interactive' as const };
+  return { env, ownerMembershipId: plan.actorMembershipId, engineModel: plan.runtimeModel!, agentId: plan.agentId, runId, runKind: 'interactive' as const };
 }

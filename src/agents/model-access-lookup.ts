@@ -30,6 +30,7 @@
  *
  * Routine intent has no persisted Agent binding. Refuse it until one exists.
  */
+import { enginesConfigured } from '../config/installation-admission.ts';
 import type { FlueExecutionContext } from '@flue/runtime';
 
 import {
@@ -121,7 +122,7 @@ export async function lookupAttemptModelAccess(
       break;
     case CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME:
       if (instanceId) plan = await routineOccurrencePlan(instanceId, env);
-      if (!plan && instanceId && submissionId && env?.CHICKPEA_NATIVE_ENGINES) {
+      if (!plan && instanceId && submissionId && env && enginesConfigured(env)) {
         return (await import('../routines/engine-turn.ts')).scheduledEngineAccess(env, instanceId, submissionId);
       }
       break;
@@ -165,7 +166,7 @@ export async function lookupAttemptModelAccess(
       assertInstallationOwnership(plan.installation, env);
       // A matched job supplies funding without the config proxy's catalog read.
       if (matchedFunding?.kind === 'engine') {
-        await (await import('../slack/turn-payer.ts')).loadEngineCatalog(plan.agentId, getSettingsStore(env));
+        await (await import('../slack/turn-payer.ts')).loadEngineCatalog(plan.agentId, getSettingsStore(env), env);
       }
       const access = (await import('./engine-route.ts')).engineAccess(env, plan, funding, submissionId ?? instanceId);
       return earlyRequestId ? { ...access, earlyRequestId } : access;
