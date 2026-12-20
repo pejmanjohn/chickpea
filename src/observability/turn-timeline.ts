@@ -11,6 +11,7 @@ type Point = typeof required[number] | typeof agent[number] |
 /** Attempt-local wall clocks. Never copy arbitrary reply metadata to the sink. */
 export class TurnTimeline {
   private readonly points = new Map<Point, number>();
+  steering?: unknown;
   bundleHits = 0;
   bundleVersions = false;
   bundleValidated = false;
@@ -40,6 +41,7 @@ export class TurnTimeline {
 
   fromAgent(value: unknown): void {
     if (!value || typeof value !== 'object') return;
+    this.steering = (value as Record<string, unknown>).steering;
     for (const point of agent) {
       const at = (value as Record<string, unknown>)[point];
       if (typeof at === 'number') this.mark(point, at);

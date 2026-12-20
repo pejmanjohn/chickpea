@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { toolBoundaries } from '../slack/tool-boundary.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 
 import {
@@ -89,8 +90,9 @@ export function observeResponseMetadata(
 export function useChickpeaResponseMetadata(requestedModel: string): void {
   useResponseFinish(({ response }) => {
     const state = responseMetadataState.getStore();
+    const steering = toolBoundaries.getStore()?.steering;
     return {
-      ...(state?.timing ? { chickpeaTiming: state.timing } : {}),
+      ...(state?.timing ? { chickpeaTiming: steering ? { ...state.timing, steering } : state.timing } : {}),
       [CHICKPEA_RESPONSE_METADATA_KEY]: responseUsageMetadata(
         requestedModel,
         response.usage,

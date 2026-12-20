@@ -129,7 +129,7 @@ export interface TurnExecutionPorts {
     | 'markDelivered'
     | 'markError'
     | 'finishStop'
-  >> & Partial<AsyncCapable<Pick<TurnJobStoreLogic, 'fold'>>>;
+  >> & Partial<AsyncCapable<Pick<TurnJobStoreLogic, 'fold'>>> & { waitingIds?(id: string): string[] };
   /**
    * Slack claims and the per-thread active-work flag; and, from a thread
    * runner, the note of a front desk hand-off the state store wakes the
@@ -408,6 +408,7 @@ export async function executeTurnJob(
   };
   // The plan this job froze, kept current as runTurn freezes it.
   let frozenPlan = job.runtimePlan;
+  let startMembers: string[] | undefined;
   const deliverRecoveryFailure = async (reasonCode: string): Promise<boolean> => {
     const recoveryText = await givenUpRecoveryText(ports.env, flueDispatch, frozenPlan, job.turn.channelId);
     try {
@@ -614,6 +615,7 @@ export async function executeTurnJob(
         ? {
             claimFold: async (request) => {
               const [claim] = await Promise.all([ports.turnJobs.fold!(request), attemptRecorded]);
+              if (turnFunding.kind === 'engine') startMembers = claim.messages.map(m => m.turnJobId);
               return claim;
             },
             recordFollowUpProgress: async (id, patch) => {
@@ -686,6 +688,15 @@ export async function executeTurnJob(
         // A stop that reached a run which finished first (R22).
         const raced = outcome !== 'stopped' && await stopKnown();
         const settled = await ports.turnJobs.markDelivered(job.id);
+        if (frozenPlan?.runtimeModelRoute?.source === 'native_engine' && ports.turnJobs.waitingIds) {
+          try {
+            const waiting = ports.turnJobs.waitingIds(job.id);
+            if (waiting.length || settled.length) {
+              const { recordSteering } = await import('../observability/native-steering.ts');
+              recordSteering(job.id, waiting, startMembers, settled, outcome === 'stopped', turnLatency.timeline?.steering);
+            }
+          } catch { /* A missing observation cannot affect delivery. */ }
+        }
         // Coding work a stop could not confirm keeps its marker until it expires.
         if (activeWorkKey && !keepCodingActiveWork) {
           await ports.slack.setActiveWork(activeWorkKey, job.id, false);

@@ -175,20 +175,28 @@ export function useSlackFollowUpFold(input: {
   bindToolBoundaryFold(async () => {
     const { cycles, finishes, read } = current();
     const boundary = toolBoundaries.getStore();
-    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || boundary?.pending) return;
+    const trace = boundary?.steering;
+    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || boundary?.pending) {
+      if (trace) trace.reason = !framing ? 'framing' : boundary?.pending ? 'no_permit' : 'limit';
+      return;
+    }
     if (input.blocked()) {
+      if (trace) trace.reason = 'unchecked';
       // Unchecked shell work made no store call. A native client has no finish
       // pull, so let the very next tool that clears delivery check the queue.
       if (input.native && boundary) delete boundary.pulledAt;
       return;
     }
+    if (trace) trace.reason = 'store';
     const claimed = await claim('turn', cycles, true);
+    if (trace) trace.reason = claimed?.messages.length ? 'no_permit' : 'not_claimed';
     if (!claimed?.messages.length) return;
     if (input.native) {
       // The CLI still owes this exact tool result. Dispatching a second Flue signal
       // here would start another submission and leave the tool unanswered.
       if (!boundary || claimed.messages.some(m => m.userId !== framing.requesterId || m.informationOnly)) return;
       boundary.pending = {
+        ids: claimed.messages.map(m => m.turnJobId),
         headId: validTurnJobId(attributes.turnJobId),
         text: followUp(claimed, 'turn', framing).body,
         async received() {
@@ -257,6 +265,7 @@ export const slackToolBoundaryFoldInterceptor: FlueExecutionInterceptor = async 
     boundary.running -= 1;
     const pull = boundary.pull;
     const now = performance.now();
+    if (!boundary.running && boundary.steering) boundary.steering.reason = boundary.workEnded ? 'ended' : 'interval';
     if (boundary.running === 0 && !boundary.workEnded && pull &&
       (boundary.pulledAt === undefined || now - boundary.pulledAt >= TOOL_BOUNDARY_PULL_INTERVAL_MS)) {
       boundary.pulledAt = now;

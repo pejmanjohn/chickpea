@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 interface NativeFollowUp {
+  ids: string[];
   headId: string;
   text: string;
   received(): Promise<void>;
@@ -19,6 +20,7 @@ export function takeNativeFollowUp(headId: string, active: () => boolean) {
 }
 
 interface ToolBoundary {
+  steering?: import('../observability/native-steering.ts').NativeSteering;
   pending?: NativeFollowUp | 'sent';
   canSteer?: (headId: string) => boolean;
   /** Model tool calls running now: Pi runs a batch's calls in parallel. */

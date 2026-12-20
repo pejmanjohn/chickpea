@@ -5,6 +5,7 @@ import * as v from 'valibot';
 
 import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope, type CurrentRequestEnvelope } from '../memory/tool-policy.ts';
+import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { MAX_PREVIOUS_ANSWER_LENGTH, MAX_RESTORED_CALLS, type RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 import {
   MAX_CLAUDE_PICTURE_HISTORY_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_ENGINE_RESULT_LENGTH, MAX_IMAGE_BASE64,
@@ -16,6 +17,7 @@ import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
 import { answerBatchClock, FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
 import { SLACK_PRESENT_TABLE_TOOL_NAME } from '../slack/table-presentation.ts';
+import { takeNativeFollowUp, toolBoundaries } from '../slack/tool-boundary.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
 
 type Command = EngineLinkRequest['command'];
@@ -87,7 +89,7 @@ interface Session {
   compacted: number;
   replacementMessage?: string;
   followUps?: string;
-  sentFollowUp?: { seq: number; text: string; received(): Promise<void> };
+  sentFollowUp?: { ids: string[]; seq: number; text: string; received(): Promise<void> };
   fileCheck?: string;
   nextSeq: number;
   pending?: ToolCall & { seq: number; preamble?: string; picture?: EngineImage };
@@ -508,6 +510,10 @@ export class SlackHarnessTurn {
     const session = this.session;
     if (!session) throw new Error('Missing Slack worker.');
     const afterTool = command.kind === 'result';
+    const boundary = toolBoundaries.getStore();
+    const steering = boundary && (boundary.steering ??= {
+      offered: false, attempted: [], accepted: [], reason: 'no_tool',
+    });
     const host = !session.fileCheck && this.submission.hostRelease?.();
     // Declared delivery still requires Flue's exact acknowledgement.
     const declaration = session.completed.at(-1);
@@ -538,6 +544,10 @@ export class SlackHarnessTurn {
         await this.authorize(session, signal, 'permit');
       }
       const response = send(session.link, command, signal);
+      if (steering && command.kind === 'permit' && command.followUp && session.sentFollowUp) {
+        steering.reason = 'not_claimed';
+        for (const id of session.sentFollowUp.ids) steering.attempted.push(opaqueTurnRef(id)!);
+      }
       if (command.kind === 'start' && !this.captured && this.submission.shadow !== undefined) {
         this.captured = true;
         const { turnJobId, shadow } = this.submission;
@@ -557,6 +567,13 @@ export class SlackHarnessTurn {
         await flush();
       }
       const event = await response;
+      if (steering) {
+        if (session.fileCheck) steering.reason = 'repair';
+        else if (afterTool && event.kind === 'model') {
+          steering.offered = session.link.followUp === true;
+          if (!steering.offered && steering.reason === 'no_permit') steering.reason = 'no_offer';
+        }
+      }
       // A cold or joined launch asks for permit one only after proof. A
       // process already parked at claim consumed the inline authorization.
       if (command.kind === 'start' && session.link.firstPermit && event.kind !== 'model') permitted = session.nextSeq++;
@@ -586,6 +603,7 @@ export class SlackHarnessTurn {
         if (followUp?.seq !== event.received) throw new Error('Unexpected Slack follow-up receipt.');
         delete session.sentFollowUp;
         session.followUps = (session.followUps ?? '') + '\n\n' + followUp.text;
+        if (steering) for (const id of followUp.ids) steering.accepted.push(opaqueTurnRef(id)!);
         await followUp.received();
       }
       if (event.kind === 'answer') {
@@ -616,7 +634,7 @@ export class SlackHarnessTurn {
         if (permitted) throw new Error('Unexpected second Slack model request.');
         permitted = event.seq;
         const followUp = afterTool && session.link.followUp && !session.sentFollowUp
-          ? (await import('../slack/tool-boundary.ts')).takeNativeFollowUp(this.submission.turnJobId, () => this.session === session)
+          ? takeNativeFollowUp(this.submission.turnJobId, () => this.session === session)
           : undefined;
         if (followUp) session.sentFollowUp = { seq: event.seq, ...followUp };
         command = { kind: 'permit', seq: event.seq, ...(stream ? { streamAnswer: true } : {}),

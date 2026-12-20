@@ -29,11 +29,13 @@ import {
   createAssistantMessageEventStream, createProvider, getCurrentTools,
   type AssistantMessage, type AssistantMessageEventStream, type JsonObject, type Message, type Model, type StreamFunction,
 } from '@earendil-works/pi-ai';
-import { instrument, type FlueExecutionInterceptor } from '@flue/runtime';
+import { instrument, useTool, type FlueExecutionInterceptor } from '@flue/runtime';
+import { registerFlueAgents } from '@flue/runtime/internal';
 import { sqlite, start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
 import { enroll, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { TurnTimeline } from '../src/observability/turn-timeline.ts';
 import { opaqueTurnRef, ModelStepMarks } from '../src/observability/runtime-latency.ts';
 import { responseMetadataInterceptor, observeResponseMetadata } from '../src/usage/response-metadata.ts';
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
@@ -62,7 +64,10 @@ import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src
 import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
 import { registerNodeSetupWakeAdmitter, setNodeTurnRelayWakeDefaults } from '../src/slack/node-turn-relay.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
-import { runTurn } from '../src/slack/run-turn.ts';
+import { freezeRuntimePlanForTurn, runTurn } from '../src/slack/run-turn.ts';
+import { resolveAgentRunPlan } from '../src/agents/run-plan-resolution.ts';
+import { createWorkspaceTools } from '../src/sandbox/workspace-tools.ts';
+import { codingSandbox, checkout, clone } from './helpers/engine-workspace.ts';
 import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
 import { workModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { installStubMcpServer } from './helpers/stub-mcp-server.ts';
@@ -324,9 +329,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
   const info = console.info;
   const decisions: string[] = [];
   const shadows: Array<{ reason: string; mismatch: string; turnRef: string; match: Record<string, boolean> }> = [];
+  const handoffs: unknown[] = [];
+  const steering: unknown[] = [];
   const traces: EngineTrace[] = [];
   console.info = (record, ...args) => {
-    if (record?.event === 'turn_latency') latencies.push(record);
+    if (record?.event === 'chickpea.native_engine.steering') steering.push(record);
+    else if (record?.event === 'chickpea.native_engine.handoff') handoffs.push(record);
+    else if (record?.event === 'turn_latency') latencies.push(record);
     else if (record?.event === 'chickpea.native_engine.early_start') decisions.push(record.reason);
     else if (record?.event === 'chickpea.native_engine.trace') traces.push(structuredClone(record));
     else if (record?.event === 'chickpea.native_engine.submission_shadow') shadows.push(record);
@@ -432,7 +441,16 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         };
         return stores;
       };
-      const runtime = await start({ agents: [ChickpeaSlack], providers: [], db });
+      // Node has no Worker binding. Mount the direct tools for coding cases
+      // and keep the production function identity for Flue dispatch.
+      let workspace: ReturnType<ReturnType<typeof codingSandbox>['session']> | undefined;
+      const Agent = Object.assign((props: Parameters<typeof ChickpeaSlack>[0]) => {
+        const instructions = ChickpeaSlack(props);
+        if (workspace) for (const tool of createWorkspaceTools({ directOnly: true, resolve: () => workspace })) useTool(tool);
+        return instructions;
+      }, ChickpeaSlack);
+      const runtime = await start({ agents: [Agent], providers: [], db });
+      registerFlueAgents([{ identity: ChickpeaSlack.agentName, agent: ChickpeaSlack }]);
       const passThrough: FlueExecutionInterceptor = (_operation, _context, next) => next();
       const outcomes: unknown[] = [];
       const steps = new ModelStepMarks(Date.now, { info(record) {
@@ -2439,8 +2457,23 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           checkPrivate(outputs.map(x => x.marker), [seen.viewed.map(parts => parts[0]), traces, engineEvents], retained);
         });
 
-        for (const engine of ['claude-code', 'codex'] as const) for (const early of [false, true]) {
-          await t.test(engine + ' steers after shell delivery clears on a busy runner ' + (early ? 'with a spare' : 'cold'), async t => {
+        for (const [engine, path] of [
+          ['claude-code', 'cold'], ['claude-code', 'spare'], ['codex', 'cold'], ['codex', 'spare'],
+          ['claude-code', 'workspace'], ['codex', 'workspace'],
+          ['codex', 'pair'], ['claude-code', 'stop'], ['codex', 'no_tool'],
+          ['claude-code', 'repair'], ['claude-code', 'unconfirmed'], ['codex', 'no_offer'],
+          ['codex', 'old_agent'], ['claude-code', 'old_runner'], ['codex', 'invalid'],
+        ] as const) {
+          await t.test(engine + ' checks steering on a busy runner · ' + path, async t => {
+            const early = path === 'spare';
+            const coding = path === 'workspace' ? codingSandbox(() => {}) : undefined;
+            const decision = decisions.length;
+            const accepted = ['cold', 'spare', 'workspace', 'pair', 'old_runner'].includes(path);
+            const stopped = path === 'stop';
+            const unknown = ['old_agent', 'old_runner', 'invalid'].includes(path);
+            const offered = stopped || accepted || path === 'repair' || path === 'unconfirmed';
+            const firstRecord = steering.length;
+            const firstHandoff = handoffs.length;
             if (engine === 'codex') await codexTurn(t);
             const { seen } = standIn;
             const runner = openStateDb(':memory:');
@@ -2462,7 +2495,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const mark = lane.slack.wireLog.length;
             const root = timestamp();
             const late = timestamp();
+            const extra = path === 'pair' ? timestamp() : undefined;
+            const waiting = extra ? [late, extra] : [late];
             const id = (ts: string) => `msg:${PUBLIC_CHANNEL}:${ts}`;
+            if (coding) workspace = coding.session(AGENT, id(root));
             const correction = 'Use the violet label.';
             const executed: string[] = [];
             const tools: string[] = [];
@@ -2472,7 +2508,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               const job = turns.runnerView(id(ts)).job!;
               const threadKey = slackAgentThreadKey(job.turn, job.assignment);
               assert.ok(turns.assignRunner(job.id));
-              if (early || ts === late) await prepareAtHandoff(laneEnv!, job, true, false,
+              if (early || coding || ts !== root) await prepareAtHandoff(laneEnv!, job, true, false,
                 deriveSlackTurnInstanceId(job.turn, job.assignment, undefined), turns, lane.stores.config);
               assert.ok(jobs.admit({ id: job.id, threadKey, payload: {} }, Date.now()).admitted);
               turns.confirmRunner(job.id);
@@ -2481,10 +2517,14 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               async interceptor(op, _ctx, next) {
                 if (op.type !== 'tool') return next();
                 tools.push(op.toolName);
-                if (op.toolName === 'bash') {
+                if (op.toolName === (coding ? 'workspace_exec' : 'bash')) {
                   assert.equal(jobs.get(id(root))?.state, 'running');
-                  seen.mode = 'plain-text';
                   await admit(late, correction);
+                  // Cross the normal pull interval since workspace_open.
+                  if (coding) await new Promise(resolve => setTimeout(resolve, 3100));
+                  if (extra) await admit(extra, 'Send it before noon.');
+                  if (stopped) await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel',
+                    user: MEMBER, ts: timestamp(), thread_ts: root, text: 'stop' });
                   assert.equal(jobs.get(id(late))?.state, 'admitted');
                 }
                 return next();
@@ -2493,16 +2533,33 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const before = seen.launches.length;
             const piBefore = pi.requests.length;
             seen.mode = 'script';
-            seen.script = { calls: [
+            const complete = { name: 'complete_file_delivery', args: { files: [] } };
+            seen.oldDaemon = !offered && path !== 'no_tool';
+            if (path === 'no_tool') {
+              seen.mode = 'plain-text';
+              seen.interrupt = async point => {
+                if (point !== 'authority' || !seen.spends) return;
+                seen.interrupt = undefined;
+                await admit(late, correction);
+              };
+            }
+            if (path === 'repair') seen.repair = [complete];
+            seen.script = { calls: coding ? [
+              { name: 'workspace_open', args: {} },
+              { name: 'workspace_exec', args: { command: clone } },
+              { name: 'workspace_read', args: { path: checkout + '/main.txt' } },
+            ] : [
               { name: 'bash', args: { command: 'printf checked' } },
-              { name: 'complete_file_delivery', args: { files: [] } },
-            ], reply: 'OK' };
+              ...(seen.repair ? [] : [complete]),
+            ], reply: 'OK', ...(path === 'unconfirmed' ? { receipt: 'unnamed' } : {}) };
             seen.worker = true;
             seen.early = early ? 'runner' : 'miss';
             seen.requested = seen.stage = seen.starts = seen.spends = 0;
             seen.consumers.clear();
+            let sent: unknown;
             try {
-              await admit(root, '<!subteam^SSPROUT> Run printf checked in your shell.');
+              await admit(root, coding ? '<!subteam^SSPROUT> Read the file from the checkout.' :
+                '<!subteam^SSPROUT> Run printf checked in your shell.');
               const view = async (key: string) => structuredClone(turns.runnerView(key));
               const result = await runThreadRunnerAlarm({
                 jobs, carried: new Map(), failures: { count: 0 },
@@ -2510,37 +2567,100 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   markDelivered: async key => turns.markDelivered(key), markError: async key => turns.markError(key) },
                 armBackstop: async () => {}, clearActiveWork: async () => {},
                 execute(job, control, onRetry, runnerKey) {
+                  const timeline = new TurnTimeline();
+                  if (executed.length) {
+                    seen.mode = 'plain-text';
+                    seen.repair = undefined;
+                  } else if (unknown) {
+                    const read = timeline.fromAgent.bind(timeline);
+                    timeline.fromAgent = value => {
+                      const { steering, ...clocks } = value as Record<string, unknown>;
+                      sent = steering;
+                      // The older reader picks only its known clocks. An older Agent sends only those.
+                      read(path === 'invalid' ? { ...clocks, steering: { reason: correction, offered: correction } } : clocks);
+                    };
+                  }
                   executed.push(job.id);
+                  const rows = runnerTurnJobsPort(turns, jobs);
+                  if (coding) rows.freezeRuntimePlan = async (key, candidate) => (await freezeRuntimePlanForTurn({
+                    turn: job.turn, assignment: job.assignment, platformEnv: laneEnv,
+                    settingsStore: lane.stores.settings, configStore: lane.stores.config,
+                    memoryEpoch: Promise.resolve(candidate.memoryEpoch),
+                    resolveRunPlan: request => resolveAgentRunPlan({ ...request,
+                      decideCodingWorkspace: async () => ({ capability: 'available', unavailableFallback: false }) }),
+                    persist: plan => turns.freezeRuntimePlan(key, plan),
+                  })).decision;
                   return executeTurnJob(job, {
                     env: laneEnv!, appStores: lane.stores, config: lane.stores.config,
-                    slack: state.slack, turnJobs: runnerTurnJobsPort(turns, jobs),
+                    slack: state.slack, turnJobs: rows,
                     presentationState: localSlackPresentationStatePort({ presentations: state.presentations,
                       matchFlueObservation: turns.matchFlueObservation.bind(turns) }),
                     resolveInstallation: workspace => resolveSlackInstallationExecutionContext(workspace),
                     runTurn: relay.executeTurn, sandboxes: () => [], telemetry: { capture() {} },
-                  }, { latency: { lane: 'cloudflare', executor: 'runner' }, observationRoute: { executor: 'runner', runnerKey },
+                  }, { latency: { lane: 'cloudflare', executor: 'runner', timeline }, observationRoute: { executor: 'runner', runnerKey },
                     control, onRetry });
                 },
               });
               assert.equal(result.record.outcome, 'drained');
-              assert.deepEqual(tools, ['bash', 'complete_file_delivery']);
-              assert.deepEqual(claims.slice(0, 2), ['turn:1', 'turn:0']);
+              if (coding) {
+                assert.deepEqual(tools, ['workspace_open', 'workspace_exec', 'workspace_read']);
+                assert.deepEqual(coding.commands, [clone]);
+                assert.equal(decisions[decision], 'unsupported_delivery');
+                assert.deepEqual(claims.slice(0, 3), ['turn:0', 'turn:1', 'turn:0']);
+                assert.deepEqual(executed, [id(root)]);
+                assert.equal(seen.launches.length - before, 1);
+                assert.equal(lane.slack.finals().filter(f => f.index >= mark).length, 1);
+              } else if (path === 'no_tool') assert.deepEqual(tools, []);
+              else assert.deepEqual(tools, stopped ? ['bash'] : ['bash', 'complete_file_delivery']);
+              const refs = waiting.map(ts => opaqueTurnRef(id(ts)));
+              assert.deepEqual(handoffs.slice(firstHandoff).slice(-refs.length), refs.map(turnRef => ({
+                event: 'chickpea.native_engine.handoff', turnRef, outcome: 'not_head',
+              })));
+              if (path === 'old_runner') {
+                assert.deepEqual((sent as { accepted?: string[] } | undefined)?.accepted, refs);
+              }
+              const confirmed = accepted || (!unknown && !stopped);
+              assert.deepEqual(steering.slice(firstRecord), refs.map(turnRef => ({
+                event: 'chickpea.native_engine.steering', headRef: opaqueTurnRef(id(root)), turnRef,
+                offered: confirmed ? offered : 'unknown', attempted: confirmed ? accepted || path === 'unconfirmed' : 'unknown',
+                accepted: confirmed ? accepted : 'unknown', outcome: accepted ? 'joined' : stopped ? 'stopped' : 'fallback',
+                reason: accepted ? 'received' : unknown ? 'unknown' : path,
+              })));
+              if (stopped) {
+                assert.deepEqual(executed, [id(root)]);
+                assert.equal(seen.spends, 1);
+                assert.equal(lane.slack.finals().filter(f => f.index >= mark).length, 1);
+                return;
+              }
+              if (!accepted) {
+                assert.deepEqual(executed, [id(root), id(late)]);
+                assert.equal(turns.runnerView(id(late)).status, 'done');
+                assert.equal(lane.slack.finals().filter(f => f.index >= mark).length, 2);
+                return;
+              }
+              if (!coding) assert.deepEqual(claims.slice(0, 2), ['turn:' + waiting.length, 'turn:0']);
               assert.deepEqual(executed, [id(root)]);
               assert.equal(jobs.get(id(late))?.state, 'done');
               assert.equal(turns.runnerView(id(late)).status, 'done');
               assert.deepEqual([seen.starts, seen.consumers.size], [Number(early), Number(early)]);
-              assert.deepEqual([seen.launches.length - before, seen.spends, pi.requests.length - piBefore], [1, 3, 0]);
+              assert.deepEqual([seen.launches.length - before, seen.spends, pi.requests.length - piBefore], [1, coding ? 4 : 3, 0]);
               const launch = seen.launches[before]!;
               const inputs = engine === 'codex' ? launch.frames().filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text)
                 : launch.report().followUps;
               assert.equal(inputs?.length, 1);
               assert.ok(inputs?.[0]?.includes(correction));
+              if (extra) assert.ok(inputs?.[0]?.includes('Send it before noon.'));
               assert.deepEqual(lane.slack.finals().filter(f => f.index >= mark).map(f => f.text), ['OK']);
             } finally {
+              seen.interrupt = undefined;
+              workspace = undefined;
+              if (coding) await coding.end();
               stop();
               runner.close();
               seen.early = '';
               seen.worker = false;
+              seen.repair = undefined;
+              seen.oldDaemon = false;
               seen.script = undefined;
             }
           });

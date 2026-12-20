@@ -770,6 +770,7 @@ export function runnerTurnJobsPort<
       }
       return finish;
     },
+    waitingIds: id => jobs.waitingIds(id),
     markDelivered: (id) => settle(id, 'done'),
     markError: async (id) => { await settle(id, 'error'); },
   };
