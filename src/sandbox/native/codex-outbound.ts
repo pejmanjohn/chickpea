@@ -81,13 +81,18 @@ const imageUrl = v.pipe(v.string(), v.check(url => {
 }));
 
 const item = (lite: boolean) => v.variant('type', [
-  v.strictObject({
+  v.pipe(v.strictObject({
     type: v.literal('message'), id: identifier, role: v.picklist(['developer', 'user', 'assistant']),
     phase: v.exactOptional(v.picklist(['commentary', 'final_answer'])),
-    content: v.array(v.strictObject({ type: v.picklist(['input_text', 'output_text']), text: v.string() })),
-  }),
+    status: v.exactOptional(v.literal('completed')),
+    content: v.array(v.variant('type', [
+      v.strictObject({ type: v.literal('input_text'), text: v.string() }),
+      v.strictObject({ type: v.literal('output_text'), text: v.string(),
+        annotations: v.exactOptional(v.strictTuple([])), logprobs: v.exactOptional(v.strictTuple([])) }),
+    ])),
+  }), v.check(item => !item.status || item.role === 'assistant')),
   v.strictObject({ type: v.literal('function_call'), id: identifier, name, arguments: v.string(), call_id: identifier,
-    namespace: v.exactOptional(lite ? v.literal('functions') : v.never()) }),
+    status: v.exactOptional(v.literal('completed')), namespace: v.exactOptional(lite ? v.literal('functions') : v.never()) }),
   v.strictObject({
     type: v.literal('function_call_output'), id: identifier, call_id: identifier,
     output: v.union([v.string(), v.strictTuple([
@@ -99,6 +104,8 @@ const item = (lite: boolean) => v.variant('type', [
   }),
   v.strictObject({
     type: v.literal('reasoning'), id: identifier, encrypted_content: v.pipe(v.string(), v.regex(/^[\w+/=-]+$/)),
+    // The pin replays absent reasoning content as null on a tool continuation.
+    content: v.exactOptional(v.nullable(v.array(v.strictObject({ type: v.literal('reasoning_text'), text: v.string() })))),
     summary: v.array(v.strictObject({ type: v.literal('summary_text'), text: v.string() })),
   }),
 ]);

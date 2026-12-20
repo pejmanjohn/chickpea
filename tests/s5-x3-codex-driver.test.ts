@@ -340,3 +340,37 @@ test('the pinned missing Code Mode host warning leaves isolated tools available'
   assert.equal(f.frames()[2].params.model, 'gpt-6.1-terra');
   await run.erase();
 });
+
+test('every server method in the pinned app-server has one policy', async () => {
+  const pin = engineEntry('codex').version;
+  const { request, notification } = JSON.parse(readFileSync(
+    join(import.meta.dirname, 'fixtures/codex/server-methods-' + pin + '.json'), 'utf8'));
+  const { codexMethods }: { codexMethods: Record<string, string> } = await import('../src/sandbox/native/codex-driver.ts');
+  assert.deepEqual(Object.keys(codexMethods ?? {}).sort(), [...request, ...notification].sort());
+  for (const name of request) assert.equal(codexMethods[name], name === 'item/tool/call' ? 'used' : 'refused');
+  for (const name of notification) assert.ok(['used', 'ignored', 'thread', 'turn', 'refused'].includes(codexMethods[name]!));
+});
+
+for (const mode of ['metadata', 'startup']) {
+  test('informational ' + mode + ' leaves only the declared answer and original permit', async () => {
+    using f = fixture(mode);
+    const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+    assert.equal(await run.result, 'OK');
+    assert.deepEqual(f.events, ['permit', 'OK']);
+    await run.erase();
+  });
+}
+
+test('a missing usage breakdown cannot signal that the tool batch drained', async () => {
+  using f = fixture('usage-shape');
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  await assert.rejects(run.result);
+  await run.erase();
+});
+
+test('the completed item cannot release an answer marked for blocking', async () => {
+  using f = fixture('blocked');
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  await assert.rejects(run.result);
+  await run.erase();
+});

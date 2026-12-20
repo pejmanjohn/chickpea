@@ -3,13 +3,14 @@ import { chownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
+import { codexMethods, knownMethod } from './codex-methods.ts';
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
 import { CODEX_BINARY, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
 import type { CodexFailure } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, ToolFailure, type EngineReadResult } from './practice-worker.ts';
 
-export { CODEX_BINARY };
+export { CODEX_BINARY, codexMethods };
 export type CodexTurn = DriverTurn & { restore?: readonly RestoredCall[]; fileCheck?: RestoredFileCheck };
 
 // 0.179.0 uses four bytes per configured token (utils/string/src/truncate.rs).
@@ -97,12 +98,29 @@ function failureCode(error: unknown): CodexFailure {
   }
 }
 
-const notifications = new Set([
-  'configWarning', 'remoteControl/status/changed', 'account/rateLimits/updated', 'thread/started',
-  'thread/status/changed', 'thread/settings/updated', 'turn/started', 'turn/completed',
-  'thread/tokenUsage/updated', 'item/agentMessage/delta', 'item/started', 'item/completed',
-  'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded', 'item/reasoning/textDelta',
-]);
+function validateUsage(value: unknown) {
+  const usage = object(value);
+  for (const totals of [usage.total, usage.last]) {
+    const counts = object(totals);
+    for (const key of ['totalTokens', 'inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningOutputTokens']) {
+      check(Number.isSafeInteger(counts[key]));
+    }
+    check(!('cacheWriteInputTokens' in counts) || Number.isSafeInteger(counts.cacheWriteInputTokens));
+  }
+  check(usage.modelContextWindow == null || Number.isSafeInteger(usage.modelContextWindow));
+}
+
+function checkModeration(value: unknown) {
+  if (value == null) return;
+  const decision = object(value);
+  // The pin can target a final message with a hide, block or annotated
+  // replacement. This route can only deliver the unmodified answer.
+  check(decision.moderated === false);
+  if (decision.display != null) {
+    const display = object(decision.display);
+    check(display.mode === 'show' && display.annotation == null && display.trustedContacts === 'skip');
+  }
+}
 
 function catalog(reads: DriverTurn['reads']) {
   const names = new Set<string>();
@@ -320,37 +338,40 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     check(!('error' in msg) && !('result' in msg));
     const method = msg.method;
     check(typeof method === 'string');
-    if (!('id' in msg) && method === 'error') return protocolFailure(failureCode(object(msg.params).error));
-    if (!('id' in msg) && method === 'warning') {
+    if (!knownMethod(method)) {
+      const kind = ['account', 'thread', 'turn', 'item'].find(
+        prefix => method === prefix || method.startsWith(prefix + '/')) ?? 'other';
+      console.warn({ event: 'chickpea.codex.unknown_notification', kind });
+      check(false);
+    }
+    const policy = codexMethods[method];
+    check(policy !== 'refused');
+    check(('id' in msg) === (method === 'item/tool/call'));
+    const p = object(msg.params);
+    if (policy === 'ignored') {
+      check(p.threadId == null || p.threadId === threadId);
+      check(p.turnId == null || p.turnId === turnId);
+      return;
+    }
+    if (method === 'error') return protocolFailure(failureCode(p.error));
+    if (method === 'warning') {
       // 0.179.0 probes its separate Code Mode host even in isolatedDynamicTools
       // mode. Only our mounted functions are available, with no host to start.
-      const warning = object(msg.params);
+      const warning = p;
       if (threadId && warning.threadId === threadId && warning.message ===
           'Code Mode is unavailable because failed to spawn code-mode host ' + CODEX_BINARY +
           '-code-mode-host: host executable was not found. Code mode will fail closed; ' +
           'enable `features.code_mode_host` and install `codex-code-mode-host`.') return;
       return protocolFailure('codex_warning');
     }
-    if (!('id' in msg) && !notifications.has(method)) {
-      const kind = ['account', 'thread', 'turn', 'item'].find(
-        prefix => method === prefix || method.startsWith(prefix + '/')) ?? 'other';
-      console.warn({ event: 'chickpea.codex.unknown_notification', kind });
-      check(false);
-    }
-    const p = object(msg.params);
-    if ('id' in msg) {
-      check(method === 'item/tool/call' && !completed && turnId && p.threadId === threadId && p.turnId === turnId);
-      return enqueue(msg.id, p);
-    }
     if (method === 'configWarning') {
       check(typeof p.summary === 'string' && p.summary.startsWith('Codex could not find bubblewrap on PATH.'));
       return;
     }
     if (method === 'remoteControl/status/changed') return check(p.status === 'disabled');
-    if (method === 'account/rateLimits/updated') return;
     if (method === 'thread/started') return check(threadId && object(p.thread).id === threadId);
     check(threadId && p.threadId === threadId);
-    if (method === 'thread/status/changed' || method === 'thread/settings/updated') return;
+    if (policy === 'thread') return check(p.turnId == null || p.turnId === turnId);
     if (method === 'turn/started') {
       // The event listener can beat the turn/start reply. Only the matching
       // reply releases tool calls and output for this turn.
@@ -368,12 +389,17 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       return;
     }
     check(turn && turnId && !completed && p.turnId === turnId);
-    if (method === 'thread/tokenUsage/updated') {
+    if (policy === 'turn') return;
+    if (method === 'item/tool/call') return enqueue(msg.id, p);
+    if (method === 'turn/moderationMetadata') {
+      checkModeration(object(p.metadata).final_answer_moderation);
+    } else if (method === 'thread/tokenUsage/updated') {
+      validateUsage(p.tokenUsage);
       check(!queued);
       continuation = false;
     } else if (method === 'item/agentMessage/delta') {
-      if (finalId && p.itemId === finalId && text === undefined) {
-        check(typeof p.delta === 'string');
+      check(typeof p.delta === 'string');
+      if (finalId && id(p.itemId) === finalId && text === undefined) {
         turn.onAnswerDelta?.(p.delta);
       }
     } else if (method === 'item/started' || method === 'item/completed') {
@@ -382,6 +408,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         check(item.namespace == null && reads.some(r => r.name === item.tool));
       } else if (item.type === 'agentMessage') {
         if (item.phase !== 'final_answer') return;
+        checkModeration(item.moderation);
         if (method === 'item/started') {
           check(!finalId && !queued);
           finalId = id(item.id);
@@ -391,7 +418,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
           text = item.text;
         }
       } else check(item.type === 'userMessage' || item.type === 'reasoning');
-    } else check(method.startsWith('item/reasoning/'));
+    } else check(false);
   }
 
   child.once('exit', () => timing?.start('cli', 'exit')());

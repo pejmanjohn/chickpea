@@ -439,3 +439,22 @@ for (const lite of [false, true]) test((lite ? 'Lite' : 'classic') + ' permits o
   assert.deepEqual(await output([{ ...text, text: text.text + padding + 'x' }, large]), { kind: 'deny', reason: 'body_size' });
   assert.deepEqual(await send({ input: [...history, result('x'.repeat(2 * 1024 * 1024))] }), { kind: 'deny', reason: 'body_size' });
 });
+
+test('Lite replays a completed tool call with reasoning and commentary', async () => {
+  const { added, check } = liteRequest();
+  const call = { ...body.input[1], namespace: 'functions', status: 'completed' };
+  const commentary = { type: 'message', role: 'assistant', phase: 'commentary', id: 'msg_1', status: 'completed',
+    content: [{ type: 'output_text', text: 'Checking.', annotations: [], logprobs: [] }] };
+  const reasoning = { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'Check' }],
+    encrypted_content: 'fixture', content: null };
+  const replay = async (item: object, note: object = commentary, toolCall: object = call) =>
+    (await check({ input: [added, message, item, note, toolCall, body.input[2]] })).kind;
+  assert.equal(await replay(reasoning), 'responses');
+  assert.equal(await replay({ ...reasoning, content: [{ type: 'reasoning_text', text: 'Check' }] }), 'responses');
+  assert.equal(await replay({ ...reasoning, content: [{ type: 'input_image', image_url: 'remote' }] }), 'deny');
+  assert.equal(await replay({ ...reasoning, content: [{ type: 'reasoning_text', text: '', extra: true }] }), 'deny');
+  assert.equal(await replay(reasoning, { ...commentary, role: 'user' }), 'deny');
+  assert.equal(await replay(reasoning, { ...commentary, content: [{ ...commentary.content[0], annotations: [{}] }] }), 'deny');
+  assert.equal(await replay(reasoning, { ...commentary, status: 'failed' }), 'deny');
+  assert.equal(await replay(reasoning, commentary, { ...call, status: 'in_progress' }), 'deny');
+});

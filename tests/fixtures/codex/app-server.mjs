@@ -19,11 +19,27 @@ const tool = (id, name = 'echo') => ({
     ...ids, callId: 'call_' + id, namespace: null, tool: name, arguments: { n: id },
   },
 });
+const usage = { inputTokens: 12, cachedInputTokens: 2, cacheWriteInputTokens: 0,
+  outputTokens: 3, reasoningOutputTokens: 1, totalTokens: 15 };
+function reportUsage() {
+  notify('thread/tokenUsage/updated', { tokenUsage: { total: usage, last: usage, modelContextWindow: null } });
+}
 function finish(text = 'OK') {
   for (const phase of ['commentary', 'final_answer']) {
     const item = { type: 'agentMessage', phase, id: phase };
     notify('item/started', { item });
     notify('item/agentMessage/delta', { itemId: phase, delta: phase === 'commentary' ? 'private' : text });
+    if (phase === 'final_answer') {
+      if (mode === 'metadata') {
+        notify('turn/moderationMetadata', { metadata: { final_answer_moderation: { item_id: phase, moderated: false } } });
+        notify('model/verification', { verifications: ['trustedAccessForCyber'] });
+        notify('model/safetyBuffering/updated', { showBufferingUi: false });
+        notify('rawResponse/completed', { usage });
+        reportUsage();
+        notify('account/rateLimits/updated', { rateLimits: { primary: null, secondary: null } });
+      }
+      if (mode === 'blocked') item.moderation = { moderated: true, display: { mode: 'block' } };
+    }
     notify('item/completed', { item: { ...item, text } });
   }
   if (mode !== 'hold-completion') notify('turn/completed', {
@@ -54,6 +70,11 @@ createInterface({ input: process.stdin }).on('line', async line => {
   if (!result?.contentItems?.some(part => part.type === 'inputImage')) appendFileSync(log, line + '\n');
   if (mode === 'hold-' + method || method === 'initialized') return;
   if (method === 'initialize') {
+    if (mode === 'startup') {
+      for (const method of ['account/updated', 'skills/changed', 'mcpServer/startupStatus/updated', 'app/list/updated']) {
+        send({ method, params: {} });
+      }
+    }
     send({ id, result: { userAgent: 'chickpea/0.179.0 (fixture)' } });
   } else if (method === 'thread/start') {
     if (mode === 'thread-error') return send({ id, error: { code: -32600, message: 'sensitive' } });
@@ -97,6 +118,16 @@ createInterface({ input: process.stdin }).on('line', async line => {
         return notify('turn/completed', { turn: {
           id: 'turn', status: 'failed', error: { message: 'sensitive', codexErrorInfo: 'unauthorized' },
         } });
+      case 'startup':
+        notify('thread/readState/changed', {});
+        notify('thread/name/updated', {});
+        notify('item/started', { item: { type: 'reasoning', id: 'r' } });
+        notify('item/reasoning/summaryPartAdded', { itemId: 'r', summaryIndex: 0 });
+        notify('item/reasoning/summaryTextDelta', { itemId: 'r', delta: 'sensitive' });
+        notify('item/reasoning/textDelta', { itemId: 'r', delta: 'sensitive' });
+        notify('item/completed', { item: { type: 'reasoning', id: 'r' } });
+        return finish();
+      case 'usage-shape': notify('thread/tokenUsage/updated', { tokenUsage: { last: usage } }); return finish();
       case 'unexpected': return notify('account/private-string', { detail: 'sensitive' });
       case 'approval': return send({ id: 1, method: 'item/commandExecution/requestApproval', params: ids });
       case 'undeclared': return send(tool(0, 'other'));
@@ -126,12 +157,12 @@ createInterface({ input: process.stdin }).on('line', async line => {
       viewed.push({ type: 'image', mimeType, data });
       notify('item/completed', { item: { type: 'dynamicToolCall', tool: lastTool, contentItems: result.contentItems } });
     }
-    notify('thread/tokenUsage/updated', {});
+    reportUsage();
     const answer = await model(viewed);
     if (calls.length) return nextPictureCall();
     finish(answer);
   } else if (mode !== 'double' || id === 1) {
-    notify('thread/tokenUsage/updated', {});
+    reportUsage();
     await model();
     if (script) return scriptedCall(id + 1);
     finish();
