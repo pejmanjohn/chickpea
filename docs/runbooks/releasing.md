@@ -300,6 +300,8 @@ not replace this real Slack/Admin acceptance.
 
 ## Publish
 
+Build a release engine image with `docker build --no-cache`, so its Debian packages are resolved on the day of the build and `/opt/pdf-page-packages.txt` records them.
+
 Do not publish a prebuilt engine image without providing corresponding source for the GPL-3.0 PDF page helper and its linked libraries.
 
 The release PR carries matching package/lockfile versions and release notes.

@@ -8,16 +8,19 @@ RUN set -eu; \
         amd64) protection=-fcf-protection=full ;; \
         *) protection= ;; \
     esac; \
-    gcc $protection -x c -c /dev/null -o /dev/null || protection=; \
+    chosen="${protection:-none}"; \
+    gcc $protection -x c -c /dev/null -o /dev/null || { chosen="none (probe refused $protection)"; protection=; }; \
     gcc -O2 -Wall -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection $protection -Wl,-z,relro,-z,now \
-    /pdf-page.c -o /pdf-page $(pkg-config --cflags --libs poppler-glib libseccomp libjpeg) -lm
+    /pdf-page.c -o /pdf-page $(pkg-config --cflags --libs poppler-glib libseccomp libjpeg) -lm; \
+    { echo "# build stage, protection $chosen"; dpkg-query -W; echo "# runtime stage"; } > /pdf-page-build.txt
 
 FROM docker.io/library/node:24.22.1-trixie-slim@sha256:c8c4a7483bb04544293c82a3eecc3081c37ff5dfedcaf819d60e6e4aaad35b12
+COPY --from=page-build /pdf-page-build.txt /tmp/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl procps util-linux \
         libseccomp2 libjpeg62-turbo libpoppler-glib8t64 \
         fonts-liberation fonts-dejavu-core poppler-data \
-    && dpkg-query -W > /opt/pdf-page-packages.txt \
+    && { cat /tmp/pdf-page-build.txt; dpkg-query -W; } > /opt/pdf-page-packages.txt && rm /tmp/pdf-page-build.txt \
     && chmod 0444 /opt/pdf-page-packages.txt \
     && mkdir -p /opt/chickpea/page-root/usr/share /opt/chickpea/page-root/etc \
     && mv /etc/fonts /opt/chickpea/page-root/etc/ \
