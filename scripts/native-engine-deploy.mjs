@@ -599,9 +599,16 @@ export async function nativeEngineCommand(args, {
     checkInterrupted();
     let codexLeftover = main.some(item => item.name === codexSecret);
     let leftover = main.some(item => item.name === secret);
-    if (deploy || command === 'verify') {
+    async function mainSecrets() {
       const secrets = await api('/workers/scripts/' + registration.workerName + '/secrets');
       requireState(Array.isArray(secrets) && secrets.every(item => typeof item?.name === 'string'), 'Invalid main secret inventory.');
+      return secrets;
+    }
+    async function confirmSlotAbsent() {
+      requireState(!(await mainSecrets()).some(item => memberSlot.test(item.name)), 'A member slot is still listed on main.');
+    }
+    if (deploy || command === 'verify') {
+      const secrets = await mainSecrets();
       codexLeftover ||= secrets.some(item => item.name === codexSecret);
       leftover ||= secrets.some(item => item.name === secret);
     }
@@ -666,6 +673,7 @@ export async function nativeEngineCommand(args, {
       const proof = check.ok && await check.json();
       requireState(proof?.version === serving.servingVersion && proof.target === target && typeof proof.empty === 'boolean',
         'Member census must match the unbound main version.');
+      if (!slots.length) await confirmSlotAbsent();
       if (census) return print({ empty: proof.empty, memberSlot: slots.length > 0 });
       requireState(proof.empty, 'Member slot removal requires an empty credential census on the unbound main version.');
       if (!slots.length) {
@@ -710,6 +718,7 @@ export async function nativeEngineCommand(args, {
         Object.assign(status, { removedVersion, intentDigest: mainMutation.intentDigest });
         writePrivateJson(statusPath, status);
       }
+      if (cleanup) await confirmSlotAbsent();
       await waitForMainAuthority(target, removedVersion, { env, now, sleep, fetchImpl, fence, interruption, window });
       fence();
       await mainMutation.complete(removedVersion, window);

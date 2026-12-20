@@ -364,7 +364,7 @@ function harness(t: TestContext) {
       if (path === '/containers/applications?name=' + app) return ok(state.app ? Array(state.duplicate ? 2 : 1).fill({
         id, name: state.appName, scheduling_policy: state.policy, durable_objects: { namespace_id: state.namespace },
       }) : []);
-      if (path === '/workers/scripts/' + lane + '/secrets') return ok(state.onlyListed ? [{ name: secret }] : []);
+      if (path === '/workers/scripts/' + lane + '/secrets') return ok(state.onlyListed ? [{ name: state.mainKey }] : []);
       const mainBindings = [
         { type: 'd1', id: 'db', name: 'AUTH_DB' },
         { name: 'TAG_STATE', type: 'durable_object_namespace', class_name: 'TagStateStore', namespace_id: 'state' },
@@ -1495,4 +1495,30 @@ test('a member slot that reappears during recovery cannot trigger a second DELET
   await assert.rejects(h.run('remove-member-slot'), /reappeared.*second deletion/);
   assert.equal(h.mutations.length, 1);
   assert.ok(!h.events.includes('reconcile'));
+});
+
+for (const command of ['member-census', 'remove-member-slot']) {
+  test(command + ' refuses absence when only the main secrets listing contains the slot', async t => {
+    const h = cleanupFixture(t);
+    h.state.leftover = false;
+    h.state.onlyListed = true;
+    await assert.rejects(h.run(command), (error: Error) =>
+      /member slot.*listed/i.test(error.message) && !error.message.includes(h.state.mainKey));
+    assert.deepEqual(h.output, []);
+    assert.equal(h.mutations.length, 0);
+  });
+}
+
+test('member removal confirms the main secrets listing after DELETE and again on recovery', async t => {
+  const h = cleanupFixture(t);
+  h.state.pendingIntent = h.state.onlyListed = true;
+  await assert.rejects(h.run('remove-member-slot'), /member slot.*listed/i);
+  assert.equal(h.state.leftover, false);
+  assert.ok(!h.events.includes('receipt updated-main'));
+  await assert.rejects(h.run('remove-member-slot'), /member slot.*listed/i);
+  assert.ok(!h.events.includes('reconcile'));
+  h.state.onlyListed = false;
+  await h.run('remove-member-slot');
+  assert.equal(h.mutations.length, 1);
+  assert.deepEqual(h.output.at(-1), { memberSlot: false });
 });
