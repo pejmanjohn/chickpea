@@ -137,7 +137,9 @@ export async function rewrapInstallationCredentials(
     census,
     unrewrappable,
     done: !slack.recoveryOnly && !older(census.slackCredentials) &&
-      !Object.values(census.encryptedSettings).some(older),
+      !Object.entries(census.encryptedSettings).some(([name, counts]) =>
+        name === 'engine_subscription' && env.CHICKPEA_ENGINE_MEMBER_KEY_ID !== undefined
+          ? Object.keys(counts).some(id => id !== env.CHICKPEA_ENGINE_MEMBER_KEY_ID) : older(counts)),
   };
 }
 

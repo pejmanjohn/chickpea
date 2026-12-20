@@ -185,3 +185,25 @@ test('Admin, tools and exports cannot reach the outbound reveal even through dyn
   assert.equal(graph.get('src/config/engine-credential-outbound.ts'), undefined);
   assert.equal(reachable(workerEntries(), false).get('src/config/engine-credential.ts'), undefined);
 });
+
+test('a dedicated member slot isolates both directions and rotates only subscription rows', async t => {
+  const { owner, seed, settings, identity, ring } = await fixture(t);
+  const { scope, row } = await seed(owner.id);
+  const special = generateCredentialKeyring('engine_fixture');
+  const full = { ...ring, keys: { ...ring.keys, ...special.keys } };
+  const dedicated = { ...env, CHICKPEA_ENGINE_MEMBER_KEY_ID: special.currentKeyId };
+  const isolated = credentials.engineKeyring(full, dedicated);
+  const { openEngineCredentialForOutboundOnly: open } = await import('../src/config/engine-credential-outbound.ts');
+  await assert.rejects(open(isolated, scope, row));
+  const sealed = await credentials.sealEngineCredential(full, scope, marker, undefined, dedicated);
+  assert.equal(sealed.envelope.keyId, special.currentKeyId);
+  await assert.rejects(open(ring, scope, { ...sealed, key: row.key }));
+  const result = await rewrapInstallationCredentials(dedicated, {
+    identity, settings, expectedCurrentKeyId: full.currentKeyId, keyring: full,
+  });
+  assert.ok(result.done);
+  const after = (await settings.getEncryptedCredentialRevision(row.key))!;
+  assert.ok(after.contextId === row.contextId && after.revision !== row.revision);
+  assert.ok((await open(isolated, scope, after)).revealPlaintextForAuthorizationHeader() === marker);
+  await assert.rejects(open(ring, scope, after));
+});

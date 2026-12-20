@@ -1,5 +1,5 @@
 import { decryptSlackSecretEnvelope, type CredentialKeyring } from '../slack/secret-envelope.ts';
-import { CLAUDE_CREDENTIAL_PREFIX, engineCredentialContext, sealEngineCredential } from './engine-credential.ts';
+import { CLAUDE_CREDENTIAL_PREFIX, engineKeyring, engineCredentialContext, sealEngineCredential } from './engine-credential.ts';
 import { requireInstallationScope } from './installation-scope.ts';
 import { isEncryptedCredentialListingStore, type SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
@@ -14,8 +14,9 @@ export async function rewrapEngineCredentials({ env, settings, keyring }: {
 }) {
   if (!isEncryptedCredentialListingStore(settings)) throw new Error('unavailable');
   const installationId = requireInstallationScope(env)!.installationId;
+  const target = engineKeyring(keyring, env);
   for (const row of await settings.listEncryptedCredentialRevisions('engine_subscription.')) {
-    if (row.envelope.keyId === keyring.currentKeyId) continue;
+    if (row.envelope.keyId === target.currentKeyId) continue;
     const membershipId = row.key.slice(CLAUDE_CREDENTIAL_PREFIX.length);
     const scope = { installationId, membershipId, engine: 'claude-code' } as const;
     let secrets: Record<string, string>;
@@ -26,7 +27,7 @@ export async function rewrapEngineCredentials({ env, settings, keyring }: {
       continue;
     }
     if (Object.keys(secrets).length !== 1 || !secrets.token) continue;
-    const sealed = await sealEngineCredential(keyring, scope, secrets.token, row.contextId);
+    const sealed = await sealEngineCredential(target, scope, secrets.token, row.contextId);
     await settings.replaceEncryptedCredentialRevision({ key: row.key, expectedRevision: row.revision, ...sealed });
   }
 }

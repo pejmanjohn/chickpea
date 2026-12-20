@@ -58,10 +58,11 @@ async function fixture(t: TestContext) {
     assert.equal(response.headers.get('cache-control'), 'no-store');
     for (const output of [text, ...logs]) assert.ok(!output.includes(marker));
     if (status !== 200) assert.match(text, /^\{"error":"[a-z_]+"\}$/);
+    if (method === 'HEAD') { assert.equal(text, ''); return; }
     return JSON.parse(text);
   };
   const row = () => stores.settings.getEncryptedCredentialRevision('engine_subscription.claude-code.' + member.id);
-  return { actor, owner: principal(owner), stores, request, row, ring, control, logs };
+  return { actor, owner: principal(owner), stores, request, row, ring, control, logs, authority };
 }
 
 test('own status is metadata only, even in logs and when another member connects', async t => {
@@ -193,4 +194,44 @@ test('state receives only ciphertext, checks the live member after sealing and r
     assert.ok(!row());
     await request('GET', 503, undefined, {}, { TAG_STATE: { getByName: () => ({}) } });
   });
+});
+
+test('HEAD shares status and the recovery-only response hides the resource', async t => {
+  const { request, authority } = await fixture(t);
+  await request('HEAD', 200);
+  Object.assign((await authority.identity.getAuthControl())!, { healthGate: 'recovery_only' });
+  assert.deepEqual(await request('GET', 404), { error: 'not_found' });
+});
+
+test('the handler and state independently refuse hosted sessions', async t => {
+  const { stores, actor } = await fixture(t);
+  const env = { CHICKPEA_TENANCY: 'installation' };
+  const { claudeConnection } = await import('../src/admin/engine-connection.ts');
+  const { Hono } = await import('hono');
+  const app = new Hono();
+  app.get('/', c => claudeConnection(c, actor));
+  // Query validation runs after the handler gate and before the independent state gate.
+  assert.equal((await app.request('/?probe=1')).status, 400);
+  assert.equal((await app.request('/?probe=1', {}, env)).status, 403);
+  assert.deepEqual(credentials.engineConnection(stores.config.db, stores, env, { kind: 'status', actor }), { error: 'forbidden' });
+});
+
+test('prepared installation and revision must match even at the current generation, and a save changes both versions', async t => {
+  const { stores, actor, request, row, ring } = await fixture(t);
+  const { version: expectedVersion } = await request('POST', 200, connect);
+  const run = (input: credentials.EngineConnectionRequest) => credentials.engineConnection(stores.config.db, stores, {}, input);
+  const pending = run({ kind: 'prepare', actor, expectedVersion });
+  assert.ok('prepared' in pending);
+  const { prepared } = pending;
+  const sealed = await credentials.sealEngineCredential(ring, {
+    installationId: prepared.installationId, membershipId: actor.membershipId, engine: 'claude-code',
+  }, marker);
+  const save = { kind: 'save' as const, actor, expectedVersion, prepared, sealed };
+  for (const stale of [{ installationId: 'other' }, { expectedRevision: crypto.randomUUID() }]) {
+    assert.ok('error' in run({ ...save, prepared: { ...prepared, ...stale } }));
+  }
+  for (const reuse of [{ contextId: expectedVersion }, { revision: row()!.revision }]) {
+    assert.ok('error' in run({ ...save, sealed: { ...sealed, ...reuse } }));
+  }
+  assert.ok('status' in run(save));
 });

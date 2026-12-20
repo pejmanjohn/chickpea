@@ -50,7 +50,7 @@ export async function claudeConnection(c: Context, principal: AuthPrincipal | un
     return c.json({ error: 'unavailable' }, 503);
   };
   try {
-    if (c.req.method === 'GET') return respond(await execute(c.env, { kind: 'status', actor }));
+    if (c.req.method === 'GET' || c.req.method === 'HEAD') return respond(await execute(c.env, { kind: 'status', actor }));
     if (c.req.method !== 'POST' && c.req.method !== 'DELETE') return c.json({ error: 'method_not_allowed' }, 405);
     const bounded = await readBoundedRequestBody(c.req.raw, 8192);
     if (!bounded.ok) return c.json({ error: 'request_too_large' }, 413);
@@ -76,7 +76,7 @@ export async function claudeConnection(c: Context, principal: AuthPrincipal | un
     const { prepared } = result;
     const sealed = await sealEngineCredential(loadCredentialKeyring(c.env), {
       installationId: prepared.installationId, membershipId, engine: 'claude-code',
-    }, token);
+    }, token, undefined, c.env);
     return respond(await execute(c.env, { kind: 'save', actor, expectedVersion, prepared, sealed }));
   } catch {
     return c.json({ error: 'unavailable' }, 503);
