@@ -78,11 +78,14 @@ static void refused(int signal, siginfo_t *info, void *context) {
     _exit(EXIT_REFUSED_CALL);
 }
 
-static void deny_writes(scmp_filter_ctx filter, int call, unsigned int arg) {
+// Opens without any of these bits are read-only and allowed. Each bit alone gets EPERM.
+static void open_reads(scmp_filter_ctx filter, int call, unsigned int arg) {
     const int bits[] = {O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_TMPFILE & ~O_DIRECTORY};
     for (size_t i = 0; i < sizeof bits / sizeof *bits; ++i)
         require(seccomp_rule_add(filter, SCMP_ACT_ERRNO(EPERM), call, 1,
             SCMP_CMP(arg, SCMP_CMP_MASKED_EQ, bits[i], bits[i])) == 0, EXIT_FILTER);
+    require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, call, 1,
+        SCMP_CMP(arg, SCMP_CMP_MASKED_EQ, O_ACCMODE | O_CREAT | O_TRUNC | (O_TMPFILE & ~O_DIRECTORY), 0)) == 0, EXIT_FILTER);
 }
 
 static void isolate(int parent) {
@@ -110,7 +113,7 @@ static void isolate(int parent) {
     const int allowed[] = {
         SCMP_SYS(read), SCMP_SYS(write), SCMP_SYS(close), SCMP_SYS(lseek), SCMP_SYS(pread64),
         SCMP_SYS(fstat), SCMP_SYS(newfstatat), SCMP_SYS(statx), SCMP_SYS(getdents64),
-        SCMP_SYS(readlinkat), SCMP_SYS(faccessat), SCMP_SYS(faccessat2),
+        SCMP_SYS(readlinkat), SCMP_SYS(faccessat), SCMP_SYS(faccessat2), SCMP_SYS(getcwd),
         SCMP_SYS(munmap), SCMP_SYS(mremap), SCMP_SYS(madvise),
         SCMP_SYS(brk), SCMP_SYS(futex), SCMP_SYS(getrandom), SCMP_SYS(clock_gettime),
         SCMP_SYS(getpid), SCMP_SYS(gettid), SCMP_SYS(getuid), SCMP_SYS(geteuid),
@@ -123,7 +126,7 @@ static void isolate(int parent) {
         require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, allowed[i], 0) == 0, EXIT_FILTER);
     // Fontconfig probes caches even when its font tree is read-only.
     const int optional[] = {
-        SCMP_SYS(fstatfs), SCMP_SYS(statfs), SCMP_SYS(getcwd), SCMP_SYS(mkdirat),
+        SCMP_SYS(fstatfs), SCMP_SYS(statfs), SCMP_SYS(mkdirat),
         SCMP_SYS(unlinkat), SCMP_SYS(renameat), SCMP_SYS(renameat2), SCMP_SYS(linkat),
         SCMP_SYS(symlinkat), SCMP_SYS(fchmod), SCMP_SYS(fchmodat), SCMP_SYS(utimensat),
 #ifdef __x86_64__
@@ -140,11 +143,9 @@ static void isolate(int parent) {
     require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(mprotect), 1,
         SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC, 0)) == 0, EXIT_FILTER);
 #ifdef __x86_64__
-    deny_writes(filter, SCMP_SYS(open), 1);
+    open_reads(filter, SCMP_SYS(open), 1);
 #endif
-    deny_writes(filter, SCMP_SYS(openat), 2);
-    require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(openat), 1,
-        SCMP_A2(SCMP_CMP_MASKED_EQ, O_ACCMODE | O_CREAT | O_TRUNC | (O_TMPFILE & ~O_DIRECTORY), 0)) == 0, EXIT_FILTER);
+    open_reads(filter, SCMP_SYS(openat), 2);
     require(seccomp_load(filter) == 0, EXIT_FILTER);
     require(write(3, "R", 1) == 1, EXIT_READY);
 }
