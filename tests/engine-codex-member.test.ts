@@ -219,13 +219,12 @@ test('independent Slack and scheduled turns pin the paying creator and reject st
   assert.equal(f.funding(), 'engine');
 });
 
-for (const reason of ['expired', 'partial', 'keys', 'revision', 'generation', 'control', 'selector', 'pending']) {
+for (const reason of ['partial', 'keys', 'revision', 'generation', 'control', 'selector', 'pending']) {
   test('funding and live authority refuse ' + reason, async t => {
     const f = await state(t);
     assert.equal(f.funding(), 'engine');
     const [access, refresh] = codexKeys(f.payer);
-    if (reason === 'expired') t.mock.method(Date, 'now', () => f.p.member.expiresAt);
-    else if (reason === 'selector') f.env.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_other';
+    if (reason === 'selector') f.env.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_other';
     else if (reason === 'partial') f.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?', refresh);
     else if (reason === 'pending') {
       f.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?)', access, refresh);
@@ -239,7 +238,6 @@ for (const reason of ['expired', 'partial', 'keys', 'revision', 'generation', 'c
     }
     assert.equal(f.funding(), 'unavailable');
     assert.equal(typeof f.check(), 'string');
-    if (reason === 'expired') assert.equal(f.stores.settings.getSetting(CODEX_STATE_PREFIX + f.payer), undefined);
   });
 }
 
@@ -401,12 +399,13 @@ for (const change of ['revision', 'reconnect', 'concurrent', 'limit']) test('lis
   assert.deepEqual([...a.seen.sends, ...b.seen.sends], ['GET', 'GET']);
 });
 
-test('a scheduled gate retires the expired pair without a Slack gate', async t => {
+test('a scheduled permit refuses expired access but leaves the pair for a future start', async t => {
   const f = await state(t);
   assert.equal(typeof f.check(f.subject), 'object');
   t.mock.method(Date, 'now', () => f.p.member.expiresAt);
   assert.equal(typeof f.check(f.subject), 'string');
-  assert.equal(f.stores.settings.getSetting(CODEX_STATE_PREFIX + f.payer), undefined);
+  assert.ok(f.stores.settings.getSetting(CODEX_STATE_PREFIX + f.payer));
+  assert.equal(f.funding(), 'engine');
 });
 
 test('a run-now requester must still be the payer at the occurrence gate', async t => {

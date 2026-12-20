@@ -264,8 +264,8 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
   });
 }
 
-for (const renewal of ['same', 'changed', 'operator', 'codex']) test('early claim receives the sealed connection outside the stored dispatch: ' + renewal, async t => {
-  const engine = renewal === 'codex' ? 'codex' : 'claude-code';
+for (const renewal of ['same', 'changed', 'operator', 'codex', 'due']) test('early claim receives the sealed connection outside the stored dispatch: ' + renewal, async t => {
+  const engine = renewal === 'codex' || renewal === 'due' ? 'codex' : 'claude-code';
   const { env, runtimePlan, context, stores, queued, actorMembershipId } = await fixture(t, true, engine);
   const { turnJobs } = stores;
   const { authorizeEngineStart } = await import('../src/config/engine-authority.ts');
@@ -289,7 +289,7 @@ for (const renewal of ['same', 'changed', 'operator', 'codex']) test('early clai
   const installationId = 'deployment_' + 'x'.repeat(32);
   stores.settings.setSetting('slack.gateway.deploymentIdentity.v1', JSON.stringify({ version: 1, deploymentId: installationId }));
   const { pair, memberMode } = await import('./fixtures/codex/member.ts');
-  const p = engine === 'codex' ? await pair(actorMembershipId) : undefined;
+  const p = engine === 'codex' ? await pair(actorMembershipId, { expiresAt: Date.now() + (renewal === 'due' ? 86_400_000 : 172_800_000) }) : undefined;
   if (p) {
     Object.assign(env, memberMode);
     const { bindTurnPayerEnv } = await import('../src/config/agent-funding-read.ts');
@@ -337,7 +337,11 @@ for (const renewal of ['same', 'changed', 'operator', 'codex']) test('early clai
   const staged = { turnJobId, instanceId, submissionId: input.submissionId, runtimePlan,
     shadow: { reason: 'static_if_same_build', lastInputAt: now, renderMs: 1, digests: early.digests },
   } as Parameters<typeof stageAndStart>[1];
-  const dispatch = stageAndStart(launch, staged, runtimePlan, body, true, async build => build, early);
+  const stages: boolean[] = [];
+  const dispatch = stageAndStart(launch, staged, runtimePlan, body, true, async build => {
+    stages.push(!!staged.early);
+    return build;
+  }, early);
   try {
     if (!p && renewal !== 'same') {
       await assert.rejects(dispatch, /Early engine authority unavailable/);
@@ -346,6 +350,14 @@ for (const renewal of ['same', 'changed', 'operator', 'codex']) test('early clai
       return;
     }
     await dispatch;
+    if (renewal === 'due') {
+      assert.deepEqual(stages, [false]);
+      assert.equal(checks, 1);
+      assert.deepEqual(claims, []);
+      assert.equal(turnJobs.runnerView(turnJobId).job?.earlyEngine, undefined);
+      assert.equal(launch.pendingStart, undefined);
+      return;
+    }
   } finally { launch.pendingStart?.finish(); }
   assert.equal(checks, 2);
   if (p) await new Promise(resolve => setImmediate(resolve));
@@ -358,7 +370,7 @@ for (const renewal of ['same', 'changed', 'operator', 'codex']) test('early clai
     t.mock.method(Date, 'now', () => p.member.expiresAt);
     assert.equal(authorizeEarlySource(stores, env, input), null);
     const { CODEX_STATE_PREFIX } = await import('../src/config/engine-credential-keys.ts');
-    assert.equal(stores.settings.getSetting(CODEX_STATE_PREFIX + actorMembershipId), undefined);
+    assert.ok(stores.settings.getSetting(CODEX_STATE_PREFIX + actorMembershipId));
   }
 });
 

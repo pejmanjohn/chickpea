@@ -658,6 +658,8 @@ for (const scenario of cases) {
         assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
       }
       if (scenario === 'Codex look') {
+        assert.ok(checks.length > 1 && checks[0]!.claimBy);
+        assert.ok(checks.slice(1).every(request => !request.claimBy));
         assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
       }
       if (scenario === 'memory replacement') {

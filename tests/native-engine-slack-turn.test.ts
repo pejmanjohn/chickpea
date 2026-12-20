@@ -407,6 +407,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
       const engines = JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: lane.owner.membership.id }]);
       const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
       let stateEntries = 0;
+      let rotations = 0;
       const setVariable = (present: boolean) => {
         laneEnv = {
           ...operatorMode,
@@ -430,7 +431,17 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             async engineAuthority(request: EngineAuthorityRequest) {
               stateEntries++;
               await standIn.seen.interrupt?.('authority');
-              if (standIn.seen.refuseCatalog) return { ok: true, value: authorizeEngineSource(state, laneEnv, request) };
+              if (standIn.seen.refuseCatalog) {
+                const { companion, pair } = await import('./fixtures/codex/member.ts');
+                const value = await authorizeEngineSource(state, { ...laneEnv, ...companion }, request, true, {
+                  async fetch() {
+                    rotations++;
+                    const rotated = await pair(request.actorMembershipId, { expiresAt: Date.now() + 172_800_000 });
+                    return Response.json({ access_token: rotated.accessToken, refresh_token: 'fabricated_rotated' });
+                  },
+                });
+                return { ok: true, value };
+              }
               return { ok: true, value: checkEngineAuthority(state, structuredClone(request), laneEnv) };
             },
           }) },
@@ -1770,6 +1781,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             // The failed Agent step still records an error, without vendor usage.
             assert.deepEqual(turn.replyRows.map(row => [row.outcome, row.id, row.input, row.output, row.cached, row.written]),
               launches ? [['error', null, 0, 0, 0, 0]] : []);
+            assert.equal(rotations, 1);
             assert.deepEqual(requests, ['GET']);
             assert.deepEqual(statuses, [401, 404]);
             assert.equal(standIn.seen.spends, before);

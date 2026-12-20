@@ -684,7 +684,7 @@ test('both exports exclude the control namespace and all three seals, rotation r
 test('the device handler and protocol are reachable only on demand', () => {
   const startup = reachable(workerEntries(), false);
   const all = reachable(workerEntries(), true);
-  for (const file of ['src/admin/chatgpt-connection.ts', 'src/config/codex-protocol.ts', 'src/config/codex-connection.ts']) {
+  for (const file of ['src/admin/chatgpt-connection.ts', 'src/config/codex-protocol.ts', 'src/config/codex-connection.ts', 'src/config/codex-renewal.ts']) {
     assert.ok(all.has(file));
     assert.ok(!startup.has(file));
   }
@@ -951,13 +951,13 @@ test('production start and poll require current standalone member capability and
   assert.equal(calls.length, 3);
 });
 
-test('an expired device connection is disconnected on status and can start again', async t => {
+test('expired access stays connected on status for renewal at the next start', async t => {
   const f = await fixture(t);
-  await f.finish(await f.begin());
+  const prior = await f.finish(await f.begin());
   f.advance(600_000);
-  assert.deepEqual(await f.request('GET', 200), empty);
-  assert.ok(!f.row() && !f.row('codex-refresh') && !f.raw());
-  await f.begin();
+  assert.deepEqual(await f.request('GET', 200), prior);
+  assert.ok(f.row() && f.row('codex-refresh') && f.raw());
+  await f.begin(prior.version);
 });
 
 test('extending the plain mirror cannot extend status beyond the sealed lifetime', async t => {
