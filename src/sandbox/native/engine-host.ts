@@ -57,7 +57,7 @@ export interface EngineHost {
   prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
   open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): EngineHostLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
-  takeReport(): EngineReport | undefined;
+  takeReport(onUnspent?: () => void): EngineReport | undefined;
   /** False if the companion did not confirm revocation in time. */
   release(predicted?: PredictedRelease): Promise<boolean>;
 }
@@ -114,7 +114,11 @@ function createHost(
 ): EngineHost & { readonly spent: number; stop(turn: EngineTurnRef, expiresAt: number): Promise<boolean> } {
   const id = engineSandboxId(turnJobId);
   const connect = () => connectEngine(env, id);
-  const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(connect);
+  let connections = 0;
+  const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(() => {
+    connections++;
+    return connect();
+  });
   const opened: string[] = [];
   let consumer: string | undefined;
   let owner: { turn: EngineTurnRef; first: EngineJob } | undefined;
@@ -123,6 +127,8 @@ function createHost(
   let timing: MainTiming | undefined;
   let spent = 0;
   let accounted = 0;
+  // A missing acknowledgement is not proof that a permit went unused.
+  let sealed = false;
   let permit: number | undefined;
   let report: EngineReport | undefined;
 
@@ -248,8 +254,10 @@ function createHost(
             throw new EngineLinkRefused('no_grant');
           }
           let result: EngineLinkResult;
+          const connection = connections || 1;
           if (command.kind === 'start') {
             maxImageBytes = 0;
+            sealed = false;
             permit = 1;
             report = undefined;
             if (early && consumer) {
@@ -268,6 +276,7 @@ function createHost(
             }
           } else {
             if (command.kind === 'permit') {
+              sealed = false;
               permit = command.seq;
               report = undefined;
             }
@@ -276,6 +285,10 @@ function createHost(
             if (release && result.ok && result.released === true) releasing ??= Promise.resolve(true);
           }
           if (!result.ok) {
+            // Admission can refuse a fresh launch before it ever reaches the
+            // CLI. A refusal on reconnect cannot vouch for the first attempt.
+            if (command.kind === 'start' && !early && connections <= connection &&
+                result.reason !== 'lost' && result.reason !== 'unavailable') sealed = true;
             console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: result.reason });
             throw new EngineLinkRefused(result.reason);
           }
@@ -285,7 +298,10 @@ function createHost(
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);
           }
-          if (command.kind === 'stop' || command.kind === 'erase') maxImageBytes = 0;
+          if (command.kind === 'stop' || command.kind === 'erase') {
+            sealed = true;
+            maxImageBytes = 0;
+          }
           spent = Math.max(spent, result.spent);
           // The companion attaches its newest report to every answer. Only this step's request counts.
           if (result.report?.refusal || result.report?.seq === permit) report = result.report;
@@ -294,8 +310,9 @@ function createHost(
       };
     },
 
-    takeReport() {
+    takeReport(onUnspent) {
       const taken = report;
+      if (!taken && spent === accounted && (permit === undefined || sealed)) onUnspent?.();
       report = undefined;
       permit = undefined;
       // A second tool in the same response can close a step without a spend.

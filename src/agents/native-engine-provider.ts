@@ -7,7 +7,7 @@ import {
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
 import { noteStoppedPrompt } from '../observability/prompt.ts';
-import { currentModelRequestPurpose, scheduledEngineTurn } from '../config/model-access.ts';
+import { currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { registerPiProvider } from '../config/pi-provider-registry.ts';
@@ -111,6 +111,7 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
   const { turn } = scope;
   void (async () => {
     let report: EngineReport | undefined;
+    let unspent = true;
     try {
       if (previous && (await previous).stopReason !== 'stop') throw new Error();
       signal.throwIfAborted();
@@ -118,9 +119,10 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
       turn.beginStep?.();
       let step;
       try {
+        unspent = false;
         step = await turn.harness.step(messages, signal, undefined, maxTokens);
       } finally {
-        report = turn.takeReport();
+        report = turn.takeReport(() => { unspent = true; });
         if (turn.stopped?.()) noteStoppedPrompt();
       }
       if (signal.aborted || turn.stopped?.() || report?.state !== 'final' || step.kind !== 'answer' || !step.text.trim()) throw new Error();
@@ -130,10 +132,12 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
     } catch {
       // Flue accepts an aborted completion as text. Only error prevents
       // a partial or empty summary from becoming a canonical record.
-      stream.push({ type: 'error', reason: 'error', error: {
+      const final: AssistantMessage = {
         ...message(model), stopReason: 'error', errorMessage: 'Slack worker failed.',
-        ...(report ? { responseId: report.responseId, usage: reportedUsage(report) } : {}),
-      } });
+        ...(report && report.state !== 'unknown' ? { responseId: report.responseId, usage: reportedUsage(report) } : {}),
+      };
+      if (unspent) markUnspentEngineRequest(final);
+      stream.push({ type: 'error', reason: 'error', error: final });
     } finally {
       stream.end();
     }

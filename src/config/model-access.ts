@@ -906,6 +906,13 @@ function unpricedModel(): ModelAccessError {
   return new ModelAccessError('funding_not_offered', 'This model has no price in Chickpea credits (funding_not_offered).');
 }
 
+// Keep this evidence local to the exact Pi completion. Concurrent calls
+// share a turn, and an interrupted spend can have no ID and zero tokens.
+const unspent = new WeakSet<AssistantMessage>();
+export function markUnspentEngineRequest(final: AssistantMessage) {
+  unspent.add(final);
+}
+
 function settleRequest(
   cell: ModelAccessCell,
   request: SentRequest,
@@ -917,9 +924,7 @@ function settleRequest(
   const listPriced = platformGrant && listPricedProvider(platformGrant.providerId);
   const mode = listPriced && LIST_PRICE_MODES[listPriced];
   return async (final) => {
-    // Neither local overflow nor a summary refused before a spend is a model request.
-    if (cell.engineModel && !final.responseId && !final.usage.totalTokens &&
-        (final.errorMessage === '(request_too_large)' || cell.purpose === 'compaction' && final.stopReason === 'error')) return;
+    if (cell.engineModel && unspent.has(final)) return;
     const release = probe?.holdForCharge();
     const sharedPrefix = payloadHook?.sharedPrefix();
     await heldForCharge(cell, settleRecord(cell.env, request, platformGrant, sharedPrefix ?? null, () => buildRecord(final)));

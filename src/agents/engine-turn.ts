@@ -94,7 +94,7 @@ export interface EngineTurn {
   readonly summaries?: true;
   readonly harness: Pick<SlackHarnessTurn, 'step'> & Partial<Pick<SlackHarnessTurn, 'stageUploads'>>;
   /** The Worker's own count of the step's model request, once. */
-  takeReport(): EngineReport | undefined;
+  takeReport(onUnspent?: () => void): EngineReport | undefined;
   /** Ends the grant. A pending draft requires confirmed revocation at operation exit. */
   close(): Promise<void>;
 }
@@ -202,7 +202,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
               onStateRead: () => { count++; } });
             finish('refused', count);
           }
-          if (stopped || args[1].aborted || error instanceof EngineLinkRefused) {
+          if (args[3] || stopped || args[1].aborted || error instanceof EngineLinkRefused) {
             // Collect the last report before the provider ends the request.
             // close() retries if this confirmation is lost.
             await harness.close().catch(() => release());
@@ -218,7 +218,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     beginStep() {
       timing.firstLink = timing.start('link', 'step_to_link');
     },
-    takeReport: () => host.takeReport(),
+    takeReport: onUnspent => host.takeReport(onUnspent),
     async close() {
       const started = Date.now();
       const pendingDraft = !releasing && harness.hasAnswer;

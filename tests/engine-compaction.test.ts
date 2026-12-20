@@ -86,6 +86,13 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
           const summary = !turn.reads.length;
           events.push(summary ? 'summary' : 'reply');
           sent.push(JSON.stringify([turn.instructions, turn.message, turn.history]));
+          if (fail === 'interrupted') throw new Error('Stream lost before headers.');
+          if (fail === 'unknown') {
+            assert.ok((await state.egress({ op: 'report', placeholder, report: {
+              seq: 1, state: 'unknown', responseId: '', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            } })).allow);
+            throw new Error('Stream lost.');
+          }
           const report = { state: 'final' as const, seq: 1, responseId: 'response_' + sent.length,
             usage: { input: 100 + sent.length, output: 9, cacheRead: 0, cacheWrite: 0 } };
           assert.ok((await state.egress({ op: 'report', placeholder, report })).allow);
@@ -280,6 +287,21 @@ test('the ordinary route after an engine turn still sends Flue’s original thre
   }
   assert.deepEqual(f.events, ['summary', 'erase', 'reply', 'erase']);
 });
+
+for (const [engine, fault] of [['claude-code', 'interrupted'], ['codex', 'interrupted'], ['codex', 'unknown']] as const) {
+  test(engine + ' records a spent summary like a spent reply when the stream is ' + fault, async t => {
+    const f = await fixture(t, engine);
+    f.fail(fault);
+    await assert.rejects(f.ask('Short request', true));
+    await f.fill(false);
+    await assert.rejects(f.ask('Current question', true));
+    assert.deepEqual(f.granted, [owner + '/' + f.model, owner + '/' + f.model]);
+    assert.deepEqual(f.records.filter(row => row.provider === engine).map(row => [
+      row.purpose, row.outcome, row.providerResponseId, row.inputTokens, row.outputTokens.total,
+      row.cacheReadTokens, row.cacheWriteTokens.total, row.fundingSource,
+    ]), ['reply', 'compaction'].map(purpose => [purpose, 'error', null, 0, 0, 0, 0, 'customer']));
+  });
+}
 
 test('a teammate cannot start even the summary on the creator grant', async t => {
   const f = await fixture(t, 'codex');
