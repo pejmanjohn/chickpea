@@ -50,6 +50,11 @@ interface Routing {
 const denied = { ok: false, reason: 'no_grant' } as const;
 const ok = { ok: true } as const;
 
+function denyRoute(call: EngineLinkCall | undefined, reason: 'route' | 'relay') {
+  if (call?.op === 'render') pageRefused(reason);
+  return denied;
+}
+
 // Only the initial routing decision and blank operations serialize here.
 // The initial pop is bounded. Stop bypasses a held poll and all turn commands.
 export class SpareRouter {
@@ -151,22 +156,19 @@ export class SpareRouter {
     const call = v.parse(engineLinkCall, raw);
     const { installationId } = this.deps.store;
     if (call.installationId !== installationId || installationId && (call.deploymentId ||
-        'member' in call && call.member && call.member.scope.installationId !== installationId)) return denied;
+        'member' in call && call.member && call.member.scope.installationId !== installationId)) return denyRoute(call, 'route');
     if (installationId) {
       const name = 'turn' in call ? engineSandboxId(call.turn.turnJobId, installationId) :
         call.op === 'render' ? call.job.hostId : call.request.job.hostId;
       if (!this.io.here(name) || call.op === 'claim' && call.request.job.hostId !== name ||
-          call.op === 'release' && call.first.hostId !== name) return denied;
+          call.op === 'release' && call.first.hostId !== name) return denyRoute(call, 'route');
     }
     if (call.op === 'prepare' && isOccurrenceRef(call.turn.turnJobId)) return denied;
     // A probe cannot select a route, pop a spare or start a cold prepare.
     // Forwarding can complete a previously committed binding at the spare.
     const route = call.op === 'render' || call.op === 'prepare' && call.probe ? await this.read() : await this.serial(() => this.choose(call));
     if (route?.kind === 'local' || (!route && call.op === 'render')) return this.state.link(call);
-    if (route?.kind !== 'remote') {
-      if (call.op === 'render') pageRefused('route');
-      return denied;
-    }
+    if (route?.kind !== 'remote') return denyRoute(call, 'route');
     const { bound, prepare } = route;
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
       op: 'forward', pdfPage: true, history: true, followUp: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare,
@@ -219,23 +221,19 @@ export class SpareRouter {
       return !container.running && await container.inspect() === null ? ok : denied;
     }
     const slot = v.parse(ticket, action.op === 'forward' ? action.binding.ticket : action.ticket);
-    if (installationScopeOfObjectName(slot.owner)?.installationId !== installationId || !this.io.here(slotName(slot))) return denied;
+    if (installationScopeOfObjectName(slot.owner)?.installationId !== installationId || !this.io.here(slotName(slot))) {
+      return action.op === 'forward' ? denyRoute(action.call, 'relay') : denied;
+    }
     if (action.op === 'forward') {
       // Validation exceptions retain the input. Keep them off the relay RPC.
       const parsed = v.safeParse(engineLinkCall, joinThinkingBudget(action.call, action.maxThinkingTokens, action.member, action.deploymentId));
       if (!parsed.success || parsed.output.installationId !== installationId || action.prepare.installationId !== installationId ||
-          installationScopeOfObjectName(action.binding.ref)?.installationId !== installationId) {
-        if ((action.call as { op?: unknown } | undefined)?.op === 'render') pageRefused('relay');
-        return denied;
-      }
+          installationScopeOfObjectName(action.binding.ref)?.installationId !== installationId) return denyRoute(action.call, 'relay');
       const call = parsed.output;
       if (call.op === 'render') {
         const route = await this.read();
         if (action.pdfPage !== true || action.retry || route?.kind !== 'bound' ||
-            !isDeepStrictEqual(route.bound, action.binding)) {
-          pageRefused('relay');
-          return denied;
-        }
+            !isDeepStrictEqual(route.bound, action.binding)) return denyRoute(call, 'relay');
         return this.state.link(call);
       }
       if (!await this.serial(() => this.attach(action))) return denied;

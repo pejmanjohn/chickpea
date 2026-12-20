@@ -367,7 +367,10 @@ export class EngineState {
 
   async link(raw: EngineLinkCall): Promise<EngineLinkResult> {
     const { installationId } = this.deps.store;
-    if (raw?.installationId !== installationId || installationId && raw.deploymentId) return refuse('no_grant');
+    if (raw?.installationId !== installationId || installationId && raw.deploymentId) {
+      if (raw?.op === 'render') pageRefused('invalid');
+      return refuse('no_grant');
+    }
     const result = await this.dispatch(raw);
     return result.ok && installationId ? { ...result, installationId } : result;
   }

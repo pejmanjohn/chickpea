@@ -857,3 +857,38 @@ test('an installation engine requires a scoped name that resolves to its own obj
   }
   assert.ok(l.object(l.ref('a')));
 });
+
+test('each crossed render leaves one companion refusal before the page handler', async t => {
+  const { EngineState } = await import('../src/sandbox/native/engine-container.ts');
+  const { EngineStore } = await import('../src/sandbox/native/engine-store.ts');
+  const l = hosted(t, 'claude-code');
+  const f = setup(t);
+  const state = new EngineState({ ...f.deps, store: new EngineStore(f.storage, 'a') });
+  const { job } = engineHost(l.scoped('a'), turn.turnJobId).open(turn);
+  const relay = l.object(job.hostId);
+  const call = { op: 'render' as const, installationId: 'a', job, boot: randomUUID(), seq: 2, page: 1, pages: 1,
+    pdf: new TextEncoder().encode('%PDF-1.7') };
+  const crossed = { ...call, installationId: 'b' };
+  const ticket = { owner: l.payer('a'), id: randomUUID(), engine: 'claude-code' as const };
+  const spare = l.object(slotName(ticket));
+  const prepare = { op: 'prepare' as const, installationId: 'a', turn, engine: ticket.engine, readyBy: Date.now() + 5000 };
+  const binding = { ref: job.hostId, ticket, readyBy: prepare.readyBy, expiresAt: prepare.readyBy + 60_000 };
+  const forward = { op: 'forward' as const, pdfPage: true as const, prepare, binding, call };
+  const log = t.mock.method(console, 'info', () => {});
+  async function refused(reason: string, send: () => Promise<{ ok: boolean }>) {
+    log.mock.resetCalls();
+    assert.equal((await send()).ok, false);
+    const events = log.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+      .filter(line => line?.event === 'chickpea.native_engine.page_render');
+    assert.deepEqual(events, [{ event: 'chickpea.native_engine.page_render', process: 'companion', outcome: 'refused', reason }]);
+  }
+  await refused('invalid', () => state.link(crossed));
+  await refused('route', () => relay.engineLink(crossed));
+  await refused('route', () => relay.engineLink({ ...call, job: { ...job, hostId: l.ref('b') } }));
+  await refused('relay', () => spare.spare({ ...forward, call: crossed }));
+  await refused('relay', () => spare.spare({ ...forward, prepare: { ...prepare, installationId: 'b' } }));
+  await refused('relay', () => spare.spare({ ...forward, binding: { ...binding, ref: l.ref('b') } }));
+  await refused('relay', () => spare.spare({ ...forward, binding: { ...binding, ticket: { ...ticket, owner: l.payer('b') } } }));
+  assert.deepEqual(l.renders, []);
+  assert.equal(l.seats.size, 0);
+});
