@@ -9,7 +9,7 @@ import { resolveEffectiveConnectionAccounts } from '../src/connections/runtime.t
 import { turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
-import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { operatorMode, unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
@@ -343,4 +343,48 @@ for (const renewal of ['same', 'changed', 'operator']) test('early claim receive
   assert.equal(reads, 0);
   const stored = JSON.stringify([staged, turnJobs.runnerView(turnJobId)]);
   for (const value of [sealed.contextId, sealed.revision, sealed.envelope.ciphertext]) assert.ok(!stored.includes(value));
+});
+
+for (const stored of [false, true]) test('standalone early dispatch with stored identity = ' + stored, async t => {
+  const { env, runtimePlan, context, stores, envelope } = await fixture(t, true);
+  const { turnJobs } = stores;
+  const { stageAndStart } = await import('../src/slack/early-engine.ts');
+  const { authorizeEarlySource } = await import('../src/config/engine-source.ts');
+  const { slackTurnSubmissionId } = await import('../src/agents/turn-input.ts');
+  const { submissionDigests } = await import('../src/agents/submission-digest.ts');
+  const { instanceId, turnJobId } = context;
+  const submissionId = await slackTurnSubmissionId(instanceId, turnJobId);
+  assert.ok(turnJobs.assignRunner(turnJobId));
+  turnJobs.confirmRunner(turnJobId);
+  turnJobs.recordAttempt(turnJobId, 1);
+  const installationId = 'deployment_' + 'q'.repeat(32);
+  if (stored) stores.settings.setSetting('slack.gateway.deploymentIdentity.v1', JSON.stringify({ version: 1, deploymentId: installationId }));
+  const body = { instructions: 'test', user: 'hi', tools: [],
+    signals: { harness: 'claude-code', model: runtimePlan.model, effort: null } };
+  const claims: unknown[] = [];
+  const launch = {
+    env: {
+      ...env, CF_VERSION_METADATA: { id: 'build' },
+      ENGINE: { idFromName: String, get: () => ({
+        async engineLink(call: { op: string }, _budget: unknown, _member: unknown, deploymentId?: string) {
+          if (call.op === 'claim') claims.push(deploymentId);
+          return { ok: true, found: 'parked' };
+        },
+      }) },
+      TAG_STATE: { getByName: () => ({
+        async engineStart(request: Parameters<typeof authorizeEarlySource>[2], scoped: boolean) {
+          return { ok: true, value: authorizeEarlySource(stores, { ...operatorMode, ...env }, request, scoped) };
+        },
+      }) },
+    },
+    state: {}, firstStart: { runner: true, creator: true, person: true, attempt: 1, stopped: () => false },
+  } as unknown as Parameters<typeof stageAndStart>[0];
+  const staged = { turnJobId, instanceId, submissionId, runtimePlan,
+    shadow: { reason: 'static_if_same_build', lastInputAt: Date.now(), renderMs: 1, digests: submissionDigests(body) },
+  } as Parameters<typeof stageAndStart>[1];
+  assert.ok(envelope.schemaVersion === 2 && envelope.engineBounds);
+  try {
+    await stageAndStart(launch, staged, runtimePlan, body, true, async build => build, envelope.engineBounds);
+    assert.deepEqual(claims, [stored ? installationId : undefined]);
+  } finally { launch.pendingStart?.finish(); }
 });

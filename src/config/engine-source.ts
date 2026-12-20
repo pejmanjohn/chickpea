@@ -1,3 +1,4 @@
+import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { engineEnrolled } from './installation-admission.ts';
 import { operatorPays } from './agent-funding-read.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
@@ -36,7 +37,7 @@ export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv |
     if (member) return { kind: 'member', member };
     if (!scoped) return decision;
     const installationId = engineInstallation(stores, env);
-    return installationId ? { kind: 'installation', installationId } : 'route_changed';
+    return installationId ? { kind: 'installation', installationId } : deploymentServesManyInstallations(env) ? 'route_changed' : decision;
   });
 }
 
@@ -47,7 +48,7 @@ export function authorizeEarlySource(stores: TagStateStores, env: PlatformEnv | 
   if (member) return { early, member };
   if (!scoped) return early;
   const installationId = engineInstallation(stores, env);
-  return installationId ? { early, installationId } : null;
+  return installationId ? { early, installationId } : deploymentServesManyInstallations(env) ? null : early;
 }
 
 export function rejectEngineCredential(stores: TagStateStores, env: PlatformEnv | undefined, membershipId: string, id: string) {

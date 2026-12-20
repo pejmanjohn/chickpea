@@ -529,3 +529,25 @@ test('the state owner uses its installation for synchronous funding, catalog and
   assert.equal(scheduleRoute(f.agent.id, f.payer, scoped), 'unavailable');
   assert.throws(() => buildTagStateStores(f.db, env('a'), { gatewayLeaseOwner: 'test' }));
 });
+
+for (const stored of [false, true]) test('standalone Slack and occurrence authority with stored identity = ' + stored, async t => {
+  const f = await fixture(t, true, 'codex');
+  const { authorizeEngineSource } = await import('../src/config/engine-source.ts');
+  const { engineAuthorityVia } = await import('../src/config/cf-state-proxies.ts');
+  const { executionReply, lookupOccurrenceExecution } = await import('../src/routines/engine-execution.ts');
+  const installationId = 'deployment_' + 'q'.repeat(32);
+  if (stored) f.stores.settings.setSetting('slack.gateway.deploymentIdentity.v1', JSON.stringify({ version: 1, deploymentId: installationId }));
+  const stub = {
+    async engineAuthority(subject: typeof f.slack | typeof f.subject, scoped: boolean) {
+      const decision = authorizeEngineSource(f.stores, f.env, subject, scoped);
+      return { ok: true, value: subject.kind === 'occurrence' ? { kind: 'occurrence', v: 1, decision } : decision };
+    },
+    async routinesExecute(request: Parameters<typeof executionReply>[1]) {
+      return { ok: true, value: executionReply(f.stores.routines, request) };
+    },
+  } as never;
+  const occurrence = await lookupOccurrenceExecution(stub, f.subject.instanceId, f.subject.submissionId);
+  assert.ok(occurrence);
+  const expected = stored ? { kind: 'installation', installationId } : 'allowed';
+  assert.deepEqual([await engineAuthorityVia(stub, f.slack), await occurrence.check()], [expected, expected]);
+});
