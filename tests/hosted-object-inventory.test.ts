@@ -542,11 +542,11 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     sites: ['const stub = platformEnv.SANDBOX.get(platformEnv.SANDBOX.idFromString(ctx.containerId));'],
   },
   'sandbox/native/engine-connection.ts': {
-    covered: 'external engine namespace, only on standalone deployments',
+    covered: 'external engine namespace, scoped to the routed installation',
     sites: ['const stub = env.ENGINE.get(env.ENGINE.idFromName(id));'],
   },
   'sandbox/native/engine-worker.ts': {
-    covered: 'standalone engine, scoped to the turn or the paying owner and random slot',
+    covered: 'external engine namespace, installation-qualified turn, owner and slot names under installation tenancy',
     sites: [
       'const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;',
       'owner: name => env.ENGINE_OWNER.getByName(name),',
@@ -555,16 +555,16 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     ],
   },
   'sandbox/native/engine-owner.ts': {
-    covered: 'standalone engine, scoped to the turn or the paying owner and random slot',
+    covered: 'external engine namespace, installation-qualified turn, owner and slot names under installation tenancy',
     sites: [
-      "const checks = targets.map(name => this.env.ENGINE.getByName(name).spare({ op: 'vacant' }));",
+      "const checks = targets.map(name => this.env.ENGINE.getByName(name).spare(vacant));",
       'const result = await this.env.ENGINE.getByName(slotName(ticket)).spare(action);',
       "if (this.env.ENGINE_OWNER.idFromName(owner).toString() !== this.ctx.id.toString()) throw new Error('Wrong owner.');",
       "this.env.ENGINE.getByName(slotName(candidate)).spare({ op: 'probe', ticket: candidate }), 2000,",
     ],
   },
   'sandbox/native/engine-outbound.ts': {
-    covered: "standalone engine only, addressed by the intercepted container ID",
+    covered: "external engine namespace, intercepted container ID and installation from Worker props",
     sites: ['const id = env.ENGINE.idFromString(containerId);'],
   },
   'sandbox/hosted-limits.ts': {

@@ -1,7 +1,9 @@
+import { companionEnrollment } from '../../config/installation-admission.ts';
+import { installationScopeOfObjectName, scopedObjectName, splitInstallationObjectName } from '../../config/installation-scope.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import * as v from 'valibot';
-import { engineOwnerCap, engineUntil } from './engine-config.ts';
+import { engineOwnerCap, engineOwnerId, engineUntil } from './engine-config.ts';
 import { within } from './engine-container.ts';
 import type { OwnerRpc } from './engine-contract.ts';
 import { engineId } from './engine-spec.ts';
@@ -14,12 +16,13 @@ import {
 const KEY = 'claims';
 const expiry = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const token = v.pipe(v.string(), v.uuid());
-const spareAddress = v.pipe(v.string(), v.regex(/^spare\/v2\/[0-9a-f]{64}\/[0-9a-f-]{36}$/));
+const spareAddress = v.pipe(v.string(), v.check(value => /^spare\/v2\/[0-9a-f]{64}\/[0-9a-f-]{36}$/.test(splitInstallationObjectName(value).name)));
 const claims = v.map(name, v.union([expiry, v.strictObject({ epoch: token, expiresAt: expiry, spare: v.exactOptional(spareAddress), checkingSince: v.exactOptional(expiry) })]));
 const stored = v.strictObject({ held: claims, pool: poolSchema });
 type State = { held: v.InferOutput<typeof claims>; pool?: Pool };
 const end = (entry: number | { expiresAt: number }) => typeof entry === 'number' ? entry : entry.expiresAt;
 interface Env {
+  CHICKPEA_TENANCY?: string;
   ENGINE: { getByName(name: string): PoolEngine };
   ENGINE_OWNER: { idFromName(name: string): { toString(): string } };
   CHICKPEA_ENGINE_OWNER_CAP?: string;
@@ -35,6 +38,47 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     this.#storage = ctx.storage;
   }
 
+  get #installationId() { return installationScopeOfObjectName(this.ctx.id?.name)?.installationId; }
+
+  #checkScope(ref: string) {
+    const scope = this.#installationId;
+    if (!!scope !== (this.env?.CHICKPEA_TENANCY === 'installation') ||
+        installationScopeOfObjectName(ref)?.installationId !== scope) throw new Error('Wrong owner.');
+    if (scope) this.#checkOwner(this.ctx.id.name!);
+  }
+
+  #checkSpare(spare: string) {
+    this.#checkScope(spare);
+    const { name, scope } = splitInstallationObjectName(v.parse(spareAddress, spare));
+    const owner = name.split('/')[2]!;
+    this.#checkOwner(scope ? scopedObjectName(scope, owner) : owner);
+  }
+
+  #enrolled(engine?: Ticket['engine']) {
+    const id = this.#installationId;
+    if (!id) return this.env?.CHICKPEA_TENANCY !== 'installation';
+    return companionEnrollment(this.env.CHICKPEA_TENANCY, id)?.routes.some(route =>
+      (!engine || engine === route.engine) && engineOwnerId(route.ownerMembershipId, id) === this.ctx.id.name);
+  }
+
+  #validate({ held, pool }: State) {
+    for (const [ref, entry] of held) {
+      this.#checkScope(ref);
+      if (typeof entry === 'object' && entry.spare) this.#checkSpare(entry.spare);
+    }
+    if (!pool) return;
+    this.#checkScope(pool.owner);
+    this.#checkOwner(pool.owner);
+    for (const ref of pool.misses.keys()) this.#checkScope(ref);
+    for (const slot of pool.slots) if (slot.ticket.owner !== pool.owner) throw new Error('Wrong owner.');
+    for (const [ref, bound] of pool.bindings) {
+      this.#checkScope(ref);
+      this.#checkScope(bound.ref);
+      this.#checkScope(bound.ticket.owner);
+      if (this.#installationId && (ref !== bound.ref || bound.ticket.owner !== pool.owner)) throw new Error('Wrong owner.');
+    }
+  }
+
   // Only local storage inside the gate. Effects follow sync, including retries.
   async #change<T>(update: (state: State, now: number) => T, fill = true, alarm = false) {
     const { result, actions, expired } = await this.ctx.blockConcurrencyWhile(async () => {
@@ -42,6 +86,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       const value = await storage.get(KEY);
       const state: State = value === undefined ? { held: new Map() } :
         value instanceof Map ? { held: v.parse(claims, value) } : v.parse(stored, value);
+      this.#validate(state);
       const { held } = state;
       const now = Date.now();
       const expired: { ref: string; epoch: string; target: string; alternate?: string }[] = [];
@@ -64,7 +109,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       if (state.pool) {
         const pool = state.pool;
         for (const [ref, expiry] of pool.misses) if (expiry <= now) pool.misses.delete(ref);
-        if (now >= engineUntil(this.env.CHICKPEA_ENGINE_UNTIL)) pool.quiet = 0;
+        if (!this.#enrolled(pool.engine) || now >= engineUntil(this.env.CHICKPEA_ENGINE_UNTIL)) pool.quiet = 0;
       }
       const result = update(state, now);
       const { pool } = state;
@@ -95,7 +140,9 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     });
     for (const { ref, epoch, target, alternate } of expired) {
       const targets = alternate ? [target, alternate] : [target];
-      const checks = targets.map(name => this.env.ENGINE.getByName(name).spare({ op: 'vacant' }));
+      const installationId = this.#installationId;
+      const vacant = { op: 'vacant' as const, ...(installationId ? { installationId } : {}) };
+      const checks = targets.map(name => this.env.ENGINE.getByName(name).spare(vacant));
       this.ctx.waitUntil(Promise.all(checks).then(async results => {
         if (results.every(result => result.ok)) await this.release(ref, epoch);
       }));
@@ -139,9 +186,11 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   pop(owner: string, ref: string, engine: Ticket['engine'], readyBy: number) {
     v.parse(payer, owner);
     v.parse(name, ref);
+    this.#checkScope(ref);
     v.parse(engineId, engine);
     v.parse(expiry, readyBy);
     this.#checkOwner(owner);
+    if (!this.#enrolled(engine)) throw new Error('Wrong owner.');
     return this.#pop(owner, ref, engine, readyBy);
   }
 
@@ -149,7 +198,9 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     // Read a candidate without holding the owner gate during the RPC.
     // The commit below may consume only that exact, still-parked ticket.
     const value = await this.#storage.get(KEY);
-    const snapshot = value && !(value instanceof Map) ? v.parse(stored, value).pool : undefined;
+    const state = value && !(value instanceof Map) ? v.parse(stored, value) : undefined;
+    if (state) this.#validate(state);
+    const snapshot = state?.pool;
     const candidate = snapshot && snapshot.owner === owner && snapshot.quiet > Date.now() &&
       !snapshot.bindings.has(ref) && !snapshot.misses.has(ref) && readyBy > Date.now()
       ? snapshot.slots.find(s => s.phase === 'parked' && s.ticket.engine === engine)?.ticket : undefined;
@@ -181,6 +232,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
 
   inspectSlot(raw: Ticket, abandon = false) {
     const { owner, id, engine } = v.parse(ticket, raw);
+    this.#checkScope(owner);
     return this.#change(({ pool, held }, now) => {
       if (pool?.owner !== owner) return null;
       const slot = pool.slots.find(s => s.ticket.id === id && s.ticket.engine === engine);
@@ -204,11 +256,10 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   async claim(ref: string, expiresAt: number, cap: number, epoch: string, spare?: string): ReturnType<OwnerRpc['claim']> {
     v.parse(token, epoch);
     v.parse(name, ref);
+    this.#checkScope(ref);
     v.parse(expiry, expiresAt);
-    if (spare !== undefined) {
-      const owner = v.parse(spareAddress, spare).split('/')[2]!;
-      this.#checkOwner(owner);
-    }
+    if (spare !== undefined) this.#checkSpare(spare);
+    if (!this.#enrolled()) throw new Error('Wrong owner.');
     v.parse(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(32)), cap);
     const full = { ok: false, reason: 'capacity' } as const;
     const attempted = new Set<string>();
@@ -244,6 +295,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   release(ref: string, epoch: string) {
     v.parse(token, epoch);
     v.parse(name, ref);
+    this.#checkScope(ref);
     return this.#change(({ held }) => {
       const entry = held.get(ref);
       if (typeof entry === 'object' && entry.epoch === epoch) held.delete(ref);

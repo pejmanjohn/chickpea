@@ -1,3 +1,4 @@
+import { companionEnrollment } from '../../config/installation-admission.ts';
 import * as v from 'valibot';
 import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
 import { CLAUDE_CREDENTIAL_PREFIX, engineKeyring } from '../../config/engine-credential.ts';
@@ -426,9 +427,14 @@ function owner(props: unknown) {
   if (!isRecord(props) || Object.getPrototypeOf(props) !== Object.prototype) return;
   const id: unknown = Object.getOwnPropertyDescriptor(props, 'containerId')?.value;
   const explicit = Object.hasOwn(props, 'engine');
-  if (Reflect.ownKeys(props).length !== (explicit ? 2 : 1)) return;
+  const scoped = Object.hasOwn(props, 'installationId');
+  const installationId: unknown = scoped ? Object.getOwnPropertyDescriptor(props, 'installationId')?.value : undefined;
+  if (scoped && (!explicit || typeof installationId !== 'string' || !installationId)) return;
+  if (Reflect.ownKeys(props).length !== (scoped ? 3 : explicit ? 2 : 1)) return;
   const engine: unknown = explicit ? Object.getOwnPropertyDescriptor(props, 'engine')?.value : legacyEngine;
-  if (typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && v.is(engineId, engine)) return { containerId: id, engine };
+  if (typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && v.is(engineId, engine)) return {
+    containerId: id, engine, ...(typeof installationId === 'string' ? { installationId } : {}),
+  };
 }
 
 type Counted = Partial<Record<typeof LIMIT_FIELDS[number], string>>;
@@ -603,10 +609,13 @@ async function answer(
 ): Promise<Outcome> {
   const env = rawEnv as OutboundEnv;
   const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
-  if (!target || env.CHICKPEA_TENANCY !== 'standalone' || Date.now() >= until) return denied('denied_request');
-  const { engine, containerId } = target;
+  if (!target || Date.now() >= until) return denied('denied_request');
+  const { engine, containerId, installationId } = target;
+  const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
+  if (enrollment && !enrollment.routes.some(route => route.engine === engine)) return denied('denied_request');
+  const scope = installationId ? { installationId } : {};
   const { requiredBinding } = specs[engine];
-  if (requiredBinding && !Object.hasOwn(env, requiredBinding)) return denied('denied_grant');
+  if (!enrollment && requiredBinding && !Object.hasOwn(env, requiredBinding)) return denied('denied_grant');
   const policy = policies[specs[engine].policy];
   const decision = policy.identify(request);
   if (!decision) return denied('denied_request');
@@ -617,23 +626,35 @@ async function answer(
   const stub = env.ENGINE.get(id);
   // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
-    () => stub.engineEgress({ op: 'check', placeholder }, decision.local), result => !result.allow);
+    () => stub.engineEgress({ op: 'check', placeholder, ...scope }, decision.local), result => !result.allow);
   if (arrival.allow && (decision.local || engine === 'codex')) timing.refs = arrival.timing;
-  if (!arrival.allow || (!arrival.seq && !decision.local)) return denied('denied_grant');
+  if (!arrival.allow || arrival.installationId !== installationId || (!arrival.seq && !decision.local)) return denied('denied_grant');
+  // A standalone spare was intercepted before its first claim. Only a current peer
+  // can return the deployment identity, so legacy peers keep the old projection.
+  const authority = arrival.deploymentId ? { deploymentId: arrival.deploymentId } : scope;
+  const owner = arrival.ownerMembershipId;
+  if (enrollment && arrival.seq && (!owner || !enrollment.routes.some(route =>
+      route.engine === engine && route.ownerMembershipId === owner))) return denied('denied_grant');
+  const credentials: OutboundEnv = enrollment && engine === 'codex' ? Object.create(env, {
+    NATIVE_ENGINE_CODEX_AUTH: { get: () => owner && enrollment.codexAuth?.(owner) },
+  }) : env;
   const checked = await policy.validate(request, arrival, placeholder, timing, decision);
   if ('response' in checked) return checked;
   if ('kind' in checked) {
     if (!arrival.seq || !arrival.binding || request.signal.aborted || Date.now() >= until) return denied('denied_grant');
-    return codexModels(checked, env, deps, arrival.seq);
+    return codexModels(checked, credentials, deps, arrival.seq);
   }
   const spend = await timing.measure('provider', 'grant_spend',
-    () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq,
+    () => stub.engineEgress({ op: 'spend', placeholder, ...authority, model: checked.model, seq: arrival.seq,
       ...(arrival.requiresMember ? { acceptsMember: true as const } : {}) }), result => !result.allow);
   if (spend.allow) timing.refs = spend.timing ?? timing.refs;
-  if (!spend.allow || !!arrival.requiresMember !== !!spend.member) return denied('denied_grant');
+  if (!spend.allow || spend.installationId !== installationId || spend.deploymentId !== arrival.deploymentId ||
+      spend.ownerMembershipId !== owner ||
+      !!arrival.requiresMember !== !!spend.member || enrollment && engine === 'claude-code' &&
+      (spend.member?.scope.installationId !== installationId || spend.member?.scope.membershipId !== owner)) return denied('denied_grant');
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
-    const call = { op: 'report' as const, placeholder, report: { ...report, seq: spend.seq } };
+    const call = { op: 'report' as const, placeholder, ...authority, report: { ...report, seq: spend.seq } };
     const stored = await timing.measure('provider', 'usage_report', async () => {
       try { return await stub.engineEgress(call); }
       catch (error) {
@@ -643,7 +664,8 @@ async function answer(
         return env.ENGINE.get(id).engineEgress(call);
       }
     }, result => !result.allow);
-    if (!stored.allow) throw new Error('The grant ended before its usage was stored.');
+    if (!stored.allow || stored.installationId !== installationId || stored.deploymentId !== arrival.deploymentId ||
+        stored.ownerMembershipId !== owner) throw new Error('The grant ended before its usage was stored.');
     latest = report;
   };
   const interrupted = async () => {
@@ -655,7 +677,7 @@ async function answer(
     await interrupted();
     return denied('denied_grant');
   }
-  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, spend.member), response => !response.ok)
+  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(credentials, deps, spend.member), response => !response.ok)
     .catch(async error => { await interrupted(); throw error; });
   if (upstream.ok && !upstream.body) await interrupted();
   const headersAt = timing.now();

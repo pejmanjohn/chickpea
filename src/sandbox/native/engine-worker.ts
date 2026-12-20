@@ -1,3 +1,5 @@
+import { companionEnrollment } from '../../config/installation-admission.ts';
+import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
 import { companionRoutes, selected, specs } from './engine-spec.ts';
@@ -37,41 +39,47 @@ interface EngineContext extends DurableObjectState {
   waitUntil(promise: Promise<unknown>): void;
   container: EngineContainer;
   storage: DurableObjectState['storage'] & EngineStorage;
-  exports: { EngineOutbound(options: { props: { containerId: string; engine: EngineId } }): Fetcher };
+  exports: { EngineOutbound(options: { props: { containerId: string; engine: EngineId; installationId?: string } }): Fetcher };
 }
 
 export class NativeEngine extends DurableObject<CompanionEnv> implements EngineRpc {
+  readonly #installationId: string | undefined;
   readonly #router?: SpareRouter;
   readonly #state: EngineState;
 
   constructor(ctx: EngineContext, env: CompanionEnv) {
     super(ctx, env);
     const containerId = ctx.id.toString();
-    const routes = companionRoutes(env.CHICKPEA_NATIVE_ENGINES);
+    const installationId = this.#installationId = installationScopeOfObjectName(ctx.id.name)?.installationId;
+    const standalone = env.CHICKPEA_TENANCY === 'standalone' && !installationId ? companionRoutes(env.CHICKPEA_NATIVE_ENGINES) : [];
     const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;
-    const configured = ({ engine, owner }: { engine: EngineId; owner: string }) => {
+    if ((env.CHICKPEA_TENANCY === 'installation') !== !!installationId ||
+        installationId && !here(ctx.id.name!)) throw new Error('Wrong engine address.');
+    const routes = (engine: EngineId) => {
+      const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
+      if (enrollment) return engine === 'codex' && !enrollment.codexAuth ? [] : enrollment.routes;
       const required = specs[engine].requiredBinding;
-      return env.CHICKPEA_TENANCY === 'standalone' && (!required || Object.hasOwn(env, required)) &&
-        routes.some(r => r.engine === engine && engineOwnerId(r.ownerMembershipId) === owner);
+      return !required || Object.hasOwn(env, required) ? standalone : [];
+    };
+    const configured = ({ engine, owner }: { engine: EngineId; owner: string }) => {
+      return routes(engine).some(r => r.engine === engine && engineOwnerId(r.ownerMembershipId, installationId) === owner);
     };
     const eligible = (turn: EngineTurnRef) => {
       const engine = selected(turn);
-      const required = specs[engine].requiredBinding;
-      return env.CHICKPEA_TENANCY === 'standalone' && (!required || Object.hasOwn(env, required)) &&
-        routes.some(r => r.engine === engine && r.agentId === turn.agentId && r.ownerMembershipId === turn.ownerMembershipId);
+      return routes(engine).some(r => r.engine === engine && r.agentId === turn.agentId && r.ownerMembershipId === turn.ownerMembershipId);
     };
     const deps: EngineDeps = {
       instance: engineInstance(env.CHICKPEA_ENGINE_INSTANCE ??
         (typeof CHICKPEA_ENGINE_INSTANCE === 'undefined' ? undefined : CHICKPEA_ENGINE_INSTANCE)),
       owner: name => env.ENGINE_OWNER.getByName(name),
       cap: () => engineOwnerCap(env.CHICKPEA_ENGINE_OWNER_CAP),
-      store: new EngineStore(ctx.storage), container: ctx.container,
+      store: new EngineStore(ctx.storage, installationId), container: ctx.container,
       containerId,
-      outbound: engine => ctx.exports.EngineOutbound({ props: { containerId, engine } }),
+      outbound: engine => ctx.exports.EngineOutbound({ props: { containerId, engine, ...(installationId ? { installationId } : {}) } }),
       until: engineUntil(env.CHICKPEA_ENGINE_UNTIL), now: Date.now,
       defer: task => ctx.waitUntil(task()),
       wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
-      allowed: turn => eligible(turn) && (here(engineSandboxId(turn.turnJobId)) || !!this.#router?.allows(turn)),
+      allowed: turn => eligible(turn) && (here(engineSandboxId(turn.turnJobId, installationId)) || !!this.#router?.allows(turn)),
       spareAddress: () => this.#router?.spareAddress(),
       fullSeat: epoch => !!this.#router?.fullSeat(epoch),
     };
@@ -83,8 +91,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     if (ctx.container?.running) ctx.blockConcurrencyWhile(() => this.#router?.restore() ?? this.#state.restoreInactivity());
   }
 
-  engineLink(input: EngineLinkCall, maxThinkingTokens?: number, member?: import('./engine-contract.ts').EngineMember) {
-    const call = joinThinkingBudget(input, maxThinkingTokens, member);
+  engineLink(input: EngineLinkCall, maxThinkingTokens?: number, member?: import('./engine-contract.ts').EngineMember, deploymentId?: string) {
+    const call = joinThinkingBudget(input, maxThinkingTokens, member, deploymentId);
     return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => {
       // EngineState.link never throws, so a render lost here failed in the router or its relay hop.
       if ((call as EngineLinkCall | undefined)?.op === 'render') pageRefused('relay');
@@ -95,7 +103,9 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     return this.#router?.spare(action) ?? { ok: false, reason: 'unavailable' } as const;
   }
   async engineEgress(call: EngineEgressCall, local = false) {
-    if (local && this.#router?.startup(call)) return { allow: true, seq: 0 } as const;
+    const installationId = this.#installationId;
+    if (call?.installationId !== installationId) return { allow: false } as const;
+    if (local && this.#router?.startup(call)) return { allow: true, seq: 0, ...(installationId ? { installationId } : {}) } as const;
     // Outbound runs in a different invocation. Return only opaque correlation
     // with an allowed check or spend, without another RPC or storage read.
     const timing = this.#state.timingRefs;

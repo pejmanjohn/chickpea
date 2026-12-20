@@ -29,6 +29,10 @@ function stopGrant(grant: EngineGrant) {
   if (grant.catalog && grant.report?.state === 'started') grant.report.state = 'unknown';
 }
 
+function foreignDeployment(slot: Slot, deploymentId?: string) {
+  return deploymentId && 'grant' in slot && slot.grant.deploymentId && slot.grant.deploymentId !== deploymentId;
+}
+
 function pendingUsage(grant: EngineGrant) {
   return grant.spentSeq && (!grant.report || grant.report.state === 'started');
 }
@@ -67,7 +71,7 @@ const eraseDigest = (call: EngineLinkCall) => createHash('sha256').update(JSON.s
 
 type Release = Extract<EngineLinkCall, { op: 'release' }>;
 function ownsGrant({ turn, first, opened }: Omit<Release, 'op'>, grant: EngineGrant) {
-  return matchesRoute(turn, first) && opened[0] === first.submissionId && same(grant.turn, turn) &&
+  return matchesRoute(turn, first, grant.installationId) && opened[0] === first.submissionId && same(grant.turn, turn) &&
     same(grant.first, first) && opened.includes(grant.job.submissionId);
 }
 
@@ -281,7 +285,7 @@ export class EngineState {
     const { now, until, allowed } = this.deps;
     if (now() >= Math.min(until, deadline(slot))) return false;
     if ('turn' in slot) return allowed(slot.turn);
-    return allowed(slot.grant.turn) && matchesRoute(slot.grant.turn, slot.grant.job);
+    return allowed(slot.grant.turn) && matchesRoute(slot.grant.turn, slot.grant.job, this.deps.store.installationId);
   }
 
   private async current(epoch: string) {
@@ -294,9 +298,9 @@ export class EngineState {
   private async recoverPage(call: Render) {
     const slot = await this.deps.store.read();
     // A consumed read leaves the proof and capability in place, so a replay never reaches the daemon here.
-    if (slot.phase !== 'active' || !same(call.job, slot.grant.job) || (this.verified === slot.epoch && this.pageBoot)) return;
+    if (foreignDeployment(slot, call.deploymentId) || slot.phase !== 'active' || !same(call.job, slot.grant.job) || (this.verified === slot.epoch && this.pageBoot)) return;
     // Ask the daemon again, as the relay does before redelivering a result. render() still checks the whole binding.
-    await this.link({ op: 'exchange', ...(call.consumer ? { consumer: call.consumer } : {}),
+    await this.link({ op: 'exchange', ...(call.deploymentId ? { deploymentId: call.deploymentId } : {}), ...(call.installationId ? { installationId: call.installationId } : {}), ...(call.consumer ? { consumer: call.consumer } : {}),
       request: { job: call.job, command: { kind: 'poll' } } });
   }
 
@@ -321,7 +325,7 @@ export class EngineState {
     received: (bytes: number) => void, helper: (result: PageResult | 'unreadable' | undefined) => void): Promise<EngineLinkResult> {
     const { store, container, now, until } = this.deps;
     const { job, boot, seq, page, pages, pdf } = call;
-    const ready = (slot: Slot) => slot.phase === 'active' && this.verified === slot.epoch &&
+    const ready = (slot: Slot) => !foreignDeployment(slot, call.deploymentId) && slot.phase === 'active' && this.verified === slot.epoch &&
       this.pageBoot === boot && slot.boot === boot && container.running && this.valid(slot) &&
       same(job, slot.grant.job) && slot.grant.session === 'open' && !slot.grant.cancelAt &&
       !slot.grant.report?.refusal && (!slot.grant.attachBy || slot.grant.consumer) &&
@@ -362,6 +366,13 @@ export class EngineState {
   }
 
   async link(raw: EngineLinkCall): Promise<EngineLinkResult> {
+    const { installationId } = this.deps.store;
+    if (raw?.installationId !== installationId || installationId && raw.deploymentId) return refuse('no_grant');
+    const result = await this.dispatch(raw);
+    return result.ok && installationId ? { ...result, installationId } : result;
+  }
+
+  private async dispatch(raw: EngineLinkCall): Promise<EngineLinkResult> {
     let demand: EngineTurnRef | undefined;
     let opening: CompanionTiming | undefined;
     let admitted: ReturnType<EngineTiming['start']> | undefined;
@@ -370,6 +381,8 @@ export class EngineState {
       const origin = engineTimingOrigin();
       const at = origin.anchorMs;
       const call = v.parse(engineLinkCall, raw);
+      if ('member' in call && call.member && (call.installationId || call.deploymentId) &&
+          call.member.scope.installationId !== (call.installationId ?? call.deploymentId)) return refuse('no_grant');
       if (call.op === 'release') return await this.release(call);
       if (call.op === 'render') {
         page = 'recover';
@@ -402,6 +415,7 @@ export class EngineState {
       // erase. It cannot reopen a session, even across the job deadline.
       const terminal = call.op === 'exchange' && (call.request.command.kind === 'stop' || call.request.command.kind === 'erase') ? await store.read() : undefined;
       if (terminal) {
+        if (foreignDeployment(terminal, call.deploymentId)) return refuse('no_grant');
         const receipt = eraseReceipt(terminal, call);
         if (receipt) return receipt;
         if (call.op === 'exchange' && terminal.phase === 'closing' && terminal.pendingErase &&
@@ -412,7 +426,7 @@ export class EngineState {
       }
       if (now() >= until || now() >= job.expiresAt) return refuse('expired');
       if (job.generation !== 1 || job.expiresAt > now() + ENGINE_GRANT_MAX_MS) return refuse('unavailable');
-      if (call.op === 'claim' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
+      if (call.op === 'claim' && (!allowed(call.turn) || !matchesRoute(call.turn, job, call.installationId))) return refuse('no_grant');
       if (call.op === 'claim') {
         const scheduled = isOccurrenceRef(call.turn.turnJobId);
         if (call.request.command.turn.history && (scheduled || call.attachBy !== undefined)) return refuse('no_grant');
@@ -423,6 +437,7 @@ export class EngineState {
         this.demands.add(demand);
       }
       const slot = terminal ?? await store.read();
+      if (foreignDeployment(slot, call.deploymentId)) return refuse('no_grant');
       if (slot.phase === 'retired') {
         opening = undefined; // A replay must not emit a second trace for the completed turn.
         return refuse('no_grant');
@@ -497,21 +512,26 @@ export class EngineState {
     const { store, container } = this.deps;
     try {
       const call = v.parse(engineEgressCall, raw);
+      if (call.installationId !== store.installationId) return deny;
       const decide = (slot: Slot) => {
         if (!live(slot) || !validPlaceholder(selected('turn' in slot ? slot.turn : slot.grant.turn), call.placeholder)) return deny;
+        const local = { allow: true, seq: 0, ...(call.installationId ? { installationId: call.installationId } : {}) } as const;
         // Startup GETs are local only. Zero cannot authorize a POST.
         // The active row can be readable while activate still awaits storage.sync().
         const startup = slot.phase !== 'active' || (this.activating === slot.epoch && slot.grant.session === 'open');
         if (call.op === 'check' && startup && this.instance?.epoch === slot.epoch && container.running && this.valid(slot) &&
-            constantTimeTextEqual('turn' in slot ? slot.placeholder : slot.grant.placeholder, call.placeholder)) return { allow: true, seq: 0 } as const;
+            constantTimeTextEqual('turn' in slot ? slot.placeholder : slot.grant.placeholder, call.placeholder)) return local;
         if (slot.phase !== 'active' || !container.running || !this.valid(slot)) return deny;
         // Codex refreshes the catalog during tools. Even after eviction the
         // durable grant can identify a local read, never authorize a forward.
         if (call.op === 'check' && slot.grant.catalog && !hasModelPermit(slot.grant)) {
-          return authorizeEgress(slot.grant, call).allow ? { allow: true, seq: 0 } as const : deny;
+          return authorizeEgress(slot.grant, call).allow ? local : deny;
         }
         if (call.op !== 'report' && this.verified !== slot.epoch) return deny;
-        return authorizeEgress(slot.grant, call, this.deps.now());
+        const result = authorizeEgress(slot.grant, call, this.deps.now());
+        if (!result.allow) return result;
+        if (call.installationId) return { ...result, installationId: call.installationId, ownerMembershipId: slot.grant.turn.ownerMembershipId };
+        return slot.grant.deploymentId ? { ...result, deploymentId: slot.grant.deploymentId } : result;
       };
       if (call.op === 'check') return decide(await store.read());
       const spend = call.op === 'spend' ? this.instance?.timing.start('provider', 'spend_commit') : undefined;
@@ -554,8 +574,8 @@ export class EngineState {
       Math.min(call.request.job.expiresAt, now() + ENGINE_TURN_MAX_MS));
     const grant = call.op === 'claim' ? launchGrant(call, key, expiresAt) : undefined;
     if (typeof grant === 'string') return refuse(grant);
-    const owner = engineOwnerId(call.turn.ownerMembershipId);
-    const ref = engineSandboxId(call.turn.turnJobId);
+    const owner = engineOwnerId(call.turn.ownerMembershipId, call.installationId);
+    const ref = engineSandboxId(call.turn.turnJobId, call.installationId);
 
     return timing.measure('boot', 'reserve', async () => {
       const held = await this.take({ owner, ref, expiresAt: expiresAt + MARGIN_MS }, epoch, expiresAt, prior);
@@ -880,6 +900,7 @@ export class EngineState {
     const { store, container, now } = this.deps;
     const { job, command } = call.request;
     let slot = await store.read();
+    if (foreignDeployment(slot, call.deploymentId)) return refuse('no_grant');
     const receipt = eraseReceipt(slot, call);
     if (receipt) return receipt;
     if (slot.phase === 'closing') return refuse('busy');
@@ -1323,7 +1344,7 @@ export class EngineState {
     const { first, job, consumer, turn } = grant;
     const opened = [...new Set([first.submissionId, job.submissionId])];
     const send = (kind: 'stop' | 'erase', by?: number) => this.command({
-      op: 'exchange', ...(consumer ? { consumer } : {}),
+      op: 'exchange', ...(grant.deploymentId ? { deploymentId: grant.deploymentId } : {}), ...(grant.installationId ? { installationId: grant.installationId } : {}), ...(consumer ? { consumer } : {}),
       ...(kind === 'erase' ? { release: { turn, first, opened } } : {}),
       request: { job, command: { kind } },
     }, this.deps.now(), false, undefined, undefined, undefined, by);
@@ -1351,9 +1372,9 @@ export class EngineState {
     });
   }
 
-  private async release({ first, opened, turn, unclaimedOnly, consumer, unattachedOnly, stop }: Release): Promise<EngineLinkResult> {
+  private async release({ deploymentId, first, opened, turn, unclaimedOnly, consumer, unattachedOnly, stop }: Release): Promise<EngineLinkResult> {
     const { store } = this.deps;
-    if (!matchesRoute(turn, first) || opened[0] !== first.submissionId) return refuse('no_grant');
+    if (!matchesRoute(turn, first, store.installationId) || opened[0] !== first.submissionId) return refuse('no_grant');
     const timing = this.instance?.timing;
     const start = timing?.first === first.submissionId ? timing.now() : undefined;
     // Only orphaned requests lack a Flue recorder. Preserve the count through
@@ -1363,6 +1384,7 @@ export class EngineState {
     const epoch = await store.change(record => {
       spent = orphan = undefined;
       const { slot } = record;
+      if (foreignDeployment(slot, deploymentId)) return undefined;
       if (slot.phase === 'absent') {
         const { allowed, now, until } = this.deps;
         if (!allowed(turn) || first.expiresAt > now() + ENGINE_GRANT_MAX_MS) return undefined;
@@ -1485,7 +1507,7 @@ export class EngineState {
       // Keep the seat through a same-owner cold fallback. The new epoch
       // replaces it atomically even when another turn is waiting at cap.
       const transferring = outcome === 'cold' && slot.phase === 'draining' && [...this.demands].some(turn =>
-        turn.turnJobId === slot.turn.turnJobId && engineOwnerId(turn.ownerMembershipId) === slot.claim.owner);
+        turn.turnJobId === slot.turn.turnJobId && engineOwnerId(turn.ownerMembershipId, store.installationId) === slot.claim.owner);
       if (destroyed && !transferring && !slot.seatReturned) await this.returnClaim(slot.claim, epoch);
       return destroyed;
     } catch {
