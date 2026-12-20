@@ -10,3 +10,14 @@ export function codexAuth(raw: unknown) {
         typeof accountId === 'string' && /^[\w-]{1,128}$/.test(accountId)) return { accessToken, accountId };
   } catch { /* Never surface parser errors containing input. */ }
 }
+
+// Decode only identity and expiry. The exchange authenticates the issuer by
+// TLS and the outbound reader authenticates the stored pair by its envelope.
+export function codexClaims(token: string) {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[0] || !parts[2] || !/^[\w-]+$/.test(parts[1]!)) return;
+    const payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(parts[1]!, 'base64url')));
+    return { accountId: payload['https://api.openai.com/auth'].chatgpt_account_id, exp: payload.exp };
+  } catch { return; }
+}

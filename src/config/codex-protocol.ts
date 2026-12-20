@@ -1,4 +1,4 @@
-import { codexAuth } from '../sandbox/native/codex-auth.ts';
+import { codexAuth, codexClaims } from '../sandbox/native/codex-auth.ts';
 import { readBoundedRequestBody } from '../security/request-body-limit.ts';
 import { deviceTimeout } from './codex-connection.ts';
 
@@ -80,12 +80,9 @@ export async function pollDevice(send: typeof fetch, deadline: number, deviceAut
 // Decode only a direct response from the pinned exchange. These claims
 // identify the vendor account, never a Chickpea user or session.
 function claims(token: string) {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3 || !parts[0] || !parts[2] || !/^[\w-]+$/.test(parts[1]!)) throw new AuthorizationFailed();
-    const payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(parts[1]!, 'base64url')));
-    return { accountId: field(payload['https://api.openai.com/auth'].chatgpt_account_id), exp: payload.exp };
-  } catch { throw new AuthorizationFailed(); }
+  const claims = codexClaims(token);
+  if (!claims) throw new AuthorizationFailed();
+  return { accountId: field(claims.accountId), exp: claims.exp };
 }
 
 export async function exchangeDevice(send: typeof fetch, deadline: number, grant: { code: string; code_verifier: string }) {

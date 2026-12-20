@@ -2,8 +2,9 @@ import { companionEnrollment } from '../../config/installation-admission.ts';
 import * as v from 'valibot';
 import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
 import { CLAUDE_CREDENTIAL_PREFIX, engineKeyring } from '../../config/engine-credential.ts';
-import { openEngineCredentialForOutboundOnly } from '../../config/engine-credential-outbound.ts';
-import { rejectionId } from './engine-rejection.ts';
+import { codexMemberRing } from './codex-member.ts';
+import { ExpiredCodexCredential, openCodexForOutboundOnly, openEngineCredentialForOutboundOnly } from '../../config/engine-credential-outbound.ts';
+import { listSeal, rejectionId } from './engine-rejection.ts';
 
 import { containerRef, EngineTiming, validRefs, type TimingRefs } from './engine-timing.ts';
 import { engineUntil } from './engine-config.ts';
@@ -534,6 +535,7 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       if (typeof checked === 'string') return refused(checked);
       return { model: checked.model, async send(env, deps, member) {
         // Remove the operator path once the member path is proven on a lane.
+        if (member && 'expiresAt' in member) throw new Error('Invalid credential.');
         const token = member ? (await openEngineCredentialForOutboundOnly(engineKeyring(loadWorkerCredentialKeyring(env), env),
           member.scope, { ...member, key: CLAUDE_CREDENTIAL_PREFIX + member.scope.membershipId })).revealPlaintextForAuthorizationHeader()
           : env.NATIVE_ENGINE_CLAUDE_TOKEN;
@@ -562,10 +564,11 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       if (decision.kind === 'local') return localReply(arrival.seq);
       if (decision.kind === 'deny') return denied('denied_request', decision.reason);
       if (decision.kind === 'models') return decision;
-      return { model: decision.model, async send(env, deps) {
-        const credential = codexAuth(env.NATIVE_ENGINE_CODEX_AUTH);
-        if (!credential) throw new Error('Invalid credential.');
-        return deps.fetch(decision.rebuild(credential));
+      return { model: decision.model, async send(env, deps, member) {
+        const credential = await codexCredential(env, member);
+        const rebuilt = decision.rebuild(credential);
+        beforeCodexFetch(env, rebuilt, member);
+        return deps.fetch(rebuilt);
       } };
     },
     scan(report, onByte, onText) {
@@ -583,16 +586,46 @@ function localReply(seq: number): Outcome {
   return { response: json(404, NOT_FOUND_BODY), decision: 'local', seq };
 }
 
-// An active check already verified this launch. Catalog reads cannot spend
-// a permit. Pass only the models array, without headers or error text.
-async function codexModels(
-  decision: ModelList, env: OutboundEnv, deps: EngineOutboundDeps, seq: number,
-): Promise<Outcome> {
+async function codexCredential(env: OutboundEnv, member?: Arrival['member']) {
+  if (member) {
+    if (!('expiresAt' in member) || member.scope.engine !== 'codex') throw new Error('Invalid credential.');
+    return openCodexForOutboundOnly(codexMemberRing(env), member);
+  }
+  if (!codexOperatorConfigured(env)) throw new Error('Invalid arrangement.');
   const credential = codexAuth(env.NATIVE_ENGINE_CODEX_AUTH);
-  if (!credential) return denied('denied_grant');
-  const upstream = await deps.fetch(decision.rebuild(credential));
+  if (!credential) throw new Error('Invalid credential.');
+  return credential;
+}
+
+function beforeCodexFetch(env: OutboundEnv, request: Request, member?: Arrival['member']) {
+  const now = Date.now();
+  if (member && 'expiresAt' in member && now >= member.expiresAt) throw new ExpiredCodexCredential();
+  if (request.signal.aborted || now >= engineUntil(env.CHICKPEA_ENGINE_UNTIL) ||
+      member && (now < member.authorizedAt - 1000 || now >= member.authorizedAt + 15000)) throw new Error('Grant ended.');
+}
+
+function matchesCodexMember(check: Arrival, result: Arrival) {
+  const member = result.member;
+  return check.requiresMember === true && !check.member && !check.codexOperator && !result.codexOperator &&
+    !result.requiresMember && member?.scope.engine === 'codex' && 'expiresAt' in member &&
+    check.seq === result.seq && member.scope.installationId === check.deploymentId &&
+    member.scope.membershipId === check.ownerMembershipId;
+}
+
+// The one catalog reservation never creates a spend or usage report.
+async function codexModels(
+  decision: ModelList, env: OutboundEnv, deps: EngineOutboundDeps, { seq, member }: Arrival, reject: () => Promise<void>,
+): Promise<Outcome> {
+  const credential = await codexCredential(env, member);
+  const rebuilt = decision.rebuild(credential);
+  beforeCodexFetch(env, rebuilt, member);
+  const upstream = await deps.fetch(rebuilt);
   if (upstream.status !== 200) {
-    await upstream.body?.cancel();
+    // The CLI can stop after this read without ever making a model request.
+    if (member && upstream.status === 401) {
+      const parsed = await refusalClass(upstream.body, false, true);
+      if (parsed.errorType !== 'usage_limit_reached') await reject();
+    } else await upstream.body?.cancel();
     return { decision: 'upstream_refused', response: json(upstream.status >= 400 ? upstream.status : 502, UPSTREAM_ERROR_BODY), seq };
   }
   const bytes = await readCapped(upstream.body, 2 * 1024 * 1024);
@@ -615,8 +648,11 @@ async function answer(
   const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
   if (enrollment && !enrollment.routes.some(route => route.engine === engine)) return denied('denied_request');
   const scope = installationId ? { installationId } : {};
-  const operator = !enrollment && engine === 'codex';
-  const consent = operator ? { acceptsCodexOperator: true as const } : {};
+  const codex = !enrollment && engine === 'codex';
+  const personal = codex && !Object.hasOwn(env, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED') &&
+    (Object.hasOwn(env, 'CHICKPEA_CREDENTIAL_KEY_CURRENT_ID') || !Object.hasOwn(env, 'NATIVE_ENGINE_CODEX_AUTH'));
+  const operator = codex && !personal;
+  const consent = personal ? { acceptsCodexMember: true as const } : operator ? { acceptsCodexOperator: true as const } : {};
   const policy = policies[specs[engine].policy];
   const decision = policy.identify(request);
   if (!decision) return denied('denied_request');
@@ -642,7 +678,26 @@ async function answer(
     if (!arrival.seq || !arrival.binding || request.signal.aborted || Date.now() >= until) return denied('denied_grant');
     if (operator && (arrival.codexOperator !== true || arrival.member || arrival.requiresMember ||
         !codexOperatorConfigured(env))) return denied('denied_grant');
-    return codexModels(checked, env, deps, arrival.seq);
+    const reserved = await stub.engineEgress({ op: 'models', placeholder, seq: arrival.seq, ...authority, ...consent });
+    if (!reserved.allow) return localReply(arrival.seq);
+    if (reserved.installationId !== installationId || reserved.deploymentId !== arrival.deploymentId ||
+        reserved.ownerMembershipId !== owner || reserved.seq !== arrival.seq ||
+        (personal ? !matchesCodexMember(arrival, reserved) :
+          !operator || reserved.codexOperator !== true || reserved.member || reserved.requiresMember)) return denied('denied_grant');
+    if (personal && !reserved.listEpoch) return denied('denied_grant');
+    const reject = async () => {
+      if (!reserved.member || !reserved.listEpoch || !reserved.deploymentId) return;
+      const call = { op: 'listRejected' as const, placeholder, deploymentId: reserved.deploymentId, seq: reserved.seq,
+        acceptsCodexMember: true as const, epoch: reserved.listEpoch, seal: listSeal(reserved.member) };
+      // Retry only the observation. A duplicate or a superseded read is inert.
+      try { await stub.engineEgress(call); }
+      catch { await env.ENGINE.get(id).engineEgress(call).catch(() => {}); }
+    };
+    try { return await codexModels(checked, env, deps, reserved, reject); }
+    catch (error) {
+      if (error instanceof ExpiredCodexCredential) await reject();
+      throw error;
+    }
   }
   const spend = await timing.measure('provider', 'grant_spend',
     () => stub.engineEgress({ op: 'spend', placeholder, ...authority, ...consent, model: checked.model, seq: arrival.seq,
@@ -675,7 +730,7 @@ async function answer(
   };
   // Count a valid POST before testing this invocation's arrangement. Never read
   // operator auth for a legacy grant, a member, or an ambiguous deployment.
-  if (operator && (arrival.codexOperator !== true || spend.codexOperator !== true || arrival.member ||
+  if (personal && !matchesCodexMember(arrival, spend) || operator && (arrival.codexOperator !== true || spend.codexOperator !== true || arrival.member ||
       spend.requiresMember || spend.member || !codexOperatorConfigured(env))) {
     await interrupted();
     return denied('denied_grant');
@@ -684,8 +739,16 @@ async function answer(
     await interrupted();
     return denied('denied_grant');
   }
+  const rejectedReport = (member: NonNullable<Arrival['member']>) => storeReport({
+    state: 'unknown', responseId: '', refusal: { v: 1, kind: 'rejected', id: rejectionId(member) },
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  });
   const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, spend.member), response => !response.ok)
-    .catch(async error => { await interrupted(); throw error; });
+    .catch(async error => {
+      if (error instanceof ExpiredCodexCredential && personal && spend.member) await rejectedReport(spend.member);
+      else await interrupted();
+      throw error;
+    });
   if (upstream.ok && !upstream.body) await interrupted();
   const headersAt = timing.now();
   const requestId = !policy.anthropicHeaders ? undefined : /^[\w-]{1,64}$/.exec(upstream.headers.get('request-id') ?? '')?.[0];
@@ -697,15 +760,15 @@ async function answer(
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
     // A rejected credential must not wait on a possibly stalled error stream.
     const parsed = await refusalClass(upstream.body, policy.anthropicHeaders, status === 401 && !!spend.member);
-    const rejected = status === 401 && parsed.errorType === 'authentication_error' && !parsed.planRefusal && spend.member;
+    const rejected = status === 401 && (personal ? parsed.errorType !== 'usage_limit_reached' :
+      parsed.errorType === 'authentication_error' && !parsed.planRefusal) && spend.member;
     // A generic 429 (even with rejected status) need not be a subscription window.
     const exhausted = status === 429 && (policy.anthropicHeaders
       ? parsed.errorType === 'rate_limit_error' && !parsed.planRefusal && limits?.status === 'rejected' &&
         ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'].includes(limits['representative-claim'] ?? '')
       : parsed.errorType === 'usage_limit_reached');
     if (rejected) {
-      await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'rejected', id: rejectionId(rejected) },
-        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+      await rejectedReport(rejected);
     } else if (spend.occurrenceReport === 1 && exhausted) {
       await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
