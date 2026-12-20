@@ -60,7 +60,7 @@ export function launchGrant(
   if (!matchesRoute(turn, job, call.installationId) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
   const { effort, maxOutputTokens, maxThinkingTokens } = call.request.command.turn;
   const { installationId, deploymentId } = call;
-  if (installationId && (deploymentId || selected(turn) === 'claude-code' && !call.member)) return 'no_grant';
+  if (installationId && (deploymentId || selected(turn) !== 'claude-code' || !call.member)) return 'no_grant';
   if (call.member && (installationId || deploymentId) && call.member.scope.installationId !== (installationId ?? deploymentId)) return 'no_grant';
   if (previous && (previous.installationId !== installationId || previous.deploymentId && deploymentId && previous.deploymentId !== deploymentId)) return 'no_grant';
   const source = call.member && sourceId(call.member);

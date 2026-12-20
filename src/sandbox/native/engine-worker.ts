@@ -57,7 +57,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
         installationId && !here(ctx.id.name!)) throw new Error('Wrong engine address.');
     const routes = (engine: EngineId) => {
       const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
-      if (enrollment) return engine === 'codex' && !enrollment.codexAuth ? [] : enrollment.routes;
+      if (enrollment) return enrollment.routes;
       const required = specs[engine].requiredBinding;
       return !required || Object.hasOwn(env, required) ? standalone : [];
     };

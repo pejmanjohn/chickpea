@@ -183,8 +183,6 @@ export function resetInstallationAdmissionForTests(options: { now?: () => number
 
 interface EngineEnrollment {
   routes: readonly EngineRoute[];
-  /** Companion only. Resolve only at outbound dispatch, never while selecting a route. */
-  codexAuth?(ownerMembershipId: string): string | undefined;
 }
 type EnrollmentReader = (installationId: string) => EngineEnrollment | undefined;
 
@@ -201,7 +199,8 @@ export function engineEnrollment(env: PlatformEnv | undefined): EngineEnrollment
     const scope = requireInstallationScope(env);
     const entry = scope && readEnrollment?.(scope.installationId);
     if (!entry) return { routes: [] };
-    return { routes: parseEngineRoutes(entry.routes), ...(entry.codexAuth ? { codexAuth: entry.codexAuth.bind(entry) } : {}) };
+    // Only Claude carries a sealed member credential on the claim.
+    return { routes: parseEngineRoutes(entry.routes).filter(route => route.engine === 'claude-code') };
   } catch {
     return { routes: [] };
   }

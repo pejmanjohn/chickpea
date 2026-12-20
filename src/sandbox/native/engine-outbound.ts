@@ -635,14 +635,11 @@ async function answer(
   const owner = arrival.ownerMembershipId;
   if (enrollment && arrival.seq && (!owner || !enrollment.routes.some(route =>
       route.engine === engine && route.ownerMembershipId === owner))) return denied('denied_grant');
-  const credentials: OutboundEnv = enrollment && engine === 'codex' ? Object.create(env, {
-    NATIVE_ENGINE_CODEX_AUTH: { get: () => owner && enrollment.codexAuth?.(owner) },
-  }) : env;
   const checked = await policy.validate(request, arrival, placeholder, timing, decision);
   if ('response' in checked) return checked;
   if ('kind' in checked) {
     if (!arrival.seq || !arrival.binding || request.signal.aborted || Date.now() >= until) return denied('denied_grant');
-    return codexModels(checked, credentials, deps, arrival.seq);
+    return codexModels(checked, env, deps, arrival.seq);
   }
   const spend = await timing.measure('provider', 'grant_spend',
     () => stub.engineEgress({ op: 'spend', placeholder, ...authority, model: checked.model, seq: arrival.seq,
@@ -677,7 +674,7 @@ async function answer(
     await interrupted();
     return denied('denied_grant');
   }
-  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(credentials, deps, spend.member), response => !response.ok)
+  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, spend.member), response => !response.ok)
     .catch(async error => { await interrupted(); throw error; });
   if (upstream.ok && !upstream.body) await interrupted();
   const headersAt = timing.now();

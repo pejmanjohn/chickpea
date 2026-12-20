@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { JpegEncoder } from 'image-in-browser/lib/src/formats/jpeg-encoder.js';
 import { MemoryImage } from 'image-in-browser/lib/src/image/image.js';
 import * as enrollment from '../src/config/installation-admission.ts';
-import { engineConnection, sealEngineCredential } from '../src/config/engine-credential.ts';
+import { CLAUDE_CREDENTIAL_PREFIX, engineConnection, sealEngineCredential } from '../src/config/engine-credential.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { engineOwnerId, engineSandboxId, occurrenceId, type NativeEngineId } from '../src/sandbox/native/engine-config.ts';
 import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
@@ -124,15 +124,15 @@ function hosted(t: TestContext, engine: NativeEngineId) {
     } : messages.body),
   });
   enrollment.configureEngineEnrollment(installation => enrolled.has(installation) ? {
-    routes: [route(engine)], codexAuth: owner => owner === turn.ownerMembershipId
-      ? JSON.stringify({ accessToken: 'fabricated-' + installation, accountId: 'account-' + installation }) : undefined,
+    routes: [route(engine)],
   } : undefined);
   t.after(() => enrollment.configureEngineEnrollment(undefined));
   return { scoped, subject, member, command, payer, ref, object, fixtures, engines, seats, owner, pool, settle,
     post, sends, renders, enrolled, env, outbound, ready };
 }
 
-for (const engine of ['claude-code', 'codex'] as const) {
+{
+  const engine = 'claude-code';
   test(engine + ' isolates identical jobs, owner pools, attached spares, renders, restores, spends and cleanup', async t => {
     const l = hosted(t, engine);
     for (const installation of ['a', 'b']) {
@@ -290,7 +290,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
   test(engine + ' scopes scheduled launch, replacement, Stop and receipt recovery', async t => {
     const l = hosted(t, engine);
     const target = { occurrenceId: occurrenceId('same'), instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
-      agentId: turn.agentId, engine, model: (engine === 'codex' ? 'openai/' : 'anthropic/') + l.subject.apiModel,
+      agentId: turn.agentId, engine, model: 'anthropic/' + l.subject.apiModel,
       firstJobId: randomUUID(), expiresAt: Date.now() + 60_000, runsAsMembershipId: turn.ownerMembershipId };
     const a = occurrenceHost(l.scoped('a'), target);
     const b = occurrenceHost(l.scoped('b'), target);
@@ -334,7 +334,7 @@ test('only scoped enrollment enables a route and a missing scope never inherits 
 });
 
 test('older companion cannot acknowledge a hosted claim but standalone keeps its old wire and address', async t => {
-  const l = hosted(t, 'codex');
+  const l = hosted(t, 'claude-code');
   const calls: EngineLinkCall[] = [];
   const ENGINE = { idFromName: String, get: () => ({ async engineLink(call: EngineLinkCall) {
     calls.push(call);
@@ -438,19 +438,20 @@ test('Admin, sign-in reader and provider policy require enrollment for this inst
 });
 
 test('early dispatch and independent release use the same scoped address as the later consumer', async t => {
-  const l = hosted(t, 'codex');
+  const l = hosted(t, 'claude-code');
   const { stageAndStart, releaseEarly } = await import('../src/slack/early-engine.ts');
   const { submissionDigests } = await import('../src/agents/submission-digest.ts');
-  const { plan } = await fixture(t, true, 'codex');
-  const body = { instructions: 'Reply.', user: 'Order?', tools: [], signals: { harness: 'codex', model: plan.model, effort: null } };
+  const { plan } = await fixture(t);
+  const member = await l.member('a');
+  const body = { instructions: 'Reply.', user: 'Order?', tools: [], signals: { harness: 'claude-code', model: plan.model, effort: null } };
   const calls: EngineLinkCall[] = [];
   const env = { ...l.scoped('a'), CF_VERSION_METADATA: { id: 'build' },
     ENGINE: { idFromName: String, get: (name: string) => ({ async engineLink(call: EngineLinkCall) {
       assert.equal(name, l.ref('a'));
       calls.push(call);
-      return { ok: true, found: 'parked', installationId: 'a' };
+      return { ok: true, found: 'parked', installationId: 'a', member: true };
     } }) },
-    TAG_STATE: { getByName: () => ({ engineStart: async ({ early }: { early: unknown }) => ({ ok: true, value: { early, installationId: 'a' } }) }) },
+    TAG_STATE: { getByName: () => ({ engineStart: async ({ early }: { early: unknown }) => ({ ok: true, value: { early, member } }) }) },
   };
   enrollment.configureInstallationAdmission(async () => 'admitted');
   t.after(() => enrollment.configureInstallationAdmission(undefined));
@@ -503,16 +504,19 @@ test('standalone authority carries the stored installation without changing the 
 });
 
 test('the state owner uses its installation for synchronous funding, catalog and schedule decisions', async t => {
-  const f = await fixture(t, true, 'codex');
+  const f = await fixture(t);
   const { buildTagStateStores } = await import('../src/state/tag-state-stores.ts');
   const { scheduleRoute } = await import('../src/slack/turn-payer.ts');
   const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
   const env = (installationId: string) => scopeInstallationEnv({ ...many, ENGINE: f.env.ENGINE }, { installationId });
   const stores = buildTagStateStores(f.db, env('b'), { gatewayLeaseOwner: 'test' });
-  const route = { agentId: f.agent.id, engine: 'codex' as const, ownerMembershipId: f.payer };
+  const route = { agentId: f.agent.id, engine: 'claude-code' as const, ownerMembershipId: f.payer };
   const allowed = new Set(['a']);
   enrollment.configureEngineEnrollment(id => allowed.has(id) ? { routes: [route] } : undefined);
   t.after(() => enrollment.configureEngineEnrollment(undefined));
+  const scope = { installationId: 'b', membershipId: f.payer, engine: route.engine };
+  const sealed = await sealEngineCredential(ring, scope, 'fabricated');
+  stores.settings.replaceEncryptedCredentialRevision({ ...sealed, key: CLAUDE_CREDENTIAL_PREFIX + f.payer, expectedRevision: null });
   const funding = await stores.config.getAgentFunding(f.agent.id, f.payer);
   const change = { agentId: f.agent.id, actorMembershipId: f.payer, expectedRevision: (await stores.config.getAgent(f.agent.id)).revision,
     expectedComparison: funding.comparison, choice: { kind: 'ordinary' as const } };
@@ -557,4 +561,70 @@ test('enrollment requires an environment even when tenancy is undeclared', () =>
   assert.equal(enrollment.engineEnrolled({}), true);
   assert.equal(enrollment.engineEnrolled({ CHICKPEA_TENANCY: 'standalone' }), true);
   assert.equal(enrollment.engineEnrolled(many), false);
+});
+
+test('an offered hosted Codex route cannot enroll, start, spend or select a seat', async t => {
+  const l = hosted(t, 'codex');
+  const env = l.scoped('a');
+  const owner = l.payer('a');
+  const target = l.object(l.ref('a'));
+  const { launchGrant, placeholder } = await import('../src/sandbox/native/engine-grant.ts');
+  const { createModelAccessInterceptor, modelAccessRequest } = await import('../src/config/model-access.ts');
+  assert.equal(enrollment.engineEnrolled(env, route('codex')), false);
+  assert.equal(enrollment.enginesConfigured(env), false);
+  assert.equal(deploymentRoute(env, turn.agentId), undefined);
+  assert.deepEqual(enrollment.companionEnrollment('installation', 'a')?.routes, []);
+  await assert.rejects(async () => l.owner(owner).pop(owner, l.ref('a'), 'codex', Date.now() + 5000));
+  await assert.rejects(async () => l.owner(owner).claim(l.ref('a'), Date.now() + 5000, 3, randomUUID()));
+  const host = engineHost(env, turn.turnJobId);
+  assert.equal((await host.prepare(l.subject)).ok, false);
+  const session = host.open(l.subject);
+  const request = { job: session.job, command: l.command };
+  const claim = { op: 'claim' as const, turn: l.subject, installationId: 'a', request };
+  assert.equal(launchGrant(claim, 'key', session.job.expiresAt), 'no_grant');
+  assert.equal((await target.engineLink({ op: 'prepare', turn: l.subject, engine: 'codex', readyBy: Date.now() + 5000, installationId: 'a' })).ok, false);
+  assert.equal((await target.engineLink(claim)).ok, false);
+  await assert.rejects(session.exchange(request));
+  assert.equal(l.fixtures.get(l.ref('a'))!.container.calls.started.length, 0);
+  const get = t.mock.method(l.env.ENGINE, 'get');
+  const response = await l.outbound(l.post(placeholder(l.subject)), l.env, {
+    containerId: String(id(l.ref('a'))), engine: 'codex', installationId: 'a',
+  });
+  assert.equal(response.status, 520);
+  assert.equal(get.mock.callCount(), 0);
+  assert.deepEqual(l.sends, []);
+  const intercept = createModelAccessInterceptor({
+    lookup: async () => ({ env, engineModel: 'codex/' + binding.model, agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId }),
+    installationGrants: async () => assert.fail('workspace model'),
+  });
+  enrollment.configureInstallationAdmission(async () => 'admitted');
+  t.after(() => enrollment.configureInstallationAdmission(undefined));
+  const next = t.mock.fn(async () => {});
+  const context = { instanceId: 'i', submissionId: 's', agentName: 'chickpea-slack-v2' };
+  const operation = { type: 'agent', operationId: 'op', operationKind: 'prompt' } as const;
+  await intercept(operation, context, async () => {
+    assert.throws(() => modelAccessRequest('codex', { provider: 'codex', id: binding.model } as never, undefined));
+    await assert.rejects(intercept({ type: 'model', turnId: 't' }, context, next));
+  });
+  assert.equal(next.mock.callCount(), 0);
+});
+
+test('hosted Codex summaries, early probes, scheduled claims and replacements refuse even alongside Claude', async t => {
+  const l = hosted(t, 'codex');
+  const env = l.scoped('a');
+  enrollment.configureEngineEnrollment(() => ({ routes: [route('codex'), { ...route('claude-code'), agentId: 'other' }] }));
+  assert.equal(enrollment.engineEnrolled(env, { engine: 'claude-code' }), true);
+  assert.equal(deploymentRoute(env, turn.agentId), undefined);
+  const host = engineHost(env, turn.turnJobId);
+  const occurrence = occurrenceHost(env, { occurrenceId: occurrenceId('same'), instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
+    agentId: turn.agentId, engine: 'codex', model: 'openai/' + binding.model, firstJobId: randomUUID(),
+    expiresAt: Date.now() + 60_000, runsAsMembershipId: turn.ownerMembershipId });
+  const link = t.mock.method(NativeEngine.prototype, 'engineLink');
+  const rpc = connectEngine(env, l.ref('a'));
+  assert.equal((await rpc.engineLink({ op: 'prepare', turn: l.subject, engine: 'codex', probe: true, readyBy: Date.now() + 5000 })).ok, false);
+  for (const session of [host.open(l.subject), host.open(l.subject), occurrence.open(), occurrence.open()]) {
+    await assert.rejects(session.exchange({ job: session.job, command: l.command }));
+  }
+  assert.equal(l.seats.size, 0);
+  assert.equal(link.mock.callCount(), 0);
 });
