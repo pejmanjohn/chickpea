@@ -376,11 +376,14 @@ export class SlackHarnessTurn {
       const turn = { ...prompt, ...this.submission.settings, reads: bindings.reads, exactReadHistory: true as const };
       uploads?.project(route, turn, undefined, history);
       const { room, tokens } = engineRoom(route, turn);
-      if (room < 0 || tokens < 0) throw new Error('Slack worker failed.');
       const withdrawn = history.withdrawn;
       const updating = history.items[0]?.role === 'summary';
       const fitted = history.fit(route, turn);
-      if (fitted && fitted.omitted > withdrawn && this.summaries?.complete) {
+      // Trimming can still launch a large current request. A summary
+      // cannot make the fixed prompt, uploads or mounted tools smaller.
+      if (room < 0 || tokens < 0) {
+        this.logSummary(updating ? 'update' : 'history', 'fixed_over');
+      } else if (fitted && fitted.omitted > withdrawn && this.summaries?.complete) {
         this.logSummary(this.summaries.kind, 'still_over');
       } else if (fitted && fitted.omitted > withdrawn && !this.summaries) {
         const { prepareSummaries } = await import('./engine-compaction.ts');
@@ -431,7 +434,7 @@ export class SlackHarnessTurn {
     return this.project(session, { ...prompt, ...this.submission.settings, reads: projected.reads, exactReadHistory: true });
   }
 
-  private logSummary(kind: SummaryKind, outcome: SummaryOutcome | 'no_cut' | 'oversized' | 'still_over') {
+  private logSummary(kind: SummaryKind, outcome: SummaryOutcome | 'fixed_over' | 'no_cut' | 'oversized' | 'still_over') {
     console.info({ event: 'chickpea.native_engine.summary', turnRef: opaqueTurnRef(this.submission.turnJobId), kind, outcome });
   }
 

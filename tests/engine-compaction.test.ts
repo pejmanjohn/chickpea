@@ -113,7 +113,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
           }
           if (turn.history?.omitted) return 'Answered with trimmed history.';
           const history = JSON.stringify(turn.history ?? {});
-          return history.includes('Stored <orchard>') && history.includes('Tuesday') ? 'Orchard on Tuesday.' : 'UNKNOWN';
+          return history.includes('Stored <orchard>') && history.includes('Tuesday') ? 'Orchard on Tuesday.' : 'Answered.';
         },
         async stop() { return true; },
         async erase() { events.push('erase'); },
@@ -199,6 +199,29 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
 }
 
 for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' still answers large current requests even when the fixed prompt exceeds the estimate', async t => {
+    const f = await fixture(t, engine);
+    f.pi.setResponses([fauxAssistantMessage('Earlier answer.')]);
+    await f.ask('Earlier question');
+    for (const size of [120_000, 300_000, 450_000, 560_000, 700_000, 1_600_000]) {
+      const before = f.events.length;
+      const answer = await f.ask('q'.repeat(size), true);
+      const trimmed = engine === 'codex' && size >= 450_000;
+      const summary = size === (engine === 'codex' ? 300_000 : 1_600_000);
+      assert.equal(answer, trimmed ? 'Answered with trimmed history.' : 'Answered.');
+      assert.deepEqual(f.events.slice(before), summary ? ['summary', 'erase', 'reply', 'erase'] : ['reply', 'erase']);
+      const [, message, history] = JSON.parse(f.sent.at(-1)!);
+      assert.ok(message.includes('q'.repeat(size)));
+      if (trimmed) {
+        assert.ok(history.omitted > 0);
+        assert.deepEqual(history.items, []);
+      } else assert.equal(history.omitted, 0);
+    }
+    if (engine === 'codex') f.checkLogs([3, 'history', 'ok'], [4, 'update', 'fixed_over'], [5, 'update', 'fixed_over'],
+      [6, 'update', 'fixed_over'], [7, 'update', 'fixed_over']);
+    else f.checkLogs([7, 'history', 'ok']);
+  });
+
   test(engine + ' a suspension during summary boot records no spend', async t => {
     const installationId = 'inst_summary';
     const f = await fixture(t, engine, scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId }));
