@@ -1998,14 +1998,19 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   async engineStart(request: Parameters<TagStateRpc['engineStart']>[0]) {
-    const { authorizeEngineStart } = await import('./config/engine-authority.ts');
-    return this.call(stores => authorizeEngineStart(stores, this.env as PlatformEnv, request));
+    const { authorizeEarlySource } = await import('./config/engine-source.ts');
+    return this.call(stores => authorizeEarlySource(stores, this.env as PlatformEnv, request));
+  }
+
+  async engineRejected(membershipId: string, id: string) {
+    const { rejectEngineCredential } = await import('./config/engine-source.ts');
+    return this.call(stores => rejectEngineCredential(stores, this.env as PlatformEnv, membershipId, id));
   }
 
   async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0]): ReturnType<TagStateRpc['engineAuthority']> {
-    const { checkEngineAuthority } = await import('./config/engine-authority.ts');
+    const { authorizeEngineSource } = await import('./config/engine-source.ts');
     return this.call(stores => {
-      const decision = checkEngineAuthority(stores, request, this.env as PlatformEnv);
+      const decision = authorizeEngineSource(stores, this.env as PlatformEnv, request);
       return request.kind === 'occurrence' ? { kind: 'occurrence', v: 1, decision } as const : decision;
     });
   }

@@ -3014,6 +3014,24 @@
             ]
           }
         },
+        "engineRejected": {
+          "params": [
+            {
+              "name": "membershipId",
+              "type": "string"
+            },
+            {
+              "name": "id",
+              "type": "string"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "boolean"
+            ]
+          }
+        },
         "engineStart": {
           "params": [
             {
@@ -3027,7 +3045,36 @@
               {
                 "union": [
                   "#EarlyReference",
-                  "null"
+                  "null",
+                  {
+                    "object": {
+                      "early": "#EarlyReference",
+                      "member": {
+                        "object": {
+                          "authorizedAt": "number",
+                          "contextId": "string",
+                          "envelope": {
+                            "object": {
+                              "algorithm": "\"AES-GCM-256\"",
+                              "ciphertext": "string",
+                              "keyId": "string",
+                              "nonce": "string",
+                              "version": "1"
+                            }
+                          },
+                          "expectedRevision?": "string",
+                          "revision": "string",
+                          "scope": {
+                            "object": {
+                              "engine": "\"claude-code\"",
+                              "installationId": "string",
+                              "membershipId": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 ]
               }
             ]
@@ -9470,18 +9517,6 @@
         "revision": "string"
       }
     },
-    "EngineAuthorityDecision": {
-      "union": [
-        "\"agent_changed\"",
-        "\"allowed\"",
-        "\"member_inactive\"",
-        "\"not_owner\"",
-        "\"not_staged\"",
-        "\"route_changed\"",
-        "\"stopped\"",
-        "\"turn_ended\""
-      ]
-    },
     "EngineAuthorityReply": {
       "union": [
         "\"agent_changed\"",
@@ -9494,9 +9529,38 @@
         "\"turn_ended\"",
         {
           "object": {
-            "decision": "#EngineAuthorityDecision",
+            "decision": "#EngineDecision",
             "kind": "\"occurrence\"",
             "v": "1"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"member\"",
+            "member": {
+              "object": {
+                "authorizedAt": "number",
+                "contextId": "string",
+                "envelope": {
+                  "object": {
+                    "algorithm": "\"AES-GCM-256\"",
+                    "ciphertext": "string",
+                    "keyId": "string",
+                    "nonce": "string",
+                    "version": "1"
+                  }
+                },
+                "expectedRevision?": "string",
+                "revision": "string",
+                "scope": {
+                  "object": {
+                    "engine": "\"claude-code\"",
+                    "installationId": "string",
+                    "membershipId": "string"
+                  }
+                }
+              }
+            }
           }
         }
       ]
@@ -9613,6 +9677,47 @@
           "object": {
             "state": "\"disconnected\"",
             "version": "null"
+          }
+        }
+      ]
+    },
+    "EngineDecision": {
+      "union": [
+        "\"agent_changed\"",
+        "\"allowed\"",
+        "\"member_inactive\"",
+        "\"not_owner\"",
+        "\"not_staged\"",
+        "\"route_changed\"",
+        "\"stopped\"",
+        "\"turn_ended\"",
+        {
+          "object": {
+            "kind": "\"member\"",
+            "member": {
+              "object": {
+                "authorizedAt": "number",
+                "contextId": "string",
+                "envelope": {
+                  "object": {
+                    "algorithm": "\"AES-GCM-256\"",
+                    "ciphertext": "string",
+                    "keyId": "string",
+                    "nonce": "string",
+                    "version": "1"
+                  }
+                },
+                "expectedRevision?": "string",
+                "revision": "string",
+                "scope": {
+                  "object": {
+                    "engine": "\"claude-code\"",
+                    "installationId": "string",
+                    "membershipId": "string"
+                  }
+                }
+              }
+            }
           }
         }
       ]

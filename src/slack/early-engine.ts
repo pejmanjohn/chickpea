@@ -109,6 +109,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
       return result?.ok === true && result.found === 'parked';
     } catch { return false; }
   };
+  let member: import('../sandbox/native/engine-contract.ts').EngineMember | undefined;
   let authorityStartAt: number | undefined;
   let authorityEndAt: number | undefined;
   const authorize = async (early: EarlyReference, ordinary = false) => {
@@ -116,8 +117,12 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     const call = async () => tagStateStub(env).engineStart(request);
     const result = await within(call().catch(call), 5000).catch(() => undefined);
     if (!ordinary) authorityEndAt = Date.now();
-    if (!result?.ok || !isDeepStrictEqual(result.value, early)) return false;
-    if (!ordinary) Object.assign(early, result.value);
+    if (!result?.ok || !result.value) return false;
+    const value = result.value;
+    if ('member' in value) {
+      if (ordinary || !value.member || !isDeepStrictEqual(value.early, early)) return false;
+      member = value.member;
+    } else if (!isDeepStrictEqual(value, early)) return false;
     return true;
   };
   const candidate = async () => {
@@ -178,5 +183,5 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
       ...(maxThinkingTokens ? { maxThinkingTokens } : {}) } };
   console.info({ ...mark, reason, authorityStartAt, authorityEndAt, startSentAt: Date.now() });
   // Dispatch proceeds immediately. Only the consumer observes the execution.
-  void link().engineLink({ op: 'claim', turn, request: { job: job(early), command }, attachBy: early.attachBy }).catch(() => {});
+  void link().engineLink({ op: 'claim', turn, ...(member ? { member } : {}), request: { job: job(early), command }, attachBy: early.attachBy }).catch(() => {});
 }

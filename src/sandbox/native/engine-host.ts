@@ -10,7 +10,7 @@ import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-ha
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { ENGINE_TURN_MAX_MS, pagePdf, type RestoredFileCheck } from './daemon-protocol.ts';
 import {
-  type EngineJob, type EngineRpc,
+  type EngineJob, type EngineRpc, type EngineMember,
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-contract.ts';
 import { EngineTiming } from './engine-timing.ts';
@@ -52,6 +52,7 @@ export interface EngineHostLink extends SlackHarnessLink {
 }
 
 export interface EngineHost {
+  authorizeSource?(member?: EngineMember): boolean;
   prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
   open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): EngineHostLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
@@ -105,6 +106,7 @@ export function occurrenceHost(
     turn,
     open: (timing?: MainTiming) => host.open(turn, expiresAt, timing),
     stop: () => host.stop(turn, expiresAt),
+    authorizeSource: host.authorizeSource!,
     takeReport: host.takeReport,
     get requestId() { return host.spent > 1 ? firstJobId + ':' + host.spent : firstJobId; },
     release: () => host.release(),
@@ -136,6 +138,15 @@ function createHost(
   let sealed = false;
   let permit: number | undefined;
   let report: EngineReport | undefined;
+  let source: EngineMember | null | undefined;
+  let revision: string | undefined;
+
+  function authorizeSource(member?: EngineMember) {
+    if (source !== undefined && (source?.contextId !== member?.contextId ||
+        source?.scope.installationId !== member?.scope.installationId || source?.scope.membershipId !== member?.scope.membershipId)) return false;
+    source = member ?? null;
+    return true;
+  }
 
   async function link(call: EngineLinkCall): Promise<EngineLinkResult> {
     const cleanup = call.op === 'release' ? !call.unclaimedOnly :
@@ -173,7 +184,17 @@ function createHost(
     try {
       // Speculation gets one attempt, including on a dropped connection.
       const target = fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
+      const member = source && (call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit') ? source : undefined;
+      if (member && call.op === 'claim') call.member = member;
+      if (member && call.op === 'exchange') {
+        if (!revision) return { ok: false, reason: 'no_grant' };
+        call.member = { ...member, expectedRevision: revision };
+      }
       const result = await target.engineLink(call);
+      if (member && result.ok) {
+        if (result.member !== true) return { ok: false, reason: 'unavailable' };
+        revision = result.memberRevision ?? member.revision;
+      }
       if (call.op === 'claim' && !call.replaces && result.ok && result.found) {
         timing?.start('link', `claim_${result.found}`, start)('ok', undefined, start);
       }
@@ -217,6 +238,7 @@ function createHost(
   }
 
   return {
+    authorizeSource,
     get spent() { return spent; },
     stop: (turn, expiresAt) => release(undefined, { turn, first: jobFor(turn, expiresAt, firstJobId) }),
     async prepare(turn, readyBy = Date.now() + 15_000) {

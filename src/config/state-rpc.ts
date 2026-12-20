@@ -669,7 +669,8 @@ export interface TagStateRpc {
     id: string,
     settlement: FlueSettlementCheckpointV1,
   ): Promise<StateRpcResult<FlueSettlementCheckpointV1>>;
-  engineStart(request: import('./engine-authority.ts').EngineStart): Promise<StateRpcResult<import('../agents/turn-input.ts').EarlyReference | null>>;
+  engineStart(request: import('./engine-authority.ts').EngineStart): Promise<StateRpcResult<ReturnType<typeof import('./engine-source.ts').authorizeEarlySource>>>;
+  engineRejected(membershipId: string, id: string): Promise<StateRpcResult<boolean>>;
   engineAuthority(request: EngineAuthorityRequest | OccurrenceAuthority): Promise<StateRpcResult<EngineAuthorityReply>>;
   slackFlueObservationMatch(
     instanceId: string,

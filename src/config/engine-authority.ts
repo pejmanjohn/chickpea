@@ -55,7 +55,8 @@ export interface OccurrenceAuthority {
 }
 
 type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
-export type EngineAuthorityReply = EngineAuthorityDecision | { kind: 'occurrence'; v: 1; decision: EngineAuthorityDecision };
+export type EngineDecision = EngineAuthorityDecision | { kind: 'member'; member: import('../sandbox/native/engine-contract.ts').EngineMember };
+export type EngineAuthorityReply = EngineDecision | { kind: 'occurrence'; v: 1; decision: EngineDecision };
 
 export type EngineAuthorityDecision =
   | 'allowed' | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'stopped'
@@ -86,11 +87,11 @@ export function decideEngineAuthority(request: EngineAuthorityRequest, snapshot:
 
 /** All reads run in one synchronous turn of the state owner, without a public port or self-RPC. */
 export function checkEngineAuthority(stores: TagStateStores, request: EngineAuthoritySubject,
-  env?: PlatformEnv,
+  env?: PlatformEnv, onClaude?: (owner: string) => void,
 ): EngineAuthorityDecision {
   const facts = resolveSubject(stores, request);
   if (typeof facts === 'string') return facts;
-  return checkLiveEngineAuthority(stores, facts, env);
+  return checkLiveEngineAuthority(stores, facts, env, onClaude);
 }
 
 interface AuthorityFacts {
@@ -144,7 +145,7 @@ function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest): 
 }
 
 function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incarnation, earlyFunding }: AuthorityFacts,
-  env?: PlatformEnv,
+  env?: PlatformEnv, onClaude?: (owner: string) => void,
 ): EngineAuthorityDecision {
   const { config, identity } = stores;
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
@@ -166,6 +167,7 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
     if (error instanceof EngineReplyRefused) return error.reason === 'not_owner' ? 'not_owner' : 'route_changed';
     throw error;
   }
+  if (funding.engine === 'claude-code') onClaude?.(actorMembershipId);
   return 'allowed';
 }
 
@@ -214,7 +216,9 @@ function matchingEarlyStart(stores: TagStateStores, request: EngineAuthorityRequ
   if (current?.funding.comparison === record.funding) return current;
 }
 
-export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart): EarlyReference | null {
+export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart,
+  onClaude?: (owner: string) => void,
+): EarlyReference | null {
   const { db } = stores.config;
   return db.transaction(() => {
     const early = parseEarlyReference(input.early);
@@ -237,7 +241,7 @@ export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | 
     const request = engineAuthorityRequest(input, current.plan, current.actor);
     if (checkLiveEngineAuthority(stores, {
       request, plan: current.plan, earlyFunding: current.funding, incarnation: current.job.assignment.agent.credentialIncarnation,
-    }, env) !== 'allowed') return null;
+    }, env, onClaude) !== 'allowed') return null;
     const { turnJobId, instanceId, submissionId } = input;
     const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, funding: current.funding.comparison };
     const prior = current.job.earlyEngine;

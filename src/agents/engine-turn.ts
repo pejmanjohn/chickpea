@@ -1,7 +1,7 @@
 import { selected, specs, legacyEngine } from '../sandbox/native/engine-spec.ts';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import {
-  engineAuthorityRequest, type EngineAuthorityDecision, type EngineAuthorityRequest,
+  engineAuthorityRequest, type EngineDecision, type EngineAuthorityDecision, type EngineAuthorityRequest,
 } from '../config/engine-authority.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
@@ -27,7 +27,7 @@ import { readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
 export interface EngineAuthority {
   staged(turnJobId: string): SlackTurnInput | undefined;
   route(agentId: string, canonicalModel: string): EngineRoute | undefined;
-  check(request: EngineAuthorityRequest): Promise<EngineAuthorityDecision>;
+  check(request: EngineAuthorityRequest): Promise<EngineDecision>;
 }
 
 export function liveEngineAuthority(env: PlatformEnv | undefined): EngineAuthority {
@@ -43,6 +43,7 @@ export interface EngineTurnContext {
   instanceId: string;
   submissionId: string;
   authority: EngineAuthority;
+  authorizeSource?: EngineHost['authorizeSource'];
   onStateRead?(): void;
   onStop?(): void;
 }
@@ -66,8 +67,10 @@ export async function engineStepRefusal(turn: EngineTurnContext): Promise<Engine
   const timer = setTimeout(() => timeout.resolve('turn_ended'), 15_000);
   try {
     const decision = await Promise.race([authority.check(request), timeout.promise]);
+    if (typeof decision === 'object') return decision?.kind === 'member' && decision.member &&
+      turn.authorizeSource?.(decision.member) ? undefined : 'route_changed';
     switch (decision) {
-      case 'allowed': return undefined;
+      case 'allowed': return turn.authorizeSource?.() === false ? 'route_changed' : undefined;
       case 'stopped': turn.onStop?.(); return 'turn_ended';
       case 'not_staged': case 'route_changed': case 'not_owner': case 'agent_changed':
       case 'member_inactive': return decision;
@@ -159,7 +162,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       let count = 0;
       try {
         const allowed = await authorizeEngineStep({
-          turnJobId, instanceId, submissionId, authority, onStop, onStateRead: () => { count++; },
+          turnJobId, instanceId, submissionId, authority, authorizeSource: host.authorizeSource, onStop, onStateRead: () => { count++; },
         });
         finish(allowed ? 'ok' : 'refused', count);
         return allowed;

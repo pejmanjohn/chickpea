@@ -263,3 +263,39 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
     assert.equal(start(), null);
   });
 }
+
+test('early claim receives the sealed connection outside the stored dispatch', async t => {
+  const { env, runtimePlan, context, stores, queued, actorMembershipId } = await fixture(t, true);
+  const { turnJobs } = stores;
+  const { authorizeEngineStart } = await import('../src/config/engine-authority.ts');
+  const { slackTurnSubmissionId } = await import('../src/agents/turn-input.ts');
+  const { submissionDigests } = await import('../src/agents/submission-digest.ts');
+  const now = turnJobs.runnerView(queued.id).job!.dispatchStartedAt!;
+  const early = {
+    executionId: crypto.randomUUID(), lastInputAt: now, attachBy: now + 10000, expiresAt: now + 9_600_000,
+    permit: 1 as const, digests: submissionDigests({ instructions: 'test', user: 'hi', tools: [],
+      signals: { harness: 'claude-code', model: runtimePlan.model, effort: null } }),
+  };
+  const { instanceId, turnJobId } = context;
+  const input = { instanceId, turnJobId, submissionId: await slackTurnSubmissionId(instanceId, turnJobId), early };
+  const start = () => authorizeEngineStart(stores, env, input);
+  assert.equal(start(), null);
+  assert.ok(turnJobs.assignRunner(turnJobId));
+  turnJobs.confirmRunner(turnJobId);
+  turnJobs.recordAttempt(turnJobId, 1);
+  const credentials = await import('../src/config/engine-credential.ts');
+  const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
+  const installationId = 'deployment_' + 'x'.repeat(32);
+  stores.settings.setSetting('slack.gateway.deploymentIdentity.v1', JSON.stringify({ version: 1, deploymentId: installationId }));
+  const sealed = await credentials.sealEngineCredential(generateCredentialKeyring('fixture'),
+    { membershipId: actorMembershipId, installationId, engine: 'claude-code' }, 'fabricated');
+  stores.settings.replaceEncryptedCredentialRevision({ ...sealed, key: credentials.CLAUDE_CREDENTIAL_PREFIX + actorMembershipId, expectedRevision: null });
+  let owner: string | undefined;
+  assert.ok(authorizeEngineStart(stores, env, input, payer => { owner = payer; }));
+  assert.ok(owner === actorMembershipId, 'early authorization resolves the Claude creator');
+  const source = await import('../src/config/engine-source.ts');
+  const result = source.authorizeEarlySource(stores, env, input);
+  assert.ok(result && 'member' in result && result.member.contextId === sealed.contextId);
+  const stored = JSON.stringify(turnJobs.runnerView(turnJobId));
+  for (const value of [sealed.contextId, sealed.revision, sealed.envelope.ciphertext]) assert.ok(!stored.includes(value));
+});
