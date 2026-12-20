@@ -4,7 +4,7 @@ import { deploymentRoute } from '../slack/turn-payer.ts';
 import { validAgentCredentialIncarnation } from './connection-credential-binding.ts';
 import type { ConfigStoreLogic } from './store.ts';
 import { UnknownAgentError } from './errors.ts';
-import { knownEngine, validPin, decodeFunding, type Store, type Choice, type AgentFunding } from './agent-funding-read.ts';
+import { boundPayerEnv, knownEngine, validPin, decodeFunding, type Store, type Choice, type AgentFunding } from './agent-funding-read.ts';
 export type { AgentFunding, FundingEngine } from './agent-funding-read.ts';
 
 export function readAgentFunding({ db }: Store, agentId: string, creator?: string,
@@ -56,7 +56,7 @@ export function writeAgentFunding(store: ConfigStoreLogic, change: AgentFundingC
         agent.creator_membership_id !== actorMembershipId) {
       return { outcome: 'refused', reason: 'forbidden' };
     }
-    const env = engineEnv(db);
+    const env = engineEnv(db) ?? boundPayerEnv() ?? process.env;
     if (!engineEnrolled(env, { agentId, ownerMembershipId: actorMembershipId })) {
       return { outcome: 'refused', reason: 'forbidden' };
     }

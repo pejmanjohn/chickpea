@@ -551,3 +551,10 @@ for (const stored of [false, true]) test('standalone Slack and occurrence author
   const expected = stored ? { kind: 'installation', installationId } : 'allowed';
   assert.deepEqual([await engineAuthorityVia(stub, f.slack), await occurrence.check()], [expected, expected]);
 });
+
+test('enrollment requires an environment even when tenancy is undeclared', () => {
+  assert.equal(enrollment.engineEnrolled(undefined), false);
+  assert.equal(enrollment.engineEnrolled({}), true);
+  assert.equal(enrollment.engineEnrolled({ CHICKPEA_TENANCY: 'standalone' }), true);
+  assert.equal(enrollment.engineEnrolled(many), false);
+});

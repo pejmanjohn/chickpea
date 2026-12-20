@@ -215,6 +215,7 @@ export function companionEnrollment(tenancy: string | undefined, installationId?
 }
 
 export function engineEnrolled(env: PlatformEnv | undefined, subject: Partial<EngineRoute> = {}) {
+  if (!env) return false;
   const enrollment = engineEnrollment(env);
   return !enrollment || enrollment.routes.some(route =>
     (subject.agentId === undefined || subject.agentId === route.agentId) &&
