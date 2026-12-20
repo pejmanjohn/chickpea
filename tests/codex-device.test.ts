@@ -472,7 +472,8 @@ for (const stage of ['code', 'poll', 'exchange'] as const) {
     if (a) await finish(a, 502);
     else await request('POST', 502, start);
     assert.equal(calls.length, ['code', 'poll', 'exchange'].indexOf(stage) + 1);
-    assert.deepEqual(await request('GET', 200), stage === 'poll' ? { ...empty, version: a.version, pending: true } : empty);
+    // A terminal answer at any stage leaves nothing pending.
+    assert.deepEqual(await request('GET', 200), empty);
   });
 }
 

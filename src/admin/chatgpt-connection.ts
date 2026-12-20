@@ -142,10 +142,11 @@ export async function chatgptConnection(c: Context, principal: AuthPrincipal | u
     const elected = await execute(env, { kind: 'poll', actor, checked });
     if (!('proceed' in elected)) return respond(elected);
     const { nextPollAt } = elected;
-    const grant = await pollDevice(send, nextPollAt, fields.deviceAuthId, fields.userCode).catch(error => {
-      if (error instanceof AuthorizationFailed) throw error;
-      // A transport failure can wait for the next scheduled browser poll.
-      return undefined;
+    const grant = await pollDevice(send, nextPollAt, fields.deviceAuthId, fields.userCode).catch(async error => {
+      // A transport failure can wait for the next scheduled browser poll. A terminal answer ends the attempt.
+      if (!(error instanceof AuthorizationFailed)) return undefined;
+      await cancel();
+      throw error;
     });
     if (!grant) return respond(await execute(env, { kind: 'wait', actor, checked, nextPollAt }));
     const allowed = await execute(env, { kind: 'exchange', actor, checked, nextPollAt });
