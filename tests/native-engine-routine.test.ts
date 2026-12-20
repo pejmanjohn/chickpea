@@ -42,6 +42,7 @@ const cases = [
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
   'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
   'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor', 'edited at prepare',
+  'payer lost at prepare', 'payer lost at prepare Codex',
 ] as const;
 
 for (const scenario of cases) {
@@ -128,6 +129,9 @@ for (const scenario of cases) {
           if (hosted && request.kind === 'engine_prepare') activateBundledModelCatalog();
           if (scenario === 'edited at prepare' && request.kind === 'engine_prepare') {
             change();
+          }
+          if (scenario.startsWith('payer lost at prepare') && request.kind === 'engine_prepare') {
+            lane.db.run('UPDATE config_agent_funding SET owner_membership_id = ? WHERE agent_id = ?', lane.member.membership.id, AGENT);
           }
           if (scenario === 'old state') return { ok: true, value: undefined };
           if (request.kind === 'engine_execution') return { ok: true, value: executionReply(state.routines, scenario === 'old lookup'
@@ -351,7 +355,7 @@ for (const scenario of cases) {
         assert.ok(!events.includes('dispatch'));
         return;
       }
-      if (scenario === 'old Agent' || scenario === 'old state') {
+      if (scenario === 'old Agent' || scenario === 'old state' || scenario.startsWith('payer lost at prepare')) {
         assert.ok(events.includes(scenario === 'old Agent' ? 'capability' : 'engine_prepare'));
         assert.ok(!events.includes('dispatch'));
         assert.equal(seen.spends, 0);

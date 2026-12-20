@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { checkEngineAuthority } from '../src/config/engine-authority.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 import { START } from './helpers/agent-recipe-setup.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 
@@ -112,13 +113,51 @@ test('winning prepare owns one private job through reattachment and bounds it by
 });
 
 for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' recreating the same Agent id with the same payer and pin cannot authorize the deleted Agent’s job', async t => {
+    const { stores, slack, env, agent, account, payer, db, plan, config, subject } = await fixture(t, true, engine);
+    assert.equal(checkEngineAuthority(stores, slack, env), 'allowed');
+    // End the occurrence so the replacement can enroll while the Slack job is still staged.
+    db.run("UPDATE routine_runs SET status = 'failed', finished_at = started_at WHERE id = ?", subject.occurrenceId);
+    stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
+    assert.ok(stores.config.deleteAgent(agent.id));
+    stores.config.createAgent({ id: agent.id, name: 'Replacement', instructions: 'Read.', enabled: true,
+      creatorMembershipId: payer, lifecycle: 'active', model: plan.model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
+    await enroll(config, agent.id, plan.model, engine);
+    const funding = stores.config.turnFunding(agent.id);
+    assert.ok(funding.kind === 'engine');
+    assert.equal(funding.agentRevision, plan.configurationRevision?.agent);
+    assert.notEqual(stores.config.getAgent(agent.id).credentialIncarnation, agent.credentialIncarnation);
+    assert.equal(checkEngineAuthority(stores, slack, env), 'agent_changed');
+  });
+
+  test(engine + ' the staged turn, plan and payer each reject substitution of another active requester', async t => {
+    const { stores, env, slack, payer } = await fixture(t, true, engine);
+    const { resolution } = stores.identity.provisionSlackMember({ slackTeamId: slack.workspaceId, slackUserId: 'U23456789' });
+    const other = resolution.membership.id;
+    assert.equal(resolution.membership.status, 'active');
+    assert.notEqual(other, payer);
+    const request = { ...slack, actorMembershipId: other };
+    const view = stores.turnJobs.runnerView(slack.turnJobId);
+    const job = view.job!;
+    t.mock.method(stores.turnJobs, 'runnerView', () => view);
+    const check = () => checkEngineAuthority(stores, request, env);
+    assert.equal(check(), 'not_staged');
+    job.turn.actorMembershipId = other;
+    assert.equal(check(), 'not_staged');
+    job.turn.actorMembershipId = payer;
+    job.runtimePlan!.actorMembershipId = other;
+    assert.equal(check(), 'not_staged');
+    job.turn.actorMembershipId = other;
+    assert.equal(check(), 'agent_changed');
+  });
+
   for (const change of ['clear', 'repin', 'owner', 'incarnation', 'route', 'inactive', 'delete'] as const) {
     test(engine + ' — a teammate edit preserves both frozen plans until the payer changes — ' + change, async t => {
       const { agent, db, stores, subject, env, slack, payer, account } = await fixture(t, true, engine);
       stores.config.updateAgent(agent.id, {}, agent.revision, { kind: 'member', membershipId: 'other' });
       const decide = () => [slack, subject].map(input => checkEngineAuthority(stores, input, env));
       assert.deepEqual(decide(), ['allowed', 'allowed']);
-      for (const wrong of [{ actorMembershipId: 'other' }, { workspaceId: 'other' }, { agentId: 'other' }]) {
+      for (const wrong of [{ workspaceId: 'other' }, { agentId: 'other' }]) {
         assert.notEqual(checkEngineAuthority(stores, { ...slack, ...wrong }, env), 'allowed');
       }
       switch (change) {

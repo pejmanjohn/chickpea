@@ -14,7 +14,7 @@ import { Hono } from 'hono';
 
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { compileMcpConnections } from '../src/agents/runtime-plan.ts';
-import { SlackHarnessTurn, slackHarnessPrompt, slackMemoryCurrent } from '../src/agents/slack-harness.ts';
+import { SlackHarnessTurn, slackHarnessPrompt } from '../src/agents/slack-harness.ts';
 import { slackHarnessStream } from '../src/agents/slack-harness-stream.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { readStagedSlackTurnInput } from '../src/agents/turn-input.ts';
@@ -147,7 +147,8 @@ async function provision(lane) {
   }, 'system');
 }
 
-async function authorize(lane, observation, saved) {
+async function authorize(lane, observation, phase) {
+  assert.equal(typeof phase, 'string');
   const { target, instanceId, submissionId } = observation;
   const { config, slackState } = lane.stores;
   const live = await slackState.matchFlueObservation(instanceId, submissionId);
@@ -156,8 +157,7 @@ async function authorize(lane, observation, saved) {
   const plan = staged.runtimePlan;
   const agent = await config.getAgent(AGENT);
   if (plan.conversation.workspaceId !== TEAM || plan.agentId !== AGENT || !agent.enabled || agent.lifecycle !== 'active' ||
-      agent.revision !== plan.configurationRevision.agent || !plan.actorMembershipId ||
-      !slackMemoryCurrent(plan.memoryEpoch, await lane.stores.memory.getAgentMemory(AGENT), saved) ||
+      !plan.actorMembershipId ||
       !await isActiveConnectionActor({ identity: lane.stores.identity, workspaceId: TEAM,
         actorMembershipId: plan.actorMembershipId })) return false;
   const accounts = await resolveEffectiveConnectionAccounts({
@@ -449,7 +449,7 @@ async function scenario(lane, mount, orders) {
         turnJobId: observation.target.turnJobId,
         freshFileCheck: route.harness === 'codex',
         tools: full ? 'mounted' : grants.map(() => ({ name: ORDER_READ, alias: NATIVE_READ })),
-        authorize: (saved) => authorize(lane, observation, saved),
+        authorize: (phase) => authorize(lane, observation, phase),
         open: (expiresAt, reason) => openWorker(mount, observation, route, expiresAt, reason),
       });
     }

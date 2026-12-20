@@ -102,16 +102,37 @@ async function edit(f: Awaited<ReturnType<typeof setup>>) {
   { kind: 'member', membershipId: ADMIN });
 }
 
-test('an accepted teammate edit preserves sibling claims and does not authorize a manual replay', async t => {
+test('a teammate edit preserves sibling claims but cannot dispatch on the old binding or authorize a manual replay', async t => {
   const f = await setup(t);
   await f.add('routine_sibling');
   await enroll(f.config, AGENT);
   const first = await f.run();
   assert.ok(first.effect === 'run_queued');
+  await f.routines.transitionRun({ occurrenceId: first.runId, from: ['queued'], to: 'cancelled', at: START });
   await edit(f);
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
   const due = (await f.routines.claimDueSchedules({ ...f.due, limit: 2 })).runs;
   assert.ok(due.some(run => run.routineId === 'routine_sibling'));
+  const edited = due.find(run => run.routineId === f.routine.id);
+  assert.equal(edited?.status, 'queued');
+  const occurrenceId = edited.id;
+  const { attempt, attemptId } = await f.routines.startAdmissionAttempt({
+    occurrenceId, owner: 'timer', invokeStartedAt: f.due.now, leaseUntil: f.due.now + 5000,
+  });
+  const ref = (await f.config.getAgentScheduleReference(edited.routineId))!;
+  assert.throws(() => f.routineLogic.prepareAgentDispatch({
+    occurrenceId, attempt, startedAt: f.due.now, resolvedAccessHash: 'a'.repeat(64), resolvedAgentId: AGENT,
+    resolvedAuthorityReceiptId: ref.authorityReceiptId, resolvedRunsAsMembershipId: CREATOR,
+    model: 'anthropic/claude-sonnet-4-6', traceId: occurrenceId,
+    envelope: { schemaVersion: 2, attemptId, instanceId: 'instance_edited', idempotencyKey: attemptId,
+      initialData: { runtimePlan: { runtimeModelRoute: { source: 'native_engine' } } },
+      message: { kind: 'signal', type: 'schedule', body: 'Revised task.', attributes: {
+        routineId: edited.routineId, occurrenceId, workspaceId: ref.workspaceId, conversationId: ref.channelId,
+        destinationKind: 'channel', ownerAgentId: AGENT, ownerMembershipId: CREATOR, threadTs: '',
+        triggerSource: 'schedule', scheduledFor: String(f.due.now),
+      } } },
+  }, true), { code: 'routine_action_unavailable' });
+  assert.equal((await f.routines.getRun(occurrenceId))?.status, 'admitting');
   await assert.rejects(f.run(ADMIN), /not available/);
   await edit(f);
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine', 'the replay is not an edit');
