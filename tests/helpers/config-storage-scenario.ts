@@ -26,7 +26,7 @@ import type {
 import type { GatewayWorkspaceBinding } from '../../src/slack/gateway/protocol.ts';
 import type { StateDb } from '../../src/state/state-db.ts';
 
-export interface ConfigStorageStores { config: ConfigStoreLogic; settings: SettingsStoreLogic }
+export interface ConfigStorageStores { memberConnections: boolean; config: ConfigStoreLogic; settings: SettingsStoreLogic }
 /** Opens one source tree's config and settings stores over a database. Each call constructs new store instances, so the config store's start-time installs run again (as on a Worker restart). */
 export type ConfigStorageKit = (db: StateDb) => ConfigStorageStores;
 
@@ -1458,6 +1458,15 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
     settings.setSetting(key, JSON.stringify({ synthetic: key }));
   }
   for (const [key, value] of CUSTOM_SIGN_IN_RECORDS) settings.setSetting(key, value);
+  if (stores.memberConnections) {
+    const generation = '73398570-352a-42e5-bbf6-9d155254b28e';
+    settings.setSetting('engine_subscription_state.codex.' + OWNER, JSON.stringify({
+      version: 1,
+      active: { generation, revision: 'ebf8d654-d49f-4116-b289-036cc2f1ff25', expiresAt: SCENARIO_NOW + DAY },
+      pending: { attempt: 'f917196b-beac-48d8-a984-b959813c8668', baseG: generation, deadline: SCENARIO_NOW + 900000,
+        interval: 5000, nextPollAt: SCENARIO_NOW + 5000 },
+    }));
+  }
   writeBrowser(stores);
   // An Owner chose that each new Agent is its own Slack app.
   settings.setSetting('slack.agent_apps.v1', JSON.stringify({ mode: 'own_app', changedBy: 'U0SCENARIOOWN', changedAt: SCENARIO_NOW }));

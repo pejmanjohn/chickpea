@@ -1,5 +1,5 @@
 {
-  "scenario": "9d2087948fe0888216255743b4296a330047eb63a0abe2a59ad36f2f0f16f010",
+  "scenario": "f7282ea98fd362f033c7f8f5ae5cca03992faae1b16a1ebadac9b6806c7e6b6e",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -56,6 +56,7 @@
     "settings": {
       "browser.*": 2,
       "connector.*": 3,
+      "engine_subscription_state.*": 1,
       "mcp.*": 4,
       "slack.agent_apps.v1": 1,
       "slack.gateway.binding.v1": 1,
@@ -64,7 +65,7 @@
       "website_login_state.*": 1
     },
     "credentialPurposes": {
-      "engine_subscription": 3
+      "engine_subscription": 4
     }
   },
   "view": {
@@ -1472,6 +1473,9 @@
         "\"connector.connection_scenario_ledger.account.oauth.tokens\"": "{\"accessToken\":\"synthetic-ledger-access\",\"clientBinding\":\"kqB-3zy9BcSnnulzjgAN-QTXQKeg4qf7r0MGGc8KMok\",\"clientKind\":\"registered\",\"expiresIn\":3600,\"grant\":\"authorization_code\",\"issuer\":\"https://login.ledger.example.com/\",\"oauthAttemptId\":\"3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c\",\"obtainedAt\":1792083000000,\"provider\":\"custom\",\"refreshToken\":\"synthetic-ledger-refresh\",\"scope\":\"ledger.read offline_access\",\"tokenEndpoint\":\"https://login.ledger.example.com/oauth/token\",\"tokenType\":\"Bearer\"}",
         "\"connector.connection_scenario_shipping.account.oauth.client\"": "{\"clientInformation\":{\"client_id\":\"shipping-m2m\",\"client_secret\":\"synthetic-shipping-secret\",\"token_endpoint_auth_method\":\"client_secret_post\"},\"kind\":\"registered\",\"tokenEndpointHost\":\"auth.shipping-id.example.net\"}",
         "\"connector.connection_scenario_shipping.account.oauth.tokens\"": "{\"accessToken\":\"synthetic-shipping-access\",\"clientBinding\":\"pEagJdruqOaeRb_wPIJn0AkHQb33oDEiCdCgnRF92ao\",\"clientKind\":\"registered\",\"expiresIn\":86400,\"grant\":\"client_credentials\",\"oauthAttemptId\":\"4d9f3a2b-0c5e-4f8a-9b7d-2e3f4a5b6c7d\",\"obtainedAt\":1792083000000,\"provider\":\"custom\",\"tokenEndpoint\":\"https://auth.shipping-id.example.net/oauth/token\",\"tokenType\":\"Bearer\"}"
+      },
+      "engine_subscription_state.*": {
+        "\"engine_subscription_state.codex.membership_scenario_owner\"": "{\"active\":{\"expiresAt\":1792170000000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\"},\"pending\":{\"attempt\":\"f917196b-beac-48d8-a984-b959813c8668\",\"baseG\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"deadline\":1792084500000,\"interval\":5000,\"nextPollAt\":1792083605000},\"version\":1}"
       },
       "mcp.*": {
         "\"mcp.agent_scenario_researcher.credential.connection_<generated>.bearer\"": "{\"synthetic\":\"mcp.agent_scenario_researcher.credential.connection_<generated>.bearer\"}",

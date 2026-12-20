@@ -1,3 +1,4 @@
+import { CLAUDE_CREDENTIAL_PREFIX, CODEX_STATE_PREFIX, codexKeys } from './engine-credential-keys.ts';
 import { engineEnv } from './installation-admission.ts';
 import { isQaTarget } from './qa-targets.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
@@ -38,8 +39,9 @@ function codexAvailable(db: Store['db'], owner: string) {
   if (engineEnv(db)) return true;
   if (!codexOperatorEnabled(boundPayerEnv())) return false;
   try {
-    return !db.get('SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)',
-      'engine_subscription.codex.' + owner, 'engine_subscription.codex-refresh.' + owner, 'engine_subscription.codex-pending.' + owner);
+    // A start reserves the owner before the issuer returns the first seal.
+    return !db.get(`SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)
+      UNION ALL SELECT 1 FROM app_settings WHERE key = ? LIMIT 1`, ...codexKeys(owner), CODEX_STATE_PREFIX + owner);
   } catch {
     return false;
   }
@@ -48,7 +50,7 @@ function codexAvailable(db: Store['db'], owner: string) {
 function connected(db: Store['db'], owner: string) {
   if (operatorPays(engineEnv(db))) return true;
   return !!db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_encrypted_credential_revisions'") &&
-    !!db.get('SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key = ?', 'engine_subscription.claude-code.' + owner);
+    !!db.get('SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key = ?', CLAUDE_CREDENTIAL_PREFIX + owner);
 }
 
 export type FundingEngine = NativeEngineId;

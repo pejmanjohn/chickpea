@@ -1,3 +1,4 @@
+import { CLAUDE_CREDENTIAL_PREFIX } from './engine-credential-keys.ts';
 import { engineEnrolled, engineEnv } from './installation-admission.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { membershipAccessIsActive } from '../identity/access.ts';
@@ -11,7 +12,7 @@ import { requireInstallationScope } from './installation-scope.ts';
 import type { EncryptedCredentialRevision, SettingsStoreLogic } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
-export const CLAUDE_CREDENTIAL_PREFIX = 'engine_subscription.claude-code.';
+export { CLAUDE_CREDENTIAL_PREFIX, CODEX_CREDENTIAL_PREFIX, CODEX_REFRESH_PREFIX, CODEX_PENDING_PREFIX } from './engine-credential-keys.ts';
 
 export interface EngineCredentialScope {
   installationId: string;

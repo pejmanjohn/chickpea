@@ -874,6 +874,7 @@ function exportedRow(
       typeof row.credential_key === 'string' && row.credential_key.startsWith('engine_subscription.')) return undefined;
   if (table === 'app_settings' && typeof row.key === 'string') {
     const key = row.key;
+    if (key.startsWith('engine_subscription_state.')) return undefined;
     if (OPERATIONAL_SETTINGS.some((pattern) => pattern.test(key))) return undefined;
     // A retired setting is not the installation's configuration any more.
     if (RETIRED_SETTING_KEYS.has(key)) return undefined;

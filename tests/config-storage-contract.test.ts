@@ -121,6 +121,9 @@ test('a member connection beside the previous release fixture leaves its readbac
   const db = releaseDatabase();
   try {
     const { settings } = kit(db);
+    const stateKey = 'engine_subscription_state.codex.member_test';
+    assert.equal(settings.getSetting(stateKey), undefined);
+    assert.equal(contract.settings['engine_subscription_state.*'], 1);
     const keyring = generateCredentialKeyring();
     // Freeze v1 independently of the writer. No envelope or key goes into the fixtures.
     const contextId = '73398570-352a-42e5-bbf6-9d155254b28e';
@@ -131,11 +134,27 @@ test('a member connection beside the previous release fixture leaves its readbac
     }, { token: 'fabricated' });
     const key = 'engine_subscription.claude-code.member_test';
     assert.ok(settings.replaceEncryptedCredentialRevision({ key, expectedRevision: null, revision, contextId, envelope }));
+    const expiresAt = '1900000000000';
+    const active = { generation: contextId, revision, expiresAt: Number(expiresAt) };
+    const record = JSON.stringify({ version: 1, active });
+    settings.setSetting(stateKey, record);
+    for (const appId of ['codex', 'codex-refresh']) {
+      const credential = 'engine_subscription.' + appId + '.member_test';
+      assert.equal(settings.getEncryptedCredentialRevision(credential), undefined);
+      const sealed = await encryptSlackSecretEnvelope(keyring, {
+        purpose: 'engine_subscription', deploymentId: contextId, identityClass: 'workspace_installation',
+        identityId: 'install_test', appId, teamId: 'member_test', revision,
+      }, { [appId === 'codex' ? 'accessToken' : 'refreshToken']: 'fabricated', accountId: 'example', expiresAt });
+      assert.ok(settings.replaceEncryptedCredentialRevision({
+        key: credential, expectedRevision: null, revision, contextId, envelope: sealed,
+      }));
+    }
     const readback = maskedJson(await atScenarioClock(() => readConfigStorageScenario(kit, db)));
     assert.deepEqual(readbackLosses(release.readback, readback), []);
+    assert.equal(settings.getSetting(stateKey), record);
     assert.equal(settings.getSetting(key), undefined);
     assert.equal(settings.getEncryptedCredentialRevision(key)?.revision, revision);
-    assert.equal(contract.credentialPurposes.engine_subscription, 3);
+    assert.equal(contract.credentialPurposes.engine_subscription, 4);
   } finally {
     db.close();
   }

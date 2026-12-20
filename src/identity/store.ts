@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { retireWebConversationsOf } from '../web-chat/retire.ts';
+import { CLAUDE_CREDENTIAL_PREFIX, CODEX_STATE_PREFIX, codexKeys } from '../config/engine-credential-keys.ts';
 import { AuditStoreLogic } from '../audit/store.ts';
 import { safeSetupDestination, safeSlackOidcDestination } from '../auth/setup-handoff.ts';
 import { WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
@@ -2159,6 +2160,8 @@ export class IdentityStoreLogic {
             resolution.binding.betterAuthMembershipId !== input.betterAuthMembershipId) {
           throw identityError('external_identity_conflict', 'Slack identity is already bound.');
         }
+        // A build predating member subscriptions may have left rows behind.
+        this.clearMemberSubscriptions(resolution.membership.id);
         this.db.run(
           `UPDATE identity_memberships SET role = 'admin', status = 'active', updated_at = ?
            WHERE membership_id = ? AND status = 'removed'`,
@@ -2513,6 +2516,13 @@ export class IdentityStoreLogic {
     return row ? membershipFromRow(row) : undefined;
   }
 
+  private clearMemberSubscriptions(id: string) {
+    if (!this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_encrypted_credential_revisions'")) return;
+    this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?, ?)',
+      CLAUDE_CREDENTIAL_PREFIX + id, ...codexKeys(id));
+    this.db.run('DELETE FROM app_settings WHERE key = ?', CODEX_STATE_PREFIX + id);
+  }
+
   updateMembershipAuthority(
     input: UpdateMembershipAuthorityInput,
   ): MembershipAuthorityMutationResult {
@@ -2605,10 +2615,8 @@ export class IdentityStoreLogic {
         }
       }
 
-      if ((status === 'removed' || (systemDeactivation && status === 'suspended')) &&
-          this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_encrypted_credential_revisions'")) {
-        this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?',
-          'engine_subscription.claude-code.' + current.id);
+      if (status === 'removed' || current.status === 'removed' || (systemDeactivation && status === 'suspended')) {
+        this.clearMemberSubscriptions(current.id);
       }
 
       const revokedPersonalTokenCount = changed ? this.db.run(

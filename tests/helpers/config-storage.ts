@@ -82,6 +82,7 @@ const EMPTY_SEED = { agents: [] };
 
 /** One source tree's stores, loaded from that tree: the current one in tests, a release checkout when its fixture is written. */
 export async function storesOf(root: string): Promise<{ kit: ConfigStorageKit; open: () => StateDb & { close(): void } }> {
+  const memberConnections = !!readContract(root).settings['engine_subscription_state.*'];
   const load = (path: string) => import(pathToFileURL(join(root, path)).href);
   const [{ ConfigStoreLogic }, { SettingsStoreLogic }, routines, { openStateDb }] = await Promise.all([
     load('src/config/store.ts'), load('src/config/settings-store.ts'),
@@ -89,6 +90,7 @@ export async function storesOf(root: string): Promise<{ kit: ConfigStorageKit; o
   ]);
   return {
     kit: (db) => ({
+      memberConnections,
       settings: new SettingsStoreLogic(db),
       // v0.1.37's config store takes (db, seed); later ones take (db, agentRoutines, seed).
       config: routines.agentRoutineDeletion
