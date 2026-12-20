@@ -260,7 +260,8 @@ async function respond() {
     return answer('The page describes apples.\nThere are several varieties.');
   }
   if (mode === 'reference') {
-    const prior = report.stdin.split('</prior_work>')[0];
+    const block = report.stdin.match(/^[^\n]*\n<prior_work>\n(.*)\n<\/prior_work>/);
+    const prior = block ? JSON.parse(block[1]).flatMap(item => item.calls?.map(call => call.output) ?? []).reverse().join('\n') : '';
     return answer(/reference=([a-f0-9-]+)/.exec(prior)?.[1] ?? 'UNKNOWN');
   }
   if (mode === 'script' || mode === 'picture-script') {

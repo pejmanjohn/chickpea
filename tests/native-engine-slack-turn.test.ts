@@ -1200,6 +1200,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           ], 'the inspection is withheld and the save keeps its receipt');
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'I saved the new hours.']]);
           assert.deepEqual(await lane.stores.memory.getAgentMemory(AGENT), { agentId: AGENT, body, revision: 2 });
+          const next = await say({ user: OWNER, thread: turn.root, text: 'When does the warehouse open?', mode: 'plain-text' });
+          const replay = next.launches[0]!.report().stdin;
+          assert.ok(replay.includes('inspect_memory') && replay.includes('update_agent_memory'));
+          assert.ok(replay.includes(body) && !replay.includes(previous));
         });
 
         await t.test('activating agent-authoring adds the change tools before the next request in the same launch', async () => {
@@ -1351,6 +1355,77 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             }
           });
         }
+
+        for (const engine of ['claude-code', 'codex'] as const) {
+          await t.test(engine + ' recalls a hidden result across both funding switches and a speaker change', async () => {
+            const { config } = lane.stores;
+            const fund = async () => {
+              if (engine === 'codex') {
+                await enroll(config, AGENT, 'openai/gpt-6.1-terra', 'codex');
+                laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+              } else await enroll(config, AGENT, AGENT_MODEL);
+            };
+            const actorMembershipId = lane.owner.membership.id;
+            const reference = randomUUID();
+            const secondReference = randomUUID();
+            try {
+              await fund();
+              orders.answers.push('reference=' + reference);
+              const first = await say({ user: OWNER, text: 'Summarize this page.', mode: 'page' });
+              const agent = await config.getAgent(AGENT);
+              const old = await config.getAgentFunding(AGENT, actorMembershipId);
+              assert.equal((await config.changeAgentFunding({ agentId: AGENT, actorMembershipId,
+                expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
+              const thread = first.root;
+              pi.script.push(() => [{ type: 'text', text: /reference=([a-f0-9-]+)/.exec(JSON.stringify(pi.replies.at(-1)))?.[1] ?? 'UNKNOWN' }]);
+              const ordinary = await say({ user: OWNER, thread, text: 'Which reference?' });
+              assert.deepEqual(ordinary.finals, [[PUBLIC_CHANNEL, thread, reference]]);
+              pi.script.push(
+                () => [{ type: 'toolCall', id: 'call_pi_page', name: READ, arguments: { order: '43' } }],
+                () => [{ type: 'text', text: 'The next page describes pears.' }],
+              );
+              orders.answers.push('reference=' + secondReference);
+              const member = await say({ user: MEMBER, thread, text: 'Read the next page and summarize it.' });
+              assert.deepEqual(member.reads, [MCP_TOOLS.read]);
+              assert.equal(member.instance, first.instance);
+              await fund();
+              const next = await say({ user: OWNER, thread, text: 'What is the next reference?', mode: 'reference' });
+              assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, thread, secondReference]]);
+              assert.deepEqual(next.reads, []);
+              const launch = next.launches[0]!;
+              const input = engine === 'codex' ? JSON.stringify(launch.frames()) : launch.report().stdin;
+              for (const token of [reference, secondReference, MEMBER, OWNER, 'personal connected accounts']) assert.ok(input.includes(token), token);
+            } finally {
+              setVariable(true);
+              resolutions = pi.requests.length = pi.script.length = 0;
+              await enroll(config, AGENT, AGENT_MODEL);
+            }
+          });
+        }
+
+        await t.test('a previous daemon or relay gets the full bounded prompt and no private transcript', async () => {
+          const seen = standIn.seen;
+          const reference = randomUUID();
+          orders.answers.push('reference=' + reference);
+          const first = await say({ user: OWNER, text: 'Summarize this page.', mode: 'page' });
+          const visible = 'Summarize this page.';
+          lane.slack.configure({ slack: { repliesPages: [{ messages: [
+            { user: OWNER, ts: first.root, thread_ts: first.root, text: visible },
+          ] }] } });
+          try {
+            for (const peer of ['daemon', 'relay', 'current']) {
+              seen.oldDaemon = peer === 'daemon';
+              seen.oldRelay = peer === 'relay';
+              const next = await say({ user: OWNER, thread: first.root, text: 'Check again?', mode: 'reference' });
+              assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, first.root, peer === 'current' ? reference : 'UNKNOWN']]);
+              assert.equal(next.launches[0]!.report().stdin.split('</prior_work>').at(-1)!.includes(visible), peer !== 'current');
+              assert.equal(next.launches[0]!.report().stdin.includes(reference), peer === 'current');
+            }
+          } finally {
+            seen.oldDaemon = seen.oldRelay = false;
+            lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
+          }
+        });
 
         resolutions = 0;
         const ordinary = pi.replies.length;

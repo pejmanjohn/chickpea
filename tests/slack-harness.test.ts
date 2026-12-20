@@ -40,13 +40,14 @@ function harness(
   reserved?: RegExp,
   fileCheckMode: boolean | 'workspace' = false,
   host = false,
+  history = false,
 ) {
   const sent: LinkRequest['command'][] = [];
   const reasons: (string | undefined)[] = [];
   const restores: (readonly CompletedSlackTool[])[] = [];
   const checks: (RestoredFileCheck | undefined)[] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId, tools, authorize, freshFileCheck: fileCheckMode === true, exportOnlyRepair: fileCheckMode === 'workspace',
+    turnJobId, tools, authorize, history, freshFileCheck: fileCheckMode === true, exportOnlyRepair: fileCheckMode === 'workspace',
     hostRelease: () => host && { holdChars: 120 }, ...(reserved ? { reserved } : {}),
     open(expiresAt, reason) {
       reasons.push(reason);
@@ -405,17 +406,21 @@ test('a worker cannot invoke a tool absent from the selected set', async () => {
 const withheld = "This call completed earlier in this turn and must not be repeated (arguments and output withheld because the Agent's memory was replaced).";
 const failed = "This call failed earlier in this turn and must not be repeated (arguments and output withheld because the Agent's memory was replaced).";
 
-async function replacingSave(posts: number) {
+async function replacingSave(posts: number, prior: Message[] = []) {
   const previous = 'Private old memory.';
   const block = promptMemoryText(agentMemoryPromptBlock(previous)!).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const names = ['post_message', 'inspect_memory', 'update_agent_memory'];
   const messages: Message[] = [
+    ...prior,
     { role: 'system', timestamp: 0, content: 'Answer in Slack.', toolsAdded: names.map((name) => ({ ...tool, name })) },
     request(block),
   ];
   const progress: LinkProgress[] = [];
   const current = { agentId: 'a', revision: 0, body: previous };
-  const setup = harness(progress, async phase => { assert.equal(typeof phase, 'string'); return true; }, undefined, 'mounted');
+  const setup = harness(progress, async phase => {
+    assert.equal(typeof phase, 'string');
+    return true;
+  }, undefined, 'mounted', {}, undefined, false, false, !!prior.length);
   const step = () => setup.turn.step(messages, signal);
   const management = (value: unknown) => JSON.stringify(JSON.stringify({ ok: true, result: value }));
   const receipt = management({ operationId: 'op', status: 'completed', outcomes: [{
@@ -1223,4 +1228,41 @@ test('picture admission charges small originals exactly and reserves converted s
     assert.equal(sent.filter(c => 'images' in c).length, expected === 'attached' ? 9 : 8);
     await turn.close();
   }
+});
+
+test('a save drops the withdrawn prefix and keeps unaffected earlier work through file repair', async () => {
+  const { turn, sent, restores, answer, checkFiles } = await replacingSave(1, [
+    request('Old', 'old'), fauxAssistantMessage('Private old memory.'),
+    request('Recent', 'recent'), call(), result,
+  ]);
+  await answer();
+  await checkFiles();
+  const starts = sent.filter(command => command.kind === 'start');
+  assert.equal(starts.length, 3);
+  assert.match(JSON.stringify(starts[0]!.turn.history ?? {}), /Private old memory/);
+  for (const start of starts.slice(1)) {
+    assert.equal(start.turn.history?.omitted, 1);
+    assert.match(JSON.stringify(start.turn.history), /blue/);
+    assert.doesNotMatch(JSON.stringify(start), /Private old memory/);
+  }
+  assert.deepEqual(starts[1], starts[2]);
+  for (const calls of restores) assert.deepEqual(calls.map(c => c.callId), ['post0', 'inspect', 'save']);
+  await turn.close();
+});
+
+test('refreshing the catalog preserves prior calls separately from the new job', async () => {
+  const old = [request('Past order', 'old'), call(), result];
+  const { turn, sent, restores } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: 'orders' },
+    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Done.' },
+  ], undefined, undefined, 'mounted', {}, undefined, false, false, true);
+  await turn.step([...old, system, question], signal);
+  const update: Message = { role: 'system', timestamp: 1, content: '', toolsAdded: [{ ...tool, name: 'describe' }] };
+  await turn.step([...old, system, question, call(), result, update], signal);
+  const starts = sent.filter(command => command.kind === 'start');
+  assert.equal(starts.length, 2);
+  assert.match(JSON.stringify(starts[0]!.turn.history ?? {}), /blue/);
+  assert.deepEqual(starts[0]!.turn.history, starts[1]!.turn.history);
+  assert.deepEqual(restores.map(calls => calls.map(c => c.callId)), [['call']]);
+  await turn.close();
 });

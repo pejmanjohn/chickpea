@@ -105,7 +105,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
         return scriptedCall(0);
       case 'slack-reference': {
         const outputs = injected.filter(item => item.type === 'function_call_output').map(item => item.output);
-        return finish(/reference=([a-f0-9-]+)/.exec(outputs.join('\n'))?.[1] ?? 'UNKNOWN');
+        return finish(/reference=([a-f0-9-]+)/.exec(outputs.reverse().join('\n'))?.[1] ?? 'UNKNOWN');
       }
       case 'slack-page':
       case 'slack-tool': {
