@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
-import type { EngineRpc } from '../src/sandbox/native/engine-contract.ts';
+import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
+import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
+import type { EngineLinkCall, EngineRpc } from '../src/sandbox/native/engine-contract.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { availableOwner } from './fixtures/engine-storage.ts';
 import { reachable } from './helpers/import-graph.ts';
@@ -71,6 +73,40 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
   assert.equal((await https.fetch(new Request('https://api.anthropic.com/api/settings', { headers }))).status, 404);
   assert.deepEqual(opened, [owner]);
   assert.equal(tokenReads, 0);
+});
+
+test('a legacy companion sees a strict claim while a current companion persists the Claude budget', async t => {
+  const f = setup(t);
+  const owner = 'a'.repeat(64);
+  const ref = { ...turn, apiModel: 'claude-catalog-unknown' };
+  const job = { ...jobFor(), model: 'anthropic/' + ref.apiModel };
+  const strict = { ...startCommand.turn, effort: 'low' as const, maxOutputTokens: 64_000 };
+  const claim = { op: 'claim' as const, turn: ref, request: { job, command: {
+    kind: 'start' as const, turn: { ...strict, maxThinkingTokens: 2048 },
+  } } };
+  const legacy = { async engineLink(call: EngineLinkCall) {
+    assert.equal(call.op, 'claim');
+    assert.deepEqual(call.request.command.turn, strict);
+    return { ok: true as const };
+  } };
+  let target: Pick<EngineRpc, 'engineLink'> = legacy;
+  const env = {
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' }]),
+    ENGINE_OWNER: { getByName: () => availableOwner },
+    ENGINE: { idFromName: () => owner, get: () => target },
+  };
+  const send = () => connectEngine(env, engineSandboxId(turn.turnJobId)).engineLink(claim);
+  assert.ok((await send()).ok);
+  target = new NativeEngine({ id: owner, container: f.container.api, storage: f.storage,
+    exports: { EngineOutbound: () => ({}) } } as never, env as never);
+  assert.ok((await send()).ok);
+  assert.ok((await target.engineLink({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok);
+  const slot = await f.deps.store.read();
+  assert.equal(slot.phase, 'active');
+  assert.deepEqual(slot.grant.claude, { effort: 'low', maxOutputTokens: 64_000, maxThinkingTokens: 2048 });
+  assert.equal((await target.engineLink({ ...claim, request: { job, command: { kind: 'start', turn: strict } } })).ok, false,
+    'the same launch cannot lose the budget on retry');
 });
 
 test('cold boot sets the claimed idle timeout', async t => {

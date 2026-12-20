@@ -28,6 +28,7 @@ const reads = v.array(v.strictObject({ name, description: v.string(), inputSchem
 const projection = v.strictObject({
   instructions: v.string(), message: v.string(), effort: v.exactOptional(v.picklist(MODEL_EFFORTS)),
   maxOutputTokens: v.exactOptional(v.pipe(positive, v.maxValue(ENGINE_MAX_OUTPUT_TOKENS))),
+  maxThinkingTokens: v.exactOptional(v.pipe(positive, v.maxValue(ENGINE_MAX_OUTPUT_TOKENS))),
   exactReadHistory: v.exactOptional(v.literal(true)), history: v.exactOptional(threadHistory), reads,
 });
 const permit = v.strictObject({ kind: v.literal('permit'), seq: positive, streamAnswer: v.exactOptional(v.literal(true)) });

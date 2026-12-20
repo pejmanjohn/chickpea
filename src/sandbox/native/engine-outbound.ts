@@ -253,14 +253,25 @@ function checkedMessagesBody(bytes: Uint8Array, bound: Arrival['claude']): { mod
   if (Array.isArray(tools) && !tools.every(isRecord)) return 'body_shape';
   if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return 'body_shape';
   if (bound) {
+    const cap = bound.maxThinkingTokens;
     // With mid-conversation effort markers the top-level value stays fixed for caching.
+    // Budget models can ignore those markers, so check their top-level value too.
     let effort = isRecord(parsed.output_config) ? parsed.output_config.effort : undefined;
+    if (cap !== undefined && effort !== undefined && effort !== bound.effort) return 'body_shape';
     if (Array.isArray(parsed.messages)) for (const message of parsed.messages) {
       if (isRecord(message) && message.role === 'system' && isRecord(message.output_config) && 'effort' in message.output_config) {
         effort = message.output_config.effort;
       }
     }
-    if (effort !== bound.effort) return 'body_shape';
+    // Only budget-based launches may omit effort. Adaptive and legacy grants
+    // require it because the provider default can exceed the saved level.
+    if (effort !== bound.effort && (cap === undefined || effort !== undefined)) return 'body_shape';
+    if (cap !== undefined && parsed.thinking !== undefined) {
+      if (!isRecord(parsed.thinking)) return 'body_shape';
+      const { type, budget_tokens: budget } = parsed.thinking;
+      if (type !== 'disabled' && (type !== 'enabled' || typeof budget !== 'number' ||
+          !Number.isSafeInteger(budget) || budget < 1 || budget > cap)) return 'body_shape';
+    }
   }
   return { model, body: JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, bound?.maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS) }) };
 }

@@ -82,7 +82,14 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     if (ctx.container?.running) ctx.blockConcurrencyWhile(() => this.#router?.restore() ?? this.#state.restoreInactivity());
   }
 
-  engineLink(call: EngineLinkCall) {
+  engineLink(call: EngineLinkCall, maxThinkingTokens?: number) {
+    // Rejoin the budget before strict validation, routing and launch hashing.
+    if (maxThinkingTokens !== undefined && call?.op === 'claim') {
+      const { command } = call.request;
+      call = { ...call, request: { ...call.request, command: {
+        ...command, turn: { ...command.turn, maxThinkingTokens },
+      } } };
+    }
     return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => ({ ok: false, reason: 'unavailable' } as const));
   }
   async spare(action: PoolAction | Forward | Vacancy) {

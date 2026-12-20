@@ -163,6 +163,9 @@ for await (const line of lines) {
       report.model = request.model;
       response = { model: request.model };
       break;
+    case 'set_max_thinking_tokens':
+      report.maxThinkingTokens = request.max_thinking_tokens;
+      break;
     case 'apply_flag_settings':
       if (request.settings.effortLevel) report.effort = request.settings.effortLevel;
       if (request.settings.agent) report.systemPrompt = agents[request.settings.agent].prompt;

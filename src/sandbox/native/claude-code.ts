@@ -139,15 +139,17 @@ function processFor(launch: DriverLaunch) {
     });
   }
 
-  function options(restore?: { path: string; model: string; gate: PassThrough; effort: DriverTurn['effort'] }): Options {
+  function options(restore?: { path: string; model: string; gate: PassThrough; effort: DriverTurn['effort']; maxThinkingTokens: number | undefined }): Options {
     const cwd = restore ? home : parking;
     return {
+      ...(restore?.maxThinkingTokens ? { thinking: { type: 'enabled', budgetTokens: restore.maxThinkingTokens } } : {}),
       cwd, pathToClaudeCodeExecutable: launch.binary, env: { ...env }, systemPrompt: '',
       tools: [], allowedTools: ['mcp__chickpea'], strictMcpConfig: true,
       maxTurns: launch.maxModelRequests, includePartialMessages: true, persistSession: false,
       spawnClaudeCodeProcess({ command, args }) {
         const expected = [
           '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json',
+          ...(restore?.maxThinkingTokens ? ['--max-thinking-tokens=' + restore.maxThinkingTokens] : []),
           ...(restore?.effort ? ['--effort=' + restore.effort] : []), '--max-turns=' + launch.maxModelRequests,
           ...(restore ? ['--model=' + restore.model, '--resume=' + restore.path] : []),
           '--allowedTools=mcp__chickpea', '--tools=', '--strict-mcp-config',
@@ -388,7 +390,8 @@ function processFor(launch: DriverLaunch) {
         const mcpServers = await listen([]);
         turn.signal.throwIfAborted();
         active = query({ prompt: input(), options: {
-          ...options({ path, model, gate, effort: turn.effort }), ...(turn.effort ? { effort: turn.effort } : {}),
+          ...options({ path, model, gate, effort: turn.effort, maxThinkingTokens: turn.maxThinkingTokens }),
+          ...(turn.effort ? { effort: turn.effort } : {}),
           model, permissionMode: 'dontAsk', resume: path, systemPrompt: system, mcpServers,
         } });
         await verify();
@@ -412,6 +415,7 @@ function processFor(launch: DriverLaunch) {
         const parked = spare;
         active = timing.sync('cli', 'prompt_written', () => parked.claim({ prompt: input(), options: {
           cwd: home, model, permissionMode: 'dontAsk',
+          ...(turn.maxThinkingTokens ? { maxThinkingTokens: turn.maxThinkingTokens } : {}),
           agents: { turn: { description: 'Current turn', prompt: system } }, settings: { agent: 'turn', ...(turn.effort ? { effortLevel: turn.effort } : {}) },
         } }));
         ({ sessionId } = await timing.measure('cli', 'claimed', () => sdkWait('claim', parked.claimed)));

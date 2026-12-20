@@ -43,7 +43,7 @@ export function launchGrant(
 ): EngineGrant | EngineLinkRefusal {
   const { turn, request: { job }, replaces, restore, restoredFileCheck } = call;
   if (!matchesRoute(turn, job) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
-  const { effort, maxOutputTokens } = call.request.command.turn;
+  const { effort, maxOutputTokens, maxThinkingTokens } = call.request.command.turn;
   const digest = launchDigest(key, call);
   if (previous) {
     if (previous.report?.refusal) return 'no_grant';
@@ -61,7 +61,10 @@ export function launchGrant(
     placeholder: placeholder(turn),
     ...(specs[selected(turn)].fixedTools ? { catalog: {
       digest: catalogDigest(call.request.command.turn.reads), effort: effort ?? 'medium',
-    } } : effort ? { claude: { effort, maxOutputTokens: maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS } } : {}),
+    } } : effort ? { claude: {
+      effort, maxOutputTokens: maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS,
+      ...(maxThinkingTokens !== undefined ? { maxThinkingTokens } : {}),
+    } } : {}),
   };
 }
 

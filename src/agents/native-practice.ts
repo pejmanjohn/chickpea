@@ -21,6 +21,7 @@ export interface PracticeRead {
 export interface PrivateTurn {
   model: string;
   effort: RuntimePlanV2['effort'];
+  maxThinkingTokens?: number;
   instructions: string;
   message: string;
   exactReadHistory?: true;

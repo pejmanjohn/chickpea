@@ -10,7 +10,7 @@ import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-ha
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredFileCheck } from './daemon-protocol.ts';
 import {
-  type EngineJob,
+  type EngineJob, type EngineRpc,
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-contract.ts';
 import { EngineTiming } from './engine-timing.ts';
@@ -26,9 +26,7 @@ import { engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, ty
 /** How long the host waits for durable revocation. The companion alarm retries unfinished cleanup. */
 const RELEASE_DEADLINE_MS = 6_000;
 
-export interface EngineSandbox {
-  engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;
-}
+export type EngineSandbox = Pick<EngineRpc, 'engineLink'>;
 
 export class EngineLinkRefused extends Error {
   constructor(readonly reason: EngineLinkRefusal) {

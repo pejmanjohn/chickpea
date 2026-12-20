@@ -77,7 +77,9 @@ const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
-  claude: v.exactOptional(v.strictObject({ effort: text, maxOutputTokens: count })),
+  claude: v.exactOptional(v.strictObject({
+    effort: text, maxOutputTokens: count, maxThinkingTokens: v.exactOptional(count),
+  })),
   catalog: v.exactOptional(v.strictObject({ digest: hex, effort: text })),
   cancelAt: v.exactOptional(count),
   stopped: v.exactOptional(v.literal(true)),
@@ -164,6 +166,6 @@ export type EngineLinkResult =
 export type EngineEgressResult = { allow: true; seq: number; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
-  engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;
+  engineLink(call: EngineLinkCall, maxThinkingTokens?: number): Promise<EngineLinkResult>;
   engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
 }

@@ -34,7 +34,7 @@ const ENV_KEYS = [
 const WRAPPER_KEYS = new Set(['PWD', 'SHLVL', '__CF_USER_TEXT_ENCODING']);
 
 type Report = {
-  effort?: string; argv: string[]; model: string; env: Record<string, string>; cwd: string; systemPrompt: string; allowed: string[]; stdin: string;
+  effort?: string; maxThinkingTokens?: number; argv: string[]; model: string; env: Record<string, string>; cwd: string; systemPrompt: string; allowed: string[]; stdin: string;
   mcp: { method: string; status: number; body?: { error?: unknown } }[]; get: number;
   resume?: { path: string; mode: number; lines: { sessionId: string; uuid: string; parentUuid: string | null; type: string;
     message: { role: string }; cwd: string; isSidechain: boolean }[] };
@@ -366,6 +366,27 @@ const restore = [
   { name: 'lookup', callId: 'toolu_first', args: { order: '43' }, output: 'shipped' },
   { name: 'save', callId: 'toolu_next', args: { note: 'shipping' }, output: 'refused', error: true as const },
 ];
+
+test('Claude receives a thinking budget only at claim or gated restore', async () => {
+  for (const cold of [false, true]) {
+    using fake = fakeLaunch('answer');
+    const execution = claudeCodeExecution({ ...fake.launch, ...(cold ? { restore } : {}) });
+    try {
+      assert.equal(await execution.execute({
+        model: 'anthropic/claude-catalog-unknown', effort: 'low', maxThinkingTokens: 2048,
+        instructions, message, signal: new AbortController().signal,
+        reads: reads.map(read => ({ ...read, call: async () => 'shipped' })),
+      }, async () => 1), 'Order 43: shipped');
+      const report = fake.report()!;
+      assert.equal(report.env.MAX_THINKING_TOKENS, undefined);
+      assert.equal(report.argv.includes('--max-thinking-tokens=2048'), cold);
+      assert.equal(report.maxThinkingTokens, cold ? undefined : 2048);
+    } finally {
+      await execution.stop();
+      await execution.erase();
+    }
+  }
+});
 
 test('each Claude effort reaches a fresh claim and a gated restore', async () => {
   for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
