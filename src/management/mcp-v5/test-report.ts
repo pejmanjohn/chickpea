@@ -80,7 +80,7 @@ export async function showTestReport(deps: FiveZeroDeps, input: Input, cardHost:
     if (!savedRunToken) return;
     const draft = settled[index];
     const baseline = await store.observe({ ...who, runToken: savedRunToken });
-    if (!draft?.result?.ran?.draftId || draft.status !== 'answered' || baseline?.status !== 'answered' ||
+    if (!draft?.result?.ran?.draftId || !draft.result.reply || draft.status !== 'answered' || baseline?.status !== 'answered' ||
         baseline.agentId !== agent.id || baseline.turn !== 1 || baseline.question !== draft.question ||
         baseline.result?.ran?.draftId || baseline.result?.ran?.agentVersion !== draft.result.ran.agentVersion ||
         baseline.result.ran.model !== draft.result.ran.model || !baseline.result.reply) {

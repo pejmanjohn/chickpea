@@ -121,7 +121,7 @@ export interface SlackPublicDelivery {
 
 export async function recordDeliveredSlackAgentMessage(
   store: SlackPublicContextWriter,
-  turn: Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'threadTs'>,
+  turn: Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'threadTs'> & { messageTs?: string },
   assignment: Pick<ResolvedAssignment, 'runtimeContract' | 'agentId'>,
   delivery: SlackPublicDelivery,
 ): Promise<void> {
@@ -131,6 +131,7 @@ export async function recordDeliveredSlackAgentMessage(
     channelId: turn.channelId,
     rootTs: turn.threadTs,
     messageTs: delivery.messageTs,
+    ...(turn.messageTs ? { replyToTs: turn.messageTs } : {}),
     role: 'agent',
     agentId: assignment.agentId,
     // Later turns read this row in place of Slack's copy; quoting it must not ask.
@@ -267,6 +268,10 @@ export async function reconcileSlackPublicContextMutation(
     await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
     return true;
   }
+  const existing = (await store.listSlackPublicContext(workspaceId, event.channel, rootTs))
+    .find((entry) => entry.messageTs === messageTs);
+  // Slack can echo an Agent update before the authoritative delivery is recorded.
+  if (!existing && (message?.bot_id || message?.app_id || message?.bot_profile || message?.subtype === 'bot_message')) return true;
   // The same projection a read uses, so an alert whose text lives in its
   // attachments, or a file share without a caption, survives its own edit.
   const text = message ? slackMessageText(message) : '';
@@ -276,11 +281,6 @@ export async function reconcileSlackPublicContextMutation(
     await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
     return true;
   }
-  const existing = (await store.listSlackPublicContext(
-    workspaceId,
-    event.channel,
-    rootTs,
-  )).find((entry) => entry.messageTs === messageTs);
   if (!existing) {
     if (message?.edited && messageTs !== rootTs && event.channel.startsWith('C')) {
       await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);

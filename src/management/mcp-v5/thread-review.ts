@@ -201,6 +201,7 @@ async function inspect(found: Access, window: Window, group: Group): Promise<Det
             row.role === 'app' || row.contentVersionTs || row.text === 'This message was deleted.') break;
         if (row.role === 'agent') {
           if (row.agentId !== run.agentId || turn.followUps.length || !run.finishedAt) break;
+          if (row.replyToTs ? row.replyToTs !== ask.messageTs : slackTimestampMs(row.messageTs)! > run.finishedAt) break;
           replies.push(row.text);
         } else {
           if (!replies.length || !row.publicReply || runs.some((next) => next.slackMessageTs === row.messageTs)) break;

@@ -339,6 +339,7 @@ interface SlackPublicContextRow {
   file_refs_json?: string | null;
   gap_before_ts?: string | null;
   public_reply?: string | null;
+  reply_to_ts?: string | null;
   updated_at: number;
 }
 
@@ -728,7 +729,7 @@ export class ConfigStoreLogic {
       addColumnIfMissing(this.db, 'config_slack_public_context', 'content_version_ts', 'TEXT');
       // Thread-record authorship: additive and nullable, so older code that
       // never reads them keeps working (an app row reads as a human row there).
-      for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json', 'public_reply']) {
+      for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json', 'public_reply', 'reply_to_ts']) {
         addColumnIfMissing(this.db, 'config_slack_public_context', column, 'TEXT');
       }
       // Additive: older code never reads the column, so no schema-version bump.
@@ -1915,6 +1916,8 @@ export class ConfigStoreLogic {
   putSlackPublicContext(input: SlackPublicContextEntryInput): SlackPublicContextEntry {
     const row = validatedSlackPublicContextRow(input);
     if (this.retiredWebConversation(input)) throw new Error('channel_not_found');
+    const withdrawn = this.withdrawnBeforeThreadKnown(input);
+    if (withdrawn) return rowToSlackPublicContext(withdrawn);
     if (input.agentId) this.getAgent(input.agentId);
     const now = Date.now();
     // Only a write that names an Agent replaces an Agent's row. Slack sends an
@@ -1926,8 +1929,8 @@ export class ConfigStoreLogic {
     this.db.run(
       `INSERT INTO config_slack_public_context (
         workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
-        author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, public_reply, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, public_reply, reply_to_ts, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(workspace_id, channel_id, root_ts, message_ts) DO UPDATE SET
         role = excluded.role,
         text = excluded.text,
@@ -1941,6 +1944,7 @@ export class ConfigStoreLogic {
         file_refs_json = COALESCE(excluded.file_refs_json, config_slack_public_context.file_refs_json),
         gap_before_ts = COALESCE(config_slack_public_context.gap_before_ts, excluded.gap_before_ts),
         public_reply = excluded.public_reply,
+        reply_to_ts = COALESCE(excluded.reply_to_ts, config_slack_public_context.reply_to_ts),
         updated_at = excluded.updated_at
       WHERE config_slack_public_context.public_reply IS NOT 'withdrawn' AND
         (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
@@ -1985,14 +1989,14 @@ export class ConfigStoreLogic {
       let added = 0;
       const roots = new Set<string>();
       for (const input of inputs) {
-        if (input.role === 'agent' || this.retiredWebConversation(input)) continue;
+        if (input.role === 'agent' || this.retiredWebConversation(input) || this.withdrawnBeforeThreadKnown(input)) continue;
         let row;
         try { row = validatedSlackPublicContextRow(input); } catch { continue; }
         added += this.db.run(
           `INSERT INTO config_slack_public_context (
             workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
-            author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, public_reply, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, public_reply, reply_to_ts, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(workspace_id, channel_id, root_ts, message_ts) DO NOTHING`,
           ...slackPublicContextValues(input, row),
           now,
@@ -2061,6 +2065,15 @@ export class ConfigStoreLogic {
     );
   }
 
+  private withdrawnBeforeThreadKnown(input: SlackPublicContextEntryInput): SlackPublicContextRow | undefined {
+    if (input.rootTs === input.messageTs || !input.channelId.startsWith('C')) return;
+    return this.db.get(
+      `SELECT * FROM config_slack_public_context
+       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ? AND public_reply = 'withdrawn'`,
+      input.workspaceId, input.channelId, input.messageTs, input.messageTs,
+    ) as unknown as SlackPublicContextRow | undefined;
+  }
+
   deleteSlackPublicContextMessage(
     workspaceId: string,
     channelId: string,
@@ -2074,15 +2087,15 @@ export class ConfigStoreLogic {
         workspaceId, channelId, messageTs,
       ) : undefined;
       const thread = parent ? String(parent.root_ts) : rootTs;
-      // Slack retries originals after edits and deletes. Keep only the key, inside the
-      // existing thread's bound and lifetime. Never start a record for an unrelated thread.
+      // With no parent or matching row, retain only the withdrawn key in a channel
+      // we already record. A later original is checked against this timestamp.
       const result = this.db.run(
         `INSERT OR REPLACE INTO config_slack_public_context
            (workspace_id, channel_id, root_ts, message_ts, role, text, public_reply, updated_at)
          SELECT ?, ?, ?, ?, 'human', '', 'withdrawn', MAX(updated_at)
-         FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?
+         FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND (root_ts = ? OR ?)
          HAVING COUNT(*) > 0`,
-        workspaceId, channelId, thread, messageTs, workspaceId, channelId, thread,
+        workspaceId, channelId, thread, messageTs, workspaceId, channelId, thread, thread === messageTs && !parent ? 1 : 0,
       );
       if (result.changes) this.trimSlackPublicContextRoot(workspaceId, channelId, thread);
       return result.changes === 1;
@@ -3967,6 +3980,7 @@ export class ConfigStoreLogic {
         file_refs_json TEXT,
         gap_before_ts TEXT,
         public_reply TEXT,
+        reply_to_ts TEXT,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts)
       )`,
@@ -4626,6 +4640,7 @@ function rowToSlackPublicContext(row: SlackPublicContextRow): SlackPublicContext
     ...(fileRefs.length ? { fileRefs } : {}),
     ...(row.gap_before_ts ? { gapBeforeTs: row.gap_before_ts } : {}),
     ...(row.public_reply === 'yes' && !row.content_version_ts ? { publicReply: true as const } : {}),
+    ...(row.reply_to_ts && row.role === 'agent' ? { replyToTs: row.reply_to_ts } : {}),
     ...(row.content_version_ts ? { contentVersionTs: row.content_version_ts } : {}),
     updatedAt: Number(row.updated_at),
   };
@@ -4695,6 +4710,7 @@ function slackPublicContextValues(
     row.fileRefsJson,
     input.gapBeforeTs ?? null,
     input.publicReply && !input.contentVersionTs && input.role === 'human' ? 'yes' : null,
+    input.role === 'agent' ? input.replyToTs ?? null : null,
   ];
 }
 

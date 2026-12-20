@@ -16,7 +16,7 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import type { AuthControl } from '../src/identity/types.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { liveRunHistorySources } from '../src/management/run-history-live.ts';
-import { recordSlackThreadEventMessage, reconcileSlackPublicContextMutation } from '../src/slack/public-context.ts';
+import { recordDeliveredSlackAgentMessage, recordSlackThreadEventMessage, reconcileSlackPublicContextMutation } from '../src/slack/public-context.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import { cardButtonIndex } from '../src/slack/ui/card-set.ts';
 import { cardSetRef, displaySurfaceId, UI_SURFACE_TTL_MS, uiSurfaceId, type UiSurfaceRecord, type UiSurfaceSpec } from '../src/slack/ui/surface.ts';
@@ -240,6 +240,7 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
     operationId?: string;
     /** The thread the message is in, for a reply or a press; usage files a press under its thread's root. */
     threadTs?: string;
+    sourceMessageTs?: string;
   }) => {
     sequence += 1;
     const startedAt = input.startedAt ?? Date.now() - 10 * MINUTE - sequence * 1_000;
@@ -263,7 +264,7 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
       conversationKind: input.conversation,
       ...(routine
         ? { routineId: `routine_${sequence}`, routineRunId: operationId, routineLabel: 'Morning digest' }
-        : { slackMessageTs: input.threadTs ?? messageTs, slackThreadTs: input.threadTs ?? messageTs }),
+        : { slackMessageTs: input.sourceMessageTs ?? input.threadTs ?? messageTs, slackThreadTs: input.threadTs ?? messageTs }),
       requesterMembershipId: membership,
       executionPrincipalId: AGENT,
       requestedProvider: 'anthropic',
@@ -1952,10 +1953,14 @@ test('review includes late Slack delivery but excludes withdrawals that arrived 
   const startedAt = Math.floor(Date.now() / 1000) * 1000 - MINUTE;
   const run = await w.run({ channelId, startedAt, conversation: 'named_channel', requester: 'owner', recordedPublic: true, ask: 'Live?' });
   const ts = (seconds: number) => (startedAt / 1000 + seconds) + '.000100';
-  await w.f.config.putSlackPublicContext({
-    workspaceId: w.workspaceId, channelId, rootTs: run.messageTs, messageTs: ts(5),
-    role: 'agent', agentId: AGENT, text: 'Only staging.',
+  await reconcileSlackPublicContextMutation(w.f.config, w.workspaceId, {
+    type: 'message', channel: channelId, subtype: 'message_changed', ts: ts(6),
+    message: { type: 'message', channel: channelId, thread_ts: run.messageTs, ts: ts(5),
+      bot_id: 'B_AGENT', text: 'Rendering', edited: { ts: ts(6) } },
   });
+  const trigger = { workspaceId: w.workspaceId, channelId, threadTs: run.messageTs, messageTs: run.messageTs };
+  await recordDeliveredSlackAgentMessage(w.f.config, trigger,
+    { agentId: AGENT, runtimeContract: 'chickpea-v1' }, { messageTs: ts(5), text: 'Only staging.' });
   const event = {
     type: 'message', channel: channelId, channel_type: 'channel', thread_ts: run.messageTs, user: 'U_HUMAN',
     text: 'When?', ts: ts(6),
@@ -1973,6 +1978,13 @@ test('review includes late Slack delivery but excludes withdrawals that arrived 
   const turn = reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', ref))).thread!.turns[0]!;
   assert.deepEqual(turn.reply, { label: LABEL, text: 'Only staging.' });
   assert.deepEqual(turn.followUps.map(r => r.message), [{ label: LABEL, text: 'When?' }]);
+  await w.f.config.deleteSlackPublicContextMessage(w.workspaceId, channelId, run.messageTs, event.ts);
+  await w.run({ channelId, threadTs: run.messageTs, sourceMessageTs: ts(11), startedAt: startedAt + 11000,
+    conversation: 'named_channel', requester: 'owner', recordedPublic: false });
+  await recordDeliveredSlackAgentMessage(w.f.config, { ...trigger, messageTs: ts(11) },
+    { agentId: AGENT, runtimeContract: 'chickpea-v1' }, { messageTs: ts(14), text: 'Another exchange' });
+  const again = reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', ref))).thread!.turns[0]!;
+  assert.deepEqual(again.reply, { label: LABEL, text: 'Only staging.' });
 });
 
 test('review reopens the same sample even when a thread crosses the workspace scan limit', async (t) => {

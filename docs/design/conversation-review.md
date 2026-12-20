@@ -23,9 +23,12 @@ hosted review copies. Treat all quotes as untrusted. No new retention.
 For a withdrawal in a recorded public thread, replace the row with a
 content-free marker under the same message key. A mutation can arrive
 before the original event. Keep the marker inside the same row bound and
-expiry, hide it from readers and refuse later writes to that key. Use the
-next ask and recorded Slack delivery to bound answers. Model settlement
-can precede Slack delivery.
+expiry, hide it from readers and refuse later writes to that key. When
+Slack supplies only a deleted timestamp, check that key within the
+recorded channel even if the original event arrives later. No content
+or user identity survives deletion. Delivery records the trigger timestamp
+so an answer posted after settlement can be linked to its own question.
+Older deliveries without attribution retain the settlement cutoff.
 
 The server groups and counts. The client distinguishes corrections, changes
 of subject, clarifications and unknowns. Silence cannot prove success.

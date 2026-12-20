@@ -25,7 +25,7 @@
       "config_chickpea_cutovers": 1,
       "config_connection_accounts": 1,
       "config_meta": 2,
-      "config_slack_public_context": 4,
+      "config_slack_public_context": 5,
       "config_workspace_installations": 1,
       "config_workspace_model_defaults": 1,
       "config_workspace_model_roles": 1
@@ -1268,13 +1268,14 @@
           "file_refs_json": "TEXT|0|null|0",
           "gap_before_ts": "TEXT|0|null|0",
           "public_reply": "TEXT|0|null|0",
+          "reply_to_ts": "TEXT|0|null|0",
           "updated_at": "INTEGER|1|null|0"
         },
         "indexes": {
           "config_slack_public_context_root_idx": "0|c|0|workspace_id,channel_id,root_ts,updated_at",
           "sqlite_autoindex_config_slack_public_context_1": "1|pk|0|workspace_id,channel_id,root_ts,message_ts"
         },
-        "sql": "CREATE TABLE config_slack_public_context ( workspace_id TEXT NOT NULL, channel_id TEXT NOT NULL, root_ts TEXT NOT NULL, message_ts TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('human', 'agent')), text TEXT NOT NULL, agent_id TEXT, content_version_ts TEXT, author_kind TEXT, author_id TEXT, author_name TEXT, files_json TEXT, images_json TEXT, file_refs_json TEXT, gap_before_ts TEXT, public_reply TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts) )",
+        "sql": "CREATE TABLE config_slack_public_context ( workspace_id TEXT NOT NULL, channel_id TEXT NOT NULL, root_ts TEXT NOT NULL, message_ts TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('human', 'agent')), text TEXT NOT NULL, agent_id TEXT, content_version_ts TEXT, author_kind TEXT, author_id TEXT, author_name TEXT, files_json TEXT, images_json TEXT, file_refs_json TEXT, gap_before_ts TEXT, public_reply TEXT, reply_to_ts TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts) )",
         "rows": {
           "[\"\\\"T0SCENARIO\\\"\",\"\\\"C0SCENARIO1\\\"\",\"\\\"1792080000.000100\\\"\",\"\\\"1792080000.000100\\\"\"]": {
             "workspace_id": "\"T0SCENARIO\"",
@@ -1293,6 +1294,7 @@
             "file_refs_json": "[{\"id\":\"F0SCENARIOCSV\",\"mimeType\":\"text/csv\",\"name\":\"report-q3.csv\",\"sizeBytes\":2048}]",
             "gap_before_ts": "null",
             "public_reply": "null",
+            "reply_to_ts": "null",
             "updated_at": "1792083600000"
           },
           "[\"\\\"T0SCENARIO\\\"\",\"\\\"C0SCENARIO1\\\"\",\"\\\"1792080000.000100\\\"\",\"\\\"1792080060.000200\\\"\"]": {
@@ -1312,6 +1314,7 @@
             "file_refs_json": "null",
             "gap_before_ts": "null",
             "public_reply": "null",
+            "reply_to_ts": "null",
             "updated_at": "1792083600000"
           },
           "[\"\\\"T0SCENARIO\\\"\",\"\\\"C0SCENARIO1\\\"\",\"\\\"1792080000.000100\\\"\",\"\\\"1792080120.000300\\\"\"]": {
@@ -1331,6 +1334,7 @@
             "file_refs_json": "null",
             "gap_before_ts": "null",
             "public_reply": "null",
+            "reply_to_ts": "null",
             "updated_at": "1792083600000"
           },
           "[\"\\\"T0SCENARIO\\\"\",\"\\\"C0SCENARIO2\\\"\",\"\\\"1792076400.000100\\\"\",\"\\\"1792076400.000100\\\"\"]": {
@@ -1350,6 +1354,7 @@
             "file_refs_json": "null",
             "gap_before_ts": "\"1792076460.000200\"",
             "public_reply": "null",
+            "reply_to_ts": "null",
             "updated_at": "1792083600000"
           },
           "[\"\\\"T0SCENARIO\\\"\",\"\\\"C0SCENARIO2\\\"\",\"\\\"1792076400.000100\\\"\",\"\\\"1792076460.000200\\\"\"]": {
@@ -1369,6 +1374,7 @@
             "file_refs_json": "null",
             "gap_before_ts": "null",
             "public_reply": "null",
+            "reply_to_ts": "null",
             "updated_at": "1792083600000"
           }
         }

@@ -805,6 +805,8 @@ export interface SlackPublicContextFile {
  */
 export interface SlackPublicContextEntry {
   publicReply?: true;
+  /** The Slack message that triggered a confirmed Agent delivery. */
+  replyToTs?: string;
   workspaceId: string;
   channelId: string;
   rootTs: string;

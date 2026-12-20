@@ -20,6 +20,7 @@ test('an existing extension marker still upgrades retained context before writes
     // extension marker and data: table creation now takes its early return.
     db.exec('ALTER TABLE config_slack_public_context DROP COLUMN content_version_ts');
     db.exec('ALTER TABLE config_slack_public_context DROP COLUMN public_reply');
+    db.exec('ALTER TABLE config_slack_public_context DROP COLUMN reply_to_ts');
     assert.equal(db.all('PRAGMA table_info(config_slack_public_context)').some((row) => row.name === 'content_version_ts'), false);
 
     const upgraded = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
@@ -56,5 +57,12 @@ test('an existing extension marker still upgrades retained context before writes
     assert.equal(markerRow?.text, '');
     assert.equal(markerRow?.author_id, null);
     assert.equal(markerRow?.files_json, null);
+    const retry = { ...withdrawn, messageTs: '1005.000001' };
+    await reconcileSlackPublicContextMutation(attached, input.workspaceId, {
+      type: 'message', subtype: 'message_deleted', channel: input.channelId, deleted_ts: retry.messageTs, ts: '1006.000001',
+    });
+    attached.putSlackPublicContext(retry);
+    assert.equal(attached.seedSlackPublicContext([retry]), 0);
+    assert.deepEqual(attached.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), edited.slice(0, 1));
   } finally { db.close(); }
 });
