@@ -121,8 +121,10 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     const value = result.value;
     if ('member' in value) {
       if (ordinary || !value.member || !isDeepStrictEqual(value.early, early)) return false;
+      if (member && (value.member.contextId !== member.contextId || value.member.scope.installationId !== member.scope.installationId ||
+          value.member.scope.membershipId !== member.scope.membershipId)) return false;
       member = value.member;
-    } else if (!isDeepStrictEqual(value, early)) return false;
+    } else if ((!ordinary && member) || !isDeepStrictEqual(value, early)) return false;
     return true;
   };
   const candidate = async () => {
@@ -172,6 +174,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     return;
   }
   // Staging can outlive the runner's cached answer. This claim can spend before Flue accepts.
+  if (member && !await authorize(early)) throw new Error('Early engine authority unavailable.');
   if (hosted) await (await import('../config/engine-authority.ts')).requireEngineAdmission(env);
   const timer = setTimeout(() => void releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, 'unattached'),
     Math.max(0, early.attachBy + CLOCK_MARGIN_MS - Date.now()));

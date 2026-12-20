@@ -290,12 +290,44 @@ test('early claim receives the sealed connection outside the stored dispatch', a
   const sealed = await credentials.sealEngineCredential(generateCredentialKeyring('fixture'),
     { membershipId: actorMembershipId, installationId, engine: 'claude-code' }, 'fabricated');
   stores.settings.replaceEncryptedCredentialRevision({ ...sealed, key: credentials.CLAUDE_CREDENTIAL_PREFIX + actorMembershipId, expectedRevision: null });
-  let owner: string | undefined;
-  assert.ok(authorizeEngineStart(stores, env, input, payer => { owner = payer; }));
-  assert.ok(owner === actorMembershipId, 'early authorization resolves the Claude creator');
-  const source = await import('../src/config/engine-source.ts');
-  const result = source.authorizeEarlySource(stores, env, input);
-  assert.ok(result && 'member' in result && result.member.contextId === sealed.contextId);
-  const stored = JSON.stringify(turnJobs.runnerView(turnJobId));
+  const { stageAndStart } = await import('../src/slack/early-engine.ts');
+  const { authorizeEarlySource } = await import('../src/config/engine-source.ts');
+  const body = { instructions: 'test', user: 'hi', tools: [],
+    signals: { harness: 'claude-code', model: runtimePlan.model, effort: null } };
+  const claims: unknown[] = [];
+  let reads = 0;
+  let checks = 0;
+  const launch = {
+    env: {
+      ...env, CF_VERSION_METADATA: { id: 'build' },
+      get NATIVE_ENGINE_CLAUDE_TOKEN() { reads++; throw new Error(); },
+      ENGINE: { idFromName: String, get: () => ({
+        async engineLink(call: { op: string }, _budget: unknown, member: unknown) {
+          if (call.op === 'claim') {
+            claims.push(member);
+            assert.ok(!JSON.stringify(call).includes(sealed.envelope.ciphertext));
+          }
+          return { ok: true, found: 'parked', member: true };
+        },
+      }) },
+      TAG_STATE: { getByName: () => ({
+        async engineStart(request: typeof input) {
+          checks++;
+          return { ok: true, value: authorizeEarlySource(stores, env, request) };
+        },
+      }) },
+    },
+    state: {}, firstStart: { runner: true, creator: true, person: true, attempt: 1, stopped: () => false },
+  } as unknown as Parameters<typeof stageAndStart>[0];
+  const staged = { turnJobId, instanceId, submissionId: input.submissionId, runtimePlan,
+    shadow: { reason: 'static_if_same_build', lastInputAt: now, renderMs: 1, digests: early.digests },
+  } as Parameters<typeof stageAndStart>[1];
+  await stageAndStart(launch, staged, runtimePlan, body, true, async build => build, early);
+  launch.pendingStart?.finish();
+  assert.equal(checks, 2);
+  assert.equal(claims.length, 1);
+  assert.ok(JSON.stringify(claims).includes(sealed.envelope.ciphertext));
+  assert.equal(reads, 0);
+  const stored = JSON.stringify([staged, turnJobs.runnerView(turnJobId)]);
   for (const value of [sealed.contextId, sealed.revision, sealed.envelope.ciphertext]) assert.ok(!stored.includes(value));
 });

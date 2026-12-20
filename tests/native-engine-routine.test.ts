@@ -56,7 +56,7 @@ const cases = [
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
   'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
   'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor', 'edited at prepare',
-  'payer lost at prepare', 'payer lost at prepare Codex',
+  'payer lost at prepare', 'payer lost at prepare Codex', 'member appeared before permit',
 ] as const;
 
 for (const scenario of cases) {
@@ -170,6 +170,11 @@ for (const scenario of cases) {
         },
         async engineAuthority(request: OccurrenceAuthority) {
           checks.push(structuredClone(request));
+          if (scenario === 'member appeared before permit' && checks.length > 1) {
+            return { ok: true, value: { kind: 'occurrence', v: 1, decision: { kind: 'member', member: {
+              contextId: crypto.randomUUID(), scope: { membershipId: payer, installationId: 'fixture', engine },
+            } } } };
+          }
           if (hosted) activateBundledModelCatalog();
           return { ok: true, value: { kind: 'occurrence', v: 1, decision: checkEngineAuthority(state, request, env) } };
         },
@@ -565,6 +570,13 @@ for (const scenario of cases) {
       assert.ok(events.includes('dispatch'), events.join(' '));
       if (scenario.startsWith('changed ') || ['missing receipt', 'old lookup', 'malformed signal'].includes(scenario)) {
         assert.ok(events.includes('engine_execution'), events.join(' ') + ' ' + run().status);
+        assert.equal(seen.spends, 0);
+        assert.equal(run().status, 'failed');
+        return;
+      }
+      if (scenario === 'member appeared before permit') {
+        assert.ok(checks.length > 1);
+        assert.ok(!events.includes('claim'));
         assert.equal(seen.spends, 0);
         assert.equal(run().status, 'failed');
         return;

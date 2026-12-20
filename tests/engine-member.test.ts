@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
+import { bindTurnPayerEnv } from '../src/slack/turn-payer.ts';
 import { checkEngineAuthority } from '../src/config/engine-authority.ts';
-import { openEngineTurn } from '../src/agents/engine-turn.ts';
+import { engineStepRefusal, openEngineTurn } from '../src/agents/engine-turn.ts';
 import { joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
 import type { EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
 import * as credentials from '../src/config/engine-credential.ts';
@@ -15,6 +16,7 @@ import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts
 import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
+import { operatorMode } from './fixtures/engine-binding.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 import type { EngineMember } from '../src/sandbox/native/engine-contract.ts';
 
@@ -27,33 +29,48 @@ async function connection(membershipId = turn.ownerMembershipId, generation?: st
   return { scope, ...await credentials.sealEngineCredential(ring, scope, marker, generation), authorizedAt: Date.now() };
 }
 
-async function runtime(t: TestContext, status = 200, provisioned = true, summary = false) {
+async function runtime(t: TestContext, status = 200, provisioned = true, summary: boolean | 'delay' | 'tool' = false,
+  refusal: BodyInit = JSON.stringify({ error: { type: 'authentication_error' } })) {
   const logs: string[] = [];
   for (const method of ['warn', 'error', 'info', 'log'] as const) t.mock.method(console, method, (...args: unknown[]) => logs.push(JSON.stringify(args)));
+  const finish = Promise.withResolvers<void>();
+  t.after(() => finish.resolve());
   const r = setup(t, summary ? async () => ({
     async execute(input, permit) {
-      assert.equal(input.reads.length, 0);
+      if (summary === true) assert.equal(input.reads.length, 0);
       await permit();
-      assert.equal(await spend(), 200);
+      if (summary === 'tool') {
+        await input.reads[0]!.call({ order: '43' }, 'toolu_1');
+        await permit();
+      }
+      if (summary !== true) await finish.promise;
+      if (summary !== 'tool') assert.equal(await spend(), 200);
       return 'Checkpoint.';
     },
     async stop() { return true; },
     async erase() {},
   }) : undefined);
   const job = jobFor();
+  const rpc = { engineEgress: r.egress };
   const member = await connection();
+  member.authorizedAt = r.clock.now;
   const seen = { operator: 0, opens: 0, sends: 0, correct: true };
   const outbound = engineOutbound({ now: Date.now, async fetch(_url, init) {
     seen.sends++;
+    seen.correct &&= !!new Headers(init?.headers).get('anthropic-beta')?.split(',').includes('oauth-2025-04-20');
     seen.correct &&= new Headers(init?.headers).get('authorization') === 'Bearer ' + marker && r.storage.synced && !!r.grant()?.spent;
-    return new Response(status === 200 ? 'data: {"type":"message_start","message":{"id":"msg","usage":{"input_tokens":1}}}\n\ndata: {"type":"message_delta","usage":{"output_tokens":2}}\n\n' : status === 401 ? new ReadableStream() : '{}', { status });
+    return new Response(status === 200 ? 'data: {"type":"message_start","message":{"id":"msg","usage":{"input_tokens":1}}}\n\ndata: {"type":"message_delta","usage":{"output_tokens":2}}\n\n' : refusal, { status });
   } });
-  const spend = async (): Promise<number> => {
+  const spend = async (beta: string | null = null): Promise<number> => {
+    const headers = new Headers(messages.headers);
+    if (beta) headers.set('anthropic-beta', beta);
+    else headers.delete('anthropic-beta');
+    headers.set('authorization', 'Bearer ' + r.container.launches.at(-1)!.placeholder);
     const response = await outbound(new Request('https://api.anthropic.com' + messages.url, {
-      method: 'POST', headers: { ...messages.headers, authorization: 'Bearer ' + r.container.launches.at(-1)!.placeholder },
+      method: 'POST', headers,
       body: JSON.stringify(messages.body),
     }), {
-      ENGINE: { idFromString: String, get: () => ({ engineEgress: r.egress }) },
+      ENGINE: { idFromString: String, get: () => rpc },
       CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(r.deps.until),
       get NATIVE_ENGINE_CLAUDE_TOKEN() { seen.operator++; return 'fixture'; },
       get CHICKPEA_CREDENTIAL_KEY_CURRENT_ID() { seen.opens++; seen.correct &&= r.storage.synced && !!r.grant()?.spent; return provisioned ? 'fixture' : ''; },
@@ -73,7 +90,7 @@ async function runtime(t: TestContext, status = 200, provisioned = true, summary
     assert.equal(seen.operator, 0);
     assert.ok(seen.correct);
   });
-  return { ...r, member, spend, seen, launch, job };
+  return { ...r, member, spend, seen, launch, job, rpc, finish: finish.resolve };
 }
 
 test('reply, tool permit and replacement summary spend before opening and erase the envelope', async t => {
@@ -151,9 +168,7 @@ test('legacy strict peer cannot spend and a missing member acknowledgement fails
 
 async function state(t: TestContext) {
   const f = await fixture(t);
-  let authorized: string | undefined;
-  assert.equal(checkEngineAuthority(f.stores, f.slack, f.env, owner => { authorized = owner; }), 'allowed');
-  assert.ok(authorized === f.payer, 'authorized Claude creator reaches the connection reader');
+  bindTurnPayerEnv(() => f.env);
   const source = await import('../src/config/engine-source.ts');
   const { rejectionId } = await import('../src/sandbox/native/engine-rejection.ts');
   const { stores, env, payer } = f;
@@ -165,6 +180,9 @@ async function state(t: TestContext) {
     return member;
   };
   const member = await save();
+  let authorized: string | undefined;
+  assert.equal(checkEngineAuthority(f.stores, f.slack, f.env, owner => { authorized = owner; }), 'allowed');
+  assert.ok(authorized === f.payer, 'authorized Claude creator reaches the connection reader');
   const check = (subject: typeof f.subject | typeof f.slack = f.slack) => source.authorizeEngineSource(stores, env, subject);
   const reject = (m: EngineMember) => source.rejectEngineCredential(stores, env, payer, rejectionId(m));
   return { ...f, member, check, reject, save, key, source };
@@ -232,6 +250,7 @@ test('Slack and occurrence pins are independent, reject teammates and fence repl
   assert.equal(typeof f.check({ ...f.slack, actorMembershipId: 'other' }), 'string');
   const rewrapped = await f.save(f.member, true);
   assert.ok(!f.reject(f.member));
+  assert.ok(!f.reject({ ...rewrapped, contextId: crypto.randomUUID() }));
   const renewed = f.check();
   assert.ok(typeof renewed === 'object' && a.authorizeSource!(renewed.member));
   const replaced = await f.save(rewrapped);
@@ -313,3 +332,268 @@ for (const mismatch of ['generation', 'previous revision', 'absent'] as const) {
     assert.equal(r.seen.sends, 1);
   });
 }
+
+test('a grant check exposes only the spend requirement and a missing envelope fails closed', async t => {
+  const r = await runtime(t);
+  assert.ok((await r.launch()).ok);
+  const grant = r.grant()!;
+  const check = { op: 'check' as const, placeholder: grant.placeholder };
+  const response = await r.egress(check);
+  assert.ok(response.allow && response.requiresMember && !('member' in response));
+  delete grant.member;
+  assert.ok(!(await r.egress(check)).allow);
+});
+
+test('outbound refuses a spend reply stripped of the member', async t => {
+  const r = await runtime(t);
+  assert.ok((await r.launch()).ok);
+  r.rpc.engineEgress = async call => {
+    const result = await r.egress(call);
+    if (call.op === 'spend' && result.allow) delete result.member;
+    return result;
+  };
+  assert.equal(await r.spend(), 520);
+  assert.equal(r.seen.sends, 0);
+});
+
+test('a caller cannot forge the vendor rejection receipt', async t => {
+  const r = await runtime(t);
+  assert.ok((await r.launch()).ok);
+  const placeholder = r.grant()!.placeholder;
+  assert.ok((await r.egress({ op: 'spend', placeholder, model: turn.apiModel, acceptsMember: true })).allow);
+  assert.ok(!(await r.egress({ op: 'report', placeholder, report: {
+    state: 'unknown', responseId: '', seq: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    refusal: { v: 1, kind: 'rejected', id: '0'.repeat(64) },
+  } })).allow);
+  assert.ok(r.grant()?.member);
+});
+
+for (const reason of ['plan', 'other', 'malformed', 'oversize', 'timeout']) {
+  test('a 401 without a confirmed credential rejection keeps the member connection: ' + reason, async t => {
+    let cancelled = false;
+    const body = reason === 'timeout' ? new ReadableStream({ cancel() { cancelled = true; } }) :
+      reason === 'malformed' ? '{' : JSON.stringify({ error: {
+        type: reason === 'other' ? 'permission_error' : 'authentication_error',
+        message: reason === 'plan' ? 'only authorized for use with Claude Code' : 'x'.repeat(18_000 * Number(reason === 'oversize')),
+      } });
+    const r = await runtime(t, 401, true, false, body);
+    assert.ok((await r.launch()).ok);
+    assert.equal(await r.spend('claude-code-20250219'), 401);
+    assert.equal(r.seen.sends, 1);
+    assert.ok(r.grant()?.member && !r.grant()?.report?.refusal);
+    if (reason === 'timeout') assert.ok(cancelled);
+  });
+}
+
+for (const source of ['different', 'missing']) test('a replacement cannot use a ' + source + ' payment source', async t => {
+  const r = await runtime(t);
+  assert.ok((await r.launch()).ok);
+  await r.progress(r.job, { kind: 'stop' });
+  await r.progress(r.job, { kind: 'erase' });
+  const result = await r.link({ op: 'claim', turn, replaces: r.job.submissionId,
+    ...(source === 'different' ? { member: await connection() } : {}),
+    request: { job: jobFor(r.job.expiresAt), command: startCommand } });
+  assert.ok(!result.ok);
+});
+
+test('cold proof after 30 seconds grants a fresh permit one and uses its new revision', async t => {
+  const r = await runtime(t, 200, true, 'delay');
+  const request = { job: r.job, command: startCommand };
+  r.container.state.beforeFetch = async () => {
+    r.clock.now += 15_000;
+    r.container.state.beforeFetch = undefined;
+  };
+  r.container.state.verify = async () => { r.clock.now += 15_000; };
+  assert.ok((await r.link({ op: 'claim', turn, member: r.member, request })).ok);
+  assert.ok(r.clock.now - r.member.authorizedAt >= 30_000);
+  const fresh = await connection(turn.ownerMembershipId, r.member.contextId);
+  const member = { ...fresh, authorizedAt: r.clock.now, expectedRevision: r.member.revision };
+  assert.ok((await r.link({ op: 'exchange', member, request: { job: r.job, command: { kind: 'permit', seq: 1 } } })).ok);
+  assert.ok(r.grant()?.member?.revision === member.revision);
+  r.finish();
+  assert.equal((await r.progress(r.job, { kind: 'poll' })).kind, 'answer');
+  assert.equal(r.seen.sends, 1);
+  assert.ok(!r.grant()?.member);
+});
+
+test('a delayed first consumer can renew a parked unspent claim once at attach', async t => {
+  const r = await runtime(t, 200, true, 'delay');
+  Object.assign(r.deps, { fullSeat: () => true });
+  assert.ok((await r.link({ op: 'prepare', turn, engine: 'claude-code', readyBy: r.clock.now + 15_000 })).ok);
+  const claim = { op: 'claim' as const, turn, member: { ...r.member, authorizedAt: r.clock.now - 12_000 }, attachBy: r.clock.now + 10_000,
+    request: { job: r.job, command: startCommand } };
+  assert.ok((await r.link(claim)).ok);
+  r.clock.now += 8_000;
+  const consumer = crypto.randomUUID();
+  const attach = () => r.link({ ...claim, consumer, member: { ...r.member, authorizedAt: r.clock.now } });
+  assert.ok((await attach()).ok);
+  const stamp = r.grant()!.member!.authorizedAt;
+  r.clock.now++;
+  assert.ok((await attach()).ok);
+  assert.equal(r.grant()!.member!.authorizedAt, stamp);
+  r.finish();
+  const result = await r.link({ op: 'exchange', consumer, request: { job: r.job, command: { kind: 'poll' } } });
+  assert.ok(result.ok && (result.reply as { progress: { kind: string } }).progress.kind === 'answer');
+  assert.equal(r.seen.sends, 1);
+});
+
+test('a replayed tool permit succeeds without moving the spend deadline or minting credit', async t => {
+  const r = await runtime(t, 200, true, 'tool');
+  assert.ok((await r.launch()).ok);
+  assert.equal(await r.spend(), 200);
+  await r.progress(r.job, { kind: 'result', seq: 2, output: 'shipped' });
+  const at = r.member.authorizedAt;
+  const first = await r.link({ op: 'exchange',
+    member: { ...r.member, expectedRevision: r.member.revision },
+    request: { job: r.job, command: { kind: 'permit', seq: 3 } } });
+  assert.ok(first.ok);
+  r.clock.now = at + 14_000;
+  const rewrapped = await connection(turn.ownerMembershipId, r.member.contextId);
+  const replay = await r.link({ op: 'exchange',
+    member: { ...rewrapped, expectedRevision: r.member.revision, authorizedAt: r.clock.now },
+    request: { job: r.job, command: { kind: 'permit', seq: 3 } } });
+  assert.ok(replay.ok && replay.memberRevision === r.member.revision);
+  assert.equal(r.grant()!.member!.authorizedAt, at);
+  r.clock.now = at + 16_000;
+  assert.equal(await r.spend(), 520);
+  assert.equal(r.grant()!.spent, 1);
+});
+
+for (const mode of ['future claim', 'future permit', 'older permit', 'backwards clock']) {
+  test('no early or stale member authority on ' + mode, async t => {
+    const r = await runtime(t);
+    const member = { ...r.member, authorizedAt: r.clock.now };
+    const result = await r.link({ op: 'claim', turn, member: mode === 'future claim' ?
+      { ...member, authorizedAt: r.clock.now + 1_001 } : member, request: { job: r.job, command: startCommand } });
+    if (mode === 'future claim') return assert.ok(!result.ok);
+    assert.ok(result.ok);
+    const authorizedAt = r.clock.now + (mode === 'future permit' ? 1_001 : mode === 'older permit' ? -1 : 0);
+    const permit = await r.link({ op: 'exchange', member: { ...member, authorizedAt, expectedRevision: member.revision },
+      request: { job: r.job, command: { kind: 'permit', seq: 1 } } });
+    if (mode !== 'backwards clock') return assert.ok(!permit.ok);
+    assert.ok(permit.ok);
+    r.clock.now = authorizedAt - 1_001;
+    assert.equal(await r.spend(), 520);
+    assert.equal(r.grant()!.spent, 0);
+  });
+}
+
+for (const source of ['changed', 'missing']) test('Slack refuses a ' + source + ' member decision mid-turn', async t => {
+  const f = await state(t);
+  const host = engineHost(undefined, f.slack.turnJobId);
+  const step = () => engineStepRefusal({
+    ...f.slack, authorizeSource: host.authorizeSource, authority: {
+      staged: () => ({ ...f.slack, runtimePlan: f.plan }),
+      route: () => ({ agentId: f.agent.id, ownerMembershipId: f.payer, engine: 'claude-code' }),
+      check: async request => f.check(request),
+    },
+  });
+  assert.equal(await step(), undefined);
+  if (source === 'changed') await f.save(f.member);
+  else {
+    Object.assign(f.env, operatorMode);
+    assert.ok(f.reject(f.member));
+    assert.equal(f.check(), 'allowed');
+  }
+  assert.equal(await step(), 'route_changed');
+});
+
+test('host requires a known claim revision before permit and a member acknowledgement on claim', async () => {
+  let calls = 0;
+  const host = engineHost(undefined, turn.turnJobId, { sandbox: { async engineLink() {
+    calls++;
+    return { ok: true, spent: 0, reply: {} };
+  } } });
+  assert.ok(host.authorizeSource!(await connection()));
+  const session = host.open(turn, jobFor().expiresAt);
+  await assert.rejects(session.exchange({ job: session.job, command: { kind: 'permit', seq: 1 } }));
+  assert.equal(calls, 0);
+  await assert.rejects(session.exchange({ job: session.job, command: startCommand }));
+  assert.equal(calls, 1);
+});
+
+test('the source reader independently rejects a hosted scope and a misplaced row', async t => {
+  const f = await state(t);
+  const { scopeInstallationEnv } = await import('../src/config/installation-scope.ts');
+  const hosted = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, { installationId });
+  assert.throws(() => f.source.rejectEngineCredential(f.stores, hosted, f.payer, ''), /invalid_engine_credential/);
+  const row = f.stores.settings.getEncryptedCredentialRevision(f.key)!;
+  t.mock.method(f.stores.settings, 'getEncryptedCredentialRevision', () => ({ ...row, key: 'wrong' }));
+  assert.throws(() => f.check(), /invalid_engine_credential/);
+});
+
+test('operator payment requires explicit standalone QA consent and never overrides a stored member', async t => {
+  const f = await state(t);
+  Object.assign(f.env, operatorMode);
+  const decision = f.check();
+  assert.ok(typeof decision === 'object' && decision.member.contextId === f.member.contextId);
+  const r = await runtime(t, 200, false);
+  const claim = { ...turn, ownerMembershipId: f.payer };
+  const job = { ...r.job, fundingId: f.payer };
+  const { member } = decision;
+  assert.ok((await r.link({ op: 'claim', turn: claim, member, request: { job, command: startCommand } })).ok);
+  assert.ok((await r.link({ op: 'exchange', member: { ...member, expectedRevision: member.revision },
+    request: { job, command: { kind: 'permit', seq: 1 } } })).ok);
+  assert.equal(await r.spend(), 520);
+  assert.equal(r.seen.sends, 0);
+  assert.ok(f.reject(member));
+  assert.equal(f.check(), 'allowed');
+  for (const override of [{ CHICKPEA_ENV_TARGET: 'production' }, { CHICKPEA_ENV_CLAIM_NONCE: '' },
+    { CHICKPEA_TENANCY: 'installation' }, { CHICKPEA_ENGINE_MEMBER_KEY_ID: 'engine_fixture' },
+    { CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: undefined }]) {
+    bindTurnPayerEnv(() => ({ ...f.env, ...override }));
+    assert.equal(f.stores.config.turnFunding(f.agent.id).kind, 'unavailable');
+  }
+});
+
+for (const change of ['ordinary', 'codex', 'generic delete', 'disconnect on Codex']) {
+  test('missing member funding stays unavailable until reconnect after ' + change, async t => {
+    const f = await state(t);
+    const { config, settings, identity } = f.stores;
+    f.db.run("UPDATE routine_runs SET status = 'failed' WHERE id = ?", f.subject.occurrenceId);
+    const select = async (engine: 'ordinary' | 'codex' | 'claude-code') => {
+      const result = await config.changeAgentFunding({
+        agentId: f.agent.id, actorMembershipId: f.payer, expectedRevision: config.getAgent(f.agent.id).revision,
+        expectedComparison: (await config.getAgentFunding(f.agent.id, f.payer)).comparison,
+        choice: engine === 'ordinary' ? { kind: 'ordinary' } : { kind: 'engine', engine,
+          modelPin: engine === 'codex' ? 'openai/gpt-6.1-terra' : f.plan.model },
+      });
+      assert.equal(result.outcome, 'written');
+      assert.equal(config.turnFunding(f.agent.id).kind, engine === 'codex' ? 'engine' : engine === 'ordinary' ? 'ordinary' : 'unavailable');
+    };
+    const actor = { ...identity.getMembership(f.payer)!, membershipId: f.payer };
+    if (change === 'disconnect on Codex') await select('codex');
+    if (change === 'generic delete') assert.ok(settings.deleteEncryptedCredentialRevision(f.key, f.member.revision));
+    else {
+      assert.ok('status' in credentials.engineConnection(f.db, f.stores, f.env,
+        { kind: 'disconnect', actor, expectedVersion: f.member.contextId }));
+      if (change === 'ordinary' || change === 'codex') await select(change);
+      await select('claude-code');
+    }
+    assert.equal(config.turnFunding(f.agent.id).kind, 'unavailable');
+    const prepared = credentials.engineConnection(f.db, f.stores, f.env, { kind: 'prepare', actor, expectedVersion: null });
+    assert.ok('prepared' in prepared);
+    const connected = credentials.engineConnection(f.db, f.stores, f.env, { kind: 'save', actor, expectedVersion: null,
+      prepared: prepared.prepared, sealed: await connection(f.payer) });
+    assert.ok('status' in connected && connected.status.state === 'connected');
+    assert.equal(config.turnFunding(f.agent.id).kind, 'engine');
+  });
+}
+
+test('Stop drops the envelope before dispatch to the daemon', async t => {
+  const r = await runtime(t);
+  assert.ok((await r.launch()).ok);
+  let fenced = false;
+  r.container.state.beforeFetch = async () => { fenced = !r.grant()?.member; };
+  await r.progress(r.job, { kind: 'stop' });
+  assert.ok(fenced);
+});
+
+test('erase removes any remaining envelope even after an interrupted stop', async t => {
+  const r = await runtime(t);
+  assert.ok((await r.launch()).ok);
+  await r.progress(r.job, { kind: 'stop' });
+  r.grant()!.member = r.member;
+  await r.progress(r.job, { kind: 'erase' });
+  assert.ok(!r.grant()?.member);
+});

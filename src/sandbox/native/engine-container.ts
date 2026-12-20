@@ -353,6 +353,7 @@ export class EngineState {
       }
       if (call.op === 'exchange' && call.release && call.request.command.kind !== 'erase') return refuse('no_grant');
       const { store, now, until, allowed } = this.deps;
+      if (call.op !== 'prepare' && call.member && call.member.authorizedAt > now() + 1_000) return refuse('no_grant');
       const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
       if (Buffer.byteLength(JSON.stringify(call)) > (visual ? MAX_ENGINE_MEDIA_LINK_BYTES : MAX_ENGINE_LINK_BYTES)) return refuse('unavailable');
       if (call.op === 'prepare') {
@@ -769,18 +770,23 @@ export class EngineState {
         const next = launchGrant(call, slot.key, slot.grant.expiresAt, slot.grant);
         if (typeof next === 'string') return refuse(next);
         if (next === slot.grant) {
+          let memberRevision = next.member?.revision;
           if (call.consumer) {
             const accepted = await store.change(({ slot: current }) => {
               if (current.phase !== 'active' || current.epoch !== epoch || !this.valid(current) ||
                   !same(current.grant.job, job) || current.grant.cancelAt || current.grant.session === 'erased' ||
                   current.grant.consumer && current.grant.consumer !== call.consumer) return false;
+              // Only the first live attach can renew an unspent speculative permit.
+              if (!current.grant.consumer && call.member && current.grant.member && !current.grant.spentSeq &&
+                  !refreshMember(current.grant, { ...call.member, expectedRevision: next.member!.revision })) return false;
               current.grant.consumer = call.consumer!;
+              memberRevision = current.grant.member?.revision;
               return true;
             });
             if (!accepted) return refuse('no_grant');
           }
           // An exact retry is status only. Never send the projection twice.
-          return { ok: true, ...(next.member ? { memberRevision: next.member.revision } : {}), spent: next.spent, ...(next.report ? { report: next.report } : {}), reply: { job, progress: { kind: 'running' } } };
+          return { ok: true, ...(memberRevision ? { memberRevision } : {}), spent: next.spent, ...(next.report ? { report: next.report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
         grant = next;
         boot = slot.boot;
@@ -949,8 +955,8 @@ export class EngineState {
         if (command.kind === 'permit' && command.seq === 1 && slot.grant.permittedSeq === 1 && slot.grant.session === 'open') {
           // Reconnection may replay the confirmation after a lost reply. It
           // can only read status, never change credit or send a second claim.
-          const { spent, report } = slot.grant;
-          return { ok: true, spent, ...(report ? { report } : {}), reply: { job, progress: { kind: 'running' } } };
+          const { spent, report, member } = slot.grant;
+          return { ok: true, spent, ...(member ? { memberRevision: member.revision } : {}), ...(report ? { report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
         if ((command.kind === 'permit' || command.kind === 'result') && command.seq === 1) return refuse('no_grant');
         message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: command.kind === 'poll' ? POLL_HOLD_MS : 0, request: call.request };
@@ -959,7 +965,8 @@ export class EngineState {
             if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Lost grant.');
             if (command.kind === 'permit' && slot.grant.report?.refusal) throw new Error('Lost grant.');
             if (command.kind === 'permit' && slot.grant.session === 'open') {
-              if ((slot.grant.source && command.seq <= slot.grant.permittedSeq) || !refreshMember(slot.grant, call.member)) throw new Error('Lost grant.');
+              // Replays have no new credit and must not extend the original spend window.
+              if (command.seq > slot.grant.permittedSeq && !refreshMember(slot.grant, call.member)) throw new Error('Lost grant.');
               slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
             }
             else if (slot.grant.session === 'open') stopGrant(slot.grant);
@@ -1056,11 +1063,13 @@ export class EngineState {
         current = await this.current(epoch);
       }
       if (current.phase !== 'active' || !container.running || !same(current.grant.job, job)) throw new Error('Lost session.');
-      const { spent, report } = current.grant;
+      const { spent, report, member } = current.grant;
+      // A retry can carry a newer rewrap than the revision accepted on first delivery.
+      const accepted = command.kind === 'permit' && member ? { memberRevision: member.revision } : {};
       if (progress.kind === 'read' && pendingUsage(current.grant)) {
         // The CLI can start a tool before the stream's final usage delta.
         // Keep the read pending at the daemon until accounting catches up.
-        return { ok: true, spent, reply: { job, progress: { kind: 'running' } } };
+        return { ok: true, spent, ...accepted, reply: { job, progress: { kind: 'running' } } };
       }
       this.pageRead = progress.kind === 'read' && progress.name === 'read_slack_file' &&
         typeof progress.args.page === 'number' && progress.args.offset === undefined && progress.args.view !== true
@@ -1069,7 +1078,7 @@ export class EngineState {
       // The runner owns no observation, including when a recovered daemon ACK contains a result.
       if (call.op === 'claim' && call.attachBy && !call.consumer) return { ok: true, found };
       const followUp = progress.kind === 'model' && progress.seq > 1 && this.instance?.followUp?.split(' ').includes(job.harness);
-      return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent,
+      return { ok: true, ...accepted, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent,
         ...(followUp ? { followUp: true } : {}), ...(report ? { report } : {}) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
