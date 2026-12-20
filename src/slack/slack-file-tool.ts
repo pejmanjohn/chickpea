@@ -320,6 +320,16 @@ export interface ReadSlackFileToolOptions {
   imageHandle?: (fileId: string) => string | undefined;
 }
 
+export function reserveFileRead(calls: Set<string>, toolCallId: string) {
+  if (!calls.has(toolCallId) && calls.size >= MAX_FILE_READS_PER_TURN) {
+    return JSON.stringify({
+      ok: false,
+      error: `This turn has used its ${MAX_FILE_READS_PER_TURN} file reads. Answer with what has been read, and say what is left.`,
+    } satisfies ReadSlackFileResult);
+  }
+  calls.add(toolCallId);
+}
+
 export function createReadSlackFileTool(options: ReadSlackFileToolOptions) {
   const fields = {
     file: options.savedImage
@@ -339,13 +349,8 @@ export function createReadSlackFileTool(options: ReadSlackFileToolOptions) {
       : v.strictObject(fields),
     async run({ data, toolCallId, signal }) {
       const turn = fileTurn(options.instanceId, options.turnKey);
-      if (!turn.calls.has(toolCallId) && turn.calls.size >= MAX_FILE_READS_PER_TURN) {
-        return JSON.stringify({
-          ok: false,
-          error: `This turn has used its ${MAX_FILE_READS_PER_TURN} file reads. Answer with what has been read, and say what is left.`,
-        } satisfies ReadSlackFileResult);
-      }
-      turn.calls.add(toolCallId);
+      const refusal = reserveFileRead(turn.calls, toolCallId);
+      if (refusal) return refusal;
       const view = 'view' in data && data.view === true;
       if (options.savedImage && SAVED_IMAGE_ID.test(data.file)) {
         if (!view) return VIEW_PICTURE;

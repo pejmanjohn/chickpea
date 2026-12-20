@@ -1,3 +1,5 @@
+import { routineFiles } from './helpers/engine-routine-files.ts';
+import { PROVIDER_KEY_SETTING_KEYS } from '../src/config/provider-keys.ts';
 import { look, openPicturePage } from './helpers/engine-picture.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -25,7 +27,7 @@ import { drainEngineStops } from '../src/routines/engine-stop.ts';
 import { engineReportReply } from '../src/routines/engine-report.ts';
 import { executionReply } from '../src/routines/engine-execution.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
-import type { EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
+import type { Claim, EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
 import { enroll, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { engineSandboxStandIn } from './helpers/engine-sandbox.ts';
 import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helpers/web-chat-lane.ts';
@@ -33,6 +35,7 @@ import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helper
 const submit = { name: 'submit_routine_result', args: { outcome: 'succeeded', message: 'The total is 42.' } };
 const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
 const cases = [
+  'images Claude', 'images Codex',
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
   'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
@@ -48,6 +51,8 @@ const cases = [
 for (const scenario of cases) {
   test('scheduled engine - ' + scenario, async t => withLane(async lane => {
     const direct = scenario.endsWith('Codex') || scenario.startsWith('archived DM');
+    const images = scenario.startsWith('images ');
+    const files = images ? routineFiles(t) : undefined;
     const looking = scenario === 'guard and ordinary' || scenario === 'Codex look';
     const engine = direct || scenario === 'Codex look' ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
@@ -61,17 +66,18 @@ for (const scenario of cases) {
     const once = scenario === 'once' || scenario.startsWith('archived once');
     const at = Math.ceil((Date.now() + 30_000) / 60_000) * 60_000;
     const localDateTime = new Date(at).toISOString().slice(0, 16);
+    const expression = images ? '*/30 * * * *' : '0 * * * *';
     const routineId = 'routine_funded';
     const saved = await store.save({
       actorId: OWNER, actorClass: 'member', workspaceId: TEAM, channelId, ...(destination ? { destination } : {}),
       draft: {
         action: 'create', routineId, definition: {
           name: 'Hourly', description: '', taskText: 'Report the total. Remember the new total.',
-          triggerKind: once ? 'once' : 'schedule', scheduleInput: once ? localDateTime : '0 * * * *',
+          triggerKind: once ? 'once' : 'schedule', scheduleInput: once ? localDateTime : expression,
           scheduleJson: JSON.stringify(once ? { version: 1, kind: 'once', localDateTime, at }
-            : { version: 1, kind: 'cron', expression: '0 * * * *' }),
-          timezone: 'UTC', outputPolicy: 'post', authorityMode: direct ? 'live_direct_member_v1' : 'live_channel_v1',
-        }, nextRunAt: at, projectedDailyStarts: once ? 0 : 24, reservations: [{ windowStart: at, count: 1 }],
+            : { version: 1, kind: 'cron', expression }),
+          timezone: 'UTC', outputPolicy: images ? 'post_on_change' : 'post', authorityMode: direct ? 'live_direct_member_v1' : 'live_channel_v1',
+        }, nextRunAt: at, projectedDailyStarts: once ? 0 : images ? 48 : 24, reservations: [{ windowStart: at, count: 1 }],
       }, idempotencyKey: 'create:fixture', sourceVisibility: direct ? 'private' : 'public',
     }, 'system');
     const digest = destination ? routineDestinationBindingDigest(routineId, TEAM, destination) : null;
@@ -93,6 +99,7 @@ for (const scenario of cases) {
     t.after(() => sandbox.close());
     const { seen } = sandbox;
     const events: string[] = [];
+    const catalogs: Claim['request']['command']['turn'][] = [];
     const checks: OccurrenceAuthority[] = [];
     const env = {
       ...(looking ? {
@@ -106,6 +113,7 @@ for (const scenario of cases) {
           events.push(kind);
           if (call.op === 'claim') {
             if (scenario.startsWith('long ')) assert.equal(call.request.command.turn.effort, 'high');
+            catalogs.push(call.request.command.turn);
             assert.equal(call.attachBy, undefined);
             assert.equal(call.request.job.expiresAt, state.routines.getRun(occurrenceId)!.deadlineAt);
           }
@@ -148,7 +156,18 @@ for (const scenario of cases) {
     };
     useOfflineEngineLaneForTests(env);
     const unexpected = async () => { events.push('workspace'); throw new Error('Workspace key touched'); };
-    configureModelAccessResolver({ resolve: unexpected } as never);
+    let imageGrants = 0;
+    if (images) {
+      await lane.stores.settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, 'sk-offline-image-decoy');
+      await config.putWorkspaceModelRole({ workspaceId: TEAM, role: 'image', modelId: 'openai/gpt-image-2.5-flare' }, 0);
+    }
+    configureModelAccessResolver({ async resolve(grant) {
+      if (images && grant.providerId === 'openai' && grant.runId === 'image-generation') {
+        imageGrants++;
+        return { apiKey: 'offline-image-only', baseUrl: 'https://image.invalid' };
+      }
+      return unexpected();
+    } });
     const ordinary: string[] = [];
     if (scenario === 'guard and ordinary') {
       const faux = fauxProvider({ models: [{ id: 'ordinary' }] });
@@ -283,7 +302,7 @@ for (const scenario of cases) {
     const dispose = hooks.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
     const viewport = Buffer.from('ffd8ff123456', 'hex');
     if (looking) openPicturePage(t, () => viewport);
-    seen.mode = looking ? 'picture-script' : 'script';
+    seen.mode = looking || images ? 'picture-script' : 'script';
     seen.limit = scenario === 'plan refusal';
     const before = looking ? [look]
       : scenario.startsWith('long ') ? Array.from({ length: 34 }, () => inspect)
@@ -295,6 +314,9 @@ for (const scenario of cases) {
     seen.script = { calls: scenario === 'plain text' ? [] : scenario === 'file continuation' ? before : [...before, last,
       ...scenario === 'file correction' ? [{ name: 'complete_file_delivery', args: { files: [] } }, submit] : []],
       reply: 'Never deliver plain text.' };
+    const generate = { name: 'generate_image', args: { prompt: 'Draw a pea.', count: 1 } };
+    const post = (changeKey: string) => ({ name: submit.name, args: { ...submit.args, changeKey } });
+    if (images) seen.script = { calls: [{ ...generate, args: { ...generate.args, count: 2 } }, post('first')], reply: '' };
     const input = { env, store, occurrenceId, attempt };
     const run = () => state.routines.getRun(occurrenceId)!;
     const posts = () => lane.wire().filter(entry => entry.method === 'chat.postMessage');
@@ -322,8 +344,20 @@ for (const scenario of cases) {
     };
     const execute = () => executeRoutineOccurrence(input, {
       handle: proxy, usageRecordingEnabled: true, resolveModel: unexpected, resolveCredential: unexpected,
-      resolveWorkspaceDecision: unexpected, modelRoleReader: new Proxy(config, { get: () => unexpected }),
+      resolveWorkspaceDecision: unexpected, modelRoleReader: {
+        getAgentModelRole: (id, role) => role === 'image' ? config.getAgentModelRole(id, role) : unexpected(),
+        getWorkspaceModelRole: (id, role) => role === 'image' ? config.getWorkspaceModelRole(id, role) : unexpected(),
+      },
     });
+    const nextOccurrence = async (calls: NonNullable<typeof seen.script>['calls']) => {
+      const next = (await store.getRoutine(routineId))!.nextRunAt!;
+      input.occurrenceId = occurrenceId = await due(next);
+      input.attempt = (await store.startAdmissionAttempt({ occurrenceId, owner: 'heartbeat',
+        invokeStartedAt: next, leaseUntil: next + 30_000 })).attempt;
+      seen.script = { calls, reply: '' };
+      await execute();
+      assert.ok(!events.includes('workspace'));
+    };
     try {
       if (scenario === 'missing receipt') t.mock.method(store, 'recordAgentReceipt', async () => ({}));
       if (scenario === 'lost delivery') {
@@ -344,6 +378,47 @@ for (const scenario of cases) {
         assert.ok(outcomes.includes('completed'));
       } else await execute();
       assert.ok(!events.includes('workspace'), events.join(' '));
+      if (images && files) {
+        const picture = (index: number) => ({ type: 'image', mimeType: 'image/png', data: files.outputs[index]!.toString('base64') });
+        assert.equal(run().status, 'succeeded', JSON.stringify(run().flueAgentSettlement));
+        const { reads, instructions } = catalogs[0]!;
+        assert.match(instructions, /generate_image/);
+        for (const name of ['generate_image', 'recover_image']) assert.ok(reads.some(tool => tool.name === name));
+        const reader = reads.find(tool => tool.name === 'read_slack_file')!;
+        assert.match(JSON.stringify(reader.inputSchema), /saved:/);
+        assert.doesNotMatch(JSON.stringify(reader), /file:|offset|path/);
+        assert.deepEqual(seen.viewed[0]?.[1], picture(0));
+        const saved = seen.viewed[0]![0]!.text!.match(/saved:[a-f0-9-]{36}/g) ?? [];
+        assert.equal(saved.length, 2);
+        assert.equal(await execute(), 'superseded');
+        assert.equal(posts().length, 1);
+        for (const id of ['FTESTIMG0', 'FTESTIMG1']) assert.ok(JSON.stringify(posts()[0]).includes(id));
+        assert.equal((await usage.getOperation(occurrenceId))!.operation.credentialRefId, null);
+        await nextOccurrence([
+          { name: 'read_slack_file', args: { file: saved[1]!, view: true } },
+          { ...generate, args: { ...generate.args, inputs: [saved[0]!] } }, post('edit'),
+        ]);
+        assert.equal(run().status, 'succeeded');
+        assert.deepEqual(seen.viewed[1]?.[1], picture(1));
+        assert.deepEqual(files.edits, [files.outputs[0]]);
+        assert.deepEqual(seen.viewed[2]?.[1], picture(2));
+        assert.equal(posts().length, 2);
+        assert.match(JSON.stringify(posts()[1]), /FTESTIMG2/);
+        assert.equal(await execute(), 'superseded');
+        for (const terminal of [post('edit'), { name: submit.name, args: { outcome: 'no_op', message: '' } }]) {
+          await nextOccurrence([generate, terminal]);
+          assert.equal(run().status, 'no_op');
+          assert.doesNotMatch(JSON.stringify(run().flueAgentSettlement), /FTESTIMG/);
+          assert.equal(posts().length, 2);
+        }
+        assert.deepEqual(files.requests, ['generations', 'edits', 'generations', 'generations']);
+        assert.equal(imageGrants, 4);
+        assert.deepEqual(files.uploads, files.outputs);
+        assert.deepEqual(files.completions, files.outputs.map((_, i) => 'FTESTIMG' + i));
+        assert.equal(sandbox.grant(), undefined);
+        assert.equal(seen.destroyed, 4);
+        return;
+      }
       if (scenario === 'old claimer' || scenario === 'old executor') {
         assert.equal(seen.spends, 0);
         assert.equal(run().status, scenario === 'old claimer' ? 'failed' : 'admitting');

@@ -115,7 +115,6 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
   const { assignment, env, settings } = input;
   const resolveModel = input.resolveModel ?? resolveRuntimeModel;
   const connections = input.connections;
-  const engineSchedule = connections && 'admitted' in connections && input.resolvedModel?.runtimeModelRoute?.source === 'native_engine';
   // Independent reads, in one round to the state store.
   const [workspaceDecision, connectionContext, resolved, imageRole, browserCapability, websiteLogins] =
     await Promise.all([
@@ -129,7 +128,7 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
           })
         : undefined,
       input.resolvedModel ? undefined : resolveModel(assignment.agentId, input.model, { settings, ...(env ? { env } : {}) }),
-      engineSchedule ? { unset: true, reason: 'role_unset' } as const : resolveAgentModelRoleFromStore({
+      resolveAgentModelRoleFromStore({
         role: 'image',
         workspaceId: input.workspaceId,
         agent: { id: assignment.agent.id, kind: assignment.agent.kind },

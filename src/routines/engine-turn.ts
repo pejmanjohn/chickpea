@@ -19,10 +19,12 @@ import { specs } from '../sandbox/native/engine-spec.ts';
 import { FILE_DELIVERY_PENDING_TOOLS, fileCheckSignal } from '../slack/file-delivery-completion.ts';
 import { checkRoutineFiles } from '../slack/presentation-tool-policy.ts';
 import { resolveSlackRunPrincipal } from '../slack/run-principal.ts';
+import { savedImageReader } from './engine-tools.ts';
 import { lookupOccurrenceExecution } from './engine-execution.ts';
 import { prepareOccurrenceReports } from './engine-report.ts';
 
 export interface ScheduledTurn extends EngineTurn {
+  useSavedImage: ReturnType<typeof savedImageReader>;
   instanceId: string;
   submissionId: string;
   engine: NativeEngineId;
@@ -117,6 +119,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   }
 
   const occurrence: ScheduledTurn = {
+    useSavedImage: savedImageReader(),
     instanceId, submissionId, engine: target.engine, modelId: host.turn.apiModel,
     verify(actual, delivery) {
       if (!isDeepStrictEqual(actual, data) || delivery.kind !== 'signal') return refuse();

@@ -1396,6 +1396,7 @@ export function useRuntimePlanAgent(
     turn?: TurnEnvelopeContext;
     /** The scheduled occurrence this run is; its speaker stages the run's files. */
     schedule?: SlackSchedulePrincipal;
+    useSavedImage?: import('../routines/engine-turn.ts').ScheduledTurn['useSavedImage'];
     /** The caller's returned instruction already carries the unconditional instructions (slackSystemBase). */
     instructionsInSystemBase?: boolean;
     /**
@@ -1638,6 +1639,11 @@ export function useRuntimePlanAgent(
       );
     }
     if (!fileCompletion.repairing) {
+      if (options.useSavedImage && plan.imageCapability?.filled) {
+        options.useSavedImage(async handle => createImageOutputStore(
+          getSettingsStore(await resolveAgentPlatformEnv()), artifactDestination(plan),
+        ).read(handle));
+      }
       useInstruction(buildArtifactToolsInstruction({
         imageTool: plan.imageCapability?.filled === true,
         canEdit: plan.imageCapability?.acceptsImageInput === true,
@@ -2242,7 +2248,7 @@ export function createRuntimePlanArtifactTools(
     reuseImage: async (input: { record: ThreadImageRecord; filename: string; byteLength: number }) =>
       reuseImageWithReceipt({ ...input, destination, accumulator, writeReceipts: writeArtifactReceipts }),
   };
-  const imageOptions = !engineSchedule && imageCapability?.filled && reserveImageCall ? {
+  const imageOptions = imageCapability?.filled && reserveImageCall ? {
     pictures: canViewSlackPictures(plan),
     acceptsImageInput: imageCapability.acceptsImageInput,
     ...(imageCapability.maxOutputsPerCall === undefined ? {} : {

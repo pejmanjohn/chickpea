@@ -65,6 +65,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     ...(principal
       ? {
           schedule: principal,
+          ...(turn ? { useSavedImage: turn.useSavedImage } : {}),
           slackCapabilities: {
             slackListToolNames: slackRunListToolNames(principal.origin),
             workspaceManagementMounted: slackRunAdmits('managementReads', principal.origin),
