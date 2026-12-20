@@ -17,9 +17,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl procps util-linux \
         libseccomp2 libjpeg62-turbo libpoppler-glib8t64 \
         fonts-liberation fonts-dejavu-core poppler-data \
-    && dpkg-query -W 'libpoppler[0-9]*' libpoppler-glib8t64 poppler-data libcairo2 libfreetype6 libfontconfig1 fontconfig-config \
-        libglib2.0-0t64 libopenjp2-7 liblcms2-2 libtiff6 libpng16-16t64 libjpeg62-turbo libnss3 \
-        libseccomp2 fonts-liberation fonts-dejavu-core > /opt/pdf-page-packages.txt \
+    && dpkg-query -W > /opt/pdf-page-packages.txt \
     && chmod 0444 /opt/pdf-page-packages.txt \
     && mkdir -p /opt/chickpea/page-root/usr/share /opt/chickpea/page-root/etc \
     && mv /etc/fonts /opt/chickpea/page-root/etc/ \
