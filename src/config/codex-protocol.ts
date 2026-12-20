@@ -103,3 +103,54 @@ export async function exchangeDevice(send: typeof fetch, deadline: number, grant
   if (expiresAt <= Date.now()) throw new AuthorizationFailed();
   return { accessToken, refreshToken, accountId, expiresAt };
 }
+
+// One direct attempt. A cut stream or transport error after dispatch can hide
+// a rotation. A complete but unusable reply is a transient refusal.
+type RefreshResult = 'terminal' | 'transient' | 'lost' | 'transport' | {
+  accessToken: string; refreshToken: string; expiresAt: number;
+};
+
+export async function refreshCodex(send: typeof fetch, deadline: number, accountId: string, refreshToken: string): Promise<RefreshResult> {
+  const controller = new AbortController();
+  const { promise, resolve } = Promise.withResolvers<'transport'>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    resolve('transport');
+  }, deadline - Date.now());
+  const attempt = async (): Promise<RefreshResult> => {
+    const response = await send(issuer + '/oauth/token', {
+      method: 'POST', redirect: 'manual', signal: controller.signal, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_id: client, grant_type: 'refresh_token', refresh_reason: 'proactive_expiry', refresh_token: refreshToken }),
+    });
+    if (response.redirected || (!response.ok && response.status !== 400)) {
+      void response.body?.cancel().catch(() => undefined);
+      return !response.redirected && response.status === 401 ? 'terminal' : 'transient';
+    }
+    const result = await readBoundedRequestBody(response, 65536).catch(() => undefined);
+    if (!result) return 'lost';
+    if (!result.ok || !result.body) return 'transient';
+    try {
+      const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.body));
+      if (response.status === 400) {
+        const code = typeof body.error === 'string' ? body.error : body.error?.code ?? body.code;
+        return typeof code === 'string' && ['invalid_grant', 'refresh_token_expired', 'refresh_token_reused',
+          'refresh_token_invalidated'].includes(code.toLowerCase()) ? 'terminal' : 'transient';
+      }
+      const accessToken = field(body.access_token);
+      const { accountId: received, exp } = claims(accessToken);
+      if (received !== accountId) return 'terminal';
+      const expiresAt = exp * 1000;
+      if (!Number.isSafeInteger(exp) || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() ||
+          accessToken.startsWith('cpe-codex-') || !codexAuth(JSON.stringify({ accessToken, accountId }))) return 'transient';
+      return { accessToken, expiresAt, refreshToken: Object.hasOwn(body, 'refresh_token') ? field(body.refresh_token) : refreshToken };
+    } catch { return 'transient'; }
+  };
+  try {
+    const result = await Promise.race([attempt(), promise]);
+    return Date.now() >= deadline ? 'transport' : result;
+  } catch {
+    return 'transport';
+  } finally {
+    clearTimeout(timer);
+  }
+}

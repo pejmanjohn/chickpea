@@ -102,6 +102,7 @@ test('one state transaction above a day, no key, write, timer or I/O even on a c
   await f.start();
   assert.equal(keys, 1);
   assert.equal(f.calls.length, 0);
+  assert.equal(f.control().active.operation, undefined);
 });
 
 for (const remaining of [day, day - 1, 0, -day]) test('rotate both rows on the starting claim at ' + remaining, async t => {
@@ -110,6 +111,7 @@ for (const remaining of [day, day - 1, 0, -day]) test('rotate both rows on the s
   assert.equal(prior.state, 'connected');
   assert.equal(f.stores.config.turnFunding(f.agent.id).kind, 'engine');
   const before = f.row()!;
+  const created = [before.createdAt, f.row(true)!.createdAt];
   const current = await f.start(remaining === day ? f.slack : f.subject);
   assert.equal(f.calls.length, 1);
   assert.ok(current);
@@ -119,8 +121,8 @@ for (const remaining of [day, day - 1, 0, -day]) test('rotate both rows on the s
   for (const saved of [f.row()!, f.row(true)!]) {
     assert.equal(saved.revision, current.revision);
     assert.equal(saved.contextId, current.contextId);
-    assert.equal(saved.createdAt, before.createdAt);
   }
+  assert.deepEqual([f.row()!.createdAt, f.row(true)!.createdAt], created);
   assert.deepEqual(current.envelope, f.row()!.envelope);
   assert.notDeepEqual(f.row(true)!.envelope, f.p.refresh);
   assert.deepEqual(await f.refresh(), { refreshToken: marker, accountId: account, expiresAt: String(current.expiresAt) });
@@ -152,6 +154,7 @@ test('stock proactive JSON grant, omitted refresh retained, ID and TTL ignored',
     refresh_reason: 'proactive_expiry', refresh_token: original });
   assert.equal(current?.expiresAt, expiry() * 1000);
   assert.equal((await f.refresh()).refreshToken, original);
+  f.vendor.reply = async () => good();
   t.mock.timers.tick(9 * day);
   await f.start();
   assert.equal(f.calls.length, 2);
@@ -309,7 +312,7 @@ for (const slow of ['headers', 'body']) test('hard 45 second ' + slow + ' limit 
   assert.equal(f.calls.length, 1);
 });
 
-for (const resend of ['lost', 'reused', 'success']) test('lost body permits only one resend: ' + resend, async t => {
+for (const resend of ['lost', 'reused', 'success', 'busy']) test('lost body permits only one resend: ' + resend, async t => {
   const f = await setup(t);
   f.vendor.reply = async () => lost();
   await f.start();
@@ -317,8 +320,8 @@ for (const resend of ['lost', 'reused', 'success']) test('lost body permits only
   t.mock.timers.tick(44_999);
   await f.start();
   assert.equal(f.calls.length, 1);
-  t.mock.timers.tick(15_001);
-  f.vendor.reply = async () => resend === 'lost' ? lost() : resend === 'reused' ?
+  t.mock.timers.tick(1);
+  f.vendor.reply = async () => resend === 'busy' ? new Response(null, { status: 429 }) : resend === 'lost' ? lost() : resend === 'reused' ?
     Response.json({ error: 'refresh_token_reused' }, { status: 400 }) : good();
   await f.start();
   assert.equal(f.calls.length, 2);
@@ -326,7 +329,7 @@ for (const resend of ['lost', 'reused', 'success']) test('lost body permits only
   t.mock.timers.tick(60_000);
   await f.start();
   assert.equal(f.calls.length, 2);
-  assert.equal(f.status().state, resend === 'success' ? 'connected' : 'disconnected');
+  assert.equal(f.status().state, resend === 'success' || resend === 'busy' ? 'connected' : 'disconnected');
 });
 
 test('crash leaves a deadline, one replacement operation, no late write or third send', async t => {
