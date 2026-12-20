@@ -148,7 +148,11 @@ test('a keyed binary page needs a live claim and exact boot, generation, page an
   const boot = randomUUID();
   const job = jobFor();
   let runs = 0;
-  const handle = engineDaemon({ key, boot, execution, async render() { runs++; return jpeg.slice(); } });
+  const handle = engineDaemon({ key, boot, execution, async render(_pdf, _page, _pages, _signal, report) {
+    runs++;
+    report({ outcome: 'ok', ms: 4, bytes: jpeg.length });
+    return jpeg.slice();
+  } });
   await using server = serveEngineDaemon(handle, 0);
   await once(server, 'listening');
   const address = server.address();
@@ -178,6 +182,7 @@ test('a keyed binary page needs a live claim and exact boot, generation, page an
   const result = await send();
   assert.equal(result.headers.get(header), binding);
   assert.equal(result.headers.get('content-type'), 'image/jpeg');
+  assert.equal(result.headers.get('x-chickpea-page-result'), 'outcome=ok;ms=4;bytes=' + jpeg.length);
   assert.deepEqual(new Uint8Array(await result.arrayBuffer()), jpeg);
   assert.equal((await send()).ok, false);
   assert.equal(runs, 1);
@@ -211,6 +216,7 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
   const codes: Record<string, number> = { nonzero: 1, setup: 13, blank: 78, memory: 79 };
   for (const [mode, outcome] of Object.entries(modes)) {
     let pid = 0, proved = false, early = false;
+    let reported: unknown;
     const controller = new AbortController();
     let input: import('node:stream').Writable | null = null;
     const launch: NonNullable<Parameters<typeof renderPage>[4]> = (path, args, options) => {
@@ -259,7 +265,7 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
       if (mode === 'denied') throw new Error('proof failed');
       if (mode === 'abort') setImmediate(() => controller.abort());
       proved = true;
-    }, mode === 'timeout' ? 500 : 3000);
+    }, mode === 'timeout' ? 500 : 3000, result => { reported = result; });
     assert.equal(early, false);
     assert.equal(proved, !['wrong', 'denied', 'setup'].includes(mode));
     if (mode === 'success') assert.deepEqual(Uint8Array.from(result!), jpeg);
@@ -274,6 +280,8 @@ test('renderer verifies before input, reaps the group and emits only bounded sta
     assert.ok(Number.isSafeInteger(line.bytes) && line.bytes >= 0);
     if (result) assert.equal(line.bytes, jpeg.length);
     const code = outcome === 'refused_call' ? 77 : codes[mode];
+    const { event: _event, ...fields } = line;
+    assert.deepEqual(reported, fields, mode);
     assert.deepEqual(line, { event: 'chickpea.native_engine.page_render', outcome, ms: line.ms, bytes: line.bytes,
       ...(code ? { code } : {}), ...(mode === 'trap' ? { nr: 298 } : mode === 'flood' ? { nr: 4095 } : {}) }, mode);
   }
@@ -472,5 +480,68 @@ test('page JPEG checks reject malformed quantization, foreign segments, a second
   assert.ok(!pageJpeg(insert(frame, image.subarray(frame, frame + 19))));
   for (const n of [MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_IMAGE_BYTES + 1]) {
     assert.equal(pageJpeg(insert(image.length - 2, Buffer.alloc(n - image.length))), n === MAX_ENGINE_IMAGE_BYTES);
+  }
+});
+
+test('the daemon sends a refused render its bounded result without a picture', async () => {
+  const pageResult = 'outcome=no_memory;ms=12;bytes=0;code=79';
+  await using server = serveEngineDaemon(async () => ({ status: 422, pageResult }), 0);
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const response = await fetch('http://127.0.0.1:' + address.port + '/page', {
+    method: 'POST', headers: { [header]: 'binding', 'content-type': 'application/pdf' }, body: pdf });
+  assert.equal(response.status, 422);
+  assert.equal(response.headers.get('x-chickpea-page-result'), pageResult);
+  assert.equal((await response.arrayBuffer()).byteLength, 0);
+});
+
+const helperLine = (calls: { arguments: unknown[] }[]) => calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+  .filter(line => line?.event === 'chickpea.native_engine.page_render' && line.process === 'companion');
+
+test('the helper result reaches the companion line and nothing else', async t => {
+  const { formatPageResult } = await import('../src/sandbox/native/pdf-page.ts');
+  const cases = [
+    [{ outcome: 'ok', ms: 31, bytes: jpeg.length }, { helperOutcome: 'ok', helperMs: 31, helperBytes: jpeg.length }],
+    [{ outcome: 'refused_call', ms: 9, bytes: 0, code: 77, nr: 29 },
+      { helperOutcome: 'refused_call', helperMs: 9, helperBytes: 0, helperCode: 77, helperNr: 29 }],
+    [{ outcome: 'no_memory', ms: 12, bytes: 0, code: 79 }, { helperOutcome: 'no_memory', helperMs: 12, helperBytes: 0, helperCode: 79 }],
+    [{ outcome: 'blank', ms: 11, bytes: 0, code: 78 }, { helperOutcome: 'blank', helperMs: 11, helperBytes: 0, helperCode: 78 }],
+    [{ outcome: 'no_ready', ms: 2, bytes: 0, code: 14 }, { helperOutcome: 'no_ready', helperMs: 2, helperBytes: 0, helperCode: 14 }],
+    [{ outcome: 'timeout', ms: 6001, bytes: 0 }, { helperOutcome: 'timeout', helperMs: 6001, helperBytes: 0 }],
+    [undefined, {}],
+  ] as const;
+  for (const [report, expected] of cases) {
+    const f = await active(t, async (_pdf, _page, _pages, _signal, send) => {
+      if (report) send(report);
+      return report?.outcome === 'ok' ? jpeg.slice() : undefined;
+    });
+    const logs = t.mock.method(console, 'info', () => {});
+    const result = await f.link(f.call);
+    logs.mock.restore();
+    if (report) assert.ok(formatPageResult(report));
+    const [line] = helperLine(logs.mock.calls);
+    const fields = Object.fromEntries(Object.entries(line!).filter(([name]) => name.startsWith('helper')));
+    assert.deepEqual(fields, expected, report?.outcome ?? 'older daemon');
+    assert.deepEqual(Object.keys(result), result.ok ? ['ok', 'pageBoot', 'seq', 'jpeg'] : ['ok', 'reason']);
+  }
+});
+
+test('a hostile helper result logs only the fixed fallback', async t => {
+  const hostile = [
+    'outcome=bogus;ms=1;bytes=0', 'outcome=ok;ms=1;bytes=99999999999', 'outcome=ok;ms=x;bytes=0', 'outcome=ok;ms=1;bytes=0;note=hi',
+    'outcome=ok;ms=1;bytes=0 trailing', 'outcome=no_memory;ms=1;bytes=0;nr=5', 'outcome=ok;ms=1;bytes=0;ms=2', 'outcome=ok;ms=1;bytes=20000000',
+    'outcome=refused_call;ms=1;bytes=0;nr=4096', 'outcome=blank;ms=1;bytes=0;code=256', 'outcome=ok;ms=1', 'outcome=ok;ms=1;bytes=0;' + 'x'.repeat(120),
+  ];
+  for (const pageResult of hostile) {
+    const f = await active(t, async () => jpeg.slice());
+    f.container.state.pageResult = pageResult;
+    const logs = t.mock.method(console, 'info', () => {});
+    const result = await f.link(f.call);
+    logs.mock.restore();
+    const [line] = helperLine(logs.mock.calls);
+    assert.deepEqual(Object.entries(line!).filter(([name]) => name.startsWith('helper')), [['helperOutcome', 'unreadable']], pageResult);
+    assert.ok(result.ok);
+    assert.deepEqual(Object.keys(result), ['ok', 'pageBoot', 'seq', 'jpeg']);
   }
 });

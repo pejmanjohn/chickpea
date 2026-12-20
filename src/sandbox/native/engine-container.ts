@@ -14,6 +14,7 @@ import {
 } from './engine-contract.ts';
 import { selected, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
+import type { PageResult } from './pdf-page.ts';
 import { placeholder, authorizeEgress, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
@@ -219,6 +220,14 @@ class CompanionTiming extends EngineTiming {
   }
 }
 
+/** An older daemon sends nothing. A reply outside the fixed names and ranges logs only 'unreadable'. */
+function helperFields(helper: PageResult | 'unreadable' | undefined) {
+  if (helper === undefined) return {};
+  if (helper === 'unreadable') return { helperOutcome: 'unreadable' };
+  return { helperOutcome: helper.outcome, helperMs: helper.ms, helperBytes: helper.bytes,
+    ...(helper.code === undefined ? {} : { helperCode: helper.code }), ...(helper.nr === undefined ? {} : { helperNr: helper.nr }) };
+}
+
 export class EngineState {
   // Only this isolate can finish an in-flight preparation. A surviving
   // active session must authenticate again after eviction.
@@ -272,18 +281,20 @@ export class EngineState {
     let reason: 'state' | 'read' | 'daemon' | 'output' | undefined = 'state';
     let status: number | undefined;
     let bytes = 0;
+    let helper: PageResult | 'unreadable' | undefined;
     try {
-      const result = await this.renderBound(call, (next, code) => { reason = next; status = code; }, size => { bytes = size; });
+      const result = await this.renderBound(call, (next, code) => { reason = next; status = code; }, size => { bytes = size; },
+        parsed => { helper = parsed; });
       if (result.ok) reason = undefined;
       return result;
     } finally {
       console.info({ event: 'chickpea.native_engine.page_render', process: 'companion', outcome: reason ? 'refused' : 'ok',
-        ...(reason ? { reason } : {}), ...(status ? { status } : {}), ms: Date.now() - start, bytes });
+        ...(reason ? { reason } : {}), ...(status ? { status } : {}), ms: Date.now() - start, bytes, ...helperFields(helper) });
     }
   }
 
   private async renderBound(call: Render, failed: (reason: 'state' | 'read' | 'daemon' | 'output', status?: number) => void,
-    received: (bytes: number) => void): Promise<EngineLinkResult> {
+    received: (bytes: number) => void, helper: (result: PageResult | 'unreadable' | undefined) => void): Promise<EngineLinkResult> {
     const { store, container, now, until } = this.deps;
     const { job, boot, seq, page, pages, pdf } = call;
     const ready = (slot: Slot) => slot.phase === 'active' && this.verified === slot.epoch &&
@@ -306,6 +317,9 @@ export class EngineState {
         method: 'POST', signal, body: pdf as Uint8Array<ArrayBuffer>,
         headers: { 'content-type': 'application/pdf', [ENGINE_KEY_HEADER]: slot.key, [PDF_PAGE_HEADER]: binding },
       }));
+      const { pageJpeg, PAGE_RESULT_HEADER, parsePageResult } = await import('./pdf-page.ts');
+      // The helper's own result, for this log only. Never part of the reply.
+      helper(parsePageResult(response.headers.get(PAGE_RESULT_HEADER)));
       if (response.status !== 200 || response.headers.get(PDF_PAGE_HEADER) !== binding ||
           response.headers.get('content-type') !== 'image/jpeg') {
         failed('daemon', response.status);
@@ -316,7 +330,6 @@ export class EngineState {
       const jpeg = await readBoundedBytes(response, { signal, maxBytes: MAX_ENGINE_IMAGE_BYTES,
         onOversize: () => new Error('Oversized page.') });
       received(jpeg.length);
-      const { pageJpeg } = await import('./pdf-page.ts');
       if (!pageJpeg(jpeg) || !ready(await store.read()) || signal.aborted) return refuse('lost');
       return { ok: true, pageBoot: boot, seq, jpeg };
     } finally {

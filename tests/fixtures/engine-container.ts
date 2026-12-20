@@ -39,7 +39,7 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
   const daemons: Array<{ key: string; handle(input: DaemonInput): Promise<DaemonOutput> }> = [];
   const jobs = new Map<string, Job>();
   const inputs: string[] = [];
-  const state = { render: undefined as DaemonOptions['render'], history: false, holdTools: false, initialize: async () => {}, verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
+  const state = { render: undefined as DaemonOptions['render'], pageResult: undefined as string | undefined, history: false, holdTools: false, initialize: async () => {}, verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
 
   function boot(key: string, preparation?: string) {
     const name = randomUUID();
@@ -106,7 +106,8 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
           const output = await daemon.handle({ method: 'POST', path: '/page', key: request.headers.get(ENGINE_KEY_HEADER)!,
             body: binding, pdf: new Uint8Array(await request.arrayBuffer()), signal: request.signal });
           return new Response(output.jpeg ? Uint8Array.from(output.jpeg) : null, { status: output.status,
-            headers: { 'content-type': 'image/jpeg', 'x-chickpea-pdf-page': binding } });
+            headers: { 'content-type': 'image/jpeg', 'x-chickpea-pdf-page': binding,
+              ...(state.pageResult ?? output.pageResult ? { 'x-chickpea-page-result': state.pageResult ?? output.pageResult! } : {}) } });
         }
         const body = await request.text();
         await state.beforeFetch?.(body);
