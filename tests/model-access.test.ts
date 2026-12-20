@@ -732,7 +732,7 @@ test('routine intent is refused on a deployment serving many installations, with
   });
 });
 
-test('a creator edit carries funding but the Flue lookup refuses the previous engine plan', async t => {
+test('a frozen Flue lookup survives edits and refuses a change away and back to the same pin', async t => {
   t.after(closeNodeStateStores);
   await withEnv({ ...NO_DEPLOYMENT_KEYS, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
     const config = getConfigStore();
@@ -762,6 +762,10 @@ test('a creator edit carries funding but the Flue lookup refuses the previous en
     }, current, turnJobId));
     await config.updateAgent(agentId, {}, revision, { kind: 'creator', membershipId: ownerMembershipId });
     assert.equal((await config.getAgentFunding(agentId)).kind, 'engine');
+    assert.ok('engineModel' in await lookup());
+    await enroll(config, agentId, 'anthropic/claude-opus-4-6');
+    await assert.rejects(lookup(), { reason: 'route_changed' });
+    await enroll(config, agentId, assistantAssignment().model!);
     await assert.rejects(lookup(), { reason: 'route_changed' });
   });
 });

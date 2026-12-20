@@ -78,7 +78,7 @@ test('only a same-origin creator session can compare and change funding on a sta
 });
 
 for (const path of ['definition', 'model roles', 'archive', 'restore'] as const) {
-  test(path + ' carries creator and system funding, suspends after an admin edit until confirmation', async t => {
+  test(path + ' preserves funding across creator, system and admin edits', async t => {
     for (const member of [CREATOR, ADMIN, 'system']) {
       const { db, config } = recipeKit();
       t.after(() => db.close());
@@ -94,26 +94,25 @@ for (const path of ['definition', 'model roles', 'archive', 'restore'] as const)
         await config.restoreAgent(AGENT, archived.revision, undefined, editor);
       }
       const funding = await config.getAgentFunding(AGENT);
-      assert.equal(funding.kind, member === ADMIN ? 'unavailable' : 'engine');
+      assert.equal(funding.kind, 'engine');
       assert.equal(forbidsOrdinaryCredentials({ funding }, 'reply'), true);
       assert.equal(forbidsOrdinaryCredentials({ funding }, 'intent'), true);
       if (member === ADMIN) {
         await config.updateAgent(AGENT, {}, undefined, agentEditor(agent, CREATOR));
         await config.updateAgent(AGENT, {}, undefined, 'system');
-        assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+        assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
         if (path === 'archive') {
           const current = await config.getAgent(AGENT);
           await config.restoreAgent(AGENT, current.revision, undefined, agentEditor(current, CREATOR));
         }
-        await enroll(config, AGENT);
-        assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+        assert.deepEqual(await config.getAgentFunding(AGENT), funding);
       }
     }
   });
 }
 
 
-test('pending recipe changes carry only verified creator and system writes', async t => {
+test('pending recipe changes leave the funding choice intact', async t => {
   for (const member of [CREATOR, ADMIN, 'system']) {
     const kit = recipeKit();
     t.after(() => kit.db.close());
@@ -123,7 +122,7 @@ test('pending recipe changes carry only verified creator and system writes', asy
     const result = await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ schedules: [] }),
       agent.revision, member === 'system' ? member : agentEditor(agent, member));
     assert.equal(result.outcome, 'written');
-    assert.equal((await kit.config.getAgentFunding(AGENT)).kind, member === ADMIN ? 'unavailable' : 'engine');
+    assert.equal((await kit.config.getAgentFunding(AGENT)).kind, 'engine');
   }
 });
 
@@ -153,26 +152,6 @@ test('only a missing reply method on a pre-funding store means ordinary', async 
   await assert.rejects(bad.getAgentFunding(AGENT), /db.get/);
 });
 
-test('external edits suspend before the effect and after concurrent confirmation even on failure', async t => {
-  const { withAgentEdit } = await import('../src/config/agent-edit.ts');
-  const { config, db } = recipeKit();
-  t.after(() => db.close());
-  await config.createAgent(recipeAgent());
-  await enroll(config, AGENT);
-  await withAgentEdit(config, CREATOR, [AGENT], async () => {});
-  assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
-  const revision = (await config.getAgent(AGENT)).revision;
-  await assert.rejects(withAgentEdit(config, ADMIN, [AGENT], async () => {
-    assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
-    assert.equal((await config.getAgent(AGENT)).revision, revision, 'keep the definition CAS intact');
-    await enroll(config, AGENT);
-    assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
-    throw new Error('cleanup failed');
-  }), /cleanup failed/);
-  await config.updateAgent(AGENT, {}, undefined, 'system');
-  assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
-});
-
 test('the inference guard stays closed even for a future payer shape or an image purpose', () => {
   const payer = { agentId: AGENT, ownerMembershipId: CREATOR, kind: 'ordinary' };
   assert.equal(forbidsOrdinaryCredentials({ payer }, 'intent'), true);
@@ -181,7 +160,7 @@ test('the inference guard stays closed even for a future payer shape or an image
 
 for (const editor of ['system', 'unverified', { kind: 'creator', membershipId: CREATOR },
   { kind: 'member', membershipId: ADMIN }] as const) {
-test('credential readiness and rotation respect the editor ' + (typeof editor === 'string' ? editor : editor.kind), async t => {
+test('credential readiness and rotation preserve funding for ' + (typeof editor === 'string' ? editor : editor.kind), async t => {
   const { config, configLogic, db } = recipeKit();
   t.after(() => db.close());
   const agent = await config.createAgent(recipeAgent({ apiConnections: [{
@@ -192,9 +171,9 @@ test('credential readiness and rotation respect the editor ' + (typeof editor ==
   const target = { agentId: AGENT, connectionId: 'billing', credentialRef: agent.apiConnections[0]!.credentialRef! };
   for (const pending of [true, false]) {
     await enroll(config, AGENT);
+    const before = await config.getAgentFunding(AGENT);
     assert.equal(configLogic.markApiCredentialReady(target, editor), pending);
-    const carries = editor === 'system' || (typeof editor !== 'string' && editor.kind === 'creator');
-    assert.equal((await config.getAgentFunding(AGENT)).kind, carries ? 'engine' : 'unavailable');
+    assert.deepEqual(await config.getAgentFunding(AGENT), before);
   }
 });
 }
@@ -230,7 +209,7 @@ test('a held store can answer only the reply lookup as ordinary, never an Admin 
   await assert.rejects(broken.getAgentFunding(AGENT), /db.get/);
 });
 
-test('the released recipe request can reduce setup but cannot carry a subscription', async t => {
+test('the released recipe request can reduce setup without invalidating a subscription', async t => {
   const { executeConfigRecipeRequest } = await import('../src/config/agent-recipe-store.ts');
   const kit = recipeKit();
   t.after(() => kit.db.close());
@@ -242,7 +221,7 @@ test('the released recipe request can reduce setup but cannot carry a subscripti
   });
   assert.equal(result.kind, 'pending_setup_write');
   assert.equal(result.write.outcome, 'written');
-  assert.equal((await kit.config.getAgentFunding(AGENT)).kind, 'unavailable');
+  assert.equal((await kit.config.getAgentFunding(AGENT)).kind, 'engine');
 });
 
 for (const status of ['admitting', 'running']) {

@@ -531,8 +531,7 @@ test('direct routines require the exact Agent reference and respect the editor o
     assert.equal(reference.destinationKind, 'direct_thread');
     assert.equal(reference.destinationBindingDigest, digest);
     const owner = 'agent_direct_owner';
-    const verify = async () => assert.equal((await config.getAgentFunding(owner)).kind,
-      editor !== 'system' && editor.kind === 'member' ? 'unavailable' : 'engine');
+    const verify = async () => assert.equal((await config.getAgentFunding(owner)).kind, 'engine');
     await enroll(config, owner);
     await assert.rejects(store.activateDirectRoutine({
       routineId: pending.id, expectedVersion: pending.version, expectedReferenceRevision: reference.revision,
@@ -2015,8 +2014,10 @@ test('a legacy active schedule cannot insert a manual occurrence on engine or un
   const f = await scheduleKit();
   t.after(() => f.db.close());
   await f.legacyActive();
-  for (const suspended of [false, true]) {
-    if (suspended) await f.config.suspendAgentFunding(AGENT, 'other_member');
+  await f.config.updateAgent(AGENT, {}, undefined, { kind: 'member', membershipId: 'other_member' });
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  for (const invalid of [false, true]) {
+    if (invalid) f.db.run("UPDATE config_agent_funding SET owner_membership_id = 'other_member'");
     await assert.rejects(f.manual(), /not available/);
     assert.deepEqual(await f.routines.listRuns(), []);
   }

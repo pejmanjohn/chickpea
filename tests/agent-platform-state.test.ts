@@ -828,7 +828,7 @@ test('a sign-in group change applies to every member or to none', async () => {
 
     assert.equal((await store.getAgentFunding('agent_support')).kind, 'engine');
     const rotated = await rotation(groupMembers(group));
-    assert.equal((await store.getAgentFunding('agent_support')).kind, 'unavailable');
+    assert.equal((await store.getAgentFunding('agent_support')).kind, 'engine');
     assert.equal((await store.getAgentFunding('agent_sales')).kind, 'engine');
     assert.deepEqual(
       rotated.map((account) => account.policy.kind === 'managed' && account.policy.accountRef),
@@ -1239,7 +1239,7 @@ test('a group rotation and release check each bound Agent in the same transactio
       adapterId: 'composio', accountRef: 'ca_one', members: groupMembers(group),
       shared: { ...sharedPolicy(account), accountRef: 'ca_two' },
     }, editor);
-    const expected = editor !== 'system' && editor.kind === 'member' ? 'unavailable' : 'engine';
+    const expected = 'engine';
     assert.equal((await store.getAgentFunding('agent_support')).kind, expected);
     await enroll(store, 'agent_support');
     const released = await store.releaseSignInReference(groupMembers(rotated).find(m => m.connectionAccountId === account.id)!, editor);

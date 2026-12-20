@@ -86,14 +86,7 @@ async function writeKey(
   retired: () => Promise<boolean | undefined>,
   agentEdit: import('../config/settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
-  const save = () => saveConnectionAccountSecret(account, credential, stores.platformEnv, stores.settings, agentEdit);
-  // Local installations may keep settings and config in separate databases.
-  if (agentEdit === 'system' || agentEdit.editor === 'system') await save();
-  else {
-    const { withAgentEdit } = await import('../config/agent-edit.ts');
-    const actor = agentEdit.editor === 'unverified' ? '' : agentEdit.editor.membershipId;
-    await withAgentEdit(stores.config, actor, [agentEdit.agentId], save);
-  }
+  await saveConnectionAccountSecret(account, credential, stores.platformEnv, stores.settings, agentEdit);
   if (await retired() === true) {
     await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings, agentEdit);
     throw new ConnectionDestinationChangedError(account);

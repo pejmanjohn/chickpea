@@ -1623,10 +1623,6 @@ export class CfConfigStore implements ConfigStore {
     return funding;
   }
 
-  async suspendAgentFunding(id: string, membershipId: string): Promise<void> {
-    return rpcVia(this.stub, 'configSuspendAgentFunding', stub => stub.configSuspendAgentFunding(id, membershipId));
-  }
-
   async changeAgentFunding(change: AgentFundingChange): Promise<AgentFundingResult> {
     return rpcVia(this.stub, 'configChangeAgentFunding', stub => stub.configChangeAgentFunding(change));
   }

@@ -62,7 +62,7 @@ test('the prior release upgrades before access and all existing Agents start ord
   assert.ok(contract.tables.config_agents > 4);
 });
 
-test('a stored experimental Codex pin reads as Terra without rewriting the row or reviving stale funding', async () => {
+test('a stored experimental Codex pin reads as Terra even after a legacy suspension, without rewriting the row', async () => {
   const store = setup();
   const saved = fund(store);
   store.db.run("UPDATE config_agent_funding SET engine_id = 'codex', model_pin = 'openai/gpt-5.5' WHERE agent_id = ?", AGENT);
@@ -73,8 +73,13 @@ test('a stored experimental Codex pin reads as Terra without rewriting the row o
   assert.deepEqual(await store.getAgentFunding(AGENT), { ...previous, comparison: '' });
   assert.equal(store.db.get('SELECT model_pin FROM config_agent_funding WHERE agent_id = ?', AGENT)?.model_pin, 'openai/gpt-5.5');
   store.db.run('UPDATE config_agent_funding SET agent_revision = agent_revision - 1 WHERE agent_id = ?', AGENT);
-  assert.equal(readAgentFunding(store, AGENT).kind, 'unavailable');
-  assert.equal((await store.getAgentFunding(AGENT)).kind, 'unavailable');
+  const row = () => store.db.get('SELECT * FROM config_agent_funding WHERE agent_id = ?', AGENT);
+  const suspended = row();
+  const restored = readAgentFunding(install(store.db), AGENT);
+  assert.equal(restored.kind, 'engine');
+  assert.equal(restored.modelPin, previous.modelPin);
+  assert.deepEqual(await store.getAgentFunding(AGENT), { ...restored, comparison: '' });
+  assert.deepEqual(row(), suspended);
 });
 
 test('the pin, payer, revision and times survive restart and repinning keeps creation time', () => {
@@ -197,7 +202,7 @@ test('portable export omits funding and creating from the clone preview starts o
   assert.ok(operation && operation.agentId === AGENT);
   store.updateAgent(AGENT, { instructions: operation.patch.instructions! }, operation.expectedRevision, { kind: 'creator', membershipId: CREATOR });
   const carried = readAgentFunding(store, AGENT);
-  assert.deepEqual(carried, { ...saved, agentRevision: saved.agentRevision + 1, comparison: carried.comparison });
+  assert.deepEqual(carried, { ...saved, comparison: carried.comparison });
 });
 
 test('a second Agent created from a recipe starts ordinary even with the same creator', async () => {
@@ -226,7 +231,7 @@ test('archive and database restore retain the original choice only for its creat
     const restored = install(db);
     restored.restoreAgent(AGENT, undefined, undefined, 'system');
     const choice = readAgentFunding(restored, AGENT);
-    if (creator === CREATOR) assert.deepEqual(choice, { ...saved, comparison: choice.comparison, agentRevision: saved.agentRevision + 2 });
+    if (creator === CREATOR) assert.deepEqual(choice, { ...saved, comparison: choice.comparison });
     else assert.equal(choice.kind, 'unavailable');
   }
 });
@@ -298,4 +303,24 @@ test('enrollment cancels manual and timer work, releases reservations and needs 
     triggerSource: 'run_now', requestedBy: CREATOR, scheduledFor: 100, queuedAt: 100, deadlineAt: 200,
   }));
   assert.equal((await f.resume(held.version)).state, 'active');
+});
+
+test('a prior state owner and a prior Worker both refuse a lagging choice without switching accounts', async () => {
+  const store = setup();
+  const initial = fund(store);
+  store.updateAgent(AGENT, { instructions: 'New' }, undefined, { kind: 'member', membershipId: ADMIN });
+  const revision = store.getAgent(AGENT).revision;
+  const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
+  const { turnPayer } = await import('../src/slack/turn-payer.ts');
+  const priorState = new CfConfigStore({
+    configGetAgentFunding: async () => ({ ok: true, value: { kind: 'unavailable', creator: CREATOR, comparison: '' } }),
+  } as unknown as import('../src/config/state-rpc.ts').TagStateRpc);
+  const blocked = turnPayer(undefined, AGENT, await priorState.getAgentFunding(AGENT));
+  assert.equal(blocked?.reason, 'funding');
+  const choice = await store.getAgentFunding(AGENT);
+  assert.equal(choice.kind, 'engine');
+  assert.equal(choice.agentRevision, initial.agentRevision);
+  assert.notEqual(choice.agentRevision, revision, 'the prior Worker requires exact equality at the frozen gate');
+  assert.deepEqual(fund(store), { ...initial, comparison: readAgentFunding(store, AGENT).comparison });
+  assert.equal(store.getAgent(AGENT).revision, revision, 'choosing the same payer does not end an in-flight reply');
 });

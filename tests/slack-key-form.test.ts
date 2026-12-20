@@ -174,7 +174,7 @@ test('a key the service rejects is saved unused, offers Try again and wakes the 
       assert.deepEqual(requests.map(({ url, headers }) => [url, headers.get('authorization')]),
         [['https://api.tasks.example/v1', `Bearer ${KEY}`]], 'only the service sees the key');
     });
-    assert.equal((await stores.config.getAgentFunding(fixture.agent.id)).kind, 'unavailable');
+    assert.equal((await stores.config.getAgentFunding(fixture.agent.id)).kind, 'engine');
     const rejected = await surface(stores, card.id);
     assert.ok(isKeyCard(rejected));
     assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'pending', reason: 'api.tasks.example rejected this key.' });
@@ -213,7 +213,7 @@ test('a key the service rejects is saved unused, offers Try again and wakes the 
     await withConnectionNetwork(() => Response.json({ tasks: [] }), async () => {
       await saveKeyFromForm(context, submitted);
     });
-    assert.equal((await stores.config.getAgentFunding(fixture.agent.id)).kind, 'unavailable');
+    assert.equal((await stores.config.getAgentFunding(fixture.agent.id)).kind, 'engine');
     const added = await surface(stores, card.id);
     assert.ok(isKeyCard(added));
     assert.deepEqual(added.spec.rows[0]!.state, { is: 'added' }, 'Try again checks the row again and saves');

@@ -831,9 +831,7 @@ export class RoutineStoreLogic {
   }
 
   private requireScheduleAvailable(id: string, requireBinding = false) {
-    const engine = this.scheduleEngine(id, requireBinding);
-    if (engine === false) scheduleUnavailable();
-    return engine;
+    if (this.scheduleEngine(id, requireBinding) === false) scheduleUnavailable();
   }
 
   private currentEngineBinding(routine: RoutineDefinition) {
@@ -852,13 +850,7 @@ export class RoutineStoreLogic {
       marker.requesterMembershipId === (trigger === 'run_now' ? route.runsAsMembershipId : undefined);
   }
 
-  private editSchedule(id: string, editor: AgentEditor, engine?: EngineRun | null) {
-    if (editor === 'system' || engine === null) return;
-    const reference = engine ?? this.config.getAgentScheduleReference(id);
-    if (reference) this.config.suspendAgentFunding(reference.agentId, editor === 'unverified' ? '' : editor.membershipId);
-  }
-
-  save(input: SaveRoutineInput, editor: AgentEditor): RoutineDefinition {
+  save(input: SaveRoutineInput, _editor: AgentEditor): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
     assertIdempotencyKey(input.idempotencyKey);
     if (!['member', 'operator', 'system'].includes(input.actorClass)) {
@@ -882,12 +874,12 @@ export class RoutineStoreLogic {
       if (replay?.subjectId) {
         return required(this.getRoutine(replay.subjectId), 'Saved routine replay was unavailable.');
       }
-      this.editSchedule(draft.routineId, editor, this.requireScheduleAvailable(draft.routineId));
+      this.requireScheduleAvailable(draft.routineId);
       return this.applySavedDraft(draft, input, null, this.now());
     });
   }
 
-  activateDirectRoutine(input: ActivateDirectRoutineInput, editor: AgentEditor): RoutineDefinition {
+  activateDirectRoutine(input: ActivateDirectRoutineInput, _editor: AgentEditor): RoutineDefinition {
     if (
       !isOpaqueRoutineId(input.routineId) ||
       !Number.isSafeInteger(input.expectedVersion) ||
@@ -927,7 +919,7 @@ export class RoutineStoreLogic {
         routine.id,
       ) as unknown as PendingAuthorityRow | undefined;
       if (routine.state === 'active' && !pending) return routine;
-      this.editSchedule(routine.id, editor, this.requireScheduleAvailable(routine.id));
+      this.requireScheduleAvailable(routine.id);
       if (
         routine.state !== 'pending_authority' ||
         !pending ||
@@ -976,7 +968,7 @@ export class RoutineStoreLogic {
     });
   }
 
-  confirm(input: ConfirmRoutineInput, editor: AgentEditor): RoutineDefinition {
+  confirm(input: ConfirmRoutineInput, _editor: AgentEditor): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
     assertIdempotencyKey(input.idempotencyKey);
     return this.db.transaction(() => {
@@ -1004,7 +996,7 @@ export class RoutineStoreLogic {
       const draft = confirmation.draft;
       let routine: RoutineDefinition;
       if (draft.action !== 'delete') {
-        this.editSchedule(draft.routineId, editor, this.requireScheduleAvailable(draft.routineId));
+        this.requireScheduleAvailable(draft.routineId);
         routine = this.applySavedDraft(
           draft,
           {
@@ -1033,7 +1025,7 @@ export class RoutineStoreLogic {
           JSON.stringify({ action: 'delete', routineId: current.id, expectedVersion: current.version }),
           confirmation.id,
         );
-        this.config.retireAgentScheduleReferenceInTransaction(current.id, editor);
+        this.config.retireAgentScheduleReferenceInTransaction(current.id);
         routine = this.tombstoneRoutine(current, {
           actorId: input.actorId,
           actorClass: confirmation.actorClass,
@@ -1565,8 +1557,7 @@ export class RoutineStoreLogic {
         return required(this.getRoutine(replay.subjectId), 'Routine control replay was unavailable.');
       }
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
-      const engine = input.action === 'resume'
-        ? this.requireScheduleAvailable(routine.id, routine.pausedReason === SCHEDULE_UNAVAILABLE) : undefined;
+      if (input.action === 'resume') this.requireScheduleAvailable(routine.id, routine.pausedReason === SCHEDULE_UNAVAILABLE);
       const target = targetState(input.action);
       const at = this.now();
       if (input.action !== 'resume') {
@@ -1579,7 +1570,6 @@ export class RoutineStoreLogic {
         if (routine.state === target) this.cancelQueuedOccurrences(routine.id, input.action, at, 'engine');
       }
       if (routine.state === target) return routine;
-      this.editSchedule(routine.id, editor, engine);
       if (routine.state === 'pending_authority' && input.action !== 'disable') {
         throw routineError('routine_transition_invalid', 'Routine state transition is invalid.');
       }

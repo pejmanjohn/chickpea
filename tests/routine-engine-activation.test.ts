@@ -102,32 +102,45 @@ async function edit(f: Awaited<ReturnType<typeof setup>>) {
   { kind: 'member', membershipId: ADMIN });
 }
 
-test('an accepted teammate edit suspends before binding, blocks sibling claims and cancels stale manual work', async t => {
+test('an accepted teammate edit preserves sibling claims and does not authorize a manual replay', async t => {
   const f = await setup(t);
   await f.add('routine_sibling');
   await enroll(f.config, AGENT);
   const first = await f.run();
   assert.ok(first.effect === 'run_queued');
   await edit(f);
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'unavailable');
-  assert.deepEqual((await f.routines.claimDueSchedules(f.due)).runs, []);
-  assert.equal((await f.routines.getRun(first.runId))?.status, 'cancelled');
-  await assert.rejects(f.run(), /not available/);
-  await enroll(f.config, AGENT);
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  const due = (await f.routines.claimDueSchedules({ ...f.due, limit: 2 })).runs;
+  assert.ok(due.some(run => run.routineId === 'routine_sibling'));
+  await assert.rejects(f.run(ADMIN), /not available/);
   await edit(f);
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine', 'the replay is not an edit');
 });
 
-test('an Admin assigning the creator cannot spend on their behalf or mask the real editor', async t => {
-  const f = await setup(t);
-  await enroll(f.config, AGENT);
-  assert.equal((await f.routines.getRoutine(f.routine.id))!.state, 'active');
-  await reassignRoutineAgentAuthority({ scheduleId: f.routine.id, actorMembershipId: ADMIN,
-    runsAsMembershipId: CREATOR, config: f.config, identity: f.dependencies.identity });
-  assert.equal((await f.config.getAgentScheduleReference(f.routine.id))?.state, 'paused');
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'unavailable');
-  assert.deepEqual((await f.routines.claimDueSchedules(f.due)).runs, []);
-});
+for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' still refuses Admin Run now, replay and transfer after the Admin edits the Agent', async t => {
+    const f = await setup(t);
+    t.after(routeForEnrollment(AGENT, CREATOR, engine));
+    await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
+    const assign = (actorMembershipId: string) => reassignRoutineAgentAuthority({
+      scheduleId: f.routine.id, actorMembershipId, runsAsMembershipId: CREATOR, config: f.config, identity: f.dependencies.identity,
+    });
+    assert.equal((await assign(ADMIN)).state, 'paused');
+    await assert.rejects(f.run(ADMIN), /not available/);
+    assert.equal((await assign(CREATOR)).state, 'active');
+    const first = await f.run();
+    assert.ok(first.effect === 'run_queued');
+    await assert.rejects(f.run(ADMIN), /not available/);
+    await f.config.updateAgent(AGENT, { instructions: 'Updated' }, undefined, { kind: 'member', membershipId: ADMIN });
+    assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+    await assert.rejects(f.run(ADMIN), /not available/);
+    assert.deepEqual(await f.run(), first);
+    assert.equal((await assign(ADMIN)).state, 'paused');
+    assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+    await assert.rejects(f.run(ADMIN), /not available/);
+    await assert.rejects(f.run(CREATOR), /active Runs as assignment/);
+  });
+}
 
 test('new claims exclude legacy executors, old sweeps leave the marker alone and history stays visible', async t => {
   const f = await setup(t);
@@ -286,7 +299,7 @@ test('ordinary edits, resumes and Run now stay within their statement budgets an
   all.mock.resetCalls();
   await f.routines.claimDueSchedules({ ...f.due, now: f.due.now + 2 * HOUR });
   const rows = all.mock.calls.filter(call => /FROM routines\b/.test(call.arguments[0])).map(call => call.result?.length);
-  assert.deepEqual({ save, pause, resume, manual, rows }, { save: 14, pause: 13, resume: 16, manual: 19, rows: [1] });
+  assert.deepEqual({ save, pause, resume, manual, rows }, { save: 14, pause: 11, resume: 16, manual: 19, rows: [1] });
 });
 
 test('cold state and Worker preflight see a hosted withdrawal and a switch back to bundled mode', async t => {

@@ -1357,10 +1357,6 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call(stores => readAgentFunding(stores.config, id, creator));
   }
 
-  async configSuspendAgentFunding(id: string, membershipId: string): Promise<StateRpcResult<void>> {
-    return this.call(stores => stores.config.suspendAgentFunding(id, membershipId));
-  }
-
   async configChangeAgentFunding(change: AgentFundingChange): Promise<StateRpcResult<AgentFundingResult>> {
     const { writeAgentFunding } = await import('./config/agent-funding.ts');
     return this.call(stores => writeAgentFunding(stores.config, change));

@@ -375,6 +375,42 @@ async function openExaLink(h: Awaited<ReturnType<typeof harness>>) {
   return { setupId, cookie, html: (await h.page(setupId, cookie)).html };
 }
 
+for (const [engine, pin] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['codex', 'openai/gpt-6.1-terra']] as const) {
+  for (const stage of ['poll', 'finish'] as const) {
+    test(engine + ' — a different editor can ' + stage + ' the creator’s Slack setup without changing funding', async t => {
+      const h = await harness(t, 'funded-' + stage, { discoverMcp: async () => listedWithMore(EXA_TOOLS) });
+      const { enroll, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+      const payer = h.owner.membership.id;
+      t.after(routeForEnrollment(h.agent.id, payer, engine));
+      await enroll(h.config, h.agent.id, pin, engine);
+      const funding = await h.config.getAgentFunding(h.agent.id);
+      const prepared = await h.service.prepareConnectorSetup({
+        userId: h.owner.user.id, membershipId: h.owner.membership.id, organizationId: h.owner.membership.organizationId,
+        origin: { kind: 'slack', workspaceId: h.owner.user.slackTeamId, channelId: 'C_TEAM', threadTs: '1800200000.000100', agentId: h.agent.id },
+      }, { agentId: h.agent.id, connector: stage === 'poll' ? 'HubSpot' : 'Exa', ownerKind: 'team' });
+      const id = new URL(prepared.handoffUrl).pathname.split('/').at(-1)!;
+      h.as(await colleagueWithRole(h, 'admin'));
+      const cookie = cookieOf(await h.exchange(prepared.handoffUrl));
+      if (stage === 'poll') {
+        await h.post(id, 'managed/poll', cookie);
+        assert.equal((await h.management.getSetup(id))?.status, 'pending');
+        assert.deepEqual(h.managedAuthorizations, []);
+      } else {
+        const response = await h.post(id, 'authorize', cookie, { ownerKind: 'team', credential: '' });
+        assert.deepEqual(await response.json(), { completed: true });
+        assert.equal((await h.management.getSetup(id))?.status, 'completed');
+      }
+      const current = await h.config.getAgentFunding(h.agent.id);
+      assert.deepEqual(current, funding);
+      const { engineRunPlanOptions } = await import('../src/agents/engine-route.ts');
+      const { resolvedModel } = engineRunPlanOptions(undefined, h.agent.id, current, payer);
+      assert.deepEqual(resolvedModel, {
+        runtimeModel: engine + '/' + pin.split('/')[1], runtimeModelRoute: { source: 'native_engine', engine },
+      });
+    });
+  }
+}
+
 test('on Node, Exa connects without a key, as its server takes anonymous requests there', async (t) => {
   const sent: Array<Record<string, string>> = [];
   const h = await harness(t, 'exa-keyless-node', {

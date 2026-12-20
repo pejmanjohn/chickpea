@@ -37,14 +37,22 @@ function job(n: number, actor = 'owner', agentId = 'paid'): TurnJob {
   };
 }
 
-function plan(head: TurnJob) {
+type Engine = 'claude-code' | 'codex';
+const pin = (engine: Engine) => engine === 'codex' ? 'openai/gpt-6.1-terra' : model;
+
+function plan(head: TurnJob, engine: Engine = 'claude-code') {
   return compileRuntimePlanV2({
     turn: head.turn, assignment: head.assignment, instructions: 'Help.', memoryEpoch: 1,
-    ...engineRuntimeModel(route, model),
+    ...engineRuntimeModel({ ...route, engine }, pin(engine)),
   });
 }
 
 function queue(t: import('node:test').TestContext, ...jobs: TurnJob[]) {
+  return fundedQueue(t, 'claude-code', ...jobs);
+}
+
+function fundedQueue(t: import('node:test').TestContext, engine: Engine, ...jobs: TurnJob[]) {
+  const lane = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ ...route, engine }]), ENGINE: unusedEngineBinding };
   const db = openStateDb(':memory:');
   const config = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
   config.createAgent(recipeAgent({ id: route.agentId, creatorMembershipId: route.ownerMembershipId }));
@@ -52,44 +60,50 @@ function queue(t: import('node:test').TestContext, ...jobs: TurnJob[]) {
   assert.equal(writeAgentFunding(config, {
     agentId: route.agentId, actorMembershipId: route.ownerMembershipId, expectedRevision: 1,
     expectedComparison: readAgentFunding(config, route.agentId).comparison,
-    choice: { kind: 'engine', engine: route.engine, modelPin: model },
+    choice: { kind: 'engine', engine, modelPin: pin(engine) },
   }).outcome, 'written');
   const turns = new TurnJobStoreLogic(db);
   t.after(() => { useOfflineEngineLaneForTests(undefined); db.close(); });
   for (const entry of jobs) turns.enqueue(entry);
-  function setFunding(engine: boolean) {
+  function setFunding(enabled: boolean) {
     assert.equal(writeAgentFunding(config, {
       agentId: route.agentId, actorMembershipId: route.ownerMembershipId, expectedRevision: config.getAgent(route.agentId).revision,
       expectedComparison: readAgentFunding(config, route.agentId).comparison,
-      choice: engine ? { kind: 'engine', engine: route.engine, modelPin: model } : { kind: 'ordinary' },
+      choice: enabled ? { kind: 'engine', engine, modelPin: pin(engine) } : { kind: 'ordinary' },
     }).outcome, 'written');
   }
-  return { db, config, turns, setFunding, start: (head: TurnJob) => turns.fold({ phase: 'start', headId: head.id }) };
+  return { lane, db, config, turns, setFunding, start: (head: TurnJob) => turns.fold({ phase: 'start', headId: head.id }) };
 }
 
-test('foreign heads and intervening speakers cannot consume the next owner request', async (t) => {
-  const first = job(1, 'other'), owner = job(2), foreign = job(3, 'other'), next = job(4);
-  const { config, turns, start } = queue(t, first, owner, foreign, next);
-  assert.equal(start(first).requesterText, '');
-  assert.equal(await queuedTurnFunding(lane, turns.runnerView(first.id).job!, config as unknown as ConfigStore), false);
-  turns.markError(first.id);
-  assert.deepEqual(start(owner).messages, []);
-  assert.equal(turns.runnerView(foreign.id).job!.fold, undefined);
-  assert.equal(turns.runnerView(next.id).job!.fold, undefined);
-  assert.equal(start(next).requesterText, next.turn.text);
-  const { instanceId } = turns.freezeRuntimePlan(owner.id, plan(owner));
-  turns.prepareFlueDispatch(owner.id, 'request', { generation: owner.id });
-  assert.equal(turns.matchFlueObservation(instanceId)?.agentFunding, undefined);
-  const live = turns.matchFlueObservation(instanceId, undefined, true);
-  assert.equal(live?.agentFunding?.agentId, route.agentId);
-  assert.equal(live?.agentFunding?.value.kind, 'engine');
-  for (const phase of ['turn', 'finish'] as const) {
-    const claim = turns.fold({ phase, headId: owner.id, instanceId, received: 0, take: true });
-    assert.deepEqual(claim.messages, []);
-    assert.equal(claim.requesterText, owner.turn.text);
+for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' — foreign heads and intervening speakers cannot consume the next owner request', async (t) => {
+    const first = job(1, 'other'), owner = job(2), foreign = job(3, 'other'), next = job(4);
+    for (const queued of [first, owner, foreign, next]) queued.assignment.model = pin(engine);
+    const { config, lane, turns, start } = fundedQueue(t, engine, first, owner, foreign, next);
+    assert.equal(start(first).requesterText, '');
+    assert.equal(await queuedTurnFunding(lane, turns.runnerView(first.id).job!, config as unknown as ConfigStore), false);
+    config.updateAgent(route.agentId, { instructions: 'Updated' }, undefined, { kind: 'member', membershipId: 'other' });
+    assert.equal(storedPayer(config.db, owner.assignment)?.choice?.engine, engine);
+    assert.equal(await queuedTurnFunding(lane, turns.runnerView(first.id).job!, config as unknown as ConfigStore), false);
+    turns.markError(first.id);
+    assert.deepEqual(start(owner).messages, []);
     assert.equal(turns.runnerView(foreign.id).job!.fold, undefined);
-  }
-});
+    assert.equal(turns.runnerView(next.id).job!.fold, undefined);
+    assert.equal(start(next).requesterText, next.turn.text);
+    const { instanceId } = turns.freezeRuntimePlan(owner.id, plan(owner, engine));
+    turns.prepareFlueDispatch(owner.id, 'request', { generation: owner.id });
+    assert.equal(turns.matchFlueObservation(instanceId)?.agentFunding, undefined);
+    const live = turns.matchFlueObservation(instanceId, undefined, true);
+    assert.equal(live?.agentFunding?.agentId, route.agentId);
+    assert.equal(live?.agentFunding?.value.kind, 'engine');
+    for (const phase of ['turn', 'finish'] as const) {
+      const claim = turns.fold({ phase, headId: owner.id, instanceId, received: 0, take: true });
+      assert.deepEqual(claim.messages, []);
+      assert.equal(claim.requesterText, owner.turn.text);
+      assert.equal(turns.runnerView(foreign.id).job!.fold, undefined);
+    }
+  });
+}
 
 test('an attached edit requires the same verified author even beyond a blocked row', (t) => {
   const head = job(1), follow = job(2);

@@ -395,10 +395,12 @@ test('a funded legacy row cannot take the last due scan slot from ordinary work'
   t.after(() => f.db.close());
   const routine = await f.legacyActive();
   await createRoutine(f.routines, 'routine_z', routine.nextRunAt!);
-  for (const suspended of [false, true]) {
-    if (suspended) await f.config.suspendAgentFunding(AGENT, 'other_member');
+  await f.config.updateAgent(AGENT, {}, undefined, { kind: 'member', membershipId: 'other_member' });
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  for (const invalid of [false, true]) {
+    if (invalid) f.db.run("UPDATE config_agent_funding SET owner_membership_id = 'other_member'");
     const batch = await f.routines.claimDueSchedules({ now: routine.nextRunAt!, owner: 'test', limit: 1 });
-    assert.deepEqual(batch.runs.map(run => run.routineId), suspended ? [] : ['routine_z']);
+    assert.deepEqual(batch.runs.map(run => run.routineId), invalid ? [] : ['routine_z']);
     assert.equal((await f.routines.getRoutine(routine.id))?.nextRunAt, routine.nextRunAt);
   }
 });

@@ -1,4 +1,3 @@
-import { suspendFunding } from '../config/agent-funding-read.ts';
 import type { AgentEditor } from '../config/store.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
@@ -57,7 +56,7 @@ export class MemoryStoreLogic {
       : { agentId, body: '', revision: 0 };
   }
 
-  putAgentMemory(input: PutAgentMemoryInput, editor: AgentEditor): AgentMemory {
+  putAgentMemory(input: PutAgentMemoryInput, _editor: AgentEditor): AgentMemory {
     if ((input.idempotencyKey === undefined) !== (input.idempotencyDigest === undefined)) {
       throw new MemoryStateError(
         'memory_idempotency_invalid',
@@ -90,9 +89,6 @@ export class MemoryStoreLogic {
         throw new MemoryStateError('memory_entry_too_large', 'Agent memory is too large.');
       }
       assertStorableMemoryText(input.body);
-      if (editor !== 'system' && this.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='config_agent_funding'")) {
-        suspendFunding(this.db, input.agentId, editor === 'unverified' ? '' : editor.membershipId);
-      }
       if (current.revision === 0) {
         this.db.run(
           'INSERT INTO agent_memories (agent_id, body, revision) VALUES (?, ?, 1)',

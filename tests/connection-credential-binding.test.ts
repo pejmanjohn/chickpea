@@ -547,7 +547,7 @@ test('a stored key marks only its own pending credential incarnation ready', asy
     assert.equal(store.markApiCredentialReady(current, { kind: 'member', membershipId: 'editor' }), true);
     const ready = store.getAgent(created.id);
     assert.equal(ready.revision, enrolled.revision + 1);
-    assert.equal((await store.getAgentFunding(created.id)).kind, 'unavailable');
+    assert.equal((await store.getAgentFunding(created.id)).kind, 'engine');
     assert.deepEqual(
       [ready.apiConnections[0]?.lifecycleStatus, ready.apiConnections[0]?.statusText, ready.apiConnections[0]?.readyRevision],
       ['ready', 'Connected', ready.revision],

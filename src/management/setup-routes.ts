@@ -1,4 +1,3 @@
-import { callbackEdits } from '../config/agent-edit.ts';
 import { agentEditor } from '../config/store.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
@@ -312,7 +311,6 @@ export function createManagementSetupRoutes(
   options: ManagementSetupRoutesOptions = {},
 ): Hono {
   const app = new Hono();
-  app.use('*', (c, next) => setupEdits.run(c, next));
   const now = options.now ?? Date.now;
 
   // Setup links return through the one callback Admin uses. This router is
@@ -3568,8 +3566,6 @@ async function findConnectionAccount(
   return undefined;
 }
 
-const setupEdits = callbackEdits<Context>();
-
 async function requireBrowserSetup(
   c: Context,
   dependencies: SetupDependencies,
@@ -3582,7 +3578,6 @@ async function requireBrowserSetup(
     try {
       const agent = await dependencies.config.getAgent(setup.target.agentId);
       requireAgentEdit(principal, agent);
-      await setupEdits.begin(c, dependencies.config, agent.id, principal.membershipId);
     } catch (error) {
       if (error instanceof AuthorizationError || error instanceof UnknownAgentError) return undefined;
       throw error;

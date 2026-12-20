@@ -22,15 +22,15 @@ const editors = ['system', { kind: 'creator', membershipId: CREATOR }, { kind: '
 
 for (const editor of editors) {
   const label = typeof editor === 'string' ? editor : editor.kind;
-  test('related writes apply the editor at commit: ' + label, async t => {
+  test('related writes leave funding untouched for ' + label, async t => {
     const { db, config } = recipeKit();
     t.after(() => db.close());
     await config.createAgent(recipeAgent());
+    await enroll(config, AGENT);
+    await config.updateAgent(AGENT, { instructions: 'Edited' }, undefined, { kind: 'member', membershipId: ADMIN });
     const check = async <T>(name: string, write: () => Promise<T>) => {
-      await enroll(config, AGENT);
       const result = await write();
-      assert.equal((await config.getAgentFunding(AGENT)).kind,
-        label === 'creator' || label === 'system' ? 'engine' : 'unavailable', name);
+      assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine', name);
       return result;
     };
     const scope = { agentId: AGENT, workspaceId: WORKSPACE, channelId: CHANNEL, createdByMembershipId: CREATOR };
@@ -49,7 +49,6 @@ for (const editor of editors) {
     await check('account', () => config.putConnectionAccount({ ...account, label: 'New name' }, account.revision, editor));
     const changed = await check('binding', () => config.putAgentConnectionBinding({ ...binding, enabled: false }, editor));
     await check('conditional binding', () => config.putAgentConnectionBindingIfUnchanged(changed, binding, editor));
-    await enroll(config, AGENT);
     const proposed = {
       ...scope, scheduleId: 'routine_orders', runsAsMembershipId: CREATOR, authorityReceiptId: 'schedule_authority_orders',
       requiredConnectionAccountIds: [], state: 'active' as const,
@@ -58,6 +57,7 @@ for (const editor of editors) {
     assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
     await clearFunding(config, AGENT);
     const schedule = await config.putAgentScheduleReference(proposed, 0, editor);
+    await enroll(config, AGENT);
     await check('retire schedule', () => config.retireAgentScheduleReference(schedule.scheduleId, editor));
     const memory = new MemoryStoreLogic(db);
     await check('memory', async () => memory.putAgentMemory({ agentId: AGENT, body: 'Remember orders.', expectedRevision: 0 }, editor));
@@ -116,7 +116,7 @@ for (const editor of editors) {
   });
 }
 
-test('refusing a move to a funded Agent suspends neither choice', async t => {
+test('a schedule move preserves both choices even on refusal', async t => {
   const { config, db } = recipeKit();
   t.after(() => db.close());
   await config.createAgent(recipeAgent());
@@ -136,11 +136,11 @@ test('refusing a move to a funded Agent suspends neither choice', async t => {
   assert.deepEqual(await config.getAgentScheduleReference(original.scheduleId), original);
   await clearFunding(config, other.id);
   assert.equal((await move()).agentId, other.id);
-  assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+  assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
   assert.equal((await config.getAgentFunding(other.id)).kind, 'ordinary');
 });
 
-test('a stale write rolls back suspension and a failed suspension rolls back the write', async t => {
+test('neither a failed grant nor a successful one writes to funding', async t => {
   const { config, db } = recipeKit();
   t.after(() => db.close());
   await config.createAgent(recipeAgent());
@@ -149,9 +149,9 @@ test('a stale write rolls back suspension and a failed suspension rolls back the
   const editor = { kind: 'member' as const, membershipId: ADMIN };
   await assert.rejects(config.putAgentChannelGrant(grant, 1, editor), /revision/);
   assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
-  db.exec("CREATE TRIGGER fail_suspend BEFORE UPDATE ON config_agent_funding BEGIN SELECT RAISE(ABORT, 'stop suspension'); END;");
-  await assert.rejects(config.putAgentChannelGrant(grant, 0, editor), /stop suspension/);
-  assert.deepEqual(await config.listAgentChannelGrants(), []);
+  db.exec("CREATE TRIGGER guard_funding BEFORE UPDATE ON config_agent_funding BEGIN SELECT RAISE(ABORT, 'unexpected funding write'); END;");
+  await config.putAgentChannelGrant(grant, 0, editor);
+  assert.equal((await config.listAgentChannelGrants()).length, 1);
   assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
 });
 

@@ -17,6 +17,7 @@ export type AgentFunding = {
       engine: FundingEngine;
       modelPin: string;
       ownerMembershipId: string;
+      /** The revision that selected this payer. Earlier builds also moved it on edits. */
       agentRevision: number;
       createdAt: number;
       updatedAt: number;
@@ -60,7 +61,7 @@ export function decodeFunding(row: Record<string, unknown>, comparison: string):
       row.agent_kind !== 'user' || !knownEngine(row.engine_id) || !validPin(row.engine_id, modelPin) ||
       typeof row.owner_membership_id !== 'string' || !row.owner_membership_id.trim() ||
       row.owner_membership_id !== row.creator_membership_id ||
-      !positive(row.agent_revision) || !positive(row.revision) || row.agent_revision !== row.revision ||
+      !positive(row.agent_revision) || !positive(row.revision) || row.agent_revision > row.revision ||
       !positive(row.created_at) || !positive(row.updated_at) || row.updated_at < row.created_at) {
     return { kind: 'unavailable', comparison, ...(!comparison ? { creator: String(row.creator_membership_id ?? '') } : {}) };
   }
@@ -69,11 +70,4 @@ export function decodeFunding(row: Record<string, unknown>, comparison: string):
     ownerMembershipId: row.owner_membership_id, agentRevision: row.agent_revision,
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
-}
-
-/** The caller owns the transaction. The Agent definition keeps its own CAS. */
-export function suspendFunding(db: Store['db'], id: string, membershipId: string): void {
-  db.run(`UPDATE config_agent_funding SET agent_revision = agent_revision - 1
-      WHERE agent_id = ? AND owner_membership_id <> ? AND agent_revision =
-        (SELECT revision FROM config_agents WHERE id = ?)`, id, membershipId, id);
 }

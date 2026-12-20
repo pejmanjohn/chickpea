@@ -936,7 +936,7 @@ test('assigning Runs as to the payer records the acting Admin and cannot reactiv
   const input = { scheduleId: routine.id, actorMembershipId: ADMIN, runsAsMembershipId: CREATOR,
     config: f.config, identity: f.dependencies.identity };
   const reference = await reassignRoutineAgentAuthority(input);
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'unavailable');
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
   assert.equal(reference.runsAsMembershipId, CREATOR);
   assert.equal(reference.state, 'paused');
   assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
@@ -992,7 +992,7 @@ test('a takeover followed by disable and clearing funding runs at the next slot 
     ...f.actor, actorId: ADMIN, routineId: routine.id, action: 'disable', expectedVersion: held.version,
     idempotencyKey: 'disable:held',
   }, { kind: 'member', membershipId: ADMIN });
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'unavailable');
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
   await f.clear();
   assert.equal((await f.routines.getRoutine(routine.id))?.state, 'disabled');
   const resumed = await f.resume(disabled.version);

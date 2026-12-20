@@ -18,11 +18,10 @@ export function readAgentFunding({ db }: Store, agentId: string, creator?: strin
   );
   if (!row || (creator !== undefined && (row.agent_kind !== 'user' || creator !== row.creator_membership_id))) throw new UnknownAgentError(agentId);
   // Include the incarnation so a deleted and recreated Agent cannot inherit a stale edit.
-  // A running turn may compare a carried choice at its original revision.
-  // Always validate the two live counters, even when comparing at an earlier one.
+  // Early starts compare at the plan's revision. Only a funding write changes the row.
   const comparison = createHash('sha256').update(JSON.stringify([
     agentId, compareAtRevision ?? row.revision, row.credential_incarnation, row.agent_id, row.funding_incarnation,
-    row.engine_id, row.model_pin, row.owner_membership_id, compareAtRevision ?? row.agent_revision, row.created_at, row.updated_at,
+    row.engine_id, row.model_pin, row.owner_membership_id, row.agent_revision, row.created_at, row.updated_at,
   ])).digest('hex');
   return decodeFunding(row, comparison);
 }
@@ -67,13 +66,13 @@ export function writeAgentFunding(store: ConfigStoreLogic, change: AgentFundingC
     }
     const changed = choice.kind !== previous.kind || (choice.kind === 'engine' && previous.kind === 'engine' &&
       (choice.engine !== previous.engine || choice.modelPin !== previous.modelPin));
-    const routines = changed ? store.routinesInTransaction() : undefined;
+    if (!changed) return { outcome: 'written', revision: expectedRevision, funding: previous };
+    const routines = store.routinesInTransaction();
     if (routines?.agentSchedulesBusy(agentId)) {
       return { outcome: 'refused', reason: 'conflict' };
     }
     const revision = expectedRevision + 1;
     if (choice?.kind === 'ordinary') {
-      if (previous.kind === 'ordinary') return { outcome: 'written', revision: expectedRevision, funding: previous };
       db.run('DELETE FROM config_agent_funding WHERE agent_id = ?', agentId);
     } else {
       const now = Date.now();
@@ -93,19 +92,17 @@ export function writeAgentFunding(store: ConfigStoreLogic, change: AgentFundingC
     }
     db.run('UPDATE config_agents SET revision = ? WHERE id = ?', revision, agentId);
     const funding = readAgentFunding(store, agentId);
-    if (changed) {
-      const at = Date.now();
-      for (const ref of store.listAgentScheduleReferences(agentId)) {
-        if (store.scheduleRoute(agentId, ref.runsAsMembershipId) === 'unavailable') {
-          routines?.holdSchedule(ref.scheduleId, at);
-          continue;
-        }
-        // Restore authority after takeover or repair. Only an explicit Resume can start the routine.
-        if (ref.state === 'paused') db.run(`UPDATE config_agent_schedule_references SET
-            state = CASE WHEN connection_pause_account_ids_json = '[]' THEN 'active' ELSE 'needs_attention' END,
-            revision = revision + 1, updated_at = ? WHERE schedule_id = ?`, at, ref.scheduleId);
-        routines?.changeScheduleFunding(ref.scheduleId, at);
+    const at = Date.now();
+    for (const ref of store.listAgentScheduleReferences(agentId)) {
+      if (store.scheduleRoute(agentId, ref.runsAsMembershipId) === 'unavailable') {
+        routines?.holdSchedule(ref.scheduleId, at);
+        continue;
       }
+      // Restore authority after takeover or repair. Only an explicit Resume can start the routine.
+      if (ref.state === 'paused') db.run(`UPDATE config_agent_schedule_references SET
+          state = CASE WHEN connection_pause_account_ids_json = '[]' THEN 'active' ELSE 'needs_attention' END,
+          revision = revision + 1, updated_at = ? WHERE schedule_id = ?`, at, ref.scheduleId);
+      routines?.changeScheduleFunding(ref.scheduleId, at);
     }
     return { outcome: 'written', revision, funding };
   });

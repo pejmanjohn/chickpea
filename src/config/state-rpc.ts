@@ -367,7 +367,6 @@ export interface TagStateRpc {
   /** Added after configListAgents: a store on older code lacks it (CfConfigStore.listAgentAppBots). */
   configListAgentAppBots(): Promise<StateRpcResult<AgentAppBot[]>>;
   configGetAgentFunding(id: string, creator?: string): Promise<StateRpcResult<AgentFunding>>;
-  configSuspendAgentFunding(id: string, membershipId: string): Promise<StateRpcResult<void>>;
   configChangeAgentFunding(change: AgentFundingChange): Promise<StateRpcResult<AgentFundingResult>>;
   configGetAgent(agentId: string): Promise<StateRpcResult<CustomAgentConfig>>;
   configGetAgentFirstAsk(agentId: string): Promise<StateRpcResult<string | null>>;

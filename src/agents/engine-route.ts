@@ -122,9 +122,11 @@ function frozenRefusal(payer: TurnPayer | undefined, plan: RuntimePlanV2): Refus
   if (!payer?.route || !payer.choice) return payer?.reason ?? 'route_changed';
   const refusal = engineRouteRefusal(payer.route, plan);
   if (refusal) return refusal;
+  // Later edits keep the frozen plan. A new funding choice, even a switch back, retires it.
   const { modelPin, agentRevision } = payer.choice;
+  const frozenRevision = plan.configurationRevision?.agent;
   if (plan.modelCredential || plan.runtimeModel !== engineRuntimeModel(payer.route, modelPin).runtimeModel ||
-      plan.model !== modelPin || plan.configurationRevision?.agent !== agentRevision) return 'route_changed';
+      plan.model !== modelPin || !frozenRevision || frozenRevision < agentRevision) return 'route_changed';
 }
 
 export function failureDelivered(presentation: SlackRunPresentation | undefined) {

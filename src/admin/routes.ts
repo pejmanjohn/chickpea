@@ -1,4 +1,3 @@
-import { callbackEdits } from '../config/agent-edit.ts';
 import { agentEditor } from '../config/store.ts';
 import { planDependencies, planStatus, preparePlanConnection, pollPlanHandoff, completePlanHandoff, confirmPlanConnection, cancelPlanConnection, disconnectPlan, resolvePlanSession } from '../chatgpt-plan/connection.ts';
 import {
@@ -3222,9 +3221,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       throw new AuthorizationError();
     }
   };
-  const oauthEdits = callbackEdits<Context>();
-  app.use('/oauth/callback', (c, next) => oauthEdits.run(c, next));
-  app.use('/oauth/api/callback', (c, next) => oauthEdits.run(c, next));
   const currentOAuthAuthorization = async (
     c: Context,
     authority: OAuthAuthorizationAuthority | undefined,
@@ -3234,7 +3230,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (!authority) return false;
     try {
       await requireCurrentOAuthAuthorization(c, authority, lane, ref);
-      await oauthEdits.begin(c, store(c), authority.agentId, authority.membershipId);
       return true;
     } catch {
       return false;
@@ -3531,7 +3526,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
     return internalError(c, error);
   };
-  const editedAgent = new WeakMap<Context, string>();
   const enforceAgentRouteAuthority = async (
     c: Context,
     principal: AuthPrincipal,
@@ -3542,11 +3536,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
       try {
         await requireCurrentAgentEdit(c, agentId, principal);
-        // Only split-store writes still need an outer guard.
-        const suffix = c.req.path.slice(match[0].length);
-        if (/^\/(?:memory$|(?:mcp|api-connections)\/(?:secrets|oauth)\/|connections(?:$|\/(?![^/]+\/files\/search$)))/.test(suffix)) {
-          editedAgent.set(c, agentId);
-        }
       } catch (error) {
         // Deleting an Agent whose row is gone finishes the cleanup its
         // deletion staged, or finds none; the route answers either way. A row
@@ -3680,11 +3669,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             }
             return c.json({ error: 'forbidden' }, 403);
           }
-        }
-        const agentId = editedAgent.get(c);
-        if (agentId) {
-          const { withAgentEdit } = await import('../config/agent-edit.ts');
-          return await withAgentEdit(store(c), principal.membershipId, [agentId], next);
         }
         return next();
       } catch (error) {
@@ -10553,13 +10537,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           ? 'connection.create_team'
           : 'connection.create_personal',
       );
-      const binding = await store(c).getAgentConnectionBindingForAccount(managedAccount.id);
-      const { withAgentEdit } = await import('../config/agent-edit.ts');
-      const account = await withAgentEdit(store(c), principal.membershipId, [binding?.agentId], () => service.revoke({
+      const account = await service.revoke({
         principal,
         connectionAccountId: managedAccount.id,
         onFailure: 'restore',
-      }));
+      });
       return c.json({ account: toConnectionAccountView(account) });
     } catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);

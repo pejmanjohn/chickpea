@@ -22,7 +22,7 @@ import {
 } from './agent-pending-setup.ts';
 import { recipeRoutineId } from '../routines/ids.ts';
 import { AgentExistsError, UnknownAgentError } from './errors.ts';
-import { carryFunding, type AgentEditor, type AgentCreationFence, type ConfigStoreLogic } from './store.ts';
+import type { AgentEditor, AgentCreationFence, ConfigStoreLogic } from './store.ts';
 import type { AgentCreateInput } from './types.ts';
 
 type RecipeConfigStore = Pick<ConfigStoreLogic, 'db' | 'scheduleRoute' | 'getAgent' | 'listUserAgents' | 'insertRecipeAgent'>;
@@ -180,14 +180,12 @@ function writePendingSetup(
   agentId: string,
   revision: number,
   record: StoredAgentPendingSetup,
-  editor: AgentEditor,
 ): AgentPendingSetupRead | undefined {
   const pendingSetup = agentPendingSetupSettled(record) ? null : record;
   const written = store.db.run(
     'UPDATE config_agents SET pending_setup_json = ?, revision = revision + 1 WHERE id = ? AND revision = ?',
     pendingSetup ? JSON.stringify(pendingSetup) : null, agentId, revision,
   );
-  if (written.changes === 1) carryFunding(store.db, agentId, revision, editor);
   return written.changes === 1 ? { agentRevision: revision + 1, pendingSetup } : undefined;
 }
 
@@ -196,7 +194,7 @@ export function updateAgentPendingSetup(
   agentId: string,
   pendingSetup: StoredAgentPendingSetup | null,
   expectedRevision: number,
-  editor: AgentEditor,
+  _editor: AgentEditor,
 ): AgentPendingSetupWrite {
   return store.db.transaction(() => {
     const agent = store.getAgent(agentId);
@@ -225,7 +223,7 @@ export function updateAgentPendingSetup(
       scheduleId === recipeRoutineId(agentId, agent.credentialIncarnation!, start.id, key)))) {
       return refused('not_a_reduction');
     }
-    const written = writePendingSetup(store, agentId, agent.revision, next, editor);
+    const written = writePendingSetup(store, agentId, agent.revision, next);
     return written ? { outcome: 'written', ...written } : refused('revision_conflict');
   });
 }
@@ -253,7 +251,7 @@ export function writeActivationStep(
   revision: number,
   record: StoredAgentPendingSetup,
 ): AgentPendingSetupRead {
-  const written = writePendingSetup(store, agentId, revision, record, 'system');
+  const written = writePendingSetup(store, agentId, revision, record);
   if (!written) throw new Error(`Agent ${agentId} changed`);
   return written;
 }

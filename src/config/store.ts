@@ -1,6 +1,5 @@
 import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
 import { deploymentRoute, scheduleRoute } from '../slack/turn-payer.ts';
-import { suspendFunding } from './agent-funding-read.ts';
 import { replyFunding } from './agent-funding-read.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
 import { IdentityStoreLogic } from '../identity/store.ts';
@@ -470,7 +469,6 @@ export interface ApiCredentialTarget {
  */
 export interface ConfigStore {
   getAgentFunding(id: string, creator?: string): Promise<AgentFunding>;
-  suspendAgentFunding(id: string, membershipId: string): Promise<void>;
   changeAgentFunding(change: AgentFundingChange): Promise<AgentFundingResult>;
   /** Internal inventory. User-facing callers must use listUserAgents. */
   listAgents(): Promise<CustomAgentConfig[]>;
@@ -726,17 +724,6 @@ export function agentEditor(agent: Pick<CustomAgentConfig, 'creatorMembershipId'
   return { kind: membershipId === agent.creatorMembershipId ? 'creator' : 'member', membershipId };
 }
 
-/** Under the revision write lock. A stale choice stays suspended even on a later creator edit. */
-export function carryFunding(db: StateDb, id: string, revision: number, editor: AgentEditor) {
-  if (editor === 'unverified') return;
-  if (editor !== 'system' && !editor.membershipId?.trim()) throw new Error('Agent editor required.');
-  if (editor === 'system' || editor.kind === 'creator') {
-    db.run(`UPDATE config_agent_funding SET agent_revision = agent_revision + 1
-      WHERE agent_id = ? AND agent_revision = ? AND (? IS NULL OR owner_membership_id = ?)`,
-      id, revision, editor === 'system' ? null : editor.membershipId, editor === 'system' ? null : editor.membershipId);
-  }
-}
-
 export const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available to this member.';
 
 export class UnboundScheduleError extends Error {}
@@ -756,18 +743,6 @@ export class ConfigStoreLogic {
 
   scheduleRoute(agentId: string, runsAs: string) {
     return scheduleRoute(agentId, runsAs, this.turnFunding(agentId));
-  }
-
-  // Related tables and secrets have their own CAS. Leave the Agent revision
-  // intact, and put only a current choice one revision behind, atomically.
-  suspendAgentFunding(id: string, membershipId: string): void {
-    suspendFunding(this.db, id, membershipId);
-  }
-
-  /** Called inside the same transaction as the related row. Resolve ownership
-   * against each live choice, including both sides of a schedule move. */
-  private edited(id: string | undefined, editor: AgentEditor): void {
-    if (id && editor !== 'system') this.suspendAgentFunding(id, editor === 'unverified' ? '' : editor?.membershipId ?? '');
   }
 
   async getAgentFunding(id: string, creator?: string) {
@@ -1180,11 +1155,10 @@ export class ConfigStoreLogic {
   putAgentModelRole(
     input: AgentModelRoleInput,
     expectedRevision: number | undefined,
-    editor: AgentEditor,
+    _editor: AgentEditor,
   ): AgentModelRole {
     return this.db.transaction(() => {
       const result = this.putAgentModelRoleRow(input, expectedRevision);
-      this.edited(input.agentId, editor);
       return result;
     });
   }
@@ -1265,7 +1239,7 @@ export class ConfigStoreLogic {
   ): CustomAgentConfig {
     if (roles.length === 0) return this.updateAgent(agentId, patch, expectedRevision, editor);
     return this.db.transaction(() => {
-      const updated = this.editAgent(agentId, patch, expectedRevision, editor);
+      const updated = this.editAgent(agentId, patch, expectedRevision);
       for (const role of roles) {
         this.putAgentModelRoleRow({
           agentId,
@@ -1544,7 +1518,7 @@ export class ConfigStoreLogic {
       expectedRevision?: number;
       expectedCredentialIncarnation?: string;
     } = {},
-    editor: AgentEditor,
+    _editor: AgentEditor,
   ): CustomAgentConfig {
     const current = this.getAgent(agentId);
     this.requireMutableUserAgent(current);
@@ -1630,7 +1604,6 @@ export class ConfigStoreLogic {
       if (updated.changes !== 1) {
         throw new AgentRevisionConflictError(agentId, current.revision, this.getAgent(agentId).revision);
       }
-      carryFunding(this.db, agentId, current.revision, editor);
       this.db.run('DELETE FROM config_agent_channel_grants WHERE agent_id = ?', agentId);
       this.db.run(
         `UPDATE config_agent_schedule_references
@@ -1652,7 +1625,7 @@ export class ConfigStoreLogic {
     agentId: string,
     expectedRevision: number | undefined,
     expectedCredentialIncarnation: string | undefined,
-    editor: AgentEditor,
+    _editor: AgentEditor,
   ): CustomAgentConfig {
     const current = this.getAgent(agentId);
     this.requireMutableUserAgent(current);
@@ -1700,7 +1673,6 @@ export class ConfigStoreLogic {
         currentCredentialIncarnation,
       );
       if (updated.changes !== 1) throw new Error(`Agent ${agentId} changed`);
-      carryFunding(this.db, agentId, current.revision, editor);
       for (const grant of channelGrants) {
         this.db.run(
           `INSERT INTO config_agent_channel_grants (
@@ -1766,11 +1738,10 @@ export class ConfigStoreLogic {
   putAgentChannelGrant(
     input: AgentChannelGrantInput,
     expectedRevision: number | undefined,
-    editor: AgentEditor,
+    _editor: AgentEditor,
   ): AgentChannelGrant {
     return this.db.transaction(() => {
       const result = this.putAgentChannelGrantRow(input, expectedRevision);
-      this.edited(input.agentId, editor);
       return result;
     });
   }
@@ -1844,15 +1815,7 @@ export class ConfigStoreLogic {
     )!;
   }
 
-  deleteAgentChannelGrant(workspaceId: string, channelId: string, agentId: string, editor: AgentEditor): boolean {
-    return this.db.transaction(() => {
-      const result = this.deleteAgentChannelGrantRow(workspaceId, channelId, agentId);
-      if (result) this.edited(agentId, editor);
-      return result;
-    });
-  }
-
-  private deleteAgentChannelGrantRow(workspaceId: string, channelId: string, agentId: string): boolean {
+  deleteAgentChannelGrant(workspaceId: string, channelId: string, agentId: string, _editor: AgentEditor): boolean {
     return this.db.run(
       `DELETE FROM config_agent_channel_grants
        WHERE workspace_id = ? AND channel_id = ? AND agent_id = ?`,
@@ -2219,11 +2182,10 @@ export class ConfigStoreLogic {
   putConnectionAccount(
     submitted: ConnectionAccountInput,
     expectedRevision: number | undefined,
-    editor: AgentEditor,
+    _editor: AgentEditor,
   ): ConnectionAccount {
     return this.db.transaction(() => {
       const result = this.putConnectionAccountRow(submitted, expectedRevision);
-      this.edited(this.getAgentConnectionBindingForAccount(submitted.id)?.agentId, editor);
       return result;
     });
   }
@@ -2350,16 +2312,16 @@ export class ConfigStoreLogic {
     ).map((row) => rowToConnectionAccount(row as unknown as ConnectionAccountRow));
   }
 
-  createAgentOwnedConnection(input: AgentOwnedConnectionInput, editor: AgentEditor): AgentOwnedConnection {
+  createAgentOwnedConnection(input: AgentOwnedConnectionInput, _editor: AgentEditor): AgentOwnedConnection {
     requireMatchingInitialBinding(input);
     return this.db.transaction(() => {
       const account = this.putConnectionAccountRow(input.account, 0);
-      const binding = this.putAgentConnectionBindingRow(input.binding, editor);
+      const binding = this.putAgentConnectionBindingRow(input.binding);
       return { account, binding };
     });
   }
 
-  applySignInGroup(change: SignInGroupChange, editor: AgentEditor): ConnectionAccount[] {
+  applySignInGroup(change: SignInGroupChange, _editor: AgentEditor): ConnectionAccount[] {
     const adapterId = change.adapterId.trim().toLowerCase();
     const conflict = () => new ManagedSignInGroupConflictError(adapterId, change.accountRef);
     return this.db.transaction(() => {
@@ -2393,10 +2355,6 @@ export class ConfigStoreLogic {
           lifecycle: change.lifecycle ?? member.lifecycle,
         };
         validateConnectionAccountInput(next);
-        if (!change.join || change.shared.accountRef !== change.accountRef || change.lifecycle ||
-            requested.get(member.id)!.allowedCapabilities || !sameSignInGroup(member, next)) {
-          this.edited(this.getAgentConnectionBindingForAccount(member.id)?.agentId, editor);
-        }
         this.writeConnectionAccount(next, member.revision);
       }
       if (change.join) {
@@ -2412,7 +2370,7 @@ export class ConfigStoreLogic {
         // is deleted; a join in that window would adopt a sign-in that is going away.
         if (members.some((member) => member.lifecycle !== 'ready')) throw conflict();
         this.writeConnectionAccount(account, 0);
-        this.putAgentConnectionBindingRow(change.join.binding, editor);
+        this.putAgentConnectionBindingRow(change.join.binding);
       }
       const group = this.liveManagedAccounts(adapterId, change.shared.accountRef);
       if (group.length !== members.length + (change.join ? 1 : 0) ||
@@ -2426,7 +2384,7 @@ export class ConfigStoreLogic {
   releaseSignInReference(input: {
     connectionAccountId: string;
     expectedRevision: number;
-  }, editor: AgentEditor): SignInReferenceRelease {
+  }, _editor: AgentEditor): SignInReferenceRelease {
     return this.db.transaction(() => {
       const row = this.db.get(
         'SELECT * FROM config_connection_accounts WHERE id = ?',
@@ -2445,7 +2403,6 @@ export class ConfigStoreLogic {
         account.policy.accountRef,
       );
       if (holders.every(({ id }) => id === account.id)) return { kind: 'last_reference' as const };
-      this.edited(this.getAgentConnectionBindingForAccount(account.id)?.agentId, editor);
       return {
         kind: 'released' as const,
         account: this.writeConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision),
@@ -2469,14 +2426,14 @@ export class ConfigStoreLogic {
     return row ? rowToAgentConnectionBinding(row) : undefined;
   }
 
-  putAgentConnectionBinding(input: AgentConnectionBindingInput, editor: AgentEditor): AgentConnectionBinding {
-    return this.db.transaction(() => this.putAgentConnectionBindingRow(input, editor));
+  putAgentConnectionBinding(input: AgentConnectionBindingInput, _editor: AgentEditor): AgentConnectionBinding {
+    return this.db.transaction(() => this.putAgentConnectionBindingRow(input));
   }
 
   putAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
-    editor: AgentEditor,
+    _editor: AgentEditor,
   ): AgentConnectionBinding | undefined {
     if (next.connectionAccountId !== expected.connectionAccountId) {
       throw new Error('A binding is compared and written for one connection account');
@@ -2484,13 +2441,12 @@ export class ConfigStoreLogic {
     return this.db.transaction(() => {
       const current = this.getAgentConnectionBindingForAccount(expected.connectionAccountId);
       return current && sameAgentConnectionBinding(current, expected)
-        ? this.putAgentConnectionBindingRow(next, editor)
+        ? this.putAgentConnectionBindingRow(next)
         : undefined;
     });
   }
 
-  private putAgentConnectionBindingRow(input: AgentConnectionBindingInput, editor: AgentEditor): AgentConnectionBinding {
-    this.edited(input.agentId, editor);
+  private putAgentConnectionBindingRow(input: AgentConnectionBindingInput): AgentConnectionBinding {
     this.requireActiveUserAgent(input.agentId);
     const account = this.db.get(
       'SELECT provider_id, workspace_id FROM config_connection_accounts WHERE id = ?',
@@ -2611,8 +2567,6 @@ export class ConfigStoreLogic {
         input = { ...input, state: 'paused' };
       }
     }
-    if (current && current.agent_id !== input.agentId) this.edited(String(current.agent_id), editor);
-    this.edited(input.agentId, editor);
     const now = Date.now();
     if (!current) {
       if (expectedRevision !== undefined && expectedRevision !== 0) {
@@ -2704,11 +2658,11 @@ export class ConfigStoreLogic {
     )!;
   }
 
-  retireAgentScheduleReference(scheduleId: string, editor: AgentEditor): boolean {
-    return this.db.transaction(() => this.retireAgentScheduleReferenceInTransaction(scheduleId, editor));
+  retireAgentScheduleReference(scheduleId: string, _editor: AgentEditor): boolean {
+    return this.db.transaction(() => this.retireAgentScheduleReferenceInTransaction(scheduleId));
   }
 
-  retireAgentScheduleReferenceInTransaction(scheduleId: string, editor: AgentEditor): boolean {
+  retireAgentScheduleReferenceInTransaction(scheduleId: string): boolean {
     const result = this.db.run(
       `UPDATE config_agent_schedule_references
        SET state = 'archived', revision = revision + 1, updated_at = ?
@@ -2716,7 +2670,6 @@ export class ConfigStoreLogic {
       Date.now(),
       scheduleId,
     );
-    if (result.changes) this.edited(this.getAgentScheduleReference(scheduleId)?.agentId, editor);
     return result.changes === 1;
   }
 
@@ -2852,11 +2805,11 @@ export class ConfigStoreLogic {
     return (await import('./agent-recipe-store.ts')).createAgentFromRecipe(this, input);
   }
 
-  updateAgent(agentId: string, patch: ConfigAgentPatch, expectedRevision: number | undefined, editor: AgentEditor): CustomAgentConfig {
-    return this.db.transaction(() => this.editAgent(agentId, patch, expectedRevision, editor));
+  updateAgent(agentId: string, patch: ConfigAgentPatch, expectedRevision: number | undefined, _editor: AgentEditor): CustomAgentConfig {
+    return this.db.transaction(() => this.editAgent(agentId, patch, expectedRevision));
   }
 
-  private editAgent(agentId: string, patch: ConfigAgentPatch, expectedRevision: number | undefined, editor: AgentEditor) {
+  private editAgent(agentId: string, patch: ConfigAgentPatch, expectedRevision: number | undefined) {
     const current = this.getAgent(agentId);
     this.requireMutableUserAgent(current);
     if (!current.credentialIncarnation) throw new Error(`Agent ${agentId} has no credential incarnation`);
@@ -2959,7 +2912,6 @@ export class ConfigStoreLogic {
       const latest = this.getAgent(agentId);
       throw new AgentRevisionConflictError(agentId, requiredRevision, latest.revision);
     }
-    carryFunding(this.db, agentId, requiredRevision, editor);
     const updated = this.getAgent(agentId);
     if (updated.revision !== requiredRevision + 1 ||
         updated.credentialIncarnation !== currentCredentialIncarnation) {
@@ -2990,7 +2942,7 @@ export class ConfigStoreLogic {
         lifecycleStatus: 'pending',
         statusText: 'Reconnect required',
       };
-      return this.updateConnectionStatus(agent, true, JSON.stringify(mcpServers), 'system');
+      return this.updateConnectionStatus(agent, true, JSON.stringify(mcpServers));
     }
 
     const index = agent.apiConnections.findIndex(
@@ -3009,10 +2961,10 @@ export class ConfigStoreLogic {
       lifecycleStatus: 'pending',
       statusText: 'Reconnect required',
     };
-    return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections), 'system');
+    return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections));
   }
 
-  markApiCredentialReady(target: ApiCredentialTarget, editor: AgentEditor): boolean {
+  markApiCredentialReady(target: ApiCredentialTarget, _editor: AgentEditor): boolean {
     const agent = this.getAgent(target.agentId);
     const index = agent.apiConnections.findIndex(
       (connection) =>
@@ -3021,12 +2973,7 @@ export class ConfigStoreLogic {
         connection.authMode !== 'oauth' &&
         connection.lifecycleStatus === 'pending',
     );
-    if (index < 0) {
-      // Rotation saved a key without changing the definition. Older callers
-      // may have no editor on the settings write that preceded this mark.
-      this.edited(target.agentId, editor);
-      return false;
-    }
+    if (index < 0) return false;
     const apiConnections = agent.apiConnections.slice();
     apiConnections[index] = {
       ...apiConnections[index]!,
@@ -3034,18 +2981,16 @@ export class ConfigStoreLogic {
       statusText: 'Connected',
       readyRevision: agent.revision + 1,
     };
-    return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections), editor);
+    return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections));
   }
 
-  private updateConnectionStatus(agent: CustomAgentConfig, mcp: boolean, value: string, editor: AgentEditor) {
+  private updateConnectionStatus(agent: CustomAgentConfig, mcp: boolean, value: string) {
     return this.db.transaction(() => {
       const column = mcp ? 'mcp_servers_json' : 'api_connections_json';
-      const changed = this.db.run(
+      return this.db.run(
         `UPDATE config_agents SET ${column} = ?, revision = revision + 1 WHERE id = ? AND revision = ?`,
         value, agent.id, agent.revision,
       ).changes === 1;
-      if (changed) carryFunding(this.db, agent.id, agent.revision, editor);
-      return changed;
     });
   }
 
@@ -3594,7 +3539,6 @@ export class ConfigStoreLogic {
       Number(cutover.starter_agent_generation),
     );
     if (updated.changes !== 1) return false;
-    carryFunding(this.db, agent.id, agent.revision, 'system');
     this.db.run(
       `UPDATE config_chickpea_cutovers
        SET starter_agent_generation = starter_agent_generation + 1
@@ -3627,7 +3571,6 @@ export class ConfigStoreLogic {
       Number(cutover.starter_agent_generation),
     );
     if (updated.changes !== 1) return false;
-    carryFunding(this.db, agent.id, agent.revision, 'system');
     this.db.run(
       `UPDATE config_chickpea_cutovers
        SET starter_agent_generation = starter_agent_generation + 1
@@ -3792,7 +3735,6 @@ export class ConfigStoreLogic {
             'UPDATE config_agents SET slack_presence_json = ?, revision = revision + 1 WHERE id = ?',
             JSON.stringify(presence), agent.id,
           );
-          carryFunding(this.db, agent.id, agent.revision, 'system');
         }
       }
     });
