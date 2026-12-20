@@ -57,6 +57,19 @@ for (const engine of ['claude-code', 'codex'] as const) {
       const f = occurrence(t, engine);
       const placeholder = await f.start();
       const send = engineOutbound({ now: Date.now, async fetch() {
+        if (limited) {
+          const delayed = new ReadableStream({
+            start(controller) {
+              const timer = setTimeout(() => {
+                if (controller.desiredSize === null || controller.desiredSize === 0) return;
+                controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: { type, message } })));
+                controller.close();
+              }, 1_100);
+              t.after(() => clearTimeout(timer));
+            },
+          });
+          return new Response(delayed, { status, headers: responseHeaders });
+        }
         return Response.json({ error: { type, message } }, { status, headers: responseHeaders });
       } });
       const request = new Request(codex ? endpoint : 'https://api.anthropic.com' + messages.url, {

@@ -285,13 +285,13 @@ function checkedMessagesBody(bytes: Uint8Array, bound: Arrival['claude']): { mod
 }
 
 /** The body's bytes, none for a request without one. Undefined when it is over the cap. */
-async function readCapped(body: ReadableStream<Uint8Array> | null, limit = MAX_ENGINE_MESSAGES_BYTES): Promise<Uint8Array | undefined> {
+async function readCapped(body: ReadableStream<Uint8Array> | null, limit = MAX_ENGINE_MESSAGES_BYTES, boundWait = false): Promise<Uint8Array | undefined> {
   if (!body) return new Uint8Array(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   let timedOut = false;
-  const timeout = limit === MAX_ERROR_BODY_BYTES ? setTimeout(() => {
+  const timeout = boundWait ? setTimeout(() => {
     timedOut = true;
     void reader.cancel().catch(() => {});
   }, 1_000) : undefined;
@@ -302,7 +302,8 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, limit = MAX_E
       if (done) break;
       size += value.byteLength;
       if (size > limit) {
-        void reader.cancel().catch(() => {});
+        if (boundWait) void reader.cancel().catch(() => {});
+        else await reader.cancel();
         return undefined;
       }
       chunks.push(value);
@@ -448,9 +449,9 @@ function countedAs(headers: Headers): Counted | undefined {
 }
 
 /** The class of an upstream refusal: its error type and whether it is one of the plan refusals. Never its text. */
-async function refusalClass(body: ReadableStream<Uint8Array> | null, anthropic: boolean): Promise<RefusalClass> {
+async function refusalClass(body: ReadableStream<Uint8Array> | null, anthropic: boolean, member401: boolean): Promise<RefusalClass> {
   try {
-    const bytes = await readCapped(body, MAX_ERROR_BODY_BYTES);
+    const bytes = await readCapped(body, MAX_ERROR_BODY_BYTES, member401);
     const parsed: unknown = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : undefined;
     const error = isRecord(parsed) ? parsed.error : undefined;
     if (!isRecord(error)) return {};
@@ -666,7 +667,7 @@ async function answer(
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
     // A rejected credential must not wait on a possibly stalled error stream.
-    const parsed = await refusalClass(upstream.body, policy.anthropicHeaders);
+    const parsed = await refusalClass(upstream.body, policy.anthropicHeaders, status === 401 && !!spend.member);
     const rejected = status === 401 && parsed.errorType === 'authentication_error' && !parsed.planRefusal && spend.member;
     // A generic 429 (even with rejected status) need not be a subscription window.
     const exhausted = status === 429 && (policy.anthropicHeaders
