@@ -715,3 +715,30 @@ for (const list of [false, true]) test('a valid checksum cannot hide a sealed ex
   assert.equal(f.check(), 'agent_changed');
   assert.deepEqual(r.seen.sends, []);
 });
+
+test('a model rejection settles started usage after the same launch lost its seal to a list refusal', async t => {
+  const f = await state(t);
+  const r = await sessionFor(t, f);
+  const { placeholder, deploymentId, permittedSeq: seq } = r.grant()!;
+  const credit = { placeholder, deploymentId: deploymentId!, seq, acceptsCodexMember: true as const };
+  const read = await r.egress({ op: 'models', ...credit });
+  assert.ok(read.allow && read.member && read.listEpoch);
+  const spend = await r.egress({ op: 'spend', ...credit, acceptsMember: true, model: r.ref.apiModel });
+  assert.ok(spend.allow && spend.member);
+  const { listSeal } = await import('../src/sandbox/native/engine-rejection.ts');
+  assert.ok((await r.egress({ op: 'listRejected', ...credit, epoch: read.listEpoch, seal: listSeal(read.member) })).allow);
+  assert.ok(!r.grant()?.member && f.reject(read.member));
+  assert.equal(f.funding(), 'unavailable');
+  const reject = (id: string) => r.egress({ op: 'report', placeholder, deploymentId: deploymentId!, report: {
+    state: 'unknown', seq, responseId: '', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    refusal: { v: 1, kind: 'rejected', id },
+  } });
+  assert.ok(!(await reject(rejectionId({ ...spend.member, revision: crypto.randomUUID() }))).allow);
+  assert.equal(r.grant()?.report?.state, 'started');
+  const id = rejectionId(spend.member);
+  assert.ok((await reject(id)).allow);
+  assert.equal(r.grant()?.report?.state, 'unknown');
+  assert.deepEqual(r.grant()?.report?.refusal, { v: 1, kind: 'rejected', id });
+  assert.ok(!(await reject(id)).allow);
+  assert.equal(await r.finish(), 0);
+});
