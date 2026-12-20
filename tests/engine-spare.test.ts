@@ -15,6 +15,8 @@ import { SlackHarnessTurn, type SlackSubmission } from '../src/agents/slack-harn
 import { commandDigests, submissionDigests } from '../src/agents/submission-digest.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { ENGINE_TURN_MAX_MS } from '../src/sandbox/native/daemon-protocol.ts';
+import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
+import { splitThinkingBudget, joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
 import { prepareExecution, type DaemonOptions } from '../src/sandbox/native/daemon.ts';
@@ -2105,7 +2107,11 @@ test('a render never chooses a route or retries a disconnected spare', async t =
     prepare: job.prepare, call });
 });
 
-test('a page renders after a cold claim, an early claim on a spare, and a rebuilt engine object', async t => {
+for (const funding of ['operator', 'member']) test(funding + ' page render preserves authority across direct, spare and rebuilt engines', async t => {
+  const { sealEngineCredential } = await import('../src/config/engine-credential.ts');
+  const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
+  const scope = { membershipId: turn.ownerMembershipId, installationId: 'fixture', engine: 'claude-code' as const };
+  const sealed = await sealEngineCredential(generateCredentialKeyring('fixture'), scope, 'fabricated');
   const { JpegEncoder } = await import('image-in-browser/lib/src/formats/jpeg-encoder.js');
   const { MemoryImage } = await import('image-in-browser/lib/src/image/image.js');
   const jpeg = new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
@@ -2131,11 +2137,15 @@ test('a page renders after a cold claim, an early claim on a spare, and a rebuil
     const name = spare ? l.spare() : ref;
     assert.ok((await start()).ok);
     await l.settle();
-    const host = engineHost(undefined, prepare.turn.turnJobId, { sandbox: { engineLink: call => l.engine(ref).engineLink(call) } });
+    const member = funding === 'member' ? { ...sealed, scope, authorizedAt: Date.now() } : undefined;
+    const rpc = () => connectEngine({ CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES,
+      ENGINE: { idFromName: id, get: () => l.engine(ref) } }, ref);
+    const host = engineHost(undefined, prepare.turn.turnJobId, { sandbox: { engineLink: call => rpc().engineLink(call) } });
+    assert.ok(host.authorizeSource!(member));
     first.expiresAt = Date.now() + ENGINE_TURN_MAX_MS;
     const early = path.startsWith('early') ? { executionId: first.submissionId, permit: 1 as const, expiresAt: first.expiresAt,
       attachBy: Date.now() + 10_000, lastInputAt: Date.now(), digests: commandDigests(first, command) } : undefined;
-    if (early) assert.ok((await l.engine(ref).engineLink({ op: 'claim', turn: prepare.turn, request: { job: first, command },
+    if (early) assert.ok((await rpc().engineLink({ op: 'claim', ...(member ? { member } : {}), turn: prepare.turn, request: { job: first, command },
       attachBy: early.attachBy })).ok);
     const link = host.open(prepare.turn, undefined, undefined, early);
     await link.exchange({ job: link.job, command });
@@ -2146,14 +2156,50 @@ test('a page renders after a cold claim, an early claim on a spare, and a rebuil
     let progress = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'permit', seq: 1 } }));
     while (progress.kind === 'running') progress = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'poll' } }));
     assert.ok(progress.kind === 'read');
+    const fixture = l.fixtures.get(name)!;
+    const before = structuredClone(fixture.grant()!);
+    assert.equal(!!before.source, !!member);
+    assert.ok(before.member?.revision === member?.revision);
+    assert.equal(before.member?.authorizedAt, member?.authorizedAt);
+    assert.equal(before.permittedSeq, 1);
+    assert.equal(before.spent, 0);
+    const posted = fixture.container.calls.posted;
+    const offset = posted.length;
     // Flue owns the read while the PDF downloads. Either object can be rebuilt then.
     if (path.endsWith('spare rebuilt') || path === 'cold, rebuilt') l.restart(name);
     if (path.endsWith('relay rebuilt')) l.restart(ref);
+    const main = t.mock.method(l.engine(ref), 'engineLink');
+    const forwards = spare ? t.mock.method(l.engine(name), 'spare') : undefined;
     l.logs.mock.resetCalls();
     assert.equal(await link.renderPage(progress.seq + 1, pdf, 2, 2), undefined, path);
     assert.equal(await link.renderPage(progress.seq, pdf, 1, 2), undefined, path);
     assert.deepEqual(await link.renderPage(progress.seq, pdf, 2, 2), jpeg, path);
     assert.equal(renders, 1, path);
+    assert.equal(main.mock.callCount(), 3);
+    for (const { arguments: args } of main.mock.calls) {
+      const [render] = args;
+      assert.equal(args.length, 1);
+      assert.ok(render.op === 'render' && !('member' in render) && !('requiresMember' in render));
+      assert.deepEqual(Object.keys(splitThinkingBudget(render)), ['call']);
+      assert.ok(joinThinkingBudget(splitThinkingBudget(render).call) === render);
+    }
+    if (forwards) {
+      assert.equal(forwards.mock.callCount(), 3);
+      for (const { arguments: [forward] } of forwards.mock.calls) {
+        assert.ok(forward.op === 'forward' && forward.call.op === 'render' && !('member' in forward) && !('member' in forward.call));
+      }
+    }
+    const commands = posted.slice(offset).map(entry => (entry.request as { command?: { kind: string } })?.command?.kind);
+    assert.equal(commands.filter(kind => kind === 'poll').length, path === 'cold, rebuilt' || path.endsWith('spare rebuilt') ? 1 : 0);
+    assert.ok(!commands.includes('permit'));
+    const after = fixture.grant()!;
+    assert.ok(after.source === before.source && after.member?.revision === before.member?.revision &&
+      after.member?.authorizedAt === before.member?.authorizedAt && after.member?.envelope.ciphertext === before.member?.envelope.ciphertext);
+    assert.equal(after.permittedSeq, before.permittedSeq);
+    assert.equal(after.closedSeq, before.closedSeq);
+    assert.equal(after.spentSeq, before.spentSeq);
+    assert.equal(after.spent, before.spent);
+    assert.ok(!JSON.stringify([posted, l.logs.mock.calls]).includes(sealed.envelope.ciphertext));
     const lines = l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
       .filter(line => line?.event === 'chickpea.native_engine.page_render');
     assert.deepEqual(lines.map(({ process, outcome, reason }) => [process, outcome, reason]), [

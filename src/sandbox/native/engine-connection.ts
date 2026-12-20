@@ -16,7 +16,7 @@ export function connectEngine(env: unknown, id: EngineSandboxId): EngineSandbox 
     const result = await (member ? stub.engineLink(call, maxThinkingTokens, member) :
       maxThinkingTokens === undefined ? stub.engineLink(call) : stub.engineLink(call, maxThinkingTokens));
     if (member && result.ok && result.member !== true) return { ok: false, reason: 'unavailable' };
-    if (result.ok && result.report?.refusal?.kind === 'rejected') {
+    if (input.op !== 'render' && result.ok && result.report?.refusal?.kind === 'rejected') {
       const { tagStateStub } = await import('../../config/state-rpc.ts');
       const owner = input.op === 'exchange' ? input.request.job.fundingId : input.turn.ownerMembershipId;
       const saved = await tagStateStub(env as Record<string, unknown>).engineRejected(owner, result.report.refusal.id);
