@@ -3072,6 +3072,15 @@
                   "null",
                   {
                     "object": {
+                      "defer": "true",
+                      "early?": "undefined",
+                      "installationId?": "undefined",
+                      "member?": "undefined"
+                    }
+                  },
+                  {
+                    "object": {
+                      "defer?": "undefined",
                       "early": "#EarlyReference",
                       "installationId": "string",
                       "member?": "undefined"
@@ -3079,6 +3088,7 @@
                   },
                   {
                     "object": {
+                      "defer?": "undefined",
                       "early": "#EarlyReference",
                       "installationId?": "undefined",
                       "member": {
@@ -9886,6 +9896,7 @@
       "object": {
         "actorMembershipId": "string",
         "agentId": "string",
+        "claimBy?": "number",
         "early?": "#EarlyReference",
         "instanceId": "string",
         "kind?": "\"slack_turn\"",
@@ -16206,6 +16217,7 @@
     "OccurrenceAuthority": {
       "object": {
         "attemptId": "string",
+        "claimBy?": "number",
         "instanceId": "string",
         "kind": "\"occurrence\"",
         "occurrenceId": "string",

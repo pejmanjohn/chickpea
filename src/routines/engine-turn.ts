@@ -92,7 +92,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   const host = occurrenceHost(env, target, reports);
   const { turnJobId } = host.turn;
   const spec = specs[target.engine];
-  let opened = false;
+  let launches = 0;
   let verified = false;
   let terminal: Promise<void> | undefined;
   const harness = new SlackHarnessTurn({
@@ -103,14 +103,14 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
       terminal: (calls, fileCheck) => fileCheck || !calls.some(call => FILE_DELIVERY_PENDING_TOOLS.has(call.name)),
       release: host.release,
     },
-    async authorize() {
-      const decision = await check();
+    async authorize(phase) {
+      const decision = await check(launches === 1 && phase === 'start');
       if (typeof decision === 'object' && decision.kind === 'installation') return host.authorizeSource(undefined, decision.installationId);
       return typeof decision === 'object' ? host.authorizeSource(decision.member) : decision === 'allowed' && host.authorizeSource();
     },
     open(_expiresAt, reason) {
-      if (terminal || (opened && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools))) return refuse();
-      opened = true;
+      if (terminal || (launches && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools))) return refuse();
+      launches++;
       return host.open();
     },
   });

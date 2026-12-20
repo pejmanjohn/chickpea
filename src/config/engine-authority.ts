@@ -37,6 +37,7 @@ export function enginePermitAuthority(env: PlatformEnv | undefined, check: Autho
 
 export interface EngineAuthorityRequest {
   kind?: 'slack_turn';
+  claimBy?: number;
   turnJobId: string;
   instanceId: string;
   submissionId: string;
@@ -48,6 +49,7 @@ export interface EngineAuthorityRequest {
 
 export interface OccurrenceAuthority {
   kind: 'occurrence';
+  claimBy?: number;
   v: 1;
   occurrenceId: string;
   attemptId: string;
@@ -88,15 +90,14 @@ export function decideEngineAuthority(request: EngineAuthorityRequest, snapshot:
 }
 
 type ReadPayer = (owner: string, engine: 'claude-code' | 'codex') => boolean | void;
-type Unavailable = (owner: string) => void;
 
 /** All reads run in one synchronous turn of the state owner, without a public port or self-RPC. */
 export function checkEngineAuthority(stores: TagStateStores, request: EngineAuthoritySubject,
-  env?: PlatformEnv, onPayer?: ReadPayer, unavailable?: Unavailable,
+  env?: PlatformEnv, onPayer?: ReadPayer,
 ): EngineAuthorityDecision {
-  const facts = resolveSubject(stores, request, unavailable);
+  const facts = resolveSubject(stores, request);
   if (typeof facts === 'string') return facts;
-  return checkLiveEngineAuthority(stores, facts, env, onPayer, unavailable);
+  return checkLiveEngineAuthority(stores, facts, env, onPayer);
 }
 
 interface AuthorityFacts {
@@ -107,10 +108,10 @@ interface AuthorityFacts {
 }
 type Resolution = AuthorityFacts | Exclude<EngineAuthorityDecision, 'allowed'>;
 
-function resolveSubject(stores: TagStateStores, subject: EngineAuthoritySubject, unavailable?: Unavailable): Resolution {
+function resolveSubject(stores: TagStateStores, subject: EngineAuthoritySubject): Resolution {
   switch (subject.kind) {
     case undefined:
-    case 'slack_turn': return resolveSlack(stores, subject, unavailable);
+    case 'slack_turn': return resolveSlack(stores, subject);
     case 'occurrence': {
       const current = resolveOccurrence(stores.routines, subject);
       if (!current || current === 'stopped') return current ?? 'turn_ended';
@@ -125,7 +126,7 @@ function resolveSubject(stores: TagStateStores, subject: EngineAuthoritySubject,
   }
 }
 
-function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest, unavailable?: Unavailable): Resolution {
+function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest): Resolution {
   const { turnJobs } = stores;
   const { instanceId, submissionId, turnJobId } = request;
   if (!turnJobId || isOccurrenceRef(turnJobId)) return 'turn_ended';
@@ -142,7 +143,7 @@ function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest, u
       job.assignment.agentId !== plan.agentId || job.turn.actorMembershipId !== request.actorMembershipId ||
       plan.actorMembershipId !== request.actorMembershipId) return 'not_staged';
   if (job.earlyEngine && !job.earlyEngine.ordinary || request.early) {
-    const current = matchingEarlyStart(stores, request, view, unavailable);
+    const current = matchingEarlyStart(stores, request, view);
     if (!current) return 'route_changed';
     return { request, plan, earlyFunding: current.funding, incarnation: job.assignment.agent.credentialIncarnation };
   }
@@ -150,15 +151,13 @@ function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest, u
 }
 
 function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incarnation, earlyFunding }: AuthorityFacts,
-  env?: PlatformEnv, onPayer?: ReadPayer, unavailable?: Unavailable,
+  env?: PlatformEnv, onPayer?: ReadPayer,
 ): EngineAuthorityDecision {
   const { config, identity } = stores;
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
   if (plan.installation?.installationId !== requireInstallationScope(env)?.installationId) return 'route_changed';
   const funding = earlyFunding ?? config.turnFunding(agentId);
   if (earlyFunding) config.loadEngineCatalog(agentId);
-  if (funding.kind === 'unavailable' && funding.creator === actorMembershipId &&
-      plan.runtimeModelRoute?.source === 'native_engine' && plan.runtimeModelRoute.engine === 'codex') unavailable?.(actorMembershipId);
   if (funding.kind !== 'engine' || funding.ownerMembershipId !== actorMembershipId) return 'agent_changed';
   if (funding.engine === 'codex' && (plan.installation || !env ||
       (codexMemberSelector(env) ? !onPayer : !codexAvailable(config.db, actorMembershipId, env)))) return 'route_changed';
@@ -194,7 +193,7 @@ export interface StoredStart extends EngineStart {
 }
 
 /** Exact dispatch only. The sole receiptless observation fallback is not authority for a start. */
-function live(stores: TagStateStores, input: EngineStart, unavailable?: Unavailable,
+function live(stores: TagStateStores, input: EngineStart,
   view = stores.turnJobs.runnerView(input.turnJobId)) {
   const { turnJobId, instanceId, submissionId } = input;
   const { job, executor, status } = view;
@@ -211,23 +210,22 @@ function live(stores: TagStateStores, input: EngineStart, unavailable?: Unavaila
   const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
   if (submissionId !== 'sub_ik_' + digest.slice(0, 32)) return;
   const funding = readAgentFunding(stores.config, plan.agentId, plan.actorMembershipId, plan.configurationRevision?.agent);
-  if (funding.kind === 'unavailable' && plan.runtimeModelRoute.engine === 'codex') unavailable?.(plan.actorMembershipId);
   if (funding.kind === 'engine') return { job, plan, funding, actor: plan.actorMembershipId };
 }
 
 // This record binds identity, not time. The engine fences late attaches.
 // Later live gates must continue to work beyond the first attach deadline.
 function matchingEarlyStart(stores: TagStateStores, request: EngineAuthorityRequest,
-  view: import('../slack/turn-jobs.ts').RunnerTurnJobView, unavailable?: Unavailable) {
+  view: import('../slack/turn-jobs.ts').RunnerTurnJobView) {
   const record = view.job?.earlyEngine;
   if (!record || record.ordinary || !isDeepStrictEqual(record.early, request.early) || request.instanceId !== record.instanceId ||
       request.submissionId !== record.submissionId) return;
-  const current = live(stores, record, unavailable, view);
+  const current = live(stores, record, view);
   if (current?.funding.comparison === record.funding) return current;
 }
 
 export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart,
-  onPayer?: ReadPayer, unavailable?: Unavailable,
+  onPayer?: ReadPayer,
 ): EarlyReference | null {
   const { db } = stores.config;
   return db.transaction(() => {
@@ -244,14 +242,14 @@ export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | 
         JSON.stringify({ ...prior, ordinary: true }), input.turnJobId);
       return early;
     }
-    const current = live(stores, input, unavailable);
+    const current = live(stores, input);
     if (!current || current.job.attempts !== 1 || current.job.dispatchReceipt || current.plan.mcpConnections.length) return null;
     const bounds = engineBounds(current.job.dispatchStartedAt!);
     if (bounds.attachBy <= now || early.attachBy !== bounds.attachBy || early.expiresAt !== bounds.expiresAt) return null;
     const request = engineAuthorityRequest(input, current.plan, current.actor);
     if (checkLiveEngineAuthority(stores, {
       request, plan: current.plan, earlyFunding: current.funding, incarnation: current.job.assignment.agent.credentialIncarnation,
-    }, env, onPayer, unavailable) !== 'allowed') return null;
+    }, env, onPayer) !== 'allowed') return null;
     const { turnJobId, instanceId, submissionId } = input;
     const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, funding: current.funding.comparison };
     const prior = current.job.earlyEngine;

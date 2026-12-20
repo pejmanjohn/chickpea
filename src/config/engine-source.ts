@@ -33,64 +33,67 @@ function codex(stores: TagStateStores, env: PlatformEnv | undefined, membershipI
     authorizedAt: Date.now(), expiresAt: pair.expiresAt };
 }
 
-function payer(stores: TagStateStores, env: PlatformEnv | undefined, owner: string, engine: 'codex' | 'claude-code') {
-  if (engine === 'codex') {
-    if (codexOperatorEnabled(env)) return;
-    const member = codex(stores, env, owner);
-    if (!member) return false;
-    if (member.expiresAt <= member.authorizedAt) {
-      clearCodexConnection(stores.config.db, stores.settings, owner);
-      return false;
-    }
-    return member;
-  }
-  const member = read(stores, env, owner);
-  if (!member && !operatorPays(env)) throw new Error('invalid_engine_credential');
-  return member;
-}
-
-// Called inside the same transaction, only for the creator of a staged Codex plan.
-function retireExpired(stores: TagStateStores, env: PlatformEnv | undefined) {
-  return (owner: string) => {
-    const current = codex(stores, env, owner);
-    if (current && current.expiresAt <= Date.now()) {
-      clearCodexConnection(stores.config.db, stores.settings, owner);
-    }
-  };
-}
-
-function sourceReader(stores: TagStateStores, env: PlatformEnv | undefined) {
+const day = 86_400_000;
+function sourceReader(stores: TagStateStores, env: PlatformEnv | undefined, gate: 'early' | 'claim' | 'check') {
   let member: EngineMember | undefined;
+  let deferred = false;
   return {
     read(owner: string, engine: 'codex' | 'claude-code') {
-      const current = payer(stores, env, owner, engine);
-      if (current === false) return false;
-      member = current;
+      if (engine === 'codex') {
+        if (codexOperatorEnabled(env)) return true;
+        const current = codex(stores, env, owner);
+        if (!current) return false;
+        const remaining = current.expiresAt - current.authorizedAt;
+        if (gate === 'early' && remaining <= day) {
+          deferred = true;
+          return false;
+        }
+        if (gate !== 'claim' && remaining <= 0) return false;
+        member = current;
+      } else {
+        member = read(stores, env, owner);
+        if (!member && !operatorPays(env)) throw new Error('invalid_engine_credential');
+      }
       return true;
     },
     get member() { return member; },
+    get deferred() { return deferred; },
   };
 }
 
 type Subject = Parameters<typeof checkEngineAuthority>[1];
+type RenewalOptions = import('./codex-renewal.ts').RenewalOptions;
 export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject): EngineDecision;
 export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject, scoped: boolean): ScopedEngineDecision;
-export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject, scoped = false): ScopedEngineDecision {
-  return stores.config.db.transaction(() => {
-    const source = sourceReader(stores, env);
-    const decision = checkEngineAuthority(stores, subject, env, source.read, retireExpired(stores, env));
+export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject, scoped: boolean,
+  options: RenewalOptions): ScopedEngineDecision | Promise<ScopedEngineDecision>;
+export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject, scoped = false,
+  options?: RenewalOptions): ScopedEngineDecision | Promise<ScopedEngineDecision> {
+  const claimBy = options && !('early' in subject) ? subject.claimBy : undefined;
+  const decide = (): ScopedEngineDecision => {
+    const source = sourceReader(stores, env, claimBy ? 'claim' : 'check');
+    const decision = checkEngineAuthority(stores, subject, env, source.read);
     const { member } = source;
     if (decision !== 'allowed') return decision;
     if (member) return { kind: 'member', member };
     if (!scoped) return decision;
     const installationId = engineInstallation(stores, env);
     return installationId ? { kind: 'installation', installationId } : deploymentServesManyInstallations(env) ? 'route_changed' : decision;
-  });
+  };
+  const initial = stores.config.db.transaction(decide);
+  if (!claimBy || !env || !options || typeof initial !== 'object' || initial.kind !== 'member' ||
+      !('expiresAt' in initial.member)) return initial;
+  const { member } = initial;
+  if (!Number.isSafeInteger(claimBy) || claimBy <= member.authorizedAt) return 'turn_ended';
+  if (member.expiresAt > member.authorizedAt + day) return initial;
+  return import('./codex-renewal.ts').then(({ renewAtStart }) =>
+    renewAtStart(stores, env, decide, claimBy, options)).catch(() => 'route_changed' as const);
 }
 
 export function authorizeEarlySource(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart, scoped = false) {
-  const source = sourceReader(stores, env);
-  const early = authorizeEngineStart(stores, env, input, source.read, retireExpired(stores, env));
+  const source = sourceReader(stores, env, 'early');
+  const early = authorizeEngineStart(stores, env, input, source.read);
+  if (source.deferred) return { defer: true } as const;
   const { member } = source;
   if (!early || input.ordinary) return early;
   if (member) return { early, member };

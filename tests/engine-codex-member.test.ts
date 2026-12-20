@@ -741,3 +741,22 @@ test('a model rejection settles started usage after the same launch lost its sea
   assert.ok(!(await reject(id)).allow);
   assert.equal(await r.finish(), 0);
 });
+
+test('fresh authority after another turn rotates keeps the running Codex claim on its original access', async t => {
+  const f = await state(t);
+  const r = await runtime(t, f.p);
+  const host = engineHost(undefined, r.ref.turnJobId, { sandbox: { engineLink: r.link } });
+  assert.ok(host.authorizeSource!(f.p.member));
+  const session = host.open(r.ref, r.job.expiresAt);
+  await session.exchange({ job: session.job, command });
+  const fresh = await pair(f.payer, { generation: f.p.member.contextId, expiresAt: Date.now() + 172_800_000 });
+  fresh.save(f.stores);
+  const gate = f.check();
+  assert.ok(typeof gate === 'object' && host.authorizeSource!(gate.member));
+  await session.exchange({ job: session.job, command: { kind: 'permit', seq: 1 } });
+  assert.equal(r.grant()!.member!.revision, f.p.member.revision);
+  assert.equal(r.grant()!.member!.authorizedAt, gate.member.authorizedAt);
+  assert.equal(await r.request(), 200);
+  await session.exchange({ job: session.job, command: { kind: 'stop' } });
+  await host.release();
+});

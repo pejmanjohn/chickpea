@@ -117,9 +117,10 @@ export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: s
       occurrenceId: target.occurrenceId, attemptId: execution.attemptId };
     return {
       target, ...(envelope ? { envelope } : {}),
-      async check(): Promise<ScopedEngineDecision> {
+      async check(starting = false): Promise<ScopedEngineDecision> {
         try {
-          const result = await stub.engineAuthority(subject, true);
+          const request = starting && target.engine === 'codex' ? { ...subject, claimBy: target.expiresAt } : subject;
+          const result = await stub.engineAuthority(request, true);
           if (result?.ok !== true || Object.keys(result).length !== 2) return 'turn_ended';
           const answer = result.value;
           if (typeof answer !== 'object' || answer?.kind !== 'occurrence' || answer.v !== 1 ||

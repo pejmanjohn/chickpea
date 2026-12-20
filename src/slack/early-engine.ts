@@ -113,6 +113,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   };
   let member: import('../sandbox/native/engine-contract.ts').EngineMember | undefined;
   let deploymentId: string | undefined;
+  let deferred = false;
   let authorityStartAt: number | undefined;
   let authorityEndAt: number | undefined;
   const authorize = async (early: EarlyReference, ordinary = false) => {
@@ -122,6 +123,10 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     if (!ordinary) authorityEndAt = Date.now();
     if (!result?.ok || !result.value) return false;
     const value = result.value;
+    if ('defer' in value) {
+      deferred = value.defer === true && !ordinary && !member && engine === 'codex' && !hosted;
+      return false;
+    }
     if ('installationId' in value || 'member' in value) {
       const scope = 'member' in value ? value.member?.scope.installationId : value.installationId;
       if (!scope || ordinary || !isDeepStrictEqual(value.early, early) ||
@@ -146,6 +151,13 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
       ...bounds, digests: shadow.digests };
     try { serializeSlackTurnInput({ ...staged, early }); }
     catch { return; }
+    // Staging is first-write-wins. A due member must stage without an early reference.
+    const memberStart = engine === 'codex' && !!env?.CHICKPEA_ENGINE_MEMBER_KEY_ID;
+    authorityStartAt = Date.now();
+    if (memberStart && !await authorize(early)) {
+      if (deferred) return;
+      throw new Error('Early engine authority unavailable.');
+    }
     state.earlyEngine = true;
     state.earlySubmissionId = submissionId;
     staged.early = early;
@@ -154,8 +166,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
       finish: () => {},
     };
     firstStart.register?.(turnJobId, () => releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, 'stop'));
-    authorityStartAt = Date.now();
-    const [allowed, proof] = await Promise.all([authorize(early), stage(build)]);
+    const [allowed, proof] = await Promise.all([memberStart || authorize(early), stage(build)]);
     if (!allowed || firstStart.stopped()) {
       console.info({ ...mark, reason: 'refused', authorityStartAt, authorityEndAt });
       throw new Error('Early engine authority unavailable.');

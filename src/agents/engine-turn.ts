@@ -43,6 +43,7 @@ export interface EngineTurnContext {
   instanceId: string;
   submissionId: string;
   authority: EngineAuthority;
+  starting?: boolean;
   authorizeSource?: EngineHost['authorizeSource'];
   onStateRead?(): void;
   onStop?(): void;
@@ -61,6 +62,9 @@ export async function engineStepRefusal(turn: EngineTurnContext): Promise<Engine
   if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
   const request = engineAuthorityRequest(turn, plan, plan.actorMembershipId);
   if (staged.early) request.early = staged.early;
+  else if (turn.starting && plan.runtimeModelRoute?.source === 'native_engine' && plan.runtimeModelRoute.engine === 'codex') {
+    request.claimBy = Date.now() + 15_000;
+  }
   turn.onStateRead?.();
   // The harness also bounds authorization by the remaining launch lifetime.
   const timeout = Promise.withResolvers<'turn_ended'>();
@@ -165,6 +169,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       let count = 0;
       try {
         const allowed = await authorizeEngineStep({
+          starting: launches === 1 && phase === 'start',
           turnJobId, instanceId, submissionId, authority, authorizeSource: host.authorizeSource, onStop, onStateRead: () => { count++; },
         });
         finish(allowed ? 'ok' : 'refused', count);

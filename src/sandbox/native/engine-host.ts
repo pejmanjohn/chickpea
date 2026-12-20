@@ -150,7 +150,11 @@ function createHost(
     if (source !== undefined && (source?.contextId !== member?.contextId ||
         source?.scope.engine !== member?.scope.engine || source?.scope.installationId !== member?.scope.installationId || source?.scope.membershipId !== member?.scope.membershipId)) return false;
     if (!installationId) deploymentId = scope;
-    source = member ?? null;
+    // Rotation leaves an existing Codex launch on the access it claimed.
+    // Only the fresh authority time changes. Reconnects failed the G check above.
+    if (source && member && 'expiresAt' in source && member.revision !== source.revision) {
+      source = { ...source, authorizedAt: member.authorizedAt };
+    } else source = member ?? null;
     return true;
   }
 
