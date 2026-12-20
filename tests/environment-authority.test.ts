@@ -123,11 +123,15 @@ test('environment authority reports only a fixed failure stage, never remote dia
 
 test('cleanup confirms an empty census only for unbound main under live QA authority', async () => {
   const { env, input, calls } = fixture();
+  let control = false;
   const rows: { credentialClass: string; keyId: string }[] = [];
   Object.assign(env, { CHICKPEA_ENV_CLAIM_NONCE: 'fixture',
-    TAG_STATE: { getByName: () => ({ async encryptedCredentialCensus() { return { ok: true, value: rows }; } }) } });
+    TAG_STATE: { getByName: () => ({ async encryptedCredentialCensus() { return { ok: true, value: rows }; }, async hasCodexConnections() { return { ok: true, value: control }; } }) } });
   const check = () => environmentAuthorityResponse({ ...input, memberCleanup: true });
   assert.deepEqual(await (await check()).json(), { target: env.CHICKPEA_ENV_TARGET, version: VERSION, empty: true });
+  control = true;
+  assert.equal((await (await check()).json() as { empty: boolean }).empty, false);
+  control = false;
   rows.push({ credentialClass: 'engine_subscription', keyId: 'other' });
   assert.equal((await (await check()).json() as { empty: boolean }).empty, false);
   for (const binding of ['ENGINE', 'CHICKPEA_ENGINE_MEMBER_KEY_ID', 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED']) {

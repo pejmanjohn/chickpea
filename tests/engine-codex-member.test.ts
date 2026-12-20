@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { bindTurnPayerEnv } from '../src/config/agent-funding-read.ts';
+import { authorizeEngineSource, rejectEngineCredential } from '../src/config/engine-source.ts';
+import { codexConnection, digest } from '../src/config/codex-connection.ts';
+import { CODEX_STATE_PREFIX, codexKeys } from '../src/config/engine-credential-keys.ts';
+import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
+import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
+import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
+import { joinThinkingBudget, splitThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
+import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
+import { rejectionId } from '../src/sandbox/native/engine-rejection.ts';
+import type { EngineLinkCall, EngineMember } from '../src/sandbox/native/engine-contract.ts';
+import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
+import { base, binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
+import { companion, memberMode, pair } from './fixtures/codex/member.ts';
+import { fixture } from './helpers/engine-occurrence.ts';
+
+const command = { ...startCommand, turn: { ...startCommand.turn, reads: binding.tools } };
+const codex = { ...turn, engine: 'codex' as const, apiModel: binding.model };
+type Pair = Awaited<ReturnType<typeof pair>>;
+async function runtime(t: TestContext, source?: Pair) {
+  const p = source ?? await pair(turn.ownerMembershipId);
+  const { member, refresh, accessToken, accountId } = p;
+  const r = setup(t);
+  const ref = { ...codex, ownerMembershipId: member.scope.membershipId };
+  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model, fundingId: ref.ownerMembershipId };
+  const seen = { operator: 0, opens: 0, sends: [] as string[], valid: true, status: 200, limit: false, atOpen: () => {} };
+  const logs: string[] = [];
+  for (const method of ['warn', 'error', 'info', 'log'] as const) t.mock.method(console, method, (...args: unknown[]) => logs.push(JSON.stringify(args)));
+  const send = engineOutbound({ now: Date.now, async fetch(input, init) {
+    const request = new Request(input, init);
+    seen.sends.push(request.method);
+    seen.valid &&= request.headers.get('authorization') === 'Bearer ' + accessToken &&
+      request.headers.get('chatgpt-account-id') === accountId && r.storage.synced &&
+      (request.method === 'GET' || !!r.grant()?.spent);
+    if (seen.status !== 200) return Response.json({ error: { type: seen.limit ? 'usage_limit_reached' : 'unknown', message: accessToken } }, { status: seen.status });
+    if (request.method === 'GET') return Response.json({ models: [{ slug: binding.model }] });
+    return new Response('data: ' + JSON.stringify({ type: 'response.completed', response: { id: 'resp', status: 'completed',
+      usage: { input_tokens: 12, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, total_tokens: 15 } } }) + '\n\n');
+  } });
+  const env = {
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: r.egress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(r.deps.until),
+    CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: companion.CHICKPEA_CREDENTIAL_KEY_CURRENT_ID,
+    get CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE() {
+      seen.opens++;
+      const grant = r.grant();
+      seen.valid &&= r.storage.synced && !!(grant?.spent || grant?.modelsRead);
+      seen.atOpen();
+      return companion.CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE;
+    },
+  };
+  async function request(list = false, signal = new AbortController().signal) {
+    const placeholder = r.container.launches.at(-1)!.placeholder;
+    const model = r.grant()?.turn.apiModel ?? binding.model;
+    const body = JSON.parse(JSON.stringify(defaultBody).replaceAll(binding.model, model));
+    const response = await send(new Request(list ? base + 'codex/models?client_version=0.179.0' : endpoint, {
+      ...(!list ? { method: 'POST', body: JSON.stringify(body) } : {}), signal,
+      headers: { ...headers, authorization: 'Bearer ' + placeholder },
+    }), env, { containerId: 'a'.repeat(64), engine: 'codex' });
+    logs.push(await response.text());
+    return response.status;
+  }
+  const claim = (m = member, next = job, replaces?: string) => ({ op: 'claim' as const, deploymentId: m.scope.installationId,
+    turn: ref, member: m, request: { job: next, command }, ...(replaces ? { replaces } : {}) });
+  const permit = (seq: number, m = member, next = job) => r.link({ op: 'exchange', deploymentId: m.scope.installationId,
+    member: { ...m, expectedRevision: member.revision }, request: { job: next, command: { kind: 'permit', seq } } });
+  async function launch(m = member, next = job, replaces?: string) {
+    const result = await r.link(claim(m, next, replaces));
+    assert.ok(result.ok && result.member === true && !result.codexOperator, 'Codex member claim');
+    const activated = await permit(1, m, next);
+    assert.ok(activated.ok && activated.member === true && !activated.codexOperator, 'Codex member permit');
+  }
+  t.after(() => {
+    const output = JSON.stringify([logs, r.container.calls, r.container.inputs, r.container.launches]);
+    for (const marker of [accessToken, accountId, member.contextId, member.revision, member.envelope.ciphertext, refresh.ciphertext]) {
+      assert.ok(!output.includes(marker), 'secret in CLI, response or log');
+    }
+    assert.ok(!JSON.stringify([r.storage.value]).includes(refresh.ciphertext));
+    assert.equal(seen.operator, 0);
+    assert.ok(seen.valid);
+  });
+  return { ...r, env, member, seen, request, claim, permit, launch, ref, job };
+}
+
+test('Codex uses one synced member spend each for reply, tool and replacement summary', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  assert.equal(await r.request(), 200);
+  assert.equal(await r.request(), 520);
+  await r.progress(r.job, { kind: 'result', seq: 2, output: 'ok' });
+  assert.ok((await r.permit(3)).ok);
+  assert.equal(await r.request(), 200);
+  await r.progress(r.job, { kind: 'stop' });
+  await r.progress(r.job, { kind: 'erase' });
+  const summary = { ...r.job, submissionId: crypto.randomUUID() };
+  await r.launch(r.member, summary, r.job.submissionId);
+  assert.equal(await r.request(), 200);
+  assert.equal(r.grant()?.spent, 3);
+  assert.equal(r.seen.opens, 3);
+  assert.deepEqual(r.seen.sends, ['POST', 'POST', 'POST']);
+  await r.progress(summary, { kind: 'stop' });
+  assert.ok(!JSON.stringify(r.storage.value).includes(r.member.envelope.ciphertext));
+});
+
+for (const status of [200, 401]) test('Codex reserves one list under open credit, never reports it, status ' + status, async t => {
+  const r = await runtime(t);
+  await r.launch();
+  r.seen.status = status;
+  const check = await r.egress({ op: 'check', placeholder: r.grant()!.placeholder, acceptsCodexMember: true });
+  assert.ok(check.allow && check.requiresMember && !check.member);
+  assert.deepEqual((await Promise.all([r.request(true), r.request(true)])).sort(), [status, 404]);
+  assert.equal(r.grant()?.spent, 0);
+  assert.ok(!r.grant()?.report);
+  assert.equal(await r.request(), status);
+  assert.equal(r.grant()?.report?.refusal?.kind, status === 401 ? 'rejected' : undefined);
+  if (status === 200) {
+    await r.progress(r.job, { kind: 'result', seq: 2, output: 'ok' });
+    assert.ok((await r.permit(3)).ok);
+    assert.equal(await r.request(true), 404);
+  }
+  assert.deepEqual(r.seen.sends, ['GET', 'POST']);
+  assert.equal(r.seen.opens, 2);
+});
+
+test('list after spend stays local even after eviction', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  assert.equal(await r.request(), 200);
+  assert.equal(await r.request(true), 404);
+  r.restart();
+  assert.equal(await r.request(true), 404);
+  assert.equal(r.seen.opens, 1);
+});
+
+for (const reason of ['installation', 'owner', 'tampered', 'ring', 'mixed', 'permit', 'token', 'abort', 'account', 'unsafe', 'mirror', 'hosted']) {
+  test('Codex sends nothing on ' + reason, async t => {
+    const r = await runtime(t, await pair(turn.ownerMembershipId, {
+      ...(reason === 'account' ? { tokenAccount: 'other' } : {}),
+      ...(reason === 'unsafe' ? { token: 'fabricated invalid' } : {}),
+    }));
+    const m = structuredClone(r.member);
+    if (reason === 'owner') m.scope.membershipId = 'other';
+    if (reason === 'installation') m.scope.installationId = 'other';
+    if (reason === 'tampered') m.envelope.ciphertext = (m.envelope.ciphertext[0] === 'A' ? 'B' : 'A') + m.envelope.ciphertext.slice(1);
+    if (reason === 'mirror') m.expiresAt++;
+    if (reason === 'owner') {
+      assert.ok(!(await r.link(r.claim(m))).ok);
+      await r.launch();
+      const host = engineHost(undefined, 'one');
+      assert.ok(host.authorizeSource!(r.member) && !host.authorizeSource!(m));
+      return;
+    }
+    await r.launch(m);
+    if (reason === 'ring') Reflect.deleteProperty(r.env, 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE');
+    if (reason === 'mixed') Object.defineProperty(r.env, 'NATIVE_ENGINE_CODEX_AUTH', { get() { r.seen.operator++; throw new Error(); } });
+    if (reason === 'permit') r.clock.now += 15_000;
+    if (reason === 'hosted') r.env.CHICKPEA_TENANCY = 'installation';
+    const controller = new AbortController();
+    if (reason === 'abort') r.seen.atOpen = () => controller.abort();
+    if (reason === 'token') r.seen.atOpen = () => { t.mock.method(Date, 'now', () => m.expiresAt); };
+    assert.equal(await r.request(false, controller.signal), 520);
+    assert.equal(r.seen.sends.length, 0);
+    assert.equal(r.grant()?.spent, ['permit', 'hosted'].includes(reason) ? 0 : 1);
+    if (reason === 'token') assert.equal(r.grant()?.report?.refusal?.kind, 'rejected');
+  });
+}
+
+async function state(t: TestContext) {
+  const f = await fixture(t, true, 'codex');
+  const { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: _, ...standalone } = f.env;
+  const env = { ...standalone, ...memberMode };
+  t.after(bindTurnPayerEnv(() => env));
+  const p = await pair(f.payer);
+  p.save(f.stores);
+  const check = (subject: typeof f.slack | typeof f.subject = f.slack) => authorizeEngineSource(f.stores, env, subject);
+  const reject = (m: EngineMember) => rejectEngineCredential(f.stores, env, f.payer, rejectionId(m));
+  const funding = () => f.stores.config.turnFunding(f.agent.id).kind;
+  const actor = { ...f.stores.identity.getMembership(f.payer)!, membershipId: f.payer };
+  return { ...f, env, p, check, reject, funding, actor };
+}
+
+test('independent Slack and scheduled turns pin the paying creator and reject stale revisions and reconnects', async t => {
+  const f = await state(t);
+  assert.equal(f.funding(), 'engine');
+  const a = engineHost(undefined, 'a');
+  const b = engineHost(undefined, 'b');
+  const one = f.check(), two = f.check(f.subject);
+  assert.ok(typeof one === 'object' && typeof two === 'object');
+  assert.deepEqual(one.member.envelope, f.p.member.envelope);
+  assert.ok(!JSON.stringify([one, two]).includes(f.p.refresh.ciphertext));
+  assert.ok(a.authorizeSource!(one.member) && b.authorizeSource!(two.member));
+  assert.notEqual(f.check({ ...f.slack, actorMembershipId: 'other' }), 'allowed');
+  assert.equal(typeof f.check({ ...f.slack, actorMembershipId: 'other' }), 'string');
+  const updated = await pair(f.payer, { generation: f.p.member.contextId });
+  updated.save(f.stores);
+  assert.ok(!f.reject(one.member));
+  assert.ok(!f.reject({ ...updated.member, contextId: crypto.randomUUID() }));
+  const next = await pair(f.payer, { accountId: 'other_account' });
+  next.save(f.stores);
+  assert.ok(!f.reject(updated.member));
+  const decision = f.check();
+  assert.ok(typeof decision === 'object' && !a.authorizeSource!(decision.member) && !b.authorizeSource!(decision.member));
+  assert.ok(f.reject(next.member));
+  assert.equal(f.funding(), 'unavailable');
+  updated.save(f.stores);
+  assert.equal(f.funding(), 'engine');
+});
+
+for (const reason of ['expired', 'partial', 'keys', 'revision', 'generation', 'control', 'selector', 'pending']) {
+  test('funding and live authority refuse ' + reason, async t => {
+    const f = await state(t);
+    assert.equal(f.funding(), 'engine');
+    const [access, refresh] = codexKeys(f.payer);
+    if (reason === 'expired') t.mock.method(Date, 'now', () => f.p.member.expiresAt);
+    else if (reason === 'selector') f.env.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_other';
+    else if (reason === 'partial') f.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?', refresh);
+    else if (reason === 'pending') {
+      f.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?)', access, refresh);
+      f.stores.settings.setSetting(CODEX_STATE_PREFIX + f.payer, JSON.stringify({ version: 1, pending: {
+        attempt: crypto.randomUUID(), deadline: Date.now() + 1000, baseG: null, interval: 1, nextPollAt: Date.now(),
+      } }));
+    } else if (reason === 'control') f.stores.settings.setSetting(CODEX_STATE_PREFIX + f.payer, '{}');
+    else {
+      const column = reason === 'keys' ? 'key_id' : reason === 'revision' ? 'revision' : 'context_id';
+      f.db.run('UPDATE app_encrypted_credential_revisions SET ' + column + ' = ? WHERE credential_key = ?', crypto.randomUUID(), refresh);
+    }
+    assert.equal(f.funding(), 'unavailable');
+    assert.equal(typeof f.check(), 'string');
+    if (reason === 'expired') assert.equal(f.stores.settings.getSetting(CODEX_STATE_PREFIX + f.payer), undefined);
+  });
+}
+
+for (const phase of ['boot', 'tool']) for (const reason of ['disconnect', 'removal', 'expiry', 'replace']) {
+  test(reason + ' during ' + phase + ' cuts off the next permit', async t => {
+    const f = await state(t);
+    const r = await runtime(t, f.p);
+    const decision = f.check();
+    assert.ok(typeof decision === 'object');
+    const host = engineHost(undefined, 'job');
+    assert.ok(host.authorizeSource!(decision.member));
+    if (phase === 'boot') assert.ok((await r.link(r.claim())).ok);
+    else {
+      await r.launch();
+      assert.equal(await r.request(), 200);
+      await r.progress(r.job, { kind: 'result', seq: 2, output: 'ok' });
+    }
+    if (reason === 'expiry') t.mock.method(Date, 'now', () => f.p.member.expiresAt);
+    if (reason === 'replace') (await pair(f.payer, { accountId: 'different' })).save(f.stores);
+    if (reason === 'disconnect') codexConnection(f.db, f.stores, f.env, { kind: 'disconnect', actor: f.actor,
+      expectedVersion: digest(f.p.member.contextId, null) });
+    if (reason === 'removal') f.stores.identity.updateMembershipAuthority({ membershipId: f.payer, correlationId: 'fixture',
+      reasonCode: 'departure', status: 'suspended', authenticationSurface: 'slack_event' });
+    for (const next of [f.check(), f.check(f.subject)]) {
+      if (reason === 'replace') assert.ok(typeof next === 'object' && !host.authorizeSource!(next.member));
+      else assert.ok(typeof next === 'string' && next !== 'allowed');
+    }
+    assert.notEqual(await r.request(), 200);
+    assert.equal(r.seen.sends.length, phase === 'boot' ? 0 : 1);
+  });
+}
+
+for (const status of [401, 403, 429]) test('real rejection receipt deletes only the matching pair and pending attempt on 401, status ' + status, async t => {
+  const f = await state(t);
+  const r = await runtime(t, f.p);
+  const pending = codexConnection(f.db, f.stores, f.env, { kind: 'start', actor: f.actor, expectedVersion: digest(r.member.contextId, null) });
+  assert.ok('reservation' in pending);
+  const published = codexConnection(f.db, f.stores, f.env, { kind: 'publish', actor: f.actor, reservation: pending.reservation,
+    revision: crypto.randomUUID(), envelope: r.member.envelope, interval: 1 });
+  assert.ok('waiting' in published);
+  const decision = f.check();
+  assert.ok(typeof decision === 'object');
+  let deletes = 0;
+  const link = connectEngine({ ...f.env, ENGINE: { idFromName: String, get: () => ({
+    async codexMemberReady() { return true; },
+    engineLink: (call: EngineLinkCall, budget?: number, sealed?: EngineMember, deploymentId?: string) =>
+      r.link(joinThinkingBudget(call, budget, sealed, deploymentId)),
+  }) }, TAG_STATE: { getByName: () => ({ async engineRejected(owner: string, id: string) {
+    if (rejectEngineCredential(f.stores, f.env, owner, id)) deletes++;
+    return { ok: true };
+  } }) } }, engineSandboxId(r.ref.turnJobId));
+  const host = engineHost(undefined, r.ref.turnJobId, { sandbox: link });
+  assert.ok(host.authorizeSource!(decision.member));
+  const session = host.open(r.ref, r.job.expiresAt);
+  await session.exchange({ job: session.job, command });
+  await session.exchange({ job: session.job, command: { kind: 'permit', seq: 1 } });
+  r.seen.status = status;
+  r.seen.limit = status === 429;
+  assert.equal(await r.request(), status);
+  await session.exchange({ job: session.job, command: { kind: 'stop' } });
+  await host.release();
+  assert.deepEqual(r.seen.sends, ['POST']);
+  assert.equal(deletes, status === 401 ? 1 : 0);
+  for (const key of codexKeys(f.payer)) assert.equal(!!f.stores.settings.getEncryptedCredentialRevision(key), status !== 401);
+  assert.equal(!!f.stores.settings.getSetting(CODEX_STATE_PREFIX + f.payer), status !== 401);
+  assert.equal(f.funding(), status === 401 ? 'unavailable' : 'engine');
+});
+
+test('both hops require a separate member, a strict projection and a positive reply', async t => {
+  const r = await runtime(t);
+  const claim = r.claim();
+  let calls = 0;
+  for (const ready of [undefined, false, true]) for (const ack of [false, true]) {
+    const before = calls;
+    const env = { ...memberMode, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: r.ref.agentId, engine: 'codex', ownerMembershipId: r.ref.ownerMembershipId }]),
+      ENGINE: { idFromName: String, get: () => ({
+        ...(ready !== undefined ? { async codexMemberReady() { return ready; } } : {}),
+        async engineLink(projected: EngineLinkCall, budget?: number, m?: EngineMember, id?: string) {
+          calls++;
+          assert.ok('requiresMember' in projected && !('member' in projected) && !('requiresCodexOperator' in projected));
+          assert.throws(() => joinThinkingBudget(projected, budget));
+          const joined = joinThinkingBudget(projected, budget, m, id);
+          const relay = splitThinkingBudget(joined);
+          assert.throws(() => joinThinkingBudget(relay.call, relay.maxThinkingTokens));
+          assert.deepEqual(joinThinkingBudget(relay.call, relay.maxThinkingTokens, relay.member, relay.deploymentId), claim);
+          return { ok: true, ...(ack ? { member: true } : {}) };
+        },
+      }) } };
+    const result = await connectEngine(env, engineSandboxId(turn.turnJobId)).engineLink(claim);
+    assert.equal(calls - before, ready ? 1 : 0);
+    assert.equal(result.ok, !!ready && ack);
+  }
+});
+
+test('a scheduled occurrence and a Slack request spend independently on the same pair', async t => {
+  const f = await state(t);
+  const { executionReply, lookupOccurrenceExecution } = await import('../src/routines/engine-execution.ts');
+  const execution = await lookupOccurrenceExecution({
+    async routinesExecute(input: Parameters<typeof executionReply>[1]) { return { ok: true, value: executionReply(f.stores.routines, input) }; },
+    async engineAuthority() { return { ok: true, value: { kind: 'occurrence', v: 1, decision: f.check(f.subject) } }; },
+  } as never, f.subject.instanceId, f.subject.submissionId, true);
+  assert.ok(execution);
+  assert.ok(!JSON.stringify(execution.envelope).includes(f.p.member.envelope.ciphertext));
+  const a = await runtime(t, f.p);
+  const b = await runtime(t, f.p);
+  const host = occurrenceHost(undefined, { ...execution.target, expiresAt: b.job.expiresAt }, { sandbox: { engineLink: b.link } });
+  const session = host.open();
+  for (const step of [command, { kind: 'permit' as const, seq: 1 }]) {
+    const decision = await execution.check();
+    assert.ok(typeof decision === 'object' && decision.kind === 'member' && host.authorizeSource(decision.member));
+    await session.exchange({ job: session.job, command: step });
+  }
+  const slack = f.check();
+  assert.ok(typeof slack === 'object' && 'expiresAt' in slack.member);
+  await a.launch(slack.member);
+  assert.deepEqual(await Promise.all([a.request(), b.request()]), [200, 200]);
+  assert.deepEqual([a.grant()?.spent, b.grant()?.spent], [1, 1]);
+  await session.exchange({ job: session.job, command: { kind: 'stop' } });
+  await host.release();
+});

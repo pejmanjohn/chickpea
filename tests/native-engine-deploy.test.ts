@@ -1299,7 +1299,7 @@ test('deploy redacts the dedicated selector and binding name from Wrangler error
 const codexRoutes = vars.CHICKPEA_NATIVE_ENGINES.replace('claude-code', 'codex');
 
 test('companion plan and deploy name the missing Codex switch before any side effects', async t => {
-  for (const h of [harness(t), memberMode(t)]) {
+  for (const h of [harness(t)]) {
     h.env.CHICKPEA_NATIVE_ENGINES = codexRoutes;
     for (const action of ['plan', 'deploy']) await assert.rejects(h.run(action), new RegExp(codexSwitch));
     h.env[codexSwitch] = 'yes';
@@ -1561,4 +1561,28 @@ test('an idle removal clears its private record after separate reconciliation of
   assert.equal(h.mutations.length, 1);
   assert.ok(!h.events.includes('reconcile'));
   assert.deepEqual(h.output.at(-1), { memberSlot: false });
+});
+
+test('Codex member route plans, deploys, verifies and parks with only the dedicated slot and sentinel', async t => {
+  const h = memberMode(t);
+  h.env.CHICKPEA_NATIVE_ENGINES = h.state.routes = codexRoutes;
+  for (const action of ['plan', 'deploy', 'verify']) {
+    if (action === 'verify') {
+      h.state.bound = true;
+      h.state.mainMember = 'engine_fixture';
+    }
+    await h.run(action);
+    const report = h.output.at(-1) as Record<string, unknown>;
+    assert.equal(report.codexOperatorPaysIfUnconnected, false);
+    assert.equal(report.credentialRing, true);
+    assert.equal(report.codexMember, true);
+  }
+  h.state.mainCodex = true;
+  await assert.rejects(h.run('verify'), /credential modes differ/);
+  h.state.mainCodex = false;
+  await h.run('park');
+  await h.run('verify');
+  assert.equal((h.output.at(-1) as Record<string, unknown>).codexMember, false);
+  assert.ok(!JSON.stringify(h.output).includes(h.slot));
+  assert.doesNotMatch(JSON.stringify(h.output), /engine_fixture/i);
 });

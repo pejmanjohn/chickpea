@@ -310,3 +310,42 @@ test('a pre-switch outbound peer cannot check or spend an active standalone Code
   assert.equal((await rpc.engineEgress({ op: 'spend', placeholder, model: ref.apiModel, seq: 1 })).allow, false);
   assert.equal(f.grant()?.spent, 0);
 });
+
+test('standalone member readiness and boot require the ring, live route, owner and mutually exclusive arrangement', async t => {
+  const { companion, memberMode, pair } = await import('./fixtures/codex/member.ts');
+  const f = setup(t);
+  const { member } = await pair(turn.ownerMembershipId);
+  const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
+  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + ref.apiModel };
+  const id = 'a'.repeat(64);
+  const env = { ...companion, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine: ref.engine }]),
+    ENGINE: { idFromName: () => id, get: () => rpc }, ENGINE_OWNER: { getByName: () => availableOwner } };
+  const rpc = new NativeEngine({ id, container: f.container.api, storage: f.storage,
+    exports: { EngineOutbound: () => ({}) } } as never, env as never);
+  const check = () => rpc.codexMemberReady(ref.ownerMembershipId);
+  assert.equal(await check(), true);
+  assert.equal(await rpc.codexMemberReady('other'), false);
+  for (const [key, value] of Object.entries({ CHICKPEA_TENANCY: 'installation', CHICKPEA_ENGINE_UNTIL: '0',
+    NATIVE_ENGINE_CODEX_AUTH: 'disabled', CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: 'bad',
+    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
+    CHICKPEA_NATIVE_ENGINES: '[]' })) {
+    const saved = Object.getOwnPropertyDescriptor(env, key);
+    Object.assign(env, { [key]: value });
+    assert.equal(await check(), false, key);
+    if (saved) Object.defineProperty(env, key, saved);
+    else Reflect.deleteProperty(env, key);
+  }
+  const claim = { op: 'claim' as const, turn: ref, request: { job, command: startCommand } };
+  assert.equal((await rpc.engineLink(claim)).ok, false);
+  assert.equal((await connectEngine({ ...env, ...codexOperatorMode }, engineSandboxId(ref.turnJobId)).engineLink(claim)).ok, false);
+  assert.equal(f.container.calls.started.length, 0);
+  const link = connectEngine({ ...memberMode, CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES, ENGINE: env.ENGINE }, engineSandboxId(ref.turnJobId));
+  assert.ok((await link.engineLink({ ...claim, member, deploymentId: member.scope.installationId })).ok);
+  assert.ok((await link.engineLink({ op: 'exchange', member: { ...member, expectedRevision: member.revision },
+    deploymentId: member.scope.installationId, request: { job, command: { kind: 'permit', seq: 1 } } })).ok);
+  const placeholder = f.grant()!.placeholder;
+  for (const extra of [{}, { acceptsCodexOperator: true as const }]) {
+    assert.equal((await rpc.engineEgress({ op: 'check', placeholder, ...extra })).allow, false);
+  }
+});

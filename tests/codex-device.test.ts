@@ -242,7 +242,7 @@ test('wire requests are pinned, pending is sealed, only start reveals the code a
   assert.equal(refresh.envelope.keyId, slot.currentKeyId);
   assert.equal(accessRow.envelope.keyId, slot.currentKeyId);
   const expiresAt = Date.now() + 600000;
-  assert.deepEqual(control(), { version: 1, active: { generation: contextId, revision, expiresAt } });
+  assert.deepEqual(control(), { version: 1, active: { generation: contextId, revision, expiresAt, accessProof: digest(expiresAt, accessRow.envelope.nonce, accessRow.envelope.ciphertext) } });
   assert.deepEqual(await open('codex'), { accessToken: access(), accountId: account, expiresAt: String(expiresAt) });
   assert.deepEqual(await open('codex-refresh'), { refreshToken: tokens().refresh_token, accountId: account, expiresAt: String(expiresAt) });
   assert.deepEqual(connected, { state: 'connected', version: digest(contextId, null), pending: false, createdAt, updatedAt });
@@ -924,4 +924,48 @@ test('a delayed poll response cannot reopen an attempt already exchanging', asyn
   }
   advance(30000);
   assert.ok('waiting' in run({ actor, kind: 'poll', checked }));
+});
+
+test('production start and poll require current standalone member capability and a loadable selector', async t => {
+  const { env, request, actor, advance, calls, begin } = await fixture(t, true);
+  const routes = JSON.stringify([{ engine: 'codex', ownerMembershipId: actor.membershipId, agentId: 'reader' }]);
+  let ready: unknown = true;
+  Object.assign(env, { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: routes,
+    ENGINE: { idFromName: String, get: () => ({ async codexMemberReady() { return ready; } }) } });
+  for (const bad of [{ CHICKPEA_ENGINE_MEMBER_KEY_ID: undefined }, { CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: undefined },
+    { CHICKPEA_NATIVE_ENGINES: '[]' }, { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on' },
+    { CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }, { ENGINE: { idFromName: String, get: () => ({}) } }]) {
+    await request('POST', 503, start, {}, bad);
+  }
+  ready = 'true';
+  await request('POST', 503, start);
+  assert.equal(calls.length, 0);
+  ready = true;
+  const attempt = await begin();
+  advance();
+  ready = false;
+  await request('POST', 503, poll(attempt));
+  assert.equal(calls.length, 1);
+  ready = true;
+  await request('POST', 200, poll(attempt));
+  assert.equal(calls.length, 3);
+});
+
+test('an expired device connection is disconnected on status and can start again', async t => {
+  const f = await fixture(t);
+  await f.finish(await f.begin());
+  f.advance(600_000);
+  assert.deepEqual(await f.request('GET', 200), empty);
+  assert.ok(!f.row() && !f.row('codex-refresh') && !f.raw());
+  await f.begin();
+});
+
+test('extending the plain mirror cannot extend status beyond the sealed lifetime', async t => {
+  const f = await fixture(t);
+  await f.finish(await f.begin());
+  const state = f.control();
+  state.active.expiresAt += 60_000;
+  f.stores.settings.setSetting(f.stateKey, JSON.stringify(state));
+  f.advance(600_000);
+  assert.equal((await f.request('GET', 200)).state, 'disconnected');
 });

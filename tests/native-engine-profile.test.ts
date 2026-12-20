@@ -295,7 +295,7 @@ test('private main upload reports a fixed failing step and status without Wrangl
 
 const codexSwitch = 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED';
 const codex = { ...enabled, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ ...route, engine: 'codex' }]) };
-test('the main Codex route requires its own explicit switch, including alongside Claude', t => {
+test('the main Codex route requires either its own explicit switch or a dedicated member slot', t => {
   for (const mode of [codex, { ...codex, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }]) {
     assert.throws(() => apply(config(), mode, { nativeEngineClaim }), new RegExp(codexSwitch));
     const main = config();
@@ -310,7 +310,10 @@ test('the main Codex route requires its own explicit switch, including alongside
   const file = join(harness.root, 'member.json');
   writeFileSync(file, JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: Buffer.alloc(32, 7).toString('base64url') }), { mode: 0o600 });
   const member = { ...codex, CHICKPEA_DEPLOY_SECRETS_FILE: file };
-  assert.throws(() => apply(config(), member, { nativeEngineClaim }), new RegExp(codexSwitch));
+  const overlay = config();
+  const selected = apply(overlay, member, { nativeEngineClaim });
+  validateNativeEngineOverlay(overlay, selected, member, nativeEngineClaim);
+  assert.equal(overlay.vars[codexSwitch], undefined);
   assert.throws(() => apply(config(), { ...member, [codexSwitch]: 'on' }, { nativeEngineClaim }), /mutually exclusive/);
 });
 

@@ -13,7 +13,7 @@ import { operatorMode, unusedEngineBinding, useOfflineEngineLaneForTests } from 
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
-async function fixture(t: TestContext, early = false) {
+async function fixture(t: TestContext, early = false, engine: 'codex' | 'claude-code' = 'claude-code') {
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture' });
@@ -26,13 +26,13 @@ async function fixture(t: TestContext, early = false) {
   const actorMembershipId = owner.membership.id;
   turn.actorMembershipId = actorMembershipId;
   const agentId = 'agent_sprout';
-  const model = 'anthropic/claude-sonnet-4-6';
+  const model = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-4-6';
   let agent = config.createAgent({
     id: agentId, name: 'Sprout', instructions: 'Private instructions', enabled: true,
     creatorMembershipId: actorMembershipId, lifecycle: 'active', model,
     skills: [], mcpServers: [], apiConnections: [], repositories: [],
   });
-  await (await import('./fixtures/engine-binding.ts')).enroll(ports.config, agentId, model);
+  await (await import('./fixtures/engine-binding.ts')).enroll(ports.config, agentId, model, engine);
   agent = config.getAgent(agentId);
   Object.assign(assignment, { agent, agentId, model });
   const account = config.putConnectionAccount({
@@ -50,7 +50,7 @@ async function fixture(t: TestContext, early = false) {
   config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
   }, 'system');
-  const route = { agentId, ownerMembershipId: actorMembershipId, engine: 'claude-code' as const };
+  const route = { agentId, ownerMembershipId: actorMembershipId, engine };
   const env = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
   useOfflineEngineLaneForTests(env);
   t.after(() => useOfflineEngineLaneForTests(undefined));
@@ -264,8 +264,9 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
   });
 }
 
-for (const renewal of ['same', 'changed', 'operator']) test('early claim receives the sealed connection outside the stored dispatch: ' + renewal, async t => {
-  const { env, runtimePlan, context, stores, queued, actorMembershipId } = await fixture(t, true);
+for (const renewal of ['same', 'changed', 'operator', 'codex']) test('early claim receives the sealed connection outside the stored dispatch: ' + renewal, async t => {
+  const engine = renewal === 'codex' ? 'codex' : 'claude-code';
+  const { env, runtimePlan, context, stores, queued, actorMembershipId } = await fixture(t, true, engine);
   const { turnJobs } = stores;
   const { authorizeEngineStart } = await import('../src/config/engine-authority.ts');
   const { slackTurnSubmissionId } = await import('../src/agents/turn-input.ts');
@@ -274,7 +275,7 @@ for (const renewal of ['same', 'changed', 'operator']) test('early claim receive
   const early = {
     executionId: crypto.randomUUID(), lastInputAt: now, attachBy: now + 10000, expiresAt: now + 9_600_000,
     permit: 1 as const, digests: submissionDigests({ instructions: 'test', user: 'hi', tools: [],
-      signals: { harness: 'claude-code', model: runtimePlan.model, effort: null } }),
+      signals: { harness: engine, model: runtimePlan.model, effort: null } }),
   };
   const { instanceId, turnJobId } = context;
   const input = { instanceId, turnJobId, submissionId: await slackTurnSubmissionId(instanceId, turnJobId), early };
@@ -287,13 +288,21 @@ for (const renewal of ['same', 'changed', 'operator']) test('early claim receive
   const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
   const installationId = 'deployment_' + 'x'.repeat(32);
   stores.settings.setSetting('slack.gateway.deploymentIdentity.v1', JSON.stringify({ version: 1, deploymentId: installationId }));
-  const sealed = await credentials.sealEngineCredential(generateCredentialKeyring('fixture'),
+  const { pair, memberMode } = await import('./fixtures/codex/member.ts');
+  const p = engine === 'codex' ? await pair(actorMembershipId) : undefined;
+  if (p) {
+    Object.assign(env, memberMode);
+    const { bindTurnPayerEnv } = await import('../src/config/agent-funding-read.ts');
+    t.after(bindTurnPayerEnv(() => env));
+    p.save(stores);
+  }
+  const sealed = p?.member ?? await credentials.sealEngineCredential(generateCredentialKeyring('fixture'),
     { membershipId: actorMembershipId, installationId, engine: 'claude-code' }, 'fabricated');
-  stores.settings.replaceEncryptedCredentialRevision({ ...sealed, key: credentials.CLAUDE_CREDENTIAL_PREFIX + actorMembershipId, expectedRevision: null });
+  if (!p) stores.settings.replaceEncryptedCredentialRevision({ ...sealed, key: credentials.CLAUDE_CREDENTIAL_PREFIX + actorMembershipId, expectedRevision: null });
   const { stageAndStart } = await import('../src/slack/early-engine.ts');
   const { authorizeEarlySource } = await import('../src/config/engine-source.ts');
   const body = { instructions: 'test', user: 'hi', tools: [],
-    signals: { harness: 'claude-code', model: runtimePlan.model, effort: null } };
+    signals: { harness: engine, model: runtimePlan.model, effort: null } };
   const claims: unknown[] = [];
   let reads = 0;
   let checks = 0;
@@ -302,6 +311,7 @@ for (const renewal of ['same', 'changed', 'operator']) test('early claim receive
       ...env, CF_VERSION_METADATA: { id: 'build' },
       get NATIVE_ENGINE_CLAUDE_TOKEN() { reads++; throw new Error(); },
       ENGINE: { idFromName: String, get: () => ({
+        async codexMemberReady() { return true; },
         async engineLink(call: { op: string }, _budget: unknown, member: unknown) {
           if (call.op === 'claim') {
             claims.push(member);
@@ -329,7 +339,7 @@ for (const renewal of ['same', 'changed', 'operator']) test('early claim receive
   } as Parameters<typeof stageAndStart>[1];
   const dispatch = stageAndStart(launch, staged, runtimePlan, body, true, async build => build, early);
   try {
-    if (renewal !== 'same') {
+    if (!p && renewal !== 'same') {
       await assert.rejects(dispatch, /Early engine authority unavailable/);
       assert.equal(checks, 2);
       assert.equal(claims.length, 0);

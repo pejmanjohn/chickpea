@@ -2159,8 +2159,7 @@ test('a render never chooses a route or retries a disconnected spare', async t =
     prepare: job.prepare, call });
 });
 
-// Member credentials exist only for Claude Code.
-for (const engine of ['claude-code', 'codex'] as const) for (const funding of engine === 'codex' ? ['operator'] : ['operator', 'member']) test(engine + ' ' + funding + ' page render preserves authority across direct, spare and rebuilt engines', async t => {
+for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['operator', 'member']) test(engine + ' ' + funding + ' page render preserves authority across direct, spare and rebuilt engines', async t => {
   const { sealEngineCredential } = await import('../src/config/engine-credential.ts');
   const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
   const scope = { membershipId: turn.ownerMembershipId, installationId: 'fixture', engine: 'claude-code' as const };
@@ -2184,6 +2183,13 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of en
       async stop() { return true; },
       async erase() {},
     }), spare ? undefined : engineSandboxId('page'), false, async () => { renders++; return jpeg.slice(); });
+    const { pair, companion } = await import('./fixtures/codex/member.ts');
+    const personal = funding === 'member' && engine === 'codex' ? await pair(turn.ownerMembershipId) : undefined;
+    if (personal) {
+      Reflect.deleteProperty(l.env, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED');
+      Reflect.deleteProperty(l.env, 'NATIVE_ENGINE_CODEX_AUTH');
+      Object.assign(l.env, companion);
+    }
     if (spare) {
       await l.owner.pop(payer, engineSandboxId('seed'), engine, Date.now() + 15_000);
       await l.settle();
@@ -2195,8 +2201,8 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of en
     const name = spare ? l.spare() : ref;
     assert.ok((await l.engine(ref).engineLink(prepare)).ok);
     await l.settle();
-    const member = funding === 'member' ? { ...sealed, scope, authorizedAt: Date.now() } : undefined;
-    const rpc = () => connectEngine({ ...(engine === 'codex' ? codexOperatorMode : {}),
+    const member = personal?.member ?? (funding === 'member' ? { ...sealed, scope, authorizedAt: Date.now() } : undefined);
+    const rpc = () => connectEngine({ ...(personal ? { CHICKPEA_ENGINE_MEMBER_KEY_ID: companion.CHICKPEA_CREDENTIAL_KEY_CURRENT_ID } : engine === 'codex' ? codexOperatorMode : {}),
       CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES,
       ENGINE: { idFromName: id, get: () => l.engine(ref) } }, ref);
     const host = engineHost(undefined, prepare.turn.turnJobId, { sandbox: { engineLink: call => rpc().engineLink(call) } });
@@ -2247,7 +2253,7 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of en
     assert.equal(main.mock.callCount(), 3);
     for (const { arguments: args } of main.mock.calls) {
       const [render] = args;
-      assert.deepEqual(args.slice(1), member ? [undefined, undefined, scope.installationId] : []);
+      assert.deepEqual(args.slice(1), member ? [undefined, undefined, member.scope.installationId] : []);
       assert.ok(render.op === 'render' && !('member' in render) && !('requiresMember' in render));
       assert.deepEqual(Object.keys(splitThinkingBudget(render)), ['call']);
       assert.ok(joinThinkingBudget(splitThinkingBudget(render).call) === render);
@@ -2279,4 +2285,37 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of en
     await host.release();
     await l.settle();
   }
+});
+
+for (const strip of ['seal', 'acknowledgement']) test('Codex relay refuses a stripped ' + strip, async t => {
+  const { pair, companion, memberMode } = await import('./fixtures/codex/member.ts');
+  const l = codexLane(t);
+  Reflect.deleteProperty(l.env, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED');
+  Reflect.deleteProperty(l.env, 'NATIVE_ENGINE_CODEX_AUTH');
+  Object.assign(l.env, companion);
+  const { member } = await pair(turn.ownerMembershipId);
+  await l.owner.pop(payer, engineSandboxId('seed'), 'codex', Date.now() + 15_000);
+  await l.settle();
+  const { ref, prepare, first } = l.job('member');
+  const target = { ...prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
+  const relay = l.engine(ref);
+  assert.ok((await relay.engineLink({ ...prepare, turn: target, engine: 'codex' })).ok);
+  await l.settle();
+  const spare = l.engine(l.spare());
+  const forward = spare.spare.bind(spare);
+  let calls = 0;
+  spare.spare = async action => {
+    if (action.op !== 'forward' || action.call.op !== 'claim') return forward(action);
+    calls++;
+    if (strip === 'seal') delete action.member;
+    const result = await forward(action);
+    if (result.ok && strip === 'acknowledgement') delete result.member;
+    return result;
+  };
+  const job = { ...first, harness: 'codex', model: 'openai/gpt-5.5' };
+  const link = connectEngine({ ...memberMode, CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES, ENGINE: l.env.ENGINE }, ref);
+  const result = await link.engineLink({ op: 'claim', member, deploymentId: member.scope.installationId,
+    turn: target, request: { job, command: startCommand } });
+  assert.equal(result.ok, false);
+  assert.equal(calls, 1);
 });
