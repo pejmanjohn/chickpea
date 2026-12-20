@@ -60,6 +60,7 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import { engineSandboxId, nativeEnginesConfigured } from '../src/sandbox/native/engine-config.ts';
+import { TOOL_BOUNDARY_PULL_INTERVAL_MS } from '../src/slack/follow-ups.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
 import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
 import { registerNodeSetupWakeAdmitter, setNodeTurnRelayWakeDefaults } from '../src/slack/node-turn-relay.ts';
@@ -110,7 +111,8 @@ function pictureFixture() {
     bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
     return bytes;
   };
-  const marker = 'private-picture-' + randomUUID();
+  // The privacy check also searches 18-byte prefixes across earlier retained images.
+  const marker = randomUUID() + '-private-picture';
   const raw = Buffer.concat([
     Buffer.from('89504e470d0a1a0a', 'hex'),
     chunk('IHDR', Buffer.from('00000001000000010802000000', 'hex')),
@@ -287,6 +289,19 @@ const alive = (pid: number) => {
     return false;
   }
 };
+
+// These two Stop cases write state without sending Flue's abort. Let the
+// provider's abort window expire on the next timer turn, after Stop is recorded.
+function expireAbortWindow(t: TestContext) {
+  const schedule = globalThis.setTimeout;
+  const timer = t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number, ...args: unknown[]) => {
+    // Only the provider passes a promise resolver directly. The worker's
+    // shutdown watchdog has the same delay and a zero-argument callback.
+    if (ms !== 5_000 || fn.length !== 1) return schedule(fn, ms, ...args);
+    timer.mock.restore();
+    return schedule(fn, 0, ...args);
+  });
+}
 
 test('a Slack turn of an engine Agent runs through the production provider, interceptor, authorization and engine host', async (t) => {
   const previousKey = process.env.ANTHROPIC_API_KEY;
@@ -2584,11 +2599,17 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 if (op.toolName === (coding ? 'workspace_exec' : 'bash')) {
                   assert.equal(jobs.get(id(root))?.state, 'running');
                   await admit(late, correction);
-                  // Cross the normal pull interval since workspace_open.
-                  if (coding) await new Promise(resolve => setTimeout(resolve, 3100));
+                  // Cross the pull interval since workspace_open without delaying the CLI.
+                  if (coding) {
+                    const now = performance.now.bind(performance);
+                    t.mock.method(performance, 'now', () => now() + TOOL_BOUNDARY_PULL_INTERVAL_MS);
+                  }
                   if (extra) await admit(extra, 'Send it before noon.');
-                  if (stopped) await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel',
-                    user: MEMBER, ts: timestamp(), thread_ts: root, text: 'stop' });
+                  if (stopped) {
+                    await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel',
+                      user: MEMBER, ts: timestamp(), thread_ts: root, text: 'stop' });
+                    expireAbortWindow(t);
+                  }
                   assert.equal(jobs.get(id(late))?.state, 'admitted');
                 }
                 return next();
@@ -2954,7 +2975,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         }
 
         for (const phase of ['stop-authority', 'stop-attached']) {
-          await t.test('early Stop ends with exactly one stopped note — ' + phase, async () => {
+          await t.test('early Stop ends with exactly one stopped note — ' + phase, async t => {
             const seen = standIn.seen;
             seen.early = 'runner';
             seen.worker = true;
@@ -2965,6 +2986,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               const turn = await say({ user: OWNER, text: 'When will the warehouse open?', mode: 'plain-text',
                 async during(root) {
                   seen.pressStop = () => {
+                    if (phase === 'stop-attached') expireAbortWindow(t);
                     assert.equal(state.turnJobs.steer({
                       kind: 'stop', threadKey: `${TEAM}:${PUBLIC_CHANNEL}:${root}`, source: 'typed',
                       stopperUserId: OWNER, cutoffTs: timestamp(),

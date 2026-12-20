@@ -55,6 +55,7 @@ interface Launch {
 /** One engine object and container per turn, sharing the fake model server. */
 export async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
+  const closed = new AbortController();
   const seen = {
     render: undefined as import('../../src/sandbox/native/daemon.ts').DaemonOptions['render'],
     limit: false, elapsed: 0,
@@ -105,11 +106,16 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
               headers: { 'content-type': 'image/jpeg', 'x-chickpea-pdf-page': binding } });
           }
           const body = await request.text();
-          const kind = JSON.parse(body).request?.command?.kind;
+          const message = JSON.parse(body);
+          const kind = message.request?.command?.kind;
+          // The interrupted request never finishes. Return a real poll promptly
+          // so the test can observe its started report and deliver Stop.
+          const shortPoll = kind === 'poll' && (seen.mode === 'stop-mid-read' || seen.mode === 'stop-stream');
           if (kind === 'poll' || kind === 'result') await seen.interrupt?.(kind);
           const output = await daemon.handle({
             method: request.method, path: new URL(request.url).pathname,
-            key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body,
+            key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined,
+            body: shortPoll ? JSON.stringify({ ...message, holdMs: 10 }) : body,
           });
           if (kind === 'erase' && seen.lose === 'cleanup') throw new Error('Lost daemon reply.');
           return output.body === undefined
@@ -148,7 +154,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
               report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
             });
             const execution = await prepareExecution({
-              timing, ...launch, ...fixtureLauncher, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
+              timing, ...launch, ...fixtureLauncher, signal: closed.signal, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
               caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
             }, entry);
             return {
@@ -299,6 +305,8 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
     grant: () => [...instances.values()].map(item => item.grant()).find(Boolean),
     hosted: () => instances.size > 0,
     close() {
+      // Claimed processes detach this signal. Dispose unclaimed spares now instead of at their 15 s expiry.
+      closed.abort();
       messages.close();
       rmSync(directory, { recursive: true, force: true });
     },
