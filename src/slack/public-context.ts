@@ -261,7 +261,7 @@ export async function reconcileSlackPublicContextMutation(
   const messageTs = event.subtype === 'message_deleted'
     ? event.deleted_ts ?? message?.ts
     : message?.ts;
-  const rootTs = message?.thread_ts ?? message?.ts;
+  const rootTs = message?.thread_ts ?? messageTs;
   if (!messageTs || !rootTs) return true;
   if (event.subtype === 'message_deleted') {
     await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
@@ -281,7 +281,12 @@ export async function reconcileSlackPublicContextMutation(
     event.channel,
     rootTs,
   )).find((entry) => entry.messageTs === messageTs);
-  if (!existing) return true;
+  if (!existing) {
+    if (message?.edited && messageTs !== rootTs && event.channel.startsWith('C')) {
+      await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
+    }
+    return true;
+  }
   // The delivery path records every message an Agent posts or updates, with
   // the files it shared. Slack's copy only adds rendering, and the notice
   // that attaches a reply's file, marked edited, may not describe the file,

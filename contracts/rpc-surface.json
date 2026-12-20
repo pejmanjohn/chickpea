@@ -24679,6 +24679,7 @@
             }
           }
         },
+        "comparisonDigest?": "string",
         "components?": {
           "array": {
             "object": {
@@ -24897,6 +24898,7 @@
                     }
                   }
                 },
+                "comparisonDigest?": "string",
                 "fixes?": {
                   "array": "#PracticeFix"
                 },

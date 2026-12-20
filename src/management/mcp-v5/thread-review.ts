@@ -16,7 +16,7 @@ type Detail = NonNullable<Output['thread']>;
 type Group = { channelId: string; channelName?: string; rootTs: string; runs: UsageOperation[] };
 type Scope = { caller: string; workspace: string; agent: string; expires: number };
 type Page = Scope & { windows: Window[]; channelId?: string; offset: number; snapshot: string };
-type Reference = Scope & { window: Window; channelId: string; rootTs: string; snapshot: string };
+type Reference = Scope & { window: Window; channelId: string; channelOnly: boolean; rootTs: string; snapshot: string };
 
 const HOUR = 3_600_000;
 const SCAN = 1_000;
@@ -92,7 +92,7 @@ async function scan(found: Access, agentId: string, window: Window, channelId?: 
     scanned += runs.length;
     if (!runs.length) break;
   } while (cursor && scanned < SCAN);
-  const partial = Boolean(cursor) || (found.directoryTruncated() && !(channelId && joined.has(channelId)));
+  const partial = Boolean(cursor) || visibility.channelUnavailable() || (found.directoryTruncated() && !(channelId && joined.has(channelId)));
   return { ...window, visibleRuns, visibleThreads: groups.size, partial, groups: [...groups.values()] };
 }
 
@@ -128,13 +128,15 @@ export async function reviewThreads(deps: FiveZeroDeps, input: Input): Promise<O
   }
   if (threadRef) {
     const ref = await open<Reference>('thread', threadRef);
-    const result = await scan(found, agentId, ref.window, ref.channelId);
-    const group = result.groups.find((entry) => entry.rootTs === ref.rootTs);
+    if (Date.parse(ref.window.from) < now - RUN_HISTORY_DAYS * 24 * HOUR) expired();
+    const result = await scan(found, agentId, ref.window, ref.channelOnly ? ref.channelId : undefined);
+    const group = result.groups.find((entry) => entry.channelId === ref.channelId && entry.rootTs === ref.rootTs);
     if (!group || digest(identity(group)) !== ref.snapshot) expired();
     return { thread: await inspect(found, ref.window, group), note: NOTE };
   }
   const page = cursor ? await open<Page>('review', cursor) : undefined;
   const windows = page?.windows ?? periods(input, now);
+  if (windows.some(window => Date.parse(window.from) < now - RUN_HISTORY_DAYS * 24 * HOUR)) expired();
   const channelId = page?.channelId ?? input.channelId;
   const offset = page?.offset ?? 0;
   const results = [];
@@ -145,7 +147,7 @@ export async function reviewThreads(deps: FiveZeroDeps, input: Input): Promise<O
   for (const { groups, ...counts } of results) {
     const window = { from: counts.from, until: counts.until };
     const threads = await Promise.all(groups.slice(offset, offset + PAGE).map(async (group) => {
-      const ref: Reference = { ...scope, window, channelId: group.channelId, rootTs: group.rootTs, snapshot: digest(identity(group)) };
+      const ref: Reference = { ...scope, window, channelId: group.channelId, channelOnly: !!channelId, rootTs: group.rootTs, snapshot: digest(identity(group)) };
       return { ...summary(group), threadRef: await found.sealer.seal('thread', JSON.stringify(ref)) };
     }));
     output.windows!.push({ ...counts, threads });
@@ -173,7 +175,7 @@ async function inspect(found: Access, window: Window, group: Group): Promise<Det
     const at = slackTimestampMs(ts);
     return at !== null && at >= from && at < until;
   };
-  for (const run of runs.slice(0, 8)) {
+  for (const [position, run] of runs.slice(0, 8).entries()) {
     const index = rows.findIndex((row) => row.role === 'human' && row.messageTs === run.slackMessageTs);
     const ask = rows[index];
     const kept = await sources.usage.getRunSteps(run.operationId);
@@ -192,10 +194,13 @@ async function inspect(found: Access, window: Window, group: Group): Promise<Det
         (run.requesterMembershipId !== found.caller.membershipId || !ask.authorId || ask.authorId === found.caller.slackUserId)) {
       turn.ask = quoted(run, ask.text, 1200);
       const replies = [];
+      // Slack can post the final answer after model settlement. A later ask can itself have been deleted.
+      const nextStart = runs[position + 1]?.startedAt ?? until;
       for (const row of rows.slice(index + 1)) {
-        if (!inWindow(row.messageTs) || row.role === 'app' || row.contentVersionTs || row.text === 'This message was deleted.') break;
+        if (!inWindow(row.messageTs) || slackTimestampMs(row.messageTs)! >= nextStart ||
+            row.role === 'app' || row.contentVersionTs || row.text === 'This message was deleted.') break;
         if (row.role === 'agent') {
-          if (row.agentId !== run.agentId || turn.followUps.length || !run.finishedAt || slackTimestampMs(row.messageTs)! > run.finishedAt) break;
+          if (row.agentId !== run.agentId || turn.followUps.length || !run.finishedAt) break;
           replies.push(row.text);
         } else {
           if (!replies.length || !row.publicReply || runs.some((next) => next.slackMessageTs === row.messageTs)) break;

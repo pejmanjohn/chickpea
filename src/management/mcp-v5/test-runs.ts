@@ -498,6 +498,8 @@ async function resolvePracticeRun(
       ...(asked.timezone ? { requesterTimezone: asked.timezone } : {}),
       ...(asked.press ? { press: asked.press } : {}),
       admitted: {
+        // The harness revision itself includes the instructions.
+        comparisonDigest: practicePlanDigest({ ...plan, instructions: '', harnessRevision: '' }),
         ran: {
           agentVersion: versionToken('agent', agent.id, agent.revision, actor.organizationId),
           ...(asked.draft ? { draftId: asked.draft.id } : {}),

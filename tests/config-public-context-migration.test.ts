@@ -45,5 +45,16 @@ test('an existing extension marker still upgrades retained context before writes
       exec: () => { assert.fail('attach must not execute schema DDL'); },
     }, agentRoutineDeletion, { agents: [] });
     assert.deepEqual(attached.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), edited);
+    const withdrawn = { ...input, messageTs: '1002.000001', text: 'Withdrawn', publicReply: true as const };
+    await reconcileSlackPublicContextMutation(attached, input.workspaceId, {
+      type: 'message', subtype: 'message_deleted', channel: input.channelId, deleted_ts: withdrawn.messageTs, ts: '1004.000001',
+    });
+    attached.putSlackPublicContext(withdrawn);
+    assert.equal(attached.seedSlackPublicContext([withdrawn]), 0);
+    assert.deepEqual(attached.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), edited.slice(0, 1));
+    const markerRow = db.get('SELECT * FROM config_slack_public_context WHERE message_ts = ?', withdrawn.messageTs);
+    assert.equal(markerRow?.text, '');
+    assert.equal(markerRow?.author_id, null);
+    assert.equal(markerRow?.files_json, null);
   } finally { db.close(); }
 });

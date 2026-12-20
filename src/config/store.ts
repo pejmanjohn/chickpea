@@ -1845,6 +1845,7 @@ export class ConfigStoreLogic {
     const rows = this.db.all(
       `SELECT * FROM config_slack_public_context
        WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?
+         AND public_reply IS NOT 'withdrawn'
        ORDER BY CAST(message_ts AS REAL), message_ts`,
       workspaceId,
       channelId,
@@ -1941,7 +1942,8 @@ export class ConfigStoreLogic {
         gap_before_ts = COALESCE(config_slack_public_context.gap_before_ts, excluded.gap_before_ts),
         public_reply = excluded.public_reply,
         updated_at = excluded.updated_at
-      WHERE (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
+      WHERE config_slack_public_context.public_reply IS NOT 'withdrawn' AND
+        (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
         (excluded.role = 'agent' OR config_slack_public_context.content_version_ts IS NULL OR
          (excluded.content_version_ts IS NOT NULL AND
           CAST(excluded.content_version_ts AS REAL) >= CAST(config_slack_public_context.content_version_ts AS REAL)))`,
@@ -2065,6 +2067,26 @@ export class ConfigStoreLogic {
     rootTs: string,
     messageTs: string,
   ): boolean {
+    if (channelId.startsWith('C')) {
+      // A deletion with just deleted_ts has no parent. Slack timestamps are unique within a channel.
+      const parent = rootTs === messageTs ? this.db.get(
+        'SELECT root_ts FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND message_ts = ?',
+        workspaceId, channelId, messageTs,
+      ) : undefined;
+      const thread = parent ? String(parent.root_ts) : rootTs;
+      // Slack retries originals after edits and deletes. Keep only the key, inside the
+      // existing thread's bound and lifetime. Never start a record for an unrelated thread.
+      const result = this.db.run(
+        `INSERT OR REPLACE INTO config_slack_public_context
+           (workspace_id, channel_id, root_ts, message_ts, role, text, public_reply, updated_at)
+         SELECT ?, ?, ?, ?, 'human', '', 'withdrawn', MAX(updated_at)
+         FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?
+         HAVING COUNT(*) > 0`,
+        workspaceId, channelId, thread, messageTs, workspaceId, channelId, thread,
+      );
+      if (result.changes) this.trimSlackPublicContextRoot(workspaceId, channelId, thread);
+      return result.changes === 1;
+    }
     return this.db.run(
       `DELETE FROM config_slack_public_context
        WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?`,

@@ -30,17 +30,19 @@ const LINE_CHARS = 160;
 const SUMMARY_CHARS = 200;
 
 function comparisonWarning(saved: TestRunResult, draft: TestRunResult): string | undefined {
-  if (saved.ran?.effort !== draft.ran?.effort || saved.ran?.memory !== draft.ran?.memory ||
+  if (!saved.comparisonDigest || saved.comparisonDigest !== draft.comparisonDigest ||
+      saved.ran?.effort !== draft.ran?.effort || saved.ran?.memory !== draft.ran?.memory ||
       JSON.stringify(saved.available) !== JSON.stringify(draft.available)) {
     return 'The practice settings or available tools changed. Check them before judging the edit.';
   }
-  if (saved.replyTruncated || draft.replyTruncated || saved.moreSteps || draft.moreSteps) {
+  if ([saved, draft].some(run => run.replyTruncated || run.moreSteps ||
+      run.steps?.some(step => step.result?.truncated || step.input?.endsWith('…')))) {
     return 'Part of an answer or its steps is missing. Review the evidence before saving.';
   }
   for (const step of draft.steps ?? []) {
-    const earlier = saved.steps?.find((old) => old.kind === 'tool' && old.tool === step.tool &&
-      old.service === step.service && old.input === step.input);
-    if (earlier && (earlier.result?.data !== step.result?.data || earlier.outcome !== step.outcome)) {
+    if (step.kind === 'tool' && saved.steps?.some(old => old.kind === 'tool' && old.tool === step.tool &&
+        old.service === step.service && old.input === step.input &&
+        (old.result?.data !== step.result?.data || old.outcome !== step.outcome))) {
       return 'The same lookup returned different evidence. The edit alone may not explain the answer.';
     }
   }
@@ -84,7 +86,7 @@ export async function showTestReport(deps: FiveZeroDeps, input: Input, cardHost:
         baseline.result.ran.model !== draft.result.ran.model || !baseline.result.reply) {
       fail('invalid_input', 'Pair a completed draft with a readable first answer from the same saved Agent, version, model and question.');
     }
-    return { reply: shortLine(baseline.result.reply), warning: comparisonWarning(baseline.result, draft.result) };
+    return { reply: baseline.result.reply, warning: comparisonWarning(baseline.result, draft.result) };
   }));
   // A run from before practice runs kept their question asked the Agent's first one.
   const firstAsk = settled.some((view) => view?.question === null) ? await stores.config.getAgentFirstAsk?.(agent.id) : undefined;
@@ -99,7 +101,7 @@ export async function showTestReport(deps: FiveZeroDeps, input: Input, cardHost:
       const view = settled[index];
       const pair = saved[index];
       const reason = pair?.warning ?? note;
-      const earlier = pair ? 'Saved · ' + pair.reply : before;
+      const earlier = pair ? undefined : before;
       return {
         question: view ? shortLine((view.result?.ran?.draftId ? 'Draft · ' : '') + (view.question ?? firstAsk ?? '')) : '',
         verdict: pair?.warning ? 'Inconclusive' : clip(verdict, VERDICT_CHARS),
@@ -121,7 +123,11 @@ export async function showTestReport(deps: FiveZeroDeps, input: Input, cardHost:
         }
       : {}),
     ...(input.final ? { final: true as const } : {}),
-    answers: settled.map((view) => view?.status === 'answered' && view.result?.reply ? view.result.reply : null),
+    answers: settled.map((view, index) => {
+      if (view?.status !== 'answered' || !view.result?.reply) return null;
+      const pair = saved[index];
+      return pair ? `Saved\n${pair.reply}\n\nDraft\n${view.result.reply}` : view.result.reply;
+    }),
     nextStep: [
       cardHost
         ? 'The card shows the person this report, and each answer when they open its row. Don\'t repeat it in your reply. It needs no press, so carry on.'

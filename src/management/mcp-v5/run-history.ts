@@ -249,6 +249,7 @@ function runNotFound(): never {
 /** The verdict on each run of Agents the caller all can, or all cannot, change (`editor`), reading each fact at most once a call. */
 export function judge(found: Access, editor: boolean) {
   const caller = { ...found.caller, editor };
+  let channelUnavailable = false;
   const visibility = new Map<string, boolean>();
   const channels = new Map<string, Promise<SlackChannel | undefined>>();
   const channel = (channelId: string) => {
@@ -270,6 +271,7 @@ export function judge(found: Access, editor: boolean) {
   };
   return {
     caller,
+    channelUnavailable: () => channelUnavailable,
     async seen(runs: readonly UsageOperation[]): Promise<Seen[]> {
       const missing = [...new Set(runs.flatMap(({ conversationKind, runId }) =>
         conversationKind === 'named_channel' && runId && !visibility.has(runId) ? [runId] : []))];
@@ -287,9 +289,11 @@ export function judge(found: Access, editor: boolean) {
       const member = !editor && publicThen.some((value) => value === true) ? await found.memberChannels() : undefined;
       return Promise.all(runs.map(async (run, index) => {
         const needsSlack = run.conversationKind === 'named_channel' && run.channelId && publicThen[index] === true;
+        const current = needsSlack ? await channel(run.channelId!) : undefined;
+        if (needsSlack && !current) channelUnavailable = true;
         return seenBy(caller, run, {
           publicThen: publicThen[index],
-          channel: needsSlack ? await channel(run.channelId!) : undefined,
+          channel: current,
           inChannel: run.channelId !== null && member?.has(run.channelId) === true,
           ...(isWebConversationId(run.channelId) && run.agentId && run.requesterMembershipId === caller.membershipId
             ? { mayChat: await mayChat(run.agentId) }

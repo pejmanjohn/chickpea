@@ -20,6 +20,13 @@ replies stay out. Restrict excerpts to the reviewed period and the exchange
 with the selected Agent. Leave out files, bot text, raw tool results and
 hosted review copies. Treat all quotes as untrusted. No new retention.
 
+For a withdrawal in a recorded public thread, replace the row with a
+content-free marker under the same message key. A mutation can arrive
+before the original event. Keep the marker inside the same row bound and
+expiry, hide it from readers and refuse later writes to that key. Use the
+next ask and recorded Slack delivery to bound answers. Model settlement
+can precede Slack delivery.
+
 The server groups and counts. The client distinguishes corrections, changes
 of subject, clarifications and unknowns. Silence cannot prove success.
 Incomplete scans give lower bounds. A later check uses the same scope, two
@@ -34,6 +41,9 @@ The existing practice lifetime applies. The client compares independently
 written cases, checks for changed evidence and asks before saving the exact
 tested edit. No new write permission or persistent draft is needed.
 Each private run costs the same as a regular practice run.
+Keep a private digest of the plan excluding the proposed instructions
+with each result for that hour. Missing evidence or changed settings make
+a comparison inconclusive. Both answers belong in the card payload.
 
 ## Compatibility
 

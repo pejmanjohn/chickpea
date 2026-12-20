@@ -89,9 +89,10 @@ test('the report card pairs a draft answer with the actual saved answer to the s
     summary: 'One private comparison',
   });
   assert.equal(report.isError, undefined, JSON.stringify(report));
-  assert.doesNotMatch(JSON.stringify([report.structuredContent, report.content]), /Go to|Choose Add location/);
+  assert.doesNotMatch(JSON.stringify({ ...report, _meta: undefined }), /Go to|Choose Add location/);
+  assert.equal(report.structuredContent!.runs[0].verdict, 'Shorter');
   assert.equal(report.structuredContent!.runs[0].question, 'Draft · ' + question);
-  assert.match(report._meta?.['chickpea/answers'][0], /^Saved\nGo to[\s\S]+Draft\nChoose Add location\.$/);
+  assert.deepEqual(report._meta?.['chickpea/answers'], [`Saved\n${LONG}\n\nDraft\nChoose Add location.`]);
 });
 
 for (const cut of [false, true]) test('different or incomplete lookup evidence is inconclusive, truncated=' + cut, async (t) => {
