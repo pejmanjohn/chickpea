@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { assertEngineInputs, validateNativeEngineOverlay } from './lib/native-engine-profile.mjs';
 import { exportsNativeEngine, hasScheduledComposition } from './worker-artifact.mjs';
 import { builtWorkerConfigPath } from './lib/built-worker-config.mjs';
-import { mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
+import { memberSelector, memberSlot, ringPrefix, operatorSwitch, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
 import { isCobaltGrid, isQaLane } from './lib/qa-lanes.mjs';
 import { describeLaneSecrets, ensureLaneSeedToken, LANE_SEED_TOKEN_BINDING, resolveLaneSecrets } from './lib/lane-secrets.mjs';
 import { wranglerInspector, deploymentFingerprint } from './lib/inspect-deployment.mjs';
@@ -184,6 +184,7 @@ let installationApi;
 try {
   assertEngineInputs(process.env);
   const engineEnabled = process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on';
+  if (!engineEnabled && operatorSwitch in process.env) throw new Error('Operator funding requires the guarded native engine deployment.');
   if (engineEnabled && (!isQaLane(requestedDeploymentTarget) || releaseTagOption || upgradeContextPath
     || deployArgs.includes('--dry-run') || process.env.CI || process.env.WORKERS_CI)) {
     throw new Error('Native engines require a claimed standalone QA deployment.');
@@ -204,7 +205,7 @@ try {
         deployArgs.splice(i--, arg === '--var' ? 2 : 1);
         continue;
       }
-      if (/^(?:NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
+      if (/^(?:CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED|NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
         throw new Error('Engine bindings cannot be supplied as Worker variables.');
       }
       if (engineEnabled && value?.startsWith('CHICKPEA_SLACK_ANSWER_RELEASE:')) {
@@ -1548,6 +1549,12 @@ try {
     ? readOperatorSecretsFile(process.env[OPERATOR_SECRETS_ENV], selectedEnvironmentTarget && process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on'
       ? { existingSlots: deploymentAuthority?.existingSlots } : {})
     : undefined;
+  if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
+    const slot = Object.keys(operatorSecrets ?? {}).find(name => memberSlot.test(name));
+    if (builtArtifact.config.vars[memberSelector] !== slot?.slice(ringPrefix.length).toLowerCase()) {
+      throw new Error('The dedicated member slot must be fresh and match the reviewed build.');
+    }
+  }
   if (operatorSecrets) {
     console.log(`Deploying with operator secrets: ${Object.keys(operatorSecrets).filter(name => !name.startsWith(CREDENTIAL_KEY_PREFIX)).join(', ')}`);
   }
@@ -1694,6 +1701,8 @@ if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
   }
 }
 
+// Wrangler prints plain binding values and secret names. Keep the member slot out of operator output.
+const privateMemberUpload = Boolean(builtArtifact.config.vars[memberSelector]);
 const child = spawn(
   process.execPath,
   [
@@ -1702,7 +1711,7 @@ const child = spawn(
     ...deployArgs,
     ...(preparedSecrets ? ['--secrets-file', preparedSecrets.file] : []),
   ],
-  { cwd: projectRoot, stdio: ['inherit', 'pipe', 'inherit'] },
+  { cwd: projectRoot, stdio: ['inherit', 'pipe', privateMemberUpload ? 'ignore' : 'inherit'] },
 );
 activeChild = child;
 laneWindow?.watch(child);
@@ -1712,7 +1721,7 @@ let deployedVersionId = '';
 let workerUploaded = false;
 let tail = '';
 child.stdout.on('data', (chunk) => {
-  process.stdout.write(chunk);
+  if (!privateMemberUpload) process.stdout.write(chunk);
   // Line-oriented scan without unbounded buffering: keep only a joining tail
   // in case the URL straddles a chunk boundary.
   const text = tail + chunk.toString('utf8');

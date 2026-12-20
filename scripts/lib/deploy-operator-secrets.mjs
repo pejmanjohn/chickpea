@@ -28,6 +28,18 @@ export const ringPrefix = 'CHICKPEA_CREDENTIAL_KEY_';
 export const currentSlot = ringPrefix + 'CURRENT_ID';
 export const ringSlot = /^CHICKPEA_CREDENTIAL_KEY_[A-Z0-9][A-Z0-9_]{0,63}$/;
 
+export const memberSlot = /^CHICKPEA_CREDENTIAL_KEY_ENGINE_[A-Z0-9_]{1,57}$/;
+export const operatorSwitch = 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED';
+export const memberSelector = 'CHICKPEA_ENGINE_MEMBER_KEY_ID';
+
+export function engineMode(env) {
+  const operator = env[OPERATOR_SECRETS_ENV] ? readOperatorSecretsFile(env[OPERATOR_SECRETS_ENV], { existingSlots: new Set() }) : {};
+  const slot = Object.keys(operator).find(name => memberSlot.test(name));
+  const pays = env[operatorSwitch] === 'on';
+  if (slot && pays) throw new Error('Operator funding and member credentials are mutually exclusive.');
+  return { pays, slot, id: slot?.slice(ringPrefix.length).toLowerCase(), material: operator[slot] };
+}
+
 export function readOperatorSecretsFile(filePath, { existingSlots } = {}) {
   if (typeof filePath !== 'string' || filePath.length === 0) {
     throw new Error(`${OPERATOR_SECRETS_ENV} must be an absolute path to an owner-only JSON file.`);
@@ -46,20 +58,18 @@ export function readOperatorSecretsFile(filePath, { existingSlots } = {}) {
   const secrets = {};
   const ring = existingSlots && entries.filter(([name]) => name.startsWith(ringPrefix));
   if (ring?.length) {
-    const id = parsed[currentSlot];
-    if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_]{0,63}$/.test(id) || id === 'current_id' ||
-        !Object.hasOwn(parsed, ringPrefix + id.toUpperCase()) || !ring.every(([name, value]) => name === currentSlot ||
-          ringSlot.test(name) && typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value) &&
-            Buffer.from(value, 'base64url').toString('base64url') === value)) {
-      throw new Error('Invalid Worker credential ring.');
+    const [[name, value]] = ring;
+    if (ring.length !== 1 || !memberSlot.test(name) || typeof value !== 'string' ||
+        !/^[A-Za-z0-9_-]{43}$/.test(value) || Buffer.from(value, 'base64url').toString('base64url') !== value) {
+      throw new Error('Invalid Worker credential ring. Supply one dedicated member slot.');
     }
-    // A lane can add a fresh current slot. Existing material is write-only
+    // A lane can add a fresh member-only slot without moving the ordinary selector. Existing material is write-only
     // at the provider and can never be compared or safely replaced here.
-    if (!existingSlots.has(ringPrefix + id.toUpperCase())) secrets[currentSlot] = id;
-    for (const [name, value] of ring) if (name !== currentSlot && !existingSlots.has(name)) secrets[name] = value;
+    if (!existingSlots.has(name)) secrets[name] = value;
   }
   for (const [name, value] of entries) {
     if (existingSlots && name.startsWith(ringPrefix)) continue;
+    if (name.startsWith(ringPrefix)) throw new Error('Worker credential slots are managed by the deployment wrapper.');
     if (!NAME.test(name)) throw new Error(`${OPERATOR_SECRETS_ENV}: "${name}" is not a valid secret name.`);
     if (name === 'NATIVE_ENGINE_CLAUDE_TOKEN' || name === 'NATIVE_ENGINE_CODEX_AUTH' || name === 'ENGINE' || RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) {
       throw new Error(`${OPERATOR_SECRETS_ENV}: "${name}" is managed by the deployment wrapper and cannot be supplied here.`);

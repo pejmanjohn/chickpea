@@ -26,6 +26,7 @@ export async function environmentAuthorityResponse(input: {
   gateway: () => Pick<GatewayDeploymentClient, 'installationAuthority' | 'call'>;
   session: () => Promise<GatewaySessionStatusSnapshot>;
   now?: () => number;
+  memberCleanup?: boolean;
 }): Promise<Response> {
   const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' };
   const token = input.env[READ_TOKEN];
@@ -40,6 +41,19 @@ export async function environmentAuthorityResponse(input: {
   try {
     const version = cloudflareWorkerVersionId(input.env);
     if (!version) throw new Error('missing version');
+    if (input.memberCleanup) {
+      stage = 'member_cleanup';
+      const { deploymentServesManyInstallations } = await import('../config/installation-scope.ts');
+      if (deploymentServesManyInstallations(input.env) || input.env.ENGINE || !input.env.CHICKPEA_ENV_CLAIM_NONCE ||
+          input.env.CHICKPEA_ENGINE_MEMBER_KEY_ID || input.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED) throw new Error();
+      const ring = loadWorkerCredentialKeyring(input.env);
+      if (ring.currentKeyId.startsWith('engine_')) throw new Error();
+      const { tagStateStub } = await import('../config/state-rpc.ts');
+      const rows = await tagStateStub(input.env).encryptedCredentialCensus();
+      if (!rows.ok) throw new Error();
+      const empty = !rows.value.some(row => row.credentialClass === 'engine_subscription' || row.keyId.startsWith('engine_'));
+      return Response.json({ version, target, empty }, { headers });
+    }
     stage = 'installation';
     const gateway = input.gateway();
     const installation = await gateway.installationAuthority();

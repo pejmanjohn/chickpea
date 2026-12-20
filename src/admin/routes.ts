@@ -2250,6 +2250,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
 
   // Operator-only lane attestation has its own token, separate from Admin auth.
   app.get(ENVIRONMENT_AUTHORITY_PATH, (c) => environmentAuthorityResponse({
+    memberCleanup: c.req.header('X-Chickpea-Member-Cleanup') === '1',
     authorization: c.req.header('authorization'),
     env: (c.env ?? {}) as PlatformEnv,
     gateway: () => createGatewayDeploymentClient(c.env as PlatformEnv | undefined),

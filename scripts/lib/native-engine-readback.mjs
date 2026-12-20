@@ -1,4 +1,4 @@
-import { ringPrefix, currentSlot, ringSlot } from './deploy-operator-secrets.mjs';
+import { memberSlot, ringPrefix, currentSlot, ringSlot } from './deploy-operator-secrets.mjs';
 import { engineUntil } from '../../src/sandbox/native/engine-config.ts';
 import { engineRoutes } from './native-engine-profile.mjs';
 
@@ -40,7 +40,7 @@ export function cloudflare(account, auth, fetchImpl, fence) {
     'Wrangler auth token needs OAuth or an API token.');
   return async (path, method = 'GET', { missing = false, body } = {}) => {
     if (method !== 'GET') fence();
-    const step = method + ' ' + path;
+    const step = method + ' ' + (path.includes(ringPrefix) ? 'credential slot' : path);
     const headers = { Authorization: 'Bearer ' + auth.token };
     if (typeof body === 'string') headers['Content-Type'] = 'application/json';
     let response;
@@ -200,7 +200,7 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
   }
   const ring = resources.bindings.filter(item => item?.name?.startsWith(ringPrefix));
   const names = new Set(ring.map(item => item.name));
-  requireState(!ring.length || (names.size === ring.length && names.has(currentSlot) && names.size > 1 &&
+  requireState(!ring.length || (names.size === ring.length && names.has(currentSlot) && names.size === 2 && ring.some(item => memberSlot.test(item.name)) &&
     ring.every(item => ringSlot.test(item.name) && item.type === 'secret_text')), 'Invalid credential ring bindings.');
   if (expected?.ring) requireState(names.size === expected.ring.length && expected.ring.every(name => names.has(name)),
     'Credential ring binding mismatch.');
@@ -238,6 +238,6 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     report.image = image.replace(repository, name + '-app');
   }
   await checkExposure(api, name, environment);
-  onVersion?.(id, codex);
+  onVersion?.(id, codex, ring.find(item => memberSlot.test(item.name))?.name);
   return { ...report, publicRoute: false, vars, credentialRing: ring.length > 0 };
 }

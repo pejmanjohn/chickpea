@@ -120,3 +120,17 @@ test('environment authority reports only a fixed failure stage, never remote dia
     assert.deepEqual(await response.json(), { error: 'environment_authority_unavailable', stage });
   }
 });
+
+test('cleanup confirms an empty census only for unbound main under live QA authority', async () => {
+  const { env, input, calls } = fixture();
+  const rows: { credentialClass: string; keyId: string }[] = [];
+  Object.assign(env, { CHICKPEA_ENV_CLAIM_NONCE: 'fixture',
+    TAG_STATE: { getByName: () => ({ async encryptedCredentialCensus() { return { ok: true, value: rows }; } }) } });
+  const check = () => environmentAuthorityResponse({ ...input, memberCleanup: true });
+  assert.deepEqual(await (await check()).json(), { target: env.CHICKPEA_ENV_TARGET, version: VERSION, empty: true });
+  rows.push({ credentialClass: 'engine_subscription', keyId: 'other' });
+  assert.equal((await (await check()).json() as { empty: boolean }).empty, false);
+  env.ENGINE = {};
+  assert.equal((await check()).status, 503);
+  assert.equal(calls.length, 0);
+});

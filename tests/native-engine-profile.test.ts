@@ -221,3 +221,46 @@ test('bound main deploy refuses invalid Slack settings, other vars and engine se
   }
   assert.equal(existsSync(harness.logPath), false);
 });
+
+test('only a claimed overlay may select operator funding or an isolated member slot', t => {
+  const { harness } = mainDeployment(t);
+  const file = join(harness.root, 'operator.json');
+  writeFileSync(file, JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: Buffer.alloc(32, 7).toString('base64url') }), { mode: 0o600 });
+  const member = { ...enabled, CHICKPEA_DEPLOY_SECRETS_FILE: file };
+  const operator = { ...enabled, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' };
+  for (const mode of [member, operator]) {
+    assert.throws(() => apply(config(), mode));
+    assert.throws(() => apply(config(), { ...mode, CHICKPEA_TENANCY: 'installation' }, { nativeEngineClaim }));
+    const main = config();
+    const selected = apply(main, mode, { nativeEngineClaim });
+    validateNativeEngineOverlay(main, selected, mode, nativeEngineClaim);
+    assert.equal(main.vars.CHICKPEA_ENGINE_MEMBER_KEY_ID, mode === member ? 'engine_fixture' : undefined);
+    assert.equal(main.vars.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED, mode === operator ? 'on' : undefined);
+    assert.ok(!Object.keys(main.vars).some(name => name.startsWith('CHICKPEA_CREDENTIAL_KEY_')));
+    main.vars.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_other';
+    assert.throws(() => validateNativeEngineOverlay(main, selected, mode, nativeEngineClaim));
+  }
+  assert.throws(() => apply(config(), { ...member, ...operator }, { nativeEngineClaim }));
+  assert.throws(() => apply(config(), { ...enabled, CHICKPEA_ENGINE_MEMBER_KEY_ID: 'engine_other' }, { nativeEngineClaim }));
+  assert.throws(() => apply(config(), { ...lane, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }));
+});
+
+test('guarded main upload adds the single member slot without replacing the ordinary selector', t => {
+  const { harness, args, env, enableOverlay } = mainDeployment(t);
+  enableOverlay();
+  const file = join(harness.root, 'operator.json');
+  const slot = Buffer.alloc(32, 7).toString('base64url');
+  writeFileSync(file, JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: slot }), { mode: 0o600 });
+  const artifact = join(harness.root, 'dist-cf/chickpea/wrangler.json');
+  const config = JSON.parse(readFileSync(artifact, 'utf8'));
+  config.vars.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_fixture';
+  writeFileSync(artifact, JSON.stringify(config));
+  const result = runHarness(harness, args, { ...env, CHICKPEA_DEPLOY_SECRETS_FILE: file });
+  assert.equal(result.status, 0);
+  const { values } = JSON.parse(readFileSync(harness.secretCapturePath, 'utf8'));
+  assert.ok(values.CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE === slot);
+  assert.ok(!('CHICKPEA_CREDENTIAL_KEY_CURRENT_ID' in values));
+  assert.ok(!('CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED' in values));
+  assert.ok(!result.stdout.includes(slot) && !result.stderr.includes(slot));
+  assert.doesNotMatch(result.stdout + result.stderr, /engine_fixture/i);
+});

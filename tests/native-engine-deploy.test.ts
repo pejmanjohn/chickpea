@@ -69,7 +69,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
-    ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
+    keepRing: false, wrongRing: false, censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
@@ -79,13 +79,14 @@ function harness(t: TestContext) {
       logpush: false, placement: {}, tags: [], tail_consumers: [], usage_model: runtime.usage_model } as Record<string, unknown>,
     containers: containers() as ReturnType<typeof containers> | undefined,
     exists: true, app: true, wrongId: false, keepApp: false, name, appName: app, policy: 'durable_object', namespace: id,
-    tags: [tag], listingLags: 0, repo: app, exposed: false, bound: false, mainKey: secret, leftover: false, ended: false, rotated: false,
+    tags: [tag], listingLags: 0, repo: app, exposed: false, bound: false, mainMember: '', mainOperator: false, mainKey: secret, leftover: false, ended: false, rotated: false,
     version: registration.servingVersion, nonce: 'nonce', vars, failUpload: false, failPush: false,
     configPath: '', context: '', upload: '', uploadedValue: '', clock: now,
   };
   const env: NodeJS.ProcessEnv = {
     CHICKPEA_DEPLOY_TARGET: 'cobalt', CLOUDFLARE_ACCOUNT_ID: account, WRANGLER_CI_OVERRIDE_NAME: lane,
     NODE_OPTIONS: '--untrusted', CLOUDFLARE_API_BASE_URL: 'https://invalid.example', OTHER: token,
+    CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
     CHICKPEA_NATIVE_ENGINES: vars.CHICKPEA_NATIVE_ENGINES, CHICKPEA_ENGINE_UNTIL: vars.CHICKPEA_ENGINE_UNTIL,
   };
   const calls: string[][] = [];
@@ -233,6 +234,9 @@ function harness(t: TestContext) {
       return { status: 0, stdout: token };
     },
     async fetchImpl(url: string, init: RequestInit) {
+      if (url === 'https://example.invalid/census') {
+        return Response.json({ version: state.version, target: registration.target, empty: state.censusEmpty });
+      }
       const base = 'https://api.cloudflare.com/client/v4/accounts/' + account;
       assert.ok(url.startsWith(base + '/'));
       assert.deepEqual(init.headers, { Authorization: 'Bearer fake-cloudflare', ...(init.method === 'PUT' && { 'Content-Type': 'application/json' }) });
@@ -268,7 +272,7 @@ function harness(t: TestContext) {
           ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
-        if (!state.dropped) { state.vars = inert; state.ring = []; }
+        if (!state.dropped) { state.vars = inert; if (!state.keepRing) state.ring = []; }
         state.containers = undefined;
         return ok({});
       }
@@ -295,7 +299,8 @@ function harness(t: TestContext) {
           class_name: state.ownerClass, namespace_id: state.ownerId, script_name: state.ownerScript }] : []),
         { name: 'ENGINE', type: 'durable_object_namespace', class_name: 'NativeEngine', namespace_id: id, script_name: name },
         { name: secret, type: 'secret_text', text: token },
-        ...state.ring.map(name => ({ name, type: 'secret_text' })),
+        ...state.ring.map(name => ({ name: state.wrongRing && name.endsWith('_FIXTURE')
+          ? 'CHICKPEA_CREDENTIAL_KEY_ENGINE_OTHER' : name, type: 'secret_text' })),
         ...(state.codex ? [{ name: codexSecret, type: 'secret_text' }] : []),
         ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
       ];
@@ -309,6 +314,11 @@ function harness(t: TestContext) {
         { type: 'd1', id: 'db', name: 'AUTH_DB' },
         { name: 'TAG_STATE', type: 'durable_object_namespace', class_name: 'TagStateStore', namespace_id: 'state' },
         ...(state.leftover || state.lag ? [{ name: state.mainKey, type: 'secret_text', text: token }] : []),
+        ...(state.mainMember ? [
+          { name: 'CHICKPEA_ENGINE_MEMBER_KEY_ID', type: 'plain_text', text: state.mainMember },
+          { name: 'CHICKPEA_CREDENTIAL_KEY_' + state.mainMember.toUpperCase(), type: 'secret_text' },
+        ] : []),
+        ...(state.mainOperator ? [{ name: 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED', type: 'plain_text', text: 'on' }] : []),
         ...(state.bound ? [{ name: 'ENGINE' }, { name: 'CHICKPEA_NATIVE_ENGINES', type: 'plain_text', text: state.routes }] : []),
         ...(state.otherBinding ? [{ name: 'OTHER', script_name: name }] : []),
         ...(state.wrongService ? [{ name: 'OTHER', service: name }] : []),
@@ -346,6 +356,7 @@ test('plan reads the hold without opening a mutation window, calling Worker APIs
   const h = harness(t);
   rmSync(h.file);
   await h.run('plan');
+  assert.ok(JSON.stringify(h.output).includes('"operatorPaysIfUnconnected":true'));
   assert.deepEqual([h.calls, h.events, h.mutations], [[], [], []]);
   assert.match(JSON.stringify(h.output), /chickpea-cobalt-live-native-engine-app/);
 });
@@ -440,7 +451,7 @@ test('verify reads live vars and policy without treating public exposure as priv
   const h = harness(t);
   await h.run('verify');
   assert.deepEqual(h.calls, [auth]);
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
     sentinel: { [secret]: 'unknown', [codexSecret]: 'absent' } }]);
   assert.deepEqual(h.events, []);
   h.state.exposed = true;
@@ -451,7 +462,7 @@ test('verify omits the image when the parked version has no containers entry', a
   const h = harness(t);
   await h.run('park');
   await h.run('verify');
-  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, credentialRing: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, credentialRing: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
     sentinel: { [secret]: true, [codexSecret]: true } });
 });
 
@@ -473,7 +484,7 @@ test('verify flags a leftover main Worker token by name without disclosing its v
   const h = harness(t);
   h.state.leftover = true;
   await h.run('verify');
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, mainWorkerSecrets: { [secret]: true, [codexSecret]: false },
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: true, [codexSecret]: false },
     sentinel: { [secret]: 'unknown', [codexSecret]: 'absent' } }]);
   assert.deepEqual(h.mutations, []);
 });
@@ -1030,14 +1041,17 @@ test('a build cannot extend the activation past the validated token lifetime', a
 test('companion plan accepts only complete Worker credential slots and prints presence alone', async t => {
   const h = harness(t);
   const slot = Buffer.alloc(32, 7).toString('base64url');
-  const data = { CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'fixture', CHICKPEA_CREDENTIAL_KEY_FIXTURE: slot };
+  const data = { CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: slot };
+  delete h.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
+  writeFileSync(h.file, JSON.stringify({ [secret]: placeholder }));
   const file = join(h.directory, 'operator.json');
   writeFileSync(file, JSON.stringify({ ...data, OTHER_SECRET: 'unrelated' }), { mode: 0o600 });
   Object.assign(h.env, { CHICKPEA_DEPLOY_SECRETS_FILE: file });
   await h.run('plan');
   assert.ok(JSON.stringify(h.output).includes('"credentialRing":true'));
+  assert.ok(JSON.stringify(h.output).includes('"operatorPaysIfUnconnected":false'));
   for (const value of ['fixture', slot]) assert.ok(!JSON.stringify(h.output).includes(value));
-  h.state.ring = Object.keys(data);
+  h.state.ring = ['CHICKPEA_CREDENTIAL_KEY_CURRENT_ID', ...Object.keys(data)];
   await h.run('deploy');
   await h.run('verify');
   assert.ok((h.output.at(-1) as { credentialRing: boolean }).credentialRing);
@@ -1046,4 +1060,91 @@ test('companion plan accepts only complete Worker credential slots and prints pr
   assert.equal(h.state.puts.length, 4);
   writeFileSync(file, JSON.stringify({ ...data, CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'absent' }));
   await assert.rejects(h.run('plan'), /credential ring/);
+});
+
+function memberMode(t: TestContext) {
+  const h = harness(t);
+  const slot = Buffer.alloc(32, 7).toString('base64url');
+  const data = { CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: slot };
+  const file = join(h.directory, 'member.json');
+  writeFileSync(file, JSON.stringify({ ...data, OTHER_SECRET: 'unrelated' }), { mode: 0o600 });
+  h.env.CHICKPEA_DEPLOY_SECRETS_FILE = file;
+  delete h.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
+  h.state.ring = ['CHICKPEA_CREDENTIAL_KEY_CURRENT_ID', ...Object.keys(data)];
+  writeFileSync(h.file, JSON.stringify({ [secret]: placeholder }));
+  return { ...h, slot };
+}
+
+test('member mode refuses an operator credential and a simultaneous operator switch', async t => {
+  const h = memberMode(t);
+  h.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED = 'on';
+  await assert.rejects(h.run('plan'), /mutually exclusive/);
+  delete h.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
+  writeFileSync(h.file, JSON.stringify({ [secret]: 'fabricated' }));
+  await assert.rejects(h.run('deploy'), /Disable the operator/);
+});
+
+test('park refuses readback that retained a member slot', async t => {
+  const h = memberMode(t);
+  h.state.keepRing = true;
+  await assert.rejects(h.run('park'), /removal unconfirmed/);
+});
+
+test('wrong dedicated slot at deploy readback forces parking', async t => {
+  const h = memberMode(t);
+  h.state.wrongRing = true;
+  await assert.rejects(h.run('deploy'), /binding mismatch/);
+});
+
+test('upload failure redacts even a transformed representation of the slot', async t => {
+  const h = memberMode(t);
+  h.state.failUpload = true;
+  h.state.stderr = 'before' + Buffer.from(h.slot).toString('base64') + 'after';
+  await assert.rejects(h.run('deploy'), (error: Error) =>
+    !error.message.includes(h.state.stderr) && !error.message.includes(h.slot) && error.message.includes('before[redacted]after'));
+});
+
+test('member cleanup requires an unbound main and an empty census, then reads back removal', async t => {
+  const h = harness(t);
+  delete h.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
+  const prefix = 'CHICKPEA_ENV_' + h.registration.target.toUpperCase() + '_LIVE_AUTHORITY';
+  h.env[prefix + '_URL'] = 'https://example.invalid/census';
+  h.env[prefix + '_READ_TOKEN'] = 'fabricated';
+  h.state.mainKey = 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE';
+  h.state.leftover = h.state.bound = true;
+  await assert.rejects(h.run('remove-member-slot'), /unbound main/);
+  h.state.bound = false;
+  h.state.censusEmpty = false;
+  await assert.rejects(h.run('remove-member-slot'), /empty credential census/);
+  assert.equal(h.mutations.length, 0);
+  h.state.censusEmpty = true;
+  await h.run('remove-member-slot');
+  assert.deepEqual(h.output.at(-1), { memberSlot: false });
+  assert.ok(!h.state.leftover && !JSON.stringify(h.output).includes(h.state.mainKey));
+});
+
+test('member verify compares the serving slot on both workers and rejects an operator switch', async t => {
+  const h = memberMode(t);
+  await h.run('deploy');
+  h.state.bound = true;
+  h.state.mainMember = 'engine_fixture';
+  await h.run('verify');
+  h.state.mainMember = 'engine_other';
+  await assert.rejects(h.run('verify'), /credential modes differ/);
+  await assert.rejects(h.run('deploy'), /credential modes differ/);
+  h.state.mainMember = 'engine_fixture';
+  h.state.mainOperator = true;
+  await assert.rejects(h.run('verify'), /credential modes differ/);
+});
+
+test('operator plan and verify report consent only when enabled and no member slot', async t => {
+  const h = harness(t);
+  await h.run('plan');
+  h.state.bound = true;
+  h.state.mainOperator = true;
+  await h.run('verify');
+  for (const result of h.output as Array<{ operatorPaysIfUnconnected: boolean; credentialRing: boolean }>) {
+    assert.equal(result.operatorPaysIfUnconnected, true);
+    assert.equal(result.credentialRing, false);
+  }
 });

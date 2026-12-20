@@ -13,12 +13,12 @@ import { codexAuth } from '../src/sandbox/native/codex-auth.ts';
 import { engineInstance, engineUntil } from '../src/sandbox/native/engine-config.ts';
 import { stageEngineImage } from './lib/engine-daemon-bundle.mjs';
 import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEnvironmentDeployment,
-  preflightEnvironmentMutation, readEnvironmentDeployReceipt, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
+  preflightEnvironmentMutation, readEnvironmentDeployReceipt, resolveLaneAuthorityCredentials, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
 import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTargetLockStatus } from './lib/environment-registry.mjs';
 import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
 import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
 import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret, codexSecret } from './lib/native-engine-readback.mjs';
-import { OPERATOR_SECRETS_ENV, readOperatorSecretsFile, currentSlot, ringPrefix, ringSlot } from './lib/deploy-operator-secrets.mjs';
+import { engineMode, currentSlot, ringPrefix, ringSlot, memberSlot, memberSelector, operatorSwitch } from './lib/deploy-operator-secrets.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
 import { readPrivateJson, writePrivateJson, writePrivateText } from './lib/upgrade-receipt.mjs';
@@ -29,10 +29,13 @@ const parked = 'disabled-parked-native-engine';
 const day = 86_400_000;
 
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
-const commands = ['deploy', 'park', 'delete', 'remove-main-secret'];
-const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret [--secret NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH]
+const commands = ['deploy', 'park', 'delete', 'remove-member-slot', 'remove-main-secret'];
+const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-member-slot | remove-main-secret [--secret NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH]
 Deploy: npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine --secrets-file PATH
 The dummy file contains only {"NATIVE_ENGINE_CLAUDE_TOKEN":"disabled-parked-native-engine"}.
+For member funding supply one dedicated slot through CHICKPEA_DEPLOY_SECRETS_FILE and use the dummy file.
+For operator funding omit the member slot and enable CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED=on on both deploy commands.
+For remove-member-slot, disconnect all members, park, then deploy unbound main without the member file or funding switch.
 For remove-main-secret, first deploy main from this branch without the engine flag to stamp its current claim.
 Teardown: park, deploy main from this branch without CHICKPEA_DEPLOY_NATIVE_ENGINE or CHICKPEA_NATIVE_ENGINES,
 then delete from this branch. Only then switch to a named branch at origin/main, restamp and restore the lane.
@@ -373,9 +376,10 @@ export async function nativeEngineCommand(args, {
   if (command === '--help' && args.length === 1) return print(usage);
   const deploy = command === 'deploy';
   const plan = command === 'plan';
-  const remove = command === 'remove-main-secret';
-  const explicitRemoval = remove && args.length === 3 && flag === '--secret' && [secret, codexSecret].includes(file);
-  const removal = explicitRemoval ? file : secret;
+  const cleanup = command === 'remove-member-slot';
+  const remove = cleanup || command === 'remove-main-secret';
+  const explicitRemoval = !cleanup && remove && args.length === 3 && flag === '--secret' && [secret, codexSecret].includes(file);
+  let removal = explicitRemoval ? file : secret;
   const mutating = commands.includes(command);
   requireState((mutating || plan || command === 'verify')
     && (deploy ? args.length === 3 && flag === '--secrets-file' : args.length === 1 || explicitRemoval), usage);
@@ -401,25 +405,26 @@ export async function nativeEngineCommand(args, {
   const lane = { target, ...worktree };
   const sharedEnd = plan ? holdUntil(lane) : undefined;
   const requested = plan || deploy ? activeVars(env, now(), authority.claim.expiresAt, sharedEnd) : undefined;
-  const operator = (plan || deploy) && env[OPERATOR_SECRETS_ENV]
-    ? readOperatorSecretsFile(env[OPERATOR_SECRETS_ENV], { existingSlots: new Set() }) : {};
-  const ring = Object.keys(operator).filter(name => name.startsWith(ringPrefix));
+  const mode = plan || deploy ? engineMode(env) : {};
+  const ring = mode.slot ? [currentSlot, mode.slot] : [];
   if (plan) {
-    print({ name, credentialRing: ring.length > 0, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
+    print({ name, operatorPaysIfUnconnected: mode.pays, credentialRing: ring.length > 0, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
       steps: ['Check the claimed account and lane', 'Build and push the staged engine image', 'Recompute expiry against the request, 24 hours and the lane claim',
         'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
   }
   const { values, auth: codex, sensitive } = deploy ? planSecret(file) : { values: {}, sensitive: [] };
-  for (const name of ring) {
-    values[name] = operator[name];
-    if (name !== currentSlot) sensitive.push(operator[name]);
+  if (deploy && !mode.pays) requireState(values[secret] === parked, 'Disable the operator credential unless operator funding is enabled.');
+  if (mode.slot) {
+    values[currentSlot] = mode.id;
+    values[mode.slot] = mode.material;
+    sensitive.push(mode.material);
   }
   const supplied = codexSecret in values;
   // Avoid matching short selectors inside unrelated identifiers. Retain
   // substring checks for long IDs and for credentials of any length.
   const containsSecret = value => sensitive.some(part => value.includes(part)) ||
-    [codex?.accountId, operator[currentSlot]].some(id => id && (id.length >= 8 ? value.includes(id) :
+    [codex?.accountId, mode.id].some(id => id && (id.length >= 8 ? value.includes(id) :
       value.split(/[^\w-]+/).includes(id)));
   function checkSecrets(vars) {
     requireState(!supplied || matchesAccount(codex, vars.CHICKPEA_ENGINE_UNTIL),
@@ -440,7 +445,7 @@ export async function nativeEngineCommand(args, {
   // Cloudflare redacts secret_text. Only attribute a write to the exact serving version.
   const receipt = join(evidence, 'native-engine-secret-status.json');
   const record = (id, claude, codex) => writePrivateJson(receipt, { name, id, [secret]: claude, [codexSecret]: codex });
-  const redactions = [...sensitive, operator[currentSlot], codex?.accountId, env.CLOUDFLARE_API_TOKEN];
+  const redactions = [...sensitive, mode.id, mode.slot, codex?.accountId, env.CLOUDFLARE_API_TOKEN];
   let parking = command === 'park';
   let uploading = false;
   const status = { command, name, CHICKPEA_ENGINE_UNTIL: '0', startedAt: now() };
@@ -526,21 +531,34 @@ export async function nativeEngineCommand(args, {
     }
     const mainWorkerSecrets = { [secret]: leftover, [codexSecret]: codexLeftover };
     const repository = 'registry.cloudflare.com/' + account + '/' + appName;
+    const bound = main.some(item => item.name === 'ENGINE');
+    const operatorPaysIfUnconnected = main.some(item => item.name === operatorSwitch && item.type === 'plain_text' && item.text === 'on');
+    function checkMode(slot, pays) {
+      const selected = main.find(item => item.name === memberSelector);
+      requireState(operatorPaysIfUnconnected === pays && (!slot ? !selected : !pays &&
+        selected?.type === 'plain_text' && selected.text === slot.slice(ringPrefix.length).toLowerCase() &&
+        main.some(item => item.type === 'secret_text' && item.name === slot)), 'Main and companion credential modes differ.');
+    }
+    if (deploy && bound) checkMode(mode.slot, mode.pays);
     if (command === 'verify') {
+      let servingSlot;
       const sentinel = { [secret]: 'absent', [codexSecret]: 'absent' };
-      const report = await inspect(api, name, repository, undefined, { onVersion(id, codex) {
+      const report = await inspect(api, name, repository, undefined, { onVersion(id, codex, slot) {
+        servingSlot = slot;
         const saved = existsSync(receipt) && readPrivateJson(receipt, { label: 'Secret write receipt' });
         for (const key of codex ? [secret, codexSecret] : [secret]) {
           sentinel[key] = saved?.name === name && saved.id === id && typeof saved[key] === 'boolean' ? saved[key] : 'unknown';
         }
       } });
-      print({ credentialRing: false, ...report, mainWorkerSecrets, sentinel });
+      print({ operatorPaysIfUnconnected, credentialRing: false, ...report, mainWorkerSecrets, sentinel });
       requireState(report.exists === Boolean(report.application), report.exists
         ? 'Missing companion container application.' : 'Orphan companion application. Run delete after unbinding main.');
-      if (report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && main.some(item => item.name === 'ENGINE')) {
+      if (report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && bound) {
         const routes = main.filter(item => item.name === 'CHICKPEA_NATIVE_ENGINES');
         requireState(routes.length === 1 && routes[0].type === 'plain_text' && routes[0].text === report.vars.CHICKPEA_NATIVE_ENGINES,
           'Main and companion CHICKPEA_NATIVE_ENGINES differ.');
+        checkMode(servingSlot, operatorPaysIfUnconnected);
+        if (!operatorPaysIfUnconnected) requireState(sentinel[secret] === true, 'Operator credential must be disabled.');
       }
       return;
     }
@@ -549,9 +567,23 @@ export async function nativeEngineCommand(args, {
       throw new CompanionError(secret + ' remains on main. Run native-engine-deploy.mjs remove-main-secret before deploying a real token.');
     }
     if (remove) {
-      if (!mainWorkerSecrets[removal]) return print({ mainWorkerSecrets });
+      if (cleanup) {
+        const slots = main.filter(item => memberSlot.test(item.name));
+        requireState(!main.some(item => ['ENGINE', memberSelector, operatorSwitch].includes(item.name)) && slots.length === 1 &&
+          slots[0].type === 'secret_text', 'Deploy unbound main with exactly one dedicated member slot before cleanup.');
+        removal = slots[0].name;
+        redactions.push(removal);
+        const { token, url } = resolveLaneAuthorityCredentials(target, { env });
+        requireState(token && url && new URL(url).protocol === 'https:', 'Missing lane authority for member cleanup.');
+        redactions.push(token);
+        const check = await fetchImpl(url, { headers: { Authorization: 'Bearer ' + token, 'X-Chickpea-Member-Cleanup': '1' },
+          redirect: 'error', signal: AbortSignal.timeout(20_000) });
+        const proof = check.ok && await check.json();
+        requireState(proof?.version === registration.servingVersion && proof.target === target && proof.empty === true,
+          'Member slot removal requires an empty credential census on the unbound main version.');
+      } else if (!mainWorkerSecrets[removal]) return print({ mainWorkerSecrets });
       requireState(main.filter(item => item.name === removal).length === 1 && main.some(item => item.name === removal && item.type === 'secret_text'),
-        'Only the exact ' + removal + ' secret_text binding can be removed.');
+        'Only the exact ' + (cleanup ? 'member slot' : removal) + ' secret_text binding can be removed.');
       mainMutation = await beginMain(target, registration, worktree);
     }
     checkInterrupted();
@@ -569,10 +601,11 @@ export async function nativeEngineCommand(args, {
         fence();
         after = await currentVersion(api, registration.workerName);
       }
-      requireState(!after.resources.bindings.some(item => item.name === removal), removal + ' is still present on main.');
+      requireState(!after.resources.bindings.some(item => item.name === removal ||
+        (cleanup && (memberSlot.test(item.name) || item.name === memberSelector))), 'Removed secret is still present on main.');
       fence();
       await mainMutation.complete(after.id, window);
-      print({ mainWorkerSecrets: { ...mainWorkerSecrets, [removal]: false } });
+      print(cleanup ? { memberSlot: false } : { mainWorkerSecrets: { ...mainWorkerSecrets, [removal]: false } });
     } else if (parking) {
       const result = await park(api, name, record);
       if (!result.parked) {

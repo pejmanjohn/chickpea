@@ -85,11 +85,12 @@ test('wrapper-generated secrets win over operator secrets on a name clash', () =
 
 test('only explicit engine provisioning accepts a complete ring and never overwrites existing slots', t => {
   const slot = Buffer.alloc(32, 7).toString('base64url');
-  const data = { CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'fixture', CHICKPEA_CREDENTIAL_KEY_FIXTURE: slot };
+  const data = { CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: slot };
   const file = withSecretsFile(JSON.stringify(data));
   t.after(file.cleanup);
   assert.throws(() => readOperatorSecretsFile(file.path));
   const fresh = readOperatorSecretsFile(file.path, { existingSlots: new Set() });
-  assert.ok(fresh.CHICKPEA_CREDENTIAL_KEY_FIXTURE === slot);
+  assert.ok(fresh.CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE === slot);
+  assert.ok(!('CHICKPEA_CREDENTIAL_KEY_CURRENT_ID' in fresh));
   assert.deepEqual(Object.keys(readOperatorSecretsFile(file.path, { existingSlots: new Set(Object.keys(data)) })), []);
 });

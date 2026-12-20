@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { engineMode, memberSelector, operatorSwitch } from './deploy-operator-secrets.mjs';
 import { isQaTarget, QA_TARGETS } from '../../src/config/qa-targets.ts';
 import { companionRoutes as parseEngineRoutes } from '../../src/sandbox/native/engine-spec.ts';
 
@@ -12,6 +13,10 @@ export function engineRoutes(raw) {
 }
 
 export function assertEngineInputs(env) {
+  if (memberSelector in env || (operatorSwitch in env && (env[operatorSwitch] !== 'on' ||
+      !isQaTarget(env.CHICKPEA_DEPLOY_TARGET) || (env.CHICKPEA_TENANCY ?? 'standalone') !== 'standalone'))) {
+    throw new Error('Invalid native engine funding mode.');
+  }
   if ('NATIVE_ENGINE_CODEX_AUTH' in env) throw new Error('NATIVE_ENGINE_CODEX_AUTH belongs only in a private companion secrets file.');
   if (Object.keys(env).some(key => /^CHICKPEA_(?:DEPLOY_)?(?:NATIVE_)?ENGINE_.*NAME$/.test(key))
     || env.NATIVE_ENGINE_CLAUDE_TOKEN !== undefined) {
@@ -59,7 +64,7 @@ export function companionName(env, authority) {
 function overlay(config, selected, env, authority) {
   assertEngineInputs(env);
   if (env.CHICKPEA_DEPLOY_NATIVE_ENGINE === undefined) {
-    if (env.CHICKPEA_NATIVE_ENGINES !== undefined) throw new Error('Engine routes require CHICKPEA_DEPLOY_NATIVE_ENGINE=on.');
+    if (operatorSwitch in env || env.CHICKPEA_NATIVE_ENGINES !== undefined) throw new Error('Engine routes require CHICKPEA_DEPLOY_NATIVE_ENGINE=on.');
     return;
   }
   const script_name = companionName(env, authority);
@@ -69,7 +74,8 @@ function overlay(config, selected, env, authority) {
     || (config.vars?.CHICKPEA_TENANCY ?? 'standalone') !== 'standalone') {
     throw new Error('The native engine must match the claimed permanent standalone Worker.');
   }
-  return { binding: { name: 'ENGINE', class_name: 'NativeEngine', script_name }, routes: engineRoutes(env.CHICKPEA_NATIVE_ENGINES) };
+  const { id, pays } = engineMode(env);
+  return { id, pays, binding: { name: 'ENGINE', class_name: 'NativeEngine', script_name }, routes: engineRoutes(env.CHICKPEA_NATIVE_ENGINES) };
 }
 
 function checkMain(config, expected) {
@@ -79,6 +85,7 @@ function checkMain(config, expected) {
   const vars = config.vars ?? {};
   if (!isDeepStrictEqual(bindings, expected ? [expected.binding] : [])
     || vars.CHICKPEA_NATIVE_ENGINES !== expected?.routes
+    || vars[memberSelector] !== expected?.id || vars[operatorSwitch] !== (expected?.pays ? 'on' : undefined)
     || ['ENGINE', 'NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH', 'CHICKPEA_ENGINE_UNTIL', 'CHICKPEA_ENGINE_ACTIVATION'].some(key => key in vars)
     || config.services?.some(service => service.binding === 'ENGINE' || service.service?.endsWith('-native-engine')
       || service.entrypoint === 'EngineOutbound')
@@ -100,6 +107,8 @@ export function applyNativeEngineOverlay(config, selected, env, authority) {
   config.durable_objects.bindings ??= [];
   config.durable_objects.bindings.push(expected.binding);
   config.vars.CHICKPEA_NATIVE_ENGINES = expected.routes;
+  if (expected.id) config.vars[memberSelector] = expected.id;
+  if (expected.pays) config.vars[operatorSwitch] = 'on';
 }
 
 export function validateNativeEngineOverlay(config, selected, env, authority) {
