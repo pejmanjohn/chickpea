@@ -2288,7 +2288,7 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['
 });
 
 for (const strip of ['seal', 'acknowledgement']) test('Codex relay refuses a stripped ' + strip, async t => {
-  const { pair, companion, memberMode } = await import('./fixtures/codex/member.ts');
+  const { pair, companion } = await import('./fixtures/codex/member.ts');
   const l = codexLane(t);
   Reflect.deleteProperty(l.env, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED');
   Reflect.deleteProperty(l.env, 'NATIVE_ENGINE_CODEX_AUTH');
@@ -2303,19 +2303,24 @@ for (const strip of ['seal', 'acknowledgement']) test('Codex relay refuses a str
   assert.ok((await relay.engineLink({ ...prepare, turn: target, engine: 'codex' })).ok);
   await l.settle();
   const forward = spare.spare.bind(spare);
-  let calls = 0;
+  let calls = 0, acknowledged = false;
   spare.spare = async action => {
     if (action.op !== 'forward' || action.call.op !== 'claim') return forward(action);
     calls++;
     if (strip === 'seal') delete action.member;
     const result = await forward(action);
-    if (result.ok && strip === 'acknowledgement') delete result.member;
+    if (strip === 'acknowledgement') {
+      acknowledged = result.ok && result.member === true;
+      if (result.ok) delete result.member;
+    }
     return result;
   };
   const job = { ...first, harness: 'codex', model: 'openai/gpt-5.5' };
-  const link = connectEngine({ ...memberMode, CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES, ENGINE: l.env.ENGINE }, ref);
-  const result = await link.engineLink({ op: 'claim', member, deploymentId: member.scope.installationId,
+  // Inspect the relay's own answer before main can independently reject it.
+  const projected = splitThinkingBudget({ op: 'claim', member, deploymentId: member.scope.installationId,
     turn: target, request: { job, command: startCommand } });
+  const result = await relay.engineLink(projected.call, projected.maxThinkingTokens, projected.member, projected.deploymentId);
   assert.equal(result.ok, false);
   assert.equal(calls, 1);
+  assert.equal(acknowledged, strip === 'acknowledgement');
 });

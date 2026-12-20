@@ -417,8 +417,9 @@ test('the list rejection is valid for the live epoch, permit and exact reserved 
   await r.launch();
   const grant = r.grant()!;
   const base = { placeholder: grant.placeholder, deploymentId: grant.deploymentId!, seq: 1, acceptsCodexMember: true as const };
-  for (const patch of [{ seq: 3 }, { deploymentId: 'other' }, { acceptsCodexMember: undefined }, { acceptsCodexOperator: true as const }]) {
-    assert.ok(!(await r.egress({ op: 'models', ...base, ...patch } as Parameters<typeof r.egress>[0])).allow);
+  assert.ok(!(await r.egress({ op: 'models', placeholder: grant.placeholder, deploymentId: base.deploymentId, seq: 1 })).allow);
+  for (const patch of [{ seq: 3 }, { deploymentId: 'other' }, { acceptsCodexOperator: true as const }]) {
+    assert.ok(!(await r.egress({ op: 'models', ...base, ...patch })).allow);
   }
   const read = await r.egress({ op: 'models', ...base });
   assert.ok(read.allow && read.listEpoch && read.member);
@@ -513,4 +514,52 @@ test('eviction cannot turn a reserved catalog into another upstream read', async
   assert.equal(await r.request(true), 404);
   assert.equal(await r.request(), 520);
   assert.deepEqual(r.seen.sends, ['GET']);
+});
+
+for (const change of ['seq', 'reservation', 'current'] as const) test('a list 401 cannot outlive its ' + change, async t => {
+  const r = await runtime(t);
+  await r.launch();
+  const grant = r.grant()!;
+  const base = { placeholder: grant.placeholder, deploymentId: grant.deploymentId!, seq: 1, acceptsCodexMember: true as const };
+  const read = await r.egress({ op: 'models', ...base });
+  assert.ok(read.allow && read.listEpoch && read.member);
+  const { listSeal } = await import('../src/sandbox/native/engine-rejection.ts');
+  const live = r.grant()!;
+  if (change === 'seq') live.permittedSeq++;
+  if (change === 'reservation') {
+    assert.ok(live.modelsRead && live.modelsRead !== true);
+    live.modelsRead.seal = 'f'.repeat(64);
+  }
+  if (change === 'current') live.member!.envelope.ciphertext = 'a'.repeat(128);
+  const result = await r.egress({ op: 'listRejected', ...base, epoch: read.listEpoch, seal: listSeal(read.member) });
+  assert.ok(!result.allow && !r.grant()?.listRejected);
+});
+
+test('a list with expired access stays local even within a fresh permit', async t => {
+  const r = await runtime(t, await pair(turn.ownerMembershipId, { expiresAt: Date.now() + 8000 }));
+  await r.launch();
+  r.clock.now = r.member.expiresAt;
+  assert.equal(await r.request(true), 404);
+  assert.equal(r.seen.opens, 0);
+  assert.deepEqual(r.seen.sends, []);
+});
+
+test('an open delayed beyond the credit window cannot fetch', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  r.seen.atOpen = () => { t.mock.method(Date, 'now', () => r.member.authorizedAt + 15_000); };
+  assert.equal(await r.request(), 520);
+  assert.equal(r.grant()?.spent, 1);
+  assert.equal(r.seen.opens, 1);
+  assert.deepEqual(r.seen.sends, []);
+});
+
+test('a usage limit on a model 401 keeps the connection', async t => {
+  const f = await state(t);
+  const r = await sessionFor(t, f);
+  r.seen.status = 401;
+  r.seen.limit = true;
+  assert.equal(await r.request(), 401);
+  assert.equal(await r.finish(), 0);
+  assert.equal(f.funding(), 'engine');
 });
