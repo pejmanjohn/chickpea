@@ -369,21 +369,29 @@ test('credentials on a page never reach the model', async () => {
 });
 
 test('a page that does not answer in time is reported, not waited on', async () => {
+  let asked: number | undefined;
   const silent = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    asked ??= Date.now();
     const { signal } = new Request(input, init);
     return new Promise<Response>((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     });
   }) as typeof globalThis.fetch;
   // Node unrefs AbortSignal.timeout's timer; with nothing else live the loop drains and the read never settles.
-  const keepAlive = setTimeout(() => undefined, 5_000);
-  const started = Date.now();
+  // This timer holds the loop until the read settles, and fails the test instead of leaving it to hang.
+  let late!: NodeJS.Timeout;
+  const stuck = new Promise<never>((_, reject) => {
+    late = setTimeout(() => reject(new Error('The read was still waiting 20 s later.')), 20_000);
+  });
   try {
-    const result = await readWebPage(new URL(DOCS), { cloudflare: true, fetch: silent, timeoutMs: 50 });
+    const result = await Promise.race([
+      readWebPage(new URL(DOCS), { cloudflare: true, fetch: silent, timeoutMs: 50 }), stuck,
+    ]);
     assert.equal(result.outcome === 'unreadable' ? result.reason : result.outcome, 'timeout');
-    assert.ok(Date.now() - started < 5_000);
+    // The wait on the silent page is what must be short, however long a busy host took to reach it.
+    assert.ok(asked !== undefined && Date.now() - asked < 5_000);
   } finally {
-    clearTimeout(keepAlive);
+    clearTimeout(late);
   }
 });
 
