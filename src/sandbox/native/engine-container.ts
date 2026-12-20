@@ -165,6 +165,11 @@ class CompanionTiming extends EngineTiming {
     this.refs = { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: this.occurrence ? randomUUID() : first };
   }
 
+  observeDaemon(data: number[], codex: boolean) {
+    if (codex) emitCodexFailure(this.refs, data, this.daemon);
+    this.daemon = data;
+  }
+
   end() {
     if (this.daemon) emitDaemonTiming(this.refs, this.daemon);
     delete this.daemon;
@@ -468,6 +473,14 @@ export class EngineState {
       if (info?.labels.epoch !== slot.epoch || info.image !== slot.image) return;
       const reply = await this.post(slot.key, { v: ENGINE_DAEMON_PROTOCOL, kind: 'probe', nonce: proof.nonce }, end);
       if (!reply) return 'unreachable' as const;
+      if (reply.boot === proof.boot && reply.timing && (slot.phase === 'blank' ? slot.engine : selected(slot.turn)) === 'codex') {
+        if (this.instance?.epoch === slot.epoch) this.instance.timing.observeDaemon(reply.timing, true);
+        else {
+          const refs = { turnRef: opaqueTurnRef(slot.epoch)!, launchRef: slot.epoch };
+          emitCodexFailure(refs, reply.timing);
+          emitDaemonTiming(refs, reply.timing);
+        }
+      }
       if (!reply.ok || reply.boot !== proof.boot || !container.running || now() >= end) return;
       const result = v.parse(parkedProof, reply.reply);
       if (result.nonce === proof.nonce) return result.ageMs;
@@ -482,6 +495,7 @@ export class EngineState {
     const end = this.deps.now() + PROOF_MS;
     const reply = await timing.measure('link', message.kind === 'restore' ? 'daemon_restore' : 'daemon_prepare',
       () => this.observe(slot, boot, message, end, slot.phase === 'blank' ? slot.signal : undefined), result => !result?.ok);
+    if (reply?.boot === boot && reply.timing) timing.observeDaemon(reply.timing, 'engine' in message && message.engine === 'codex');
     if (!reply?.ok || reply.boot !== boot) throw new Error('Unverified process.');
     const { nonce } = v.parse(verifiedProcess, reply.reply);
     timing.start('boot', 'parked_verified')();
@@ -795,6 +809,7 @@ export class EngineState {
       let reply = await timing.measure('link', message.kind === 'claim' ? 'daemon_claim' : `daemon_${command.kind}`,
         () => this.observe(active, active.boot, message, Math.min(cleanupBy, now() + (cleanup ? 5_500 : 8_000)), poll?.signal),
         response => !response?.ok);
+      if (reply?.boot === active.boot && reply.timing) timing.observeDaemon(reply.timing, job.harness === 'codex');
       if (poll?.signal.aborted) return refuse('no_grant');
       // Only this boot can attest that it rejected the exact first claim
       // before begin. A timeout remains ambiguous and goes to status below.
@@ -820,6 +835,7 @@ export class EngineState {
         // lost. Recover from its exact session without replaying input.
         reply = await this.post(active.key, { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0,
           request: { job, command: { kind: 'poll' } } }, Math.min(deadline(active), this.deps.until, now() + 8_000));
+        if (reply?.boot === active.boot && reply.timing) timing.observeDaemon(reply.timing, job.harness === 'codex');
       }
       if (!reply?.ok || reply.boot !== active.boot) throw new Error('Lost session.');
       const progress = readProgress(job, reply.reply);
@@ -831,10 +847,6 @@ export class EngineState {
         });
       }
       if (progress.kind === 'answer' || progress.kind === 'stopped' || progress.kind === 'erased') {
-        if (reply.timing) timing.daemon = reply.timing;
-        if (reply.timing && progress.kind === 'stopped' && job.harness === 'codex' && !active.grant.stopped) {
-          emitCodexFailure(timing.refs, reply.timing);
-        }
         if (call.op === 'exchange' && call.release && progress.kind === 'erased') {
           // The answer already fenced spend. After a confirmed erase, go
           // straight to closing with the same ownership proof as release.

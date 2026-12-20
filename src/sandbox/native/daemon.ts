@@ -69,7 +69,10 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     }
     return { status: 200, body };
   }
-  const refuse = (error: DaemonError): DaemonOutput => ({ status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: false, error } });
+  const refuse = (error: DaemonError): DaemonOutput => ({
+    status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: false, error,
+      ...(options.timing?.hasCodexFailure ? { timing: options.timing.snapshot() } : {}) },
+  });
 
   async function receive(current: Session, request: EngineLinkRequest): Promise<Reply> {
     const reply = await current.worker.receive(request);

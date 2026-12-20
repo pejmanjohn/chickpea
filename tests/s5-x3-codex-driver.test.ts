@@ -4,13 +4,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as wait } from 'node:timers/promises';
+import { setImmediate, setTimeout as wait } from 'node:timers/promises';
 
 import { CODEX_BINARY, codexDriver, type CodexTurn } from '../src/sandbox/native/codex-driver.ts';
 import { EngineTiming, emitCodexFailure, emitDaemonTiming } from '../src/sandbox/native/engine-timing.ts';
 import { DROP, SETPRIV } from '../src/sandbox/native/engine-bootstrap.ts';
 import type { DriverLaunch } from '../src/sandbox/native/engine-driver.ts';
 import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
+import { setup, jobFor, startCommand, turn } from './fixtures/engine-container.ts';
+import { prepareExecution } from '../src/sandbox/native/daemon.ts';
 import { ToolFailure } from '../src/sandbox/native/practice-worker.ts';
 
 const echo = { name: 'echo', description: 'Return a word', inputSchema: { type: 'object' } };
@@ -312,10 +314,23 @@ test('only a pooled Codex launch survives the prediction timer and rechecks its 
   await run.erase();
 });
 
-for (const [mode, reason] of [
-  ['thread-error', 'codex_invalid_request'], ['turn-error', 'codex_model'],
-  ['stream-error', 'codex_connection'], ['completion-error', 'codex_auth'],
-  ['private-error', 'codex_turn'], ['early-mismatch', 'codex_protocol'], ['warning', 'codex_warning'],
+for (const [mode, reason, site, method] of [
+  ['thread-error', 'codex_invalid_request', 'rpc_error'], ['turn-error', 'codex_model', 'error_event'],
+  ['stream-error', 'codex_connection', 'error_event'], ['completion-error', 'codex_auth', 'turn_error'],
+  ['private-error', 'codex_turn', 'error_event'], ['early-mismatch', 'codex_protocol', 'start_reply'],
+  ['warning', 'codex_warning', 'warning', 'warning'],
+  ['approval', 'codex_protocol', 'refused', 'item/commandExecution/requestApproval'],
+  ['undeclared', 'codex_protocol', 'tool', 'item/tool/call'],
+  ['built-in', 'codex_protocol', 'item_type', 'item/started'],
+  ['patch', 'codex_protocol', 'item_type', 'item/completed'],
+  ['wrong-turn', 'codex_protocol', 'turn', 'item/started'],
+  ['foreign-info', 'codex_protocol', 'turn', 'model/verification'],
+  ['foreign-thread', 'codex_protocol', 'thread', 'thread/name/updated'],
+  ['rerouted', 'codex_protocol', 'refused', 'model/rerouted'],
+  ['unexpected', 'codex_protocol', 'unknown', 'other'],
+  ['wrong-envelope', 'codex_protocol', 'envelope', 'skills/changed'],
+  ['hidden', 'codex_protocol', 'moderation', 'turn/moderationMetadata'],
+  ['missing-phase', 'codex_protocol', 'answer', 'turn/completed'],
 ] as const) test('reports a fixed reason for ' + mode + ' without CLI prose', async t => {
   using f = fixture(mode);
   const timing = new EngineTiming();
@@ -326,10 +341,13 @@ for (const [mode, reason] of [
   const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: '11111111-1111-4111-b111-111111111111' };
   emitDaemonTiming(refs, timing.snapshot());
   emitCodexFailure(refs, timing.snapshot());
-  assert.deepEqual(warn.mock.calls.at(-1)!.arguments, [{ event: 'chickpea.codex.failure', ...refs, errorCode: reason }]);
-  assert.ok(info.mock.calls[0]!.arguments[0].spans.some((span: { phase: string; outcome: string }) =>
-    span.phase === reason && span.outcome === 'error'));
-  assert.doesNotMatch(JSON.stringify(warn.mock.calls.map(c => c.arguments)), /sensitive/);
+  const detail = { reason: site, ...(method ? { method } : {}) };
+  assert.deepEqual(warn.mock.calls.at(-1)!.arguments, [{ event: 'chickpea.codex.failure', ...refs, errorCode: reason, ...detail }]);
+  const span = info.mock.calls[0]!.arguments[0].spans.find((s: { phase: string }) => s.phase === reason);
+  assert.equal(span.outcome, 'error');
+  assert.equal(span.reason, site);
+  assert.equal(span.method, method);
+  assert.doesNotMatch(JSON.stringify([warn.mock.calls, info.mock.calls].flat().map(c => c.arguments)), /sensitive|private-string/);
   await run.erase();
 });
 
@@ -346,7 +364,7 @@ test('every server method in the pinned app-server has one policy', async () => 
   const { request, notification } = JSON.parse(readFileSync(
     join(import.meta.dirname, 'fixtures/codex/server-methods-' + pin + '.json'), 'utf8'));
   const { codexMethods }: { codexMethods: Record<string, string> } = await import('../src/sandbox/native/codex-driver.ts');
-  assert.deepEqual(Object.keys(codexMethods ?? {}).sort(), [...request, ...notification].sort());
+  assert.deepEqual(Object.keys(codexMethods ?? {}), [...request, ...notification]);
   for (const name of request) assert.equal(codexMethods[name], name === 'item/tool/call' ? 'used' : 'refused');
   for (const name of notification) assert.ok(['used', 'ignored', 'thread', 'turn', 'refused'].includes(codexMethods[name]!));
 });
@@ -374,3 +392,33 @@ test('the completed item cannot release an answer marked for blocking', async ()
   await assert.rejects(run.result);
   await run.erase();
 });
+
+for (const mode of ['init-error', 'unexpected']) {
+  test('the companion reports one ' + mode + ' failure even when the daemon trace fills', async t => {
+    using f = fixture(mode);
+    const timing = new EngineTiming();
+    for (let i = 0; i < 64; i++) timing.start('cli', 'spawn')();
+    const warn = t.mock.method(console, 'warn', () => {});
+    const info = t.mock.method(console, 'info', () => {});
+    const engine = setup(t, (launch, entry) => prepareExecution({ ...f.launch, ...launch, timing }, entry), timing);
+    const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
+    const ready = await engine.link({ op: 'prepare', turn: ref, engine: 'codex', readyBy: Date.now() + 15_000 });
+    if (mode === 'init-error') assert.equal(ready.ok, false);
+    else {
+      const job = { ...jobFor(), harness: 'codex', model: f.turn.model };
+      assert.ok((await engine.claimAndPermit({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
+      let progress;
+      do { progress = await engine.progress(job, { kind: 'poll' }); }
+      while (progress.kind === 'running' || progress.kind === 'stopping');
+      assert.equal(progress.kind, 'stopped');
+      await engine.progress(job, { kind: 'erase' });
+      assert.ok((await engine.link({ op: 'release', turn: ref, first: job, opened: [job.submissionId] })).ok);
+      await setImmediate();
+    }
+    const reason = mode === 'init-error' ? 'rpc_error' : 'unknown';
+    const failures = warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.codex.failure');
+    assert.deepEqual(failures.map(e => e.reason), [reason]);
+    assert.ok(info.mock.calls.some(c => c.arguments[0].process === 'daemon' &&
+      c.arguments[0].spans.some((s: { reason?: string }) => s.reason === reason)));
+  });
+}

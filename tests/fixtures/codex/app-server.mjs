@@ -39,6 +39,9 @@ function finish(text = 'OK') {
         notify('account/rateLimits/updated', { rateLimits: { primary: null, secondary: null } });
       }
       if (mode === 'blocked') item.moderation = { moderated: true, display: { mode: 'block' } };
+      if (mode === 'hidden') notify('turn/moderationMetadata', {
+        metadata: { final_answer_moderation: { item_id: phase, moderated: true, display: { mode: 'hide' } } },
+      });
     }
     notify('item/completed', { item: { ...item, text } });
   }
@@ -70,6 +73,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
   if (!result?.contentItems?.some(part => part.type === 'inputImage')) appendFileSync(log, line + '\n');
   if (mode === 'hold-' + method || method === 'initialized') return;
   if (method === 'initialize') {
+    if (mode === 'init-error') return send({ id, error: { code: -32602, message: 'sensitive' } });
     if (mode === 'startup') {
       for (const method of ['account/updated', 'skills/changed', 'mcpServer/startupStatus/updated', 'app/list/updated']) {
         send({ method, params: {} });
@@ -128,6 +132,12 @@ createInterface({ input: process.stdin }).on('line', async line => {
         notify('item/completed', { item: { type: 'reasoning', id: 'r' } });
         return finish();
       case 'usage-shape': notify('thread/tokenUsage/updated', { tokenUsage: { last: usage } }); return finish();
+      case 'rerouted': return notify('model/rerouted', {});
+      case 'patch': return notify('item/completed', { item: { type: 'fileChange' } });
+      case 'foreign-info': return notify('model/verification', { turnId: 'foreign' });
+      case 'foreign-thread': return notify('thread/name/updated', { threadId: 'foreign' });
+      case 'wrong-envelope': return send({ method: 'skills/changed', id: 4, params: {} });
+      case 'missing-phase': return notify('turn/completed', { turn: { id: 'turn', status: 'completed' } });
       case 'unexpected': return notify('account/private-string', { detail: 'sensitive' });
       case 'approval': return send({ id: 1, method: 'item/commandExecution/requestApproval', params: ids });
       case 'undeclared': return send(tool(0, 'other'));

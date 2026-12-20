@@ -28,7 +28,7 @@ export const startCommand = {
   turn: { instructions: 'Read only.', message: 'Order?', reads: [{ name: 'lookup', description: 'Lookup', inputSchema: {} }] },
 };
 
-export function setup(t: TestContext, execution?: DaemonOptions['execution']) {
+export function setup(t: TestContext, execution?: DaemonOptions['execution'], timing?: DaemonOptions['timing']) {
   const storage = new EngineMemory();
   const clock = { now: Date.now() };
   const calls = {
@@ -44,7 +44,7 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution']) {
   function boot(key: string, preparation?: string) {
     const name = randomUUID();
     daemons.push({ key, handle: engineDaemon({
-      boot: name, key, ...(preparation ? { preparation } : {}),
+      boot: name, key, ...(timing ? { timing } : {}), ...(preparation ? { preparation } : {}),
       async execution(launch, entry) {
         launches.push(launch);
         await state.verify();

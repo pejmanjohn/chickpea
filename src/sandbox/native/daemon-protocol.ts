@@ -71,11 +71,10 @@ export const daemonRequest = v.variant('kind', [
 
 export const DAEMON_ERRORS = ['gone', 'busy', 'foreign', 'invalid', 'internal'] as const;
 
+const timing = v.exactOptional(v.pipe(v.array(v.number()), v.maxLength(258)));
 export const daemonReply = v.variant('ok', [
-  v.strictObject({ v: version, boot: text, ok: v.literal(true), reply: v.unknown(),
-    timing: v.exactOptional(v.pipe(v.array(v.number()), v.maxLength(258))),
-  }),
-  v.strictObject({ v: version, boot: text, ok: v.literal(false), error: v.picklist(DAEMON_ERRORS) }),
+  v.strictObject({ v: version, boot: text, ok: v.literal(true), reply: v.unknown(), timing }),
+  v.strictObject({ v: version, boot: text, ok: v.literal(false), error: v.picklist(DAEMON_ERRORS), timing }),
 ]);
 
 export const daemonHealth = v.strictObject({ ok: v.literal(true), boot: text, protocol: version });

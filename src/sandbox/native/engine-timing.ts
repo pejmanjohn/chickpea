@@ -1,3 +1,4 @@
+import { codexMethods, type CodexMethod } from './codex-methods.ts';
 import { clock, type engineTimingOrigin } from './engine-clock.ts';
 
 /** Private timing only. No free-form labels or attributes. */
@@ -11,6 +12,25 @@ const daemonPhases = [
   'codex_connection', 'codex_context', 'codex_sandbox', 'codex_warning', 'codex_turn', 'codex_protocol',
 ] as const;
 export type CodexFailure = Extract<typeof daemonPhases[number], `codex_${string}`>;
+// Append only, like daemonPhases. The method indices follow the pinned fixture.
+const codexReasons = [
+  'tool_output', 'usage', 'breakdown', 'count', 'cache_count', 'window', 'decision', 'moderation',
+  'presentation', 'display', 'catalog', 'sweep', 'running', 'erase', 'binary', 'spawn',
+  'process', 'write', 'shutdown', 'tool_call', 'proof', 'pending', 'timeout', 'rpc_id',
+  'rpc_error', 'result', 'version', 'thread_reply', 'sandbox', 'thread_id', 'started', 'start_reply',
+  'turn_id', 'permit_limit', 'permit', 'call_id', 'arguments', 'tool_lost', 'mixed', 'method',
+  'unknown', 'refused', 'envelope', 'params', 'info_thread', 'info_turn', 'error_event', 'warning',
+  'config', 'remote', 'announcement', 'thread', 'thread_turn', 'start_event', 'turn_start', 'done',
+  'completion', 'turn_error', 'answer', 'turn', 'metadata', 'batch', 'delta', 'delta_id',
+  'item', 'dynamic', 'answer_start', 'item_id', 'answer_done', 'item_type', 'unhandled', 'closed',
+  'child', 'stdin', 'stdout', 'eof', 'buffer', 'frame', 'model', 'restore_id',
+  'restore_duplicate', 'restore_file', 'run', 'catalog_update', 'retool', 'prepare', 'consumed', 'lost',
+  'claim', 'dispose', 'isolation', 'tool', 'thread_start', 'announced_id', 'json', 'receive',
+  'other',
+] as const;
+export type CodexReason = typeof codexReasons[number];
+const methods: (CodexMethod | 'other')[] = ['other', ...Object.keys(codexMethods) as CodexMethod[]];
+const FAILURE_TAG = 1000;
 const phases = [
   ...daemonPhases,
   'step_to_link', 'answer_to_flue', 'authorize_start', 'authorize_permit', 'authorize_result',
@@ -36,7 +56,8 @@ export interface EngineSpan {
   outcome: Outcome;
   count?: number;
   ageMs?: number;
-  reason?: 'fill_failed' | 'evicted' | 'proof_lost' | 'expired' | 'owner_drop' | 'prediction_lost' | 'gone';
+  reason?: 'fill_failed' | 'evicted' | 'proof_lost' | 'expired' | 'owner_drop' | 'prediction_lost' | 'gone' | CodexReason;
+  method?: CodexMethod | 'other';
   instance?: 'standard-1' | 'standard-2' | 'standard-4' | 'custom-4-2';
 }
 export interface TimingRefs { turnRef: string; launchRef: string }
@@ -88,6 +109,17 @@ export class EngineTiming {
     };
   }
 
+  codexFailure(phase: CodexFailure, reason: CodexReason, method?: CodexMethod | 'other') {
+    const at = this.now();
+    // Retain the failure even if a long sequence of tool calls filled the trace.
+    if (this.spans.length === LIMIT) { this.spans.pop(); this.dropped++; }
+    this.spans.push({ name: 'cli', phase, startMs: at, endMs: at, outcome: 'error', reason, ...(method && { method }) });
+  }
+
+  get hasCodexFailure() {
+    return this.spans.some(span => span.phase.startsWith('codex_') && span.outcome === 'error');
+  }
+
   sync<T>(name: EngineSpan['name'], phase: Phase, run: () => T, instance?: EngineSpan['instance']): T {
     const finish = this.start(name, phase, this.now(), instance);
     try {
@@ -121,9 +153,16 @@ export class EngineTiming {
   // A cumulative snapshot allows an erased launch to be replaced in the same daemon.
   // Only numbers cross the container boundary. The companion keeps the latest snapshot.
   snapshot(): number[] {
-    return [this.anchorMs ?? Date.now(), this.dropped, ...this.spans.flatMap(span => [
-      daemonPhases.findIndex(phase => phase === span.phase), span.startMs, span.endMs, outcomes.indexOf(span.outcome),
-    ])];
+    return [this.anchorMs ?? Date.now(), this.dropped, ...this.spans.flatMap(span => {
+      const index = daemonPhases.findIndex(phase => phase === span.phase);
+      // A tagged failure is always instantaneous and always an error. Use
+      // its two redundant slots for the site and optional method indices.
+      if (span.phase.startsWith('codex_') && span.reason) {
+        return [FAILURE_TAG + index, span.startMs, codexReasons.indexOf(span.reason as CodexReason),
+          span.method ? methods.indexOf(span.method) + 1 : 0];
+      }
+      return [index, span.startMs, span.endMs, outcomes.indexOf(span.outcome)];
+    })];
   }
 }
 
@@ -134,31 +173,45 @@ function emit(process: EngineTrace['process'], { turnRef, launchRef }: TimingRef
   } catch { /* Timing never gates a turn. */ }
 }
 
-export function emitDaemonTiming(refs: TimingRefs, data: number[]) {
-  const [anchor, dropped] = data;
-  if (anchor === undefined || dropped === undefined || !Number.isSafeInteger(dropped) || data.length > 2 + LIMIT * 4 ||
+function daemonSpans(data: number[]) {
+  if (data.length < 2 || (data.length - 2) % 4 || !Number.isSafeInteger(data[1]) || data.length > 2 + LIMIT * 4 ||
       data.some(n => !Number.isFinite(n) || n < 0)) return;
   const spans: EngineSpan[] = [];
   for (let i = 2; i < data.length; i += 4) {
-    const phase = daemonPhases[data[i]!];
-    const outcome = outcomes[data[i + 3]!];
+    const index = data[i]!;
     const startMs = data[i + 1]!;
-    const endMs = data[i + 2]!;
-    if (!phase || !outcome || endMs < startMs) return;
-    spans.push({ name: phase === 'listening' || phase === 'ca_trust' ? 'boot' : 'cli', phase, startMs, endMs, outcome });
+    const third = data[i + 2]!;
+    const fourth = data[i + 3]!;
+    if (index >= FAILURE_TAG) {
+      const phase = daemonPhases[index - FAILURE_TAG];
+      const reason = codexReasons[third];
+      const method = methods[fourth - 1];
+      if (!phase?.startsWith('codex_') || !reason || (fourth && !method)) return;
+      spans.push({ name: 'cli', phase, startMs, endMs: startMs, outcome: 'error', reason, ...(method && { method }) });
+      continue;
+    }
+    const phase = daemonPhases[index];
+    const outcome = outcomes[fourth];
+    if (!phase || !outcome || third < startMs) return;
+    spans.push({ name: phase === 'listening' || phase === 'ca_trust' ? 'boot' : 'cli', phase, startMs, endMs: third, outcome,
+      ...(phase.startsWith('codex_') && outcome === 'error' ? { reason: 'other' as const } : {}) });
   }
-  emit('daemon', refs, anchor, spans, dropped);
+  return spans;
+}
+
+export function emitDaemonTiming(refs: TimingRefs, data: number[]) {
+  const spans = daemonSpans(data);
+  if (spans) emit('daemon', refs, data[0]!, spans, data[1]!);
 }
 
 // Report a failed turn on the poll that observes it, even when the later
 // container teardown trace is unavailable. No CLI text crosses the boundary.
-export function emitCodexFailure({ turnRef, launchRef }: TimingRefs, data: number[]) {
-  for (let i = data.length - 4; i >= 2; i -= 4) {
-    const errorCode = daemonPhases[data[i]!];
-    if (errorCode?.startsWith('codex_') && outcomes[data[i + 3]!] === 'error') {
-      try { console.warn({ event: 'chickpea.codex.failure', turnRef, launchRef, errorCode }); }
-      catch { /* Timing never gates a turn. */ }
-      return;
-    }
-  }
+export function emitCodexFailure({ turnRef, launchRef }: TimingRefs, data: number[], previous?: number[]) {
+  const failure = (snapshot: number[]) => daemonSpans(snapshot)?.findLast(
+    span => span.phase.startsWith('codex_') && span.outcome === 'error');
+  const latest = failure(data);
+  if (!latest || previous && previous[0] === data[0] && failure(previous)?.startMs === latest.startMs) return;
+  const { phase: errorCode, reason, method } = latest;
+  try { console.warn({ event: 'chickpea.codex.failure', turnRef, launchRef, errorCode, reason, ...(method && { method }) }); }
+  catch { /* Timing never gates a turn. */ }
 }
