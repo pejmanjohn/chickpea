@@ -271,7 +271,7 @@ test('wire requests are pinned, pending is sealed, only start reveals the code a
 });
 
 test('one start reserves the slot before I/O, another session cannot drive it, a newer start supersedes it', async t => {
-  const { request, fake, begin, calls, actor, owner } = await fixture(t);
+  const { request, fake, begin, calls, actor, owner, advance } = await fixture(t);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   fake.code = async () => { entered.resolve(); await release.promise; return Response.json(device); };
@@ -292,11 +292,28 @@ test('one start reserves the slot before I/O, another session cannot drive it, a
   await request('DELETE', 409, { expectedVersion: a.version });
   await request('POST', 409, { ...start, expectedVersion: a.version });
   Object.assign(actor, original);
+  advance();
   const b = await begin(a.version);
   assert.notEqual(a.attempt, b.attempt);
   await request('POST', 409, poll(a));
   await request('POST', 409, { ...cancel(b), attempt: a.attempt });
   assert.deepEqual(await request('POST', 200, cancel(b)), empty);
+});
+
+test('twenty starts with the latest version send one code request until the first poll is due', async t => {
+  const { begin, request, calls, advance, fake } = await fixture(t);
+  const a = await begin();
+  for (let i = 1; i < 20; i++) {
+    await request('POST', 409, { ...start, expectedVersion: a.version });
+  }
+  assert.equal(calls.length, 1);
+  advance(a.intervalMs - 1);
+  await request('POST', 409, { ...start, expectedVersion: a.version });
+  assert.equal(calls.length, 1);
+  advance(1);
+  fake.poll = async () => new Response(null, { status: 403 });
+  await request('POST', 202, poll(a));
+  assert.notEqual((await begin(a.version)).attempt, a.attempt);
 });
 
 test('only one due poll wins and 403 and 404 wait the interval from receipt', async t => {
@@ -661,7 +678,7 @@ test('a status projection cannot forward extra RPC fields to the browser', async
 });
 
 test('a superseded code response cannot publish over the winning reservation', async t => {
-  const { request, begin, fake, row } = await fixture(t);
+  const { request, begin, fake, row, advance } = await fixture(t);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   fake.code = async () => { entered.resolve(); await release.promise; return Response.json(device); };
@@ -669,6 +686,8 @@ test('a superseded code response cannot publish over the winning reservation', a
   await Promise.race([entered.promise, late]);
   const current = await request('GET', 200);
   fake.code = async () => Response.json(device);
+  await request('POST', 409, { ...start, expectedVersion: current.version });
+  advance(5000);
   const winner = await begin(current.version);
   release.resolve();
   await late;
@@ -772,7 +791,8 @@ test('two outstanding starts at the same instant cannot publish each other’s d
   await Promise.race([firstEntered.promise, first]);
   const current = await request('GET', 200);
   fake.code = async () => { secondEntered.resolve(); await secondRelease.promise; return Response.json(device); };
-  const second = begin(current.version);
+  await request('DELETE', 200, { expectedVersion: current.version });
+  const second = begin();
   await Promise.race([secondEntered.promise, second]);
   firstRelease.resolve();
   await first;

@@ -45,6 +45,7 @@ export type CodexResult =
   | { exchange: true };
 
 export const deviceTimeout = 10_000;
+const attemptLifetime = 900_000;
 export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const conflict = { error: 'conflict' } as const;
 const unavailable = { error: 'unavailable' } as const;
@@ -167,8 +168,13 @@ export function codexConnection(
     if (request.kind === 'start') {
       if (current.version !== request.expectedVersion) return conflict;
       if (isQaTarget(env?.CHICKPEA_ENV_TARGET) && !selector) return unavailable;
+      if (pending) {
+        // Later polls advance nextPollAt, but must not extend the start limit.
+        const started = sealed?.createdAt ?? pending.deadline - attemptLifetime;
+        if (now < Math.min(started + pending.interval, pending.nextPollAt)) return conflict;
+      }
       const attempt = crypto.randomUUID();
-      const deadline = now + 900_000;
+      const deadline = now + attemptLifetime;
       deleteSeal();
       save({ ...control, pending: { attempt, baseG, deadline, interval: 5000, nextPollAt: deadline } });
       return { reservation: { installationId, attempt, baseG, deadline } };
