@@ -18,10 +18,31 @@ export function bindTurnPayerEnv(read: () => PlatformEnv | undefined) {
 export function boundPayerEnv() { return bindings?.(); }
 
 export function operatorPays(env = boundPayerEnv()) {
-  return env?.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED === 'on' &&
-    env.CHICKPEA_ENGINE_MEMBER_KEY_ID === undefined && isQaTarget(env.CHICKPEA_ENV_TARGET) &&
+  return env?.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED === 'on' && claimedOperator(env);
+}
+
+export function codexOperatorEnabled(env: PlatformEnv | undefined) {
+  return env?.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED === 'on' && claimedOperator(env);
+}
+
+function claimedOperator(env: PlatformEnv) {
+  return env.CHICKPEA_ENGINE_MEMBER_KEY_ID === undefined && isQaTarget(env.CHICKPEA_ENV_TARGET) &&
     typeof env.CHICKPEA_ENV_CLAIM_NONCE === 'string' && !!env.CHICKPEA_ENV_CLAIM_NONCE &&
     !deploymentServesManyInstallations(env);
+}
+
+// A standalone operator may pay only for an owner with no Codex records.
+// Even an unreadable or unfinished sign-in reserves that owner's choice.
+function codexAvailable(db: Store['db'], owner: string) {
+  // An installation-bound store keeps its existing enrollment and catalog checks.
+  if (engineEnv(db)) return true;
+  if (!codexOperatorEnabled(boundPayerEnv())) return false;
+  try {
+    return !db.get('SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)',
+      'engine_subscription.codex.' + owner, 'engine_subscription.codex-refresh.' + owner, 'engine_subscription.codex-pending.' + owner);
+  } catch {
+    return false;
+  }
 }
 
 function connected(db: Store['db'], owner: string) {
@@ -88,7 +109,7 @@ export function decodeFunding(db: Store['db'], row: Record<string, unknown>, com
       row.agent_kind !== 'user' || !knownEngine(row.engine_id) || !validPin(row.engine_id, modelPin) ||
       typeof row.owner_membership_id !== 'string' || !row.owner_membership_id.trim() ||
       row.owner_membership_id !== row.creator_membership_id ||
-      (row.engine_id === 'claude-code' && !connected(db, row.owner_membership_id)) ||
+      (row.engine_id === 'claude-code' ? !connected(db, row.owner_membership_id) : !codexAvailable(db, row.owner_membership_id)) ||
       !positive(row.agent_revision) || !positive(row.revision) || row.agent_revision > row.revision ||
       !positive(row.created_at) || !positive(row.updated_at) || row.updated_at < row.created_at) {
     return { kind: 'unavailable', comparison, ...(!comparison ? { creator: String(row.creator_membership_id ?? '') } : {}) };

@@ -10,6 +10,7 @@ import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
+import { codexOperatorEnabled } from './agent-funding-read.ts';
 import { readAgentFunding, type AgentFunding } from './agent-funding.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
@@ -154,6 +155,7 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
   const funding = earlyFunding ?? config.turnFunding(agentId);
   if (earlyFunding) config.loadEngineCatalog(agentId);
   if (funding.kind !== 'engine' || funding.ownerMembershipId !== actorMembershipId) return 'agent_changed';
+  if (funding.engine === 'codex' && !plan.installation && !codexOperatorEnabled(env)) return 'route_changed';
   const agent = config.getAgent(agentId);
   if (!isOccurrenceRef(request.turnJobId) && incarnation !== agent.credentialIncarnation) return 'agent_changed';
   const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),

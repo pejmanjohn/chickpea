@@ -550,6 +550,8 @@ for (const change of ['ordinary', 'codex', 'generic delete', 'disconnect on Code
   test('missing member funding stays unavailable until reconnect after ' + change, async t => {
     const f = await state(t);
     const { config, settings, identity } = f.stores;
+    // The intermediate Codex choice is available only with independent QA consent.
+    Object.assign(f.env, codexMode);
     f.db.run("UPDATE routine_runs SET status = 'failed' WHERE id = ?", f.subject.occurrenceId);
     const select = async (engine: 'ordinary' | 'codex' | 'claude-code') => {
       const result = await config.changeAgentFunding({
@@ -597,3 +599,63 @@ test('erase removes any remaining envelope even after an interrupted stop', asyn
   await r.progress(r.job, { kind: 'erase' });
   assert.ok(!r.grant()?.member);
 });
+
+const codexSwitch = 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED';
+const codexMode = { CHICKPEA_ENV_TARGET: operatorMode.CHICKPEA_ENV_TARGET,
+  CHICKPEA_ENV_CLAIM_NONCE: 'fixture', [codexSwitch]: 'on' };
+
+for (const [reason, override] of Object.entries({
+  absent: { [codexSwitch]: undefined }, invalid: { [codexSwitch]: 'yes' },
+  'Claude only': { ...operatorMode, [codexSwitch]: undefined }, production: { CHICKPEA_ENV_TARGET: 'production' },
+  unclaimed: { CHICKPEA_ENV_CLAIM_NONCE: '' }, hosted: { CHICKPEA_TENANCY: 'installation' },
+  selector: { CHICKPEA_ENGINE_MEMBER_KEY_ID: 'engine_fixture' },
+})) test('Codex funding is unavailable for ' + reason, async t => {
+  const f = await fixture(t, true, 'codex');
+  const env = { ...f.env, ...codexMode };
+  const { config } = f.stores;
+  bindTurnPayerEnv(() => env);
+  const initial = await config.getAgentFunding(f.agent.id, f.payer);
+  assert.equal(initial.kind, 'engine');
+  Object.assign(env, override);
+  assert.deepEqual(await config.getAgentFunding(f.agent.id, f.payer), { kind: 'unavailable', comparison: initial.comparison });
+  assert.equal(config.scheduleRoute(f.agent.id, f.payer), 'unavailable');
+  const reply = config.turnFunding(f.agent.id);
+  assert.ok(reply.kind === 'unavailable' && reply.creator === f.payer);
+  const check = () => checkEngineAuthority(f.stores, f.slack, env);
+  if (reason === 'hosted') assert.throws(check, { code: 'installation_context_missing' });
+  else assert.notEqual(check(), 'allowed');
+});
+
+test('Codex authority rechecks the actual invocation even with a funded store read', async t => {
+  const f = await fixture(t, true, 'codex');
+  const { authorizeEngineSource } = await import('../src/config/engine-source.ts');
+  const env = { ...f.env, ...codexMode };
+  bindTurnPayerEnv(() => env);
+  for (const request of [f.subject, f.slack]) {
+    assert.equal(authorizeEngineSource(f.stores, env, request), 'allowed');
+    assert.notEqual(authorizeEngineSource(f.stores, f.env, request), 'allowed');
+  }
+});
+
+for (const keys of [['codex'], ['codex-refresh'], ['codex-pending'], ['codex', 'codex-refresh']]) {
+  test('opaque Codex keys block only their owner: ' + keys.join(' and '), async t => {
+    const f = await fixture(t, true, 'codex');
+    const env = { ...f.env, ...codexMode };
+    bindTurnPayerEnv(() => env);
+    const { config, settings } = f.stores;
+    const { authorizeEngineSource } = await import('../src/config/engine-source.ts');
+    const put = (owner: string) => {
+      for (const key of keys) f.db.run(`INSERT INTO app_encrypted_credential_revisions
+        VALUES (?, '', '', 0, '', '', '', '', 0, 0)`, 'engine_subscription.' + key + '.' + owner);
+    };
+    t.mock.method(settings, 'getEncryptedCredentialRevision', () => assert.fail('decoded a Codex credential'));
+    put(f.payer + '_other');
+    assert.equal(config.turnFunding(f.agent.id).kind, 'engine');
+    assert.equal(authorizeEngineSource(f.stores, env, f.slack), 'allowed');
+    put(f.payer);
+    assert.equal(config.turnFunding(f.agent.id).kind, 'unavailable');
+    assert.equal((await config.getAgentFunding(f.agent.id, f.payer)).kind, 'unavailable');
+    assert.notEqual(authorizeEngineSource(f.stores, env, f.subject), 'allowed');
+    assert.notEqual(authorizeEngineSource(f.stores, env, f.slack), 'allowed');
+  });
+}

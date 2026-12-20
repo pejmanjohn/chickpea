@@ -6,6 +6,7 @@ import { QA_TARGETS } from '../../src/config/qa-targets.ts';
 
 export const operatorMode = {
   CHICKPEA_ENV_TARGET: QA_TARGETS[0], CHICKPEA_ENV_CLAIM_NONCE: 'fixture',
+  CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
   CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
 };
 

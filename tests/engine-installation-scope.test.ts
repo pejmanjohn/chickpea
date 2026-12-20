@@ -20,7 +20,7 @@ import { deploymentRoute, loadEngineCatalog, turnPayer } from '../src/slack/turn
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { EngineMemory } from './fixtures/engine-storage.ts';
-import { hostedPin, installHostedPin } from './fixtures/engine-binding.ts';
+import { operatorMode, hostedPin, installHostedPin } from './fixtures/engine-binding.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 
 const hooks = registerHooks({
@@ -478,7 +478,7 @@ test('standalone authority carries the stored installation without changing the 
   const { authorizeEngineSource } = await import('../src/config/engine-source.ts');
   const installationId = 'deployment_' + 'q'.repeat(32);
   f.stores.settings.setSetting('slack.gateway.deploymentIdentity.v1', JSON.stringify({ version: 1, deploymentId: installationId }));
-  const result = authorizeEngineSource(f.stores, f.env, f.slack, true);
+  const result = authorizeEngineSource(f.stores, { ...f.env, ...operatorMode }, f.slack, true);
   assert.deepEqual(result, { kind: 'installation', installationId });
   const r = setup(t);
   const host = engineHost(undefined, turn.turnJobId, { sandbox: { engineLink: r.link } });
