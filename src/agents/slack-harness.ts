@@ -487,9 +487,11 @@ export class SlackHarnessTurn {
     const pending = session?.pending;
     const renderPage = render && pending?.name === 'read_slack_file'
       ? async (id: string, pdf: Uint8Array, page: number, pages: number, signal?: AbortSignal) => {
+          const unrendered = (reason: 'pending' | 'expired') =>
+            void console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason });
           if (this.session?.pending !== pending || pending.callId !== id || pending.args.page !== page ||
-              pending.args.offset !== undefined || pending.args.view === true || pending.picture) return;
-          if (Date.now() >= link.job.expiresAt || signal?.aborted) return;
+              pending.args.offset !== undefined || pending.args.view === true || pending.picture) return unrendered('pending');
+          if (Date.now() >= link.job.expiresAt || signal?.aborted) return unrendered('expired');
           const jpeg = await bounded(render(pending.seq, pdf, page, pages), link.job.expiresAt, signal);
           if (this.session?.pending === pending && !pending.picture) return jpeg;
         } : undefined;

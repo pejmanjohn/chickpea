@@ -385,7 +385,8 @@ test('companion Stop interrupts a held page fetch before the serial queue advanc
   assert.ok(aborted);
 });
 
-test('the connection wrapper passes only the PDF member to the current read and no thinking argument', async () => {
+test('the connection wrapper passes only the PDF member to the current read and no thinking argument', async t => {
+  const logs = t.mock.method(console, 'info', () => {});
   const boot = randomUUID();
   const received: unknown[][] = [];
   const host = engineHost({
@@ -409,6 +410,9 @@ test('the connection wrapper passes only the PDF member to the current read and 
   assert.ok(link.renderPage);
   assert.equal(await link.renderPage(2, member, 2, 2), undefined);
   assert.deepEqual(await link.renderPage(2, member, 2, 2), jpeg);
+  assert.equal(await link.renderPage(2, jpeg, 2, 2), undefined);
+  assert.deepEqual(logs.mock.calls.map(({ arguments: [line] }) => line), [['refused', 'mismatch'], ['unsupported', 'host']]
+    .map(([outcome, reason]) => ({ event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason })));
   assert.deepEqual(received[2], [{ op: 'render', job: link.job, boot, seq: 2, page: 2, pages: 2, pdf }]);
   assert.equal((received[2]![0] as { pdf: Uint8Array }).pdf.buffer.byteLength, pdf.length);
   const stopping = link.exchange({ job: link.job, command: { kind: 'stop' } });

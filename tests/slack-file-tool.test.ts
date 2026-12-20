@@ -461,7 +461,7 @@ test('physical pages are opt-in, separate from offset, and can show a diagram on
   });
 });
 
-test('Slack Office copies, pending conversion, limits, wrong magic and picture capacity share the reader', async () => {
+test('Slack Office copies, pending conversion, limits, wrong magic and picture capacity share the reader', async t => {
   const files = {
     F0SLIDE001: { ...pdfRead('F0SLIDE001', 'board.pptx', ['', '']), representation: 'slack_pdf_conversion' as const },
     F0WAIT0001: failure('conversion_pending'),
@@ -485,11 +485,14 @@ test('Slack Office copies, pending conversion, limits, wrong magic and picture c
   await pageReader(files, async read => {
     assert.match(await read({ file: 'file:1', page: 2 }), /as many pictures as fit/);
   }, 'full');
+  const logs = t.mock.method(console, 'info', () => {});
   await pageReader(files, async read => {
     const text = JSON.parse(await read({ file: 'file:1', page: 2 }));
     assert.match(text.note, /no text layer/);
     assert.match(text.text, /Page 2 of 2/);
   }, 'text');
+  assert.deepEqual(logs.mock.calls.map(({ arguments: [line] }) => line),
+    [{ event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason: 'capability' }]);
 });
 
 test('a page inside a zip needs the exact PDF member and respects the inflation limit', async () => {

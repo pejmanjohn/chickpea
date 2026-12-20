@@ -60,6 +60,13 @@ export interface EngineHost {
   release(predicted?: PredictedRelease): Promise<boolean>;
 }
 
+const REFUSALS = new Set<string>(['capacity', 'busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit']);
+
+/** One content-free line per page view that ends without a picture on this side. */
+export function unrendered(outcome: 'unsupported' | 'refused', reason: string): undefined {
+  console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason });
+}
+
 export function engineHost(
   env: Record<string, unknown> | undefined,
   turnJobId: string,
@@ -237,9 +244,9 @@ function createHost(
       let pageBoot: string | undefined;
       async function renderPage(seq: number, pdf: Uint8Array, page: number, pages: number) {
         const boot = pageBoot;
-        if (!boot || !pagePdf(pdf)) return;
+        if (!boot || !pagePdf(pdf)) return unrendered('unsupported', 'host');
         const { pageJpeg } = await import('./pdf-page.ts');
-        if (!maxImageBytes || releasing || pageBoot !== boot || opened.at(-1) !== job.submissionId) return;
+        if (!maxImageBytes || releasing || pageBoot !== boot || opened.at(-1) !== job.submissionId) return unrendered('unsupported', 'host');
         // A stored ZIP member may be a view onto the entire archive.
         const body = pdf.byteLength === pdf.buffer.byteLength ? pdf : Uint8Array.from(pdf);
         // Bypass reconnect. A lost reply must not deliver the document twice.
@@ -247,6 +254,7 @@ function createHost(
           ...(early && consumer ? { consumer } : {}) }, true);
         if (result?.ok && result.pageBoot === boot && pageBoot === boot && result.seq === seq &&
             !releasing && opened.at(-1) === job.submissionId && pageJpeg(result.jpeg)) return result.jpeg;
+        unrendered('refused', result?.ok === false && REFUSALS.has(result.reason) ? result.reason : result ? 'mismatch' : 'error');
       }
       let followUp = false;
       return {

@@ -58,7 +58,10 @@ export async function viewSlackPage(
   page: number, callId: string, signal?: AbortSignal,
 ) {
   const render = currentPictureReceiver()?.renderPage;
-  if (!render) return unavailable;
+  if (!render) {
+    console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason: 'capability' });
+    return unavailable;
+  }
   let read: GatewayAttachmentRead;
   try {
     read = await readForAnalysis(await options.client(), fileId, MAX_SLACK_ATTACHMENT_BYTES, signal);

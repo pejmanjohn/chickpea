@@ -1171,7 +1171,8 @@ test('only the pending read gets a picture, once, and a replacement can read it 
   await turn.close();
 }));
 
-test('a physical page stays with its pending read and its replay charge survives a relaunch', () => withConversation(async () => {
+test('a physical page stays with its pending read and its replay charge survives a relaunch', t => withConversation(async () => {
+  const logs = t.mock.method(console, 'info', () => {});
   const args = { file: 'file:1', page: 2 };
   const page = { ...fileRead, args };
   const receipt = 'map.pdf, page 2 of 3 (JPEG) is attached to this result.';
@@ -1191,6 +1192,8 @@ test('a physical page stays with its pending read and its replay charge survives
   assert.equal(await receiver.renderPage('other', data, 2, 3), undefined);
   assert.equal(await receiver.renderPage('call', data, 1, 3), undefined);
   assert.equal(await receiver.renderPage('call', data, 2, 3), data);
+  assert.deepEqual(logs.mock.calls.map(({ arguments: [line] }) => line), Array(2).fill(
+    { event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason: 'pending' }));
   const jpeg = { mediaType: 'image/jpeg' as const, bytes: 'a'.repeat(680000) };
   assert.equal(receiver.attach('call', jpeg, receipt), 'attached');
   const first = [...pictureMessages, fauxAssistantMessage(fauxToolCall(page.name, args, { id: 'call' }), { stopReason: 'toolUse' }),
