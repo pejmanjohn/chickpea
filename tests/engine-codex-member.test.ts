@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { bindTurnPayerEnv } from '../src/config/agent-funding-read.ts';
+import { bindTurnPayerEnv, codexAvailable } from '../src/config/agent-funding-read.ts';
+import { checkEngineAuthority } from '../src/config/engine-authority.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { authorizeEgress } from '../src/sandbox/native/engine-grant.ts';
+import { codexOperatorMode } from './fixtures/engine-binding.ts';
 import { authorizeEngineSource, rejectEngineCredential } from '../src/config/engine-source.ts';
 import { codexConnection, digest } from '../src/config/codex-connection.ts';
 import { CODEX_STATE_PREFIX, codexKeys } from '../src/config/engine-credential-keys.ts';
@@ -39,8 +43,9 @@ async function runtime(t: TestContext, source?: Pair) {
     return new Response('data: ' + JSON.stringify({ type: 'response.completed', response: { id: 'resp', status: 'completed',
       usage: { input_tokens: 12, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, total_tokens: 15 } } }) + '\n\n');
   } });
+  const transport = { engineEgress: r.egress };
   const env = {
-    ENGINE: { idFromString: String, get: () => ({ engineEgress: r.egress }) },
+    ENGINE: { idFromString: String, get: () => transport },
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(r.deps.until),
     CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: companion.CHICKPEA_CREDENTIAL_KEY_CURRENT_ID,
     get CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE() {
@@ -81,7 +86,7 @@ async function runtime(t: TestContext, source?: Pair) {
     assert.equal(seen.operator, 0);
     assert.ok(seen.valid);
   });
-  return { ...r, env, member, seen, request, claim, permit, launch, ref, job };
+  return { ...r, env, transport, member, seen, request, claim, permit, launch, ref, job };
 }
 
 test('Codex uses one synced member spend each for reply, tool and replacement summary', async t => {
@@ -562,4 +567,128 @@ test('a usage limit on a model 401 keeps the connection', async t => {
   assert.equal(await r.request(), 401);
   assert.equal(await r.finish(), 0);
   assert.equal(f.funding(), 'engine');
+});
+
+for (const change of ['dropped', 'replaced']) test('a seal ' + change + ' during spend sync cannot leave the object', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  const replacement = await pair(r.ref.ownerMembershipId);
+  const sync = r.storage.sync.bind(r.storage);
+  r.storage.sync = async () => {
+    await sync();
+    const grant = r.grant()!;
+    if (grant.spent !== 1 || !grant.member) return;
+    if (change === 'dropped') {
+      grant.listRejected = rejectionId(grant.member);
+      delete grant.member;
+    } else {
+      grant.member.envelope = replacement.member.envelope;
+    }
+  };
+  let returned: boolean | undefined;
+  r.transport.engineEgress = async call => {
+    const result = await r.egress(call);
+    if (call.op === 'spend') returned = result.allow;
+    return result;
+  };
+  const status = await r.request();
+  assert.equal(r.grant()?.spent, 1);
+  assert.equal(returned, false);
+  assert.deepEqual([status, r.seen.opens, r.seen.sends], [520, 0, []]);
+});
+
+for (const field of ['owner', 'deployment', 'sequence']) test('a spend reply cannot change the checked ' + field, async t => {
+  const r = await runtime(t);
+  await r.launch();
+  r.transport.engineEgress = async call => {
+    const result = await r.egress(call);
+    if (call.op === 'spend' && result.allow && result.member) {
+      // Leave the outer reply coordinates intact. Only the nested seal or sequence disagrees.
+      if (field === 'owner') result.member.scope.membershipId = 'other';
+      if (field === 'deployment') result.member.scope.installationId = 'other';
+      if (field === 'sequence') result.seq++;
+    }
+    return result;
+  };
+  assert.equal(await r.request(), 520);
+  assert.equal(r.grant()?.spent, 1);
+  assert.equal(r.seen.opens, 0);
+  assert.deepEqual(r.seen.sends, []);
+});
+
+test('a list reservation closes at exactly fifteen seconds on the object clock', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  const { member, placeholder, deploymentId, permittedSeq } = r.grant()!;
+  r.clock.now = member!.authorizedAt + 15_000;
+  const result = await r.egress({ op: 'models', placeholder, deploymentId: deploymentId!, seq: permittedSeq, acceptsCodexMember: true });
+  assert.ok(!result.allow);
+  assert.equal(r.grant()?.modelsRead, undefined);
+});
+
+test('a scoped deployment cannot fund Codex even with a matching member selector and pair', async t => {
+  const f = await state(t);
+  const env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, f.p.member.scope);
+  assert.equal(codexAvailable(f.db, f.payer, f.env), true);
+  assert.equal(codexAvailable(f.db, f.payer, env), false);
+});
+
+test('authority refuses a funded installation plan before consulting standalone Codex bindings', async t => {
+  const f = await state(t);
+  const env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, f.p.member.scope);
+  const view = f.stores.turnJobs.runnerView(f.slack.turnJobId);
+  view.job!.runtimePlan!.installation = { version: 1, installationId: f.p.member.scope.installationId };
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  const funding = f.stores.config.turnFunding(f.agent.id);
+  assert.equal(funding.kind, 'engine');
+  const read = t.mock.method(f.stores.config, 'turnFunding', () => funding);
+  let selectors = 0;
+  const scoped = new Proxy(env, { get(target, name, receiver) {
+    if (name === 'CHICKPEA_ENGINE_MEMBER_KEY_ID') selectors++;
+    return Reflect.get(target, name, receiver);
+  } });
+  assert.equal(checkEngineAuthority(f.stores, f.slack, scoped, () => true), 'route_changed');
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(selectors, 0);
+});
+
+test('an injected installation grant cannot authorize Codex egress', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  const grant = r.grant()!;
+  const call = { op: 'check' as const, placeholder: grant.placeholder, acceptsCodexMember: true as const };
+  assert.ok(authorizeEgress(grant, call).allow);
+  const installationId = r.member.scope.installationId;
+  assert.ok(!authorizeEgress({ ...grant, installationId }, { ...call, installationId }).allow);
+});
+
+test('main refuses a different envelope key before asking the companion to admit it', async t => {
+  const r = await runtime(t);
+  const peer = { async codexMemberReady() { return true; }, async engineLink() { return { ok: true, member: true }; } };
+  const ready = t.mock.method(peer, 'codexMemberReady');
+  const hop = t.mock.method(peer, 'engineLink');
+  const link = connectEngine({ ...memberMode, ENGINE: { idFromName: String, get: () => peer },
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: r.ref.agentId, engine: 'codex', ownerMembershipId: r.ref.ownerMembershipId }]),
+  }, engineSandboxId(turn.turnJobId));
+  const wrong = structuredClone(r.member);
+  wrong.envelope.keyId = 'engine_other';
+  assert.ok(!(await link.engineLink(r.claim(wrong))).ok);
+  assert.equal(ready.mock.callCount(), 0);
+  assert.equal(hop.mock.callCount(), 0);
+  assert.ok((await link.engineLink(r.claim())).ok);
+});
+
+test('main ignores a list refusal returned by an operator companion', async t => {
+  const r = await runtime(t);
+  const rejected = t.mock.fn(async () => ({ ok: true }));
+  const link = connectEngine({ ...codexOperatorMode, TAG_STATE: { getByName: () => ({ engineRejected: rejected }) },
+    ENGINE: { idFromName: String, get: () => ({
+      async engineLink() { return { ok: true, codexOperator: true, listRejected: rejectionId(r.member) }; },
+    }) },
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: r.ref.agentId, engine: 'codex', ownerMembershipId: r.ref.ownerMembershipId }]),
+  }, engineSandboxId(turn.turnJobId));
+  const { member: _, ...claim } = r.claim();
+  const result = await link.engineLink(claim);
+  assert.ok(result.ok && result.listRejected);
+  assert.equal(rejected.mock.callCount(), 0);
 });
