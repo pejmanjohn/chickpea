@@ -692,3 +692,26 @@ test('main ignores a list refusal returned by an operator companion', async t =>
   assert.ok(result.ok && result.listRejected);
   assert.equal(rejected.mock.callCount(), 0);
 });
+
+for (const list of [false, true]) test('a valid checksum cannot hide a sealed expiry mismatch at ' + (list ? 'list' : 'spend'), async t => {
+  const f = await state(t);
+  const status = () => {
+    const result = codexConnection(f.db, f.stores, f.env, { kind: 'status', actor: f.actor });
+    assert.ok('status' in result);
+    return result.status.state;
+  };
+  const { contextId: generation, revision, envelope } = f.p.member;
+  const expiresAt = f.p.member.expiresAt + 60_000;
+  const accessProof = digest(expiresAt, envelope.nonce, envelope.ciphertext);
+  f.stores.settings.setSetting(CODEX_STATE_PREFIX + f.payer,
+    JSON.stringify({ version: 1, active: { generation, revision, expiresAt, accessProof } }));
+  assert.deepEqual([status(), f.funding()], ['connected', 'engine']);
+  const r = await sessionFor(t, f);
+  assert.equal(await r.request(list), 520);
+  assert.deepEqual([r.grant()?.spent, r.seen.opens, r.seen.sends], [list ? 0 : 1, 1, []]);
+  assert.equal(await r.finish(), 1);
+  for (const key of codexKeys(f.payer)) assert.ok(!f.stores.settings.getEncryptedCredentialRevision(key));
+  assert.deepEqual([status(), f.funding()], ['disconnected', 'unavailable']);
+  assert.equal(f.check(), 'agent_changed');
+  assert.deepEqual(r.seen.sends, []);
+});

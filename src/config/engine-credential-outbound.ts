@@ -36,9 +36,9 @@ export async function openCodexForOutboundOnly(ring: CredentialKeyring, member: 
       !Number.isSafeInteger(sealed) || String(sealed) !== fields.expiresAt || sealed > claims.exp * 1000) {
     throw new Error('invalid_engine_credential');
   }
-  if (sealed <= Date.now() || expiresAt <= Date.now()) throw new ExpiredCodexCredential();
-  if (sealed !== expiresAt) throw new Error('invalid_engine_credential');
+  // A valid seal that contradicts its mirror cannot be used on a later permit either.
+  if (sealed !== expiresAt || sealed <= Date.now()) throw new RejectedCodexExpiry();
   return credential;
 }
 
-export class ExpiredCodexCredential extends Error {}
+export class RejectedCodexExpiry extends Error {}

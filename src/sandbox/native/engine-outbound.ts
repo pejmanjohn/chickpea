@@ -3,7 +3,7 @@ import * as v from 'valibot';
 import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
 import { CLAUDE_CREDENTIAL_PREFIX, engineKeyring } from '../../config/engine-credential.ts';
 import { codexMemberRing } from './codex-member.ts';
-import { ExpiredCodexCredential, openCodexForOutboundOnly, openEngineCredentialForOutboundOnly } from '../../config/engine-credential-outbound.ts';
+import { RejectedCodexExpiry, openCodexForOutboundOnly, openEngineCredentialForOutboundOnly } from '../../config/engine-credential-outbound.ts';
 import { listSeal, rejectionId } from './engine-rejection.ts';
 
 import { containerRef, EngineTiming, validRefs, type TimingRefs } from './engine-timing.ts';
@@ -600,7 +600,7 @@ async function codexCredential(env: OutboundEnv, member?: Arrival['member']) {
 
 function checkCodexWindow(env: OutboundEnv, signal: AbortSignal, member?: Arrival['member']) {
   const now = Date.now();
-  if (member && 'expiresAt' in member && now >= member.expiresAt) throw new ExpiredCodexCredential();
+  if (member && 'expiresAt' in member && now >= member.expiresAt) throw new RejectedCodexExpiry();
   if (signal.aborted || now >= engineUntil(env.CHICKPEA_ENGINE_UNTIL) ||
       member && (now < member.authorizedAt - 1000 || now >= member.authorizedAt + 15000)) throw new Error('Grant ended.');
 }
@@ -698,7 +698,7 @@ async function answer(
       checkCodexWindow(env, request.signal, reserved.member);
       return await codexModels(checked, env, deps, reserved, reject);
     } catch (error) {
-      if (error instanceof ExpiredCodexCredential) await reject();
+      if (error instanceof RejectedCodexExpiry) await reject();
       throw error;
     }
   }
@@ -748,7 +748,7 @@ async function answer(
   });
   const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, spend.member), response => !response.ok)
     .catch(async error => {
-      if (error instanceof ExpiredCodexCredential && personal && spend.member) await rejectedReport(spend.member);
+      if (error instanceof RejectedCodexExpiry && personal && spend.member) await rejectedReport(spend.member);
       else await interrupted();
       throw error;
     });
