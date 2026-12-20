@@ -15,7 +15,7 @@ import { SlackHarnessTurn, type SlackSubmission } from '../src/agents/slack-harn
 import { commandDigests, submissionDigests } from '../src/agents/submission-digest.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { ENGINE_TURN_MAX_MS } from '../src/sandbox/native/daemon-protocol.ts';
-import { operatorMode } from './fixtures/engine-binding.ts';
+import { codexOperatorMode, operatorMode } from './fixtures/engine-binding.ts';
 import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { splitThinkingBudget, joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
@@ -559,7 +559,8 @@ test('a Codex claim without the daemon picture limit says the page was withheld,
     const job = l.job('codex-direct');
     const ref = { ...job.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
     const first = { ...job.first, harness: 'codex', model: 'openai/gpt-5.5' };
-    const rpc = l.engine(job.ref);
+    l.engine(job.ref);
+    const rpc = connectEngine(l.env, job.ref);
     const { state } = l.fixtures.get(job.ref)!.container;
     state.render = async () => undefined;
     state.codexImages = codexImages;
@@ -2193,7 +2194,8 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of en
     assert.ok((await l.engine(ref).engineLink(prepare)).ok);
     await l.settle();
     const member = funding === 'member' ? { ...sealed, scope, authorizedAt: Date.now() } : undefined;
-    const rpc = () => connectEngine({ CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES,
+    const rpc = () => connectEngine({ ...(engine === 'codex' ? codexOperatorMode : {}),
+      CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES,
       ENGINE: { idFromName: id, get: () => l.engine(ref) } }, ref);
     const host = engineHost(undefined, prepare.turn.turnJobId, { sandbox: { engineLink: call => rpc().engineLink(call) } });
     assert.ok(host.authorizeSource!(member));

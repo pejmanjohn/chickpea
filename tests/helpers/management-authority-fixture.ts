@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { CHICKPEA_AGENT_ID } from '../../src/config/agent-id.ts';
+import { SqliteSettingsStore } from '../../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../../src/config/store.ts';
 import type { CustomAgentConfig } from '../../src/config/types.ts';
 import { SqliteIdentityStore } from '../../src/identity/store.ts';
@@ -81,6 +82,8 @@ export async function authorityFixture(
     authenticationSurface: 'better_auth',
     reasonCode: 'authority_gaps_test',
   });
+  // Install the credential inventory that funded schedules consult.
+  new SqliteSettingsStore(statePath).close();
   const config = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
   const routines = new SqliteRoutineStore(statePath, () => NOW);
   const work = new SqliteWorkStore(statePath);
