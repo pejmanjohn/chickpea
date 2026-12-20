@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
-import { init, instrument, useTool, type AgentInstanceHandle, type FlueExecutionInterceptor } from '@flue/runtime';
+import { init, instrument, type AgentInstanceHandle, type FlueExecutionInterceptor } from '@flue/runtime';
 import { start, sqlite } from '@flue/runtime/node';
-import * as v from 'valibot';
 import { ChickpeaRoutineExecution } from '../src/agents/routine-execution.ts';
 import { engineRunPlanOptions } from '../src/agents/engine-route.ts';
 import { activateBundledModelCatalog, resetModelCatalogActivationForTests, resolveActiveCatalogRoute } from '../src/model-catalog/catalog.ts';
@@ -36,17 +35,18 @@ const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
 const cases = [
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
-  'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
+  'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
+  'edited before claim', 'edited before claim Codex', 'unrelated edit',
   'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'long Claude', 'long Codex', 'deadline',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
   'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
-  'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor', 'suspended at prepare',
+  'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor', 'edited at prepare',
 ] as const;
 
 for (const scenario of cases) {
   test('scheduled engine - ' + scenario, async t => withLane(async lane => {
-    const direct = scenario === 'direct Codex' || scenario === 'long Codex' || scenario.startsWith('archived DM');
+    const direct = scenario.endsWith('Codex') || scenario.startsWith('archived DM');
     const looking = scenario === 'guard and ordinary' || scenario === 'Codex look';
     const engine = direct || scenario === 'Codex look' ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
@@ -126,8 +126,8 @@ for (const scenario of cases) {
         async routinesExecute(request: RoutineRpcRequest) {
           events.push(request.kind);
           if (hosted && request.kind === 'engine_prepare') activateBundledModelCatalog();
-          if (scenario === 'suspended at prepare' && request.kind === 'engine_prepare') {
-            state.config.suspendAgentFunding(AGENT, 'other_member');
+          if (scenario === 'edited at prepare' && request.kind === 'engine_prepare') {
+            change();
           }
           if (scenario === 'old state') return { ok: true, value: undefined };
           if (request.kind === 'engine_execution') return { ok: true, value: executionReply(state.routines, scenario === 'old lookup'
@@ -230,6 +230,10 @@ for (const scenario of cases) {
       assert.equal(runs.length, 1);
       return runs[0]!.id;
     };
+    if (scenario.startsWith('edited before claim')) {
+      await config.updateAgent(AGENT, { instructions: 'Use metric units.' }, undefined,
+        { kind: 'member', membershipId: lane.member.membership.id });
+    }
     if (scenario === 'manual') {
       const result = await executeSlackScheduleCommand({
         kind: 'run', actionKey: 'fixture', itemId: 'run', actorUserId: OWNER, actorMembershipId: payer,
@@ -251,26 +255,8 @@ for (const scenario of cases) {
     });
     const original = state.config.getAgent(AGENT);
     const change = () => state.config.updateAgent(AGENT, { description: 'Counts items' }, original.revision,
-      { kind: 'creator', membershipId: payer });
-    // Configuration writes are message-only. Exercise the matching receipt path without adding a production tool.
-    function Agent(input: { id: string }) {
-      if (scenario === 'own edit') useTool({
-        name: 'apply_workspace_changes', description: 'Fixture', input: v.strictObject({}), output: v.string(),
-        run() {
-          const changed = change();
-          t.mock.method(state.management, 'getRequest', (id: string) => id === 'edit' && ({
-            actorMembershipId: payer, status: 'completed', operations: [
-              { kind: 'update_agent', agentId: AGENT, itemId: 'a', expectedRevision: original.revision },
-            ], result: { outcomes: [{ itemId: 'a', disposition: 'applied',
-              changed: [{ kind: 'agent', id: AGENT, revision: changed.revision }] }] },
-          }));
-          return { output: JSON.stringify({ ok: true, result: { operationId: 'edit' } }) };
-        },
-      });
-      return ChickpeaRoutineExecution(input);
-    }
-    Object.assign(Agent, ChickpeaRoutineExecution);
-    const runtime = await start({ agents: [Agent], providers: [], db: sqlite() });
+      { kind: 'member', membershipId: lane.member.membership.id });
+    const runtime = await start({ agents: [ChickpeaRoutineExecution], providers: [], db: sqlite() });
     let handle: AgentInstanceHandle;
     const tool: FlueExecutionInterceptor = async (op, _context, next) => {
       if (op.type === 'tool' && op.toolName === 'inspect_memory') {
@@ -295,8 +281,7 @@ for (const scenario of cases) {
     if (looking) openPicturePage(t, () => viewport);
     seen.mode = looking ? 'picture-script' : 'script';
     seen.limit = scenario === 'plan refusal';
-    const before = scenario === 'own edit' ? [{ name: 'apply_workspace_changes', args: {} }]
-      : looking ? [look]
+    const before = looking ? [look]
       : scenario.startsWith('long ') ? Array.from({ length: 34 }, () => inspect)
       : scenario === 'memory replacement' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 1, body: '42' } }]
       : scenario === 'memory save' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 0, body: '42' } }]
@@ -314,7 +299,7 @@ for (const scenario of cases) {
       async dispatch(req) {
         events.push('dispatch');
         if (hosted) activateBundledModelCatalog();
-        handle = init(Agent, { id: run().flueAgentEnvelope!.instanceId });
+        handle = init(ChickpeaRoutineExecution, { id: run().flueAgentEnvelope!.instanceId });
         const copy = structuredClone(req) as typeof req & {
           message: { body: string; attributes: Record<string, string>; tagName?: string };
           initialData: { requestedModel: string };
@@ -366,7 +351,7 @@ for (const scenario of cases) {
         assert.ok(!events.includes('dispatch'));
         return;
       }
-      if (scenario === 'old Agent' || scenario === 'old state' || scenario === 'suspended at prepare') {
+      if (scenario === 'old Agent' || scenario === 'old state') {
         assert.ok(events.includes(scenario === 'old Agent' ? 'capability' : 'engine_prepare'));
         assert.ok(!events.includes('dispatch'));
         assert.equal(seen.spends, 0);
@@ -394,7 +379,7 @@ for (const scenario of cases) {
         assert.equal(posts().length, 0);
         return;
       }
-      if (scenario === 'unrelated edit' || scenario === 'plain text' || scenario === 'edited during close') {
+      if (scenario === 'plain text') {
         assert.equal(seen.spends, 1);
         assert.equal(run().status, 'failed');
         assert.doesNotMatch(JSON.stringify(posts()), /Never deliver|total is 42/);
@@ -431,7 +416,9 @@ for (const scenario of cases) {
         assert.match(JSON.stringify(posts()), /The total is 42/);
       }
       if (scenario === 'memory save') assert.equal(state.memory.getAgentMemory(AGENT).body, '42');
-      if (scenario === 'own edit') assert.deepEqual(checks.at(-1)?.editOperationIds, ['edit']);
+      if (scenario.startsWith('edited before claim')) {
+        assert.match(JSON.stringify(run().flueAgentEnvelope?.initialData), /Use metric units/);
+      }
       if (scenario === 'channel') {
         const report = seen.launches[0]!.report();
         assert.match(report.stdin, /<signal type="schedule".*\n.*unattended/s);

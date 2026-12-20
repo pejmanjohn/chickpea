@@ -1429,27 +1429,81 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           }
         });
 
-        await t.test('the connection is withdrawn between the tool call and the next step: the turn fails closed with no further model step', async () => {
-          pi.requests.length = 0;
-          resolutions = 0;
-          orders.answers.push('never read by the engine');
-          orders.during = async () => {
-            const { config } = lane.stores;
-            const account = (await config.listConnectionAccounts(TEAM)).find(({ id }) => id === MCP_ACCOUNT)!;
-            await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
-          };
-          const turn = await say({ user: OWNER, text: 'Recheck order 43.' });
-          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-          assert.deepEqual(turn.link, ['claim', 'permit', 'stop', 'erase', 'release'],
-            'the tool result never reached the engine and no second request was permitted');
-          assert.deepEqual([resolutions, pi.requests], [0, []]);
-          assert.equal(turn.reports.length, 1);
-          assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.step_refused', refusal: 'connection_changed' }]);
-          assert.deepEqual(turn.replyRows.map(({ outcome, id }) => [outcome, id]),
-            [['completed', turn.reports[0]!.responseId], ['error', null]]);
-          assert.equal(standIn.grant(), undefined);
-          assert.ok(!existsSync(join(turn.launches[0]!.report().env.HOME!)), 'the launch home is erased');
-        });
+        const teammate = { kind: 'member' as const, membershipId: lane.member.membership.id };
+        const fundedEngines = [['claude-code', AGENT_MODEL], ['codex', 'openai/gpt-6.1-terra']] as const;
+        const ordersAccount = async () => (await lane.stores.config.listConnectionAccounts(TEAM)).find(a => a.id === MCP_ACCOUNT)!;
+        const { testAdminAuthority, testAdminHeaders } = await import('./helpers/admin-auth.ts');
+        const { createAdminRoutes } = await import('../src/admin/routes.ts');
+        const admin = createAdminRoutes({ store: lane.stores.config, memory: lane.stores.memory,
+          ...testAdminAuthority('fixture', undefined, undefined, {
+            membershipId: teammate.membershipId, userId: lane.member.user.id, role: 'admin',
+            organizationId: lane.member.membership.organizationId, authenticatorKind: 'test_slack_session',
+            credentialId: 'fixture', correlationId: 'request', machine: false,
+          }) });
+        const remember = async (body: string, stale = false) => {
+          const current = await lane.stores.memory.getAgentMemory(AGENT);
+          const response = await admin.request('http://localhost/admin/api/agents/' + AGENT + '/memory', {
+            method: 'PUT', headers: testAdminHeaders('fixture', { 'content-type': 'application/json' }),
+            body: JSON.stringify({ body, expectedRevision: current.revision - Number(stale) }),
+          });
+          assert.equal(response.status, stale ? 409 : 200);
+        };
+        for (const [engine, pin] of fundedEngines) {
+          for (const change of ['memory save', 'Admin forget', 'instructions', 'grant withdrawal']) {
+            await t.test(engine + ' keeps its plan through ' + change + ' and refreshes next turn', async () => {
+              const { config } = lane.stores;
+              const agent = await config.getAgent(AGENT);
+              const account = await ordersAccount();
+              const memory = await lane.stores.memory.getAgentMemory(AGENT);
+              const marker = 'Sort receipts by parcel number.';
+              laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', engine);
+              await enroll(config, AGENT, pin, engine);
+              pi.requests.length = resolutions = 0;
+              forbidCredential = true;
+              orders.answers.push('arrived');
+              orders.during = async () => {
+                if (change === 'instructions') await config.updateAgent(AGENT, { instructions: marker }, undefined, teammate);
+                else if (change === 'grant withdrawal') {
+                  await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, teammate);
+                } else await remember(change === 'Admin forget' ? '' : marker);
+              };
+              try {
+                const first = await say({ user: OWNER, text: 'Recheck order 43.', mode: engine === 'codex' ? 'tool' : 'answer' });
+                assert.equal(orders.during, undefined);
+                assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, engine === 'codex' ? 'OK' : 'Order 43: arrived']]);
+                assert.equal(first.replyRows.length, 2);
+                const next = await say({ user: OWNER, text: 'Check the latest instructions.', mode: engine === 'codex' ? 'answer' : 'plain-text' });
+                assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, next.root, 'OK']]);
+                const prompts = [first, next].map(turn => {
+                  assert.equal(turn.turnRow.credential, null);
+                  assert.equal(turn.launches.length, 1);
+                  assert.ok(turn.replyRows.every(r => r.provider === engine && r.outcome === 'completed'));
+                  const launch = turn.launches[0]!;
+                  if (engine === 'codex') return JSON.stringify(launch.frames());
+                  const { stdin, systemPrompt, listed, env } = launch.report();
+                  assert.ok(!existsSync(join(env.HOME!)), 'the launch home is erased');
+                  return JSON.stringify([stdin, systemPrompt, listed]);
+                });
+                const needle = change === 'Admin forget' ? memory.body : change === 'grant withdrawal' ? READ : marker;
+                assert.deepEqual(prompts.map(text => text.includes(needle)),
+                  needle === marker ? [false, true] : [true, false]);
+                assert.deepEqual([resolutions, pi.requests], [0, []]);
+                assert.equal(standIn.grant(), undefined);
+              } finally {
+                forbidCredential = false;
+                orders.during = undefined;
+                orders.answers.length = 0;
+                if (change === 'instructions') await config.updateAgent(AGENT, { instructions: agent.instructions }, undefined, 'system');
+                if (change === 'grant withdrawal') await config.putConnectionAccount(account, (await ordersAccount()).revision, 'system');
+                if (change === 'memory save' || change === 'Admin forget') await remember(memory.body);
+              }
+            });
+          }
+        }
+        setVariable(true);
+        await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+        const withdrawn = await ordersAccount();
+        await lane.stores.config.putConnectionAccount({ ...withdrawn, lifecycle: 'revoked' }, withdrawn.revision, 'system');
 
         function observePictures(t: TestContext) {
           const logs: string[] = [];
@@ -2395,7 +2449,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           }
         });
 
-        await t.test('another member editing during a successful write ends the subscription turn', async () => {
+        await t.test('another member editing during a successful self change leaves the reply intact', async () => {
           const before = await currentAgent();
           const seen = standIn.seen;
           let edited = false;
@@ -2406,20 +2460,93 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               { kind: 'member', membershipId: lane.member.membership.id });
           };
           try {
-            seen.script = { calls: [authoring, apply(before.revision, { instructions })], reply: 'Unreachable.' };
+            seen.script = { calls: [authoring, apply(before.revision, { instructions })], reply: 'Updated.' };
             const turn = await say({ user: OWNER, text: 'Prefer metric units in your instructions.', mode: 'script' });
             assert.ok(edited);
-            assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
-            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-            assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.step_refused', refusal: 'agent_changed' }]);
-            assert.equal(turn.reports.length, 2);
+            assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Updated.']]);
+            assert.deepEqual(turn.engineEvents, []);
+            assert.equal(turn.reports.length, 3);
             assert.deepEqual([resolutions, pi.requests], [0, []]);
           } finally {
             seen.interrupt = undefined;
             await config.updateAgent(AGENT, { instructions: before.instructions }, undefined, owner);
-            await enroll(config, AGENT, AGENT_MODEL);
           }
         });
+
+        for (const [engine, pin] of fundedEngines) {
+          await t.test(engine + ' answers only its creator after each teammate edit without rewriting funding', async () => {
+            laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', engine);
+            await enroll(config, AGENT, pin, engine);
+            const before = await currentAgent();
+            const account = await ordersAccount();
+            const memory = await lane.stores.memory.getAgentMemory(AGENT);
+            const funding = () => lane.db.get('SELECT * FROM config_agent_funding WHERE agent_id = ?', AGENT);
+            const original = funding();
+            const silent = async () => {
+              const other = await say({ user: MEMBER, text: 'Check the latest instructions.' });
+              assert.deepEqual([other.launches, other.replyRows, other.finals], [[], [], []]);
+              const launches = standIn.seen.launches.length;
+              await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER,
+                ts: other.root, text: '<!subteam^SSPROUT|@sprout> Check the latest instructions.' });
+              assert.equal(lane.slack.finals().filter(entry => entry.index >= other.mark).length, 0);
+              assert.equal(standIn.seen.launches.length, launches);
+            };
+            const check = async (name: string) => {
+              await silent();
+              const result = await say({ user: OWNER, text: 'Say OK.', mode: engine === 'codex' ? 'answer' : 'plain-text' });
+              assert.deepEqual(result.finals, [[PUBLIC_CHANNEL, result.root, 'OK']], name);
+              assert.deepEqual(result.replyRows.map(row => row.provider), [engine], name);
+              assert.equal(result.turnRow.credential, null);
+              assert.deepEqual(funding(), original, name);
+              assert.deepEqual([resolutions, pi.requests], [0, []]);
+            };
+            pi.requests.length = resolutions = 0;
+            forbidCredential = true;
+            try {
+              await silent();
+              await remember('Stale', true);
+              await check('failed memory edit');
+              await config.updateAgent(AGENT, { instructions }, undefined, teammate);
+              await check('instructions');
+              await config.updateAgent(AGENT, { skills: [...before.skills, skill] }, undefined, teammate);
+              await check('skills');
+              await remember('Prefer purple labels.');
+              await check('memory');
+              await config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision, teammate);
+              await check('connection');
+              const binding = (await config.listAgentConnectionBindings(AGENT)).find(b => b.connectionAccountId === MCP_ACCOUNT)!;
+              await config.putAgentConnectionBinding({ ...binding, enabled: false }, teammate);
+              await check('tools');
+              await config.putAgentConnectionBinding(binding, teammate);
+              await config.archiveAgent(AGENT, undefined, teammate);
+              const archived = await say({ user: OWNER, text: 'Say OK.' });
+              assert.deepEqual([archived.launches, archived.replyRows], [[], []]);
+              await config.restoreAgent(AGENT, undefined, undefined, teammate);
+              await check('restore');
+              const { exportWorkspaceRecipe, previewWorkspaceRecipe } = await import('../src/management/recipes.ts');
+              const source = { listUserAgents: async () => [await currentAgent()] };
+              const recipe = await exportWorkspaceRecipe(source, { agentIds: [AGENT] });
+              const preview = await previewWorkspaceRecipe(source, async () => undefined, { recipe, agentStrategy: 'clone' });
+              const create = preview.operations.find(op => op.kind === 'create_agent');
+              assert.ok(create && create.agent.id);
+              const copy = await config.createAgent({ ...create.agent, id: create.agent.id,
+                creatorMembershipId: teammate.membershipId, apiConnections: [], mcpServers: [], repositories: [] });
+              assert.equal((await config.getAgentFunding(copy.id)).kind, 'ordinary');
+              await check('duplicate');
+              await config.deleteAgent(copy.id);
+            } finally {
+              forbidCredential = false;
+              if ((await currentAgent()).lifecycle === 'archived') await config.restoreAgent(AGENT, undefined, undefined, 'system');
+              await config.updateAgent(AGENT, { instructions: before.instructions, skills: before.skills,
+                lifecycle: 'active', slackPresence: before.slackPresence! }, undefined, 'system');
+              await remember(memory.body);
+              await config.putConnectionAccount(account, (await ordersAccount()).revision, 'system');
+              setVariable(true);
+              await enroll(config, AGENT, AGENT_MODEL);
+            }
+          });
+        }
 
         await t.test('the hosted-only pin that answers the creator also permits a cold schedule', async () => {
           const { settings, config } = lane.stores;
@@ -2458,7 +2585,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
         for (const [condition, reason] of [
           ['binding', 'deployment'], ['variable', 'deployment'], ['owner', 'allow_list'],
-          ['engine', 'deployment'], ['model', 'model'], ['suspended', 'funding'],
+          ['engine', 'deployment'], ['model', 'model'],
         ] as const) {
           await t.test('decoy key is never resolved on refusal: ' + condition, async () => {
             const config = lane.stores.config;
@@ -2467,9 +2594,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             if (condition === 'owner') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace(lane.owner.membership.id, 'someone-else');
             if (condition === 'engine') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'unknown');
             if (condition === 'model') await enroll(config, AGENT, 'anthropic/claude-unknown-123');
-            if (condition === 'suspended') {
-              await config.updateAgent(AGENT, {}, undefined, { kind: 'member', membershipId: 'another-admin' });
-            }
             const replies = pi.replies.length;
             resolutions = 0;
             const text = 'Check the parcel.';
