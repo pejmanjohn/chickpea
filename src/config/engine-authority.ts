@@ -225,7 +225,7 @@ function matchingEarlyStart(stores: TagStateStores, request: EngineAuthorityRequ
 }
 
 export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart,
-  onPayer?: ReadPayer,
+  onPayer?: (owner: string, engine: 'claude-code' | 'codex', staged: boolean) => boolean | void,
 ): EarlyReference | null {
   const { db } = stores.config;
   return db.transaction(() => {
@@ -249,7 +249,7 @@ export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | 
     const request = engineAuthorityRequest(input, current.plan, current.actor);
     if (checkLiveEngineAuthority(stores, {
       request, plan: current.plan, earlyFunding: current.funding, incarnation: current.job.assignment.agent.credentialIncarnation,
-    }, env, onPayer) !== 'allowed') return null;
+    }, env, onPayer && ((owner, engine) => onPayer(owner, engine, !!current.job.earlyEngine))) !== 'allowed') return null;
     const { turnJobId, instanceId, submissionId } = input;
     const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, funding: current.funding.comparison };
     const prior = current.job.earlyEngine;

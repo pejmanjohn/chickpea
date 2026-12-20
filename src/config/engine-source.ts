@@ -40,13 +40,13 @@ function sourceReader(stores: TagStateStores, env: PlatformEnv | undefined, gate
   let member: EngineMember | undefined;
   let deferred = false;
   return {
-    read(owner: string, engine: 'codex' | 'claude-code') {
+    read(owner: string, engine: 'codex' | 'claude-code', staged = false) {
       if (engine === 'codex') {
         if (codexOperatorEnabled(env)) return true;
         const current = codex(stores, env, owner);
         if (!current) return false;
         const remaining = current.expiresAt - current.authorizedAt;
-        if (gate === 'early' && remaining <= day) {
+        if (gate === 'early' && !staged && remaining <= day) {
           deferred = true;
           return false;
         }
@@ -121,6 +121,8 @@ export function rejectEngineCredential(stores: TagStateStores, env: PlatformEnv 
   return stores.config.db.transaction(() => {
     const grant = codex(stores, env, membershipId);
     if (grant && rejectionId(grant) === id) {
+      // A local expiry shares the rejection receipt. Leave it renewable.
+      if (grant.expiresAt <= Date.now()) return false;
       clearCodexConnection(stores.config.db, stores.settings, membershipId);
       return true;
     }
