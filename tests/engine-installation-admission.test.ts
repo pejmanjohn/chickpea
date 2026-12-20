@@ -130,7 +130,7 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
     return link(call);
   } } });
   const native = createNativeEngineInterceptor({
-    env: () => env, staged: () => staged,
+    env: () => env, ...(standalone ? {} : { configured: () => true }), staged: () => staged,
     open(input) {
       seen.opened++;
       return openEngineTurn({ ...input, host, authority: {
@@ -380,4 +380,20 @@ test('boot can exercise the same attempt and permit authority without a companio
   await assert.rejects(permit('permit'), InstallationNotAdmittedError);
   await assert.rejects(authority.requireEngineAdmission(f.env), InstallationNotAdmittedError);
   assert.deepEqual(f.seen.reads, [installationId, installationId]);
+});
+
+test('an injected opener cannot bypass the default enrollment gate', async t => {
+  const { env, staged } = fixture(t, 'claude-code');
+  const { instanceId, submissionId, turnJobId } = staged;
+  const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
+  const work = createWorkModelInvocationInterceptor({ resolveTarget: async () => ({
+    turnJobId, instanceId, submissionId, generation: turnJobId,
+    workCorrelation: { runId: 'run_a', runExecutionId: 'execution_a', mode: 'observe' },
+  }) });
+  const native = createNativeEngineInterceptor({
+    env: () => env, staged: () => assert.fail('read an unenrolled plan'), open: () => assert.fail('opened'),
+  });
+  const next = t.mock.fn(async () => {});
+  await work(operation, context, () => native(operation, context, next));
+  assert.equal(next.mock.callCount(), 1);
 });

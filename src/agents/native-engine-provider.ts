@@ -14,7 +14,7 @@ import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { registerPiProvider } from '../config/pi-provider-registry.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
-import { nativeEnginesConfigured, type NativeEngineId } from '../sandbox/native/engine-config.ts';
+import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
 import { NATIVE_ENGINE_NAMES } from '../slack/message-format.ts';
 import { currentFlueObservationContext } from '../work/model-invocation.ts';
@@ -220,6 +220,7 @@ const engineStep: StreamFunction = (model, context, options) => {
 export interface EngineInterceptorDependencies {
   /** The Agent object's env. */
   env(): unknown;
+  configured(env: unknown): boolean;
   staged(turnJobId: string): SlackTurnInput | undefined;
   open(input: OpenEngineTurn): EngineTurn;
 }
@@ -230,10 +231,10 @@ export interface EngineInterceptorDependencies {
  * configured, and nothing but the staged plan for a Pi turn.
  */
 export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDependencies> = {}): FlueExecutionInterceptor {
-  const { env = agentObjectEnv, staged = readStagedSlackTurnInput, open = openEngineTurn } = given;
+  const { env = agentObjectEnv, configured = enginesConfigured, staged = readStagedSlackTurnInput, open = openEngineTurn } = given;
   return async (operation, context, next) => {
     const platformEnv = env();
-    if (!enginesConfigured(platformEnv) && !(given.open && nativeEnginesConfigured(platformEnv))) return next();
+    if (!configured(platformEnv)) return next();
     // An operation nested in the turn's own shares its engine.
     if (operation.type !== 'agent' || turns.getStore()) return next();
     if (context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME) {
