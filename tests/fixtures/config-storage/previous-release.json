@@ -1,6 +1,6 @@
 {
   "release": "0.1.45",
-  "scenario": "a80a4c001e3361cc7eeaa205d2e769c2dff7f8e0304764b2907dc761702a39ee",
+  "scenario": "c05f25db2f069c10161aa40edecd247cf0b482d5e1803922a32a16144fe397b0",
   "ddl": [
     "CREATE TABLE app_settings (\n        key TEXT PRIMARY KEY,\n        value TEXT NOT NULL,\n        updated_at INTEGER NOT NULL\n      )",
     "CREATE TABLE config_meta (\n          key TEXT PRIMARY KEY,\n          value TEXT NOT NULL\n        )",

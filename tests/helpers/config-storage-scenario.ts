@@ -1464,7 +1464,7 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
     settings.setSetting('engine_subscription_state.codex.' + OWNER, JSON.stringify({
       version: 1,
       active: { generation, revision, expiresAt: SCENARIO_NOW + DAY, lastAttempt: SCENARIO_NOW,
-        operation: { generation, revision, id: '6098f317-f2d2-4abb-9964-19b471ea391d', deadline: SCENARIO_NOW + 45000, resend: false } },
+        operation: { generation, revision, id: '6098f317-f2d2-4abb-9964-19b471ea391d', deadline: SCENARIO_NOW + 45000 } },
       pending: { attempt: 'f917196b-beac-48d8-a984-b959813c8668', baseG: generation, deadline: SCENARIO_NOW + 900000,
         interval: 5000, nextPollAt: SCENARIO_NOW + 5000 },
     }));

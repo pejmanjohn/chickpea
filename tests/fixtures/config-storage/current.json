@@ -1,5 +1,5 @@
 {
-  "scenario": "a80a4c001e3361cc7eeaa205d2e769c2dff7f8e0304764b2907dc761702a39ee",
+  "scenario": "c05f25db2f069c10161aa40edecd247cf0b482d5e1803922a32a16144fe397b0",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -56,7 +56,7 @@
     "settings": {
       "browser.*": 2,
       "connector.*": 3,
-      "engine_subscription_state.*": 3,
+      "engine_subscription_state.*": 4,
       "mcp.*": 4,
       "slack.agent_apps.v1": 1,
       "slack.gateway.binding.v1": 1,
@@ -65,7 +65,7 @@
       "website_login_state.*": 1
     },
     "credentialPurposes": {
-      "engine_subscription": 6
+      "engine_subscription": 7
     }
   },
   "view": {
@@ -1475,7 +1475,7 @@
         "\"connector.connection_scenario_shipping.account.oauth.tokens\"": "{\"accessToken\":\"synthetic-shipping-access\",\"clientBinding\":\"pEagJdruqOaeRb_wPIJn0AkHQb33oDEiCdCgnRF92ao\",\"clientKind\":\"registered\",\"expiresIn\":86400,\"grant\":\"client_credentials\",\"oauthAttemptId\":\"4d9f3a2b-0c5e-4f8a-9b7d-2e3f4a5b6c7d\",\"obtainedAt\":1792083000000,\"provider\":\"custom\",\"tokenEndpoint\":\"https://auth.shipping-id.example.net/oauth/token\",\"tokenType\":\"Bearer\"}"
       },
       "engine_subscription_state.*": {
-        "\"engine_subscription_state.codex.membership_scenario_owner\"": "{\"active\":{\"expiresAt\":1792170000000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"lastAttempt\":1792083600000,\"operation\":{\"deadline\":1792083645000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"id\":\"6098f317-f2d2-4abb-9964-19b471ea391d\",\"resend\":false,\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\"},\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\"},\"pending\":{\"attempt\":\"f917196b-beac-48d8-a984-b959813c8668\",\"baseG\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"deadline\":1792084500000,\"interval\":5000,\"nextPollAt\":1792083605000},\"version\":1}"
+        "\"engine_subscription_state.codex.membership_scenario_owner\"": "{\"active\":{\"expiresAt\":1792170000000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"lastAttempt\":1792083600000,\"operation\":{\"deadline\":1792083645000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"id\":\"6098f317-f2d2-4abb-9964-19b471ea391d\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\"},\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\"},\"pending\":{\"attempt\":\"f917196b-beac-48d8-a984-b959813c8668\",\"baseG\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"deadline\":1792084500000,\"interval\":5000,\"nextPollAt\":1792083605000},\"version\":1}"
       },
       "mcp.*": {
         "\"mcp.agent_scenario_researcher.credential.connection_<generated>.bearer\"": "{\"synthetic\":\"mcp.agent_scenario_researcher.credential.connection_<generated>.bearer\"}",
