@@ -408,6 +408,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
       const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
       let stateEntries = 0;
       let rotations = 0;
+      const memberChecks: EngineAuthorityRequest[] = [];
       const setVariable = (present: boolean) => {
         laneEnv = {
           ...operatorMode,
@@ -432,6 +433,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               stateEntries++;
               await standIn.seen.interrupt?.('authority');
               if (standIn.seen.refuseCatalog) {
+                memberChecks.push(request);
                 const { companion, pair } = await import('./fixtures/codex/member.ts');
                 const value = await authorizeEngineSource(state, { ...laneEnv, ...companion }, request, true, {
                   async fetch() {
@@ -1782,6 +1784,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.deepEqual(turn.replyRows.map(row => [row.outcome, row.id, row.input, row.output, row.cached, row.written]),
               launches ? [['error', null, 0, 0, 0, 0]] : []);
             assert.equal(rotations, 1);
+            assert.ok(memberChecks.length > 1 && memberChecks[0]!.claimBy);
+            assert.ok(memberChecks.slice(1).every(request => !('claimBy' in request)));
             assert.deepEqual(requests, ['GET']);
             assert.deepEqual(statuses, [401, 404]);
             assert.equal(standIn.seen.spends, before);

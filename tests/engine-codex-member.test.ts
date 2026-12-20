@@ -760,3 +760,19 @@ test('fresh authority after another turn rotates keeps the running Codex claim o
   await session.exchange({ job: session.job, command: { kind: 'stop' } });
   await host.release();
 });
+
+test('a newer permit before claim acknowledgement replaces the old start value', async t => {
+  const f = await state(t);
+  const fresh = await pair(f.payer, { generation: f.p.member.contextId, expiresAt: Date.now() + 172_800_000 });
+  const r = await runtime(t, fresh);
+  const host = engineHost(undefined, r.ref.turnJobId, { sandbox: { engineLink: r.link } });
+  const session = host.open(r.ref, r.job.expiresAt);
+  assert.ok(host.authorizeSource!(f.p.member));
+  fresh.save(f.stores);
+  const permit = f.check();
+  assert.ok(typeof permit === 'object' && host.authorizeSource!(permit.member));
+  await session.exchange({ job: session.job, command });
+  assert.equal(r.grant()?.member?.revision, fresh.member.revision);
+  await session.exchange({ job: session.job, command: { kind: 'stop' } });
+  await host.release();
+});

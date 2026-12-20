@@ -123,7 +123,7 @@ test('a member connection beside the previous release fixture leaves its readbac
     const { settings } = kit(db);
     const stateKey = 'engine_subscription_state.codex.member_test';
     assert.equal(settings.getSetting(stateKey), undefined);
-    assert.equal(contract.settings['engine_subscription_state.*'], 3);
+    assert.equal(contract.settings['engine_subscription_state.*'], 4);
     const keyring = generateCredentialKeyring();
     // Freeze v1 independently of the writer. No envelope or key goes into the fixtures.
     const contextId = '73398570-352a-42e5-bbf6-9d155254b28e';
@@ -154,7 +154,7 @@ test('a member connection beside the previous release fixture leaves its readbac
     assert.equal(settings.getSetting(stateKey), record);
     assert.equal(settings.getSetting(key), undefined);
     assert.equal(settings.getEncryptedCredentialRevision(key)?.revision, revision);
-    assert.equal(contract.credentialPurposes.engine_subscription, 6);
+    assert.equal(contract.credentialPurposes.engine_subscription, 7);
   } finally {
     db.close();
   }

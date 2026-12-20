@@ -264,8 +264,8 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
   });
 }
 
-for (const renewal of ['same', 'changed', 'operator', 'codex', 'due']) test('early claim receives the sealed connection outside the stored dispatch: ' + renewal, async t => {
-  const engine = renewal === 'codex' || renewal === 'due' ? 'codex' : 'claude-code';
+for (const renewal of ['same', 'changed', 'operator', 'codex', 'due', 'crossing']) test('early claim receives the sealed connection outside the stored dispatch: ' + renewal, async t => {
+  const engine = renewal === 'codex' || renewal === 'due' || renewal === 'crossing' ? 'codex' : 'claude-code';
   const { env, runtimePlan, context, stores, queued, actorMembershipId } = await fixture(t, true, engine);
   const { turnJobs } = stores;
   const { authorizeEngineStart } = await import('../src/config/engine-authority.ts');
@@ -289,7 +289,7 @@ for (const renewal of ['same', 'changed', 'operator', 'codex', 'due']) test('ear
   const installationId = 'deployment_' + 'x'.repeat(32);
   stores.settings.setSetting('slack.gateway.deploymentIdentity.v1', JSON.stringify({ version: 1, deploymentId: installationId }));
   const { pair, memberMode } = await import('./fixtures/codex/member.ts');
-  const p = engine === 'codex' ? await pair(actorMembershipId, { expiresAt: Date.now() + (renewal === 'due' ? 86_400_000 : 172_800_000) }) : undefined;
+  const p = engine === 'codex' ? await pair(actorMembershipId, { expiresAt: Date.now() + (renewal === 'due' ? 86_400_000 : renewal === 'crossing' ? 86_401_000 : 172_800_000) }) : undefined;
   if (p) {
     Object.assign(env, memberMode);
     const { bindTurnPayerEnv } = await import('../src/config/agent-funding-read.ts');
@@ -340,6 +340,7 @@ for (const renewal of ['same', 'changed', 'operator', 'codex', 'due']) test('ear
   const stages: boolean[] = [];
   const dispatch = stageAndStart(launch, staged, runtimePlan, body, true, async build => {
     stages.push(!!staged.early);
+    if (renewal === 'crossing') t.mock.method(Date, 'now', () => p!.member.expiresAt - 86_400_000);
     return build;
   }, early);
   try {
