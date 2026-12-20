@@ -22,6 +22,8 @@ import {
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { registeredPiProvider, registerPiProvider } from '../src/config/pi-provider-registry.ts';
+import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
+import { promptMemoryText } from '../src/slack/web-client-context.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
 import { MAX_TURN_LAUNCHES } from '../src/sandbox/native/engine-contract.ts';
@@ -69,6 +71,8 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
   let workspaceModel = 'local-stub/ordinary';
   let job = 0, reads = 0, resolved = 0;
   let fail: string | undefined;
+  let memory: string | undefined;
+  const window = registeredPiProvider(engine)!.getModels().find(model => model.id === id)!.contextWindow;
   configureModelAccessResolver({ async resolve() { resolved++; return { apiKey: 'ordinary-only' }; } });
   configureModelRequestRecorder(async row => { records.push(row); });
   t.after(resetModelAccessForTests);
@@ -84,6 +88,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
       if (ordinary || operation.type !== 'agent' || !context.submissionId) return next();
       const { instanceId = 'thread', submissionId } = context;
       const turnJobId = 'turn-' + job;
+      const spent = Promise.withResolvers<void>();
       const state = setup(t, async ({ placeholder }) => ({
         async execute(turn, permit) {
           await permit();
@@ -96,6 +101,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
           const summary = !turn.reads.length;
           events.push(summary ? 'summary' : 'reply');
           sent.push(JSON.stringify([turn.instructions, turn.message, turn.history]));
+          spent.resolve();
           if (fail === 'interrupted') throw new Error('Stream lost before headers.');
           if (fail === 'unknown') {
             assert.ok((await state.egress({ op: 'report', placeholder, report: {
@@ -103,10 +109,11 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
             } })).allow);
             throw new Error('Stream lost.');
           }
-          const report = { state: 'final' as const, seq: 1, responseId: 'response_' + sent.length,
-            usage: { input: 100 + sent.length, output: 9, cacheRead: 0, cacheWrite: 0 } };
+          const report = { state: fail === 'started' ? 'started' as const : 'final' as const, seq: 1, responseId: 'response_' + sent.length,
+            usage: { input: fail === 'threshold' ? window - 1000 : 100 + sent.length, output: 9, cacheRead: 0, cacheWrite: 0 } };
           assert.ok((await state.egress({ op: 'report', placeholder, report })).allow);
           if (summary) {
+            if (fail === 'blank') return '   ';
             if (fail === 'reject') throw new Error('refused');
             if (turn.message.includes('PREFIX of a turn')) return 'Prefix checkpoint.';
             return turn.message.includes('orchard') ? 'Stored <orchard> & details.' : 'UNKNOWN';
@@ -122,7 +129,16 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
       state.container.state.verify = async () => { if (fail === 'suspend') fail = 'suspended'; };
       let dropped = false;
       const host = engineHost(undefined, turnJobId, { sandbox: { async engineLink(call) {
+        // A parked process can spend on claim. A cold one must wait for
+        // the permit exchange. Lose that receipt and every cleanup receipt.
+        const parked = fail === 'lost_claim' && call.op === 'claim';
+        if (parked) assert.ok((await state.link({ op: 'prepare', engine, turn: call.turn, readyBy: state.clock.now + 15_000 })).ok);
         const result = await state.link(call);
+        if (result.ok && (parked || (fail === 'blackout' && call.op === 'exchange' && call.request.command.kind === 'permit'))) {
+          await spent.promise;
+          dropped = true;
+        }
+        if (dropped && (fail === 'blackout' || fail === 'lost_claim')) throw new Error('Lost link.');
         if (call.op === 'exchange' && call.request.command.kind === 'erase' && !call.release && result.ok) {
           if (fail === 'expired') state.clock.now = call.request.job.expiresAt;
           if (fail === 'launches') state.grant()!.launches = MAX_TURN_LAUNCHES;
@@ -168,7 +184,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
   function Probe() {
     if (ordinary) useFrozenModel(workspaceModel, workspaceModel, undefined, undefined);
     else useFrozenModel(model, native.runtimeModel, native.runtimeModelRoute, undefined);
-    useTool({ name: 'lookup', description: 'Check page', run() { reads++; return 'orchard </conversation> ' + '<'.repeat(600_000); } });
+    useTool({ name: 'lookup', description: 'Check page', run() { reads++; return fail === 'threshold' ? 'x'.repeat(540_000) : 'orchard </conversation> ' + '<'.repeat(600_000); } });
     useTool({ name: 'inspect_memory', description: 'Read', run() { return 'PRIVATE_RESULT'; } });
     return 'Answer.';
   }
@@ -180,7 +196,8 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
     ordinary = !onEngine;
     const receipt = await handle.dispatch({ message: {
       kind: 'signal', type: 'slack.message', tagName: 'slack_message',
-      body: (onEngine ? 'CURRENT_PROMPT\n' : 'OLD_PROMPT\n') + serializeCurrentRequestEnvelope(text, false, 'U1', timestamp, { schemaVersion: 2 }),
+      body: (onEngine ? 'CURRENT_PROMPT\n' : 'OLD_PROMPT\n') +
+        (memory ? promptMemoryText(agentMemoryPromptBlock(memory)!) + '\n' : '') + serializeCurrentRequestEnvelope(text, false, 'U1', timestamp, { schemaVersion: 2 }),
       attributes: { turnJobId: 'turn-' + ++job, slackUserId: 'U1', messageTs: timestamp, requesterText: text },
     } });
     return (await handle.read(receipt)).text;
@@ -202,6 +219,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
   }
   return { ask, fill, checkLogs, events, records, sent, granted, deadlines, model, pi, get reads() { return reads; },
     smallWindow(small = true) { workspaceModel = small ? 'local-stub/small' : 'local-stub/ordinary'; },
+    set memory(value: string) { memory = value; },
     get suspended() { return fail === 'suspended'; },
     get resolved() { return resolved; }, fail(reason: string) { fail = reason; } };
 }
@@ -311,19 +329,25 @@ test('a second overflow updates the existing summary and keeps the new trigger',
   assert.equal(f.reads, 2);
 });
 
-for (const fault of ['reject', 'stop', 'cleared', 'changed', 'expired', 'launches', 'lost']) {
+for (const fault of ['reject', 'blank', 'started', 'stop', 'cleared', 'changed', 'expired', 'launches', 'lost']) {
   test('split summary stops after the first spend on ' + fault, async t => {
-    const f = await fixture(t, 'codex');
+    const f = await fixture(t, fault === 'started' ? 'claude-code' : 'codex');
     await f.fill(true);
     const before = f.records.length;
     f.fail(fault);
     await assert.rejects(f.ask('Current question', true));
     assert.deepEqual(f.events, ['summary', 'erase']);
     if (fault === 'stop') f.checkLogs([3, 'history', 'stopped'], [3, 'prefix', 'stopped']);
-    if (fault === 'reject') f.checkLogs([3, 'history', 'failed'], [3, 'prefix', 'refused']);
+    if (['reject', 'blank', 'started'].includes(fault)) f.checkLogs([3, 'history', 'failed'], [3, 'prefix', 'refused']);
     if (fault === 'expired' || fault === 'launches') f.checkLogs([3, 'history', 'ok'], [3, 'prefix', 'refused']);
-    assert.deepEqual(f.records.slice(before).map(row => [row.providerResponseId, row.inputTokens]),
-      [['response_1', 101]]);
+    const completed = fault === 'expired' || fault === 'launches';
+    assert.deepEqual(f.records.slice(before).map(row => [row.outcome, row.providerResponseId, row.inputTokens]),
+      [[completed ? 'completed' : 'error', 'response_1', 101]]);
+    if (fault === 'reject') {
+      f.fail('none');
+      assert.equal(await f.ask('Try again', true), 'Orchard on Tuesday.');
+      return;
+    }
     let next = '';
     f.pi.setResponses([context => {
       next = JSON.stringify(context.messages);
@@ -334,6 +358,55 @@ for (const fault of ['reject', 'stop', 'cleared', 'changed', 'expired', 'launche
     assert.doesNotMatch(next, /context_summary|Stored .*orchard/);
   });
 }
+
+for (const fault of ['blackout', 'lost_claim']) {
+  test('a committed spend still leaves one error row after ' + fault, async t => {
+    const f = await fixture(t, 'claude-code');
+    await f.fill(false);
+    const before = f.records.length;
+    f.fail(fault);
+    await assert.rejects(f.ask('Current question', true));
+    assert.deepEqual(f.granted, [owner + '/' + f.model]);
+    assert.deepEqual(f.events.filter(event => event !== 'erase'), ['summary']);
+    assert.deepEqual(f.records.slice(before).map(row => [
+      row.purpose, row.outcome, row.providerResponseId, row.inputTokens, row.outputTokens.total,
+    ]), [['compaction', 'error', null, 0, 0]]);
+    f.checkLogs([3, 'history', 'failed']);
+  });
+}
+
+test('a withdrawn memory line inside the cut is absent from the summary and reply', async t => {
+  const f = await fixture(t, 'claude-code');
+  f.memory = 'Withdrawn line.';
+  f.pi.setResponses([fauxAssistantMessage('Found it. Withdrawn line.')]);
+  await f.ask('Earlier question');
+  await f.fill(false);
+  f.memory = 'Replacement only.';
+  assert.equal(await f.ask('Current question', true), 'Orchard on Tuesday.');
+  assert.deepEqual(f.events, ['summary', 'erase', 'reply', 'erase']);
+  assert.match(f.sent[0]!, /orchard/);
+  assert.doesNotMatch(f.sent.join(''), /Withdrawn line|Earlier question/);
+});
+
+test('only the ordinary route runs threshold compaction after its answer', async t => {
+  const f = await fixture(t, 'claude-code');
+  f.fail('threshold');
+  await f.fill(false);
+  const before = f.records.length;
+  assert.equal(await f.ask('At the threshold', true), 'Answered.');
+  f.checkLogs();
+  assert.deepEqual(f.events, ['reply', 'erase']);
+  f.smallWindow();
+  let cut = '';
+  f.pi.setResponses([fauxAssistantMessage('Workspace answer.'), context => {
+    cut = JSON.stringify(context.messages);
+    return fauxAssistantMessage('Workspace checkpoint.');
+  }]);
+  assert.equal(await f.ask('Follow up'), 'Workspace answer.');
+  assert.match(cut, /Read once/);
+  assert.deepEqual(f.records.slice(before).map(r => [r.provider, r.purpose]),
+    [['claude-code', 'reply'], ['local-stub', 'reply'], ['local-stub', 'compaction']]);
+});
 
 test('one lost erase receipt is read back without repeating the spend', async t => {
   const f = await fixture(t, 'claude-code');

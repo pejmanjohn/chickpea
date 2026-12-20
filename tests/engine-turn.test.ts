@@ -16,7 +16,7 @@ import {
 } from '../src/agents/engine-turn.ts';
 import { compileMcpConnections, compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { decideEngineAuthority } from '../src/config/engine-authority.ts';
-import { type CompletedSlackTool } from '../src/agents/slack-harness.ts';
+import { HistoryOverflow, type CompletedSlackTool } from '../src/agents/slack-harness.ts';
 import type { CustomAgentConfig, McpConnectionConfig, ResolvedAssignment } from '../src/config/types.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
@@ -317,6 +317,66 @@ function mounted(...names: string[]): Message {
 function finish(messages: Message[], name: string, id: string, args: Record<string, string | number>, text: string) {
   messages.push(fauxAssistantMessage(fauxToolCall(name, args, { id }), { stopReason: 'toolUse' }),
     { role: 'toolResult', toolName: name, toolCallId: id, content: [{ type: 'text', text }], isError: false, timestamp: 0 });
+}
+
+function historyTurn(host: EngineHost, access = authority().authority) {
+  return openEngineTurn({ env: undefined, plan: plan(), turnJobId: TURN, instanceId: INSTANCE,
+    submissionId: SUBMISSION, host, authority: access, shadow: { reason: 'thread_history' } });
+}
+
+test('an answered history turn refuses a reply relaunch for a folded message', async () => {
+  const { host, seen } = fakeHost([{ kind: 'answer', text: 'Done.' }, { kind: 'answer', text: 'Unexpected.' }]);
+  const turn = historyTurn(host);
+  const messages = [system, request('First')];
+  assert.deepEqual(await turn.harness.step(messages, signal), { kind: 'answer', text: 'Done.' });
+  const { warned } = await warnings(() => assert.rejects(
+    turn.harness.step([...messages, fauxAssistantMessage('Done.'), request('And another?')], signal), /launch was refused/));
+  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
+  assert.equal(seen.opened.length, 1);
+  await turn.close();
+});
+
+test('a rebuilt reply cannot bypass an incomplete summary plan', async () => {
+  const { host, seen } = fakeHost([{ kind: 'answer', text: 'Unexpected.' }]);
+  const turn = historyTurn(host);
+  const old = (body: string) => ({ ...request(body), content: String(request(body).content).replace(TURN, 'earlier') });
+  const history: Message[] = [system, old('Look it up')];
+  finish(history, READ, 'old', {}, '<'.repeat(600_000));
+  const tail = [old('w'.repeat(33_000)), fauxAssistantMessage('Tuesday.'), request('Current question')];
+  await assert.rejects(turn.harness.step([...history, ...tail], signal), HistoryOverflow);
+  await assert.rejects(turn.harness.step([system, ...tail], signal), /Slack worker failed/);
+  assert.deepEqual(seen.opened, []);
+  await turn.close();
+});
+
+const summary = { instructions: 'Summarize.', message: 'Earlier work.', reads: [], exactReadHistory: true as const };
+
+test('losing authority between summary start and permit prevents even the claim', async () => {
+  let live = true;
+  const access = authority({ async liveTurnJobId() {
+    if (!live) return undefined;
+    live = false;
+    return TURN;
+  } });
+  const { host, seen } = fakeHost([{ kind: 'answer', text: 'Unexpected.' }]);
+  const turn = historyTurn(host, access.authority);
+  await assert.rejects(turn.harness.step([], signal, undefined, summary), /access ended/);
+  assert.ok(!seen.sent.includes('start'));
+  await turn.close();
+});
+
+for (const next of ['prefix', 'reply']) {
+  test('an expired summary deadline prevents opening the ' + next + ' link', async t => {
+    const { host, seen } = fakeHost([{ kind: 'answer', text: 'Checkpoint.' }]);
+    const turn = historyTurn(host);
+    assert.deepEqual(await turn.harness.step([], signal, undefined, summary), { kind: 'answer', text: 'Checkpoint.' });
+    const late = Date.now() + 31_000;
+    t.mock.method(Date, 'now', () => late);
+    await assert.rejects(next === 'prefix' ? turn.harness.step([], signal, undefined, summary) :
+      turn.harness.step([system, request('Current question')], signal), /expired/);
+    assert.equal(seen.opened.length, 1);
+    await turn.close();
+  });
 }
 
 test('a memory replacement preserves earlier calls through a fourth launch', async () => {

@@ -12,7 +12,7 @@ import {
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { SlackHarnessStep } from '../src/agents/slack-harness.ts';
 import {
-  configureModelRequestRecorder, resetModelAccessForTests, withDeploymentLane,
+  configureModelRequestRecorder, createModelAccessInterceptor, resetModelAccessForTests, withDeploymentLane, withModelRequestPurpose,
 } from '../src/config/model-access.ts';
 import { registerBuiltinPiProvider } from '../src/config/pi-provider.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
@@ -194,6 +194,27 @@ const agentOperation = { type: 'agent', operationId: 'operation', operationKind:
 const LANE = {
   ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: ENGINE, ownerMembershipId: OWNER }]),
 };
+
+test('compaction in a callback inherited from a closed operation cannot spend or even write an omission', async () => {
+  const idle = engineTurn(async () => ({ kind: 'answer', text: 'Unexpected.' }));
+  const access = createModelAccessInterceptor({
+    lookup: async () => ({ env: undefined, agentId: AGENT, engineModel: ENGINE + '/' + MODEL_ID }),
+    installationGrants: async () => { throw new Error('unexpected installation lookup'); },
+  });
+  const before = records.length;
+  const release = Promise.withResolvers<void>();
+  await access(agentOperation, slack, () => withModelRequestPurpose('compaction', async () => {
+    const send = () => provider.streamSimple(model, context, { maxTokens: 1000 }).result();
+    const { late } = await withEngineTurn(idle.turn, async () => {
+      assert.equal(text(await send()), TRANSCRIPT_OMITTED_NOTICE);
+      return { late: release.promise.then(send) };
+    });
+    release.resolve();
+    assert.equal((await late).stopReason, 'error');
+  }));
+  assert.equal(idle.seen.steps.length, 0);
+  assert.equal(records.length, before);
+});
 
 /** `interceptor` as app.ts mounts it: inside the work interceptor, which names the attempt's TurnJob. */
 function mounted(interceptor: FlueExecutionInterceptor): FlueExecutionInterceptor {
