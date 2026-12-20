@@ -434,7 +434,7 @@ export class SlackHarnessTurn {
     return this.project(session, { ...prompt, ...this.submission.settings, reads: projected.reads, exactReadHistory: true });
   }
 
-  private logSummary(kind: SummaryKind, outcome: SummaryOutcome | 'fixed_over' | 'no_cut' | 'oversized' | 'still_over') {
+  logSummary(kind: SummaryKind, outcome: SummaryOutcome | 'fixed_over' | 'no_cut' | 'oversized' | 'still_over') {
     console.info({ event: 'chickpea.native_engine.summary', turnRef: opaqueTurnRef(this.submission.turnJobId), kind, outcome });
   }
 
@@ -443,6 +443,7 @@ export class SlackHarnessTurn {
   readonly prepareSummary = (messages: Message[], maxTokens: number) => {
     const matched = maxTokens > 0 ? this.summaries?.take(messages, maxTokens) : undefined;
     const kind = matched?.kind ?? this.summaries?.nextKind ?? 'history';
+    if (!matched) this.summaries?.omit();
     return { turn: matched?.turn, finish: (outcome: SummaryOutcome) => this.logSummary(kind, outcome) };
   };
 

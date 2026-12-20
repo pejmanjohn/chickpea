@@ -92,7 +92,7 @@ export interface EngineTurn {
   stopped?(): boolean;
   onPlanLimit?(): Promise<void>;
   readonly prepareSummary?: SlackHarnessTurn['prepareSummary'];
-  readonly harness: Pick<SlackHarnessTurn, 'step'> & Partial<Pick<SlackHarnessTurn, 'stageUploads'>>;
+  readonly harness: Pick<SlackHarnessTurn, 'step'> & Partial<Pick<SlackHarnessTurn, 'stageUploads' | 'logSummary'>>;
   /** The Worker's own count of the step's model request, once. */
   takeReport(onUnspent?: () => void): EngineReport | undefined;
   /** Ends the grant. A pending draft requires confirmed revocation at operation exit. */

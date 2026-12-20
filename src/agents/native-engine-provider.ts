@@ -30,6 +30,9 @@ import { agentObjectEnv, readStagedSlackTurnInput, type SlackTurnInput } from '.
  * agent operation, so the provider serves only a turn that opened one.
  */
 
+// Flue can change its summary request, and scheduled runs have no thread
+// projection. Keep its original omission notice without forwarding raw text.
+export const TRANSCRIPT_OMITTED_NOTICE = 'Earlier transcript omitted. Use the current Slack thread context.';
 /** Nothing is sent to this address. The engine's CLI makes the model requests. */
 const ENGINE_BASE_URL = 'https://native-engine.invalid';
 const NO_USAGE: Usage = {
@@ -91,11 +94,19 @@ function message(model: Model<Api>): AssistantMessage {
   };
 }
 
+function omitted(model: Model<Api>): AssistantMessage {
+  const final: AssistantMessage = { ...message(model), content: [{ type: 'text', text: TRANSCRIPT_OMITTED_NOTICE }] };
+  markUnspentEngineRequest(final);
+  return final;
+}
+
 function refused(model: Model<Api>): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
-  stream.push({ type: 'error', reason: 'error', error: {
+  const error: AssistantMessage = {
     ...message(model), stopReason: 'error', errorMessage: 'The native engine does not answer this request.',
-  } });
+  };
+  if (currentModelRequestPurpose() === 'compaction') markUnspentEngineRequest(error);
+  stream.push({ type: 'error', reason: 'error', error });
   stream.end();
   return stream;
 }
@@ -107,7 +118,7 @@ function reportedUsage({ usage: { input, output, cacheRead, cacheWrite } }: Engi
 // Flue can start the history and prefix together. Queue the whole step,
 // including erase and taking its report. A failed predecessor ends the pair.
 function summarize(scope: Operation, model: Model<Api>, messages: Message[], signal: AbortSignal,
-  attempt: ReturnType<NonNullable<EngineTurn['prepareSummary']>>) {
+  attempt: ReturnType<NonNullable<EngineTurn['prepareSummary']>> | undefined) {
   const stream = createAssistantMessageEventStream();
   const previous = scope.summary;
   scope.summary = stream.result();
@@ -117,9 +128,14 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
     let unspent = true;
     try {
       if (previous && (await previous).stopReason !== 'stop') throw new Error();
-      if (!attempt.turn) throw new Error();
       signal.throwIfAborted();
-      if (scope.closed) throw new Error();
+      if (scope.closed || turn.stopped?.()) throw new Error();
+      if (!attempt?.turn) {
+        if (attempt) attempt.finish('unmatched');
+        else turn.harness.logSummary?.('history', 'unmatched');
+        stream.push({ type: 'done', reason: 'stop', message: omitted(model) });
+        return;
+      }
       turn.beginStep?.();
       let step;
       try {
@@ -143,7 +159,7 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
         ...(report && report.state !== 'unknown' ? { responseId: report.responseId, usage: reportedUsage(report) } : {}),
       };
       if (error instanceof InstallationNotAdmittedError && !report) unspent = true;
-      attempt.finish(signal.aborted || turn.stopped?.() ? 'stopped' : !attempt.turn ? 'unmatched' : unspent ? 'refused' : 'failed');
+      attempt?.finish(signal.aborted || turn.stopped?.() ? 'stopped' : unspent ? 'refused' : 'failed');
       if (unspent) markUnspentEngineRequest(final);
       stream.push({ type: 'error', reason: 'error', error: final });
     } finally {
@@ -158,9 +174,9 @@ const engineStep: StreamFunction = (model, context, options) => {
   const scope = turns.getStore();
   if (!scope || scope.closed) return refused(model);
   const { turn } = scope;
-  if (purpose === 'compaction' && turn.prepareSummary) {
+  if (purpose === 'compaction') {
     return summarize(scope, model, context.messages, options?.signal ?? new AbortController().signal,
-      turn.prepareSummary(context.messages, options?.maxTokens ?? 0));
+      turn.prepareSummary?.(context.messages, options?.maxTokens ?? 0));
   }
   if (purpose !== 'reply') return refused(model);
   turn.beginStep?.();

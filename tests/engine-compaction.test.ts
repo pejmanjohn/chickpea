@@ -10,7 +10,7 @@ import { sha256HexNode } from '../src/security/digest.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { openEngineTurn } from '../src/agents/engine-turn.ts';
 import { useFrozenModel } from '../src/agents/frozen-model.ts';
-import { registerNativeEngineModel, withEngineTurn } from '../src/agents/native-engine-provider.ts';
+import { registerNativeEngineModel, TRANSCRIPT_OMITTED_NOTICE, withEngineTurn } from '../src/agents/native-engine-provider.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import {
   configureModelAccessResolver, configureModelRequestRecorder, createModelAccessInterceptor,
@@ -148,10 +148,18 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
           },
         },
       });
-      if (fail === 'unmatched') {
+      if (fail === 'shape' || fail === 'suffix' || fail === 'prefix' || fail === 'system') {
         const match = turn.prepareSummary!;
-        return withEngineTurn({ ...turn, prepareSummary: (messages, max) => match(messages.slice(1), max) }, next)
-          .finally(() => turn.close());
+        return withEngineTurn({ ...turn, prepareSummary(messages, max) {
+          const [system, user] = messages;
+          assert.ok(messages.length === 2 && system?.role === 'system' && user?.role === 'user');
+          if (fail === 'shape') return match([user], max);
+          const text = userText(user);
+          const content = fail === 'suffix' ? text + 'RAW_SUFFIX' :
+            fail === 'prefix' ? text.replace('OLD_PROMPT', 'RAW_PREFIX') : text;
+          const prompt = fail === 'system' ? { ...system, content: 'RAW_SYSTEM' } : system;
+          return match([prompt, { ...user, content: [{ type: 'text', text: content }] }], max);
+        } }, next).finally(() => turn.close());
       }
       try { return await withEngineTurn(turn, next); }
       finally { await turn.close(); }
@@ -172,7 +180,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
     ordinary = !onEngine;
     const receipt = await handle.dispatch({ message: {
       kind: 'signal', type: 'slack.message', tagName: 'slack_message',
-      body: 'OLD_PROMPT\n' + serializeCurrentRequestEnvelope(text, false, 'U1', timestamp, { schemaVersion: 2 }),
+      body: (onEngine ? 'CURRENT_PROMPT\n' : 'OLD_PROMPT\n') + serializeCurrentRequestEnvelope(text, false, 'U1', timestamp, { schemaVersion: 2 }),
       attributes: { turnJobId: 'turn-' + ++job, slackUserId: 'U1', messageTs: timestamp, requesterText: text },
     } });
     return (await handle.read(receipt)).text;
@@ -390,16 +398,25 @@ for (const [engine, fault] of [['claude-code', 'interrupted'], ['codex', 'interr
   });
 }
 
-test('a changed Flue request fails before any engine spend', async t => {
-  const f = await fixture(t, 'codex');
-  await f.fill(false);
-  f.fail('unmatched');
-  const before = f.records.length;
-  await assert.rejects(f.ask('Current question', true));
-  assert.deepEqual(f.events, []);
-  assert.equal(f.records.length, before);
-  f.checkLogs([3, 'history', 'unmatched']);
-});
+for (const change of ['shape', 'suffix', 'prefix', 'system']) {
+  test('a changed Flue ' + change + ' stores the omission notice and only spends on the reply', async t => {
+    const f = await fixture(t, 'codex');
+    await f.fill(false);
+    f.fail(change);
+    const before = f.records.length;
+    assert.equal(await f.ask('Current question', true), 'Answered.');
+    assert.deepEqual(f.events, ['reply', 'erase']);
+    assert.deepEqual(f.records.slice(before).map(row => row.purpose), ['reply']);
+    f.checkLogs([3, 'history', 'unmatched']);
+    assert.doesNotMatch(f.sent.join(''), /OLD_PROMPT|PRIVATE_|RAW_|orchard|Read once/);
+    const [, message, history] = JSON.parse(f.sent[0]!);
+    assert.match(message, /Current question/);
+    assert.deepEqual(history.items[0], { role: 'summary', text: TRANSCRIPT_OMITTED_NOTICE });
+    assert.match(f.sent[0]!, /Tuesday/);
+    assert.equal(await f.ask('Next question', true), 'Answered.');
+    assert.ok(f.sent[1]!.includes(TRANSCRIPT_OMITTED_NOTICE));
+  });
+}
 
 test('a teammate cannot start even the summary on the creator grant', async t => {
   const f = await fixture(t, 'codex');

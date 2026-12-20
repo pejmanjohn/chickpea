@@ -7,7 +7,7 @@ import type { FlueExecutionInterceptor } from '@flue/runtime';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import type { EngineTurn, OpenEngineTurn } from '../src/agents/engine-turn.ts';
 import {
-  createNativeEngineInterceptor, registerNativeEngineModel, withEngineTurn,
+  createNativeEngineInterceptor, registerNativeEngineModel, TRANSCRIPT_OMITTED_NOTICE, withEngineTurn,
 } from '../src/agents/native-engine-provider.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { SlackHarnessStep } from '../src/agents/slack-harness.ts';
@@ -147,10 +147,15 @@ test('a reply runs one engine step and records the Worker\'s count of its reques
   );
 });
 
-test('an unrequested summary or other side request cannot spend the subscription or manufacture an answer', async () => {
+test('a turn without a thread projection keeps the zero-cost omission and refuses other side requests', async () => {
   const idle = engineTurn(async () => ({ kind: 'answer', text: 'never asked' }), finalReport);
 
-  for (const purpose of ['compaction', 'attachment', 'intent', 'vision', 'image'] as const) {
+  const fallback = await request('compaction', idle.turn);
+  assert.equal(text(fallback.message), TRANSCRIPT_OMITTED_NOTICE);
+  assert.equal(fallback.message.stopReason, 'stop');
+  assert.equal(fallback.message.usage.totalTokens, 0);
+  assert.equal((await request('compaction')).message.stopReason, 'error', 'a turn must still be open');
+  for (const purpose of ['attachment', 'intent', 'vision', 'image'] as const) {
     const refused = await request(purpose, idle.turn);
     assert.deepEqual([refused.message.stopReason, refused.message.content, refused.row.outcome, refused.row.providerResponseId],
       ['error', [], 'error', null], purpose);

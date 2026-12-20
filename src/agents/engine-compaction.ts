@@ -117,6 +117,8 @@ export function prepareSummaries(input: Message[], boundary: number, route: Hist
     kind: pending.keys().next().value!,
     get nextKind() { return pending.keys().next().value; },
     get complete() { return !pending.size; },
+    // An unrecognized request invalidates the rest of the prediction too.
+    omit() { pending.clear(); },
     take(request: Message[], maxTokens: number) {
       const [system, user] = request;
       if (request.length !== 2 || system?.role !== 'system' || user?.role !== 'user') return;
