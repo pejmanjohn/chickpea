@@ -14,8 +14,8 @@ export function engineRoutes(raw) {
 
 export function fundedEngineRoutes(env, mode) {
   const routes = engineRoutes(env.CHICKPEA_NATIVE_ENGINES);
-  if (!mode.codexPays && JSON.parse(routes).some(route => route.engine === 'codex')) {
-    throw new Error('Codex routes require ' + codexSwitch + '=on on both deploy commands. Disable Codex in member mode.');
+  if (!mode.codexPays && !mode.slot && JSON.parse(routes).some(route => route.engine === 'codex')) {
+    throw new Error('Codex routes require ' + codexSwitch + '=on or a dedicated member slot on both deploy commands.');
   }
   return routes;
 }

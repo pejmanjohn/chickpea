@@ -52,7 +52,12 @@ export async function environmentAuthorityResponse(input: {
       const { tagStateStub } = await import('../config/state-rpc.ts');
       const rows = await tagStateStub(input.env).encryptedCredentialCensus();
       if (!rows.ok) throw new Error();
-      const empty = !rows.value.some(row => row.credentialClass === 'engine_subscription' || row.keyId.startsWith('engine_'));
+      let empty = !rows.value.some(row => row.credentialClass === 'engine_subscription' || row.keyId.startsWith('engine_'));
+      if (empty) {
+        const control = await tagStateStub(input.env).hasCodexConnections();
+        if (!control.ok || typeof control.value !== 'boolean') throw new Error();
+        empty = !control.value;
+      }
       return Response.json({ version, target, empty }, { headers });
     }
     stage = 'installation';

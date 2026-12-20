@@ -4,6 +4,9 @@ import { codexConnection, digest, uuid, type CodexRequest, type CodexResult, typ
 import { AuthorizationFailed, exchangeDevice, pollDevice, requestDevice, verificationUri } from '../config/codex-protocol.ts';
 import { CODEX_PENDING_PREFIX, engineKeyring } from '../config/engine-credential.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { codexMemberSelector } from '../config/agent-funding-read.ts';
+import { connectEngine } from '../sandbox/native/engine-connection.ts';
+import { engineSandboxId, parseEngineRoutes } from '../sandbox/native/engine-config.ts';
 import { isQaTarget } from '../config/qa-targets.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { SettingsStoreLogic } from '../config/settings-store.ts';
@@ -16,8 +19,16 @@ import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope } from '../slack
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 
 export interface CodexDeviceOptions {
-  ready?: (env: PlatformEnv) => boolean;
+  ready?: (env: PlatformEnv, owner: string) => boolean | Promise<boolean>;
   fetch?: typeof fetch;
+}
+
+async function memberReady(env: PlatformEnv, owner: string) {
+  const selector = codexMemberSelector(env);
+  if (!selector || !parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route =>
+    route.engine === 'codex' && route.ownerMembershipId === owner)) return false;
+  engineKeyring(loadCredentialKeyring(env), env);
+  return await connectEngine(env, engineSandboxId('codex-member-readiness')).codexMemberReady?.(owner, selector) === true;
 }
 
 async function execute(env: PlatformEnv, request: CodexRequest): Promise<CodexResult> {
@@ -90,8 +101,7 @@ export async function chatgptConnection(c: Context, principal: AuthPrincipal | u
     if (!input) return invalid();
     const { expectedVersion } = input;
     if (input.action === 'disconnect') return respond(await execute(env, { kind: 'disconnect', actor, expectedVersion: input.expectedVersion }));
-    // Closed until there is an execution path for a member's Codex grant.
-    if (input.action !== 'cancel' && (options.ready?.(env) !== true ||
+    if (input.action !== 'cancel' && (await (options.ready ?? memberReady)(env, membershipId) !== true ||
         (isQaTarget(env.CHICKPEA_ENV_TARGET) && !env.CHICKPEA_ENGINE_MEMBER_KEY_ID))) return unavailable();
 
     const send = options.fetch ?? fetch;

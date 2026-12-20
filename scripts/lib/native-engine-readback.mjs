@@ -239,9 +239,10 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     report.image = image.replace(repository, name + '-app');
   }
   const routed = JSON.parse(vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex');
-  requireState(codex === codexPays && (!codexPays || (!parked && !ring.length)) && (!routed || codexPays) &&
+  requireState(codex === codexPays && (!codexPays || (!parked && !ring.length)) && (!routed || codexPays || ring.length > 0) &&
     (!expected || expected.codex === codexPays), 'Check ' + codexSwitch + ' and the Codex credential. Park before changing modes.');
   await checkExposure(api, name, environment);
   onVersion?.(id, codex, ring.find(item => memberSlot.test(item.name))?.name);
-  return { ...report, publicRoute: false, vars, codexOperatorPaysIfUnconnected: codexPays, credentialRing: ring.length > 0 };
+  return { ...report, publicRoute: false, vars, codexOperatorPaysIfUnconnected: codexPays,
+    ...(routed || parked ? { codexMember: routed && ring.length > 0 } : {}), credentialRing: ring.length > 0 };
 }

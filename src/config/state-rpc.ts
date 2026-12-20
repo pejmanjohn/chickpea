@@ -778,6 +778,7 @@ export interface TagStateRpc {
   /** Settings and encrypted revisions, fenced and written in one transaction. */
   encryptedCredentialPatch(patch: CredentialSettingsPatch): Promise<StateRpcResult<boolean>>;
   /** Encrypted revisions per class and key ID; no value is read. */
+  hasCodexConnections(): Promise<StateRpcResult<boolean>>;
   encryptedCredentialCensus(): Promise<StateRpcResult<EncryptedCredentialCensusRow[]>>;
   /** The revisions whose key starts with `prefix`, compared literally. */
   encryptedCredentialList(prefix: string): Promise<StateRpcResult<EncryptedCredentialRevision[]>>;

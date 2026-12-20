@@ -2284,6 +2284,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.settings.replaceEncryptedCredentialRevision(input) ?? null);
   }
 
+  async hasCodexConnections() {
+    return this.call(stores => !!stores.config.db.get("SELECT 1 FROM app_settings WHERE key GLOB 'engine_subscription_state.codex.*' LIMIT 1"));
+  }
+
   async encryptedCredentialCensus() {
     return this.call((stores) => stores.settings.censusEncryptedCredentialRevisions());
   }

@@ -36,7 +36,7 @@ The dummy file contains only {"NATIVE_ENGINE_CLAUDE_TOKEN":"disabled-parked-nati
 For member funding supply one dedicated slot through CHICKPEA_DEPLOY_SECRETS_FILE and use the dummy file.
 For operator funding omit the member slot. On both deploy commands set CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED=on
 for Claude, CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED=on for Codex, or both. Supply Codex auth only with its switch.
-Use the Claude dummy value when Claude operator funding is off. Member mode requires Codex routes and both switches off.
+Use the Claude dummy value when Claude operator funding is off. Member mode permits Codex routes with both switches off and no Codex auth.
 Use member-census on unbound main to check for rows and an installed member slot without changing either.
 For remove-member-slot, disconnect all members, park, then deploy unbound main without the member file or funding switch.
 For remove-main-secret, first deploy main from this branch without the engine flag to stamp its current claim.
@@ -475,7 +475,8 @@ export async function nativeEngineCommand(args, {
   const requested = plan || deploy ? activeVars(env, mode, now(), authority.claim.expiresAt, sharedEnd) : undefined;
   const ring = mode.slot ? [currentSlot, mode.slot] : [];
   if (plan) {
-    print({ name, operatorPaysIfUnconnected: mode.pays, codexOperatorPaysIfUnconnected: mode.codexPays, credentialRing: ring.length > 0, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
+    print({ name, ...(mode.slot && JSON.parse(requested.vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex') ? { codexMember: true } : {}),
+      operatorPaysIfUnconnected: mode.pays, codexOperatorPaysIfUnconnected: mode.codexPays, credentialRing: ring.length > 0, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
       steps: ['Check the claimed account and lane', 'Build and push the staged engine image', 'Recompute expiry against the request, 24 hours and the lane claim',
         'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
