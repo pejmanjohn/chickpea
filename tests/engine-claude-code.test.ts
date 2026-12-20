@@ -187,12 +187,13 @@ test('Stop during a read kills the whole process group, waits for exit, and eras
   assert.deepEqual(outcomes, ['error', 'error', 'error', 'error']);
 });
 
-test('only a local kill explains an abnormal exit during Stop with a pending tool', async t => {
+test('Stop during a tool distinguishes a local kill and an acknowledged abort from crashes', async t => {
   const outcomes: string[] = [];
   t.mock.method(console, 'info', (trace: EngineTrace) => {
     for (const span of trace.spans) if (span.phase === 'exit' || span.phase === 'close') outcomes.push(span.outcome);
   });
-  for (const mode of ['crash-on-interrupt', 'ignore-interrupt']) {
+  for (const mode of ['crash-on-interrupt', 'ignore-interrupt', 'stop-result-missing', 'stop-result-early',
+    'stop-result-failure', 'stop-result-wrong-code', 'stop-result-streaming', 'stop-result-tools']) {
     using fake = fakeLaunch(mode);
     const timing = new EngineTiming();
     const { send, until, start } = coordinator({ ...fake.launch, timing });
@@ -202,8 +203,9 @@ test('only a local kill explains an abnormal exit during Stop with a pending too
     assert.deepEqual(await send({ kind: 'stop' }), { kind: 'stopped' });
     assert.deepEqual(await send({ kind: 'erase' }), { kind: 'erased' });
     timing.flush('daemon', { turnRef: 'turn_' + 'a'.repeat(24), launchRef: randomUUID() });
+    const expected = ['ignore-interrupt', 'stop-result-streaming', 'stop-result-tools'].includes(mode) ? 'ok' : 'error';
+    assert.deepEqual(outcomes.splice(0), [expected, expected], mode);
   }
-  assert.deepEqual(outcomes, ['error', 'error', 'ok', 'ok']);
 });
 
 for (const mode of ['exit-nonzero', 'is-error']) {

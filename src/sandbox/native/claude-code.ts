@@ -67,6 +67,25 @@ function modelName(route: string) {
   return model;
 }
 
+// The pinned CLI exits 1 after an interrupted tool. A crash can exit 1
+// too, and can write its failure result before the interrupt receipt.
+function interruptedTool(output: string) {
+  try {
+    const lines = output.trimEnd().split('\n');
+    const result = JSON.parse(lines.pop()!);
+    if (result.type !== 'result' || result.subtype !== 'error_during_execution' || result.is_error !== true ||
+        result.stop_reason !== 'tool_use' || result.queued_turn_count !== 0 ||
+        (result.terminal_reason !== 'aborted_streaming' && result.terminal_reason !== 'aborted_tools')) return false;
+    let receipt = JSON.parse(lines.pop()!);
+    while (receipt.type === 'user') receipt = JSON.parse(lines.pop()!);
+    const queued = receipt.response?.response?.still_queued;
+    return receipt.type === 'control_response' && receipt.response?.subtype === 'success' &&
+      Array.isArray(queued) && queued.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 function processFor(launch: DriverLaunch) {
   const { home, uid, gid, timing = new EngineTiming() } = launch;
   if (!launch.spawn && launch.binary !== CLAUDE_BINARY) throw new Error('Unexpected Claude Code executable.');
@@ -96,6 +115,8 @@ function processFor(launch: DriverLaunch) {
   let beforeResult: (() => Promise<void>) | undefined;
   let running = false;
   let groupKilled = false;
+  let interruptConfirmed = false;
+  let interruptOutput = '';
   let released = false;
   let stopping: Promise<boolean> | undefined;
   let restoreDir: string | undefined;
@@ -149,19 +170,21 @@ function processFor(launch: DriverLaunch) {
         cli.stdin.on('error', () => {});
         // The SDK uses the default ten listeners during a spare's shutdown.
         cli.setMaxListeners(cli.getMaxListeners() + 1);
-        const outcome = (code: number | null, signal: NodeJS.Signals | null) => {
-          if (code === 0) return 'ok';
-          // Losing the tool socket during Stop cannot distinguish a nonzero exit from a crash.
-          if (stopping && (signal === 'SIGTERM' && cli.killed || signal === 'SIGKILL' && groupKilled)) return 'ok';
-          return 'error';
-        };
+        let exitedAt: number | undefined;
+        let expectedExit = false;
         cli.once('exit', (code, signal) => {
+          exitedAt = timing.now();
+          expectedExit = code === 0 || !!stopping && (signal === 'SIGTERM' && cli.killed || signal === 'SIGKILL' && groupKilled);
           exited.resolve();
-          exit(outcome(code, signal));
         });
-        cli.once('close', (code, signal) => {
+        cli.once('close', code => {
           running = false;
-          close(outcome(code, signal));
+          // The last stdout frame may still be in the pipe at exit.
+          const interrupted = code === 1 && interruptConfirmed && interruptedTool(interruptOutput);
+          interruptOutput = '';
+          const outcome = expectedExit || interrupted ? 'ok' : 'error';
+          if (exitedAt !== undefined) exit(outcome, undefined, exitedAt);
+          close(outcome);
           closed.resolve();
         });
         cli.once('error', () => {
@@ -228,9 +251,17 @@ function processFor(launch: DriverLaunch) {
     if (running && child?.pid) {
       const pid = child.pid;
       if (active) {
+        // SDK close stops the iterator before the terminal frame. Observe only
+        // the bounded tail during shutdown, without delaying close or logging it.
+        if (released) child.stdout.on('data', chunk => {
+          interruptOutput = (interruptOutput + chunk.toString()).slice(-16_384);
+        });
         // Interrupt is cooperative. Neither a hung control channel nor a queued
         // prompt can delay the process-group fallback indefinitely.
-        const interrupted = active.interrupt().then(ack => !ack?.still_queued?.length, () => false);
+        const interrupted = active.interrupt().then(ack => {
+          interruptConfirmed = ack?.still_queued?.length === 0;
+          return !ack?.still_queued?.length;
+        }, () => false);
         if (await Promise.race([interrupted, wait(250, false, { ref: false })])) active.close();
       }
       inbox.resolve(undefined);

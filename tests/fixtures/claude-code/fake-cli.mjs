@@ -111,7 +111,7 @@ for await (const line of lines) {
     // A CLI can quote its input in a warning. The driver must not pass that on.
     process.stderr.write('warning: prompt was ' + report.stdin + '\n');
     void respond().catch(() => {
-      if (mode === 'crash-on-interrupt') return;
+      if (mode === 'crash-on-interrupt' || mode.startsWith('stop-result-')) return;
       if (mode === 'ignore-interrupt') return setInterval(() => {}, 1000);
       process.exit(2);
     });
@@ -180,6 +180,23 @@ for await (const line of lines) {
     case 'interrupt':
       save();
       if (mode === 'crash-on-interrupt') process.exit(1);
+      if (mode.startsWith('stop-result-')) {
+        const ack = () => print({ type: 'control_response', response: { subtype: 'success', request_id, response: { still_queued: [] } } });
+        if (mode !== 'stop-result-early') ack();
+        if (mode !== 'stop-result-missing') {
+          if (mode === 'stop-result-tools') print({ type: 'user', session_id: session,
+            message: { role: 'user', content: [{ type: 'tool_result', is_error: true, tool_use_id: 'toolu_fake' }] } });
+          print({ type: 'user', session_id: session, message: { role: 'user', content: [{ type: 'text', text: 'Interrupted' }] } });
+          print({
+            type: 'result', subtype: 'error_during_execution', is_error: true, session_id: session, stop_reason: 'tool_use',
+            terminal_reason: mode === 'stop-result-failure' ? 'api_error' : mode === 'stop-result-tools' ? 'aborted_tools' : 'aborted_streaming',
+            queued_turn_count: 0,
+          });
+        }
+        if (mode === 'stop-result-early') ack();
+        process.exitCode = mode === 'stop-result-wrong-code' ? 2 : 1;
+        continue;
+      }
       if (mode === 'stop-mid-read' || mode === 'ignore-interrupt') continue;
       response = { still_queued: [] };
       break;
