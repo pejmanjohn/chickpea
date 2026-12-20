@@ -290,7 +290,8 @@ function createHost(
                 ? await link({ op: 'claim', turn, request: { job, command }, attachBy: early.attachBy, consumer })
                 : { ok: false, reason: 'no_grant' };
               console.info({ event: 'chickpea.native_engine.early_attach', turnRef: opaqueTurnRef(turnJobId),
-                attachRequestedAt, ...(result.ok ? { attachAcceptedAt: Date.now() } : {}), mismatch });
+                attachRequestedAt, ...(result.ok ? { attachAcceptedAt: Date.now() } : {}), mismatch,
+                pages: result.ok && result.media === true && !!result.pageBoot });
             } else {
               result = await link({ op: 'claim', turn, request: { job: request.job, command },
                 ...(firstJobId ? { occurrenceReport: 1 as const } : {}), ...(replaces ? { replaces, ...history } : {}) });

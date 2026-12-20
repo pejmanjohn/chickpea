@@ -2140,6 +2140,9 @@ test('a page renders after a cold claim, an early claim on a spare, and a rebuil
     const link = host.open(prepare.turn, undefined, undefined, early);
     await link.exchange({ job: link.job, command });
     assert.ok(link.renderPage, path);
+    const attached = l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+      .filter(line => line?.event === 'chickpea.native_engine.early_attach');
+    assert.deepEqual(attached.map(line => line.pages), early ? [true] : [], path);
     let progress = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'permit', seq: 1 } }));
     while (progress.kind === 'running') progress = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'poll' } }));
     assert.ok(progress.kind === 'read');
