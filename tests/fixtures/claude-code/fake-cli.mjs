@@ -306,6 +306,8 @@ async function respond() {
     await singleCall(use('activate_skill', { name: 'agent-authoring' }));
     await modelRequest();
     print({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 401', session_id: session });
+  } else if (mode === 'deadline') {
+    answer(report.stdin.match(/The shipping deadline is (\w+)\./)?.[1] ?? 'Unknown');
   } else if (mode === 'plain-text') {
     answer('OK');
   } else if (mode === 'file-check') {

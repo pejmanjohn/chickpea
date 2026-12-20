@@ -1960,10 +1960,7 @@ async function runTurnAttempt(
     // messages are read (or were, beside the preparation) without waiting
     // for the continuation.
     const handoff = runtimePlanDecision?.runtimePlan.handoffContext ?? assignment.handoffContext ?? [];
-    // Handoff rows have no Slack author to match against the payer.
-    const frozenHandoff = handoff.length > 0 && !(await continuationRead)
-      ? payer ? handoff.filter(row => row.role !== 'human') : handoff
-      : [];
+    const frozenHandoff = handoff.length > 0 && !(await continuationRead) ? handoff : [];
     const threadRecord = threadRecordFor(frozenHandoff);
     const hydratedContext = frozenHandoff.length > 0
       ? currentMessageOnlyContext(turn)
@@ -1982,8 +1979,6 @@ async function runTurnAttempt(
     );
     timeline?.mark('names');
     const continuation = await continuationRead;
-    if (payer) context.messages = context.messages.filter(row =>
-      row.role === 'agent' || row.role === 'app' || row.userId === turn.userId);
     const promptContext = continuation
       ? slackContextSinceWatermark(context, continuation.messageTs, assignment.agentId)
       : context;

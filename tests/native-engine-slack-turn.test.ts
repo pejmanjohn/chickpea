@@ -1026,6 +1026,26 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(standIn.seen.launches.length, launches + 1);
         });
 
+        await t.test('an owner follows a silent teammate and the engine sees the teammate as history', async () => {
+          const earlier = 'The shipping deadline is Friday.';
+          const first = await say({ user: MEMBER, text: earlier });
+          assert.deepEqual(first.finals, []);
+          lane.slack.configure({ slack: { repliesPages: [{ messages: [
+            { user: MEMBER, ts: first.root, thread_ts: first.root, text: earlier },
+          ] }] } });
+          try {
+            orders.answers.push('due Wednesday');
+            const reply = await say({ user: OWNER, text: 'When is order 43 due?', thread: first.root });
+            assert.deepEqual(reply.finals, [[PUBLIC_CHANNEL, first.root, 'Order 43: due Wednesday']]);
+            const { stdin } = reply.launches[0]!.report();
+            assert.ok(stdin.includes(earlier));
+            assert.ok(stdin.includes('When is order 43 due?'));
+            assert.equal(reply.launches.length, 1);
+          } finally {
+            lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
+          }
+        });
+
         async function memberControls(engine: 'codex' | 'claude-code') {
           const codex = engine === 'codex';
           const tool = codex ? 'tool' : 'answer';
@@ -1203,20 +1223,30 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               }
             });
           }
-          await t.test(engine + ' silent member text is excluded from fetched and retained history', async () => {
+          await t.test(engine + ' answers the creator from attributed teammate history without spending for the teammate', async () => {
             const earlier = 'The shipping deadline is Friday.';
+            const start = seen.spends;
             const first = await say({ user: MEMBER, text: earlier });
+            assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', first.turnJobId), undefined);
             assert.deepEqual([first.finals, first.launches, first.replyRows], [[], [], []]);
+            assert.equal(lane.wire(first.mark).some(row => row.method.startsWith('chat.')), false);
+            assert.equal(seen.spends, start);
             lane.slack.configure({ slack: { repliesPages: [{ messages: [
               { user: MEMBER, ts: first.root, thread_ts: first.root, text: earlier },
             ] }] } });
             try {
-              const reply = await say({ user: OWNER, text: 'When is order 43 due?', thread: first.root, mode: 'plain-text' });
+              const question = 'Which day is the shipping deadline?';
+              const reply = await say({ user: OWNER, text: question, thread: first.root, mode: 'deadline' });
               assert.equal(reply.launches.length, 1);
               const launch = reply.launches[0]!;
-              const prompt = codex ? JSON.stringify(launch.frames()) : launch.report().stdin;
-              assert.ok(!prompt.includes(earlier));
-              assert.ok(prompt.includes('When is order 43 due?'));
+              const prompt: string = codex ? launch.frames().find(f => f.method === 'turn/start')!.params.input[0]!.text
+                : launch.report().stdin;
+              const [history, request] = prompt.split('Current Slack request (this is the only current user intent');
+              const row = history!.split('\n').find(line => line.includes(earlier));
+              assert.ok(row?.includes(MEMBER) && row.includes('role=human') && row.includes(first.root));
+              assert.ok(request?.includes(question) && !request.includes(earlier));
+              assert.deepEqual(reply.finals, [[PUBLIC_CHANNEL, first.root, 'Friday']]);
+              assert.equal(seen.spends - start, 1);
             } finally {
               lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
             }
@@ -1226,7 +1256,25 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const codex = engine === 'codex';
           const seen = standIn.seen;
           await t.test(engine + ' joins only the creator at the tool boundary and leaves undelivered input queued', async () => {
-            for (const path of ['accepted', 'old daemon', 'refused', 'stop']) {
+            for (const path of ['accepted', 'history', 'old daemon', 'refused', 'stop']) {
+              const previous = 'Read the fruit catalog.';
+              const detail = 'The depot closes at noon.';
+              let thread: string | undefined;
+              if (path === 'history') {
+                orders.answers.push('catalog page 37');
+                const prior = await say({ user: OWNER, text: previous, mode: 'page' });
+                thread = prior.root;
+                const ts = timestamp();
+                const spend = seen.spends;
+                await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER,
+                  ts, thread_ts: thread, text: detail });
+                assert.equal(seen.spends, spend);
+                assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${ts}`), undefined);
+                lane.slack.configure({ slack: { repliesPages: [{ messages: [
+                  { user: OWNER, ts: thread, thread_ts: thread, text: previous },
+                  { user: MEMBER, ts, thread_ts: thread, text: detail },
+                ] }] } });
+              }
               const start = seen.spends;
               const launches = seen.launches.length;
               const piStart = pi.requests.length;
@@ -1238,6 +1286,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               orders.answers.push('warehouse receipt');
               try {
                 const turn = await say({
+                  ...(thread ? { thread } : {}),
                   user: OWNER, text: 'Look up my parcel.', mode: path === 'refused' ? 'refuse-steer' : codex ? 'tool' : 'answer',
                   async during(root) {
                     orders.during = async () => {
@@ -1274,9 +1323,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 const frames = codex ? first.frames() : [];
                 const sent = codex ? frames.filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text)
                   : first.report().followUps ?? [];
-                const accepted = path === 'accepted';
+                const accepted = path === 'accepted' || path === 'history';
                 assert.equal(first.grantLaunches, 1);
-                assert.equal(turn.shadows[0]?.match.signals, true);
+                if (thread) assert.equal(turn.shadows[0]?.reason, 'thread_history');
+                else assert.equal(turn.shadows[0]?.match.signals, true);
                 const stopped = path === 'stop';
                 const waiting = !accepted && !stopped;
                 assert.equal(sent.length, path === 'old daemon' || stopped ? 0 : 1, path);
@@ -1285,6 +1335,21 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   assert.ok(!sent[0]!.includes(memberText));
                   const initial = codex ? frames.find(f => f.method === 'turn/start')!.params.input[0]!.text : first.report().stdin;
                   assert.ok(!initial.includes(creatorText));
+                  if (thread) {
+                    const [prior, current] = codex
+                      ? [JSON.stringify(frames.find(f => f.method === 'thread/inject_items')), initial]
+                      : initial.split('</prior_work>');
+                    if (codex) {
+                      const order = ['thread/inject_items', 'turn/start', 'turn/steer'];
+                      assert.deepEqual(frames.map(f => f.method).filter(method => order.includes(method)), order);
+                    }
+                    assert.ok(prior && prior.includes(previous) && prior.includes('catalog page 37') && prior.includes('apples'));
+                    assert.ok(!prior.includes(creatorText) && !prior.includes('Look up my parcel.'));
+                    assert.ok(current && current.includes('Look up my parcel.'));
+                    const row = current.split('\n').find(line => line.includes(detail));
+                    assert.ok(row?.includes(MEMBER) && row.includes('role=human'));
+                    assert.ok(!sent[0]!.includes(detail) && !sent[0]!.includes('catalog page 37'));
+                  }
                   assert.match(JSON.stringify(codex ? frames : first.report().calls), /warehouse receipt/);
                 }
                 assert.equal(seen.launches.length - launches, waiting ? 2 : 1, path);
@@ -1297,12 +1362,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   `Stopped by <@${MEMBER}>.\n\n1 message was not read and can be sent again.`);
                 if (waiting) {
                   const next = seen.launches.at(-1)!;
-                  const text = codex ? JSON.stringify(next.frames()) : next.report().stdin;
-                  assert.ok(text.includes(creatorText) && !text.includes(memberText));
+                  const text: string = codex ? next.frames().find(f => f.method === 'turn/start')!.params.input[0]!.text
+                    : next.report().stdin;
+                  const request = text.split('Current Slack request (this is the only current user intent')[1];
+                  assert.ok(request?.includes(creatorText) && !request.includes(memberText));
                 }
                 assert.equal(standIn.grant(), undefined);
               } finally {
                 orders.during = undefined;
+                if (thread) lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
                 seen.oldDaemon = false;
               }
             }
