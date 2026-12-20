@@ -2,7 +2,12 @@ import type { EngineLinkCall, EngineMember } from './engine-contract.ts';
 
 // Older companions reject extra projection keys, but ignore a trailing RPC
 // argument or an unknown field on the spare forwarding envelope.
-export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCall; maxThinkingTokens?: number; member?: EngineMember } {
+export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCall; maxThinkingTokens?: number; member?: EngineMember; deploymentId?: string } {
+  // Only standalone can tolerate an older peer. Hosted scope stays in the strict projection.
+  if (input.deploymentId !== undefined) {
+    const { deploymentId, ...rest } = input;
+    return { ...splitThinkingBudget(rest), deploymentId };
+  }
   if (input.op !== 'claim' && input.op !== 'exchange') return { call: input };
   const { member, ...rest } = input;
   // Unlike a budget, a payer cannot be ignored. An old peer must reject
@@ -17,7 +22,8 @@ export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCa
 }
 
 // Rejoin before strict validation, routing and launch hashing at each hop.
-export function joinThinkingBudget(input: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember): EngineLinkCall {
+export function joinThinkingBudget(input: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember, deploymentId?: string): EngineLinkCall {
+  if (deploymentId !== undefined) input = { ...input, deploymentId };
   let call = input;
   if (member) {
     if (!input || !('requiresMember' in input) || input.requiresMember !== true ||

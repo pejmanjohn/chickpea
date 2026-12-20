@@ -1,3 +1,4 @@
+import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import { isDeepStrictEqual } from 'node:util';
 import * as v from 'valibot';
 import { engineRecord, legacyEngineRecord, type EngineRecord, type Slot } from './engine-contract.ts';
@@ -41,10 +42,25 @@ function alarmTime(slot: Slot) {
 }
 
 export class EngineStore {
-  constructor(private readonly storage: EngineStorage) {}
+  constructor(private readonly storage: EngineStorage, readonly installationId?: string) {}
+
+  private parse(value: unknown) {
+    const record = v.parse(engineRecord, value);
+    if (record.slot.phase === 'absent') return record;
+    if (record.installationId !== this.installationId ||
+        'claim' in record.slot && (installationScopeOfObjectName(record.slot.claim.owner)?.installationId !== this.installationId ||
+          installationScopeOfObjectName(record.slot.claim.ref)?.installationId !== this.installationId) ||
+        'grant' in record.slot && (record.slot.grant.installationId !== this.installationId ||
+          installationScopeOfObjectName(record.slot.grant.job.hostId)?.installationId !== this.installationId ||
+          this.installationId && record.slot.grant.member && record.slot.grant.member.scope.installationId !== this.installationId)) {
+      throw new Error('Wrong engine installation.');
+    }
+    return record;
+  }
 
   // Old addresses receive only alarms. Never copy a v1 grant into a turn.
   async legacyCleanup(retryAt: number) {
+    if (this.installationId) return false;
     const legacy = await this.storage.get(LEGACY);
     if (legacy === undefined) return false;
     if (await this.storage.get(KEY) !== undefined) throw new Error('Conflicting engine records.');
@@ -62,23 +78,24 @@ export class EngineStore {
 
   async rearm() {
     await this.storage.transaction(async tx => {
-      const { slot } = v.parse(engineRecord, await stored(tx));
+      const { slot } = this.parse(await stored(tx));
       if (slot.phase !== 'absent') await tx.setAlarm(alarmTime(slot));
     });
     await this.storage.sync();
   }
 
   async read() {
-    return v.parse(engineRecord, await stored(this.storage)).slot;
+    return this.parse(await stored(this.storage)).slot;
   }
 
   async change<T>(decide: (record: EngineRecord) => T): Promise<T> {
     const { result, changed } = await this.storage.transaction(async tx => {
       const before = await stored(tx);
-      const record = v.parse(engineRecord, before);
+      const record = this.parse(before);
       const result = decide(record);
       if (isDeepStrictEqual(before, record)) return { result, changed: false };
       if (record.slot.phase === 'absent') throw new Error('Use clear to remove an engine record.');
+      if (this.installationId) record.installationId = this.installationId;
       await tx.put(KEY, record);
       await tx.setAlarm(alarmTime(record.slot));
       return { result, changed: true };

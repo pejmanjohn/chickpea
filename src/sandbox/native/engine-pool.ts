@@ -1,3 +1,4 @@
+import { scopedObjectName, splitInstallationObjectName } from '../../config/installation-scope.ts';
 import { randomUUID } from 'node:crypto';
 import * as v from 'valibot';
 import { ENGINE_TURN_MAX_MS } from './daemon-protocol.ts';
@@ -10,8 +11,8 @@ export const SLOW = 60_000;
 export const retryDelay = (since: number, now: number) => now - since >= SLOW ? SLOW : RETRY;
 export const FULL = ENGINE_TURN_MAX_MS + 60_000;
 const time = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
-export const payer = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
-export const turnName = v.pipe(v.string(), v.regex(/^turn\/v2\/[0-9a-f]{64}$/));
+export const payer = v.pipe(v.string(), v.check(value => /^[0-9a-f]{64}$/.test(splitInstallationObjectName(value).name)));
+export const turnName = v.pipe(v.string(), v.check(value => /^turn\/v2\/[0-9a-f]{64}$/.test(splitInstallationObjectName(value).name)));
 export const ticket = v.strictObject({ owner: payer, id: v.pipe(v.string(), v.uuid()), engine: engineId });
 export const binding = v.strictObject({ ticket, ref: turnName, readyBy: time, expiresAt: time });
 export const poolSchema = v.strictObject({
@@ -23,11 +24,11 @@ export type Pool = v.InferOutput<typeof poolSchema>;
 export type Ticket = v.InferOutput<typeof ticket>;
 export type Binding = v.InferOutput<typeof binding>;
 export type Blank = Pool['slots'][number];
-export type Vacancy = { op: 'vacant' };
+export type Vacancy = { op: 'vacant'; installationId?: string };
 export type PoolAction = { op: 'fill' | 'drop' | 'probe'; ticket: Ticket };
 export type Forward = {
   op: 'forward'; retry?: true; pdfPage?: true; history?: true; followUp?: true; media?: true; codexMedia?: true; maxImageBytes?: number;
-  binding: Binding; prepare: Prepare; call: EngineLinkCall; maxThinkingTokens?: number; member?: import('./engine-contract.ts').EngineMember;
+  deploymentId?: string; binding: Binding; prepare: Prepare; call: EngineLinkCall; maxThinkingTokens?: number; member?: import('./engine-contract.ts').EngineMember;
 };
 export interface PoolEngine {
   spare(action: PoolAction | Forward | Vacancy): Promise<EngineLinkResult>;
@@ -36,7 +37,11 @@ export interface PoolOwner {
   pop(owner: string, ref: string, engine: Ticket['engine'], readyBy: number): Promise<Binding | null>;
   inspectSlot(slot: Ticket, abandon?: boolean): Promise<Binding | 'filling' | 'parked' | null>;
 }
-export const slotName = ({ owner, id }: Ticket) => 'spare/v2/' + owner + '/' + id;
+export function slotName({ owner, id }: Ticket) {
+  const { name, scope } = splitInstallationObjectName(owner);
+  const slot = 'spare/v2/' + name + '/' + id;
+  return scope ? scopedObjectName(scope, slot) : slot;
+}
 
 export function drop(slot: Blank, now: number): PoolAction {
   slot.phase = 'dropping';

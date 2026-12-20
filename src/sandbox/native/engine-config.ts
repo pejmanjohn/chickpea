@@ -1,3 +1,4 @@
+import { scopedObjectName } from '../../config/installation-scope.ts';
 import type { ContainerStartupOptions } from '@cloudflare/workers-types';
 import { createHash } from 'node:crypto';
 
@@ -33,11 +34,13 @@ export function engineSandboxId(turnJobId: string, installation?: string): Engin
   const digest = isOccurrenceRef(turnJobId)
     ? address('occurrence', turnJobId.slice(OCCURRENCE_PREFIX.length), installation)
     : address('turn', turnJobId, installation);
-  return ('turn/v2/' + digest) as EngineSandboxId;
+  const name = 'turn/v2/' + digest;
+  return (installation ? scopedObjectName({ installationId: installation }, name) : name) as EngineSandboxId;
 }
 
 export function engineOwnerId(membershipId: string, installation?: string) {
-  return address('owner', membershipId, installation);
+  const name = address('owner', membershipId, installation);
+  return installation ? scopedObjectName({ installationId: installation }, name) : name;
 }
 
 export function engineOwnerCap(raw: unknown) {

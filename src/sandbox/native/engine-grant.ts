@@ -14,8 +14,8 @@ import {
 
 export const ENGINE_GRANT_MAX_MS = ENGINE_TURN_MAX_MS + 5_000;
 
-export function matchesRoute(turn: EngineTurnRef, job: EngineJob) {
-  return job.hostId === engineSandboxId(turn.turnJobId) && job.generation === 1 && job.harness === selected(turn) &&
+export function matchesRoute(turn: EngineTurnRef, job: EngineJob, installationId?: string) {
+  return job.hostId === engineSandboxId(turn.turnJobId, installationId) && job.generation === 1 && job.harness === selected(turn) &&
     job.instanceId === turn.instanceId && job.fundingId === turn.ownerMembershipId &&
     /^[a-zA-Z0-9._-]+$/.test(turn.apiModel) && job.model === specs[selected(turn)].provider + turn.apiModel;
 }
@@ -57,24 +57,36 @@ export function launchGrant(
   call: Claim, key: string, expiresAt: number, previous?: EngineGrant,
 ): EngineGrant | EngineLinkRefusal {
   const { turn, request: { job }, replaces, restore, restoredFileCheck } = call;
-  if (!matchesRoute(turn, job) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
+  if (!matchesRoute(turn, job, call.installationId) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
   const { effort, maxOutputTokens, maxThinkingTokens } = call.request.command.turn;
+  const { installationId, deploymentId } = call;
+  if (installationId && (deploymentId || selected(turn) === 'claude-code' && !call.member)) return 'no_grant';
+  if (call.member && (installationId || deploymentId) && call.member.scope.installationId !== (installationId ?? deploymentId)) return 'no_grant';
+  if (previous && (previous.installationId !== installationId || previous.deploymentId && deploymentId && previous.deploymentId !== deploymentId)) return 'no_grant';
   const source = call.member && sourceId(call.member);
   if (call.member && (call.member.scope.membershipId !== turn.ownerMembershipId || selected(turn) !== 'claude-code' ||
       call.member.expectedRevision !== undefined)) return 'no_grant';
   if (previous && previous.source !== source) return 'no_grant';
-  const digest = launchDigest(key, call);
+  const standalone = deploymentId ?? previous?.deploymentId;
+  const digest = launchDigest(key, standalone ? { ...call, deploymentId: standalone } : call);
   if (previous) {
     if (previous.report?.refusal) return 'no_grant';
     if (!same(turn, previous.turn)) return 'busy';
-    if (same(job, previous.job)) return previous.launchDigest === digest &&
-      (previous.session === 'open' || (call.consumer && !previous.consumer && previous.session === 'stopping')) ? previous : 'no_grant';
+    // A mixed standalone pair may have parked the same launch before the trailing argument existed.
+    if (same(job, previous.job)) {
+      const { deploymentId: _, ...legacy } = call;
+      const matched = previous.launchDigest === digest ||
+        !installationId && deploymentId && !previous.deploymentId && previous.launchDigest === launchDigest(key, legacy);
+      return matched && (previous.session === 'open' || (call.consumer && !previous.consumer && previous.session === 'stopping'))
+        ? previous : 'no_grant';
+    }
     if (previous.job.submissionId !== replaces || job.expiresAt !== previous.job.expiresAt) return 'busy';
     if (previous.launches >= MAX_TURN_LAUNCHES) return 'launch_limit';
     if (previous.cancelAt || previous.session !== 'erased' || job.submissionId === previous.first.submissionId) return 'no_grant';
   } else if (replaces) return 'no_grant';
   return {
     ...(call.attachBy ? { attachBy: call.attachBy, ...(call.consumer ? { consumer: call.consumer } : {}) } : {}),
+    ...(installationId ? { installationId } : {}), ...(standalone ? { deploymentId: standalone } : {}),
     turn, first: previous?.first ?? job, job, launchDigest: digest, expiresAt, session: 'open',
     launches: (previous?.launches ?? 0) + 1, spent: previous?.spent ?? 0, spentSeq: 0, permittedSeq: 0,
     ...(call.member && source ? { member: call.member, source } : {}),
@@ -107,6 +119,7 @@ export function hasModelPermit(grant: EngineGrant) {
 
 export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now = Date.now()): EngineEgressResult {
   const deny = { allow: false } as const;
+  if (call.installationId !== grant.installationId || call.deploymentId && call.deploymentId !== grant.deploymentId) return deny;
   if (grant.session !== 'open' || grant.report?.refusal || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
   if (call.op === 'report') {
     const { report } = call;

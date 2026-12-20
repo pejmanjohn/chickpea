@@ -1,3 +1,4 @@
+import { payer } from './engine-pool.ts';
 import { engineId } from './engine-spec.ts';
 import * as v from 'valibot';
 import { MAX_TURN_MODEL_REQUESTS, pageNumber, pagePdf, enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
@@ -38,6 +39,9 @@ const report = v.strictObject({
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
 });
 
+const hosted = { installationId: v.exactOptional(text) };
+const installation = { ...hosted, deploymentId: v.exactOptional(text) };
+
 const releaseProof = {
   turn: turnRef, first: job,
   opened: v.pipe(v.array(job.entries.submissionId), v.minLength(1), v.maxLength(MAX_TURN_LAUNCHES)),
@@ -45,11 +49,11 @@ const releaseProof = {
 
 export const engineLinkCall = v.variant('op', [
   v.strictObject({
-    op: v.literal('prepare'), turn: turnRef, engine: engineId, readyBy: count,
+    ...installation, op: v.literal('prepare'), turn: turnRef, engine: engineId, readyBy: count,
     probe: v.exactOptional(v.literal(true)),
   }),
   v.strictObject({
-    op: v.literal('claim'), member: v.exactOptional(member), turn: turnRef, occurrenceReport: v.exactOptional(v.literal(1)),
+    ...installation, op: v.literal('claim'), member: v.exactOptional(member), turn: turnRef, occurrenceReport: v.exactOptional(v.literal(1)),
     // Both senders present the same launch. Only Flue owns a consumer.
     attachBy: v.exactOptional(count),
     consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
@@ -65,7 +69,7 @@ export const engineLinkCall = v.variant('op', [
     restoredFileCheck: v.exactOptional(restoredFileCheck),
   }),
   v.strictObject({
-    op: v.literal('exchange'), member: v.exactOptional(member), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
+    ...installation, op: v.literal('exchange'), member: v.exactOptional(member), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
     /** Only with terminal erase. A repairable draft keeps its erased reservation. */
     release: v.exactOptional(v.strictObject(releaseProof)),
     request: v.pipe(engineLinkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
@@ -76,21 +80,22 @@ export const engineLinkCall = v.variant('op', [
     })),
   }),
   v.pipe(v.strictObject({
-    op: v.literal('render'), job, consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
+    ...installation, op: v.literal('render'), job, consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
     boot: v.pipe(v.string(), v.uuid()), seq: v.pipe(count, v.minValue(2)), page: pageNumber, pages: pageNumber,
     pdf: v.custom<Uint8Array>(bytes => bytes instanceof Uint8Array && pagePdf(bytes)),
   }), v.check(call => call.page <= call.pages)),
-  v.strictObject({ op: v.literal('release'), ...releaseProof, stop: v.exactOptional(v.literal(true)), unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
+  v.strictObject({ ...installation, op: v.literal('release'), ...releaseProof, stop: v.exactOptional(v.literal(true)), unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
 export const engineEgressCall = v.variant('op', [
-  v.strictObject({ op: v.literal('check'), placeholder: enginePlaceholder }),
-  v.strictObject({ op: v.literal('spend'), acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
-  v.strictObject({ op: v.literal('report'), placeholder: enginePlaceholder, report }),
+  v.strictObject({ ...installation, op: v.literal('check'), placeholder: enginePlaceholder }),
+  v.strictObject({ ...installation, op: v.literal('spend'), acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
+  v.strictObject({ ...installation, op: v.literal('report'), placeholder: enginePlaceholder, report }),
 ]);
 
 const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
+  ...installation,
   member: v.exactOptional(member), source: v.exactOptional(hex),
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
@@ -131,7 +136,7 @@ export const legacyEngineRecord = v.strictObject({
 
 // Empty launches never carry a grant. Only active can spend. Draining
 // preserves the single speculative launch charge through confirmed teardown.
-const claim = v.strictObject({ owner: hex, ref: text, expiresAt: count });
+const claim = v.strictObject({ owner: payer, ref: text, expiresAt: count });
 const spare = { epoch, image: text, key: hex, claim, turn: turnRef, placeholder: enginePlaceholder, readyBy: count };
 // A lost terminal erase reply is recoverable after destruction. No input,
 // daemon key, job contents or spend authority survive in the receipt.
@@ -140,7 +145,7 @@ const erased = v.exactOptional(v.strictObject({
   spent: count, report: v.exactOptional(report),
 }));
 export const engineRecord = v.strictObject({
-  version: v.literal(2),
+  ...hosted, version: v.literal(2),
   slot: v.variant('phase', [
     v.strictObject({ phase: v.literal('absent') }),
     v.strictObject({ phase: v.literal('preparing'), ...spare }),
@@ -178,11 +183,11 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; member?: true; memberRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; installationId?: string; member?: true; memberRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal; pendingCleanup?: true };
-export type EngineEgressResult = { allow: true; seq: number; requiresMember?: true; member?: EngineMember; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
+export type EngineEgressResult = { allow: true; installationId?: string; deploymentId?: string; ownerMembershipId?: string; seq: number; requiresMember?: true; member?: EngineMember; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
-  engineLink(call: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember): Promise<EngineLinkResult>;
+  engineLink(call: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember, deploymentId?: string): Promise<EngineLinkResult>;
   engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
 }
