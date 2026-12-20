@@ -1,6 +1,7 @@
 import { useOfflineEngineLaneForTests as setEngineLane } from '../../src/agents/engine-route.ts';
 import { bindTurnPayerEnv, deploymentRoute } from '../../src/slack/turn-payer.ts';
 
+import { boundPayerEnv } from '../../src/config/agent-funding-read.ts';
 import { QA_TARGETS } from '../../src/config/qa-targets.ts';
 
 export const operatorMode = {
@@ -10,7 +11,7 @@ export const operatorMode = {
 
 export function useOfflineEngineLaneForTests(env: Parameters<typeof setEngineLane>[0]) {
   setEngineLane(env);
-  bindTurnPayerEnv(() => env ? { ...operatorMode, ...env } : unbound);
+  bindTurnPayerEnv(() => env && { ...operatorMode, ...env });
 }
 
 export const unusedEngineBinding = {
@@ -18,14 +19,12 @@ export const unusedEngineBinding = {
   get() { throw new Error('Unexpected engine RPC.'); },
 };
 
-// Existing operator-funded fixtures keep their payer even while the route is unbound.
-const unbound = { ...operatorMode, ENGINE: unusedEngineBinding };
-bindTurnPayerEnv(() => unbound);
-
 export function routeForEnrollment(agentId: string, ownerMembershipId: string, engine = 'claude-code') {
-  const env = { ENGINE: unusedEngineBinding,
+  // Existing operator-funded fixtures keep their payer even while the route is unbound.
+  if (!boundPayerEnv()) bindTurnPayerEnv(() => operatorMode);
+  const env = { ...operatorMode, ENGINE: unusedEngineBinding,
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId, ownerMembershipId, engine }]) };
-  return bindTurnPayerEnv(() => env && { ...operatorMode, ...env });
+  return bindTurnPayerEnv(() => env);
 }
 
 export async function enroll(config: import('../../src/config/store.ts').ConfigStore, agentId: string,
