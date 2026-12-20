@@ -97,10 +97,6 @@ const READ = `mcp__${MCP_ACCOUNT}__${MCP_TOOLS.read}`;
 const PI_FOOTER = `Sprout | ${AGENT_MODEL} | <https://chickpea.example/admin/agents/agent_sprout|Configure>`;
 const ENGINE_FOOTER = `Sprout | ${AGENT_MODEL} · via Claude Code | <https://chickpea.example/admin/agents/agent_sprout|Configure>`;
 
-const seconds = Math.floor(Date.now() / 1000) - 60;
-let tick = 0;
-const timestamp = () => `${seconds}.${String(++tick).padStart(6, '0')}`;
-
 // One purple pixel and a private text chunk. Neither goes in the fake CLI's report.
 function pictureFixture() {
   const chunk = (name: string, data: Buffer) => {
@@ -303,7 +299,26 @@ function expireAbortWindow(t: TestContext) {
   });
 }
 
-test('a Slack turn of an engine Agent runs through the production provider, interceptor, authorization and engine host', async (t) => {
+// Each group owns its lane, runtime and clock. Keep turns that read earlier
+// history or memory in the same group, in order, under one test deadline.
+const slackGroups = {
+  routing: 'a Slack turn of an engine Agent runs through the production provider, interceptor, authorization and engine host',
+  members: 'Slack engine member controls, creator messages and subscription funding',
+  tools: 'Slack engine tools, streaming, plan changes and memory replay',
+  media: 'Slack engine pictures, files and image generation',
+  runner: 'Slack engine runner steering and early starts',
+  failures: 'Slack engine early stops and failures',
+  management: 'Slack engine Agent changes, funding and approvals',
+};
+
+for (const name of Object.keys(slackGroups) as (keyof typeof slackGroups)[]) {
+  test(slackGroups[name], t => runSlackGroup(t, name));
+}
+
+async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
+  const seconds = Math.floor(Date.now() / 1000) - 60;
+  let tick = 0;
+  const timestamp = () => `${seconds}.${String(++tick).padStart(6, '0')}`;
   const previousKey = process.env.ANTHROPIC_API_KEY;
   // The Pi turns and the judge need the installation's Anthropic key to be present. The stand-in provider never sends it.
   process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-offline-not-a-key';
@@ -472,6 +487,26 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         if (workspace) for (const tool of createWorkspaceTools({ directOnly: true, resolve: () => workspace })) useTool(tool);
         return instructions;
       }, ChickpeaSlack);
+      const teammate = { kind: 'member' as const, membershipId: lane.member.membership.id };
+      const fundedEngines = [['claude-code', AGENT_MODEL], ['codex', 'openai/gpt-6.1-terra']] as const;
+      const ordersAccount = async () => (await lane.stores.config.listConnectionAccounts(TEAM)).find(a => a.id === MCP_ACCOUNT)!;
+      const { testAdminAuthority, testAdminHeaders } = await import('./helpers/admin-auth.ts');
+      const { createAdminRoutes } = await import('../src/admin/routes.ts');
+      const admin = createAdminRoutes({ store: lane.stores.config, memory: lane.stores.memory,
+        ...testAdminAuthority('fixture', undefined, undefined, {
+          membershipId: teammate.membershipId, userId: lane.member.user.id, role: 'admin',
+          organizationId: lane.member.membership.organizationId, authenticatorKind: 'test_slack_session',
+          credentialId: 'fixture', correlationId: 'request', machine: false,
+        }) });
+      const remember = async (body: string, stale = false) => {
+        const current = await lane.stores.memory.getAgentMemory(AGENT);
+        const response = await admin.request('http://localhost/admin/api/agents/' + AGENT + '/memory', {
+          method: 'PUT', headers: testAdminHeaders('fixture', { 'content-type': 'application/json' }),
+          body: JSON.stringify({ body, expectedRevision: current.revision - Number(stale) }),
+        });
+        assert.equal(response.status, stale ? 409 : 200);
+      };
+
       const runtime = await start({ agents: [Agent], providers: [], db });
       registerFlueAgents([{ identity: ChickpeaSlack.agentName, agent: ChickpeaSlack }]);
       const passThrough: FlueExecutionInterceptor = (_operation, _context, next) => next();
@@ -786,7 +821,78 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       };
       const ENGINE_TURN = { route: 'claude-code', provider: 'claude-code', credential: null, version: null, estimate: 'not_priced' };
 
-      try {
+      async function configureImages() {
+        const { PROVIDER_KEY_SETTING_KEYS } = await import('../src/config/provider-keys.ts');
+        await lane.stores.settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, 'offline-image-decoy');
+        await lane.stores.config.putWorkspaceModelRole({
+          workspaceId: TEAM, role: 'image', modelId: 'openai/gpt-image-2.5-flare',
+        }, 0);
+      }
+
+      async function withdrawOrders() {
+        const withdrawn = await ordersAccount();
+        await lane.stores.config.putConnectionAccount({ ...withdrawn, lifecycle: 'revoked' }, withdrawn.revision, 'system');
+      }
+
+      async function enrollEngine(orders: 'ready' | 'revoked') {
+        setVariable(true);
+        await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+        await configureImages();
+        if (orders === 'revoked') await withdrawOrders();
+      }
+
+      function observePictures(t: TestContext) {
+        const logs: string[] = [];
+        for (const level of ['log', 'warn', 'info', 'error', 'debug'] as const) {
+          const write = console[level];
+          t.mock.method(console, level, (...args: unknown[]) => {
+            logs.push(JSON.stringify(args, (_key, value) => value instanceof Error ? value.stack : value));
+            write(...args);
+          });
+        }
+        pi.pending.forbidVision = forbidCredential = true;
+        const { seen } = standIn;
+        t.after(() => {
+          seen.oldDaemon = seen.noMedia = pi.pending.forbidVision = forbidCredential = false;
+          seen.viewed.length = 0;
+          seen.script = undefined;
+        });
+        const start = persisted.length;
+        return (markers: string[], extra: unknown[], retained = new Map<string, Buffer>()) => {
+          let rows = everyRow(lane);
+          // Generation already keeps one expiring original per saved handle.
+          // Account for precisely those chunks. Any other copy still fails.
+          for (const [id, bytes] of retained) {
+            const entry = JSON.stringify({ key: 'generated_images:v1:' + id + ':0', value: bytes.toString('base64') });
+            const masked = rows.replace(entry.slice(1, -1), '');
+            assert.ok(rows !== masked, 'the existing recovery copy was retained');
+            rows = masked;
+          }
+          const surfaces = [...logs, ...persisted.slice(start), rows, JSON.stringify(extra),
+            ...attachments.map(bytes => bytes.toString('utf8')), ...attachments.map(bytes => bytes.toString('base64'))];
+          assert.ok(logs.some(line => line.includes('native_engine.trace')));
+          assert.ok(persisted.length > start);
+          for (const marker of markers) {
+            for (const needle of [marker, ...[0, 1, 2].map(offset =>
+              Buffer.from(marker.slice(offset, offset + 18)).toString('base64'))]) {
+              assert.ok(!surfaces.some(text => text.includes(needle)), 'private picture escaped the link');
+            }
+          }
+          assert.equal(attachments.length, 0);
+          assert.deepEqual([resolutions, pi.requests], [0, []]);
+        };
+      }
+
+      async function codexTurn(t: TestContext) {
+        await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
+        selectEngine('codex');
+        t.after(async () => {
+          selectEngine('claude-code');
+          await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+        });
+      }
+
+      async function routing() {
         let mixedThread = '';
         let piInstance: unknown;
         const piRaw = 'pi-only-detail-7781';
@@ -941,11 +1047,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.ok(JSON.stringify(pi.replies[1]).includes(piRaw), 'which the Pi turn itself did read');
         });
 
-        const { PROVIDER_KEY_SETTING_KEYS } = await import('../src/config/provider-keys.ts');
-        await lane.stores.settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, 'sk-offline-image-decoy');
-        await lane.stores.config.putWorkspaceModelRole({
-          workspaceId: TEAM, role: 'image', modelId: 'openai/gpt-image-2.5-flare',
-        }, 0);
+        await configureImages();
         const { ConfigStoreLogic } = await import('../src/config/store.ts');
         const roles = t.mock.method(ConfigStoreLogic.prototype, 'getAgentModelRole');
         let nativeThread = '';
@@ -1099,6 +1201,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
           }
         });
+
+        await withdrawOrders();
+        await t.test('engine abort without a Stop preserves failure diagnostics', () => abortDuringModel(true, false));
+      }
+
+      async function members() {
+        await enrollEngine('ready');
 
         async function memberControls(engine: 'codex' | 'claude-code') {
           const codex = engine === 'codex';
@@ -1376,8 +1485,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 assert.ok(event);
                 await Promise.all(late);
                 const until = Date.now() + 10_000;
-                while ((await pendingTurns()).length > 0) {
+                for (;;) {
+                  const pending = await pendingTurns();
                   assert.ok(Date.now() < until, 'the thread drained');
+                  if (pending.length === 0) break;
                   await new Promise(resolve => setTimeout(resolve, 20));
                 }
                 await deliver(event);
@@ -1471,8 +1582,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.ok(late, 'the teammate wrote while the owner\'s tool call ran');
           await deliver(late);
           const deadline = Date.now() + 10_000;
-          while ((await pendingTurns()).length > 0) {
+          for (;;) {
+            const pending = await pendingTurns();
             assert.ok(Date.now() < deadline, 'the teammate\'s own turn ended');
+            if (pending.length === 0) break;
             await new Promise((resolve) => setTimeout(resolve, 20));
           }
           const finals = lane.slack.finals().filter((entry) => entry.index >= turn.mark).map((entry) => [entry.threadTs, entry.text]);
@@ -1484,6 +1597,206 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.ok(!turn.launches[0]!.report().stdin.includes('Also check order 44'), 'whose words never reached the owner\'s engine');
           assert.deepEqual(turn.engineEvents, []);
         });
+
+        resolutions = 0;
+        const ordinary = pi.replies.length;
+        await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
+        selectEngine('codex');
+        for (const mode of ['answer', 'tool']) {
+          await t.test('Codex subscription ' + mode, async () => {
+            if (mode === 'tool') orders.answers.push('parcel-in-transit');
+            const text = 'Please check order 43.';
+            const turn = await say({ user: OWNER, text, mode });
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
+            assert.equal(turn.launches.length, 1);
+            const frames = turn.launches[0]!.frames();
+            const thread = frames.find(frame => frame.method === 'thread/start')!.params;
+            assert.ok(thread.baseInstructions.length > 0);
+            assert.equal(thread.developerInstructions, '');
+            assert.equal(frames.find(frame => frame.method === 'turn/start')!.params.effort, 'medium');
+            assert.equal(turn.shadows[0]?.match.signals, true);
+            assert.ok(frames.find(frame => frame.method === 'turn/start')!.params.input[0]!.text.includes(text));
+            assert.deepEqual(turn.reads, mode === 'tool' ? [MCP_TOOLS.read] : []);
+            if (mode === 'tool') assert.match(JSON.stringify(frames), /parcel-in-transit/);
+            assert.equal(turn.replyRows.length, mode === 'tool' ? 2 : 1);
+            for (const row of turn.replyRows) assert.deepEqual([row.provider, row.model], ['codex', 'gpt-6.1-terra']);
+            assert.equal(turn.turnRow.credential, null);
+            assert.match(turn.footer!, /via Codex/);
+            assert.equal(resolutions, 0);
+          });
+        }
+        for (const path of ['parallel calls', 'serial calls', 'Stop', 'revocation']) {
+          await t.test('Codex three-call batch with ' + path, async () => {
+            const serial = path === 'serial calls';
+            const interrupted = path === 'Stop' || path === 'revocation';
+            const before = standIn.seen.spends;
+            const correction = 'Use the south depot instead.';
+            const closed: number[] = [];
+            let followUp: Promise<void> | undefined;
+            const route = laneEnv!.CHICKPEA_NATIVE_ENGINES!;
+            orders.answers.push('first receipt', new Error('second unavailable'), 'last receipt');
+            try {
+              const turn = await say({
+                user: OWNER, text: 'Check orders 41, 42 and 43.', mode: serial ? 'batch-serial' : 'batch-parallel',
+                async during(root) {
+                  const checkCredit = async () => {
+                    const grant = standIn.grant()!;
+                    const { placeholder, turn: { apiModel: model }, permittedSeq: seq } = grant;
+                    assert.equal(grant.closedSeq, seq);
+                    assert.equal(grant.spent, 1);
+                    assert.equal(authorizeEgress(structuredClone(grant), { op: 'spend', placeholder, model, seq }).allow, false);
+                    closed.push(seq);
+                  };
+                  orders.during = async () => {
+                    orders.during = async () => {
+                      await checkCredit();
+                      if (path === 'revocation') {
+                        standIn.seen.interrupt = async point => {
+                          if (point === 'authority') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines;
+                        };
+                      } else if (path === 'Stop') await deliver({
+                        type: 'agent_session_stopped', channel: PUBLIC_CHANNEL, thread_ts: root, user: OWNER,
+                        event_ts: timestamp(), streaming_message_ts: [],
+                      });
+                      else orders.during = checkCredit;
+                    };
+                    if (serial) {
+                      const ts = timestamp();
+                      followUp = deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel',
+                        user: OWNER, thread_ts: root, ts, text: correction });
+                      const until = Date.now() + 5000;
+                      while (!lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${ts}`)) {
+                        assert.ok(Date.now() < until, 'creator message was queued');
+                        await new Promise(resolve => setTimeout(resolve, 10));
+                      }
+                    }
+                  };
+                },
+              });
+              await followUp;
+              assert.deepEqual(turn.reads, Array(interrupted ? 2 : 3).fill(MCP_TOOLS.read));
+              assert.deepEqual(closed, interrupted ? [3] : [3, 5]);
+              assert.equal(standIn.grant(), undefined);
+              assert.equal(turn.launches.length, 1);
+              const frames = turn.launches[0]!.frames();
+              const results = frames.filter(frame => 'result' in frame);
+              assert.equal(standIn.seen.spends - before, interrupted ? 1 : 2);
+              assert.deepEqual(turn.reports.map(r => r.seq), interrupted ? [1] : [1, 7]);
+              if (interrupted) {
+                assert.deepEqual(turn.link.slice(-3), ['stop', 'erase', 'release']);
+                assert.deepEqual(results, [{ id: 3, result: {
+                  success: true, contentItems: [{ type: 'inputText', text: 'first receipt' }],
+                } }]);
+                if (path === 'revocation') assert.ok(turn.traces.some(t => t.spans.some(
+                  s => s.phase === 'authorize_result' && s.outcome === 'refused',
+                )));
+                return;
+              }
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
+              assert.deepEqual(results, (serial ? [1, 2, 3] : [3, 2, 1]).map((id, index) => ({
+                id, result: { success: index !== 1, contentItems: [
+                  { type: 'inputText', text: ['first receipt', 'second unavailable', 'last receipt'][index] },
+                ] },
+              })));
+              const steers = frames.filter(frame => frame.method === 'turn/steer');
+              assert.equal(steers.length, serial ? 1 : 0);
+              if (serial) assert.ok(steers[0]!.params.input[0]!.text.includes(correction));
+              const [first, last] = turn.reports.map(r => ({ ...usageOf(r), provider: 'codex', model: 'gpt-6.1-terra' }));
+              const empty = { ...first, id: null, input: 0, output: 0, cached: 0, written: 0 };
+              assert.deepEqual(turn.replyRows, [first, empty, empty, last]);
+            } finally {
+              standIn.seen.interrupt = undefined;
+              laneEnv!.CHICKPEA_NATIVE_ENGINES = route;
+              orders.answers.length = 0;
+              orders.during = undefined;
+            }
+          });
+        }
+        await memberControls('codex');
+        await creatorFold('codex');
+        await t.test('Codex teammate is silent', async () => {
+          const turn = await say({ user: MEMBER, text: 'Check order 43.' });
+          assert.deepEqual([turn.launches, turn.finals], [[], []]);
+        });
+        setVariable(true);
+        await t.test('Codex funding and a Claude-only allow-list reserve one creator failure', async () => {
+          const turn = await say({ user: OWNER, text: 'Check order 43.' });
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
+          assert.deepEqual([turn.launches, turn.replyRows], [[], []]);
+          assert.equal(resolutions, 0);
+          assert.equal(pi.replies.length, ordinary);
+        });
+        await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+
+        await t.test('a creator reaction candidate goes through admission without a paid judgment', async () => {
+          setVariable(true);
+          pi.requests.length = resolutions = 0;
+          const root = timestamp(), reply = timestamp();
+          await lane.stores.config.putAgentThreadRoute({
+            workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: root, agentId: AGENT, agentGeneration: 1,
+          });
+          lane.slack.configure({ slack: { repliesPages: [{ messages: [
+            { type: 'message', ts: root, thread_ts: root, user: OWNER, text: 'When is it due?' },
+            { type: 'message', ts: reply, thread_ts: root, user: BOT, bot_id: 'BSPROUT', text: 'Due Tuesday.' },
+          ] }] } });
+          try {
+            const candidate = await say({ user: OWNER, text: '', reactionTo: reply });
+            assert.ok(lane.sentToSlack(candidate.mark).includes('reactions.get'));
+            assert.ok(lane.sentToSlack(candidate.mark).includes('conversations.replies'), 'the classifier hydrated context');
+            assert.deepEqual([candidate.finals, candidate.launches, resolutions, pi.requests], [[], [], 0, []]);
+          } finally {
+            lane.slack.configure({ slack: { repliesPages: [] } });
+          }
+        });
+
+        await t.test('a conditional reply to a waiting proposal reaches the local approval judge', async t => {
+          setVariable(true);
+          const { ManagementStoreLogic } = await import('../src/management/store.ts');
+          const { TurnJobStoreLogic } = await import('../src/slack/turn-jobs.ts');
+          const first = await say({ user: OWNER, text: 'Review this change.', mode: 'plain-text' });
+          const latest = t.mock.method(TurnJobStoreLogic.prototype, 'latestAgentTurnMessageTs');
+          const operations = [{ kind: 'archive_agent' }];
+          let summaries = 0;
+          t.mock.method(ManagementStoreLogic.prototype, 'getActiveChangeSetProposal', () => ({
+            status: 'pending', proposedMessageTs: first.root, proposalId: 'changeset_fixture',
+            get operations() { summaries++; return operations; },
+          }) as never);
+          pi.requests.length = resolutions = 0;
+          const reply = await say({ user: OWNER, thread: first.root, text: 'Yes please, but change the date first.', mode: 'plain-text' });
+          assert.ok(latest.mock.calls.some(call => call.result === first.root));
+          assert.ok(summaries > 0, 'admission built the approval summary');
+          assert.deepEqual([resolutions, pi.requests], [0, []]);
+          assert.equal(reply.launches.length, 1);
+        });
+
+        await t.test('open and blocked subscriptions judge candidates, approvals and replacements without the decoy', async () => {
+          const { admissionJudges, mayJudgeReplacement } = await import('../src/slack/turn-funding.ts');
+          const { turnPayer } = await import('../src/slack/turn-payer.ts');
+          const { classifySkillReplacement } = await import('../src/slack/interaction-intent.ts');
+          const config = lane.stores.config;
+          pi.requests.length = resolutions = 0;
+          for (const enabled of [false, true]) {
+            setVariable(enabled);
+            const payer = turnPayer(laneEnv, AGENT, await config.getAgentFunding(AGENT));
+            assert.equal(Boolean(payer?.route), enabled);
+            const { classify, approve } = admissionJudges(payer);
+            const text = 'Maybe take another look at this?';
+            const requestedModel = AGENT_MODEL;
+            assert.equal((await classify({
+              workspaceId: TEAM, channelId: PUBLIC_CHANNEL, eventId: 'candidate', source: 'reaction_added',
+              guaranteed: false, text, requestedModel, profileInstructions: 'Read orders.',
+            }, laneEnv)).intent.disposition, 'ignore');
+            assert.equal((await approve({ text, change: 'Archive Sprout', requestedModel }, { env: laneEnv })).approval, 'other');
+            const replace = await mayJudgeReplacement(config, AGENT) &&
+              (await classifySkillReplacement({ text, skillNames: ['orders'], requestedModel }, { env: laneEnv })).replace;
+            assert.equal(replace, false);
+            assert.deepEqual([resolutions, pi.requests], [0, []]);
+          }
+        });
+      }
+
+      async function tools() {
+        await enrollEngine('ready');
 
         await t.test('Stop while the engine is waiting: the turn ends as a stopped turn, and the engine is stopped, erased and released', async () => {
           orders.answers.push('held at customs');
@@ -1890,221 +2203,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           }
         });
 
-        resolutions = 0;
-        const ordinary = pi.replies.length;
-        await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-        selectEngine('codex');
-        for (const mode of ['answer', 'tool']) {
-          await t.test('Codex subscription ' + mode, async () => {
-            if (mode === 'tool') orders.answers.push('parcel-in-transit');
-            const text = 'Please check order 43.';
-            const turn = await say({ user: OWNER, text, mode });
-            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
-            assert.equal(turn.launches.length, 1);
-            const frames = turn.launches[0]!.frames();
-            const thread = frames.find(frame => frame.method === 'thread/start')!.params;
-            assert.ok(thread.baseInstructions.length > 0);
-            assert.equal(thread.developerInstructions, '');
-            assert.equal(frames.find(frame => frame.method === 'turn/start')!.params.effort, 'medium');
-            assert.equal(turn.shadows[0]?.match.signals, true);
-            assert.ok(frames.find(frame => frame.method === 'turn/start')!.params.input[0]!.text.includes(text));
-            assert.deepEqual(turn.reads, mode === 'tool' ? [MCP_TOOLS.read] : []);
-            if (mode === 'tool') assert.match(JSON.stringify(frames), /parcel-in-transit/);
-            assert.equal(turn.replyRows.length, mode === 'tool' ? 2 : 1);
-            for (const row of turn.replyRows) assert.deepEqual([row.provider, row.model], ['codex', 'gpt-6.1-terra']);
-            assert.equal(turn.turnRow.credential, null);
-            assert.match(turn.footer!, /via Codex/);
-            assert.equal(resolutions, 0);
-          });
-        }
-        for (const path of ['parallel calls', 'serial calls', 'Stop', 'revocation']) {
-          await t.test('Codex three-call batch with ' + path, async () => {
-            const serial = path === 'serial calls';
-            const interrupted = path === 'Stop' || path === 'revocation';
-            const before = standIn.seen.spends;
-            const correction = 'Use the south depot instead.';
-            const closed: number[] = [];
-            let followUp: Promise<void> | undefined;
-            const route = laneEnv!.CHICKPEA_NATIVE_ENGINES!;
-            orders.answers.push('first receipt', new Error('second unavailable'), 'last receipt');
-            try {
-              const turn = await say({
-                user: OWNER, text: 'Check orders 41, 42 and 43.', mode: serial ? 'batch-serial' : 'batch-parallel',
-                async during(root) {
-                  const checkCredit = async () => {
-                    const grant = standIn.grant()!;
-                    const { placeholder, turn: { apiModel: model }, permittedSeq: seq } = grant;
-                    assert.equal(grant.closedSeq, seq);
-                    assert.equal(grant.spent, 1);
-                    assert.equal(authorizeEgress(structuredClone(grant), { op: 'spend', placeholder, model, seq }).allow, false);
-                    closed.push(seq);
-                  };
-                  orders.during = async () => {
-                    orders.during = async () => {
-                      await checkCredit();
-                      if (path === 'revocation') {
-                        standIn.seen.interrupt = async point => {
-                          if (point === 'authority') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines;
-                        };
-                      } else if (path === 'Stop') await deliver({
-                        type: 'agent_session_stopped', channel: PUBLIC_CHANNEL, thread_ts: root, user: OWNER,
-                        event_ts: timestamp(), streaming_message_ts: [],
-                      });
-                      else orders.during = checkCredit;
-                    };
-                    if (serial) {
-                      const ts = timestamp();
-                      followUp = deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel',
-                        user: OWNER, thread_ts: root, ts, text: correction });
-                      const until = Date.now() + 5000;
-                      while (!lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${ts}`)) {
-                        assert.ok(Date.now() < until, 'creator message was queued');
-                        await new Promise(resolve => setTimeout(resolve, 10));
-                      }
-                    }
-                  };
-                },
-              });
-              await followUp;
-              assert.deepEqual(turn.reads, Array(interrupted ? 2 : 3).fill(MCP_TOOLS.read));
-              assert.deepEqual(closed, interrupted ? [3] : [3, 5]);
-              assert.equal(standIn.grant(), undefined);
-              assert.equal(turn.launches.length, 1);
-              const frames = turn.launches[0]!.frames();
-              const results = frames.filter(frame => 'result' in frame);
-              assert.equal(standIn.seen.spends - before, interrupted ? 1 : 2);
-              assert.deepEqual(turn.reports.map(r => r.seq), interrupted ? [1] : [1, 7]);
-              if (interrupted) {
-                assert.deepEqual(turn.link.slice(-3), ['stop', 'erase', 'release']);
-                assert.deepEqual(results, [{ id: 3, result: {
-                  success: true, contentItems: [{ type: 'inputText', text: 'first receipt' }],
-                } }]);
-                if (path === 'revocation') assert.ok(turn.traces.some(t => t.spans.some(
-                  s => s.phase === 'authorize_result' && s.outcome === 'refused',
-                )));
-                return;
-              }
-              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
-              assert.deepEqual(results, (serial ? [1, 2, 3] : [3, 2, 1]).map((id, index) => ({
-                id, result: { success: index !== 1, contentItems: [
-                  { type: 'inputText', text: ['first receipt', 'second unavailable', 'last receipt'][index] },
-                ] },
-              })));
-              const steers = frames.filter(frame => frame.method === 'turn/steer');
-              assert.equal(steers.length, serial ? 1 : 0);
-              if (serial) assert.ok(steers[0]!.params.input[0]!.text.includes(correction));
-              const [first, last] = turn.reports.map(r => ({ ...usageOf(r), provider: 'codex', model: 'gpt-6.1-terra' }));
-              const empty = { ...first, id: null, input: 0, output: 0, cached: 0, written: 0 };
-              assert.deepEqual(turn.replyRows, [first, empty, empty, last]);
-            } finally {
-              standIn.seen.interrupt = undefined;
-              laneEnv!.CHICKPEA_NATIVE_ENGINES = route;
-              orders.answers.length = 0;
-              orders.during = undefined;
-            }
-          });
-        }
-        await memberControls('codex');
-        await creatorFold('codex');
-        await t.test('Codex teammate is silent', async () => {
-          const turn = await say({ user: MEMBER, text: 'Check order 43.' });
-          assert.deepEqual([turn.launches, turn.finals], [[], []]);
-        });
-        setVariable(true);
-        await t.test('Codex funding and a Claude-only allow-list reserve one creator failure', async () => {
-          const turn = await say({ user: OWNER, text: 'Check order 43.' });
-          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-          assert.deepEqual([turn.launches, turn.replyRows], [[], []]);
-          assert.equal(resolutions, 0);
-          assert.equal(pi.replies.length, ordinary);
-        });
-        await enroll(lane.stores.config, AGENT, AGENT_MODEL);
-
-        await t.test('a creator reaction candidate goes through admission without a paid judgment', async () => {
-          setVariable(true);
-          pi.requests.length = resolutions = 0;
-          const root = timestamp(), reply = timestamp();
-          await lane.stores.config.putAgentThreadRoute({
-            workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: root, agentId: AGENT, agentGeneration: 1,
-          });
-          lane.slack.configure({ slack: { repliesPages: [{ messages: [
-            { type: 'message', ts: root, thread_ts: root, user: OWNER, text: 'When is it due?' },
-            { type: 'message', ts: reply, thread_ts: root, user: BOT, bot_id: 'BSPROUT', text: 'Due Tuesday.' },
-          ] }] } });
-          try {
-            const candidate = await say({ user: OWNER, text: '', reactionTo: reply });
-            assert.ok(lane.sentToSlack(candidate.mark).includes('reactions.get'));
-            assert.ok(lane.sentToSlack(candidate.mark).includes('conversations.replies'), 'the classifier hydrated context');
-            assert.deepEqual([candidate.finals, candidate.launches, resolutions, pi.requests], [[], [], 0, []]);
-          } finally {
-            lane.slack.configure({ slack: { repliesPages: [] } });
-          }
-        });
-
-        await t.test('a conditional reply to a waiting proposal reaches the local approval judge', async t => {
-          setVariable(true);
-          const { ManagementStoreLogic } = await import('../src/management/store.ts');
-          const { TurnJobStoreLogic } = await import('../src/slack/turn-jobs.ts');
-          const first = await say({ user: OWNER, text: 'Review this change.', mode: 'plain-text' });
-          const latest = t.mock.method(TurnJobStoreLogic.prototype, 'latestAgentTurnMessageTs');
-          const operations = [{ kind: 'archive_agent' }];
-          let summaries = 0;
-          t.mock.method(ManagementStoreLogic.prototype, 'getActiveChangeSetProposal', () => ({
-            status: 'pending', proposedMessageTs: first.root, proposalId: 'changeset_fixture',
-            get operations() { summaries++; return operations; },
-          }) as never);
-          pi.requests.length = resolutions = 0;
-          const reply = await say({ user: OWNER, thread: first.root, text: 'Yes please, but change the date first.', mode: 'plain-text' });
-          assert.ok(latest.mock.calls.some(call => call.result === first.root));
-          assert.ok(summaries > 0, 'admission built the approval summary');
-          assert.deepEqual([resolutions, pi.requests], [0, []]);
-          assert.equal(reply.launches.length, 1);
-        });
-
-        await t.test('open and blocked subscriptions judge candidates, approvals and replacements without the decoy', async () => {
-          const { admissionJudges, mayJudgeReplacement } = await import('../src/slack/turn-funding.ts');
-          const { turnPayer } = await import('../src/slack/turn-payer.ts');
-          const { classifySkillReplacement } = await import('../src/slack/interaction-intent.ts');
-          const config = lane.stores.config;
-          pi.requests.length = resolutions = 0;
-          for (const enabled of [false, true]) {
-            setVariable(enabled);
-            const payer = turnPayer(laneEnv, AGENT, await config.getAgentFunding(AGENT));
-            assert.equal(Boolean(payer?.route), enabled);
-            const { classify, approve } = admissionJudges(payer);
-            const text = 'Maybe take another look at this?';
-            const requestedModel = AGENT_MODEL;
-            assert.equal((await classify({
-              workspaceId: TEAM, channelId: PUBLIC_CHANNEL, eventId: 'candidate', source: 'reaction_added',
-              guaranteed: false, text, requestedModel, profileInstructions: 'Read orders.',
-            }, laneEnv)).intent.disposition, 'ignore');
-            assert.equal((await approve({ text, change: 'Archive Sprout', requestedModel }, { env: laneEnv })).approval, 'other');
-            const replace = await mayJudgeReplacement(config, AGENT) &&
-              (await classifySkillReplacement({ text, skillNames: ['orders'], requestedModel }, { env: laneEnv })).replace;
-            assert.equal(replace, false);
-            assert.deepEqual([resolutions, pi.requests], [0, []]);
-          }
-        });
-
-        const teammate = { kind: 'member' as const, membershipId: lane.member.membership.id };
-        const fundedEngines = [['claude-code', AGENT_MODEL], ['codex', 'openai/gpt-6.1-terra']] as const;
-        const ordersAccount = async () => (await lane.stores.config.listConnectionAccounts(TEAM)).find(a => a.id === MCP_ACCOUNT)!;
-        const { testAdminAuthority, testAdminHeaders } = await import('./helpers/admin-auth.ts');
-        const { createAdminRoutes } = await import('../src/admin/routes.ts');
-        const admin = createAdminRoutes({ store: lane.stores.config, memory: lane.stores.memory,
-          ...testAdminAuthority('fixture', undefined, undefined, {
-            membershipId: teammate.membershipId, userId: lane.member.user.id, role: 'admin',
-            organizationId: lane.member.membership.organizationId, authenticatorKind: 'test_slack_session',
-            credentialId: 'fixture', correlationId: 'request', machine: false,
-          }) });
-        const remember = async (body: string, stale = false) => {
-          const current = await lane.stores.memory.getAgentMemory(AGENT);
-          const response = await admin.request('http://localhost/admin/api/agents/' + AGENT + '/memory', {
-            method: 'PUT', headers: testAdminHeaders('fixture', { 'content-type': 'application/json' }),
-            body: JSON.stringify({ body, expectedRevision: current.revision - Number(stale) }),
-          });
-          assert.equal(response.status, stale ? 409 : 200);
-        };
         for (const [engine, pin] of fundedEngines) {
           for (const change of ['memory save', 'Admin forget', 'instructions', 'grant withdrawal']) {
             await t.test(engine + ' keeps its plan through ' + change + ' and refreshes next turn', async () => {
@@ -2159,50 +2257,140 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         }
         setVariable(true);
         await enroll(lane.stores.config, AGENT, AGENT_MODEL);
-        const withdrawn = await ordersAccount();
-        await lane.stores.config.putConnectionAccount({ ...withdrawn, lifecycle: 'revoked' }, withdrawn.revision, 'system');
+        await withdrawOrders();
 
-        function observePictures(t: TestContext) {
-          const logs: string[] = [];
-          for (const level of ['log', 'warn', 'info', 'error', 'debug'] as const) {
-            const write = console[level];
-            t.mock.method(console, level, (...args: unknown[]) => {
-              logs.push(JSON.stringify(args, (_key, value) => value instanceof Error ? value.stack : value));
-              write(...args);
-            });
+        await t.test('Flue executes the early tool once and keeps the reply for an ordinary follow-up', async () => {
+          const { config } = lane.stores;
+          const seen = standIn.seen;
+          seen.early = 'runner';
+          seen.requested = seen.starts = seen.spends = seen.released = 0;
+          try {
+            const first = await say({ user: OWNER, text: 'What are the warehouse hours?', mode: 'activate' });
+            assert.equal(first.launches.length, 1);
+            assert.equal(first.launches[0]!.report().calls.length, 1);
+            assert.equal(first.reports.length, 2);
+            assert.deepEqual([seen.spends, seen.released], [2, 1]);
+            assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'I can propose workspace changes.']]);
+            assert.equal(resolutions, 0);
+            seen.early = '';
+            const agent = await config.getAgent(AGENT);
+            const actorMembershipId = lane.owner.membership.id;
+            const old = await config.getAgentFunding(AGENT, actorMembershipId);
+            assert.equal((await config.changeAgentFunding({ agentId: AGENT, actorMembershipId,
+              expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
+            pi.script.push(() => [{ type: 'text', text: 'I remember.' }]);
+            const next = await say({ user: OWNER, thread: first.root, text: 'What did you say?' });
+            assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, first.root, 'I remember.']]);
+            assert.ok(JSON.stringify(pi.replies.at(-1)).includes('I can propose workspace changes.'));
+          } finally {
+            seen.early = '';
+            resolutions = pi.requests.length = pi.script.length = 0;
+            await enroll(config, AGENT, AGENT_MODEL);
           }
-          pi.pending.forbidVision = forbidCredential = true;
-          const { seen } = standIn;
-          t.after(() => {
-            seen.oldDaemon = seen.noMedia = pi.pending.forbidVision = forbidCredential = false;
-            seen.viewed.length = 0;
-            seen.script = undefined;
-          });
-          const start = persisted.length;
-          return (markers: string[], extra: unknown[], retained = new Map<string, Buffer>()) => {
-            let rows = everyRow(lane);
-            // Generation already keeps one expiring original per saved handle.
-            // Account for precisely those chunks. Any other copy still fails.
-            for (const [id, bytes] of retained) {
-              const entry = JSON.stringify({ key: 'generated_images:v1:' + id + ':0', value: bytes.toString('base64') });
-              const masked = rows.replace(entry.slice(1, -1), '');
-              assert.ok(rows !== masked, 'the existing recovery copy was retained');
-              rows = masked;
+        });
+
+        await t.test('Codex predictions exclude continuing user history without remote MCP', async () => {
+          await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
+          selectEngine('codex');
+          try {
+            const first = await say({ user: OWNER, text: 'When does the warehouse open?' });
+            const second = await say({ user: OWNER, text: 'And tomorrow?', thread: first.root });
+            for (const turn of [first, second]) {
+              assert.equal(turn.shadows[0]?.reason, turn === first ? 'static' : 'thread_history');
+              assert.equal(turn.shadows[0]?.mismatch, turn === first ? 'none' : 'user');
             }
-            const surfaces = [...logs, ...persisted.slice(start), rows, JSON.stringify(extra),
-              ...attachments.map(bytes => bytes.toString('utf8')), ...attachments.map(bytes => bytes.toString('base64'))];
-            assert.ok(logs.some(line => line.includes('native_engine.trace')));
-            assert.ok(persisted.length > start);
-            for (const marker of markers) {
-              for (const needle of [marker, ...[0, 1, 2].map(offset =>
-                Buffer.from(marker.slice(offset, offset + 18)).toString('base64'))]) {
-                assert.ok(!surfaces.some(text => text.includes(needle)), 'private picture escaped the link');
-              }
-            }
-            assert.equal(attachments.length, 0);
-            assert.deepEqual([resolutions, pi.requests], [0, []]);
-          };
-        }
+          } finally {
+            setVariable(true);
+            await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+          }
+        });
+
+        await t.test('a file check leaves the next first render in export-only repair', async () => {
+          const first = await say({ user: OWNER, text: 'Run printf finished.', mode: 'file-check' });
+          assert.equal(first.launches.length, 2);
+          assert.equal(lane.db.get(`SELECT json_type(flue_settlement_json, '$.fileRepairRequested') AS repair
+            FROM turn_jobs WHERE agent_instance_id = ?`, String(first.instance))?.repair, 'true');
+          const next = await say({ user: OWNER, text: 'And Friday?', thread: first.root, mode: 'plain-text' });
+          assert.equal(next.instance, first.instance);
+          assert.match(next.launches[0]!.report().systemPrompt, /export-only file delivery repair/);
+          assert.equal(next.shadows[0]?.mismatch, 'instructions');
+          assert.equal(next.shadows[0]?.reason, 'thread_history');
+        });
+
+        await t.test('a prior failed stream leaves a held thread dynamic', async () => {
+          const first = await say({ user: OWNER, text: 'When does the warehouse open?', mode: 'stream' });
+          assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, AGENT_FAILURE_TEXT]]);
+          const next = await say({ user: OWNER, text: 'And Friday?', thread: first.root, mode: 'plain-text' });
+          assert.equal(next.shadows[0]?.reason, 'thread_history');
+        });
+
+        await t.test('a held native thread repeats memory in its second prompt despite Flue holding it', async () => {
+          const first = await say({ user: OWNER, text: 'When does the warehouse open?', mode: 'plain-text' });
+          const second = await say({ user: OWNER, text: 'Does that include Friday?', thread: first.root, mode: 'plain-text' });
+          assert.equal(first.instance, second.instance);
+          for (const turn of [first, second]) {
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
+            const report = turn.launches[0]!.report();
+            assert.ok(report.stdin.includes('The warehouse opens at nine.'));
+            assert.ok(!report.systemPrompt.includes('The warehouse opens at nine.'));
+            assert.equal(turn.shadows.length, 1);
+            assert.equal(turn.shadows[0]?.mismatch, turn === first ? 'none' : 'user');
+          }
+          assert.equal(first.shadows[0]?.reason, 'static');
+          assert.equal(second.shadows[0]?.reason, 'thread_history');
+        });
+
+        await t.test('a late false receipt cannot hide real Flue activation from the next render', async () => {
+          const seed = await say({ user: OWNER, text: 'Open today?', mode: 'plain-text' });
+          const older = await say({ user: OWNER, text: 'And tomorrow?', thread: seed.root, mode: 'plain-text' });
+          const jobs = state.turnJobs;
+          const receipt = jobs.getFlueReceipt(older.turnJobId)!;
+          const settled = jobs.getFlueSettlement(older.turnJobId)!;
+          assert.equal(settled.outcome, 'completed');
+          assert.equal(settled.workspaceChangeToolsKept, false);
+          // Lose the local checkpoints while keeping the real Flue conversation.
+          lane.db.run('UPDATE turn_jobs SET dispatch_receipt_json = NULL, flue_settlement_json = NULL WHERE id = ?', older.turnJobId);
+          const newer = await say({ user: OWNER, text: 'Inspect your settings.', thread: seed.root, mode: 'activate' });
+          jobs.recordFlueReceipt(older.turnJobId, receipt);
+          jobs.recordFlueSettlement(older.turnJobId, settled);
+          assert.equal(lane.db.get('SELECT mirror_job_id FROM slack_agent_bindings WHERE instance_id = ?',
+            String(seed.instance))?.mirror_job_id, newer.turnJobId);
+          const next = await say({ user: OWNER, text: 'And Friday?', thread: seed.root, mode: 'plain-text' });
+          assert.ok(next.launches[0]!.report().listed.includes('propose_workspace_changes'));
+          assert.equal(next.shadows[0]?.reason, 'thread_history');
+          assert.equal(next.shadows[0]?.mismatch, 'user');
+        });
+
+        await t.test('the runner shadow matches the native start with memory and detects held change tools', async () => {
+          const fresh = await say({ user: OWNER, text: 'What are the warehouse hours?', mode: 'activate' });
+          assert.equal(fresh.shadows.length, 1);
+          const [shadow] = fresh.shadows;
+          assert.equal(shadow!.reason, 'static');
+          assert.deepEqual(shadow!.match, { instructions: true, tools: true, user: true, signals: true });
+          assert.equal(shadow!.mismatch, 'none');
+          assert.ok(fresh.launches[0]!.report().stdin.includes('The warehouse opens at nine.'));
+          const held = await say({ user: OWNER, text: 'And tomorrow?', thread: fresh.root, mode: 'plain-text' });
+          assert.deepEqual(held.finals, [[PUBLIC_CHANNEL, held.root, 'OK']]);
+          for (const name of ['propose_workspace_changes', 'apply_workspace_changes', 'undo_workspace_change', 'get_operation']) {
+            assert.ok(held.launches[0]!.report().listed.includes(name));
+          }
+          assert.equal(held.shadows.length, 1);
+          assert.equal(held.shadows[0]?.reason, 'thread_history');
+          assert.equal(held.shadows[0]?.mismatch, 'user');
+          // Simulate binding expiry while the deterministic Flue instance survives.
+          assert.ok(typeof fresh.instance === 'string');
+          lane.db.run('UPDATE slack_agent_bindings SET updated_at = 0 WHERE instance_id = ?', fresh.instance);
+          const recovered = await say({ user: OWNER, text: 'And Saturday?', thread: fresh.root, mode: 'plain-text' });
+          assert.equal(recovered.instance, fresh.instance);
+          assert.equal(recovered.shadows[0]?.reason, 'thread_history');
+          assert.equal(recovered.shadows[0]?.mismatch, 'tool_roster');
+          assert.ok(recovered.launches[0]!.report().listed.includes('propose_workspace_changes'));
+          assert.ok(lane.db.get('SELECT uid FROM slack_agent_bindings WHERE instance_id = ?', fresh.instance)?.uid);
+        });
+      }
+
+      async function media() {
+        await enrollEngine('revoked');
 
         await t.test('a Slack picture reaches the CLI on upload and only its receipt is replayed on a follow-up', async t => {
           const { raw, marker } = pictureFixture();
@@ -2329,15 +2517,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             globalThis.fetch = fetch;
           }
         });
-
-        async function codexTurn(t: TestContext) {
-          await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-          selectEngine('codex');
-          t.after(async () => {
-            selectEngine('claude-code');
-            await enroll(lane.stores.config, AGENT, AGENT_MODEL);
-          });
-        }
 
         for (const engine of ['claude-code', 'codex']) {
           await t.test(engine + ' answers a file fact from its first request without inspection or stored excerpts', async t => {
@@ -2535,6 +2714,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(uploads.length, 4);
           checkPrivate(outputs.map(x => x.marker), [seen.viewed.map(parts => parts[0]), traces, engineEvents], retained);
         });
+      }
+
+      async function runner() {
+        await enrollEngine('revoked');
 
         for (const [engine, path] of [
           ['claude-code', 'cold'], ['claude-code', 'spare'], ['codex', 'cold'], ['codex', 'spare'],
@@ -2900,8 +3083,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             seen.worker = false;
           }
         });
+      }
 
-        await t.test('engine abort without a Stop preserves failure diagnostics', () => abortDuringModel(true, false));
+      async function failures() {
+        await enrollEngine('revoked');
 
         for (const phase of ['poll', 'prefix', 'result', 'before attach', 'after answer']) {
           await t.test('early Stop during ' + phase + ' seals once and accounts for the request', async () => {
@@ -3084,136 +3269,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             }
           });
         }
+      }
 
-        await t.test('Flue executes the early tool once and keeps the reply for an ordinary follow-up', async () => {
-          const { config } = lane.stores;
-          const seen = standIn.seen;
-          seen.early = 'runner';
-          seen.requested = seen.starts = seen.spends = seen.released = 0;
-          try {
-            const first = await say({ user: OWNER, text: 'What are the warehouse hours?', mode: 'activate' });
-            assert.equal(first.launches.length, 1);
-            assert.equal(first.launches[0]!.report().calls.length, 1);
-            assert.equal(first.reports.length, 2);
-            assert.deepEqual([seen.spends, seen.released], [2, 1]);
-            assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'I can propose workspace changes.']]);
-            assert.equal(resolutions, 0);
-            seen.early = '';
-            const agent = await config.getAgent(AGENT);
-            const actorMembershipId = lane.owner.membership.id;
-            const old = await config.getAgentFunding(AGENT, actorMembershipId);
-            assert.equal((await config.changeAgentFunding({ agentId: AGENT, actorMembershipId,
-              expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
-            pi.script.push(() => [{ type: 'text', text: 'I remember.' }]);
-            const next = await say({ user: OWNER, thread: first.root, text: 'What did you say?' });
-            assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, first.root, 'I remember.']]);
-            assert.ok(JSON.stringify(pi.replies.at(-1)).includes('I can propose workspace changes.'));
-          } finally {
-            seen.early = '';
-            resolutions = pi.requests.length = pi.script.length = 0;
-            await enroll(config, AGENT, AGENT_MODEL);
-          }
-        });
+      async function management() {
+        await enrollEngine('revoked');
 
-        await t.test('Codex predictions exclude continuing user history without remote MCP', async () => {
-          await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-          selectEngine('codex');
-          try {
-            const first = await say({ user: OWNER, text: 'When does the warehouse open?' });
-            const second = await say({ user: OWNER, text: 'And tomorrow?', thread: first.root });
-            for (const turn of [first, second]) {
-              assert.equal(turn.shadows[0]?.reason, turn === first ? 'static' : 'thread_history');
-              assert.equal(turn.shadows[0]?.mismatch, turn === first ? 'none' : 'user');
-            }
-          } finally {
-            setVariable(true);
-            await enroll(lane.stores.config, AGENT, AGENT_MODEL);
-          }
-        });
-
-        await t.test('a file check leaves the next first render in export-only repair', async () => {
-          const first = await say({ user: OWNER, text: 'Run printf finished.', mode: 'file-check' });
-          assert.equal(first.launches.length, 2);
-          assert.equal(lane.db.get(`SELECT json_type(flue_settlement_json, '$.fileRepairRequested') AS repair
-            FROM turn_jobs WHERE agent_instance_id = ?`, String(first.instance))?.repair, 'true');
-          const next = await say({ user: OWNER, text: 'And Friday?', thread: first.root, mode: 'plain-text' });
-          assert.equal(next.instance, first.instance);
-          assert.match(next.launches[0]!.report().systemPrompt, /export-only file delivery repair/);
-          assert.equal(next.shadows[0]?.mismatch, 'instructions');
-          assert.equal(next.shadows[0]?.reason, 'thread_history');
-        });
-
-        await t.test('a prior failed stream leaves a held thread dynamic', async () => {
-          const first = await say({ user: OWNER, text: 'When does the warehouse open?', mode: 'stream' });
-          assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, AGENT_FAILURE_TEXT]]);
-          const next = await say({ user: OWNER, text: 'And Friday?', thread: first.root, mode: 'plain-text' });
-          assert.equal(next.shadows[0]?.reason, 'thread_history');
-        });
-
-        await t.test('a held native thread repeats memory in its second prompt despite Flue holding it', async () => {
-          const first = await say({ user: OWNER, text: 'When does the warehouse open?', mode: 'plain-text' });
-          const second = await say({ user: OWNER, text: 'Does that include Friday?', thread: first.root, mode: 'plain-text' });
-          assert.equal(first.instance, second.instance);
-          for (const turn of [first, second]) {
-            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
-            const report = turn.launches[0]!.report();
-            assert.ok(report.stdin.includes('The warehouse opens at nine.'));
-            assert.ok(!report.systemPrompt.includes('The warehouse opens at nine.'));
-            assert.equal(turn.shadows.length, 1);
-            assert.equal(turn.shadows[0]?.mismatch, turn === first ? 'none' : 'user');
-          }
-          assert.equal(first.shadows[0]?.reason, 'static');
-          assert.equal(second.shadows[0]?.reason, 'thread_history');
-        });
-
-        await t.test('a late false receipt cannot hide real Flue activation from the next render', async () => {
-          const seed = await say({ user: OWNER, text: 'Open today?', mode: 'plain-text' });
-          const older = await say({ user: OWNER, text: 'And tomorrow?', thread: seed.root, mode: 'plain-text' });
-          const jobs = state.turnJobs;
-          const receipt = jobs.getFlueReceipt(older.turnJobId)!;
-          const settled = jobs.getFlueSettlement(older.turnJobId)!;
-          assert.equal(settled.outcome, 'completed');
-          assert.equal(settled.workspaceChangeToolsKept, false);
-          // Lose the local checkpoints while keeping the real Flue conversation.
-          lane.db.run('UPDATE turn_jobs SET dispatch_receipt_json = NULL, flue_settlement_json = NULL WHERE id = ?', older.turnJobId);
-          const newer = await say({ user: OWNER, text: 'Inspect your settings.', thread: seed.root, mode: 'activate' });
-          jobs.recordFlueReceipt(older.turnJobId, receipt);
-          jobs.recordFlueSettlement(older.turnJobId, settled);
-          assert.equal(lane.db.get('SELECT mirror_job_id FROM slack_agent_bindings WHERE instance_id = ?',
-            String(seed.instance))?.mirror_job_id, newer.turnJobId);
-          const next = await say({ user: OWNER, text: 'And Friday?', thread: seed.root, mode: 'plain-text' });
-          assert.ok(next.launches[0]!.report().listed.includes('propose_workspace_changes'));
-          assert.equal(next.shadows[0]?.reason, 'thread_history');
-          assert.equal(next.shadows[0]?.mismatch, 'user');
-        });
-
-        await t.test('the runner shadow matches the native start with memory and detects held change tools', async () => {
-          const fresh = await say({ user: OWNER, text: 'What are the warehouse hours?', mode: 'activate' });
-          assert.equal(fresh.shadows.length, 1);
-          const [shadow] = fresh.shadows;
-          assert.equal(shadow!.reason, 'static');
-          assert.deepEqual(shadow!.match, { instructions: true, tools: true, user: true, signals: true });
-          assert.equal(shadow!.mismatch, 'none');
-          assert.ok(fresh.launches[0]!.report().stdin.includes('The warehouse opens at nine.'));
-          const held = await say({ user: OWNER, text: 'And tomorrow?', thread: fresh.root, mode: 'plain-text' });
-          assert.deepEqual(held.finals, [[PUBLIC_CHANNEL, held.root, 'OK']]);
-          for (const name of ['propose_workspace_changes', 'apply_workspace_changes', 'undo_workspace_change', 'get_operation']) {
-            assert.ok(held.launches[0]!.report().listed.includes(name));
-          }
-          assert.equal(held.shadows.length, 1);
-          assert.equal(held.shadows[0]?.reason, 'thread_history');
-          assert.equal(held.shadows[0]?.mismatch, 'user');
-          // Simulate binding expiry while the deterministic Flue instance survives.
-          assert.ok(typeof fresh.instance === 'string');
-          lane.db.run('UPDATE slack_agent_bindings SET updated_at = 0 WHERE instance_id = ?', fresh.instance);
-          const recovered = await say({ user: OWNER, text: 'And Saturday?', thread: fresh.root, mode: 'plain-text' });
-          assert.equal(recovered.instance, fresh.instance);
-          assert.equal(recovered.shadows[0]?.reason, 'thread_history');
-          assert.equal(recovered.shadows[0]?.mismatch, 'tool_roster');
-          assert.ok(recovered.launches[0]!.report().listed.includes('propose_workspace_changes'));
-          assert.ok(lane.db.get('SELECT uid FROM slack_agent_bindings WHERE instance_id = ?', fresh.instance)?.uid);
-        });
-
+        // A stale Admin edit needs a previous memory revision.
+        await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'The warehouse opens at nine.', expectedRevision: 0 }, 'system');
         const authoring = { name: 'activate_skill', args: { name: 'agent-authoring' } };
         const useLabel = { name: 'activate_skill', args: { name: 'parcel-label' } };
         const instructions = 'Help the team. Prefer metric units.';
@@ -3671,6 +3733,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             }
           });
         }
+      }
+
+      try {
+        await ({ routing, members, tools, media, runner, failures, management })[name]();
         assert.deepEqual(await pendingTurns(), []);
       } finally {
         setNodeTurnRelayWakeDefaults(undefined);
@@ -3688,4 +3754,4 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
     if (previousKey === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = previousKey;
   }
-});
+}
