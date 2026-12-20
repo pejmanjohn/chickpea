@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import {
   createAssistantMessageEventStream, createProvider,
-  type Api, type AssistantMessage, type AssistantMessageEventStream, type Model, type StreamFunction, type Usage,
+  type Api, type AssistantMessage, type AssistantMessageEventStream, type Message, type Model, type StreamFunction, type Usage,
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
@@ -28,8 +28,6 @@ import { agentObjectEnv, readStagedSlackTurnInput, type SlackTurnInput } from '.
  * agent operation, so the provider serves only a turn that opened one.
  */
 
-/** Flue's summary request can hold tool results. Every reply already gets the bounded thread, so none is sent. */
-export const TRANSCRIPT_OMITTED_NOTICE = 'Earlier transcript omitted. Use the current Slack thread context.';
 /** Nothing is sent to this address. The engine's CLI makes the model requests. */
 const ENGINE_BASE_URL = 'https://native-engine.invalid';
 const NO_USAGE: Usage = {
@@ -37,21 +35,31 @@ const NO_USAGE: Usage = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-const turns = new AsyncLocalStorage<EngineTurn>();
+interface Operation {
+  turn: EngineTurn;
+  summary?: Promise<AssistantMessage>;
+  closed?: boolean;
+}
+const turns = new AsyncLocalStorage<Operation>();
 const registered = new Map<NativeEngineId, Map<string, Model<Api>>>();
 
 /** Runs `operation` as the agent operation of `turn`. */
-export function withEngineTurn<T>(turn: EngineTurn, operation: () => Promise<T>): Promise<T> {
-  return turns.run(turn, operation);
+export async function withEngineTurn<T>(turn: EngineTurn, operation: () => Promise<T>): Promise<T> {
+  const scope: Operation = { turn };
+  try { return await turns.run(scope, operation); }
+  finally {
+    scope.closed = true;
+    await scope.summary;
+  }
 }
 
 export function currentUploadReceiver() {
-  return turns.getStore()?.harness.stageUploads;
+  return turns.getStore()?.turn.harness.stageUploads;
 }
 
 /** The pending call belongs to this Flue operation, including its nested tools. */
 export function currentPictureReceiver() {
-  return turns.getStore()?.pictureReceiver;
+  return turns.getStore()?.turn.pictureReceiver;
 }
 
 /** Registers the engine's provider with this model. Its limits come from the catalog, and it has no price. */
@@ -81,18 +89,6 @@ function message(model: Model<Api>): AssistantMessage {
   };
 }
 
-function answered(model: Model<Api>, text: string): AssistantMessageEventStream {
-  const stream = createAssistantMessageEventStream();
-  const final: AssistantMessage = { ...message(model), content: [{ type: 'text', text }] };
-  stream.push({ type: 'start', partial: message(model) });
-  stream.push({ type: 'text_start', contentIndex: 0, partial: final });
-  stream.push({ type: 'text_delta', contentIndex: 0, delta: text, partial: final });
-  stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: final });
-  stream.push({ type: 'done', reason: 'stop', message: final });
-  stream.end();
-  return stream;
-}
-
 function refused(model: Model<Api>): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   stream.push({ type: 'error', reason: 'error', error: {
@@ -106,12 +102,54 @@ function reportedUsage({ usage: { input, output, cacheRead, cacheWrite } }: Engi
   return { ...NO_USAGE, input, output, cacheRead, cacheWrite, totalTokens: input + output + cacheRead + cacheWrite };
 }
 
-/** One model request by its purpose. Only a reply reaches the engine. */
+// Flue can start the history and prefix together. Queue the whole step,
+// including erase and taking its report. A failed predecessor ends the pair.
+function summarize(scope: Operation, model: Model<Api>, messages: Message[], signal: AbortSignal, maxTokens: number) {
+  const stream = createAssistantMessageEventStream();
+  const previous = scope.summary;
+  scope.summary = stream.result();
+  const { turn } = scope;
+  void (async () => {
+    let report: EngineReport | undefined;
+    try {
+      if (previous && (await previous).stopReason !== 'stop') throw new Error();
+      signal.throwIfAborted();
+      if (scope.closed) throw new Error();
+      turn.beginStep?.();
+      let step;
+      try {
+        step = await turn.harness.step(messages, signal, undefined, maxTokens);
+      } finally {
+        report = turn.takeReport();
+        if (turn.stopped?.()) noteStoppedPrompt();
+      }
+      if (signal.aborted || turn.stopped?.() || report?.state !== 'final' || step.kind !== 'answer' || !step.text.trim()) throw new Error();
+      stream.push({ type: 'done', reason: 'stop', message: {
+        ...message(model), content: [{ type: 'text', text: step.text }], responseId: report.responseId, usage: reportedUsage(report),
+      } });
+    } catch {
+      // Flue accepts an aborted completion as text. Only error prevents
+      // a partial or empty summary from becoming a canonical record.
+      stream.push({ type: 'error', reason: 'error', error: {
+        ...message(model), stopReason: 'error', errorMessage: 'Slack worker failed.',
+        ...(report ? { responseId: report.responseId, usage: reportedUsage(report) } : {}),
+      } });
+    } finally {
+      stream.end();
+    }
+  })();
+  return stream;
+}
+
 const engineStep: StreamFunction = (model, context, options) => {
   const purpose = currentModelRequestPurpose();
-  if (purpose === 'compaction') return answered(model, TRANSCRIPT_OMITTED_NOTICE);
-  const turn = turns.getStore();
-  if (purpose !== 'reply' || !turn) return refused(model);
+  const scope = turns.getStore();
+  if (!scope || scope.closed) return refused(model);
+  const { turn } = scope;
+  if (purpose === 'compaction' && turn.summaries && options?.maxTokens && options.maxTokens > 0) {
+    return summarize(scope, model, context.messages, options.signal ?? new AbortController().signal, options.maxTokens);
+  }
+  if (purpose !== 'reply') return refused(model);
   turn.beginStep?.();
   const stop = new AbortController();
   const signal = options?.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;

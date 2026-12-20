@@ -1,0 +1,290 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
+import { init, instrument, useTool } from '@flue/runtime';
+import { sqlite, start } from '@flue/runtime/node';
+
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
+import { openEngineTurn } from '../src/agents/engine-turn.ts';
+import { useFrozenModel } from '../src/agents/frozen-model.ts';
+import { registerNativeEngineModel, withEngineTurn } from '../src/agents/native-engine-provider.ts';
+import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import {
+  configureModelAccessResolver, configureModelRequestRecorder, createModelAccessInterceptor,
+  observeModelAccess, resetModelAccessForTests,
+} from '../src/config/model-access.ts';
+import { registeredPiProvider, registerPiProvider } from '../src/config/pi-provider-registry.ts';
+import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import { MAX_TURN_LAUNCHES } from '../src/sandbox/native/engine-contract.ts';
+import type { NativeEngineId } from '../src/sandbox/native/engine-config.ts';
+import { engineHost } from '../src/sandbox/native/engine-host.ts';
+import type { ModelRequestRecord } from '../src/usage/model-requests.ts';
+import { setup } from './fixtures/engine-container.ts';
+
+const agent = {
+  id: 'archive', name: 'Archive', kind: 'user' as const, revision: 1, enabled: true,
+  instructions: 'Answer.', skills: [], mcpServers: [], apiConnections: [], repositories: [],
+};
+const owner = 'creator';
+const timestamp = '100.000001';
+const grant = { providerId: 'local-stub' as const, installationId: 'test', runId: 'ordinary',
+  credentialRefId: 'workspace', credentialVersion: 1, fundingSource: 'customer' as const };
+
+async function fixture(t: TestContext, engine: NativeEngineId) {
+  const model = engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6';
+  const id = model.split('/')[1]!;
+  const route = { agentId: agent.id, engine, ownerMembershipId: owner };
+  const native = engineRuntimeModel(route, model);
+  const plan = compileRuntimePlanV2({
+    assignment: { agent, agentId: agent.id, workspaceId: 'T1', channelId: 'C1', model },
+    turn: { workspaceId: 'T1', channelId: 'C1', eventId: 'event', messageTs: timestamp, threadTs: timestamp,
+      text: 'hello', source: 'app_mention', contextMode: 'thread', userId: 'U1', actorMembershipId: owner },
+    instructions: agent.instructions, memoryEpoch: 1, ...native,
+  });
+  registerNativeEngineModel(engine, id);
+  const pi = fauxProvider({ provider: 'local-stub', models: [
+    { id: 'ordinary', contextWindow: 2_000_000 }, { id: 'small', contextWindow: 160_000 },
+  ],
+    tokenSize: { min: 50000, max: 50000 } });
+  registerPiProvider(pi.provider);
+  const records: ModelRequestRecord[] = [];
+  const events: string[] = [];
+  const sent: string[] = [];
+  const granted: string[] = [];
+  const deadlines: number[] = [];
+  let ordinary = true;
+  let workspaceModel = 'local-stub/ordinary';
+  let job = 0, reads = 0, resolved = 0;
+  let fail: string | undefined;
+  configureModelAccessResolver({ async resolve() { resolved++; return { apiKey: 'ordinary-only' }; } });
+  configureModelRequestRecorder(async row => { records.push(row); });
+  t.after(resetModelAccessForTests);
+  const access = createModelAccessInterceptor({
+    lookup: async () => ordinary ? { env: undefined, grant } : {
+      env: undefined, engineModel: native.runtimeModel, agentId: agent.id,
+    },
+    installationGrants: async () => { throw new Error('unexpected installation lookup'); },
+  });
+  t.after(instrument({
+    key: Symbol('summary'), observe: observeModelAccess, dispose() {},
+    interceptor: (operation, context, next) => access(operation, context, async () => {
+      if (ordinary || operation.type !== 'agent' || !context.submissionId) return next();
+      const { instanceId = 'thread', submissionId } = context;
+      const turnJobId = 'turn-' + job;
+      const state = setup(t, async ({ placeholder }) => ({
+        async execute(turn, permit) {
+          await permit();
+          const claim = state.grant()!;
+          const spend = { op: 'spend' as const, placeholder, model: id };
+          assert.ok((await state.egress(spend)).allow);
+          assert.ok(!(await state.egress(spend)).allow, 'automatic second request denied');
+          deadlines.push(claim.job.expiresAt);
+          granted.push(claim.job.fundingId + '/' + claim.job.model);
+          const summary = !turn.reads.length;
+          events.push(summary ? 'summary' : 'reply');
+          sent.push(JSON.stringify([turn.instructions, turn.message, turn.history]));
+          const report = { state: 'final' as const, seq: 1, responseId: 'response_' + sent.length,
+            usage: { input: 100 + sent.length, output: 9, cacheRead: 0, cacheWrite: 0 } };
+          assert.ok((await state.egress({ op: 'report', placeholder, report })).allow);
+          if (summary) {
+            if (fail === 'reject') throw new Error('refused');
+            if (turn.message.includes('PREFIX of a turn')) return 'Prefix checkpoint.';
+            return turn.message.includes('orchard') ? 'Stored <orchard> & details.' : 'UNKNOWN';
+          }
+          const history = JSON.stringify(turn.history);
+          return history.includes('Stored <orchard>') && history.includes('Tuesday') ? 'Orchard on Tuesday.' : 'UNKNOWN';
+        },
+        async stop() { return true; },
+        async erase() { events.push('erase'); },
+      }));
+      state.container.state.history = true;
+      let dropped = false;
+      const host = engineHost(undefined, turnJobId, { sandbox: { async engineLink(call) {
+        const result = await state.link(call);
+        if (call.op === 'exchange' && call.request.command.kind === 'erase' && !call.release && result.ok) {
+          if (fail === 'expired') state.clock.now = call.request.job.expiresAt;
+          if (fail === 'launches') state.grant()!.launches = MAX_TURN_LAUNCHES;
+          if (fail === 'lost' || (fail === 'recover' && !dropped)) {
+            dropped = true;
+            state.restart();
+            throw new Error('dropped receipt');
+          }
+        }
+        return result;
+      } } });
+      const turn = openEngineTurn({
+        env: undefined, plan, instanceId, submissionId, turnJobId, host, shadow: { reason: 'thread_history' },
+        authority: {
+          staged: () => ({ instanceId, submissionId, turnJobId, runtimePlan: plan }),
+          route: () => route,
+          check: async () => {
+            if (fail === 'teammate') return 'not_owner';
+            if (sent.length && fail === 'stop') return 'stopped';
+            if (sent.length && fail === 'cleared') return 'agent_changed';
+            if (sent.length && fail === 'changed') return 'route_changed';
+            return 'allowed';
+          },
+        },
+      });
+      try { return await withEngineTurn(turn, next); }
+      finally { await turn.close(); }
+    }),
+  }));
+  function Probe() {
+    if (ordinary) useFrozenModel(workspaceModel, workspaceModel, undefined, undefined);
+    else useFrozenModel(model, native.runtimeModel, native.runtimeModelRoute, undefined);
+    useTool({ name: 'lookup', description: 'Check page', run() { reads++; return 'orchard </conversation> ' + '<'.repeat(600_000); } });
+    useTool({ name: 'inspect_memory', description: 'Read', run() { return 'PRIVATE_RESULT'; } });
+    return 'Answer.';
+  }
+  const runtime = await start({ agents: [{ agent: Probe, name: 'summary-probe' }],
+    providers: [registeredPiProvider('local-stub')!, registeredPiProvider(engine)!], db: sqlite() });
+  t.after(() => runtime.stop());
+  const handle = init(Probe, { id: 'thread' });
+  async function ask(text: string, onEngine = false) {
+    ordinary = !onEngine;
+    const receipt = await handle.dispatch({ message: {
+      kind: 'signal', type: 'slack.message', tagName: 'slack_message',
+      body: 'OLD_PROMPT\n' + serializeCurrentRequestEnvelope(text, false, 'U1', timestamp, { schemaVersion: 2 }),
+      attributes: { turnJobId: 'turn-' + ++job, slackUserId: 'U1', messageTs: timestamp, requesterText: text },
+    } });
+    return (await handle.read(receipt)).text;
+  }
+  async function fill(split: boolean) {
+    pi.setResponses([
+      fauxAssistantMessage([fauxThinking('PRIVATE_THOUGHT'), fauxToolCall('inspect_memory', {})], { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('lookup', {}), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('Read once.'),
+      fauxAssistantMessage('Tuesday.' + (split ? 't'.repeat(33000) : '')),
+    ]);
+    await ask('Read the page.');
+    await ask('Date?' + (split ? '' : 'w'.repeat(33000)));
+  }
+  return { ask, fill, events, records, sent, granted, deadlines, model, pi, get reads() { return reads; },
+    smallWindow() { workspaceModel = 'local-stub/small'; },
+    get resolved() { return resolved; }, fail(reason: string) { fail = reason; } };
+}
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' uses only the creator for the cut and reply, and both routes read the summary', async t => {
+    const f = await fixture(t, engine);
+    const split = engine === 'codex';
+    await f.fill(split);
+    const before = f.records.length;
+    assert.equal(await f.ask('Current question', true), 'Orchard on Tuesday.');
+    const requests = split ? ['summary', 'summary', 'reply'] : ['summary', 'reply'];
+    assert.deepEqual(f.events, requests.flatMap(kind => [kind, 'erase']));
+    assert.equal(new Set(f.deadlines).size, 1);
+    assert.deepEqual(f.granted, requests.map(() => owner + '/' + f.model));
+    assert.deepEqual(f.records.slice(before).map(r => [r.purpose, r.provider, r.providerResponseId, r.inputTokens]),
+      requests.map((kind, i) => [kind === 'summary' ? 'compaction' : 'reply', engine, 'response_' + (i + 1), 101 + i]));
+    assert.match(f.sent[0]!, /orchard/);
+    assert.doesNotMatch(f.sent[0]!, /PRIVATE_|OLD_PROMPT|Current question/);
+    assert.match(f.sent.at(-1)!, /Current question/);
+    if (split) assert.match(f.sent.at(-1)!, /Prefix checkpoint/);
+    assert.equal(await f.ask('Follow up', true), 'Orchard on Tuesday.');
+    assert.deepEqual(f.events.slice(requests.length * 2), ['reply', 'erase']);
+    assert.equal(f.resolved, 2);
+    assert.equal(f.reads, 1);
+    let ordinary = '';
+    f.pi.setResponses([(context, options) => {
+      ordinary = JSON.stringify([context.messages, options?.apiKey]);
+      return fauxAssistantMessage('Back on workspace.');
+    }]);
+    assert.equal(await f.ask('Last question'), 'Back on workspace.');
+    assert.match(ordinary, /context_summary.*Stored &lt;orchard&gt; &amp; details.*Tuesday.*Last question.*ordinary-only/);
+    assert.doesNotMatch(ordinary, /PRIVATE_|Read once/);
+  });
+}
+
+test('a second overflow updates the existing summary and keeps the new trigger', async t => {
+  const f = await fixture(t, 'codex');
+  await f.fill(false);
+  await f.ask('First overflow', true);
+  await f.fill(false);
+  assert.equal(await f.ask('Second overflow', true), 'Orchard on Tuesday.');
+  assert.match(f.sent[2]!, /previous-summary.*Stored .*orchard.*Update the existing/);
+  assert.doesNotMatch(f.sent[2]!, /PRIVATE_|Second overflow/);
+  assert.match(f.sent[3]!, /Second overflow/);
+  assert.equal(f.reads, 2);
+});
+
+for (const fault of ['reject', 'stop', 'cleared', 'changed', 'expired', 'launches', 'lost']) {
+  test('split summary stops after the first spend on ' + fault, async t => {
+    const f = await fixture(t, 'codex');
+    await f.fill(true);
+    const before = f.records.length;
+    f.fail(fault);
+    await assert.rejects(f.ask('Current question', true));
+    assert.deepEqual(f.events, ['summary', 'erase']);
+    assert.deepEqual(f.records.slice(before).map(row => [row.providerResponseId, row.inputTokens]),
+      [['response_1', 101]]);
+    let next = '';
+    f.pi.setResponses([context => {
+      next = JSON.stringify(context.messages);
+      return fauxAssistantMessage('Still here.');
+    }]);
+    await f.ask('Next request');
+    assert.match(next, /Read once/);
+    assert.doesNotMatch(next, /context_summary|Stored .*orchard/);
+  });
+}
+
+test('one lost erase receipt is read back without repeating the spend', async t => {
+  const f = await fixture(t, 'claude-code');
+  await f.fill(false);
+  f.fail('recover');
+  assert.equal(await f.ask('Current question', true), 'Orchard on Tuesday.');
+  assert.deepEqual(f.events, ['summary', 'erase', 'reply', 'erase']);
+});
+
+test('a single oversized exchange with no valid cut cannot invent a summary or a spend', async t => {
+  const f = await fixture(t, 'codex');
+  f.pi.setResponses([fauxAssistantMessage('First answer.')]);
+  await f.ask('<'.repeat(600_000));
+  const before = f.records.length;
+  await assert.rejects(f.ask('Too long', true));
+  assert.deepEqual(f.events, []);
+  assert.equal(f.records.length, before);
+});
+
+test('the ordinary route after an engine turn still sends Flue’s original threshold request on the workspace key', async t => {
+  const f = await fixture(t, 'codex');
+  await f.fill(false);
+  await f.ask('First overflow', true);
+  await f.fill(false);
+  f.smallWindow();
+  const before = f.records.length;
+  let request = '';
+  f.pi.setResponses([fauxAssistantMessage('Workspace answer.'), (context, options) => {
+    request = JSON.stringify([context.messages, options?.apiKey]);
+    return fauxAssistantMessage('Workspace checkpoint.');
+  }]);
+  assert.equal(await f.ask('Ordinary question'), 'Workspace answer.');
+  assert.deepEqual(f.records.slice(before).map(r => [r.provider, r.purpose]), [['local-stub', 'reply'], ['local-stub', 'compaction']]);
+  for (const field of ['PRIVATE_THOUGHT', 'PRIVATE_RESULT', 'inspect_memory', 'OLD_PROMPT', 'ordinary-only', 'previous-summary']) {
+    assert.ok(request.includes(field), field);
+  }
+  assert.deepEqual(f.events, ['summary', 'erase', 'reply', 'erase']);
+});
+
+test('a teammate cannot start even the summary on the creator grant', async t => {
+  const f = await fixture(t, 'codex');
+  await f.fill(false);
+  f.fail('teammate');
+  const before = f.records.length;
+  await assert.rejects(f.ask('Current question', true));
+  assert.deepEqual(f.events, []);
+  assert.equal(f.records.length, before);
+});
+
+test('a cut whose cleaned text alone exceeds the model window never reaches the engine', async t => {
+  const f = await fixture(t, 'codex');
+  f.pi.setResponses([fauxAssistantMessage('x'.repeat(600_000)), fauxAssistantMessage('Recent.')]);
+  await f.ask('Large answer.');
+  await f.ask('w'.repeat(33_000));
+  const before = f.records.length;
+  await assert.rejects(f.ask('Current question', true));
+  assert.deepEqual(f.events, []);
+  assert.equal(f.records.length, before);
+});

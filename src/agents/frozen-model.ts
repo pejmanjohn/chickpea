@@ -20,5 +20,10 @@ export function useFrozenModel(
 ): void {
   registerFrozenRuntimeModelRoute(model, runtimeModel, runtimeModelRoute);
   const thinkingLevel = thinkingLevelForModel(model) ?? effort;
-  useModel(runtimeModel, thinkingLevel ? { thinkingLevel } : {});
+  // A native reply releases its grant before Flue's threshold check. Its
+  // next request can still use Flue's separate overflow recovery.
+  useModel(runtimeModel, {
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(runtimeModelRoute?.source === 'native_engine' ? { compaction: false } : {}),
+  });
 }

@@ -7,7 +7,7 @@ import type { FlueExecutionInterceptor } from '@flue/runtime';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import type { EngineTurn, OpenEngineTurn } from '../src/agents/engine-turn.ts';
 import {
-  createNativeEngineInterceptor, registerNativeEngineModel, TRANSCRIPT_OMITTED_NOTICE, withEngineTurn,
+  createNativeEngineInterceptor, registerNativeEngineModel, withEngineTurn,
 } from '../src/agents/native-engine-provider.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { SlackHarnessStep } from '../src/agents/slack-harness.ts';
@@ -147,22 +147,10 @@ test('a reply runs one engine step and records the Worker\'s count of its reques
   );
 });
 
-// Defect caught: Flue's summary request, which can hold private tool results,
-// starting the engine or leaving the Worker; an attachment or any other side
-// request spending the owner's subscription; a reply outside a turn that
-// opened an engine reaching one.
-test('only a reply inside an engine turn reaches the engine: compaction is answered here, and every other purpose is refused', async () => {
+test('an unrequested summary or other side request cannot spend the subscription or manufacture an answer', async () => {
   const idle = engineTurn(async () => ({ kind: 'answer', text: 'never asked' }), finalReport);
 
-  const compaction = await request('compaction', idle.turn);
-  assert.equal(text(compaction.message), TRANSCRIPT_OMITTED_NOTICE);
-  assert.equal(TRANSCRIPT_OMITTED_NOTICE, 'Earlier transcript omitted. Use the current Slack thread context.');
-  assert.deepEqual(
-    [compaction.message.stopReason, compaction.row.purpose, compaction.row.outcome, compaction.row.providerResponseId, tokens(compaction.row)],
-    ['stop', 'compaction', 'completed', null, [0, 0, 0, 0]],
-  );
-
-  for (const purpose of ['attachment', 'intent', 'vision', 'image'] as const) {
+  for (const purpose of ['compaction', 'attachment', 'intent', 'vision', 'image'] as const) {
     const refused = await request(purpose, idle.turn);
     assert.deepEqual([refused.message.stopReason, refused.message.content, refused.row.outcome, refused.row.providerResponseId],
       ['error', [], 'error', null], purpose);

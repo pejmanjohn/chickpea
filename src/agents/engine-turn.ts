@@ -91,6 +91,7 @@ export interface EngineTurn {
   beginStep?(): void;
   stopped?(): boolean;
   onPlanLimit?(): Promise<void>;
+  readonly summaries?: true;
   readonly harness: Pick<SlackHarnessTurn, 'step'> & Partial<Pick<SlackHarnessTurn, 'stageUploads'>>;
   /** The Worker's own count of the step's model request, once. */
   takeReport(): EngineReport | undefined;
@@ -137,6 +138,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const onStop = () => { stopped = true; };
   const harness = new SlackHarnessTurn({
     turnJobId, settings: engineSettings(plan, engine, input.env),
+    compaction: { model: plan.model, harness: engine },
     history: !input.early && !!input.shadow && typeof input.shadow === 'object' &&
       'reason' in input.shadow && input.shadow.reason === 'thread_history',
     // A legacy or size-limited stage has no prediction. Still count its first start.
@@ -169,7 +171,8 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     open(expiresAt, reason) {
       const current = route();
       // A message folded into the turn could come from another requester.
-      const denied = launches >= MAX_TURN_LAUNCHES || (launches > 0 && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools));
+      const replacement = reason === 'summary' || reason === 'memory' || reason === 'file_check' || (reason === 'tools' && spec.fixedTools);
+      const denied = launches >= MAX_TURN_LAUNCHES || (launches > 0 && !replacement);
       const refusal = denied ? 'relaunch' : engineRouteRefusal(current, plan);
       if (refusal || !current) {
         console.warn({ event: 'chickpea.native_engine.launch_refused', refusal });
@@ -180,6 +183,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     },
   });
   return {
+    summaries: true,
     get pictureReceiver() { return harness.pictureReceiver; },
     harness: {
       stageUploads: harness.stageUploads,

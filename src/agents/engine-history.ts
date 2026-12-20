@@ -12,13 +12,14 @@ import { promptMemoryText } from '../slack/web-client-context.ts';
 import type { CompletedSlackTool } from './slack-harness.ts';
 import type { RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 
+export type HistoryRoute = Pick<LinkRequest['job'], 'harness' | 'model'>;
 type Replay = { completed: CompletedSlackTool[]; fileCheck: RestoredFileCheck | undefined };
 type Start = Extract<LinkRequest['command'], { kind: 'start' }>['turn'];
 type Exchange = { items: HistoryItem[]; outputTokens: number };
 
 const unescape = (text: string) => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 
-function userText(message: UserMessage) {
+export function userText(message: UserMessage) {
   return typeof message.content === 'string' ? message.content :
     message.content.length === 1 && message.content[0]?.type === 'text' ? message.content[0].text : '';
 }
@@ -37,7 +38,7 @@ function memory(text: string) {
 
 // Only the host-owned attribute contains the person's words without the old
 // prompt, memory, manifests, policy or instructions. Never parse quoted rows as signals.
-function userData(text: string): HistoryItem | undefined {
+export function userData(text: string): HistoryItem | undefined {
   const summary = /^<compaction type="context_summary">\n([^<>]*)\n<\/compaction>$/.exec(text);
   if (summary) return { role: 'summary', text: unescape(summary[1]!) };
   if (!text.startsWith('<slack_message ')) return;
@@ -66,7 +67,7 @@ function historicalCall(call: ToolCall, result: ToolResultMessage) {
   return { name, args: call.arguments, output: output || (result.content.some(p => p.type === 'image') ? '(picture omitted)' : ''), error: result.isError };
 }
 
-function activeExchanges(messages: Message[], end: number) {
+function activeExchanges(messages: Message[], end: number, sources?: Map<HistoryItem, number>) {
   const exchanges: Exchange[] = [];
   const blocks = new Set<string>();
   let exchange: Exchange | undefined;
@@ -84,6 +85,7 @@ function activeExchanges(messages: Message[], end: number) {
         if (block) blocks.add(block);
       }
       if (item) {
+        sources?.set(item, index);
         exchange = { items: [item], outputTokens: 0 };
         exchanges.push(exchange);
       }
@@ -104,8 +106,10 @@ function activeExchanges(messages: Message[], end: number) {
       exchange = { items: [], outputTokens: 0 };
       exchanges.push(exchange);
     }
+    const first = exchange.items.length;
     if (text) exchange.items.push({ role: 'assistant', text });
     if (batch.length) exchange.items.push({ role: 'tools', calls: batch });
+    if (sources) for (const item of exchange.items.slice(first)) sources.set(item, index);
     exchange.outputTokens += message.usage.output;
     index += batch.length;
   }
@@ -122,7 +126,7 @@ function historyBytes(piece: ThreadHistory, codex: boolean) {
 
 // The CLI adds its own catalog wrappers, identifiers and environment.
 // Reserve these separately from the UTF-8 link and model window.
-export function engineRoom(job: LinkRequest['job'], turn: Start, restored?: Replay, history?: ActiveHistory) {
+export function engineRoom(job: HistoryRoute, turn: Start, restored?: Replay, history?: ActiveHistory) {
   const codex = job.harness === 'codex';
   const model = resolveActiveCatalogRoute(job.model, pins[codex ? 'codex' : 'claude-code'].lane)?.model;
   const window = model?.contextWindow ?? 200_000;
@@ -139,7 +143,7 @@ export function engineRoom(job: LinkRequest['job'], turn: Start, restored?: Repl
   return { room, tokens };
 }
 
-function fitHistory(exchanges: Exchange[], job: LinkRequest['job'], turn: Start,
+function fitHistory(exchanges: Exchange[], job: HistoryRoute, turn: Start,
   restored?: Replay): ThreadHistory | undefined {
   if (!exchanges.length) return;
   let { room, tokens } = engineRoom(job, turn, restored);
@@ -159,8 +163,8 @@ function fitHistory(exchanges: Exchange[], job: LinkRequest['job'], turn: Start,
 
 export type ActiveHistory = ReturnType<typeof activeHistory>;
 
-export function activeHistory(messages: Message[], end: number) {
-  const { exchanges, blocks } = activeExchanges(messages, end);
+export function activeHistory(messages: Message[], end: number, sources?: Map<HistoryItem, number>) {
+  const { exchanges, blocks } = activeExchanges(messages, end, sources);
   let omitted = 0;
   function withdraw(previous: string, current: string) {
     if (previous === current) return;
@@ -180,12 +184,14 @@ export function activeHistory(messages: Message[], end: number) {
   for (const block of blocks) withdraw(block, current);
   return {
     withdraw,
+    get items() { return exchanges.flatMap(exchange => exchange.items); },
+    get withdrawn() { return omitted; },
     // Even if no earlier exchange fits beside the uploads, the omission notice still travels.
     minimumBytes(codex: boolean) {
       const total = exchanges.length + omitted;
       return total ? historyBytes({ items: [], omitted: total }, codex) : 0;
     },
-    fit(job: LinkRequest['job'], turn: Start, restored?: Replay) {
+    fit(job: HistoryRoute, turn: Start, restored?: Replay) {
       const history = fitHistory(exchanges, job, turn, restored);
       if (!history) return omitted ? { omitted, items: [] } : undefined;
       if (history.omitted) {

@@ -917,6 +917,9 @@ function settleRequest(
   const listPriced = platformGrant && listPricedProvider(platformGrant.providerId);
   const mode = listPriced && LIST_PRICE_MODES[listPriced];
   return async (final) => {
+    // Neither local overflow nor a summary refused before a spend is a model request.
+    if (cell.engineModel && !final.responseId && !final.usage.totalTokens &&
+        (final.errorMessage === '(request_too_large)' || cell.purpose === 'compaction' && final.stopReason === 'error')) return;
     const release = probe?.holdForCharge();
     const sharedPrefix = payloadHook?.sharedPrefix();
     await heldForCharge(cell, settleRecord(cell.env, request, platformGrant, sharedPrefix ?? null, () => buildRecord(final)));

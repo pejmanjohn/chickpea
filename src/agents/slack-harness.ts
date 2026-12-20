@@ -40,7 +40,7 @@ function replayBytes(picture: EngineImage, harness: string) {
   return Buffer.byteLength(picture.bytes, 'base64') <= 512_000 ? picture.bytes.length : 768 * 1024;
 }
 
-type RelaunchReason = 'memory' | 'file_check' | 'tools' | 'result';
+type RelaunchReason = 'summary' | 'memory' | 'file_check' | 'tools' | 'result';
 
 export interface SlackHarnessLink {
   readonly media?: boolean;
@@ -62,6 +62,7 @@ export interface SlackSubmission {
   prompt?(messages: Message[]): ReturnType<typeof slackHarnessPrompt>;
   shadow?: unknown;
   history?: boolean;
+  compaction?: import('./engine-history.ts').HistoryRoute;
   hostRelease?(): AnswerReleaseSetting | false;
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
@@ -266,9 +267,14 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string, bound
   };
 }
 
+export class HistoryOverflow extends Error {}
+
 /** Only Flue runs the Slack Agent's tools. A late Slack message supersedes the native draft. */
 export class SlackHarnessTurn {
   private session?: Session;
+  private summaries?: ReturnType<typeof import('./engine-compaction.ts').prepareSummaries>;
+  private summaryDeadline?: number;
+  private stagedUploads?: UploadProjection;
   private intake?: UploadIntake;
 
   private pictureReplayBytes = 0;
@@ -330,14 +336,44 @@ export class SlackHarnessTurn {
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
       throw new Error('Expected a new Slack follow-up.');
     }
-    const bindings = this.submission.cleanup ? undefined : bindTools(messages, this.submission);
+    // Fit the real request, including attachments and tool definitions, before
+    // opening a grant. A retry reuses the intake and Flue's new active tail.
+    const route = boundary && this.submission.history && !this.session && this.submission.compaction;
+    const bindings = this.submission.cleanup && !route ? undefined : bindTools(messages, this.submission);
     const intake = this.intake;
     const previous = this.session?.uploads ? this.session : undefined;
     await this.close();
-    const uploads = intake ? await intake(prompt.message, signal) : previous?.uploads;
+    const uploads = this.stagedUploads ?? (intake ? await intake(prompt.message, signal) : previous?.uploads);
+    delete this.stagedUploads;
+    let history: Session['history'];
+    let prepared: StepCommand | undefined;
+    if (route && bindings) {
+      const { activeHistory, engineRoom } = await import('./engine-history.ts');
+      history = activeHistory(messages, boundary);
+      const turn = { ...prompt, ...this.submission.settings, reads: bindings.reads, exactReadHistory: true as const };
+      uploads?.project(route, turn, undefined, history);
+      const { room, tokens } = engineRoom(route, turn);
+      if (room < 0 || tokens < 0) throw new Error('Slack worker failed.');
+      const withdrawn = history.withdrawn;
+      const fitted = history.fit(route, turn);
+      if (fitted && fitted.omitted > withdrawn) {
+        if (this.summaries) throw new Error('Slack worker failed.');
+        const { prepareSummaries } = await import('./engine-compaction.ts');
+        this.summaries = prepareSummaries(messages, boundary);
+        if (uploads) this.stagedUploads = uploads;
+        throw new HistoryOverflow();
+      }
+      prepared = { kind: 'start', turn: { ...turn, ...(fitted ? { history: fitted } : {}) } };
+    }
+    if (this.summaries && !this.summaries.complete) throw new Error('Slack worker failed.');
+    const deadline = this.summaryDeadline;
+    if (deadline && Date.now() >= deadline) throw new Error('Slack worker expired.');
+    delete this.summaryDeadline;
+    delete this.summaries;
     const session: Session = {
       ...(uploads ? { uploads } : {}),
-      link: this.submission.open(), prompt: prompt.message, bindings: bindings ?? { tools: new Map(), reads: [] },
+      link: this.submission.open(deadline, deadline ? 'summary' : undefined),
+      prompt: prompt.message, bindings: bindings ?? { tools: new Map(), reads: [] },
       completed: [], completedBytes: 0, compacted: 0, nextSeq: 1, answer: undefined,
     };
     if (previous?.replacementMessage) {
@@ -352,11 +388,40 @@ export class SlackHarnessTurn {
       Promise.resolve().then(() => bindings ?? bindTools(messages, this.submission)),
     ]);
     session.bindings = projected;
+    if (prepared && history) {
+      session.history = history;
+      return prepared;
+    }
     if (boundary && this.submission.history) {
       const { activeHistory } = await import('./engine-history.ts');
       session.history = previous?.history ?? activeHistory(messages, boundary);
     }
     return this.project(session, { ...prompt, ...this.submission.settings, reads: projected.reads, exactReadHistory: true });
+  }
+
+  private async summary(messages: Message[], signal: AbortSignal, maxTokens: number): Promise<StepCommand> {
+    // A summary uses the normal launch, permit and erase loop, without
+    // reply tools, streaming, uploads or terminal release of the turn.
+    const prompt = this.summaries?.take(messages);
+    const route = this.submission.compaction;
+    if (!prompt || !route || this.session) throw new Error('Slack worker failed.');
+    const settings = this.submission.settings;
+    const turn = { ...prompt, ...settings, reads: [], exactReadHistory: true as const,
+      ...(settings?.maxOutputTokens ? { maxOutputTokens: Math.min(maxTokens, settings.maxOutputTokens) } : {}) };
+    const { engineRoom } = await import('./engine-history.ts');
+    const { room, tokens } = engineRoom(route, turn);
+    if (room < 0 || tokens < 0) throw new Error('Slack worker failed.');
+    signal.throwIfAborted();
+    const deadline = this.summaryDeadline;
+    if (deadline && Date.now() >= deadline) throw new Error('Slack worker expired.');
+    const link = this.submission.open(deadline, 'summary');
+    this.summaryDeadline = link.job.expiresAt;
+    this.session = {
+      link, prompt: prompt.message, bindings: { tools: new Map(), reads: [] },
+      completed: [], completedBytes: 0, compacted: 0, nextSeq: 1, answer: undefined,
+    };
+    await this.authorize(this.session, signal, 'start');
+    return { kind: 'start', turn };
   }
 
   private project(session: Session, turn: Extract<Command, { kind: 'start' }>['turn'],
@@ -491,11 +556,15 @@ export class SlackHarnessTurn {
     }, { completed, fileCheck });
   }
 
-  async step(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<SlackHarnessStep> {
+  async step(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void, summaryTokens?: number): Promise<SlackHarnessStep> {
     if (this.busy) throw new Error('Slack worker already has a step in progress.');
     this.busy = true;
     try {
-      const step = await this.advance(messages, signal, onDelta);
+      const step = await this.advance(messages, signal, onDelta, summaryTokens);
+      if (summaryTokens) {
+        await this.close();
+        return step;
+      }
       if (step.kind === 'answer' ? step.text : step.preamble) this.lastTextEnd = Date.now();
       return step;
     } finally {
@@ -503,10 +572,11 @@ export class SlackHarnessTurn {
     }
   }
 
-  private async advance(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<SlackHarnessStep> {
+  private async advance(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void, summaryTokens?: number): Promise<SlackHarnessStep> {
     signal.throwIfAborted();
     const last = messages.findLastIndex((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
-    let command = messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages, signal);
+    let command = summaryTokens ? await this.summary(messages, signal, summaryTokens) :
+      messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages, signal);
     const session = this.session;
     if (!session) throw new Error('Missing Slack worker.');
     const afterTool = command.kind === 'result';
@@ -514,7 +584,7 @@ export class SlackHarnessTurn {
     const steering = boundary && (boundary.steering ??= {
       offered: false, attempted: [], accepted: [], reason: 'no_tool',
     });
-    const host = !session.fileCheck && this.submission.hostRelease?.();
+    const host = !summaryTokens && !session.fileCheck && this.submission.hostRelease?.();
     // Declared delivery still requires Flue's exact acknowledgement.
     const declaration = session.completed.at(-1);
     const answerOnly = declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME && !declaration.error &&
@@ -548,7 +618,7 @@ export class SlackHarnessTurn {
         steering.reason = 'not_claimed';
         for (const id of session.sentFollowUp.ids) steering.attempted.push(opaqueTurnRef(id)!);
       }
-      if (command.kind === 'start' && !this.captured && this.submission.shadow !== undefined) {
+      if (command.kind === 'start' && !summaryTokens && !this.captured && this.submission.shadow !== undefined) {
         this.captured = true;
         const { turnJobId, shadow } = this.submission;
         const start = command;
@@ -614,7 +684,7 @@ export class SlackHarnessTurn {
         if (cleanup) {
           // Erase cannot disclose an answer and must finish even on Stop.
           // Join both paths before close can attempt further cleanup.
-          const terminal = cleanup.terminal(session.completed, !!session.fileCheck);
+          const terminal = !summaryTokens && cleanup.terminal(session.completed, !!session.fileCheck);
           const [checked, erased] = await Promise.allSettled([
             this.authorize(session, signal, 'answer'), erase(session.link, terminal),
           ]);
