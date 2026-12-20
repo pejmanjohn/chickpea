@@ -338,6 +338,8 @@ test('terminal erase needs the release proof for the exact turn and a closed spe
 
 for (const attach of [false, true]) {
   test('intercept timeout during ' + (attach ? 'reattach' : 'cold claim') + ' frees the seat and fences late completion', async t => {
+    // Mock clearTimeout cannot cancel a real worker deadline.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const f = setup(t);
     const claims = new Map<string, string>();
     f.deps.owner = () => ({
@@ -349,7 +351,6 @@ for (const attach of [false, true]) {
       await f.started(job);
       f.restart();
     }
-    t.mock.timers.enable({ apis: ['setTimeout'] });
     const held = Promise.withResolvers<void>();
     const waiting = Promise.withResolvers<void>();
     const original = f.container.api.interceptOutboundHttps;

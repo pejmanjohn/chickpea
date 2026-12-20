@@ -764,6 +764,8 @@ test('native tool projection overlaps start but claim waits for the separate per
 });
 
 test('a Slack answer stays withheld after every cleanup inspection finds the container', async t => {
+  // Mock clearTimeout cannot cancel a real worker deadline.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const { answer, turn, container, deps, calls, spend } = await answering(t);
   const lingering = await container.api.inspect();
   assert.ok(lingering);
@@ -775,7 +777,6 @@ test('a Slack answer stays withheld after every cleanup inspection finds the con
       throw new Error('Lost daemon.');
     }
   };
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   async function advance() {
     for (let elapsed = 0; elapsed < 18_000; elapsed += 100) {
       await new Promise(resolve => setImmediate(resolve));
