@@ -89,17 +89,17 @@ test('the report card pairs a draft answer with the actual saved answer to the s
     summary: 'One private comparison',
   });
   assert.equal(report.isError, undefined, JSON.stringify(report));
-  assert.match(report.structuredContent!.runs[0].before, /^Saved · Go to/);
+  assert.doesNotMatch(JSON.stringify([report.structuredContent, report.content]), /Go to|Choose Add location/);
   assert.equal(report.structuredContent!.runs[0].question, 'Draft · ' + question);
-  assert.deepEqual(report._meta?.['chickpea/answers'], ['Choose Add location.']);
+  assert.match(report._meta?.['chickpea/answers'][0], /^Saved\nGo to[\s\S]+Draft\nChoose Add location\.$/);
 });
 
-test('a service changing its result makes the paired comparison inconclusive', async (t) => {
-  const w = await world(t, 'report-drift');
+for (const cut of [false, true]) test('different or incomplete lookup evidence is inconclusive, truncated=' + cut, async (t) => {
+  const w = await world(t, 'report-drift-' + cut);
   const question = 'Has export shipped?';
   const outcome = (stage: string) => {
     w.runs.outcome = { status: 'answered', failure: null, result: { reply: stage, steps: [
-      { kind: 'tool', tool: 'status', input: 'export', outcome: 'ok', result: { data: stage, truncated: false, size: stage.length } },
+      { kind: 'tool', tool: 'status', input: 'export', outcome: 'ok', result: { data: cut ? '…' : stage, truncated: cut, size: cut ? 1600 : stage.length } },
     ] } };
   };
   outcome('staging');
@@ -114,7 +114,7 @@ test('a service changing its result makes the paired comparison inconclusive', a
     summary: 'Comparison',
   });
   assert.equal(report.structuredContent!.runs[0].verdict, 'Inconclusive');
-  assert.match(report.structuredContent!.runs[0].note, /different evidence/);
+  assert.match(report.structuredContent!.runs[0].note, cut ? /missing/ : /different evidence/);
 });
 
 test('the report fills each question and answer from the caller\'s own runs, and only the card gets the answers', async (t) => {

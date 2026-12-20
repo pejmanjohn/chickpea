@@ -1929,12 +1929,66 @@ test('review opens one joined public thread, rechecks membership and never infer
   assert.deepEqual(detail.turns[0]!.reply, { label: LABEL, text: 'Yes, the issue closed.' });
   assert.deepEqual(detail.turns[0]!.followUps.map((r) => r.message), [{ label: LABEL, text: 'Only staging.' }]);
   assert.equal(code(await w.member('review_agent_threads', ref)), 'not_found');
+  const channel = w.share.channels.C_PUBLIC!;
+  delete w.share.channels.C_PUBLIC;
+  const unavailable = reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', args))).windows![0]!;
+  assert.equal(unavailable.visibleThreads, 0);
+  assert.equal(unavailable.partial, true);
+  w.share.channels.C_PUBLIC = channel;
   await reconcileSlackPublicContextMutation(w.f.config, w.workspaceId, {
     type: 'message', channel: channelId, ts: event.ts, subtype: 'message_deleted', previous_message: event,
   });
   assert.deepEqual((await open()).turns[0]!.followUps, []);
+  await recordSlackThreadEventMessage(w.f.config, w.workspaceId, event, {}, undefined, true);
+  assert.deepEqual((await open()).turns[0]!.followUps, [], 'a retry cannot restore a withdrawn reply');
   w.share.directory = [];
   assert.equal(code(await w.call('review_agent_threads', ref)), 'not_found');
+});
+
+test('review includes late Slack delivery but excludes withdrawals that arrived before the original', async (t) => {
+  const w = await world(t, 'review-delivery');
+  await sharedAgent(w);
+  const channelId = 'C_PUBLIC';
+  const startedAt = Math.floor(Date.now() / 1000) * 1000 - MINUTE;
+  const run = await w.run({ channelId, startedAt, conversation: 'named_channel', requester: 'owner', recordedPublic: true, ask: 'Live?' });
+  const ts = (seconds: number) => (startedAt / 1000 + seconds) + '.000100';
+  await w.f.config.putSlackPublicContext({
+    workspaceId: w.workspaceId, channelId, rootTs: run.messageTs, messageTs: ts(5),
+    role: 'agent', agentId: AGENT, text: 'Only staging.',
+  });
+  const event = {
+    type: 'message', channel: channelId, channel_type: 'channel', thread_ts: run.messageTs, user: 'U_HUMAN',
+    text: 'When?', ts: ts(6),
+  } as const;
+  await recordSlackThreadEventMessage(w.f.config, w.workspaceId, event, {}, undefined, true);
+  const late = { ...event, ts: ts(7), text: 'Withdrawn' };
+  await reconcileSlackPublicContextMutation(w.f.config, w.workspaceId, {
+    type: 'message', channel: channelId, ts: ts(8), subtype: 'message_changed',
+    message: { ...late, text: 'Edited', edited: { ts: ts(8) } },
+  });
+  await recordSlackThreadEventMessage(w.f.config, w.workspaceId, late, {}, undefined, true);
+  const args = { agentId: AGENT, from: new Date(startedAt).toISOString(), until: new Date().toISOString() };
+  const index = reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', args)));
+  const ref = { agentId: AGENT, threadRef: index.windows![0]!.threads[0]!.threadRef };
+  const turn = reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', ref))).thread!.turns[0]!;
+  assert.deepEqual(turn.reply, { label: LABEL, text: 'Only staging.' });
+  assert.deepEqual(turn.followUps.map(r => r.message), [{ label: LABEL, text: 'When?' }]);
+});
+
+test('review reopens the same sample even when a thread crosses the workspace scan limit', async (t) => {
+  const w = await world(t, 'review-limit');
+  await sharedAgent(w);
+  const start = Math.floor(Date.now() / 1000) * 1000 - DAY;
+  const base = { channelId: 'C_PUBLIC', conversation: 'named_channel', requester: 'owner', recordedPublic: true } as const;
+  const first = await w.run({ ...base, startedAt: start });
+  w.share.directory = ['C_PUBLIC', 'C_SECOND'];
+  for (let i = 1; i < 1000; i++) await w.run({ ...base, channelId: 'C_SECOND', startedAt: start + i * 1000 });
+  await w.run({ ...base, threadTs: first.messageTs, startedAt: start + 1_000_000 });
+  const args = { agentId: AGENT, from: new Date(start).toISOString(), until: new Date().toISOString() };
+  const index = reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', args)));
+  assert.equal(index.windows![0]!.partial, true);
+  const ref = { agentId: AGENT, threadRef: index.windows![0]!.threads[0]!.threadRef };
+  assert.equal(reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', ref))).thread!.runs, 1);
 });
 
 test('review compares two half-open windows, paginates after grouping and refuses a changed scope', async (t) => {

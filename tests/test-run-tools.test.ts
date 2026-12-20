@@ -2029,7 +2029,7 @@ test('draft practice isolates identical questions, pairs actual answers and bind
   assert.doesNotMatch(JSON.stringify(structured(await call('list_practice_runs', { agentId }))), new RegExp(String(run.runToken)));
   const pair = { runToken: run.runToken, savedRunToken: saved.runToken, verdict: 'Better' };
   const report = structured(await call('show_test_report', { agentId, runs: [pair], summary: 'One draft test' }));
-  assert.match(JSON.stringify(report.runs), /Saved · Yes, the ticket closed/);
+  assert.doesNotMatch(JSON.stringify(report.runs), /Yes, the ticket closed/);
   assert.equal(report.answers, undefined, 'card-only answers stay out of the model report');
   assert.equal(run.reply, 'Production is unverified.');
   assert.equal(errorOf(await call('show_test_report', {
