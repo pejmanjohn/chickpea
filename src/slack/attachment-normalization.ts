@@ -97,6 +97,12 @@ export interface SlackAttachmentNormalizationResult {
   totalCharacters: number;
 }
 
+interface PreviewInfo {
+  truncated: boolean;
+  pageCount: number;
+  missing: number[];
+}
+
 export interface SlackAttachmentNormalizationInput {
   fileIds: readonly string[];
   threadFileIds?: readonly string[];
@@ -109,6 +115,7 @@ export interface SlackAttachmentNormalizationInput {
 /** Retrieve and normalize attachments in ordinal order without durable storage. */
 export async function normalizeSlackAttachments(
   input: SlackAttachmentNormalizationInput,
+  preview?: (file: Exclude<NormalizedSlackAttachment, { kind: 'image' }>, info: PreviewInfo) => void,
 ): Promise<SlackAttachmentNormalizationResult> {
   const now = input.now ?? Date.now;
   const deadlineAt = input.deadlineAt ?? now() +
@@ -154,13 +161,12 @@ export async function normalizeSlackAttachments(
     let read: GatewayAttachmentRead;
     const readSignal = signalForAttachmentDeadline(input.signal, deadlineAt, now);
     try {
-      read = await readForAnalysis(
-        input.gateway,
-        fileId,
-        Math.min(MAX_SLACK_ATTACHMENT_BYTES, remainingBytes),
-        readSignal,
-      );
-      validateReadEnvelope(read, fileId, Math.min(MAX_SLACK_ATTACHMENT_BYTES, remainingBytes));
+      const limit = Math.min(MAX_SLACK_ATTACHMENT_BYTES, remainingBytes);
+      // A preview never retries without accept. A legacy gateway could then download a picture.
+      read = preview
+        ? await input.gateway.readAttachment(fileId, limit, readSignal, [...READ_TOOL_REPRESENTATIONS])
+        : await readForAnalysis(input.gateway, fileId, limit, readSignal);
+      validateReadEnvelope(read, fileId, limit);
     } catch (error) {
       const deadlineFailure = deadlineExceeded(readSignal, deadlineAt, now);
       failures.push(failure(
@@ -187,7 +193,10 @@ export async function normalizeSlackAttachments(
       continue;
     }
     try {
+      if (preview && !READ_TOOL_REPRESENTATIONS.has(read.representation)) continue;
+      const info: PreviewInfo | undefined = preview ? { truncated: false, pageCount: 0, missing: [] } : undefined;
       const normalized = await normalizeReadAttachment({
+        ...(info ? { info } : {}),
         read,
         ordinal,
         handle,
@@ -208,7 +217,8 @@ export async function normalizeSlackAttachments(
           'split_file',
         );
       }
-      attachments.push(normalized);
+      if (preview && info && normalized.kind !== 'image') preview(normalized, info);
+      else attachments.push(normalized);
       totalCharacters += normalizedCharacters;
     } catch (error) {
       const normalizedError = error instanceof AttachmentNormalizationError
@@ -242,6 +252,7 @@ export async function readForAnalysis(
 }
 
 async function normalizeReadAttachment(input: {
+  info?: PreviewInfo;
   read: GatewayAttachmentRead;
   ordinal: number;
   handle: FileHandle;
@@ -264,6 +275,7 @@ async function normalizeReadAttachment(input: {
     validatePdf(input.read);
     const extracted = await extractPdfTextSequentially({
       bytes: input.read.bytes,
+      ...(input.info ? { info: input.info } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
       deadlineAt: input.deadlineAt,
       now: input.now,
@@ -279,7 +291,7 @@ async function normalizeReadAttachment(input: {
   if (input.read.representation === 'zip_original') {
     const handle = input.handle;
     try {
-      return { kind: 'archive', ...identity, handle, text: archiveListing(input.read.bytes, handle) };
+      return { kind: 'archive', ...identity, handle, text: archiveListing(input.read.bytes, handle, input.info) };
     } catch (error) {
       if (!(error instanceof ZipArchiveError)) throw error;
       throw new AttachmentNormalizationError(
@@ -326,6 +338,7 @@ async function normalizeReadAttachment(input: {
 const pdfjs = onDemand('pdfjs', () => import('unpdf').then(({ getResolvedPDFJS }) => getResolvedPDFJS()));
 
 export async function extractPdfTextSequentially(input: {
+  info?: PreviewInfo;
   bytes: Uint8Array;
   signal?: AbortSignal;
   deadlineAt: number;
@@ -363,6 +376,7 @@ export async function extractPdfTextSequentially(input: {
     if (document.numPages > MAX_SLACK_PDF_PAGES) {
       throw new AttachmentNormalizationError('pdf_page_limit_exceeded', 'split_file');
     }
+    if (input.info) input.info.pageCount = document.numPages;
     const pages: string[] = [];
     let totalCharacters = 0;
     let everyPageHasText = true;
@@ -388,7 +402,10 @@ export async function extractPdfTextSequentially(input: {
           .replace(/ ?\n ?/g, '\n')
           .replace(/\n{3,}/g, '\n\n')
           .trim();
-        if (!text) everyPageHasText = false;
+        if (!text) {
+          everyPageHasText = false;
+          input.info?.missing.push(pageNumber);
+        }
         const pageText = `--- Page ${pageNumber} of ${document.numPages} ---${text ? `\n${text}` : ''}`;
         const separatorCharacters = pages.length === 0 ? 0 : 1;
         const remainingCharacters = maxCharacters - totalCharacters - separatorCharacters;
