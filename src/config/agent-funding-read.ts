@@ -1,3 +1,4 @@
+import { codexPair } from './codex-record.ts';
 import { CLAUDE_CREDENTIAL_PREFIX, CODEX_STATE_PREFIX, codexKeys } from './engine-credential-keys.ts';
 import { engineEnv } from './installation-admission.ts';
 import { isQaTarget } from './qa-targets.ts';
@@ -32,13 +33,21 @@ function claimedOperator(env: PlatformEnv) {
     !deploymentServesManyInstallations(env);
 }
 
+export function codexMemberSelector(env: PlatformEnv | undefined) {
+  const id = env?.CHICKPEA_ENGINE_MEMBER_KEY_ID;
+  if (env && typeof id === 'string' && /^engine_[a-z0-9_]{1,57}$/.test(id) && !deploymentServesManyInstallations(env) &&
+      env?.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED === undefined &&
+      env?.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED === undefined && !Object.hasOwn(env, 'NATIVE_ENGINE_CODEX_AUTH')) return id;
+}
+
 // A standalone operator may pay only for an owner with no Codex records.
 // Even an unreadable or unfinished sign-in reserves that owner's choice.
-function codexAvailable(db: Store['db'], owner: string) {
-  // An installation-bound store keeps its existing enrollment and catalog checks.
-  if (engineEnv(db)) return true;
-  if (!codexOperatorEnabled(boundPayerEnv())) return false;
+export function codexAvailable(db: Store['db'], owner: string, env = boundPayerEnv()) {
+  if (engineEnv(db)) return false;
   try {
+    const selector = codexMemberSelector(env);
+    if (selector) return (codexPair(db, owner, selector)?.expiresAt ?? 0) > Date.now();
+    if (!codexOperatorEnabled(env)) return false;
     // A start reserves the owner before the issuer returns the first seal.
     return !db.get(`SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)
       UNION ALL SELECT 1 FROM app_settings WHERE key = ? LIMIT 1`, ...codexKeys(owner), CODEX_STATE_PREFIX + owner);

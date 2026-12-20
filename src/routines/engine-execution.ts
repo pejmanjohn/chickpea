@@ -37,6 +37,8 @@ export function runningEngine(store: RoutineStoreLogic, id: string) {
   assertInstallationOwnership(plan.installation, engineEnv(store.db));
   if (plan.runtimeModelRoute?.source !== 'native_engine' || plan.agentId !== marker.agentId ||
       plan.actorMembershipId !== marker.runsAsMembershipId) return;
+  if (plan.runtimeModelRoute.engine === 'codex' &&
+      marker.requesterMembershipId !== (run.triggerSource === 'run_now' ? marker.runsAsMembershipId : undefined)) return;
   const { instanceId, attemptId } = envelope;
   const admission = store.listAdmissions(id).find(item => item.attemptId === attemptId);
   if (!admission || envelope.idempotencyKey !== attemptId) return;

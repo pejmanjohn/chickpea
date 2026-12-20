@@ -56,7 +56,7 @@
     "settings": {
       "browser.*": 2,
       "connector.*": 3,
-      "engine_subscription_state.*": 1,
+      "engine_subscription_state.*": 2,
       "mcp.*": 4,
       "slack.agent_apps.v1": 1,
       "slack.gateway.binding.v1": 1,
@@ -65,7 +65,7 @@
       "website_login_state.*": 1
     },
     "credentialPurposes": {
-      "engine_subscription": 4
+      "engine_subscription": 5
     }
   },
   "view": {

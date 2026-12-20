@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { digest, matches, parse, positive, uuid, validSeal, type CodexActive, type CodexControl, type CodexPending } from './codex-record.ts';
+export { digest, uuid } from './codex-record.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { membershipAccessIsActive } from '../identity/access.ts';
 import type { IdentityStoreLogic } from '../identity/store.ts';
@@ -13,9 +14,6 @@ import type { EncryptedCredentialRevision as Row, SettingsStoreLogic } from './s
 import type { PlatformEnv } from './state-backend.ts';
 
 type CodexActor = Pick<AuthPrincipal, 'membershipId' | 'organizationId' | 'userId'>;
-type CodexActive = { generation: string; revision: string; expiresAt: number };
-type CodexPending = { attempt: string; baseG: string | null; deadline: number; interval: number; nextPollAt: number };
-type CodexControl = { version: 1; active?: CodexActive; pending?: CodexPending };
 type CodexReservation = { installationId: string; attempt: string; baseG: string | null; deadline: number };
 type CodexChecked = CodexReservation & { proof: string };
 export type CodexStatus = { version: string | null; pending: boolean } & (
@@ -46,39 +44,9 @@ export type CodexResult =
 
 export const deviceTimeout = 10_000;
 const attemptLifetime = 900_000;
-export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const conflict = { error: 'conflict' } as const;
 const unavailable = { error: 'unavailable' } as const;
 const forbidden = { error: 'forbidden' } as const;
-const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
-export const digest = (...values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
-
-function parse(raw: string | undefined): CodexControl | undefined {
-  if (raw === undefined) return { version: 1 };
-  try {
-    const value = JSON.parse(raw);
-    if (value?.version !== 1 || (!value.active && !value.pending)) return;
-    const { active, pending } = value;
-    if (active && (!uuid.test(active.generation) || !uuid.test(active.revision) || !positive(active.expiresAt))) return;
-    if (pending && (!uuid.test(pending.attempt) || pending.baseG !== (active?.generation ?? null) ||
-        !positive(pending.deadline) || !positive(pending.interval) || !positive(pending.nextPollAt) ||
-        pending.nextPollAt > pending.deadline)) return;
-    return value;
-  } catch { return; }
-}
-
-function validSeal(envelope: SlackSecretEnvelope) {
-  return envelope.version === 1 && envelope.algorithm === 'AES-GCM-256' &&
-    /^[\w-]{1,64}$/.test(envelope.keyId) && /^[\w-]{16}$/.test(envelope.nonce) &&
-    /^[\w-]{24,131072}$/.test(envelope.ciphertext);
-}
-
-function matches(row: Row | undefined, active: CodexActive | undefined) {
-  if (!row || !active) return !row && !active;
-  return row.contextId === active.generation && row.revision === active.revision &&
-    positive(row.createdAt) && row.updatedAt >= row.createdAt && positive(row.updatedAt) && validSeal(row.envelope);
-}
-
 function status(control: CodexControl, access?: Row): CodexStatus {
   const generation = control.active?.generation ?? null;
   const attempt = control.pending?.attempt ?? null;
@@ -92,6 +60,17 @@ function status(control: CodexControl, access?: Row): CodexStatus {
 // seal again at each transition, without copying a session identifier to SQL.
 function proof(row: Row, pending: CodexPending) {
   return digest(row.revision, row.contextId, row.envelope, pending.interval, pending.deadline, pending.baseG);
+}
+
+// Call only in the state transaction that compared the current generation and revision.
+export function clearCodexConnection(db: StateDb, settings: SettingsStoreLogic, owner: string) {
+  const keys = codexKeys(owner);
+  db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)', ...keys);
+  settings.deleteSetting(CODEX_STATE_PREFIX + owner);
+  if (settings.getSetting(CODEX_STATE_PREFIX + owner) !== undefined ||
+      db.get('SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)', ...keys)) {
+    throw new Error('disconnect_failed');
+  }
 }
 
 export function codexConnection(
@@ -120,7 +99,7 @@ export function codexConnection(
     const slot = selector ?? (typeof ordinary === 'string' ? ordinary.trim().toLowerCase() : undefined);
     const accepts = (envelope: SlackSecretEnvelope) => validSeal(envelope) &&
       (slot === undefined || envelope.keyId === slot) && (!isQaTarget(env?.CHICKPEA_ENV_TARGET) || !!selector);
-    const valid = control && matches(access, control.active) && matches(refresh, control.active) &&
+    const valid = control && matches(access, control.active) && matches(refresh, control.active, true) &&
       access?.envelope.keyId === refresh?.envelope.keyId &&
       (sealed ? sealed.contextId === pending?.attempt && uuid.test(sealed.revision) && validSeal(sealed.envelope)
         : !pending || pending.nextPollAt === pending.deadline);
@@ -128,6 +107,10 @@ export function codexConnection(
     const current: CodexStatus = valid && !wrongSlot ? status(control, access) : {
       state: 'disconnected', pending: false, version: digest('damaged', raw, access, refresh, sealed),
     };
+    if (valid && control.active && control.active.expiresAt <= now && request.kind !== 'disconnect') {
+      clearCodexConnection(db, settings, member.id);
+      return request.kind === 'status' ? { status: status({ version: 1 }) } : conflict;
+    }
     const save = (value: CodexControl) => {
       const stored = value.active || value.pending ? JSON.stringify(value) : undefined;
       if (stored === undefined) settings.deleteSetting(key);
@@ -146,10 +129,7 @@ export function codexConnection(
     // Recovery is local even for a corrupt revision or missing keyring.
     if (request.kind === 'disconnect') {
       if (!current.version || current.version !== request.expectedVersion) return conflict;
-      db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)', accessKey, refreshKey, pendingKey);
-      save({ version: 1 });
-      if (settings.getEncryptedCredentialRevision(accessKey) || settings.getEncryptedCredentialRevision(refreshKey) ||
-          settings.getEncryptedCredentialRevision(pendingKey)) throw new Error('disconnect_failed');
+      clearCodexConnection(db, settings, member.id);
       return { status: status({ version: 1 }) };
     }
     if (!valid || wrongSlot) return request.kind === 'status' ? { status: current } : conflict;
@@ -239,7 +219,8 @@ export function codexConnection(
     const saved = put(accessKey, first);
     put(refreshKey, second);
     deleteSeal();
-    const next = { version: 1, active } as const;
+    // Bind the mirror to the access ciphertext without opening a grant on a status read.
+    const next = { version: 1, active: { ...active, accessProof: digest(expiresAt, first.nonce, first.ciphertext) } } as const;
     save(next);
     return { status: status(next, saved) };
   });
