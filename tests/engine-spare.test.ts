@@ -56,6 +56,7 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1], execution
   const fixtures = new Map<string, ReturnType<typeof setup>>();
   const engines = new Map<string, InstanceType<typeof NativeEngine>>();
   const env = {
+    CHICKPEA_ENGINE_OWNER_CAP: '4',
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 200_000_000),
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([
       { agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' },

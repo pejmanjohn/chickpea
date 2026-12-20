@@ -41,7 +41,7 @@ export function engineOwnerId(membershipId: string, installation?: string) {
 }
 
 export function engineOwnerCap(raw: unknown) {
-  if (raw === undefined) return 4;
+  if (raw === undefined) return 32;
   if (typeof raw !== 'string' || !/^[1-9]\d?$/.test(raw) || Number(raw) > 32) throw new Error('Invalid engine owner cap.');
   return Number(raw);
 }

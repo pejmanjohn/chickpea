@@ -55,7 +55,7 @@ function lane(t: TestContext, cap = 2) {
 const full = { ok: false, reason: 'capacity' };
 
 test('owner uses a bounded cap, promotes the same epoch and collects abandoned claims', async t => {
-  assert.equal(engineOwnerCap(undefined), 4);
+  assert.equal(engineOwnerCap(undefined), 32);
   assert.equal(engineOwnerCap('32'), 32);
   for (const bad of [0, '', '01', '0', '1.2', '33', '1e2', '-1']) assert.throws(() => engineOwnerCap(bad));
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
@@ -78,6 +78,19 @@ test('owner uses a bounded cap, promotes the same epoch and collects abandoned c
   assert.equal(storage.alarm, null);
   await restored.release(ref, epoch);
   assert.equal(storage.value, undefined);
+});
+
+test('the default admits a fifth simultaneous thread without reclaiming another creator turn', async t => {
+  const { instance, owners } = lane(t, engineOwnerCap(undefined));
+  const threads = Array.from({ length: 5 }, (_, i) => instance('concurrent-' + i));
+  assert.ok((await Promise.all(threads.map(thread => thread.start()))).every(result => result.ok));
+  assert.equal(owners.size, 1);
+  assert.equal(new Set(threads.map(thread => thread.grant()!.placeholder)).size, 5);
+  for (const thread of threads) {
+    assert.equal(thread.container.calls.killed, 0);
+    assert.ok((await thread.egress({ op: 'spend', model: turn.apiModel, placeholder: thread.grant()!.placeholder })).allow);
+    await thread.release();
+  }
 });
 
 test('same Agent runs two independent threads, limits the payer across Agents and holds through destroy', async t => {
