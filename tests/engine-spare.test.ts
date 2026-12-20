@@ -17,7 +17,7 @@ import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { ENGINE_TURN_MAX_MS } from '../src/sandbox/native/daemon-protocol.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
-import { prepareExecution } from '../src/sandbox/native/daemon.ts';
+import { prepareExecution, type DaemonOptions } from '../src/sandbox/native/daemon.ts';
 import { engineOwnerId, engineSandboxId, occurrenceId, occurrenceRef } from '../src/sandbox/native/engine-config.ts';
 import { type EngineLinkCall, type EngineRecord, type Prepare } from '../src/sandbox/native/engine-contract.ts';
 import { QUIET, slotName, type Pool } from '../src/sandbox/native/engine-pool.ts';
@@ -39,7 +39,8 @@ const { EngineOwner, EngineOutbound, NativeEngine } = await import('../src/sandb
 type Exchange = Extract<EngineLinkCall, { op: 'exchange' }>['request']['command'];
 const payer = engineOwnerId(turn.ownerMembershipId);
 const id = (name: string) => createHash('sha256').update(name).digest('hex');
-function lane(t: TestContext, execution?: Parameters<typeof setup>[1], executionRef?: string, history = false) {
+function lane(t: TestContext, execution?: Parameters<typeof setup>[1], executionRef?: string, history = false,
+  render?: DaemonOptions['render']) {
   const logs = t.mock.method(console, 'info', () => {});
   const storage = new EngineMemory();
   const tasks: Promise<unknown>[] = [];
@@ -76,6 +77,7 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1], execution
         const target = executionRef ? name === executionRef : name.startsWith('spare/');
         fixtures.set(name, setup(t, target ? execution : undefined));
         fixtures.get(name)!.container.state.history = history;
+        fixtures.get(name)!.container.state.render = render;
         if (target) execution = undefined;
       }
       const f = fixtures.get(name)!;
@@ -2101,4 +2103,62 @@ test('a render never chooses a route or retries a disconnected spare', async t =
   assert.deepEqual(forwarded.mock.calls[0]?.arguments[0], { op: 'forward', pdfPage: true, media: true,
     history: true, followUp: true, maxImageBytes: 8388608, binding: (storage.route as { bound: unknown }).bound,
     prepare: job.prepare, call });
+});
+
+test('a page renders after a cold claim, an early claim on a spare, and a rebuilt engine object', async t => {
+  const { JpegEncoder } = await import('image-in-browser/lib/src/formats/jpeg-encoder.js');
+  const { MemoryImage } = await import('image-in-browser/lib/src/image/image.js');
+  const jpeg = new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
+  const command = { ...startCommand, turn: { ...startCommand.turn, reads: [{ ...startCommand.turn.reads[0]!, name: 'read_slack_file' }] } };
+  const pdf = new TextEncoder().encode('%PDF-1.7 synthetic');
+  for (const path of ['cold', 'cold, rebuilt', 'spare', 'early spare', 'early spare, spare rebuilt', 'early spare, relay rebuilt']) {
+    let renders = 0;
+    const spare = path.includes('spare');
+    const l = lane(t, async () => ({
+      async verifyParked() { return 0; },
+      async execute(current, permit) {
+        await permit();
+        return current.reads[0]!.call({ file: 'file:1', page: 2 });
+      },
+      async stop() { return true; },
+      async erase() {},
+    }), spare ? undefined : engineSandboxId('page'), false, async () => { renders++; return jpeg.slice(); });
+    if (spare) {
+      await l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
+      await l.settle();
+    }
+    const { ref, prepare, start, first } = l.job('page');
+    const name = spare ? l.spare() : ref;
+    assert.ok((await start()).ok);
+    await l.settle();
+    const host = engineHost(undefined, prepare.turn.turnJobId, { sandbox: { engineLink: call => l.engine(ref).engineLink(call) } });
+    first.expiresAt = Date.now() + ENGINE_TURN_MAX_MS;
+    const early = path.startsWith('early') ? { executionId: first.submissionId, permit: 1 as const, expiresAt: first.expiresAt,
+      attachBy: Date.now() + 10_000, lastInputAt: Date.now(), digests: commandDigests(first, command) } : undefined;
+    if (early) assert.ok((await l.engine(ref).engineLink({ op: 'claim', turn: prepare.turn, request: { job: first, command },
+      attachBy: early.attachBy })).ok);
+    const link = host.open(prepare.turn, undefined, undefined, early);
+    await link.exchange({ job: link.job, command });
+    assert.ok(link.renderPage, path);
+    let progress = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'permit', seq: 1 } }));
+    while (progress.kind === 'running') progress = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'poll' } }));
+    assert.ok(progress.kind === 'read');
+    // Flue owns the read while the PDF downloads. Either object can be rebuilt then.
+    if (path.endsWith('spare rebuilt') || path === 'cold, rebuilt') l.restart(name);
+    if (path.endsWith('relay rebuilt')) l.restart(ref);
+    l.logs.mock.resetCalls();
+    assert.equal(await link.renderPage(progress.seq + 1, pdf, 2, 2), undefined, path);
+    assert.equal(await link.renderPage(progress.seq, pdf, 1, 2), undefined, path);
+    assert.deepEqual(await link.renderPage(progress.seq, pdf, 2, 2), jpeg, path);
+    assert.equal(renders, 1, path);
+    const lines = l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+      .filter(line => line?.event === 'chickpea.native_engine.page_render');
+    assert.deepEqual(lines.map(({ process, outcome, reason }) => [process, outcome, reason]), [
+      ['companion', 'refused', 'read'], ['main', 'refused', 'no_grant'],
+      ['companion', 'refused', 'read'], ['main', 'refused', 'no_grant'],
+      ['companion', 'ok', undefined],
+    ], path);
+    await host.release();
+    await l.settle();
+  }
 });

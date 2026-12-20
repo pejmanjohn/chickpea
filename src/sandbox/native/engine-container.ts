@@ -257,7 +257,33 @@ export class EngineState {
     return slot;
   }
 
+  /** A rebuilt object has lost the readiness proof, the daemon's page capability and the pending read. */
+  private async recoverPage(call: Render) {
+    const slot = await this.deps.store.read();
+    // A consumed read leaves the proof and capability in place, so a replay never reaches the daemon here.
+    if (slot.phase !== 'active' || !same(call.job, slot.grant.job) || (this.verified === slot.epoch && this.pageBoot)) return;
+    // Ask the daemon again, as the relay does before redelivering a result. render() still checks the whole binding.
+    await this.link({ op: 'exchange', ...(call.consumer ? { consumer: call.consumer } : {}),
+      request: { job: call.job, command: { kind: 'poll' } } });
+  }
+
   private async render(call: Render): Promise<EngineLinkResult> {
+    const start = Date.now();
+    let reason: 'state' | 'read' | 'daemon' | 'output' | undefined = 'state';
+    let status: number | undefined;
+    let bytes = 0;
+    try {
+      const result = await this.renderBound(call, (next, code) => { reason = next; status = code; }, size => { bytes = size; });
+      if (result.ok) reason = undefined;
+      return result;
+    } finally {
+      console.info({ event: 'chickpea.native_engine.page_render', process: 'companion', outcome: reason ? 'refused' : 'ok',
+        ...(reason ? { reason } : {}), ...(status ? { status } : {}), ms: Date.now() - start, bytes });
+    }
+  }
+
+  private async renderBound(call: Render, failed: (reason: 'state' | 'read' | 'daemon' | 'output', status?: number) => void,
+    received: (bytes: number) => void): Promise<EngineLinkResult> {
     const { store, container, now, until } = this.deps;
     const { job, boot, seq, page, pages, pdf } = call;
     const ready = (slot: Slot) => slot.phase === 'active' && this.verified === slot.epoch &&
@@ -266,10 +292,12 @@ export class EngineState {
       !slot.grant.report?.refusal && (!slot.grant.attachBy || slot.grant.consumer) &&
       call.consumer === slot.grant.consumer && !isOccurrenceRef(slot.grant.turn.turnJobId);
     const slot = await store.read();
-    if (slot.phase !== 'active' || !ready(slot) || this.pageRead?.epoch !== slot.epoch ||
-        this.pageRead.submissionId !== job.submissionId ||
+    if (slot.phase !== 'active' || !ready(slot)) return refuse('no_grant');
+    failed('read');
+    if (this.pageRead?.epoch !== slot.epoch || this.pageRead.submissionId !== job.submissionId ||
         this.pageRead.seq !== seq || this.pageRead.page !== page) return refuse('no_grant');
     this.pageRead = undefined;
+    failed('daemon');
     const binding = [boot, job.submissionId, job.generation, seq, page, pages].join('/');
     const abort = this.poll = new AbortController();
     try {
@@ -280,11 +308,14 @@ export class EngineState {
       }));
       if (response.status !== 200 || response.headers.get(PDF_PAGE_HEADER) !== binding ||
           response.headers.get('content-type') !== 'image/jpeg') {
+        failed('daemon', response.status);
         await response.body?.cancel();
         return refuse('unavailable');
       }
+      failed('output');
       const jpeg = await readBoundedBytes(response, { signal, maxBytes: MAX_ENGINE_IMAGE_BYTES,
         onOversize: () => new Error('Oversized page.') });
+      received(jpeg.length);
       const { pageJpeg } = await import('./pdf-page.ts');
       if (!pageJpeg(jpeg) || !ready(await store.read()) || signal.aborted) return refuse('lost');
       return { ok: true, pageBoot: boot, seq, jpeg };
@@ -302,7 +333,10 @@ export class EngineState {
       const at = origin.anchorMs;
       const call = v.parse(engineLinkCall, raw);
       if (call.op === 'release') return await this.release(call);
-      if (call.op === 'render') return await this.serial(() => this.render(call));
+      if (call.op === 'render') {
+        await this.recoverPage(call);
+        return await this.serial(() => this.render(call));
+      }
       if (call.op === 'exchange' && call.release && call.request.command.kind !== 'erase') return refuse('no_grant');
       const { store, now, until, allowed } = this.deps;
       const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
