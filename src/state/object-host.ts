@@ -368,8 +368,8 @@ async function restoreExclusive<T>(ctx: HostObjectRestoreContext, operation: () 
  * capabilities: the `#setup=` fragment of every setup link, in a link field
  * (`setupUrl`, `handoffUrl`) or in text that carries the link (a posted
  * Slack message, a transcript), is cut, leaving the link without the
- * capability. `full` keeps everything, so it is only as safe as wherever it
- * is stored.
+ * capability. Both modes omit personal engine connections. `full` keeps other
+ * credentials, so it is only as safe as wherever it is stored.
  */
 export type ObjectExportMode = 'portable' | 'full';
 
@@ -870,6 +870,8 @@ function exportedRow(
   row: Record<string, unknown>,
   mode: ObjectExportMode,
 ): Record<string, unknown> | undefined {
+  if (table === 'app_encrypted_credential_revisions' &&
+      typeof row.credential_key === 'string' && row.credential_key.startsWith('engine_subscription.')) return undefined;
   if (table === 'app_settings' && typeof row.key === 'string') {
     const key = row.key;
     if (OPERATIONAL_SETTINGS.some((pattern) => pattern.test(key))) return undefined;

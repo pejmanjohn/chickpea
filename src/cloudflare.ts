@@ -2261,6 +2261,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.settings.mergeSettingStringSet(key, values));
   }
 
+  async engineConnection(request: Parameters<TagStateRpc['engineConnection']>[0]) {
+    const { engineConnection } = await import('./config/engine-credential.ts');
+    return this.call(stores => engineConnection(stores.config.db, stores, this.env as PlatformEnv, request));
+  }
+
   async encryptedCredentialGet(key: string) {
     return this.call((stores) => stores.settings.getEncryptedCredentialRevision(key) ?? null);
   }

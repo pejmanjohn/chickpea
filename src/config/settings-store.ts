@@ -377,15 +377,19 @@ export class SettingsStoreLogic {
   replaceEncryptedCredentialRevision(
     input: ReplaceEncryptedCredentialRevisionInput,
   ): EncryptedCredentialRevision | undefined {
+    return this.db.transaction(() => this.replaceEncryptedCredentialRevisionInTransaction(input));
+  }
+
+  replaceEncryptedCredentialRevisionInTransaction(
+    input: ReplaceEncryptedCredentialRevisionInput,
+  ): EncryptedCredentialRevision | undefined {
     const key = credentialKey(input.key);
     const revision = credentialRevision(input.revision);
     const contextId = credentialContextId(input.contextId);
-    return this.db.transaction(() => {
-      const current = this.getEncryptedCredentialRevision(key);
-      if ((current?.revision ?? null) !== input.expectedRevision) return undefined;
-      this.writeEncryptedCredentialRevision(key, revision, contextId, input.envelope, current?.createdAt);
-      return this.getEncryptedCredentialRevision(key);
-    });
+    const current = this.getEncryptedCredentialRevision(key);
+    if ((current?.revision ?? null) !== input.expectedRevision) return undefined;
+    this.writeEncryptedCredentialRevision(key, revision, contextId, input.envelope, current?.createdAt);
+    return this.getEncryptedCredentialRevision(key);
   }
 
   censusEncryptedCredentialRevisions(): EncryptedCredentialCensusRow[] {

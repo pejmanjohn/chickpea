@@ -114,34 +114,29 @@ test(`a personal website login v${release.release} stored keeps its owner on dis
   assert.equal(views.some((view) => 'ownerMembershipId' in view), false);
 });
 
-test('engine_subscription v1 reads an independent encrypted row after a release upgrade', async () => {
-  const { createHash } = await import('node:crypto');
-  const { readEngineCredential, openEngineCredentialForOutboundOnly } = await import('../src/config/engine-credential.ts');
+test('a member connection beside the previous release fixture leaves its readback unchanged', async () => {
   const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
   const { encryptSlackSecretEnvelope } = await import('../src/slack/secret-envelope.ts');
-  const { promisify } = await import('../src/state/async-facade.ts');
-  // This frozen v1 case guards encrypted purposes outside the fixture scanner.
-  assert.deepEqual(contract.credentialPurposes, { engine_subscription: 2 });
+  // This frozen v1 envelope case guards encrypted purposes outside the fixture scanner.
   const db = releaseDatabase();
-  const store = promisify(kit(db).settings, { close: () => db.close() });
-  const keyring = generateCredentialKeyring();
-  const scope = { store, keyring, installationId: 'install_test', ownerMembershipId: 'member_test', engine: 'claude-code' } as const;
-  assert.deepEqual(await readEngineCredential(scope), { kind: 'absent' });
-  // Freeze v1 independently of the writer. No envelope or key goes into the fixtures.
-  const contextId = '73398570-352a-42e5-bbf6-9d155254b28e';
-  const revision = createHash('sha256').update(JSON.stringify([
-    'engine_subscription', 'install_test', 'member_test', 'claude-code', contextId,
-  ])).digest('base64url');
-  const token = 'sk-ant-oat01-' + 'fabricated'.repeat(5);
-  const envelope = await encryptSlackSecretEnvelope(keyring, {
-    purpose: 'engine_subscription', deploymentId: contextId, identityClass: 'workspace_installation',
-    identityId: 'install_test', appId: 'claude-code', teamId: 'member_test', revision,
-  }, { token });
-  await store.replaceEncryptedCredentialRevision({
-    key: 'engine_subscription.claude-code', expectedRevision: null, revision, contextId, envelope,
-  });
-  const opened = await openEngineCredentialForOutboundOnly(scope, revision);
-  assert.equal(opened.revealPlaintextForAuthorizationHeader(), token);
-  assert.deepEqual(db.all("SELECT key FROM app_settings WHERE key LIKE 'engine_subscription.%'"), []);
-  store.close();
+  try {
+    const { settings } = kit(db);
+    const keyring = generateCredentialKeyring();
+    // Freeze v1 independently of the writer. No envelope or key goes into the fixtures.
+    const contextId = '73398570-352a-42e5-bbf6-9d155254b28e';
+    const revision = crypto.randomUUID();
+    const envelope = await encryptSlackSecretEnvelope(keyring, {
+      purpose: 'engine_subscription', deploymentId: contextId, identityClass: 'workspace_installation',
+      identityId: 'install_test', appId: 'claude-code', teamId: 'member_test', revision,
+    }, { token: 'fabricated' });
+    const key = 'engine_subscription.claude-code.member_test';
+    assert.ok(settings.replaceEncryptedCredentialRevision({ key, expectedRevision: null, revision, contextId, envelope }));
+    const readback = maskedJson(await atScenarioClock(() => readConfigStorageScenario(kit, db)));
+    assert.deepEqual(readbackLosses(release.readback, readback), []);
+    assert.equal(settings.getSetting(key), undefined);
+    assert.equal(settings.getEncryptedCredentialRevision(key)?.revision, revision);
+    assert.equal(contract.credentialPurposes.engine_subscription, 3);
+  } finally {
+    db.close();
+  }
 });

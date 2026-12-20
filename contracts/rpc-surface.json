@@ -3000,6 +3000,20 @@
             ]
           }
         },
+        "engineConnection": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#EngineConnectionRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#EngineConnectionResult"
+            ]
+          }
+        },
         "engineStart": {
           "params": [
             {
@@ -9498,6 +9512,110 @@
         "turnJobId": "string",
         "workspaceId": "string"
       }
+    },
+    "EngineConnectionActor": {
+      "object": {
+        "membershipId": "string",
+        "organizationId": "string",
+        "userId": "string"
+      }
+    },
+    "EngineConnectionPreparation": {
+      "object": {
+        "expectedRevision": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "installationId": "string"
+      }
+    },
+    "EngineConnectionRequest": {
+      "union": [
+        {
+          "object": {
+            "actor": "#EngineConnectionActor",
+            "expectedVersion": "string",
+            "kind": "\"disconnect\""
+          }
+        },
+        {
+          "object": {
+            "actor": "#EngineConnectionActor",
+            "expectedVersion": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": "\"prepare\""
+          }
+        },
+        {
+          "object": {
+            "actor": "#EngineConnectionActor",
+            "expectedVersion": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": "\"save\"",
+            "prepared": "#EngineConnectionPreparation",
+            "sealed": "#SealedEngineCredential"
+          }
+        },
+        {
+          "object": {
+            "actor": "#EngineConnectionActor",
+            "kind": "\"status\""
+          }
+        }
+      ]
+    },
+    "EngineConnectionResult": {
+      "union": [
+        {
+          "object": {
+            "error": {
+              "union": [
+                "\"conflict\"",
+                "\"forbidden\"",
+                "\"unavailable\""
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "prepared": "#EngineConnectionPreparation"
+          }
+        },
+        {
+          "object": {
+            "status": "#EngineConnectionStatus"
+          }
+        }
+      ]
+    },
+    "EngineConnectionStatus": {
+      "union": [
+        {
+          "object": {
+            "createdAt": "number",
+            "state": "\"connected\"",
+            "updatedAt": "number",
+            "version": "string"
+          }
+        },
+        {
+          "object": {
+            "state": "\"disconnected\"",
+            "version": "null"
+          }
+        }
+      ]
     },
     "EngineStart": {
       "object": {
@@ -21472,6 +21590,13 @@
         "slackUserId": "string",
         "threadTs": "string",
         "workspaceId": "string"
+      }
+    },
+    "SealedEngineCredential": {
+      "object": {
+        "contextId": "string",
+        "envelope": "#SlackSecretEnvelope",
+        "revision": "string"
       }
     },
     "SemanticActivityPhase": {

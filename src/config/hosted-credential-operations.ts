@@ -46,6 +46,8 @@ type SettingsRewrap = (input: {
 const SETTINGS_REWRAPS = {
   model_provider: rewrapHostedModelCredentials,
   website_login: rewrapWebsiteLoginSecrets,
+  engine_subscription: async (input) =>
+    (await import('./engine-credential-rotation.ts')).rewrapEngineCredentials(input),
 } satisfies Record<string, SettingsRewrap>;
 
 type SettingsRewrapResults = {

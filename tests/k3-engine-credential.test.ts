@@ -1,291 +1,186 @@
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
 import { inspect } from 'node:util';
-import {
-  disconnectEngineCredential, EngineCredentialError, findEngineCredentialOwner, openEngineCredentialForOutboundOnly,
-  readEngineCredential, removeEngineCredential, rewrapEngineCredential, writeEngineCredential, type EngineCredentialScope,
-} from '../src/config/engine-credential.ts';
-import { InstallationContextError } from '../src/config/installation-scope.ts';
-import { SqliteSettingsStore } from '../src/config/settings-store.ts';
+import * as credentials from '../src/config/engine-credential.ts';
+import { censusInstallationCredentials, rewrapInstallationCredentials } from '../src/config/hosted-credential-operations.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { exportWorkspaceRecipe } from '../src/management/recipes.ts';
-import { generateCredentialKeyring } from '../src/slack/credential-keyring.ts';
-import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope, type SlackSecretEnvelopeContext } from '../src/slack/secret-envelope.ts';
-import { promisify } from '../src/state/async-facade.ts';
 import { purgeSettledConversation, STATE_STORE_CONVERSATION_PURGES } from '../src/state/conversation-purge.ts';
-import { DoSqlStateDb } from '../src/state/do-state-db.ts';
-import { eraseObjectStorage, objectHostFunctions } from '../src/state/object-host.ts';
-import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import { AGENT, recipeAgent } from './helpers/agent-recipe-setup.ts';
+import { generateCredentialKeyring } from '../src/slack/credential-keyring.ts';
+import { encryptSlackSecretEnvelope } from '../src/slack/secret-envelope.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { DoSqlStateDb } from '../src/state/do-state-db.ts';
+import { objectHostFunctions } from '../src/state/object-host.ts';
+import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { reachable, workerEntries } from './helpers/import-graph.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
+import { createSlackOwner } from './helpers/slack-owner.ts';
 
-const TOKEN = 'sk-ant-oat01-' + 'fabricated_'.repeat(4);
-const SECOND = TOKEN + 'replacement';
-const KEY = 'engine_subscription.claude-code';
-const binding = { installationId: 'install_one', ownerMembershipId: 'member_one', engine: 'claude-code' } as const;
+const marker = 'fabricated_'.repeat(4);
+const engine = 'claude-code';
+const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'install_test' });
 
-function setup(t: TestContext) {
-  let clock = 100;
-  const store = new SqliteSettingsStore(':memory:', () => clock++);
-  t.after(() => store.close());
-  return { ...binding, store, keyring: generateCredentialKeyring('first') };
-}
-
-function refused(code: EngineCredentialError['code']) {
-  return (error: unknown) => error instanceof EngineCredentialError && error.code === code &&
-    error.message === `Engine credential: ${code}` && !error.cause;
-}
-
-test('only a deliberate reveal on the outbound result returns the credential', async t => {
-  const scope = setup(t);
-  assert.deepEqual(await readEngineCredential(scope), { kind: 'absent' });
-  const saved = await writeEngineCredential(scope, null, TOKEN);
-  assert.deepEqual(saved, {
-    kind: 'present', engine: binding.engine, ownerMembershipId: binding.ownerMembershipId,
-    revision: saved.revision, createdAt: 100, updatedAt: 100,
-  });
-  assert.deepEqual(await readEngineCredential(scope), saved);
-  const result = await openEngineCredentialForOutboundOnly(scope, saved.revision);
-  assert.equal(result.revealPlaintextForAuthorizationHeader(), TOKEN);
-  assert.equal(JSON.stringify(result), '{}');
-  const rows = await scope.store.listEncryptedCredentialRevisions('engine_subscription.');
-  assert.deepEqual(rows.map(row => row.key), [KEY]);
-  assert.equal(await scope.store.getSetting(KEY), undefined);
-  for (const value of [result, saved, rows]) {
-    for (const output of [JSON.stringify(value), String(value), inspect(value)]) assert.ok(!output.includes(TOKEN));
-  }
-});
-
-test('a different installation, owner, engine or revision cannot use or modify the row', async t => {
-  const scope = setup(t);
-  const { revision } = await writeEngineCredential(scope, null, TOKEN);
-  for (const change of [{ installationId: 'other' }, { ownerMembershipId: 'other' }]) {
-    const wrong = { ...scope, ...change };
-    await assert.rejects(readEngineCredential(wrong), refused('binding_mismatch'));
-    await assert.rejects(openEngineCredentialForOutboundOnly(wrong, revision), refused('binding_mismatch'));
-    await assert.rejects(writeEngineCredential(wrong, revision, SECOND), refused('binding_mismatch'));
-    await assert.rejects(disconnectEngineCredential(wrong, revision), refused('binding_mismatch'));
-    await assert.rejects(rewrapEngineCredential(wrong, revision), refused('binding_mismatch'));
-  }
-  await assert.rejects(openEngineCredentialForOutboundOnly({ ...scope, engine: 'other' as never }, revision), refused('invalid'));
-  await assert.rejects(openEngineCredentialForOutboundOnly(scope, 'stale'), refused('conflict'));
-  await assert.rejects(openEngineCredentialForOutboundOnly(scope, undefined as never), refused('invalid'));
-  const row = (await scope.store.getEncryptedCredentialRevision(KEY))!;
-  const context: SlackSecretEnvelopeContext = {
-    deploymentId: row.contextId, identityId: binding.installationId, identityClass: 'workspace_installation',
-    appId: binding.engine, teamId: binding.ownerMembershipId, revision, purpose: 'engine_subscription',
-  };
-  assert.deepEqual(await decryptSlackSecretEnvelope(scope.keyring, context, row.envelope), { token: TOKEN });
-  for (const change of [
-    { deploymentId: 'other' }, { identityId: 'other' }, { teamId: 'other' }, { appId: 'other' },
-    { revision: 'other' }, { purpose: 'connection_secret' as const },
-  ]) {
-    await assert.rejects(decryptSlackSecretEnvelope(scope.keyring, { ...context, ...change }, row.envelope), /could not be decrypted/);
-  }
-});
-
-test('rejects empty identities, unknown engines, wrong token types, placeholders and unsafe bearers', async t => {
-  const scope = setup(t);
-  for (const change of [{ installationId: '' }, { ownerMembershipId: '  ' }, { engine: 'codex' as never }]) {
-    await assert.rejects(writeEngineCredential({ ...scope, ...change }, null, TOKEN), refused('invalid'));
-  }
-  for (const bad of [
-    '', ' ', 'sk-ant-oat01-short', 'sk-ant-api03-' + 'dummy'.repeat(10), 'sk-ant-oat01-placeholder',
-    'sk-ant-oat01-cpe-' + 'ab'.repeat(16), TOKEN + '\r\n', TOKEN + '\nextra', TOKEN + ' ', TOKEN.repeat(100),
-  ]) await assert.rejects(writeEngineCredential(scope, null, bad), refused('invalid'));
-  assert.deepEqual(await readEngineCredential(scope), { kind: 'absent' });
-});
-
-test('concurrent connects and replacements each have one winner and stale deletes cannot win', async t => {
-  const scope = setup(t);
-  async function race(expected: string | null) {
-    const results = await Promise.allSettled([TOKEN, SECOND].map(token => writeEngineCredential(scope, expected, token)));
-    const winners = results.filter(result => result.status === 'fulfilled');
-    assert.equal(winners.length, 1);
-    assert.ok(refused('conflict')(results.find(result => result.status === 'rejected')?.reason));
-    return winners[0]!.value;
-  }
-  const first = await race(null);
-  const next = await race(first.revision);
-  assert.notEqual(next.revision, first.revision);
-  assert.equal(next.createdAt, first.createdAt);
-  assert.ok(next.updatedAt > first.updatedAt);
-  await assert.rejects(disconnectEngineCredential(scope, first.revision), refused('conflict'));
-  await assert.rejects(writeEngineCredential(scope, first.revision, TOKEN), refused('conflict'));
-  await assert.rejects(openEngineCredentialForOutboundOnly(scope, first.revision), refused('conflict'));
-  assert.deepEqual(await readEngineCredential(scope), next);
-  await disconnectEngineCredential(scope, next.revision);
-  assert.deepEqual(await readEngineCredential(scope), { kind: 'absent' });
-  const again = await writeEngineCredential(scope, null, TOKEN);
-  assert.notEqual(again.revision, next.revision);
-  await assert.rejects(disconnectEngineCredential(scope, next.revision), refused('conflict'));
-});
-
-test('maintenance matches only supplied owner candidates without needing a keyring', async t => {
-  const scope = setup(t);
-  const { store, installationId, engine, ownerMembershipId } = scope;
-  const installation = { store, installationId, engine };
-  assert.deepEqual(await findEngineCredentialOwner(installation, []), { kind: 'absent' });
-  const { revision } = await writeEngineCredential(scope, null, TOKEN);
-  const unmatched = { kind: 'unmatched', revision };
-  assert.deepEqual(await findEngineCredentialOwner(installation, []), unmatched);
-  assert.deepEqual(await findEngineCredentialOwner(installation, ['other', 'another']), unmatched);
-  assert.deepEqual(await findEngineCredentialOwner({ ...installation, installationId: 'other' }, [ownerMembershipId]), unmatched);
-  assert.deepEqual(await findEngineCredentialOwner(installation, ['other', ownerMembershipId, 'another']),
-    { kind: 'matched', revision, ownerMembershipId });
-  await assert.rejects(findEngineCredentialOwner(installation, ['']), refused('invalid'));
-});
-
-test('after the payer leaves, an installation Owner can only remove the old row and connect afresh', async t => {
-  const scope = setup(t);
-  const successor = { ...scope, ownerMembershipId: 'member_two' };
-  const installation = { store: scope.store, installationId: scope.installationId, engine: scope.engine };
-  const old = await writeEngineCredential(scope, null, TOKEN);
-  const recovery = await findEngineCredentialOwner(installation, [successor.ownerMembershipId]);
-  assert.equal(recovery.kind, 'unmatched');
-  assert.deepEqual(recovery, { kind: 'unmatched', revision: old.revision });
-  await assert.rejects(openEngineCredentialForOutboundOnly(successor, old.revision), refused('binding_mismatch'));
-  await assert.rejects(writeEngineCredential(successor, null, SECOND), refused('conflict'));
-  await assert.rejects(writeEngineCredential(successor, old.revision, SECOND), refused('binding_mismatch'));
-  await assert.rejects(rewrapEngineCredential(successor, old.revision), refused('binding_mismatch'));
-  await assert.rejects(removeEngineCredential(installation, ''), refused('invalid'));
-  assert.equal(await removeEngineCredential(installation, recovery.revision), undefined);
-  await assert.rejects(openEngineCredentialForOutboundOnly(scope, old.revision), refused('conflict'));
-  const replacement = await writeEngineCredential(successor, null, SECOND);
-  await assert.rejects(removeEngineCredential(installation, recovery.revision), refused('conflict'));
-  await assert.rejects(openEngineCredentialForOutboundOnly(successor, old.revision), refused('conflict'));
-  await assert.rejects(openEngineCredentialForOutboundOnly(scope, replacement.revision), refused('binding_mismatch'));
-  const opened = await openEngineCredentialForOutboundOnly(successor, replacement.revision);
-  assert.equal(opened.revealPlaintextForAuthorizationHeader(), SECOND);
-});
-
-test('previously sealed bearers survive vendor format changes but unsafe header values fail closed', async t => {
-  const scope = setup(t);
-  const { revision } = await writeEngineCredential(scope, null, TOKEN);
-  const row = (await scope.store.getEncryptedCredentialRevision(KEY))!;
-  const context: SlackSecretEnvelopeContext = {
-    deploymentId: row.contextId, identityId: binding.installationId, identityClass: 'workspace_installation',
-    appId: binding.engine, teamId: binding.ownerMembershipId, revision, purpose: 'engine_subscription',
-  };
-  for (const token of ['fictional-legacy-bearer', 'unsafe\r\nheader', 'unsafe\u0000']) {
-    await assert.rejects(writeEngineCredential(scope, revision, token), refused('invalid'));
-    const envelope = await encryptSlackSecretEnvelope(scope.keyring, context, { token });
-    await scope.store.replaceEncryptedCredentialRevision({ ...row, expectedRevision: revision, envelope });
-    const result = openEngineCredentialForOutboundOnly(scope, revision);
-    if (token.startsWith('unsafe')) await assert.rejects(result, refused('damaged'));
-    else assert.equal((await result).revealPlaintextForAuthorizationHeader(), token);
-  }
-});
-
-test('rewrap moves the census to the new key and the previous slot can disappear', async t => {
-  const scope = setup(t);
-  const saved = await writeEngineCredential(scope, null, TOKEN);
-  const next = generateCredentialKeyring('next');
-  const rotating = { ...scope, keyring: { ...next, keys: { ...scope.keyring.keys, ...next.keys } } };
-  const census = (keyId: string) => [{ credentialClass: 'engine_subscription', keyId, count: 1 }];
-  assert.deepEqual(await scope.store.censusEncryptedCredentialRevisions(), census('first'));
-  const before = (await scope.store.getEncryptedCredentialRevision(KEY))!;
-  const changed = await rewrapEngineCredential(rotating, saved.revision);
-  const after = (await scope.store.getEncryptedCredentialRevision(KEY))!;
-  assert.equal(changed.revision, saved.revision);
-  assert.equal(after.contextId, before.contextId);
-  assert.notEqual(after.envelope.nonce, before.envelope.nonce);
-  assert.notEqual(after.envelope.ciphertext, before.envelope.ciphertext);
-  assert.deepEqual(await scope.store.censusEncryptedCredentialRevisions(), census('next'));
-  const retired = { ...scope, keyring: next };
-  const opened = await openEngineCredentialForOutboundOnly(retired, saved.revision);
-  assert.equal(opened.revealPlaintextForAuthorizationHeader(), TOKEN);
-  assert.deepEqual(await rewrapEngineCredential(retired, changed.revision), changed);
-  await assert.rejects(openEngineCredentialForOutboundOnly(scope, changed.revision), refused('keyring_unavailable'));
-});
-
-test('removing an orphan during a rewrap cannot resurrect the deleted row', async t => {
-  const scope = setup(t);
-  const { revision } = await writeEngineCredential(scope, null, TOKEN);
-  const next = generateCredentialKeyring('next');
-  const racing = {
-    ...scope, keyring: { ...next, keys: { ...scope.keyring.keys, ...next.keys } },
-    store: {
-      getEncryptedCredentialRevision: async (name: string) => {
-        const before = await scope.store.getEncryptedCredentialRevision(name);
-        await removeEngineCredential(scope, revision);
-        return before;
-      },
-      replaceEncryptedCredentialRevision: scope.store.replaceEncryptedCredentialRevision,
-      deleteEncryptedCredentialRevision: scope.store.deleteEncryptedCredentialRevision,
-    },
-  };
-  await assert.rejects(rewrapEngineCredential(racing, revision), refused('conflict'));
-  assert.deepEqual(await readEngineCredential(scope), { kind: 'absent' });
-});
-
-test('a write between lookup and rewrap or delete survives the stale operation', async t => {
-  const scope = setup(t);
-  const next = generateCredentialKeyring('next');
-  const rotating = { ...scope, keyring: { ...next, keys: { ...scope.keyring.keys, ...next.keys } } };
-  let saved = await writeEngineCredential(scope, null, TOKEN);
-  const racing: EngineCredentialScope = {
-    ...rotating,
-    store: {
-      getEncryptedCredentialRevision: async name => {
-        const before = await scope.store.getEncryptedCredentialRevision(name);
-        saved = await writeEngineCredential(scope, saved.revision, SECOND);
-        return before;
-      },
-      replaceEncryptedCredentialRevision: input => scope.store.replaceEncryptedCredentialRevision(input),
-      deleteEncryptedCredentialRevision: (name, revision) => scope.store.deleteEncryptedCredentialRevision(name, revision),
-    },
-  };
-  for (const operation of [rewrapEngineCredential, disconnectEngineCredential]) {
-    await assert.rejects(operation(racing, saved.revision), refused('conflict'));
-    assert.deepEqual(await readEngineCredential(scope), saved);
-    assert.equal((await openEngineCredentialForOutboundOnly(scope, saved.revision)).revealPlaintextForAuthorizationHeader(), SECOND);
-  }
-});
-
-test('missing ring, lost key, damaged ciphertext and changed context fail closed without values', async t => {
-  const scope = setup(t);
-  const missing = { ...scope, keyring: undefined };
-  await assert.rejects(readEngineCredential(missing), refused('keyring_unavailable'));
-  await assert.rejects(writeEngineCredential(missing, null, TOKEN), refused('keyring_unavailable'));
-  const { revision } = await writeEngineCredential(scope, null, TOKEN);
-  const row = (await scope.store.getEncryptedCredentialRevision(KEY))!;
-  for (const keyring of [undefined, generateCredentialKeyring('other'), { currentKeyId: 'first', keys: { first: 'malformed' } }]) {
-    await assert.rejects(readEngineCredential({ ...scope, keyring }), refused('keyring_unavailable'));
-    await assert.rejects(openEngineCredentialForOutboundOnly({ ...scope, keyring }, revision), refused('keyring_unavailable'));
-  }
-  const ciphertext = row.envelope.ciphertext.replace(/^./, c => c === 'X' ? 'Y' : 'X');
-  await scope.store.replaceEncryptedCredentialRevision({ ...row, expectedRevision: revision, envelope: { ...row.envelope, ciphertext } });
-  await assert.rejects(openEngineCredentialForOutboundOnly(scope, revision), refused('damaged'));
-  await assert.rejects(rewrapEngineCredential(scope, revision), refused('damaged'));
-  await scope.store.replaceEncryptedCredentialRevision({ ...row, expectedRevision: revision, contextId: crypto.randomUUID() });
-  await assert.rejects(openEngineCredentialForOutboundOnly(scope, revision), refused('binding_mismatch'));
-});
-
-test('standalone recipe and object export boundaries, conversation retention and whole-store erasure', async () => {
-  const storage = new FakeObjectStorage('singleton');
+async function fixture(t: TestContext) {
+  const storage = new FakeObjectStorage();
+  t.after(() => storage.database.close());
   const db = new DoSqlStateDb(storage.asDurableObjectStorage());
   const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'test' });
-  stores.config.createAgent(recipeAgent());
-  const store = promisify(stores.settings, { close: () => storage.database.close() });
-  const scope = { ...binding, store, keyring: generateCredentialKeyring() };
-  const saved = await writeEngineCredential(scope, null, TOKEN);
-  const row = (await store.getEncryptedCredentialRevision(KEY))!;
-  const recipe = await exportWorkspaceRecipe({ listUserAgents: async () => stores.config.listUserAgents() }, { agentIds: [AGENT] });
-  for (const value of [KEY, row.contextId, row.revision, row.envelope.ciphertext, TOKEN]) {
-    assert.ok(!JSON.stringify(recipe).includes(value));
+  const { identity } = localGatewayAppStores(stores);
+  const owner = (await createSlackOwner(identity)).membership;
+  const member = stores.identity.provisionSlackMember({ slackTeamId: 'T12345678', slackUserId: 'U87654321' }).resolution.membership;
+  const settings = promisify(stores.settings, { close() {} });
+  const ring = generateCredentialKeyring('initial');
+  const installationId = 'install_test';
+  async function seed(membershipId: string, token = marker) {
+    const contextId = crypto.randomUUID();
+    const revision = crypto.randomUUID();
+    const key = 'engine_subscription.' + engine + '.' + membershipId;
+    const envelope = await encryptSlackSecretEnvelope(ring, {
+      purpose: 'engine_subscription', deploymentId: contextId, identityClass: 'workspace_installation',
+      identityId: installationId, appId: engine, teamId: membershipId, revision,
+    }, { token });
+    const row = await settings.replaceEncryptedCredentialRevision({ key, expectedRevision: null, revision, contextId, envelope });
+    assert.ok(row);
+    return { row, scope: { installationId, membershipId, engine } as const };
   }
-  const host = objectHostFunctions({ env: {}, storage });
-  for (const mode of ['full', 'portable'] as const) {
-    await assert.rejects(host.chickpeaHostExportPage({ mode, installationId: binding.installationId }), InstallationContextError);
+  const next = generateCredentialKeyring('next');
+  const rotate = () => rewrapInstallationCredentials(env, {
+    identity, settings, expectedCurrentKeyId: next.currentKeyId, keyring: { ...next, keys: { ...ring.keys, ...next.keys } },
+  });
+  return { storage, stores, db, identity, owner, member, settings, ring, next, seed, rotate };
+}
+
+test('only outbound opens a member row and every authenticated coordinate matters', async t => {
+  const { member, owner, seed, ring } = await fixture(t);
+  const { row, scope } = await seed(member.id);
+  const { openEngineCredentialForOutboundOnly: open } = await import('../src/config/engine-credential-outbound.ts');
+  const result = await open(ring, scope, row);
+  assert.ok(result.revealPlaintextForAuthorizationHeader() === marker);
+  for (const output of [JSON.stringify(result), String(result), inspect(result)]) assert.ok(!output.includes(marker));
+  for (const change of [{ membershipId: owner.id }, { installationId: 'other' }, { engine: 'other' }]) {
+    const wrong = { ...scope, ...change } as typeof scope;
+    await assert.rejects(open(ring, wrong, { ...row, key: 'engine_subscription.' + wrong.engine + '.' + wrong.membershipId }));
   }
-  purgeSettledConversation(db, STATE_STORE_CONVERSATION_PURGES, { workspaceId: 'T_TEST', channelId: 'C_TEST' });
-  assert.deepEqual(await readEngineCredential(scope), saved);
-  await eraseObjectStorage(storage);
-  assert.deepEqual(storage.tables(), []);
-  store.close();
+  for (const change of [
+    { contextId: crypto.randomUUID() }, { revision: crypto.randomUUID() }, { key: 'engine_subscription.claude-code' },
+    { envelope: { ...row.envelope, ciphertext: row.envelope.ciphertext.slice(2) } },
+  ]) await assert.rejects(open(ring, scope, { ...row, ...change }), /^Error: invalid_engine_credential$/);
+  await assert.rejects(open(generateCredentialKeyring(), scope, row), /^Error: invalid_engine_credential$/);
+  const unsafe = await seed(owner.id, 'unsafe\r\nheader');
+  await assert.rejects(open(ring, unsafe.scope, unsafe.row), /^Error: invalid_engine_credential$/);
 });
 
-test('Worker entry points cannot statically reach engine credential accessors', () => {
-  assert.equal(reachable(workerEntries(), false).has('src/config/engine-credential.ts'), false);
+test('rotation counts both members, keeps generation, changes revision and needs only the new slot', async t => {
+  const { owner, member, seed, settings, identity, next, rotate } = await fixture(t);
+  const rows = await Promise.all([seed(member.id), seed(owner.id)]);
+  assert.deepEqual((await censusInstallationCredentials(env, { settings, identity })).encryptedSettings.engine_subscription,
+    { initial: 2 });
+  const drive = await rotate();
+  assert.deepEqual(drive.unrewrappable, []);
+  assert.ok(drive.done);
+  assert.deepEqual(drive.census.encryptedSettings.engine_subscription, { next: 2 });
+  const { openEngineCredentialForOutboundOnly: open } = await import('../src/config/engine-credential-outbound.ts');
+  for (const { scope, row } of rows) {
+    const after = (await settings.getEncryptedCredentialRevision(row.key))!;
+    assert.equal(after.contextId, row.contextId);
+    assert.notEqual(after.revision, row.revision);
+    assert.ok(after.envelope.ciphertext !== row.envelope.ciphertext);
+    assert.ok((await open(next, scope, after)).revealPlaintextForAuthorizationHeader() === marker);
+    await rotate();
+    assert.equal((await settings.getEncryptedCredentialRevision(row.key))!.revision, after.revision);
+  }
+});
+
+test('a rewrap cannot revive a disconnected row or overwrite a replacement', async t => {
+  const { owner, member, seed, settings, rotate } = await fixture(t);
+  const first = await seed(member.id);
+  const second = await seed(owner.id);
+  const list = settings.listEncryptedCredentialRevisions.bind(settings);
+  let raced = false;
+  const replacement = crypto.randomUUID();
+  t.mock.method(settings, 'listEncryptedCredentialRevisions', async (prefix: string) => {
+    const rows = await list(prefix);
+    if (prefix === 'engine_subscription.' && !raced) {
+      raced = true;
+      await settings.deleteEncryptedCredentialRevision(first.row.key, first.row.revision);
+      await settings.replaceEncryptedCredentialRevision({ ...second.row, expectedRevision: second.row.revision, revision: replacement });
+    }
+    return rows;
+  });
+  assert.equal((await rotate()).done, false);
+  assert.ok(raced);
+  assert.equal(await settings.getEncryptedCredentialRevision(first.row.key), undefined);
+  assert.equal((await settings.getEncryptedCredentialRevision(second.row.key))!.revision, replacement);
+  await seed(member.id);
+  const retry = await rotate();
+  assert.deepEqual(retry.census.encryptedSettings.engine_subscription, { initial: 1, next: 1 });
+  assert.ok(!retry.done);
+});
+
+for (const departure of ['removed', 'slack_event'] as const) {
+  test(departure + ' deletes only the departing subscription in the membership transaction', async t => {
+    const { owner, member, stores, seed, db } = await fixture(t);
+    const [target, other] = departure === 'removed' ? [member, owner] : [owner, member];
+    const { row } = await seed(target.id);
+    const kept = await seed(other.id);
+    const change = () => stores.identity.updateMembershipAuthority({
+      membershipId: target.id, correlationId: 'test', reasonCode: 'departure',
+      ...(departure === 'removed'
+        ? { actorMembershipId: owner.id, status: 'removed', authenticationSurface: 'better_auth' } as const
+        : { status: 'suspended', authenticationSurface: 'slack_event' } as const),
+    });
+    db.exec("CREATE TRIGGER stop_delete BEFORE DELETE ON app_encrypted_credential_revisions BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+    assert.throws(change, /blocked/);
+    assert.equal(stores.identity.getMembership(target.id)?.status, 'active');
+    assert.equal(stores.identity.getMembershipAccessOverlay(target.id), undefined);
+    db.exec('DROP TRIGGER stop_delete');
+    change();
+    assert.ok(!stores.settings.getEncryptedCredentialRevision(row.key));
+    assert.ok(stores.settings.getEncryptedCredentialRevision(kept.row.key));
+    stores.identity.updateMembershipAuthority({
+      membershipId: target.id, actorMembershipId: owner.id, status: 'active', authenticationSurface: 'better_auth',
+      correlationId: 'test', reasonCode: 'restored',
+    });
+    assert.ok(!stores.settings.getEncryptedCredentialRevision(row.key));
+  });
+}
+
+test('both exports omit entire member rows and erasure clears the store', async t => {
+  const { storage, member, seed, settings, stores, db } = await fixture(t);
+  const { row } = await seed(member.id);
+  stores.config.createAgent(recipeAgent());
+  const recipe = await exportWorkspaceRecipe({ listUserAgents: async () => stores.config.listUserAgents() }, { agentIds: [AGENT] });
+  for (const value of [row.key, row.contextId, row.revision, row.envelope.ciphertext, marker]) {
+    assert.ok(!JSON.stringify(recipe).includes(value));
+  }
+  purgeSettledConversation(db, STATE_STORE_CONVERSATION_PURGES, { workspaceId: 'T_TEST', channelId: 'C_TEST' });
+  assert.ok(await settings.getEncryptedCredentialRevision(row.key));
+  const host = objectHostFunctions({ env, storage });
+  await settings.replaceEncryptedCredentialRevision({ ...row, key: 'other.test', expectedRevision: null, contextId: crypto.randomUUID(),
+    revision: crypto.randomUUID(), envelope: { ...row.envelope, ciphertext: 'other' } });
+  for (const mode of ['portable', 'full'] as const) {
+    let cursor: string | null = null;
+    let lines = '';
+    do {
+      const page = await host.chickpeaHostExportPage({ installationId: 'install_test', mode, cursor, maxBytes: 4096 });
+      lines += page.lines;
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.ok(lines.includes('other.test'));
+    for (const value of [row.key, row.revision, row.contextId, row.envelope.ciphertext, marker]) assert.ok(!lines.includes(value));
+  }
+  await host.chickpeaHostErase({ installationId: 'install_test' });
+  assert.deepEqual(storage.tables(), []);
+});
+
+test('Admin, tools and exports cannot reach the outbound reveal even through dynamic imports', () => {
+  assert.ok(!('openEngineCredentialForOutboundOnly' in credentials));
+  const roots = readdirSync('src', { recursive: true, encoding: 'utf8' })
+    .filter(path => /^(admin|management)\/.*\.ts$|routes\.ts$|tools\.ts$|object-host\.ts$/.test(path))
+    .map(path => 'src/' + path);
+  const graph = reachable(roots, true);
+  assert.equal(graph.get('src/config/engine-credential-outbound.ts'), undefined);
+  assert.equal(reachable(workerEntries(), false).get('src/config/engine-credential.ts'), undefined);
 });

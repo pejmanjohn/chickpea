@@ -1,3 +1,4 @@
+import type { EngineConnectionRequest, EngineConnectionResult } from './engine-credential.ts';
 import type { AgentEditor } from './store.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
 import type { EngineAuthorityReply, EngineAuthorityRequest, OccurrenceAuthority } from './engine-authority.ts';
@@ -760,6 +761,7 @@ export interface TagStateRpc {
     key: string,
     values: readonly string[],
   ): Promise<StateRpcResult<string[]>>;
+  engineConnection(request: EngineConnectionRequest): Promise<StateRpcResult<EngineConnectionResult>>;
   encryptedCredentialGet(
     key: string,
   ): Promise<StateRpcResult<EncryptedCredentialRevision | null>>;

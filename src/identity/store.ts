@@ -2605,6 +2605,12 @@ export class IdentityStoreLogic {
         }
       }
 
+      if ((status === 'removed' || (systemDeactivation && status === 'suspended')) &&
+          this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_encrypted_credential_revisions'")) {
+        this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?',
+          'engine_subscription.claude-code.' + current.id);
+      }
+
       const revokedPersonalTokenCount = changed ? this.db.run(
         `UPDATE identity_personal_tokens SET status = 'revoked', updated_at = ?
          WHERE membership_id = ? AND status = 'active'`,
