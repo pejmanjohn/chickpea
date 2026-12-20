@@ -652,12 +652,6 @@ async function answer(
       spend.ownerMembershipId !== owner ||
       !!arrival.requiresMember !== !!spend.member || enrollment && engine === 'claude-code' &&
       (spend.member?.scope.installationId !== installationId || spend.member?.scope.membershipId !== owner)) return denied('denied_grant');
-  // Count a valid POST before testing this invocation's arrangement. Never read
-  // operator auth for a legacy grant, a member, or an ambiguous deployment.
-  if (operator && (arrival.codexOperator !== true || spend.codexOperator !== true || arrival.member ||
-      spend.requiresMember || spend.member || !codexOperatorConfigured(env))) {
-    return denied('denied_grant');
-  }
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
     const call = { op: 'report' as const, placeholder, ...authority, report: { ...report, seq: spend.seq } };
@@ -679,6 +673,13 @@ async function answer(
     await storeReport({ state: 'unknown', responseId: latest?.responseId ?? '',
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
   };
+  // Count a valid POST before testing this invocation's arrangement. Never read
+  // operator auth for a legacy grant, a member, or an ambiguous deployment.
+  if (operator && (arrival.codexOperator !== true || spend.codexOperator !== true || arrival.member ||
+      spend.requiresMember || spend.member || !codexOperatorConfigured(env))) {
+    await interrupted();
+    return denied('denied_grant');
+  }
   if (Date.now() >= until || request.signal.aborted) {
     await interrupted();
     return denied('denied_grant');

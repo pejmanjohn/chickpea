@@ -489,7 +489,10 @@ for (const [reason, mode] of Object.entries({
   const list = await send(new Request(base + 'codex/models?client_version=0.179.0', {
     headers: { ...headers, authorization: 'Bearer ' + placeholder },
   }));
+  assert.deepEqual([f.grant()?.spent, f.grant()?.report], [0, undefined]);
   const post = await send(responses(placeholder));
+  assert.deepEqual(f.grant()?.report, { seq: 1, state: 'unknown', responseId: '',
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
   assert.deepEqual([list.status, post.status, reads, sends, f.grant()?.spent], [520, 520, 0, 0, 1]);
 });
 
