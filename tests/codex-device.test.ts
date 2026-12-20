@@ -457,12 +457,46 @@ for (const stage of ['code', 'poll', 'exchange'] as const) {
   test('never follow redirects at ' + stage, async t => {
     const { request, begin, finish, fake, calls } = await fixture(t);
     fake[stage] = async () => Response.redirect('https://elsewhere.invalid/');
-    if (stage === 'code') await request('POST', 502, start);
-    else await finish(await begin(), 502);
+    const a = stage === 'code' ? undefined : await begin();
+    if (a) await finish(a, 502);
+    else await request('POST', 502, start);
     assert.equal(calls.length, ['code', 'poll', 'exchange'].indexOf(stage) + 1);
-    assert.deepEqual(await request('GET', 200), empty);
+    assert.deepEqual(await request('GET', 200), stage === 'poll' ? { ...empty, version: a.version, pending: true } : empty);
   });
 }
+
+for (const failure of [429, 503, 408, 'slow', 'cut off', 'network']) {
+  test('the same attempt can finish after a transient poll failure: ' + failure, async t => {
+    const { begin, finish, request, calls, advance, fake } = await fixture(t);
+    const a = await begin();
+    fake.poll = async () => {
+      if (typeof failure === 'number') return new Response(null, { status: failure });
+      if (failure === 'network') throw new Error('fabricated');
+      if (failure === 'cut off') return new Response(new ReadableStream({
+        start(controller) { controller.error(new Error('fabricated')); },
+      }));
+      advance(10000);
+      return Response.json(approved);
+    };
+    assert.deepEqual(await finish(a, 202), { ...empty, version: a.version, pending: true,
+      nextPollAt: Date.now() + a.intervalMs, expiresAt: a.expiresAt });
+    await request('POST', 202, poll(a));
+    assert.equal(calls.length, 2);
+    fake.poll = async () => Response.json(approved);
+    assert.equal((await finish(a)).state, 'connected');
+    assert.equal(calls.length, 4);
+  });
+}
+
+test('an unavailable exchange consumes the attempt without retry', async t => {
+  const { begin, finish, request, calls, fake } = await fixture(t);
+  fake.exchange = async () => new Response(null, { status: 503 });
+  const a = await begin();
+  await finish(a, 503);
+  assert.deepEqual(await request('GET', 200), empty);
+  await finish(a, 409);
+  assert.equal(calls.length, 3);
+});
 
 test('lost exchange needs a fresh code, including while the exchange is outstanding', async t => {
   const { begin, finish, request, advance, fake, calls } = await fixture(t);

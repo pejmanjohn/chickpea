@@ -141,12 +141,16 @@ export async function chatgptConnection(c: Context, principal: AuthPrincipal | u
     if (input.action === 'cancel') return respond(await cancel());
     const elected = await execute(env, { kind: 'poll', actor, checked });
     if (!('proceed' in elected)) return respond(elected);
+    const { nextPollAt } = elected;
+    const grant = await pollDevice(send, nextPollAt, fields.deviceAuthId, fields.userCode).catch(error => {
+      if (error instanceof AuthorizationFailed) throw error;
+      // A transport failure can wait for the next scheduled browser poll.
+      return undefined;
+    });
+    if (!grant) return respond(await execute(env, { kind: 'wait', actor, checked, nextPollAt }));
+    const allowed = await execute(env, { kind: 'exchange', actor, checked, nextPollAt });
+    if (!('exchange' in allowed)) return respond(allowed);
     try {
-      const { nextPollAt } = elected;
-      const grant = await pollDevice(send, nextPollAt, fields.deviceAuthId, fields.userCode);
-      if (!grant) return respond(await execute(env, { kind: 'wait', actor, checked, nextPollAt }));
-      const allowed = await execute(env, { kind: 'exchange', actor, checked, nextPollAt });
-      if (!('exchange' in allowed)) return respond(allowed);
       const { accessToken, refreshToken, accountId, expiresAt } = await exchangeDevice(send, deadline, grant);
       const generation = crypto.randomUUID();
       const revision = crypto.randomUUID();
