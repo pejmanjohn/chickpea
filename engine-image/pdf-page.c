@@ -1,4 +1,4 @@
-// This source is Apache-2.0. Linking Poppler (GPL) makes the built helper a GPL-3.0 binary.
+// This source is Apache-2.0. A distributed helper binary links Poppler (GPL) and is licensed GPL-3.0-only.
 #define _GNU_SOURCE
 #include <endian.h>
 #include <errno.h>

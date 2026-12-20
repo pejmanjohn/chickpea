@@ -1,4 +1,4 @@
 Chickpea
 Copyright (c) 2026 Pejman Pour-Moezzi
 
-The PDF page helper source is Apache-2.0. The binary links Poppler (GPL) and is licensed under GPL-3.0.
+The PDF page helper source is Apache-2.0. A distributed helper binary links Poppler (GPL) and is licensed GPL-3.0-only.
