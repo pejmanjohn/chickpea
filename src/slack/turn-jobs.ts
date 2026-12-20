@@ -3230,7 +3230,7 @@ export class TurnJobStoreLogic {
     // per actor and Agent even when a newer dispatch is inside the TTL.
     // A cancelled job is terminal only if never dispatched or already settled.
     // A guest can settle before its hand-back is queued.
-    const paid = hasTurnPayers();
+    const paid = hasTurnPayers(this.db);
     const cutoff = now - TURN_JOB_TTL_MS;
     const ages = paid ? [cutoff, cutoff, cutoff] : [cutoff, cutoff];
     const expiredTerminalPredicate = `WHERE enqueued_at < ?

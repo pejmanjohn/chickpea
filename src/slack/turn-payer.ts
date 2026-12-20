@@ -1,12 +1,12 @@
+import { engineEnrollment, enginesConfigured, engineEnv } from '../config/installation-admission.ts';
 import { boundPayerEnv, replyFunding, type AgentFunding } from '../config/agent-funding-read.ts';
 import type { StateDb } from '../state/state-db.ts';
 import type { ConfigStore } from '../config/store.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
-import { pins, nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-routes.ts';
+import { pins, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-routes.ts';
 import { resolveAgentModel } from '../config/model-policy.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import type { NormalizedSlackTurn } from './types.ts';
@@ -25,21 +25,22 @@ export interface TurnPayer {
 
 export function deploymentRoute(env: PlatformEnv | undefined, agentId: string) {
   env ??= boundPayerEnv();
-  if (!nativeEnginesConfigured(env) || (!isCloudflareTarget() && !boundPayerEnv())) return;
   try {
-    if (deploymentServesManyInstallations(env)) return;
+    const enrolled = engineEnrollment(env);
+    if (enrolled) return enginesConfigured(env) ? enrolled.routes.find(route => route.agentId === agentId) : undefined;
   } catch {
     return;
   }
-  const raw = env.CHICKPEA_NATIVE_ENGINES;
+  if (!enginesConfigured(env) || (!isCloudflareTarget() && !boundPayerEnv())) return;
+  const raw = String(env.CHICKPEA_NATIVE_ENGINES);
   if (cached?.raw !== raw) cached = { raw, routes: parseEngineRoutes(raw) };
   return cached.routes.find(candidate => candidate.agentId === agentId);
 }
 
-export async function loadEngineCatalog(id: string, settings: import('../config/settings-store.ts').SettingsStore) {
-  if (!deploymentRoute(undefined, id)) return;
+export async function loadEngineCatalog(id: string, settings: import('../config/settings-store.ts').SettingsStore, env?: PlatformEnv) {
+  if (!deploymentRoute(env, id)) return;
   const { activateStoredModelCatalog, catalogSettings } = await import('../model-catalog/refresh.ts');
-  activateStoredModelCatalog(await settings.getSettings(catalogSettings));
+  activateStoredModelCatalog(await settings.getSettings(catalogSettings), env);
 }
 
 /** Even a blocked subscription reserves the failure reply for its creator. */
@@ -58,14 +59,14 @@ export function turnPayer(env: PlatformEnv | undefined, agentId: string, funding
 }
 
 export function scheduleRoute(agentId: string, runsAs: string | undefined, funding: AgentFunding) {
-  const payer = turnPayer(undefined, agentId, funding);
+  const payer = turnPayer(engineEnv(funding), agentId, funding);
   if (!payer) return 'ordinary';
   return payer.route && payer.ownerMembershipId === runsAs ? 'engine' : 'unavailable';
 }
 
 export function storedPayer(db: StateDb, { agentId }: ResolvedAssignment) {
   const funding = queueFunding(db, agentId);
-  return funding && turnPayer(undefined, agentId, funding);
+  return funding && turnPayer(engineEnv(db), agentId, funding);
 }
 
 export function queueFunding(db: StateDb, agentId: string) {
@@ -79,8 +80,8 @@ export function queueFunding(db: StateDb, agentId: string) {
   }
 }
 
-export function hasTurnPayers(): boolean {
-  return nativeEnginesConfigured(boundPayerEnv());
+export function hasTurnPayers(db: StateDb): boolean {
+  return enginesConfigured(engineEnv(db) ?? boundPayerEnv());
 }
 
 export function resolvedAssignmentModel(assignment: ResolvedAssignment): string | undefined {

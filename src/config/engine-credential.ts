@@ -1,3 +1,4 @@
+import { engineEnrolled, engineEnv } from './installation-admission.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { membershipAccessIsActive } from '../identity/access.ts';
 import type { IdentityStoreLogic } from '../identity/store.ts';
@@ -6,7 +7,7 @@ import {
   encryptSlackSecretEnvelope, type CredentialKeyring, type SlackSecretEnvelopeContext,
 } from '../slack/secret-envelope.ts';
 import type { StateDb } from '../state/state-db.ts';
-import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
+import { requireInstallationScope } from './installation-scope.ts';
 import type { EncryptedCredentialRevision, SettingsStoreLogic } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
@@ -113,7 +114,9 @@ function status(row?: EncryptedCredentialRevision): EngineConnectionResult {
 export function engineConnection(
   db: StateDb, stores: Stores, env: PlatformEnv | undefined, request: EngineConnectionRequest,
 ): EngineConnectionResult {
-  if (deploymentServesManyInstallations(env)) return { error: 'forbidden' };
+  const bound = engineEnv(db);
+  if (!engineEnrolled(env, { engine: 'claude-code', ownerMembershipId: request.actor.membershipId }) ||
+      bound && requireInstallationScope(bound)?.installationId !== requireInstallationScope(env)?.installationId) return { error: 'forbidden' };
   const { actor } = request;
   const { identity, settings } = stores;
   return db.transaction(() => {

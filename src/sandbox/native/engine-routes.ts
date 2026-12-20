@@ -23,7 +23,7 @@ export function parseEngineRoutes(raw: unknown): readonly EngineRoute[] {
   catch { return []; }
 }
 
-interface EngineNamespace {
+export interface EngineNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): EngineSandbox;
 }

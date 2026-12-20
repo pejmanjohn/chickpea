@@ -1,3 +1,4 @@
+import { bindEngineEnv, engineEnv } from './installation-admission.ts';
 import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
 import { deploymentRoute, scheduleRoute } from '../slack/turn-payer.ts';
 import { replyFunding } from './agent-funding-read.ts';
@@ -730,15 +731,16 @@ export class UnboundScheduleError extends Error {}
 
 export class ConfigStoreLogic {
   turnFunding(id: string) {
-    const funding = replyFunding(this, id);
+    const funding = bindEngineEnv(replyFunding(this, id), engineEnv(this.db));
     if (funding.kind === 'engine') this.loadEngineCatalog(id);
     return funding;
   }
 
   loadEngineCatalog(id: string) {
-    if (!deploymentRoute(undefined, id)) return;
+    const env = engineEnv(this.db);
+    if (!deploymentRoute(env, id)) return;
     const installed = !schemaInstallRequired(this.db) || tableExists(this.db, 'app_settings');
-    activateStoredModelCatalog(installed ? new SettingsStoreLogic(this.sharedTransactionDb()).getSettings(catalogSettings) : []);
+    activateStoredModelCatalog(installed ? new SettingsStoreLogic(this.sharedTransactionDb()).getSettings(catalogSettings) : [], env);
   }
 
   scheduleRoute(agentId: string, runsAs: string) {
@@ -813,12 +815,12 @@ export class ConfigStoreLogic {
   }
 
   private sharedTransactionDb(): StateDb {
-    return {
+    return bindEngineEnv<StateDb>({
       schema: 'attach',
       run: this.db.run.bind(this.db), get: this.db.get.bind(this.db),
       all: this.db.all.bind(this.db), exec: this.db.exec.bind(this.db),
       transaction: (fn) => fn(),
-    };
+    }, engineEnv(this.db));
   }
 
   /** Called only after a setup POST validates the current capability. Preserve

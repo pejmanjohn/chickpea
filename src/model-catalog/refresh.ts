@@ -70,13 +70,13 @@ export async function loadModelCatalog(
 export const catalogSettings = [MODEL_CATALOG_SETTING_KEYS.mode, MODEL_CATALOG_SETTING_KEYS.lkg] as const;
 
 /** Standalone engine routes read the same pair in a Worker or a synchronous state transaction. */
-export function activateStoredModelCatalog([source, raw]: readonly (string | undefined)[]): ModelCatalogLoadResult {
+export function activateStoredModelCatalog([source, raw]: readonly (string | undefined)[], env?: PlatformEnv): ModelCatalogLoadResult {
   let stored: ModelCatalogLkg | undefined;
   if (source !== 'bundled' && raw !== undefined) {
     try { stored = parseStoredLkg(raw); }
     catch { /* Same bundled fallback as safeReadLkg. */ }
   }
-  return activatePersistedCatalog(stored);
+  return activatePersistedCatalog(stored, env);
 }
 
 function activatePersistedCatalog(lkg: ModelCatalogLkg | undefined, env?: PlatformEnv): ModelCatalogLoadResult {

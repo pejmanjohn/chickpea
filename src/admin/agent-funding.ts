@@ -1,9 +1,9 @@
+import { engineEnrolled } from '../config/installation-admission.ts';
 import type { Context } from 'hono';
 import * as v from 'valibot';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { knownEngine, type AgentFunding, type FundingEngine } from '../config/agent-funding-read.ts';
 import { UnknownAgentError } from '../config/errors.ts';
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import type { ConfigStore } from '../config/store.ts';
 
 const change = v.strictObject({
@@ -26,7 +26,7 @@ function project(value: AgentFunding) {
 export async function agentFunding(c: Context, principal: AuthPrincipal | undefined, store: ConfigStore) {
   c.header('Cache-Control', 'no-store');
   if (!principal?.membershipId || principal.machine || principal.authenticatorKind !== 'better_auth' ||
-      deploymentServesManyInstallations(c.env)) {
+      !engineEnrolled(c.env, { agentId: c.req.param('id')!, ownerMembershipId: principal.membershipId })) {
     return c.body(null, 403);
   }
   const agentId = c.req.param('id')!;

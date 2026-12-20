@@ -14,11 +14,15 @@
  * check configured refuses, as the model resolver does, and says so loudly:
  * the host installs one once, at module scope, and proves it is there.
  */
+import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-routes.ts';
+import type { PlatformEnv } from './state-backend.ts';
 import { errorChainIncludes } from './error-chain.ts';
 import {
   deploymentServesManyInstallations,
   InstallationContextError,
   installationScopeOf,
+  requireInstallationScope,
+  scopeInstallationEnv,
 } from './installation-scope.ts';
 
 export type InstallationAdmission = 'admitted' | 'refused';
@@ -176,3 +180,68 @@ export function resetInstallationAdmissionForTests(options: { now?: () => number
   clock = options.now ?? Date.now;
   loggedAt.clear();
 }
+
+interface EngineEnrollment {
+  routes: readonly EngineRoute[];
+  /** Companion only. Resolve only at outbound dispatch, never while selecting a route. */
+  codexAuth?(ownerMembershipId: string): string | undefined;
+}
+type EnrollmentReader = (installationId: string) => EngineEnrollment | undefined;
+
+let readEnrollment: EnrollmentReader | undefined;
+
+// Queue and funding decisions run inside synchronous state transactions.
+export function configureEngineEnrollment(reader: EnrollmentReader | undefined) {
+  readEnrollment = reader;
+}
+
+export function engineEnrollment(env: PlatformEnv | undefined): EngineEnrollment | undefined {
+  try {
+    if (!deploymentServesManyInstallations(env)) return;
+    const scope = requireInstallationScope(env);
+    const entry = scope && readEnrollment?.(scope.installationId);
+    if (!entry) return { routes: [] };
+    return { routes: parseEngineRoutes(entry.routes), ...(entry.codexAuth ? { codexAuth: entry.codexAuth.bind(entry) } : {}) };
+  } catch {
+    return { routes: [] };
+  }
+}
+
+// Companion bindings can contain secret getters. Only scope the tenancy declaration.
+export function companionEnrollment(tenancy: string | undefined, installationId?: string): EngineEnrollment | undefined {
+  if (tenancy === 'standalone' && installationId === undefined) return;
+  if (tenancy !== 'installation' || !installationId) return { routes: [] };
+  return engineEnrollment(scopeInstallationEnv({ CHICKPEA_TENANCY: tenancy }, { installationId }));
+}
+
+export function engineEnrolled(env: PlatformEnv | undefined, subject: Partial<EngineRoute> = {}) {
+  const enrollment = engineEnrollment(env);
+  return !enrollment || enrollment.routes.some(route =>
+    (subject.agentId === undefined || subject.agentId === route.agentId) &&
+    (subject.ownerMembershipId === undefined || subject.ownerMembershipId === route.ownerMembershipId) &&
+    (subject.engine === undefined || subject.engine === route.engine));
+}
+
+export function enginesConfigured(env: unknown): env is PlatformEnv &
+    { ENGINE: import('../sandbox/native/engine-routes.ts').EngineNamespace } {
+  const platform = env as PlatformEnv | undefined;
+  const enrollment = engineEnrollment(platform);
+  if (!enrollment) return nativeEnginesConfigured(env);
+  const binding = platform?.ENGINE as { get?: unknown; idFromName?: unknown } | undefined;
+  return !!enrollment.routes.length && typeof binding?.get === 'function' && typeof binding.idFromName === 'function';
+}
+
+// The state owner binds its own database. No request or serialized funding
+// record can select the installation of a synchronous store or schedule read.
+const scopes = new WeakMap<object, PlatformEnv>();
+export function bindEngineEnv<T extends object>(key: T, env: PlatformEnv | undefined): T {
+  if (env && deploymentServesManyInstallations(env)) {
+    const current = scopes.get(key);
+    if (current && installationScopeOf(current)?.installationId !== installationScopeOf(env)?.installationId) {
+      throw new InstallationContextError('installation_context_mismatch', 'Wrong engine installation.');
+    }
+    scopes.set(key, env);
+  }
+  return key;
+}
+export function engineEnv(key: object) { return scopes.get(key); }

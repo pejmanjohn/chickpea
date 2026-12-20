@@ -1,3 +1,4 @@
+import { engineEnv } from './installation-admission.ts';
 import { isQaTarget } from './qa-targets.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import type { PlatformEnv } from './state-backend.ts';
@@ -24,7 +25,7 @@ export function operatorPays(env = boundPayerEnv()) {
 }
 
 function connected(db: Store['db'], owner: string) {
-  if (operatorPays()) return true;
+  if (operatorPays(engineEnv(db))) return true;
   return !!db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_encrypted_credential_revisions'") &&
     !!db.get('SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key = ?', 'engine_subscription.claude-code.' + owner);
 }

@@ -1,3 +1,4 @@
+import { bindEngineEnv } from '../config/installation-admission.ts';
 import {
   connectionSecretCustody,
   type ConnectionSecretCustody,
@@ -92,6 +93,7 @@ export function buildTagStateStores(
   env: PlatformEnv,
   options: { gatewayLeaseOwner: string; afterBoardWrite?: () => Promise<void>; afterEngineStop?: () => void },
 ): TagStateStores {
+  bindEngineEnv(db, env);
   const installationBinding = new InstallationBindingLogic(db, env);
   const objectInventory = new InstallationObjectInventoryLogic(db, env);
   const stores = {

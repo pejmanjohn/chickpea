@@ -1,3 +1,4 @@
+import { engineEnv, engineEnrolled } from './installation-admission.ts';
 import { createHash } from 'node:crypto';
 import { deploymentRoute } from '../slack/turn-payer.ts';
 import { validAgentCredentialIncarnation } from './connection-credential-binding.ts';
@@ -55,11 +56,16 @@ export function writeAgentFunding(store: ConfigStoreLogic, change: AgentFundingC
         agent.creator_membership_id !== actorMembershipId) {
       return { outcome: 'refused', reason: 'forbidden' };
     }
+    const env = engineEnv(db);
+    if (!engineEnrolled(env, { agentId, ownerMembershipId: actorMembershipId })) {
+      return { outcome: 'refused', reason: 'forbidden' };
+    }
     const previous = readAgentFunding(store, agentId);
     if (agent.lifecycle === 'archived' || agent.revision !== expectedRevision || previous.comparison !== expectedComparison) {
       return { outcome: 'refused', reason: 'conflict' };
     }
-    if (choice?.kind !== 'ordinary' && !(choice?.kind === 'engine' && deploymentRoute(undefined, agentId) &&
+    if (choice?.kind !== 'ordinary' && !(choice?.kind === 'engine' && deploymentRoute(env, agentId) &&
+        engineEnrolled(env, { agentId, ownerMembershipId: actorMembershipId, engine: choice.engine }) &&
         knownEngine(choice.engine) && validPin(choice.engine, choice.modelPin) &&
         typeof agent.credential_incarnation === 'string' && validAgentCredentialIncarnation(agent.credential_incarnation))) {
       return { outcome: 'refused', reason: 'invalid' };

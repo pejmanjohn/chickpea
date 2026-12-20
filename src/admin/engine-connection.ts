@@ -1,9 +1,9 @@
+import { engineEnrolled } from '../config/installation-admission.ts';
 import type { Context } from 'hono';
 import type { AuthPrincipal } from '../auth/types.ts';
 import {
   engineConnection, sealEngineCredential, validClaudeToken, type EngineConnectionRequest, type EngineConnectionResult,
 } from '../config/engine-credential.ts';
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { SettingsStoreLogic } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -34,7 +34,7 @@ async function execute(env: PlatformEnv | undefined, request: EngineConnectionRe
 export async function claudeConnection(c: Context, principal: AuthPrincipal | undefined) {
   if (!principal?.membershipId || !principal.credentialId || principal.machine !== false ||
       principal.authenticatorKind !== 'better_auth' || c.req.raw.headers.has('authorization') ||
-      deploymentServesManyInstallations(c.env)) return c.json({ error: 'forbidden' }, 403);
+      !engineEnrolled(c.env, { engine: 'claude-code', ownerMembershipId: principal.membershipId })) return c.json({ error: 'forbidden' }, 403);
   if (new URL(c.req.url).search) return c.json({ error: 'invalid_request' }, 400);
   const { membershipId, userId, organizationId } = principal;
   const actor = { membershipId, userId, organizationId };
