@@ -96,7 +96,7 @@ async function probe(t: TestContext) {
     return JSON.parse(response.headers.get('x-start')!);
   }
   const read = () => call<Snapshot>('read');
-  const start = (path = 'held') => call<Start>(path, path === 'abort' ? new AbortController() : undefined);
+  const start = (path = 'held') => call<Start>(path, path === 'abort' || path === 'drop' ? new AbortController() : undefined);
   async function seed() {
     id++;
     posts.length = 0;
@@ -154,8 +154,11 @@ async function until(read: () => Promise<Snapshot>, ready: (state: Snapshot) => 
   return state;
 }
 
-for (const mode of ['held', 'plain', 'abort']) {
-  test('a late issuer reply after the claim gate in workerd: ' + mode, { timeout: 60_000 }, async t => {
+// The long gap is the longest a deployed attempt can outlive its start: the
+// 45 s attempt bound less the 13 s a Slack start waits. Nothing touches the
+// object meanwhile. 'abort' is the deployed shape, with the caller gone.
+for (const [mode, gap] of [['held', 250], ['abort', 32_000], ['plain', 32_000], ['drop', 32_000]] as const) {
+  test(`an issuer reply ${gap} ms after the claim gate in workerd: ${mode}`, { timeout: 90_000 }, async t => {
     const p = await probe(t);
     const before = await p.seed();
     let pending: ServerResponse | undefined;
@@ -165,13 +168,13 @@ for (const mode of ['held', 'plain', 'abort']) {
     assert.equal(result.revision, before.active.revision);
     assert.ok(result.elapsed >= 950 && result.elapsed < 3000, 'wait for the gate and retain the claim');
     assert.ok(pending);
-    await delay(250);
+    await delay(gap, undefined, { signal: t.signal });
     const reply = Date.now();
     answer(pending);
     // Give the renewal time to commit without a new invocation keeping the object busy.
     await delay(250);
     const after = await until(p.read, state => !state.active.operation);
-    t.diagnostic(JSON.stringify({ mode, decision: result.decision, gateMs: result.elapsed, replyMs: reply - result.began,
+    t.diagnostic(JSON.stringify({ mode, gap, decision: result.decision, gateMs: result.elapsed, replyMs: reply - result.began,
       observedMs: Date.now() - result.began, posts: p.posts.length, changed: after.active.revision !== before.active.revision,
       cleared: !after.active.operation }));
     assert.equal(p.posts.length, 1);

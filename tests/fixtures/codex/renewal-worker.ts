@@ -120,8 +120,10 @@ export default {
     const store = env.STORE.getByName(url.searchParams.get('id')!);
     if (url.pathname === '/seed') return Response.json(await store.seed());
     if (url.pathname === '/read') return Response.json(await store.read());
-    const result = await store.start(url.pathname !== '/plain', url.pathname === '/join' ? 15_000 : 3_000);
-    if (url.pathname === '/abort') {
+    // '/drop' is '/abort' without the state object's waitUntil.
+    const dropped = url.pathname === '/drop';
+    const result = await store.start(url.pathname !== '/plain' && !dropped, url.pathname === '/join' ? 15_000 : 3_000);
+    if (url.pathname === '/abort' || dropped) {
       // Expose the completed RPC but leave the HTTP response open for a real client abort.
       let timer: ReturnType<typeof setTimeout>;
       return new Response(new ReadableStream({
