@@ -543,7 +543,7 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
   },
   'sandbox/native/engine-connection.ts': {
     covered: 'external engine namespace, only on standalone deployments',
-    sites: ['return env.ENGINE.get(env.ENGINE.idFromName(id));'],
+    sites: ['const stub = env.ENGINE.get(env.ENGINE.idFromName(id));'],
   },
   'sandbox/native/engine-worker.ts': {
     covered: 'standalone engine, scoped to the turn or the paying owner and random slot',
