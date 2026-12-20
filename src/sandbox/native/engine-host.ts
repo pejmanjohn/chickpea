@@ -123,7 +123,7 @@ function createHost(
   const installationId = requireInstallationScope(env)?.installationId;
   const id = engineSandboxId(turnJobId, installationId);
   let deploymentId: string | undefined;
-  const connect = () => connectEngine(env, id);
+  const connect = () => connectEngine(env, id, owner?.turn);
   let connections = 0;
   const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(() => {
     connections++;

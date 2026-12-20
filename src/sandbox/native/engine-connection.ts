@@ -1,21 +1,28 @@
-import { enginesConfigured, engineEnrolled } from '../../config/installation-admission.ts';
+import type { EngineTurnRef } from './engine-contract.ts';
+import { engineBound, enginesConfigured, engineEnrolled } from '../../config/installation-admission.ts';
 import { installationScopeOfObjectName, requireInstallationScope } from '../../config/installation-scope.ts';
 import { splitThinkingBudget } from './engine-link-budget.ts';
 import type { EngineSandbox } from './engine-host.ts';
 import type { EngineSandboxId } from './engine-config.ts';
 
 /** Mint a stub in this invocation. Speculative prepare never reconnects. */
-export function connectEngine(env: unknown, id: EngineSandboxId): EngineSandbox {
-  if (!enginesConfigured(env)) throw new Error('Engine unavailable.');
+export function connectEngine(env: unknown, id: EngineSandboxId, active?: EngineTurnRef): EngineSandbox {
+  if (!engineBound(env)) throw new Error('Engine unavailable.');
   const installationId = requireInstallationScope(env)?.installationId;
   if (installationScopeOfObjectName(id)?.installationId !== installationId) throw new Error('Engine unavailable.');
   const stub = env.ENGINE.get(env.ENGINE.idFromName(id));
   return { async engineLink(input) {
     if (input.installationId !== undefined && input.installationId !== installationId ||
-        installationId && (input.deploymentId !== undefined || !engineEnrolled(env) ||
-        'turn' in input && !engineEnrolled(env, { ...input.turn, engine: input.turn.engine ?? 'claude-code' }) ||
+        installationId && (input.deploymentId !== undefined ||
         'member' in input && input.member && input.member.scope.installationId !== installationId)) {
       return { ok: false, reason: 'no_grant' };
+    }
+    if (input.op === 'prepare' || input.op === 'claim' ||
+        input.op === 'exchange' && ['start', 'permit', 'result'].includes(input.request.command.kind)) {
+      const turn = input.op === 'exchange' ? active : input.turn;
+      if (installationId ? !turn || !engineEnrolled(env, { ...turn, engine: turn.engine ?? 'claude-code' }) : !enginesConfigured(env)) {
+        return { ok: false, reason: 'no_grant' };
+      }
     }
     const { call, maxThinkingTokens, member, deploymentId } = splitThinkingBudget(installationId ? { ...input, installationId } : input);
     const result = await (deploymentId ? stub.engineLink(call, maxThinkingTokens, member, deploymentId) :

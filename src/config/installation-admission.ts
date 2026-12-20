@@ -222,13 +222,19 @@ export function engineEnrolled(env: PlatformEnv | undefined, subject: Partial<En
     (subject.engine === undefined || subject.engine === route.engine));
 }
 
-export function enginesConfigured(env: unknown): env is PlatformEnv &
-    { ENGINE: import('../sandbox/native/engine-routes.ts').EngineNamespace } {
+type EngineEnv = PlatformEnv & { ENGINE: import('../sandbox/native/engine-routes.ts').EngineNamespace };
+
+// Revocation must still reach the original object after its route disappears.
+export function engineBound(env: unknown): env is EngineEnv {
   const platform = env as PlatformEnv | undefined;
-  const enrollment = engineEnrollment(platform);
-  if (!enrollment) return nativeEnginesConfigured(env);
-  const binding = platform?.ENGINE as { get?: unknown; idFromName?: unknown } | undefined;
-  return !!enrollment.routes.length && typeof binding?.get === 'function' && typeof binding.idFromName === 'function';
+  if (deploymentServesManyInstallations(platform) && !installationScopeOf(platform)) return false;
+  const binding = platform?.ENGINE as Partial<EngineEnv['ENGINE']> | undefined;
+  return typeof binding?.get === 'function' && typeof binding.idFromName === 'function';
+}
+
+export function enginesConfigured(env: unknown): env is EngineEnv {
+  const enrollment = engineEnrollment(env as PlatformEnv | undefined);
+  return enrollment ? !!enrollment.routes.length && engineBound(env) : nativeEnginesConfigured(env);
 }
 
 // The state owner binds its own database. No request or serialized funding

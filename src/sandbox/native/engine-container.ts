@@ -924,6 +924,12 @@ export class EngineState {
     }
     if ('grant' in slot && !this.valid(slot)) {
       const expired = same(slot.grant.job, job);
+      // A removed route cannot authorize a daemon restart. Prove cleanup by destruction.
+      if (store.installationId && call.op === 'exchange' && (command.kind === 'stop' || command.kind === 'erase')) {
+        if (!expired || slot.grant.consumer && slot.grant.consumer !== call.consumer ||
+            call.release && !ownsGrant(call.release, slot.grant)) return refuse('no_grant');
+        return this.destroyForCleanup(slot.epoch, call);
+      }
       if (!await this.close(slot.epoch)) return refuse('busy');
       return refuse(expired ? 'expired' : 'no_grant');
     }
@@ -1146,9 +1152,7 @@ export class EngineState {
       if (slot.phase === 'active' && slot.grant.cancelAt && container.running &&
           (command.kind === 'stop' || command.kind === 'erase')) return refuse('lost');
       if (call.op === 'exchange' && (command.kind === 'stop' || command.kind === 'erase')) {
-        await this.revoke(epoch, call);
-        await this.destroy(epoch);
-        return eraseReceipt(await store.read(), call) ?? { ok: false, reason: 'lost', pendingCleanup: true };
+        return this.destroyForCleanup(epoch, call);
       }
       // A failed claim will not take the seat after destruction.
       if (call.op === 'claim') this.demands.delete(call.turn);
@@ -1314,6 +1318,12 @@ export class EngineState {
       collectAt: collectionTime(this.deps, { expiresAt }) };
   }
 
+  private async destroyForCleanup(epoch: string, call: Cleanup): Promise<EngineLinkResult> {
+    await this.revoke(epoch, call);
+    await this.destroy(epoch);
+    return eraseReceipt(await this.deps.store.read(), call) ?? { ok: false, reason: 'lost', pendingCleanup: true };
+  }
+
   private revoke(epoch?: string, cleanup?: Cleanup) {
     const finish = this.instance?.timing.start('close', 'revoke');
     return this.deps.store.change(record => {
@@ -1325,7 +1335,8 @@ export class EngineState {
       // Losing the daemon reply proves nothing. Only retirement after a
       // negative platform inspection can promote this exact cleanup receipt.
       if (cleanup && slot.phase === 'active' && record.slot.phase === 'closing' &&
-          same(slot.grant.job, cleanup.request.job) && slot.grant.session === 'stopping' &&
+          same(slot.grant.job, cleanup.request.job) &&
+          (slot.grant.session === 'stopping' || this.deps.store.installationId && !cleanup.release) &&
           (!slot.grant.consumer || slot.grant.consumer === cleanup.consumer) &&
           (!cleanup.release || ownsGrant(cleanup.release, slot.grant))) {
         record.slot.pendingErase = { cleanup: cleanupDigest(slot.grant), ...observed(slot.grant),

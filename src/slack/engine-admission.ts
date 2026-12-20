@@ -1,4 +1,4 @@
-import { engineEnrollment, enginesConfigured } from '../config/installation-admission.ts';
+import { engineEnrollment, engineBound } from '../config/installation-admission.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { engineTimingOrigin } from '../sandbox/native/engine-clock.ts';
 import { parseEngineRoutes } from '../sandbox/native/engine-routes.ts';
@@ -30,7 +30,7 @@ export async function prepareAtHandoff(
 
 /** Rebuild the admission reference even after eviction. Never reuse a demand host's submission id. */
 export async function releaseAdmission(env: PlatformEnv | undefined, job: AdmissionJob, stop = false): Promise<void> {
-  if (!enginesConfigured(env)) return;
+  if (!engineBound(env)) return;
   const { releasePrediction } = await import('../sandbox/native/engine-prediction.ts');
   await releasePrediction(env, job, effectiveModel(job), stop);
 }
@@ -50,7 +50,7 @@ export function discardFolded(
   env: PlatformEnv, jobs: Pick<TurnJobStoreLogic, 'runnerView'>, headId: string, claim: TurnFoldClaim,
   background: (task: Promise<void>) => void,
 ) {
-  if (enginesConfigured(env)) {
+  if (engineBound(env)) {
     for (const id of new Set(claim.messages.map(message => message.turnJobId))) {
       if (id === headId) continue;
       background(releaseStoredAdmission(env, jobs, id, false));

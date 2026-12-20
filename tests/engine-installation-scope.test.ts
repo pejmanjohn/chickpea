@@ -132,7 +132,7 @@ function hosted(t: TestContext, engine: NativeEngineId) {
 }
 
 {
-  const engine = 'claude-code';
+  const engine = 'claude-code' as const;
   test(engine + ' isolates identical jobs, owner pools, attached spares, renders, restores, spends and cleanup', async t => {
     const l = hosted(t, engine);
     for (const installation of ['a', 'b']) {
@@ -316,7 +316,7 @@ function hosted(t: TestContext, engine: NativeEngineId) {
   });
 }
 
-test('only scoped enrollment enables a route and a missing scope never inherits the deployment list', t => {
+test('only scoped enrollment enables a route and a missing scope never inherits the deployment list', async t => {
   const l = hosted(t, 'claude-code');
   const a = l.scoped('a');
   const b = l.scoped('b');
@@ -325,12 +325,14 @@ test('only scoped enrollment enables a route and a missing scope never inherits 
   const poison = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([route('claude-code')]) };
   for (const env of [b, many, { ...b, ...poison }]) {
     assert.equal(deploymentRoute(env, turn.agentId), undefined);
-    assert.throws(() => connectEngine(env, l.ref('b')));
+    if (env === many) assert.throws(() => connectEngine(env, l.ref('b')));
+    else assert.equal((await engineHost(env, turn.turnJobId).prepare(turn)).ok, false);
   }
+  assert.throws(() => connectEngine({ ...many, ENGINE: a.ENGINE }, l.ref('a')));
   assert.throws(() => connectEngine(a, l.ref('b')));
   enrollment.configureEngineEnrollment(undefined);
   assert.equal(deploymentRoute(a, turn.agentId), undefined);
-  assert.throws(() => connectEngine(a, l.ref('a')));
+  assert.equal((await engineHost(a, turn.turnJobId).prepare(turn)).ok, false);
 });
 
 test('older companion cannot acknowledge a hosted claim but standalone keeps its old wire and address', async t => {
@@ -627,4 +629,105 @@ test('hosted Codex summaries, early probes, scheduled claims and replacements re
   }
   assert.equal(l.seats.size, 0);
   assert.equal(link.mock.callCount(), 0);
+});
+
+for (const removed of ['agent', 'installation', 'reader']) {
+  for (const kind of ['Slack', 'early', 'scheduled']) test(kind + ' cleanup survives removal of the ' + removed, async t => {
+    const l = hosted(t, 'claude-code');
+    const env = l.scoped('a');
+    const member = (await l.member('a'))!;
+    const host = engineHost(env, turn.turnJobId);
+    const scheduled = occurrenceHost(env, { occurrenceId: occurrenceId('same'), instanceId: turn.instanceId,
+      submissionId: turn.flueSubmissionId, agentId: turn.agentId, engine: 'claude-code', model: 'anthropic/' + turn.apiModel,
+      firstJobId: randomUUID(), expiresAt: Date.now() + 60_000, runsAsMembershipId: turn.ownerMembershipId });
+    const active = kind === 'scheduled' ? scheduled : host;
+    assert.ok(active.authorizeSource!(member, 'a'));
+    const subject = kind === 'scheduled' ? scheduled.turn : l.subject;
+    const session = kind === 'scheduled' ? scheduled.open() : host.open(subject);
+    const { job } = session;
+    const target = l.object(job.hostId);
+    const request = { job, command: l.command };
+    const prepare = { op: 'prepare' as const, engine: 'claude-code' as const, turn: subject, readyBy: Date.now() + 10_000 };
+    const claim = { op: 'claim' as const, turn: subject, member, request };
+    let engine = l.fixtures.get(job.hostId)!;
+    if (kind === 'early') {
+      const owner = l.payer('a');
+      await l.owner(owner).pop(owner, l.ref('a', 'seed'), 'claude-code', Date.now() + 12_000);
+      await l.settle();
+      const spare = slotName(l.pool('a').slots[0]!.ticket);
+      const rpc = connectEngine(env, l.ref('a'));
+      assert.ok((await rpc.engineLink(prepare)).ok);
+      assert.ok((await rpc.engineLink({ ...claim, attachBy: prepare.readyBy })).ok);
+      engine = l.fixtures.get(spare)!;
+    } else {
+      await session.exchange(request);
+      await session.exchange({ job, command: { kind: 'permit', seq: 1 } });
+    }
+    const grant = engine.grant()!;
+    assert.equal(grant.permittedSeq, 1);
+    const held = () => {
+      const value = l.seats.get(l.payer('a'))!.value as Map<string, unknown> | { held: Map<string, unknown> } | undefined;
+      return (value instanceof Map ? value : value?.held)?.has(job.hostId) ?? false;
+    };
+    assert.ok(held());
+    if (removed === 'reader') enrollment.configureEngineEnrollment(undefined);
+    else enrollment.configureEngineEnrollment(() => ({ routes: removed === 'agent' ? [{ ...route('claude-code'), agentId: 'other' }] : [] }));
+    const link = t.mock.method(target, 'engineLink');
+    const rpc = connectEngine(env, engineSandboxId(subject.turnJobId, 'a'), subject);
+    assert.equal((await rpc.engineLink(prepare)).ok, false);
+    assert.equal((await rpc.engineLink(claim)).ok, false);
+    assert.equal((await rpc.engineLink({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok, false);
+    await assert.rejects(session.exchange({ job, command: { kind: 'permit', seq: 1 } }));
+    await assert.rejects(session.exchange({ job, command: { kind: 'result', seq: 2, output: 'ok' } }));
+    assert.equal(link.mock.callCount(), 0, 'main refused new work before RPC');
+    assert.equal((await target.engineLink({ ...claim, installationId: 'a' })).ok, false);
+    assert.equal((await target.engineLink({ ...prepare, installationId: 'a' })).ok, false);
+    assert.ok(engine.grant());
+    link.mock.resetCalls();
+    if (kind === 'early') {
+      const { releaseEarly } = await import('../src/slack/early-engine.ts');
+      const { commandDigests } = await import('../src/agents/submission-digest.ts');
+      const { plan } = await fixture(t);
+      await releaseEarly(env, { ...plan, installation: { version: 1, installationId: 'a' },
+        agentId: turn.agentId, actorMembershipId: turn.ownerMembershipId }, {
+        turnJobId: turn.turnJobId, instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
+        early: { executionId: job.submissionId, permit: 1, expiresAt: job.expiresAt, lastInputAt: Date.now(),
+          attachBy: prepare.readyBy, digests: commandDigests(job, l.command) },
+      }, 'stop');
+    } else if (kind === 'scheduled') assert.ok(await scheduled.stop());
+    else {
+      for (const kind of ['stop', 'erase'] as const) {
+        const progress = readProgress(job, await session.exchange({ job, command: { kind } }));
+        assert.equal(progress.kind, kind === 'stop' ? 'stopped' : 'erased');
+      }
+    }
+    assert.ok(await active.release());
+    const calls = link.mock.calls.map(({ arguments: [call] }) =>
+      call.op === 'exchange' ? call.request.command.kind : call.op === 'release' && call.stop ? 'stop' : call.op);
+    assert.deepEqual(calls, kind === 'Slack' ? ['stop', 'erase', 'release'] : ['stop', 'release']);
+    await l.settle();
+    assert.equal(engine.grant(), undefined);
+    assert.equal(held(), false);
+    assert.equal(engine.container.calls.killed, 1);
+  });
+}
+
+test('folded and stored Slack admissions release with only the binding and scope', async t => {
+  const l = hosted(t, 'claude-code');
+  const { releaseAdmission, discardFolded } = await import('../src/slack/engine-admission.ts');
+  const { turnJob } = await import('./fixtures/state-db/maintenance.ts');
+  const job = turnJob('cleanup');
+  Object.assign(job.turn, { actorMembershipId: turn.ownerMembershipId });
+  Object.assign(job.assignment, { agentId: turn.agentId, model: 'anthropic/' + turn.apiModel });
+  Object.assign(job.assignment.agent, { id: turn.agentId, creatorMembershipId: turn.ownerMembershipId });
+  const target = l.object(l.ref('a', job.id));
+  const link = t.mock.method(target, 'engineLink');
+  enrollment.configureEngineEnrollment(undefined);
+  await releaseAdmission(l.scoped('a'), job, true);
+  const tasks: Promise<void>[] = [];
+  discardFolded(l.scoped('a'), { runnerView: () => ({ job }) } as never, 'head',
+    { messages: [{ turnJobId: job.id }] } as never, task => tasks.push(task));
+  await Promise.all(tasks);
+  assert.deepEqual(link.mock.calls.map(({ arguments: [call] }) => [call.op, call.installationId,
+    call.op === 'release' && !!call.unclaimedOnly]), [['release', 'a', false], ['release', 'a', true]]);
 });
