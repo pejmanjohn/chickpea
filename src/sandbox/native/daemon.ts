@@ -326,7 +326,7 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
       // Old companions validate the JSON envelope strictly and ignore HTTP headers.
       res.writeHead(status, {
         'content-type': 'application/json', [ENGINE_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
-        [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES, [FOLLOW_UP_HEADER]: 'codex',
+        [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES, [FOLLOW_UP_HEADER]: 'codex claude-code',
         [THREAD_HISTORY_HEADER]: '1',
       }).end(JSON.stringify(reply));
     })().catch(() => {

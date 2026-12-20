@@ -87,10 +87,19 @@ async function attach(servers) {
 }
 
 const init = { commands: [], models: [], agents: [], claude_code_version: '2.1.345', session_state: 'idle' };
-let agents;
+let agents, received;
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
   const { type, request_id, request, message } = JSON.parse(line);
+  if (type === 'user' && report.stdin) {
+    const { uuid, client_composed, session_id } = JSON.parse(line);
+    if (!uuid || client_composed !== true || session_id !== session) process.exit(2);
+    (report.followUps ??= []).push(message.content);
+    save();
+    print({ type: 'command_lifecycle', command_uuid: uuid, state: 'queued', session_id: session });
+    if (mode !== 'refuse-steer') received = [uuid];
+    continue;
+  }
   if (type === 'user') {
     report.stdin = message.content;
     save();
@@ -240,7 +249,7 @@ async function respond() {
   }
 
   function answer(text) {
-    print({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+    print({ type: 'assistant', user_message_uuids: received, message: { content: [{ type: 'text', text }] } });
     print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session });
   }
 

@@ -943,7 +943,7 @@ export class EngineState {
       const found = joined ? 'booting' : slot.phase === 'parked' ? 'parked' : 'none';
       // The runner owns no observation, including when a recovered daemon ACK contains a result.
       if (call.op === 'claim' && call.attachBy && !call.consumer) return { ok: true, found };
-      const followUp = progress.kind === 'model' && progress.seq > 1 && this.instance?.followUp === job.harness;
+      const followUp = progress.kind === 'model' && progress.seq > 1 && this.instance?.followUp?.split(' ').includes(job.harness);
       return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent,
         ...(followUp ? { followUp: true } : {}), ...(report ? { report } : {}) };
     } catch {

@@ -26,7 +26,7 @@ export interface ClaudeCodeLaunch extends DriverLaunch {
 const STARTUP_MS = 10_000;
 const CONTROL_MS = 5_000;
 const REFRESH_MS = 150;
-type SdkStage = 'startup' | 'claim' | 'initialize' | 'attach' | 'status' | 'result' | 'drain';
+type SdkStage = 'startup' | 'claim' | 'initialize' | 'attach' | 'steer' | 'status' | 'result' | 'drain';
 
 export class ClaudeSdkError extends Error {
   constructor(readonly stage: SdkStage, readonly code: 'timeout' | 'exited' | 'refused' | 'failed',
@@ -83,7 +83,8 @@ function processFor(launch: DriverLaunch) {
     ...(launch.fixtureMessagesUrl ? { ANTHROPIC_BASE_URL: launch.fixtureMessagesUrl } : {}),
   };
   const parking = join(home, 'parking');
-  const inbox = Promise.withResolvers<SDKUserMessage | undefined>();
+  let inbox = Promise.withResolvers<SDKUserMessage | undefined>();
+  let followUp: { id: string; queued: PromiseWithResolvers<void>; received(): void } | undefined;
   const exited = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const endInput = Promise.withResolvers<void>();
@@ -258,12 +259,13 @@ function processFor(launch: DriverLaunch) {
   }
 
   async function* input() {
-    const item = await inbox.promise;
-    if (item && !stopping) {
-      yield item;
+    while (!stopping) {
       // Closing stdin after the first item would also close the control
       // channel. Keep interrupt available until the result or process exit.
-      await Promise.race([endInput.promise, closed.promise]);
+      const item = await Promise.race([inbox.promise, endInput.promise, closed.promise]);
+      if (!item || stopping) return;
+      inbox = Promise.withResolvers<SDKUserMessage | undefined>();
+      yield item;
     }
   }
 
@@ -302,14 +304,30 @@ function processFor(launch: DriverLaunch) {
   async function run(turn: DriverTurn, restore?: readonly RestoredCall[], fileCheck?: RestoredFileCheck) {
     const abort = () => { void stop().catch(() => {}); };
     turn.signal.addEventListener('abort', abort, { once: true });
-    const permit = async () => {
+    let sessionId: string;
+    const steer = async (text: string, received: () => void) => {
+      if (followUp || stopping) return;
+      const id = randomUUID();
+      const queued = Promise.withResolvers<void>();
+      followUp = { id, queued, received };
+      inbox.resolve({ type: 'user', uuid: id, session_id: sessionId, parent_tool_use_id: null,
+        client_composed: true, message: { role: 'user', content: text } });
+      // Without the queue acknowledgement the tool result can win the race,
+      // and the CLI would start an independent turn after the current reply.
+      try { await sdkWait('steer', queued.promise); }
+      catch (error) {
+        void stop().catch(() => {});
+        throw error;
+      }
+    };
+    const permit = async (afterTool = false) => {
       turn.signal.throwIfAborted();
       live();
-      await timing.measure('cli', 'permit_wait', () => whileRunning(turn.requestPermit()));
+      await timing.measure('cli', 'permit_wait', () => whileRunning(turn.requestPermit(afterTool ? steer : undefined)));
       turn.signal.throwIfAborted();
       live();
     };
-    beforeResult = permit;
+    beforeResult = () => permit(true);
     let names: string[] | undefined;
     let completed = false;
     try {
@@ -318,7 +336,6 @@ function processFor(launch: DriverLaunch) {
       const message = async () => turn.history
         ? (await import('./thread-history.ts')).claudeHistory(turn.history) + turn.message : turn.message;
       const system = turn.instructions + '\n\n' + TOOL_INSTRUCTION;
-      let sessionId: string;
       if (restore?.length) {
         setup();
         sessionId = randomUUID();
@@ -420,6 +437,19 @@ function processFor(launch: DriverLaunch) {
     for (;;) {
       const { value: message, done } = await query.next();
       if (done || stopping) throw new Error('Claude Code stopped.');
+      if (followUp) {
+        // The pinned CLI emits command_lifecycle on the SDK stream before the
+        // public message union describes it. Only a reply names consumed input.
+        const event: { type: string; command_uuid?: string; state?: unknown } = message;
+        if (event.type === 'command_lifecycle' && event.command_uuid === followUp.id && event.state === 'queued') {
+          followUp.queued.resolve();
+        }
+        if ((message.type === 'assistant' || message.type === 'stream_event' || message.type === 'result') &&
+            message.user_message_uuids?.includes(followUp.id)) {
+          followUp.received();
+          followUp = undefined;
+        }
+      }
       if (message.type === 'result') {
         if (message.subtype !== 'success' || message.is_error !== false || typeof message.result !== 'string') {
           throw new Error('Claude Code turn failed.');

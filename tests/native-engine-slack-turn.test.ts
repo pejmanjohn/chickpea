@@ -1272,7 +1272,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 await deliver(event);
                 const first = turn.launches[0]!;
                 const frames = codex ? first.frames() : [];
-                const sent = codex ? frames.filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text) : [];
+                const sent = codex ? frames.filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text)
+                  : first.report().followUps ?? [];
                 const accepted = path === 'accepted';
                 assert.equal(first.grantLaunches, 1);
                 assert.equal(turn.shadows[0]?.match.signals, true);
@@ -1282,8 +1283,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 if (sent.length) {
                   assert.ok(sent[0]!.includes(creatorText));
                   assert.ok(!sent[0]!.includes(memberText));
-                  assert.ok(!frames.find(f => f.method === 'turn/start')!.params.input[0]!.text.includes(creatorText));
-                  assert.match(JSON.stringify(frames), /warehouse receipt/);
+                  const initial = codex ? frames.find(f => f.method === 'turn/start')!.params.input[0]!.text : first.report().stdin;
+                  assert.ok(!initial.includes(creatorText));
+                  assert.match(JSON.stringify(codex ? frames : first.report().calls), /warehouse receipt/);
                 }
                 assert.equal(seen.launches.length - launches, waiting ? 2 : 1, path);
                 assert.equal(seen.spends - start, stopped ? 1 : waiting ? 3 : 2, path);
@@ -1307,6 +1309,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           });
         }
         await memberControls('claude-code');
+        await creatorFold('claude-code');
 
         await t.test('a teammate\'s message during the owner\'s native turn stays silent and starts no engine', async () => {
           orders.answers.push('out for delivery');
@@ -2295,7 +2298,37 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 assert.equal(resolutions, 0);
                 if (order === 'runner') thread = turn.root;
               }
+              seen.early = 'runner';
+              seen.requested = seen.stage = seen.starts = seen.spends = seen.released = 0;
+              seen.consumers.clear();
+              seen.script = { calls: [{ name: 'inspect_memory', args: { agentId: AGENT } }], reply: 'OK' };
+              const correction = 'Use Thursday instead.';
+              let late: Promise<void> | undefined;
+              const steered = await say({ user: OWNER, text: 'Inspect my memory.', mode: 'script', async during(root) {
+                seen.interrupt = async point => {
+                  if (point !== 'authority' || !seen.consumers.size) return;
+                  seen.interrupt = undefined;
+                  const ts = timestamp();
+                  late = deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: OWNER, ts,
+                    thread_ts: root, text: correction });
+                  const until = Date.now() + 5_000;
+                  while (!lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${ts}`)) {
+                    assert.ok(Date.now() < until);
+                    await new Promise(resolve => setTimeout(resolve, 10));
+                  }
+                };
+              } });
+              await late;
+              assert.ok(late);
+              assert.equal(steered.shadows[0]?.mismatch, 'none');
+              assert.deepEqual([seen.starts, seen.consumers.size, steered.launches.length, seen.spends], [1, 1, 1, 2]);
+              const launch = steered.launches[0]!;
+              const input = engine === 'codex' ? launch.frames().find(f => f.method === 'turn/steer')?.params.input[0]?.text
+                : launch.report().followUps?.[0];
+              assert.ok(input?.includes(correction));
+              assert.deepEqual(steered.finals, [[PUBLIC_CHANNEL, steered.root, 'OK']]);
             } finally {
+              seen.script = seen.interrupt = undefined;
               seen.early = '';
               seen.worker = false;
               const agent = await lane.stores.config.getAgent(AGENT);

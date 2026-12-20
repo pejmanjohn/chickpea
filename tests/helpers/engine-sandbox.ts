@@ -47,7 +47,7 @@ interface Launch {
     refreshed?: string[];
     resume?: { path: string; lines: { message: { role: string; content: unknown } }[] };
     calls: { result: { isError?: boolean; content: { text: string }[] } }[];
-    stdin: string; systemPrompt: string; allowed: string[]; listed: string[]; env: Record<string, string>; helper?: number;
+    followUps?: string[]; stdin: string; systemPrompt: string; allowed: string[]; listed: string[]; env: Record<string, string>; helper?: number;
   };
 }
 
@@ -106,7 +106,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
             ? new Response(null, { status: output.status })
             : Response.json(output.body, { status: output.status,
               headers: seen.oldDaemon === true ? {} : {
-                'x-chickpea-image-bytes': '8388608', ...(!seen.oldDaemon ? { 'x-chickpea-codex-image-bytes': '8388608', 'x-chickpea-thread-history': '1', 'x-chickpea-follow-up': 'codex' } : {}),
+                'x-chickpea-image-bytes': '8388608', ...(!seen.oldDaemon ? { 'x-chickpea-codex-image-bytes': '8388608', 'x-chickpea-thread-history': '1', 'x-chickpea-follow-up': 'codex claude-code' } : {}),
               } });
         } };
       },
