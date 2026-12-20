@@ -10,7 +10,7 @@ import { bindTurnPayerEnv, decodeFunding } from '../src/config/agent-funding-rea
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { rewrapInstallationCredentials } from '../src/config/hosted-credential-operations.ts';
 import { generateCredentialKeyring, workerCredentialKeySlot } from '../src/slack/credential-keyring.ts';
-import { decryptSlackSecretEnvelope } from '../src/slack/secret-envelope.ts';
+import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope } from '../src/slack/secret-envelope.ts';
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { objectHostFunctions } from '../src/state/object-host.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
@@ -559,6 +559,21 @@ test('a failed second write rolls back the first, including replacement', async 
   }
 });
 
+test('a pair sealed under different keys does not read as connected', async t => {
+  const { request, begin, finish, row, open, ring, deploymentId, actor, stores } = await fixture(t);
+  const connected = await finish(await begin());
+  const refresh = row('codex-refresh')!;
+  const envelope = await encryptSlackSecretEnvelope(ring, {
+    purpose: 'engine_subscription', deploymentId: refresh.contextId, identityClass: 'workspace_installation',
+    identityId: deploymentId, appId: 'codex-refresh', teamId: actor.membershipId, revision: refresh.revision,
+  }, await open('codex-refresh'));
+  assert.ok(stores.settings.replaceEncryptedCredentialRevision({ ...refresh, expectedRevision: refresh.revision, envelope }));
+  const status = await request('GET', 200);
+  assert.equal(status.state, 'disconnected');
+  assert.notEqual(status.version, connected.version);
+  assert.deepEqual(await request('DELETE', 200, { expectedVersion: status.version }), empty);
+});
+
 test('damaged rows remain deletable by an opaque comparison without a keyring', async t => {
   const { begin, finish, db, row, key, request, raw, stateKey, stores } = await fixture(t);
   for (const damage of ['partial', 'revision', 'context_id', 'key_id', 'ciphertext', 'control']) {
@@ -845,6 +860,28 @@ test('two outstanding starts at the same instant cannot publish each other’s d
   secondRelease.resolve();
   assert.equal((await second).attempt, row('codex-pending')!.contextId);
 });
+
+for (const field of ['deadline', 'interval', 'baseG']) {
+  test('a plain record differing from the sealed ' + field + ' cannot send a poll', async t => {
+    const { request, begin, finish, control, stores, stateKey, db, key, calls } = await fixture(t);
+    const a = await begin((await finish(await begin())).version);
+    const state = control();
+    if (field === 'baseG') {
+      // Keep the plain record internally consistent so only the seal reveals the mismatch.
+      delete state.active;
+      state.pending.baseG = null;
+      db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?)', key('codex'), key('codex-refresh'));
+    } else {
+      state.pending[field] += field === 'deadline' ? 3600000 : 1000;
+    }
+    stores.settings.setSetting(stateKey, JSON.stringify(state));
+    const { version, pending } = await request('GET', 200);
+    assert.equal(pending, true);
+    const before = calls.length;
+    await finish({ attempt: a.attempt, version }, 503);
+    assert.equal(calls.length, before);
+  });
+}
 
 test('mismatched base generation is damaged even before a poll opens the sealed session', async t => {
   const { request, begin, finish, control, stores, stateKey } = await fixture(t);
