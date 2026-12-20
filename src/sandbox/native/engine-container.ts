@@ -15,7 +15,7 @@ import {
 import { selected, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import type { PageResult } from './pdf-page.ts';
-import { placeholder, authorizeEgress, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
+import { placeholder, authorizeEgress, refreshMember, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
 import { MAX_ENGINE_ANSWER_LENGTH, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
@@ -24,6 +24,7 @@ function stopGrant(grant: EngineGrant) {
   // A consumer attached while open already met the bound. A fast result
   // stopping before attach keeps its deadline even if a reader arrives.
   if (grant.consumer) delete grant.attachBy;
+  delete grant.member;
   grant.session = 'stopping';
   if (grant.catalog && grant.report?.state === 'started') grant.report.state = 'unknown';
 }
@@ -439,6 +440,7 @@ export class EngineState {
         opening = undefined;
         return this.command(call, at, joined, timing, slot.phase === 'parked' ? slot.epoch : undefined);
       });
+      if (result.ok && call.member) result.member = true;
       if (call.op !== 'claim' || !result.ok) return result;
       if (call.occurrenceReport) result.occurrenceReport = 1;
       // Earlier v5 daemons advertise only Claude's picture limit.
@@ -477,7 +479,7 @@ export class EngineState {
           return authorizeEgress(slot.grant, call).allow ? { allow: true, seq: 0 } as const : deny;
         }
         if (call.op !== 'report' && this.verified !== slot.epoch) return deny;
-        return authorizeEgress(slot.grant, call);
+        return authorizeEgress(slot.grant, call, this.deps.now());
       };
       if (call.op === 'check') return decide(await store.read());
       const spend = call.op === 'spend' ? this.instance?.timing.start('provider', 'spend_commit') : undefined;
@@ -778,7 +780,7 @@ export class EngineState {
             if (!accepted) return refuse('no_grant');
           }
           // An exact retry is status only. Never send the projection twice.
-          return { ok: true, spent: next.spent, ...(next.report ? { report: next.report } : {}), reply: { job, progress: { kind: 'running' } } };
+          return { ok: true, ...(next.member ? { memberRevision: next.member.revision } : {}), spent: next.spent, ...(next.report ? { report: next.report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
         grant = next;
         boot = slot.boot;
@@ -929,6 +931,7 @@ export class EngineState {
       }
       if (slot.phase === 'binding' && call.op === 'exchange' && pending?.epoch === epoch &&
           command.kind === 'permit' && command.seq === 1 && same(slot.grant.job, job)) {
+        if (!refreshMember(slot.grant, call.member)) return refuse('no_grant');
         delete this.pending;
         if (!await this.activate(slot, slot.grant, pending.boot, timing)) throw new Error('Expired permit.');
         message = pending.message;
@@ -955,7 +958,10 @@ export class EngineState {
           await store.change(({ slot }) => {
             if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Lost grant.');
             if (command.kind === 'permit' && slot.grant.report?.refusal) throw new Error('Lost grant.');
-            if (command.kind === 'permit' && slot.grant.session === 'open') slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
+            if (command.kind === 'permit' && slot.grant.session === 'open') {
+              if ((slot.grant.source && command.seq <= slot.grant.permittedSeq) || !refreshMember(slot.grant, call.member)) throw new Error('Lost grant.');
+              slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
+            }
             else if (slot.grant.session === 'open') stopGrant(slot.grant);
           });
         }
@@ -1030,6 +1036,7 @@ export class EngineState {
         await store.change(({ slot }) => {
           if (slot.phase !== 'active' || slot.epoch !== epoch || !same(slot.grant.job, job)) throw new Error('Lost session.');
           if (progress.kind === 'stopped') slot.grant.stopped = true;
+          delete slot.grant.member;
           if (progress.kind === 'erased') slot.grant.session = 'erased';
           else if (slot.grant.session === 'open') stopGrant(slot.grant);
         });

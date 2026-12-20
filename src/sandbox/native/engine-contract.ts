@@ -18,11 +18,22 @@ const turnRef = v.strictObject({
   apiModel: text,
 });
 
+const revision = v.pipe(v.string(), v.uuid());
+const member = v.strictObject({
+  scope: v.strictObject({ installationId: text, membershipId: text, engine: v.literal('claude-code') }),
+  contextId: revision, revision, authorizedAt: count, expectedRevision: v.exactOptional(revision),
+  envelope: v.strictObject({ version: v.literal(1), algorithm: v.literal('AES-GCM-256'), keyId: text, nonce: text, ciphertext: text }),
+});
+export type EngineMember = v.InferOutput<typeof member>;
+
 const report = v.strictObject({
   /** The permit that let the request through. */
   seq: v.pipe(count, v.minValue(1)),
   responseId: v.pipe(v.string(), v.maxLength(128)),
-  refusal: v.exactOptional(v.strictObject({ v: v.literal(1), kind: v.literal('plan_limit') })),
+  refusal: v.exactOptional(v.variant('kind', [
+    v.strictObject({ v: v.literal(1), kind: v.literal('plan_limit') }),
+    v.strictObject({ v: v.literal(1), kind: v.literal('rejected'), id: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)) }),
+  ])),
   state: v.picklist(['started', 'final', 'unknown']),
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
 });
@@ -38,7 +49,7 @@ export const engineLinkCall = v.variant('op', [
     probe: v.exactOptional(v.literal(true)),
   }),
   v.strictObject({
-    op: v.literal('claim'), turn: turnRef, occurrenceReport: v.exactOptional(v.literal(1)),
+    op: v.literal('claim'), member: v.exactOptional(member), turn: turnRef, occurrenceReport: v.exactOptional(v.literal(1)),
     // Both senders present the same launch. Only Flue owns a consumer.
     attachBy: v.exactOptional(count),
     consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
@@ -54,7 +65,7 @@ export const engineLinkCall = v.variant('op', [
     restoredFileCheck: v.exactOptional(restoredFileCheck),
   }),
   v.strictObject({
-    op: v.literal('exchange'), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
+    op: v.literal('exchange'), member: v.exactOptional(member), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
     /** Only with terminal erase. A repairable draft keeps its erased reservation. */
     release: v.exactOptional(v.strictObject(releaseProof)),
     request: v.pipe(engineLinkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
@@ -74,12 +85,13 @@ export const engineLinkCall = v.variant('op', [
 
 export const engineEgressCall = v.variant('op', [
   v.strictObject({ op: v.literal('check'), placeholder: enginePlaceholder }),
-  v.strictObject({ op: v.literal('spend'), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
+  v.strictObject({ op: v.literal('spend'), acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
   v.strictObject({ op: v.literal('report'), placeholder: enginePlaceholder, report }),
 ]);
 
 const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
+  member: v.exactOptional(member), source: v.exactOptional(hex),
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
   claude: v.exactOptional(v.strictObject({
@@ -166,11 +178,11 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; member?: true; memberRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal; pendingCleanup?: true };
-export type EngineEgressResult = { allow: true; seq: number; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
+export type EngineEgressResult = { allow: true; seq: number; requiresMember?: true; member?: EngineMember; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
-  engineLink(call: EngineLinkCall, maxThinkingTokens?: number): Promise<EngineLinkResult>;
+  engineLink(call: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember): Promise<EngineLinkResult>;
   engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
 }

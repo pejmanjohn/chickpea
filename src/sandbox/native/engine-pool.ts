@@ -27,7 +27,7 @@ export type Vacancy = { op: 'vacant' };
 export type PoolAction = { op: 'fill' | 'drop' | 'probe'; ticket: Ticket };
 export type Forward = {
   op: 'forward'; retry?: true; pdfPage?: true; history?: true; followUp?: true; media?: true; codexMedia?: true; maxImageBytes?: number;
-  binding: Binding; prepare: Prepare; call: EngineLinkCall; maxThinkingTokens?: number;
+  binding: Binding; prepare: Prepare; call: EngineLinkCall; maxThinkingTokens?: number; member?: import('./engine-contract.ts').EngineMember;
 };
 export interface PoolEngine {
   spare(action: PoolAction | Forward | Vacancy): Promise<EngineLinkResult>;

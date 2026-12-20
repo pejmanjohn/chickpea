@@ -1,3 +1,4 @@
+import { rejectionId } from './engine-rejection.ts';
 import { createHmac, randomBytes } from 'node:crypto';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { ENGINE_DAEMON_PROTOCOL, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
@@ -7,7 +8,7 @@ import { catalogDigest } from './codex-outbound.ts';
 import { engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import {
   MAX_TURN_LAUNCHES, MAX_TURN_MODEL_REQUESTS,
-  type EngineEgressCall, type EngineEgressResult, type EngineGrant, type EngineJob, type EngineLinkRefusal,
+  type EngineMember, type EngineEgressCall, type EngineEgressResult, type EngineGrant, type EngineJob, type EngineLinkRefusal,
   type EngineTurnRef, type Claim,
 } from './engine-contract.ts';
 
@@ -28,9 +29,23 @@ export function placeholder(turn: Pick<EngineTurnRef, 'engine'>) {
   return specs[selected(turn)].prefix + randomBytes(16).toString('hex');
 }
 
+function sourceId({ scope, contextId }: EngineMember) {
+  return rejectionId({ scope, contextId, revision: '' });
+}
+
+export function refreshMember(grant: EngineGrant, member?: EngineMember) {
+  if (!grant.source) return !member && !grant.member;
+  if (!member || !grant.member || grant.source !== sourceId(member) || member.expectedRevision !== grant.member.revision ||
+      member.authorizedAt < grant.member.authorizedAt) return false;
+  grant.member = member;
+  return true;
+}
+
 function launchDigest(key: string, call: Claim) {
   // Consumer identity is fenced separately. Both peers must match every launch byte.
-  const { consumer: _, ...launch } = call;
+  const { consumer: _, member, ...projection } = call;
+  // A rewrap or a second gate at attach changes the seal or clock, never the payer.
+  const launch = member ? { ...projection, source: sourceId(member) } : projection;
   const encoded = JSON.stringify(launch, (_, value: unknown) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
@@ -44,6 +59,10 @@ export function launchGrant(
   const { turn, request: { job }, replaces, restore, restoredFileCheck } = call;
   if (!matchesRoute(turn, job) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
   const { effort, maxOutputTokens, maxThinkingTokens } = call.request.command.turn;
+  const source = call.member && sourceId(call.member);
+  if (call.member && (call.member.scope.membershipId !== turn.ownerMembershipId || selected(turn) !== 'claude-code' ||
+      call.member.expectedRevision !== undefined)) return 'no_grant';
+  if (previous && previous.source !== source) return 'no_grant';
   const digest = launchDigest(key, call);
   if (previous) {
     if (previous.report?.refusal) return 'no_grant';
@@ -58,6 +77,7 @@ export function launchGrant(
     ...(call.attachBy ? { attachBy: call.attachBy, ...(call.consumer ? { consumer: call.consumer } : {}) } : {}),
     turn, first: previous?.first ?? job, job, launchDigest: digest, expiresAt, session: 'open',
     launches: (previous?.launches ?? 0) + 1, spent: previous?.spent ?? 0, spentSeq: 0, permittedSeq: 0,
+    ...(call.member && source ? { member: call.member, source } : {}),
     placeholder: placeholder(turn),
     ...(specs[selected(turn)].fixedTools ? { catalog: {
       digest: catalogDigest(call.request.command.turn.reads), effort: effort ?? 'medium',
@@ -85,22 +105,29 @@ export function hasModelPermit(grant: EngineGrant) {
   return grant.permittedSeq > Math.max(grant.spentSeq, grant.closedSeq ?? 0) && grant.spent < MAX_TURN_MODEL_REQUESTS;
 }
 
-export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): EngineEgressResult {
+export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now = Date.now()): EngineEgressResult {
   const deny = { allow: false } as const;
   if (grant.session !== 'open' || grant.report?.refusal || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
   if (call.op === 'report') {
     const { report } = call;
     const prior = grant.report;
     if (report.seq !== grant.spentSeq) return deny;
-    if (report.refusal && (!isOccurrenceRef(grant.turn.turnJobId) || report.state !== 'unknown' ||
+    if (report.refusal?.kind === 'rejected' && (!grant.member || report.refusal.id !== rejectionId(grant.member))) return deny;
+    if (report.refusal?.kind === 'plan_limit' && !isOccurrenceRef(grant.turn.turnJobId)) return deny;
+    if (report.refusal && (report.state !== 'unknown' ||
         report.responseId || Object.values(report.usage).some(Boolean))) return deny;
     if (prior && (prior.state === 'unknown' || (prior.state === 'final' && report.state !== 'final') ||
       (prior.responseId !== report.responseId && !(grant.catalog && prior.state === 'started' && !prior.responseId)) ||
       (Object.keys(prior.usage) as (keyof typeof prior.usage)[]).some(key => report.usage[key] < prior.usage[key]))) return deny;
+    if (report.refusal) delete grant.member;
     grant.report = report;
     return { allow: true, seq: report.seq };
   }
+  if (!!grant.source !== !!grant.member) return deny;
   if (call.op === 'spend') {
+    // A pre-member outbound Worker must not spend and attach its operator credential.
+    if (!!call.acceptsMember !== !!grant.source || grant.member &&
+        (now < grant.member.authorizedAt - 1_000 || now >= grant.member.authorizedAt + 15_000)) return deny;
     if (call.seq !== undefined && call.seq !== grant.permittedSeq) return deny;
     if (call.model !== grant.turn.apiModel || !hasModelPermit(grant)) return deny;
     grant.spentSeq = grant.permittedSeq;
@@ -112,6 +139,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
   }
   const binding = call.op === 'check' && grant.catalog && { model: grant.turn.apiModel, ...grant.catalog };
   return { allow: true, seq: grant.permittedSeq,
+    ...(grant.member ? call.op === 'spend' ? { member: grant.member } : { requiresMember: true as const } : {}),
     ...(call.op === 'spend' && isOccurrenceRef(grant.turn.turnJobId) ? { occurrenceReport: 1 as const } : {}),
     ...(call.op === 'check' && grant.claude ? { claude: grant.claude } : {}),
     ...(binding ? { binding } : {}) };

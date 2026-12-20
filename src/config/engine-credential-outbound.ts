@@ -4,7 +4,7 @@ import type { EncryptedCredentialRevision } from './settings-store.ts';
 
 /** Only after a spend. Keep this closure local to outbound, never pass it over RPC. */
 export async function openEngineCredentialForOutboundOnly(ring: CredentialKeyring, scope: EngineCredentialScope,
-  row: EncryptedCredentialRevision,
+  row: Pick<EncryptedCredentialRevision, 'key' | 'contextId' | 'revision' | 'envelope'>,
 ) {
   try {
     const secrets = await decryptSlackSecretEnvelope(ring, engineCredentialContext(scope, row), row.envelope);

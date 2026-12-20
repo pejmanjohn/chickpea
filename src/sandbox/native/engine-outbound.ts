@@ -1,4 +1,8 @@
 import * as v from 'valibot';
+import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
+import { CLAUDE_CREDENTIAL_PREFIX } from '../../config/engine-credential.ts';
+import { openEngineCredentialForOutboundOnly } from '../../config/engine-credential-outbound.ts';
+import { rejectionId } from './engine-rejection.ts';
 
 import { containerRef, EngineTiming, validRefs, type TimingRefs } from './engine-timing.ts';
 import { engineUntil } from './engine-config.ts';
@@ -396,6 +400,7 @@ export function usageScanner(
 }
 
 interface OutboundEnv {
+  [slot: `CHICKPEA_CREDENTIAL_KEY_${string}`]: unknown;
   ENGINE: {
     idFromString(id: string): { toString(): string };
     get(id: { toString(): string }): { engineEgress(call: EngineEgressCall, local?: boolean): Promise<EngineEgressResult> };
@@ -484,7 +489,7 @@ class OutboundTiming extends EngineTiming {
 
 type Arrival = Extract<EngineEgressResult, { allow: true }>;
 type ModelList = Extract<CodexDecision, { kind: 'models' }>;
-type Forward = { model: string; send(env: OutboundEnv, deps: EngineOutboundDeps): Promise<Response> };
+type Forward = { model: string; send(env: OutboundEnv, deps: EngineOutboundDeps, member?: Arrival['member']): Promise<Response> };
 interface Policy {
   identify(request: Request): { placeholder: string; local: boolean; headers?: Headers; beta?: boolean } | Outcome | undefined;
   validate(request: Request, arrival: Arrival, placeholder: string, timing: OutboundTiming, prepared: { headers?: Headers; beta?: boolean }): Promise<Forward | Outcome | ModelList>;
@@ -509,8 +514,11 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       if (!bytes) return refused('body_size');
       const checked = checkedMessagesBody(bytes, arrival.claude);
       if (typeof checked === 'string') return refused(checked);
-      return { model: checked.model, async send(env, deps) {
-        const token = env.NATIVE_ENGINE_CLAUDE_TOKEN;
+      return { model: checked.model, async send(env, deps, member) {
+        // Remove the operator path once the member path is proven on a lane.
+        const token = member ? (await openEngineCredentialForOutboundOnly(loadWorkerCredentialKeyring(env),
+          member.scope, { ...member, key: CLAUDE_CREDENTIAL_PREFIX + member.scope.membershipId })).revealPlaintextForAuthorizationHeader()
+          : env.NATIVE_ENGINE_CLAUDE_TOKEN;
         if (typeof token !== 'string' || !token.trim()) throw new Error('Missing credential.');
         headers.set('authorization', `Bearer ${token}`);
         return deps.fetch(beta ? MESSAGES_URL + BETA_QUERY : MESSAGES_URL, {
@@ -608,9 +616,10 @@ async function answer(
     return codexModels(checked, env, deps, arrival.seq);
   }
   const spend = await timing.measure('provider', 'grant_spend',
-    () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq }), result => !result.allow);
+    () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq,
+      ...(arrival.requiresMember ? { acceptsMember: true as const } : {}) }), result => !result.allow);
   if (spend.allow) timing.refs = spend.timing ?? timing.refs;
-  if (!spend.allow) return denied('denied_grant');
+  if (!spend.allow || !!arrival.requiresMember !== !!spend.member) return denied('denied_grant');
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
     const call = { op: 'report' as const, placeholder, report: { ...report, seq: spend.seq } };
@@ -635,7 +644,7 @@ async function answer(
     await interrupted();
     return denied('denied_grant');
   }
-  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps), response => !response.ok)
+  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, spend.member), response => !response.ok)
     .catch(async error => { await interrupted(); throw error; });
   if (upstream.ok && !upstream.body) await interrupted();
   const headersAt = timing.now();
@@ -646,13 +655,19 @@ async function answer(
   const { status } = upstream;
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
-    const parsed = await refusalClass(upstream.body, policy.anthropicHeaders);
+    // A rejected credential must not wait on a possibly stalled error stream.
+    const rejected = status === 401 && spend.member;
+    if (rejected) void upstream.body?.cancel().catch(() => {});
+    const parsed = rejected ? {} : await refusalClass(upstream.body, policy.anthropicHeaders);
     // A generic 429 (even with rejected status) need not be a subscription window.
     const exhausted = status === 429 && (policy.anthropicHeaders
       ? parsed.errorType === 'rate_limit_error' && !parsed.planRefusal && limits?.status === 'rejected' &&
         ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'].includes(limits['representative-claim'] ?? '')
       : parsed.errorType === 'usage_limit_reached');
-    if (spend.occurrenceReport === 1 && exhausted) {
+    if (rejected) {
+      await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'rejected', id: rejectionId(rejected) },
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+    } else if (spend.occurrenceReport === 1 && exhausted) {
       await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
     } else await interrupted();

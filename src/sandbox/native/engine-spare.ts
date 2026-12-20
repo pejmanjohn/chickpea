@@ -197,7 +197,7 @@ export class SpareRouter {
     if (!this.io.here(slotName(slot))) return denied;
     if (action.op === 'forward') {
       // Validation exceptions retain the input. Keep them off the relay RPC.
-      const parsed = v.safeParse(engineLinkCall, joinThinkingBudget(action.call, action.maxThinkingTokens));
+      const parsed = v.safeParse(engineLinkCall, joinThinkingBudget(action.call, action.maxThinkingTokens, action.member));
       if (!parsed.success) return denied;
       const call = parsed.output;
       if (call.op === 'render') {
