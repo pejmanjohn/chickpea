@@ -245,7 +245,7 @@ test('only a claimed overlay may select operator funding or an isolated member s
   assert.throws(() => apply(config(), { ...lane, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }));
 });
 
-test('guarded main upload adds the single member slot without replacing the ordinary selector', t => {
+function memberUpload(t: TestContext) {
   const { harness, args, env, enableOverlay } = mainDeployment(t);
   enableOverlay();
   const file = join(harness.root, 'operator.json');
@@ -255,7 +255,14 @@ test('guarded main upload adds the single member slot without replacing the ordi
   const config = JSON.parse(readFileSync(artifact, 'utf8'));
   config.vars.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_fixture';
   writeFileSync(artifact, JSON.stringify(config));
-  const result = runHarness(harness, args, { ...env, CHICKPEA_DEPLOY_SECRETS_FILE: file });
+  return { harness, slot, run: (overrides: Record<string, string> = {}) => runHarness(harness, args, {
+    ...env, CHICKPEA_DEPLOY_SECRETS_FILE: file, ...overrides,
+  }), inventory: JSON.parse(env.DEPLOY_TEST_SECRET_LIST) };
+}
+
+test('guarded main upload adds the single member slot without replacing the ordinary selector', t => {
+  const { harness, slot, run } = memberUpload(t);
+  const result = run();
   assert.equal(result.status, 0);
   const { values } = JSON.parse(readFileSync(harness.secretCapturePath, 'utf8'));
   assert.ok(values.CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE === slot);
@@ -263,4 +270,25 @@ test('guarded main upload adds the single member slot without replacing the ordi
   assert.ok(!('CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED' in values));
   assert.ok(!result.stdout.includes(slot) && !result.stderr.includes(slot));
   assert.doesNotMatch(result.stdout + result.stderr, /engine_fixture/i);
+});
+
+for (const existing of ['FIXTURE', 'EARLIER']) test('refuse an existing member slot before upload: ' + existing, t => {
+  const { harness, run, inventory } = memberUpload(t);
+  const result = run({ DEPLOY_TEST_SECRET_LIST: JSON.stringify([...inventory, { name: 'CHICKPEA_CREDENTIAL_KEY_ENGINE_' + existing }]) });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /deploy unbound.*remove-member-slot.*fresh slot/i);
+  assert.doesNotMatch(result.stderr + result.stdout, /engine_(fixture|earlier)/i);
+  assert.ok(!existsSync(harness.secretCapturePath));
+});
+
+test('private main upload reports a fixed failing step and status without Wrangler output', t => {
+  const { run } = memberUpload(t);
+  const result = run({ DEPLOY_TEST_DEPLOY_R2_DISABLED: '1' });
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stdout + result.stderr, /Uploaded 1 of 3 assets|10042|enable R2/i);
+  assert.match(result.stderr, /Wrangler deploy failed with exit status 1.*upload could not be confirmed/i);
+  const partial = run({ DEPLOY_TEST_DEPLOY_STATUS: '27' });
+  assert.equal(partial.status, 27);
+  assert.doesNotMatch(partial.stdout, /Current Version ID/);
+  assert.match(partial.stderr, /Wrangler deploy failed with exit status 27.*upload observed/i);
 });

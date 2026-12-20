@@ -1551,8 +1551,13 @@ try {
     : undefined;
   if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
     const slot = Object.keys(operatorSecrets ?? {}).find(name => memberSlot.test(name));
+    const recovery = 'Deploy unbound, run remove-member-slot, then deploy with a fresh slot.';
     if (builtArtifact.config.vars[memberSelector] !== slot?.slice(ringPrefix.length).toLowerCase()) {
-      throw new Error('The dedicated member slot must be fresh and match the reviewed build.');
+      throw new Error('The dedicated member slot must be fresh and match the reviewed build. ' + recovery);
+    }
+    // Cleanup can identify a single dedicated slot only. Never stack a second one after a partial deploy.
+    if (slot && [...deploymentAuthority.existingSlots].some(name => name.startsWith(ringPrefix + 'ENGINE_'))) {
+      throw new Error('Main already has a dedicated member slot. ' + recovery);
     }
   }
   if (operatorSecrets) {
@@ -1903,6 +1908,9 @@ function sandboxRecovery() {
 child.on('close', async (code) => {
   cleanupSecrets();
   if (code !== 0) {
+    if (privateMemberUpload) console.error('Wrangler deploy failed with exit status ' + (code ?? 1) +
+      (workerUploaded || deployedVersionId ? '. Main upload observed. Check serving authority before recovery.' :
+        '. Main upload could not be confirmed.'));
     // Wrangler activates the uploaded version before it creates the Container
     // application, so a failure after `Uploaded <worker>` is a live partial
     // deploy. Earlier failures (resource provisioning such as the checkpoint
