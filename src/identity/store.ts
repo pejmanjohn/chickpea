@@ -2607,8 +2607,11 @@ export class IdentityStoreLogic {
 
       if ((status === 'removed' || (systemDeactivation && status === 'suspended')) &&
           this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_encrypted_credential_revisions'")) {
-        this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?',
+        const removed = this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?',
           'engine_subscription.claude-code.' + current.id);
+        if (removed.changes && this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'config_agent_funding'")) {
+          this.db.run("UPDATE config_agent_funding SET disconnected = 1 WHERE engine_id = 'claude-code' AND owner_membership_id = ?", current.id);
+        }
       }
 
       const revokedPersonalTokenCount = changed ? this.db.run(

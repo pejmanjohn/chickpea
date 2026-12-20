@@ -12,7 +12,7 @@ export function readAgentFunding({ db }: Store, agentId: string, creator?: strin
   const row = db.get(
     `SELECT a.credential_incarnation, a.creator_membership_id, a.agent_kind, a.revision,
             f.agent_id, f.credential_incarnation AS funding_incarnation,
-            f.engine_id, f.model_pin, f.owner_membership_id, f.agent_revision, f.created_at, f.updated_at
+            f.disconnected, f.engine_id, f.model_pin, f.owner_membership_id, f.agent_revision, f.created_at, f.updated_at
        FROM config_agents a LEFT JOIN config_agent_funding f ON f.agent_id = a.id WHERE a.id = ?`,
     agentId,
   );
@@ -22,6 +22,7 @@ export function readAgentFunding({ db }: Store, agentId: string, creator?: strin
   const comparison = createHash('sha256').update(JSON.stringify([
     agentId, compareAtRevision ?? row.revision, row.credential_incarnation, row.agent_id, row.funding_incarnation,
     row.engine_id, row.model_pin, row.owner_membership_id, row.agent_revision, row.created_at, row.updated_at,
+    ...(row.disconnected == null ? [] : [row.disconnected]),
   ])).digest('hex');
   return decodeFunding(row, comparison);
 }
@@ -84,6 +85,10 @@ export function writeAgentFunding(store: ConfigStoreLogic, change: AgentFundingC
            credential_incarnation = excluded.credential_incarnation,
            created_at = CASE WHEN config_agent_funding.credential_incarnation = excluded.credential_incarnation
                              THEN config_agent_funding.created_at ELSE excluded.created_at END,
+           disconnected = CASE WHEN config_agent_funding.credential_incarnation = excluded.credential_incarnation
+                                AND config_agent_funding.owner_membership_id = excluded.owner_membership_id
+                                AND config_agent_funding.engine_id = excluded.engine_id
+                               THEN config_agent_funding.disconnected END,
            engine_id = excluded.engine_id, model_pin = excluded.model_pin,
            owner_membership_id = excluded.owner_membership_id, agent_revision = excluded.agent_revision,
            updated_at = excluded.updated_at`,

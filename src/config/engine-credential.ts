@@ -40,7 +40,7 @@ export type EngineConnectionResult =
 // Load on demand. Supply the standalone installation's own store and the
 // deploymentId from slack.gateway.deploymentIdentity.v1 (gateway/identity.ts).
 // Never substitute a shared object name such as "singleton".
-function installation(stores: Stores, env: PlatformEnv | undefined): string | undefined {
+export function engineInstallation(stores: Stores, env: PlatformEnv | undefined): string | undefined {
   const scope = requireInstallationScope(env);
   if (scope) return scope.installationId;
   const gateway = stores.settings.getSetting(GATEWAY_DEPLOYMENT_IDENTITY_SETTING);
@@ -101,6 +101,17 @@ function status(row?: EncryptedCredentialRevision): EngineConnectionResult {
   return { status: { state: 'connected', version: row.contextId, createdAt: row.createdAt, updatedAt: row.updatedAt } };
 }
 
+function setDisconnected(db: StateDb, membershipId: string, disconnected: boolean) {
+  db.run(`UPDATE config_agent_funding SET disconnected = ? WHERE engine_id = 'claude-code' AND owner_membership_id = ?`,
+    disconnected ? 1 : null, membershipId);
+}
+
+export function disconnectCredential(db: StateDb, settings: SettingsStoreLogic, membershipId: string, revision: string) {
+  if (!settings.deleteEncryptedCredentialRevision(CLAUDE_CREDENTIAL_PREFIX + membershipId, revision)) return false;
+  setDisconnected(db, membershipId, true);
+  return true;
+}
+
 export function engineConnection(
   db: StateDb, stores: Stores, env: PlatformEnv | undefined, request: EngineConnectionRequest,
 ): EngineConnectionResult {
@@ -116,9 +127,9 @@ export function engineConnection(
     if ((row?.contextId ?? null) !== request.expectedVersion) return { error: 'conflict' };
     // Member-authorized recovery. The selected installation store is the deletion boundary.
     if (request.kind === 'disconnect') {
-      return row && settings.deleteEncryptedCredentialRevision(key, row.revision) ? status() : { error: 'conflict' };
+      return row && disconnectCredential(db, settings, member.id, row.revision) ? status() : { error: 'conflict' };
     }
-    const installationId = installation(stores, env);
+    const installationId = engineInstallation(stores, env);
     if (!installationId) return { error: 'unavailable' };
     if (request.kind === 'prepare') return { prepared: { installationId, expectedRevision: row?.revision ?? null } };
     if (request.kind !== 'save' || request.prepared.installationId !== installationId) return { error: 'conflict' };
@@ -129,6 +140,7 @@ export function engineConnection(
     const saved = settings.replaceEncryptedCredentialRevisionInTransaction({
       key, expectedRevision: request.prepared.expectedRevision, contextId, revision, envelope,
     });
+    if (saved) setDisconnected(db, member.id, false);
     return saved ? status(saved) : { error: 'conflict' };
   });
 }

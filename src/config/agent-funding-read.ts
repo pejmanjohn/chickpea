@@ -44,7 +44,7 @@ export function replyFunding({ db }: Store, agentId: string): AgentFunding {
   const row = db.get(
     `SELECT a.credential_incarnation, a.creator_membership_id, a.agent_kind, a.revision,
             f.agent_id, f.credential_incarnation AS funding_incarnation,
-            f.engine_id, f.model_pin, f.owner_membership_id, f.agent_revision, f.created_at, f.updated_at
+            f.disconnected, f.engine_id, f.model_pin, f.owner_membership_id, f.agent_revision, f.created_at, f.updated_at
        FROM config_agent_funding f LEFT JOIN config_agents a ON a.id = f.agent_id WHERE f.agent_id = ?`,
     agentId,
   );
@@ -56,7 +56,7 @@ export function decodeFunding(row: Record<string, unknown>, comparison: string):
   // Replace only the fixed prototype pin. Terra ranks first in
   // the bundled Codex catalog among models listed for Free, Go, Plus and Pro.
   const modelPin = row.engine_id === 'codex' && row.model_pin === oldCodexPin ? 'openai/gpt-6.1-terra' : row.model_pin;
-  if (typeof row.credential_incarnation !== 'string' || !validAgentCredentialIncarnation(row.credential_incarnation) ||
+  if (row.disconnected != null || typeof row.credential_incarnation !== 'string' || !validAgentCredentialIncarnation(row.credential_incarnation) ||
       row.funding_incarnation !== row.credential_incarnation ||
       row.agent_kind !== 'user' || !knownEngine(row.engine_id) || !validPin(row.engine_id, modelPin) ||
       typeof row.owner_membership_id !== 'string' || !row.owner_membership_id.trim() ||

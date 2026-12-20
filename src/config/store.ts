@@ -770,6 +770,7 @@ export class ConfigStoreLogic {
       this.installAgentScheduleReferenceMigrations();
       // Existing installs already carry the extension marker. Their column
       // upgrades must run after the marker-guarded table creation path too.
+      addColumnIfMissing(this.db, 'config_agent_funding', 'disconnected', 'INTEGER');
       addColumnIfMissing(this.db, 'config_slack_public_context', 'content_version_ts', 'TEXT');
       addColumnIfMissing(this.db, 'config_slack_public_context', 'deleted', 'INTEGER');
       // Thread-record authorship: additive and nullable, so older code that

@@ -16,7 +16,7 @@
       "config_agent_channel_grants": 1,
       "config_agent_connection_bindings": 2,
       "config_agent_deletion_receipts": 1,
-      "config_agent_funding": 11,
+      "config_agent_funding": 12,
       "config_agent_model_roles": 1,
       "config_agent_recipe_creates": 1,
       "config_agent_schedule_references": 5,
@@ -1208,12 +1208,13 @@
           "owner_membership_id": "TEXT|1|null|0",
           "agent_revision": "INTEGER|1|null|0",
           "created_at": "INTEGER|1|null|0",
-          "updated_at": "INTEGER|1|null|0"
+          "updated_at": "INTEGER|1|null|0",
+          "disconnected": "INTEGER|0|null|0"
         },
         "indexes": {
           "sqlite_autoindex_config_agent_funding_1": "1|pk|0|agent_id"
         },
-        "sql": "CREATE TABLE config_agent_funding ( agent_id TEXT NOT NULL PRIMARY KEY REFERENCES config_agents(id) ON DELETE CASCADE, credential_incarnation TEXT NOT NULL, engine_id TEXT NOT NULL, model_pin TEXT NOT NULL, owner_membership_id TEXT NOT NULL, agent_revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL )",
+        "sql": "CREATE TABLE config_agent_funding ( agent_id TEXT NOT NULL PRIMARY KEY REFERENCES config_agents(id) ON DELETE CASCADE, credential_incarnation TEXT NOT NULL, engine_id TEXT NOT NULL, model_pin TEXT NOT NULL, owner_membership_id TEXT NOT NULL, agent_revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL , disconnected INTEGER)",
         "rows": {
           "[\"\\\"agent_scenario_researcher\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -1223,7 +1224,8 @@
             "owner_membership_id": "\"membership_scenario_owner\"",
             "agent_revision": "4",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "disconnected": "null"
           }
         }
       },
