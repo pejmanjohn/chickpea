@@ -264,7 +264,7 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
   });
 }
 
-test('early claim receives the sealed connection outside the stored dispatch', async t => {
+for (const renewal of ['same', 'changed', 'operator']) test('early claim receives the sealed connection outside the stored dispatch: ' + renewal, async t => {
   const { env, runtimePlan, context, stores, queued, actorMembershipId } = await fixture(t, true);
   const { turnJobs } = stores;
   const { authorizeEngineStart } = await import('../src/config/engine-authority.ts');
@@ -313,7 +313,12 @@ test('early claim receives the sealed connection outside the stored dispatch', a
       TAG_STATE: { getByName: () => ({
         async engineStart(request: typeof input) {
           checks++;
-          return { ok: true, value: authorizeEarlySource(stores, env, request) };
+          const value = authorizeEarlySource(stores, env, request);
+          if (checks === 2 && value && 'member' in value) {
+            if (renewal === 'operator') return { ok: true, value: value.early };
+            if (renewal === 'changed') value.member.contextId = crypto.randomUUID();
+          }
+          return { ok: true, value };
         },
       }) },
     },
@@ -322,8 +327,16 @@ test('early claim receives the sealed connection outside the stored dispatch', a
   const staged = { turnJobId, instanceId, submissionId: input.submissionId, runtimePlan,
     shadow: { reason: 'static_if_same_build', lastInputAt: now, renderMs: 1, digests: early.digests },
   } as Parameters<typeof stageAndStart>[1];
-  await stageAndStart(launch, staged, runtimePlan, body, true, async build => build, early);
-  launch.pendingStart?.finish();
+  const dispatch = stageAndStart(launch, staged, runtimePlan, body, true, async build => build, early);
+  try {
+    if (renewal !== 'same') {
+      await assert.rejects(dispatch, /Early engine authority unavailable/);
+      assert.equal(checks, 2);
+      assert.equal(claims.length, 0);
+      return;
+    }
+    await dispatch;
+  } finally { launch.pendingStart?.finish(); }
   assert.equal(checks, 2);
   assert.equal(claims.length, 1);
   assert.ok(JSON.stringify(claims).includes(sealed.envelope.ciphertext));

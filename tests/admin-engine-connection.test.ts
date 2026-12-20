@@ -251,3 +251,22 @@ test('an unbound Worker rejects a late member seal and honors its own selector r
   const own = { CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: dedicated.currentKeyId };
   assert.ok('status' in credentials.engineConnection(stores.config.db, stores, own, save));
 });
+
+test('intake seals with the dedicated slot from the request environment', async t => {
+  const { request, row, stores, ring } = await fixture(t);
+  const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
+  const dedicated = generateCredentialKeyring('engine_fixture');
+  await withCloudflareUserAgent(async () => {
+    const env = {
+      CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: ring.currentKeyId,
+      [workerCredentialKeySlot(ring.currentKeyId)]: ring.keys[ring.currentKeyId],
+      CHICKPEA_ENGINE_MEMBER_KEY_ID: dedicated.currentKeyId,
+      [workerCredentialKeySlot(dedicated.currentKeyId)]: dedicated.keys[dedicated.currentKeyId],
+      TAG_STATE: { getByName: () => ({ async engineConnection(input: credentials.EngineConnectionRequest) {
+        return { ok: true, value: credentials.engineConnection(stores.config.db, stores, env, input) };
+      } }) },
+    };
+    await request('POST', 200, connect, {}, env);
+    assert.ok(row()?.envelope.keyId === dedicated.currentKeyId);
+  });
+});
