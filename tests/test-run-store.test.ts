@@ -1,5 +1,6 @@
 import { AGENT, CREATOR, recipeAgent } from './helpers/agent-recipe-setup.ts';
-import { routeForEnrollment } from './fixtures/engine-binding.ts';
+import { routeForEnrollment, unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { configureEngineEnrollment } from '../src/config/installation-admission.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -860,19 +861,30 @@ test('a schedule preview takes a press as a next turn, though it takes no follow
 });
 
 test('the state store refuses preview admission, replay and model access after enrollment', async () => {
-  const installation = hostedInstallation('inst_preview_funding');
+  const installation = hostedInstallation('inst_preview_funding', { ENGINE: unusedEngineBinding });
   const { testRuns, config } = installation.stores;
   config.createAgent(recipeAgent());
   const request = { ...admission(installation, { agentId: AGENT }), newPracticeId: 'pv_first' };
   assert.equal(testRuns.admit(request, NOON).kind, 'admitted');
   const restore = routeForEnrollment(AGENT, CREATOR);
+  // A deployment that serves many installations takes engine funding only for an enrolled one.
+  const route = { agentId: AGENT, ownerMembershipId: CREATOR, engine: 'claude-code' as const };
+  const choice = { kind: 'engine' as const, engine: 'claude-code' as const, modelPin: 'anthropic/claude-sonnet-4-6' };
+  assert.deepEqual(await config.changeAgentFunding({
+    agentId: AGENT, actorMembershipId: CREATOR, expectedRevision: 1,
+    expectedComparison: (await config.getAgentFunding(AGENT, CREATOR)).comparison, choice,
+  }), { outcome: 'refused', reason: 'forbidden' });
+  configureEngineEnrollment(id => id === installation.installationId ? { routes: [route] } : undefined);
   try {
     assert.equal((await config.changeAgentFunding({
       agentId: AGENT, actorMembershipId: CREATOR, expectedRevision: 1,
       expectedComparison: (await config.getAgentFunding(AGENT, CREATOR)).comparison,
       choice: { kind: 'engine', engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-6' },
     })).outcome, 'written');
-  } finally { restore(); }
+  } finally {
+    restore();
+    configureEngineEnrollment(undefined);
+  }
   assert.equal(testRuns.bindModelAccess(request.instanceId, 'submission')?.runtimePlan, undefined);
   assert.equal(testRuns.replay(request, NOON), undefined);
   assert.throws(() => testRuns.admit(request, NOON), /not available/);
