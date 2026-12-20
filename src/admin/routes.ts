@@ -1,3 +1,4 @@
+import { CLAUDE_CONNECTION_PATH } from './route-paths.ts';
 import { agentEditor } from '../config/store.ts';
 import { planDependencies, planStatus, preparePlanConnection, pollPlanHandoff, completePlanHandoff, confirmPlanConnection, cancelPlanConnection, disconnectPlan, resolvePlanSession } from '../chatgpt-plan/connection.ts';
 import {
@@ -2182,6 +2183,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // surfaces are not found, before any store read. So are the website-login
   // routes the host's browser does not serve now (hostedWebsiteLoginRoute).
   app.use('*', async (c, next) => {
+    if (canonicalRoutePath(c.req.path) === CLAUDE_CONNECTION_PATH) {
+      c.header('Cache-Control', 'no-store');
+      if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation') return c.json({ error: 'not_found' }, 404);
+    }
     if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation' &&
         (standaloneOnlyRoute(c.req.method, c.req.path) ||
           (websiteLoginRoute(c.req.path) && !hostedWebsiteLoginRoute(c.req.method)))) return c.notFound();
@@ -3656,7 +3661,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           const provenance = validateMutationProvenance(c.req.raw, principal, {
             canonicalOrigin: origin,
             maxBodyBytes: isLargeUpload(c.req.path) ? MAX_SKILL_UPLOAD_BODY_BYTES : MAX_ADMIN_MUTATION_BODY_BYTES,
-            requireJson: c.req.method !== 'DELETE',
+            requireJson: c.req.method !== 'DELETE' || c.req.path === CLAUDE_CONNECTION_PATH,
           });
           if (!provenance.ok) {
             // The permission passed; a chat request its route never sees is recorded here.
@@ -5053,6 +5058,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     app.all(path, (c) => c.notFound());
   }
   app.use('/admin/*', adminGate);
+  app.all(CLAUDE_CONNECTION_PATH, async c =>
+    (await import('./engine-connection.ts')).claudeConnection(c, principalByContext.get(c)));
   app.use('/admin/api/*', (c, next) => {
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) return next();
     const slackInstallationMutation =
@@ -13912,7 +13919,7 @@ function permissionForAdminRequest(c: Context, _principal: AuthPrincipal): Permi
     ['/admin/slack-gateway/reconnect', '/admin/slack-gateway/refresh'].includes(c.req.path)
   ) return 'account.view';
   if (isAdminPageGet(c)) return permissionForAdminPage(c.req.path);
-  if (c.req.path === '/admin/logout') return 'account.view';
+  if (c.req.path === '/admin/logout' || c.req.path === CLAUDE_CONNECTION_PATH) return 'account.view';
   // The coding-agent client table is the same public material `/connect.md`
   // serves unauthenticated, so any signed-in person may read it to connect
   // their own client — it grants no configuration authority.

@@ -181,6 +181,7 @@ test('Admin, tools and exports cannot reach the outbound reveal even through dyn
     .filter(path => /^(admin|management)\/.*\.ts$|routes\.ts$|tools\.ts$|object-host\.ts$/.test(path))
     .map(path => 'src/' + path);
   const graph = reachable(roots, true);
+  assert.ok(graph.has('src/config/engine-credential.ts'));
   assert.equal(graph.get('src/config/engine-credential-outbound.ts'), undefined);
   assert.equal(reachable(workerEntries(), false).get('src/config/engine-credential.ts'), undefined);
 });
