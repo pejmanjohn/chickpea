@@ -469,11 +469,11 @@ export async function resolveAdmissionAssignment(input: {
       const snapshotKey = guestAgent ? slackGuestThreadKey(threadKey, guestAgent.id) : threadKey;
       const existingSnapshot = stores.snapshots.get(snapshotKey);
       void existingSnapshot.catch(() => undefined);
-      const { fundedAssignment } = await import('../slack/turn-funding.ts');
+      const { fundedAssignment, resolveFundedAssignment } = await import('../slack/turn-funding.ts');
       const funding = await store.getAgentFunding(routedAssignment.agentId);
       payer = turnPayer(platformEnv, routedAssignment.agentId, funding);
       const policyAssignment = funding.kind === 'engine'
-        ? fundedAssignment(routedAssignment, funding.modelPin)
+        ? await resolveFundedAssignment(routedAssignment, funding.modelPin, store, installation.runtimeContract)
         : await resolveModelPolicyForAssignment(
         routedAssignment, store, stores.settings, process.env, installation, platformEnv,
       );
@@ -541,7 +541,7 @@ export async function resolveAdmissionAssignment(input: {
         Date.now,
         existingSnapshot,
       );
-      const frozenAssignment = payer ? fundedAssignment({ ...snapshot, agent: routedAssignment.agent }, policyAssignment.model)
+      const frozenAssignment = payer ? fundedAssignment({ ...snapshot, agent: routedAssignment.agent }, policyAssignment.model, policyAssignment)
         : await withAdmittedModelCredential(snapshot, platformEnv, stores, admittedCredential);
       assignment = {
         ...frozenAssignment,

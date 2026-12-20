@@ -104,6 +104,7 @@ for (const scenario of cases) {
           const kind = call.op === 'exchange' ? call.request.command.kind : call.op;
           events.push(kind);
           if (call.op === 'claim') {
+            if (scenario.startsWith('long ')) assert.equal(call.request.command.turn.effort, 'high');
             assert.equal(call.attachBy, undefined);
             assert.equal(call.request.job.expiresAt, state.routines.getRun(occurrenceId)!.deadlineAt);
           }
@@ -182,6 +183,10 @@ for (const scenario of cases) {
       activateBundledModelCatalog();
       assert.equal(resolveActiveCatalogRoute(model, 'anthropic_api_key'), undefined);
       await installHostedPin(lane.stores.settings);
+    }
+    if (scenario.startsWith('long ')) {
+      const agent = await config.getAgent(AGENT);
+      await config.updateAgent(AGENT, { model, modelEffort: 'high' }, agent.revision, 'system');
     }
     if (!scenario.startsWith('archived') || !scenario.endsWith('ordinary')) await enroll(config, AGENT, model, engine);
     if (hosted) {

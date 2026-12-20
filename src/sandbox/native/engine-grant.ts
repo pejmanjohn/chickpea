@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { ENGINE_DAEMON_PROTOCOL, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 import { selected, specs } from './engine-spec.ts';
 import { catalogDigest } from './codex-outbound.ts';
 import { engineSandboxId, isOccurrenceRef } from './engine-config.ts';
@@ -42,6 +43,7 @@ export function launchGrant(
 ): EngineGrant | EngineLinkRefusal {
   const { turn, request: { job }, replaces, restore, restoredFileCheck } = call;
   if (!matchesRoute(turn, job) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
+  const { effort, maxOutputTokens } = call.request.command.turn;
   const digest = launchDigest(key, call);
   if (previous) {
     if (previous.report?.refusal) return 'no_grant';
@@ -58,8 +60,8 @@ export function launchGrant(
     launches: (previous?.launches ?? 0) + 1, spent: previous?.spent ?? 0, spentSeq: 0, permittedSeq: 0,
     placeholder: placeholder(turn),
     ...(specs[selected(turn)].fixedTools ? { catalog: {
-      digest: catalogDigest(call.request.command.turn.reads), effort: call.request.command.turn.effort ?? 'low',
-    } } : {}),
+      digest: catalogDigest(call.request.command.turn.reads), effort: effort ?? 'medium',
+    } } : effort ? { claude: { effort, maxOutputTokens: maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS } } : {}),
   };
 }
 
@@ -104,5 +106,6 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
   const binding = call.op === 'check' && grant.catalog && { model: grant.turn.apiModel, ...grant.catalog };
   return { allow: true, seq: grant.permittedSeq,
     ...(call.op === 'spend' && isOccurrenceRef(grant.turn.turnJobId) ? { occurrenceReport: 1 as const } : {}),
+    ...(call.op === 'check' && grant.claude ? { claude: grant.claude } : {}),
     ...(binding ? { binding } : {}) };
 }

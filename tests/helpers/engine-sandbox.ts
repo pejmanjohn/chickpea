@@ -41,6 +41,7 @@ interface Launch {
   frames(): { method: string; params: { effort?: string; baseInstructions: string; developerInstructions: string; input: { text: string }[] } }[];
   report(): {
     pid: number;
+    effort?: string;
     argv: string[];
     refreshed?: string[];
     resume?: { path: string; lines: { message: { role: string; content: unknown } }[] };

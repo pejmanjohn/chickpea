@@ -108,9 +108,16 @@ test('one claim binds the isolated catalog and releases text after the permit', 
   gate.resolve(1);
   assert.equal(await run.result, 'OK');
   assert.deepEqual(f.events, ['permit', 'OK']);
-  assert.deepEqual(f.frames()[3].params, { threadId: 'thread', effort: 'low', input: [{ type: 'text', text: 'input' }] });
+  assert.deepEqual(f.frames()[3].params, { threadId: 'thread', effort: 'medium', input: [{ type: 'text', text: 'input' }] });
   await run.erase();
   assert.ok(!existsSync(f.home));
+  for (const effort of ['low', 'medium', 'high', 'xhigh'] as const) {
+    using next = fixture();
+    const run = (await codexDriver.prepare(next.launch)).claim({ ...next.turn, effort });
+    assert.equal(await run.result, 'OK');
+    assert.equal(next.frames()[3].params.effort, effort);
+    await run.erase();
+  }
 });
 
 for (const mode of ['tool', 'double']) test('one continuation permit for ' + mode, async () => {

@@ -7,7 +7,7 @@ export interface Submission {
   instructions: string;
   tools: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[];
   user: string;
-  signals: { harness: string; model: string; effort: string | null; streamAnswer?: true };
+  signals: { harness: string; model: string; effort: import('../config/model-effort.ts').ModelEffort | null; maxOutputTokens?: number; streamAnswer?: true };
 }
 
 // JSON object key order is immaterial. Array order (including tool order) is part of the contract.
@@ -64,10 +64,10 @@ export function parseSubmissionShadow(value: unknown): SubmissionShadow {
 }
 
 export function commandDigests(job: LinkRequest['job'], command: Extract<LinkRequest['command'], { kind: 'start' }>) {
-  const { instructions, message, reads, effort } = command.turn;
+  const { instructions, message, reads, effort, maxOutputTokens } = command.turn;
   return submissionDigests({
     instructions, tools: reads, user: message,
-    signals: { harness: job.harness, model: job.model, effort: effort ?? null, ...(command.streamAnswer ? { streamAnswer: true } : {}) },
+    signals: { harness: job.harness, model: job.model, effort: effort ?? null, ...(maxOutputTokens ? { maxOutputTokens } : {}), ...(command.streamAnswer ? { streamAnswer: true } : {}) },
   });
 }
 

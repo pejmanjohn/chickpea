@@ -9,6 +9,7 @@ import { scheduledAssignment } from '../src/routines/engine-dispatch.ts';
 import { GITHUB_SETTING_KEYS } from '../src/config/github-app.ts';
 import { SANDBOX_SETTING_KEYS } from '../src/config/sandbox-settings.ts';
 import { enroll, unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { fundedAssignment } from '../src/slack/turn-funding.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import { withEnv } from './helpers/env.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
@@ -163,6 +164,21 @@ test('an engine route freezes the engine model, resolves no provider key and lea
   });
 });
 
+test('an unpinned subscription uses the newly admitted effort even with a stale thread snapshot', async () => {
+  await withRunPlanLane(async lane => {
+    const fixture = SLACK_FIXTURES.find(({ agentId }) => agentId === UNREADY_AGENT)!;
+    const base = await lane.assignment(fixture.agentId, fixture.place);
+    const { model: _, modelEffort, ...agent } = base.agent;
+    const model = 'anthropic/claude-sonnet-4-6';
+    const old = { ...base, agent, model, effort: 'low' as const };
+    const next = fundedAssignment(old, model, { model, effort: 'high' });
+    assert.equal(next.effort, 'high');
+    assert.equal(fundedAssignment(next, model).effort, 'high');
+    assert.equal(fundedAssignment(old, model, { model }).effort, undefined);
+    assert.equal(fundedAssignment(old, model, { model: 'other', effort: 'high' }).effort, undefined);
+  });
+});
+
 test('a funded plan keeps the workspace image role and teammate asks available on the ordinary control', async () => {
   await withRunPlanLane(async lane => {
     const env = ENGINE_LANE;
@@ -225,7 +241,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       });
       const turn = lane.turn(fixture);
       const options = {
-        turn, assignment: { ...assignment, agent: { ...assignment.agent, repositories: [grant] } },
+        turn, assignment: { ...assignment, agent: { ...assignment.agent, model: pin, modelEffort: 'high' as const, repositories: [grant] } },
         platformEnv: env, configStore: config, settingsStore: safeSettings, memoryEpoch: Promise.resolve(1), resolveRunPlan,
       };
       const freeze = (overrides: Partial<Parameters<typeof freezeRuntimePlanForTurn>[0]> = {}) =>
@@ -237,6 +253,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
           await settings.setSetting(GITHUB_SETTING_KEYS.privateKey, 'offline');
           const first = await freeze();
           const plan = first.decision.runtimePlan;
+          assert.equal(plan.effort, 'high');
           assert.deepEqual(plan.codingWorkspace, { available: true });
           assert.equal(plan.modelCredential, undefined);
           assert.deepEqual(plan.runtimeModelRoute, { source: 'native_engine', engine });
@@ -250,7 +267,17 @@ for (const engine of ['claude-code', 'codex'] as const) {
             const result = await freeze({ assignment: { ...assignment, agent: { ...assignment.agent, repositories } } });
             assert.equal(result.decision.runtimePlan.codingWorkspace, undefined);
           }
-          const scheduled = scheduledAssignment(env, options.assignment, ALICE, funding);
+          const scheduled = await scheduledAssignment(env, options.assignment, ALICE, funding, config);
+          assert.equal(scheduled.assignment.effort, 'high');
+          const { model, modelEffort, ...unpinned } = options.assignment.agent;
+          const inherited = { ...options.assignment, agent: unpinned, runtimeContract: 'chickpea-v1' as const };
+          const workspace = { workspaceId: WORKSPACE, modelId: pin, effort: 'low' as const, revision: 1,
+            provenance: 'admin_selected' as const, createdAt: 1, updatedAt: 1 };
+          const inherit = (modelId: string) => scheduledAssignment(env, inherited, ALICE, funding, {
+            getWorkspaceInstallation: async () => undefined, getWorkspaceModelDefault: async () => ({ ...workspace, modelId }),
+          });
+          assert.equal((await inherit(pin)).assignment.effort, 'low');
+          assert.equal((await inherit('other')).assignment.effort, undefined);
           const parts = await resolveRunPlan({ ...scheduled.engine, assignment: scheduled.assignment,
             workspaceId: WORKSPACE, model: pin, connections: { admitted: [] }, env, settings, roles: config });
           assert.equal(parts.codingWorkspace, undefined);

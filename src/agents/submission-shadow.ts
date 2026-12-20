@@ -26,7 +26,7 @@ export function shadowSubmission(
         weekday: 'short', year: 'numeric', month: 'short', day: 'numeric',
       }),
     };
-    const input = { ...facts, tools: mountedDeclarations(facts) };
+    const input = { ...facts, env, tools: mountedDeclarations(facts) };
     const reason = classifySubmission(input);
     const body = render(input);
     if (hostAnswerRelease(env, envelope.message.body, plan.conversation.channelId)) body.signals.streamAnswer = true;

@@ -54,6 +54,7 @@ export interface SlackHarnessLink {
 type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix' | 'refresh';
 
 export interface SlackSubmission {
+  settings?: Pick<Extract<Command, { kind: 'start' }>['turn'], 'effort' | 'maxOutputTokens'>;
   prompt?(messages: Message[]): ReturnType<typeof slackHarnessPrompt>;
   shadow?: unknown;
   hostRelease?(): AnswerReleaseSetting | false;
@@ -331,7 +332,7 @@ export class SlackHarnessTurn {
       Promise.resolve().then(() => bindings ?? bindTools(messages, this.submission)),
     ]);
     session.bindings = projected;
-    return { kind: 'start', turn: { ...prompt, reads: projected.reads, exactReadHistory: true } };
+    return { kind: 'start', turn: { ...prompt, ...this.submission.settings, reads: projected.reads, exactReadHistory: true } };
   }
 
   get pictureReceiver() {
@@ -456,7 +457,7 @@ export class SlackHarnessTurn {
     await this.authorize(this.session, signal, 'start');
     const omitted = session.completed.length - completed.length;
     const notice = omitted ? `\n\n${omitted} earlier tool calls omitted. Do not repeat completed actions.` : '';
-    return { kind: 'start', turn: { instructions: getCurrentSystemPrompt(messages), message: (session.replacementMessage ?? session.prompt) + notice,
+    return { kind: 'start', turn: { ...this.submission.settings, instructions: getCurrentSystemPrompt(messages), message: (session.replacementMessage ?? session.prompt) + notice,
       reads: bindings.reads, exactReadHistory: true } };
   }
 

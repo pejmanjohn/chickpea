@@ -6,16 +6,17 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import { agentObjectBindingName } from '../slack/bounded-agent-observation.ts';
-import { fundedAssignment } from '../slack/turn-funding.ts';
+import { fundedAssignment, resolveFundedAssignment } from '../slack/turn-funding.ts';
 import type { PrepareRoutineAgentDispatchInput } from './types.ts';
 
-export function scheduledAssignment(
+export async function scheduledAssignment(
   env: PlatformEnv | undefined, assignment: ResolvedAssignment, actor: string, funding: AgentFunding,
+  config: Parameters<typeof resolveFundedAssignment>[2],
 ) {
   const engine = engineRunPlanOptions(env, assignment.agentId, funding, actor);
   if (funding.kind !== 'engine') throw new Error('Engine funding unavailable.');
   return {
-    assignment: fundedAssignment(assignment, funding.modelPin),
+    assignment: await resolveFundedAssignment(assignment, funding.modelPin, config),
     engine: {
       ...engine,
       decideCodingWorkspace: async () => ({ capability: 'unavailable' as const, unavailableFallback: false }),
@@ -26,7 +27,8 @@ export function scheduledAssignment(
 /** Delivery checks live access but cannot move a dispatched run onto a new payer. */
 export function frozenAssignment(assignment: ResolvedAssignment, initialData: unknown) {
   const { runtimePlan } = parseRoutineExecutionInitialData(initialData);
-  return fundedAssignment(assignment, runtimePlan.model);
+  const { effort, ...current } = fundedAssignment(assignment, runtimePlan.model);
+  return { ...current, ...(runtimePlan.effort ? { effort: runtimePlan.effort } : {}) };
 }
 
 export async function prepareEngineDispatch(env: PlatformEnv, input: PrepareRoutineAgentDispatchInput) {

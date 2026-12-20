@@ -6,7 +6,7 @@ import { occurrenceId } from '../src/sandbox/native/engine-config.ts';
 import type { EngineLinkCall, EngineReport } from '../src/sandbox/native/engine-contract.ts';
 import { occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
-import { binding, body, endpoint, headers } from './fixtures/codex/request.ts';
+import { binding, defaultBody as body, endpoint, headers } from './fixtures/codex/request.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
 
 const messages = JSON.parse(readFileSync(new URL('./fixtures/claude-code/h0-messages-request.json', import.meta.url), 'utf8'));

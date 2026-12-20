@@ -14,9 +14,20 @@ export async function jobFunding(env: PlatformEnv | undefined, { agentId }: Reso
   return store.getAgentFunding(agentId);
 }
 
-export function fundedAssignment(assignment: ResolvedAssignment, model: string) {
-  const { modelCredential, ...rest } = assignment;
-  return { ...rest, model, modelAttribution: { source: 'pinned' as const, providerId: model.split('/')[0]! } };
+export async function resolveFundedAssignment(assignment: ResolvedAssignment, model: string,
+  store: Pick<ConfigStore, 'getWorkspaceInstallation' | 'getWorkspaceModelDefault'>, contract = assignment.runtimeContract) {
+  if (assignment.agent.model) return fundedAssignment(assignment, model);
+  const runtime = contract ?? (await store.getWorkspaceInstallation(assignment.workspaceId))?.runtimeContract;
+  const workspace = runtime === 'chickpea-v1' ? await store.getWorkspaceModelDefault(assignment.workspaceId) : undefined;
+  return fundedAssignment(assignment, model, workspace?.modelId ? { ...workspace, model: workspace.modelId } : {});
+}
+
+export function fundedAssignment(assignment: ResolvedAssignment, model: string,
+  inherited: Pick<ResolvedAssignment, 'model' | 'effort'> = assignment) {
+  const { modelCredential, effort: previous, ...rest } = assignment;
+  const pair = assignment.agent.model ? { model: assignment.agent.model, effort: assignment.agent.modelEffort } : inherited;
+  const effort = pair.model === model ? pair.effort : undefined;
+  return { ...rest, model, ...(effort ? { effort } : {}), modelAttribution: { source: 'pinned' as const, providerId: model.split('/')[0]! } };
 }
 
 // The routed group can address an approval just as it can a stop command.

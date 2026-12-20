@@ -146,7 +146,8 @@ for await (const line of lines) {
       response = { model: request.model };
       break;
     case 'apply_flag_settings':
-      report.systemPrompt = agents[request.settings.agent].prompt;
+      if (request.settings.effortLevel) report.effort = request.settings.effortLevel;
+      if (request.settings.agent) report.systemPrompt = agents[request.settings.agent].prompt;
       break;
     case 'mcp_set_servers':
       await attach(request.servers);

@@ -11,6 +11,7 @@ import { MAX_TURN_LAUNCHES, type EngineReport } from '../sandbox/native/engine-c
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { engineHost, EngineLinkRefused, MainTiming, type EngineHost } from '../sandbox/native/engine-host.ts';
 import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
+import { engineSettings } from './engine-settings.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 import { FILE_DELIVERY_PENDING_TOOLS } from '../slack/file-delivery-completion.ts';
 import { hostAnswerRelease } from '../slack/presentation-tool-policy.ts';
@@ -138,7 +139,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   let stopped = false;
   const onStop = () => { stopped = true; };
   const harness = new SlackHarnessTurn({
-    turnJobId,
+    turnJobId, settings: engineSettings(plan, engine, input.env),
     // A legacy or size-limited stage has no prediction. Still count its first start.
     shadow: input.early ? { renderMs: 0, reason: 'static', ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
       ...input.early } : input.shadow ?? null,

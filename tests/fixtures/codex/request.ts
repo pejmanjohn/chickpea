@@ -36,4 +36,7 @@ const body = {
     'x-codex-turn-metadata': JSON.stringify(meta), session_id: session, thread_id: session, turn_id: turn, root_turn_id: turn,
   },
 };
+export const defaultBody = { ...body, reasoning: { effort: 'medium' },
+  client_metadata: { ...body.client_metadata, 'x-codex-turn-metadata': JSON.stringify({ ...meta, reasoning_effort: 'medium' }) },
+};
 export { base, endpoint, placeholder, binding, headers, body, model, effort, meta, session, turn, install, tool, inputSchema, message };

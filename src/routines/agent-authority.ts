@@ -38,7 +38,7 @@ export class RoutineAuthorityError extends Error {
 }
 
 export interface ResolvedRoutineAuthority {
-  engine?: ReturnType<typeof import('./engine-dispatch.ts').scheduledAssignment>['engine'];
+  engine?: Awaited<ReturnType<typeof import('./engine-dispatch.ts').scheduledAssignment>>['engine'];
   reference: AgentScheduleReference;
   agent: CustomAgentConfig;
   /** The Agent's Channel grants in the schedule's workspace, which decide who may DM it. */
@@ -440,7 +440,7 @@ export async function resolveRoutineAgentAuthority(
     const funding = await config.getAgentFunding(agent.id);
     selection = funding.kind === 'ordinary'
       ? { assignment: await resolveModelPolicyForAssignment(base, config, settings, process.env, undefined, env) }
-      : (await import('./engine-dispatch.ts')).scheduledAssignment(env, base, reference.runsAsMembershipId, funding);
+      : await (await import('./engine-dispatch.ts')).scheduledAssignment(env, base, reference.runsAsMembershipId, funding, config);
   }
   return { reference, agent, agentGrants, ...selection, actorSlackUserId, actorRole, actorUserId,
     effectiveConnections: effectiveConnections.filter(({ account }) => reference.requiredConnectionAccountIds.includes(account.id)) };

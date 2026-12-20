@@ -513,7 +513,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       if (!input.restore?.length) await permit();
       await verify();
       timing?.start('cli', 'input_released')();
-      await request('turn/start', { threadId, input: [{ type: 'text', text: message }], effort: input.effort ?? 'low' });
+      await request('turn/start', { threadId, input: [{ type: 'text', text: message }], effort: input.effort ?? 'medium' });
       const result = await Promise.race([answer.promise, failed.promise]);
       live();
       return result;

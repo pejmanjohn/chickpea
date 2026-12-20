@@ -437,6 +437,19 @@ test('a memory replacement preserves earlier calls through a fourth launch', asy
   assert.deepEqual(seen.sent, Array(4).fill(['start', 'result', 'permit', 'stop', 'erase']).flat());
 });
 
+test('Claude uses the frozen effort or Flue default and the catalog output budget', async () => {
+  for (const effort of [undefined, 'low', 'medium', 'high', 'xhigh', 'max'] as const) {
+    const staged = plan(effort ? { effort } : {});
+    const { host, starts } = fakeHost([{ kind: 'answer', text: 'done' }]);
+    const turn = open({ authority: authority({}, staged).authority, host, plan: staged });
+    await turn.harness.step([mounted(READ), request('Order?')], signal);
+    const launch = starts[0]!.turn;
+    assert.equal(launch.effort, effort === 'xhigh' ? 'high' : effort ?? 'medium');
+    assert.equal(launch.maxOutputTokens, 128_000);
+    await turn.close();
+  }
+});
+
 test('the file check starts after erase with the mounted tools and the completed write', async () => {
   const { host, seen, starts, restores } = fakeHost([
     { kind: 'read', seq: 2, name: 'write', args: {}, callId: 'file' },
@@ -466,6 +479,7 @@ test('the file check starts after erase with the mounted tools and the completed
   await turn.close();
   assert.deepEqual(seen.sent, ['start', 'result', 'permit', 'erase', 'start', 'erase']);
   assert.deepEqual(starts[1]!.turn.reads.map(({ name }) => name), ['write', 'glob', READ]);
+  assert.equal(starts[1]!.turn.effort, 'medium');
   assert.equal(starts[1]!.turn.message, starts[0]!.turn.message);
   assert.deepEqual(restores, [[{ name: 'write', callId: 'file', args: {}, output: 'Written.' }]]);
 });

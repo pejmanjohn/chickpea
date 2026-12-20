@@ -105,7 +105,7 @@ const message = (role: string, ...content: unknown[]) => ({ role, content });
 const nested = (depth: number) => Array.from({ length: depth - 1 }).reduce<unknown[]>((inner) => [inner], []);
 
 function setup(t: TestContext, options: {
-  permits?: number; model?: string; reportAllowed?: boolean; env?: Record<string, unknown>;
+  claude?: { effort: string; maxOutputTokens: number }; permits?: number; model?: string; reportAllowed?: boolean; env?: Record<string, unknown>;
   upstream?: (signal: AbortSignal | null | undefined) => Response | Promise<Response>;
 } = {}) {
   const output = captureConsole(t);
@@ -123,7 +123,7 @@ function setup(t: TestContext, options: {
         spent += 1;
       }
       if (call.op === 'report' && options.reportAllowed === false) return { allow: false };
-      return { allow: true, seq: SEQ };
+      return { allow: true, seq: SEQ, ...(call.op === 'check' && options.claude ? { claude: options.claude } : {}) };
     },
   };
   const env = {
@@ -248,7 +248,8 @@ test('the captured request goes upstream rebuilt: a constant URL, the CLI\'s own
   for (const name of TRANSPORT_HEADERS) delete expected[name];
   assert.deepEqual(sent.headers, expected, 'every header the CLI sent that means anything upstream, and nothing else');
   assert.equal(sent.body, JSON.stringify(H0.body), 'the captured body is unchanged byte for byte');
-  assert.equal(H0.body.max_tokens, ENGINE_MAX_OUTPUT_TOKENS, 'the cap is what the pinned CLI asks for');
+  assert.equal(ENGINE_MAX_OUTPUT_TOKENS, 128_000);
+  assert.equal(H0.body.max_tokens, 32_000, 'the original capture stays intact');
   assert.equal(tokenReads(), 1);
 
   assert.equal(response.status, 200);
@@ -358,6 +359,22 @@ test('a header outside the allowlist is dropped, and a beta flag or API version 
     [...unknown.map(() => refusalLine('header_beta')), refusalLine('header_version')], 'a fixed word, and never the flag or the version');
 });
 
+test('Claude checks the effective effort before spend and applies the launch output budget', async t => {
+  const f = setup(t, { claude: { effort: 'xhigh', maxOutputTokens: 96_000 }, permits: 2 });
+  const request = (patch: object) => h0Request({ body: JSON.stringify({ ...H0.body, max_tokens: 128_000, ...patch }) });
+  const marker = (effort: string) => ({ role: 'system', content: [], output_config: { effort } });
+  for (const bad of [{}, { output_config: {} }, { output_config: { effort: 'xhigh' }, messages: [marker('low')] }]) {
+    await f.denied(request(bad));
+  }
+  assert.equal(f.tokenReads(), 0);
+  assert.deepEqual(f.calls.map(c => c.op), ['check', 'check', 'check']);
+  for (const ok of [{ output_config: { effort: 'xhigh' } },
+    { output_config: { effort: 'low' }, messages: [marker('high'), marker('xhigh')] }]) {
+    assert.equal((await f.send(request(ok))).response.status, 200);
+    assert.equal(JSON.parse(f.forwarded.at(-1)!.body).max_tokens, 96_000);
+  }
+});
+
 test('the body sent is the parsed body serialized again, so a repeated key cannot split the checked model from the sent one', async (t) => {
   const { send, denied, forwarded, calls } = setup(t, { permits: 2 });
   await send(h0Request({
@@ -371,8 +388,8 @@ test('the body sent is the parsed body serialized again, so a repeated key canno
   }), 'the model the API would read is not the grant\'s');
   assert.equal(forwarded.length, 1);
 
-  await send(h0Request({ body: JSON.stringify({ ...H0.body, max_tokens: 64_000 }) }));
-  assert.deepEqual(JSON.parse(forwarded[1]!.body), { ...H0.body, max_tokens: ENGINE_MAX_OUTPUT_TOKENS }, 'a larger output cap is cut');
+  await send(h0Request({ body: JSON.stringify({ ...H0.body, max_tokens: 129_000 }) }));
+  assert.deepEqual(JSON.parse(forwarded[1]!.body), { ...H0.body, max_tokens: 128_000 }, 'a larger output cap is cut');
 });
 
 test('a body the checks do not cover is refused before a permit is spent or anything is sent, and its log line names the check', async (t) => {

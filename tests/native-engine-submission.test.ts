@@ -174,7 +174,7 @@ test('first native submission against independent Flue messages and the harness 
             const reason = (overrides: Partial<CompileRuntimePlanV2Input>) =>
               shadowSubmission(compileRuntimePlanV2({ ...input, ...overrides }), held, {}, now).reason;
             const codex = compileRuntimePlanV2({
-              ...input, assignment: { ...input.assignment, model: 'openai/gpt-5.5' },
+              ...input, assignment: { ...input.assignment, model: 'openai/gpt-5.5', effort: 'max' },
               runtimeModel: 'codex/gpt-5.5', runtimeModelRoute: { source: 'native_engine', engine: 'codex' },
             });
             const projected = renderSubmission({
@@ -185,7 +185,7 @@ test('first native submission against independent Flue messages and the harness 
             });
             assert.deepEqual(projected.tools.map(t => t.name),
               ['cp_0_exec_command', 'cp_1_shell_command', 'cp_2_mcp__foo', 'cp_3_message_user', 'cp_4_cp_read', 'read']);
-            assert.equal(projected.signals.effort, null);
+            assert.equal(projected.signals.effort, 'xhigh');
             const personal = parts.connections.find(({ account }) => account.policy.kind === 'api')!;
             assert.equal(reason({ effectiveConnections: [{ ...personal, scope: 'personal' }] }), 'static');
             assert.equal(reason({ connectionAuthorizations: parts.connectionAuthorizations! }), 'static');
@@ -202,6 +202,7 @@ test('first native submission against independent Flue messages and the harness 
           }
           const before = records.length;
           const harness = new SlackHarnessTurn({
+            settings: engine === 'codex' ? { effort: 'medium' } : { effort: 'medium', maxOutputTokens: 128_000 },
             shadow, turnJobId: name, tools: 'mounted', reserved: specs[engine].reserved, authorize: async () => true,
             open: () => ({
               firstPermit: true,

@@ -5,6 +5,7 @@ import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import type { PracticeJob, PracticeRoute } from '../../state/native-practice-port.ts';
 
 const positive = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
+export const ENGINE_MAX_OUTPUT_TOKENS = 128_000;
 export const MAX_LINK_RESULT_LENGTH = 32_000;
 export const MAX_ENGINE_MESSAGES_BYTES = 10 * 1024 * 1024 + 256 * 1024;
 export const MAX_CODEX_TEXT_BYTES = 3 * 1024 * 1024;
@@ -25,6 +26,7 @@ const identity = v.strictObject({
 const reads = v.array(v.strictObject({ name, description: v.string(), inputSchema: v.record(v.string(), v.unknown()) }));
 const projection = v.strictObject({
   instructions: v.string(), message: v.string(), effort: v.exactOptional(v.picklist(MODEL_EFFORTS)),
+  maxOutputTokens: v.exactOptional(v.pipe(positive, v.maxValue(ENGINE_MAX_OUTPUT_TOKENS))),
   exactReadHistory: v.exactOptional(v.literal(true)), reads,
 });
 const commands = [

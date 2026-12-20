@@ -18,6 +18,17 @@ const poll = { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 2000, request
 
 const accepts = (schema: v.GenericSchema, value: unknown) => v.safeParse(schema, value).success;
 
+test('a new Claude start needs a reader that understands its output bound, legacy starts still parse', () => {
+  const old = v.strictObject({ instructions: v.string(), message: v.string(), reads: v.array(v.unknown()), effort: v.optional(v.string()) });
+  const turn = { ...startCommand.turn, effort: 'high', maxOutputTokens: 128_000 };
+  assert.ok(accepts(linkRequest, start.request));
+  assert.ok(accepts(old, startCommand.turn));
+  assert.ok(!accepts(old, turn));
+  const request = { job, command: { ...startCommand, turn } };
+  assert.ok(accepts(linkRequest, request));
+  assert.ok(!accepts(linkRequest, { ...request, command: { ...request.command, turn: { ...turn, maxOutputTokens: 128_001 } } }));
+});
+
 test('mixed daemon versions cannot prepare, claim or accept replies in either direction', () => {
   const old = v.object({ v: v.literal(5) });
   for (const message of [prepare, start, poll]) {

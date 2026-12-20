@@ -6,6 +6,7 @@ import { requireConnectorDetails } from '../connections/catalog/index.ts';
 import { createAttachFileToConnectionTool, ATTACH_FILE_TO_CONNECTION_TOOL_NAME } from '../connections/file-upload-tool.ts';
 import { createManagedConnectionTools, MANAGED_CONNECTION_RESULT_INSTRUCTION, managedResourceHandleInstruction } from '../connections/managed-tools.ts';
 import { connectionChoiceInstructions, personalAuthorizationInstruction, personalAuthorizationTool } from '../connections/slack-authorization.ts';
+import { engineSettings } from './engine-settings.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { messagePrincipal } from '../slack/run-principal.ts';
@@ -39,6 +40,7 @@ import type { ShadowReason, Submission } from './submission-digest.ts';
 
 type Delivery = Extract<FlueDispatchEnvelopeV1, { schemaVersion: 2 }>['message'];
 export interface RenderFacts {
+  env?: import('../config/state-backend.ts').PlatformEnv | undefined;
   plan: RuntimePlanV2;
   agent: TurnEnvelopeAgentV1 | null | undefined;
   delivery: Delivery;
@@ -262,7 +264,7 @@ export function renderSubmission(input: RenderInputs): Submission {
     tools: tools.map((tool, index) => /^[A-Za-z0-9_-]{1,64}$/.test(tool.name) && !specs[route.engine].reserved.test(tool.name)
       ? tool : { ...tool, name: ('cp_' + index + '_' + tool.name.replace(/[^A-Za-z0-9_-]/g, '_')).slice(0, 64) }),
     // Compare the start command. The driver default belongs to the wire test.
-    signals: { harness: route.engine, model: plan.model, effort: null },
+    signals: { harness: route.engine, model: plan.model, ...engineSettings(plan, route.engine, input.env) },
   };
 }
 

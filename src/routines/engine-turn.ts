@@ -3,6 +3,7 @@ import { getCurrentSystemPrompt, type Message } from '@earendil-works/pi-ai';
 import { FlueError, type DeliveredMessage } from '@flue/runtime';
 
 import { engineAccess } from '../agents/engine-route.ts';
+import { engineSettings } from '../agents/engine-settings.ts';
 import type { EngineTurn } from '../agents/engine-turn.ts';
 import { assertRuntimePlanInstallation } from '../agents/runtime-plan.ts';
 import { parseRoutineExecutionInitialData, type RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
@@ -89,7 +90,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   let verified = false;
   let terminal: Promise<void> | undefined;
   const harness = new SlackHarnessTurn({
-    turnJobId, tools: 'mounted', reserved: spec.reserved,
+    turnJobId, settings: engineSettings(plan, target.engine, env), tools: 'mounted', reserved: spec.reserved,
     prompt: messages => verified ? scheduledPrompt(message, repair, messages) : refuse(),
     cleanup: {
       terminal: (calls, fileCheck) => fileCheck || !calls.some(call => FILE_DELIVERY_PENDING_TOOLS.has(call.name)),

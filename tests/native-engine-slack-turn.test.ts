@@ -1337,7 +1337,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const thread = frames.find(frame => frame.method === 'thread/start')!.params;
             assert.ok(thread.baseInstructions.length > 0);
             assert.equal(thread.developerInstructions, '');
-            assert.equal(frames.find(frame => frame.method === 'turn/start')!.params.effort, 'low');
+            assert.equal(frames.find(frame => frame.method === 'turn/start')!.params.effort, 'medium');
             assert.equal(turn.shadows[0]?.match.signals, true);
             assert.ok(frames.find(frame => frame.method === 'turn/start')!.params.input[0]!.text.includes(text));
             assert.deepEqual(turn.reads, mode === 'tool' ? [MCP_TOOLS.read] : []);
@@ -1795,6 +1795,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             }
             const seen = standIn.seen;
             try {
+              const config = lane.stores.config;
+              const agent = await config.getAgent(AGENT);
+              await config.updateAgent(AGENT, { model: engine === 'codex' ? 'openai/gpt-6.1-terra' : AGENT_MODEL,
+                modelEffort: 'high' }, agent.revision, 'system');
               seen.worker = true;
               let thread: string | undefined;
               let instance: string | undefined;
@@ -1849,6 +1853,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 assert.equal(turn.reports.length, 1);
                 assert.equal(turn.reads.length, 0);
                 assert.equal(turn.launches.length, 1);
+                const launch = turn.launches[0]!;
+                assert.equal(engine === 'codex' ? launch.frames().find(frame => frame.method === 'turn/start')!.params.effort
+                  : launch.report().effort, 'high');
                 assert.equal(seen.starts, order === 'older' || order === 'missing' ? 2 : Number(early));
                 assert.equal(seen.consumers.size, Number(early));
                 assert.equal(turn.link.filter(k => k === 'erase').length, 1);
@@ -1859,6 +1866,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             } finally {
               seen.early = '';
               seen.worker = false;
+              const agent = await lane.stores.config.getAgent(AGENT);
+              await lane.stores.config.updateAgent(AGENT, { model: AGENT_MODEL, modelEffort: null }, agent.revision, 'system');
               setVariable(true);
               await enroll(lane.stores.config, AGENT, AGENT_MODEL);
             }

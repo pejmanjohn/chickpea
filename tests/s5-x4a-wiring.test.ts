@@ -11,7 +11,7 @@ import { engineHost } from '../src/sandbox/native/engine-host.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
-import { base, binding, body, endpoint, headers } from './fixtures/codex/request.ts';
+import { base, binding, body as captured, endpoint, headers, defaultBody as body } from './fixtures/codex/request.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 
 const owner = 'a'.repeat(64);
@@ -146,6 +146,30 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.deepEqual(sent, [1, 2]);
     assert.deepEqual(reads, isCodex ? [0, 1, 2] : []);
     assert.doesNotMatch(readFileSync(log, 'utf8'), /fixture-token|fixture-account/);
+  });
+
+  test(engine + ' binds the effective effort and refuses a mismatched request before spending', async t => {
+    const f = setup(t);
+    f.container.state.holdTools = true;
+    const settings = isCodex ? {} : { effort: 'xhigh' as const, maxOutputTokens: 128_000 };
+    const start = { ...command, turn: { ...command.turn, ...settings } };
+    assert.ok((await f.claimAndPermit({ op: 'claim', turn: ref, request: { job: job(), command: start } })).ok);
+    const placeholder = f.grant()!.placeholder;
+    const check = await f.egress({ op: 'check', placeholder });
+    assert.ok(check.allow);
+    assert.equal((isCodex ? check.binding : check.claude)?.effort, isCodex ? 'medium' : 'xhigh');
+    let sent = false;
+    const send = engineOutbound({ now: Date.now, async fetch() { sent = true; return new Response(); } });
+    const mismatch = isCodex ? new Request(responses(placeholder), { body: JSON.stringify(captured) }) : anthropic(placeholder);
+    const response = await send(mismatch, {
+      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
+      CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' }),
+      NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture-token',
+    }, { containerId: owner, engine });
+    assert.equal(response.status, 520);
+    assert.equal(sent, false);
+    assert.equal(f.grant()!.spent, 0);
   });
 
   test(engine + ' keeps cumulative limits through Stop, erase, restore and alarm cleanup', async t => {

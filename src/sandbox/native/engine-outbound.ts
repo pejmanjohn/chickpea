@@ -6,7 +6,7 @@ import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.t
 import type { EngineId } from './engine-driver.ts';
 import { codexAuth } from './codex-auth.ts';
 import { codexEndpoint, codexPathLabel, decideCodexEgress, codexUsageScanner, type CodexDecision } from './codex-outbound.ts';
-import { ENGINE_IMAGE_TYPES, MAX_ENGINE_MESSAGES_BYTES } from './practice-worker.ts';
+import { ENGINE_IMAGE_TYPES, ENGINE_MAX_OUTPUT_TOKENS, MAX_ENGINE_MESSAGES_BYTES } from './practice-worker.ts';
 import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
 
 /**
@@ -22,8 +22,8 @@ const MODEL_HOST = 'api.anthropic.com';
 /** Interception matches a hostname on any scheme, port or path, so the target is never taken from the request. */
 const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const BETA_QUERY = '?beta=true';
-/** What the pinned CLI 2.1.345 asks for. A request for more is cut to it. */
-export const ENGINE_MAX_OUTPUT_TOKENS = 32_000;
+/** What the pinned CLI 2.1.345 is configured to ask for. A request for more is cut to the catalog limit. */
+export { ENGINE_MAX_OUTPUT_TOKENS };
 const MAX_HEADER_VALUE_LENGTH = 256;
 /** Longer than any message_start or message_delta event. Longer lines are content and are not read. */
 const MAX_EVENT_LINE_BYTES = 64 * 1024;
@@ -237,7 +237,7 @@ function policyRefusal(value: unknown, place: string | undefined, depth = 0, lis
  * The model the body names and the body to send, or why the request is refused. The body is the parsed value
  * serialized again, so the API reads exactly what was checked: of a repeated key only the value the parser kept.
  */
-function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string } | Refusal {
+function checkedMessagesBody(bytes: Uint8Array, bound: Arrival['claude']): { model: string; body: string } | Refusal {
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -252,7 +252,17 @@ function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string }
   // Stricter than the reference, which lets a null or a list stand where a tool goes.
   if (Array.isArray(tools) && !tools.every(isRecord)) return 'body_shape';
   if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return 'body_shape';
-  return { model, body: JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, ENGINE_MAX_OUTPUT_TOKENS) }) };
+  if (bound) {
+    // With mid-conversation effort markers the top-level value stays fixed for caching.
+    let effort = isRecord(parsed.output_config) ? parsed.output_config.effort : undefined;
+    if (Array.isArray(parsed.messages)) for (const message of parsed.messages) {
+      if (isRecord(message) && message.role === 'system' && isRecord(message.output_config) && 'effort' in message.output_config) {
+        effort = message.output_config.effort;
+      }
+    }
+    if (effort !== bound.effort) return 'body_shape';
+  }
+  return { model, body: JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, bound?.maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS) }) };
 }
 
 /** The body's bytes, none for a request without one. Undefined when it is over the cap. */
@@ -483,7 +493,7 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       if (!headers) return localReply(arrival.seq);
       const bytes = await timing.measure('provider', 'body_read', () => readCapped(request.body), value => !value);
       if (!bytes) return refused('body_size');
-      const checked = checkedMessagesBody(bytes);
+      const checked = checkedMessagesBody(bytes, arrival.claude);
       if (typeof checked === 'string') return refused(checked);
       return { model: checked.model, async send(env, deps) {
         const token = env.NATIVE_ENGINE_CLAUDE_TOKEN;

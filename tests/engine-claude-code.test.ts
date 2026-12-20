@@ -26,14 +26,14 @@ const instructions = 'You answer order questions. Read only.';
 const message = 'Where is order 43?';
 const reads = [{ name: 'read_1_lookup', description: 'Look up an order', inputSchema: { type: 'object' } }];
 const ENV_KEYS = [
-  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR',
   'DISABLE_AUTOUPDATER', 'ENABLE_TOOL_SEARCH', 'HOME', 'LANG', 'MCP_TOOL_TIMEOUT', 'NODE_EXTRA_CA_CERTS', 'PATH', 'REQUESTS_CA_BUNDLE', 'TMPDIR',
 ];
 // The fixture's /bin/sh wrapper adds PWD and SHLVL, and macOS adds its text encoding to every process.
 const WRAPPER_KEYS = new Set(['PWD', 'SHLVL', '__CF_USER_TEXT_ENCODING']);
 
 type Report = {
-  argv: string[]; model: string; env: Record<string, string>; cwd: string; systemPrompt: string; allowed: string[]; stdin: string;
+  effort?: string; argv: string[]; model: string; env: Record<string, string>; cwd: string; systemPrompt: string; allowed: string[]; stdin: string;
   mcp: { method: string; status: number; body?: { error?: unknown } }[]; get: number;
   resume?: { path: string; mode: number; lines: { sessionId: string; uuid: string; parentUuid: string | null; type: string;
     message: { role: string }; cwd: string; isSidechain: boolean }[] };
@@ -113,6 +113,7 @@ test('a turn asks for a permit before user input and before each tool result, an
     assert.deepEqual(Object.keys(report.env).filter((name) => !WRAPPER_KEYS.has(name)).sort(), ENV_KEYS,'the CLI environment is exactly the launch list');
     assert.equal(report.env.CLAUDE_CODE_OAUTH_TOKEN, placeholder);
     assert.equal(report.env.HOME, fake.launch.home);
+    assert.equal(report.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, '128000');
     assert.equal(report.env.CLAUDE_CODE_MAX_RETRIES, '0');
     assert.equal(report.env.NODE_EXTRA_CA_CERTS, fake.launch.caFile);
     assert.equal(report.env.MCP_TOOL_TIMEOUT, '9600000');
@@ -327,6 +328,27 @@ const restore = [
   { name: 'lookup', callId: 'toolu_first', args: { order: '43' }, output: 'shipped' },
   { name: 'save', callId: 'toolu_next', args: { note: 'shipping' }, output: 'refused', error: true as const },
 ];
+
+test('each Claude effort reaches a fresh claim and a gated restore', async () => {
+  for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+    for (const cold of [false, true]) {
+      using fake = fakeLaunch('answer');
+      const execution = claudeCodeExecution({ ...fake.launch, ...(cold ? { restore } : {}) });
+      try {
+        assert.equal(await execution.execute({
+          model: 'anthropic/claude-opus-4-7', effort, instructions, message, signal: new AbortController().signal,
+          reads: reads.map(read => ({ ...read, call: async () => 'shipped' })),
+        }, async () => 1), 'Order 43: shipped');
+        const report = fake.report()!;
+        if (cold) assert.ok(report.argv.includes('--effort=' + effort));
+        else assert.equal(report.effort, effort);
+      } finally {
+        await execution.stop();
+        await execution.erase();
+      }
+    }
+  }
+});
 
 test('resume preserves the original message, tool calls and results and deletes the private file before the first delta is delivered', async () => {
   using fake = fakeLaunch('answer');

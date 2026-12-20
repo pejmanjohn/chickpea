@@ -77,6 +77,7 @@ const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
+  claude: v.exactOptional(v.strictObject({ effort: text, maxOutputTokens: count })),
   catalog: v.exactOptional(v.strictObject({ digest: hex, effort: text })),
   cancelAt: v.exactOptional(count),
   stopped: v.exactOptional(v.literal(true)),
@@ -157,7 +158,7 @@ export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | '
 export type EngineLinkResult =
   | { ok: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
-export type EngineEgressResult = { allow: true; seq: number; occurrenceReport?: 1; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
+export type EngineEgressResult = { allow: true; seq: number; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
   engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;

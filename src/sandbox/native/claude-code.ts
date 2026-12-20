@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { prewarm, query, type Options, type Query, type SDKUserMessage, type SpareProcess } from '@anthropic-ai/claude-agent-sdk';
 
+import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredCall, type RestoredFileCheck } from './daemon-protocol.ts';
 import { BUNDLE, CLAUDE_BINARY, CLAUDE_VERSION, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
@@ -77,6 +78,7 @@ function processFor(launch: DriverLaunch) {
     PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
     CLAUDE_CODE_OAUTH_TOKEN: launch.placeholder,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ENABLE_TOOL_SEARCH: 'false',
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(ENGINE_MAX_OUTPUT_TOKENS),
     CLAUDE_CODE_MAX_RETRIES: '0', MCP_TOOL_TIMEOUT: String(ENGINE_TURN_MAX_MS), NODE_EXTRA_CA_CERTS: launch.caFile, REQUESTS_CA_BUNDLE: BUNDLE,
     ...(launch.fixtureMessagesUrl ? { ANTHROPIC_BASE_URL: launch.fixtureMessagesUrl } : {}),
   };
@@ -114,7 +116,7 @@ function processFor(launch: DriverLaunch) {
     });
   }
 
-  function options(restore?: { path: string; model: string; gate: PassThrough }): Options {
+  function options(restore?: { path: string; model: string; gate: PassThrough; effort: DriverTurn['effort'] }): Options {
     const cwd = restore ? home : parking;
     return {
       cwd, pathToClaudeCodeExecutable: launch.binary, env: { ...env }, systemPrompt: '',
@@ -123,7 +125,7 @@ function processFor(launch: DriverLaunch) {
       spawnClaudeCodeProcess({ command, args }) {
         const expected = [
           '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json',
-          '--max-turns=' + launch.maxModelRequests,
+          ...(restore?.effort ? ['--effort=' + restore.effort] : []), '--max-turns=' + launch.maxModelRequests,
           ...(restore ? ['--model=' + restore.model, '--resume=' + restore.path] : []),
           '--allowedTools=mcp__chickpea', '--tools=', '--strict-mcp-config',
           ...(restore ? ['--permission-mode=dontAsk'] : []), '--include-partial-messages',
@@ -328,7 +330,8 @@ function processFor(launch: DriverLaunch) {
         const mcpServers = await listen([]);
         turn.signal.throwIfAborted();
         active = query({ prompt: input(), options: {
-          ...options({ path, model, gate }), model, permissionMode: 'dontAsk', resume: path, systemPrompt: system, mcpServers,
+          ...options({ path, model, gate, effort: turn.effort }), ...(turn.effort ? { effort: turn.effort } : {}),
+          model, permissionMode: 'dontAsk', resume: path, systemPrompt: system, mcpServers,
         } });
         await verify();
         // Unlike a fresh claim, restore needs a permit before the catalog check:
@@ -351,7 +354,7 @@ function processFor(launch: DriverLaunch) {
         const parked = spare;
         active = timing.sync('cli', 'prompt_written', () => parked.claim({ prompt: input(), options: {
           cwd: home, model, permissionMode: 'dontAsk',
-          agents: { turn: { description: 'Current turn', prompt: system } }, settings: { agent: 'turn' },
+          agents: { turn: { description: 'Current turn', prompt: system } }, settings: { agent: 'turn', ...(turn.effort ? { effortLevel: turn.effort } : {}) },
         } }));
         ({ sessionId } = await timing.measure('cli', 'claimed', () => sdkWait('claim', parked.claimed)));
         live();
