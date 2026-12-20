@@ -4,7 +4,15 @@ import { catalogDigest } from '../src/sandbox/native/codex-outbound.ts';
 import { setNodeRoutineSchedulerAvailable } from '../src/routines/runtime-state.ts';
 import { look, openPicturePage } from './helpers/engine-picture.ts';
 import { portsForBegin } from '../src/slack/legacy-turn-store.ts';
-import type { TurnExecutionPorts } from '../src/slack/turn-executor.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
+import { CfSlackStateStore } from '../src/config/cf-state-proxies.ts';
+import type { TagStateRpc } from '../src/config/state-rpc.ts';
+import { deriveSlackTurnInstanceId } from '../src/agents/runtime-plan.ts';
+import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
+import { localSlackPresentationStatePort } from '../src/slack/presentation-state-port.ts';
+import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
+import { runnerTurnJobsPort, runThreadRunnerAlarm } from '../src/slack/thread-runner-loop.ts';
+import { executeTurnJob, type TurnExecutionPorts } from '../src/slack/turn-executor.ts';
 import { releasedSettlement } from './helpers/mixed-build.ts';
 import { engineSandboxStandIn, PARAGRAPH, ENDING } from './helpers/engine-sandbox.ts';
 import { existsSync } from 'node:fs';
@@ -33,7 +41,7 @@ import { createNativeEngineInterceptor } from '../src/agents/native-engine-provi
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { authorizeEngineStart, type EngineStart } from '../src/config/engine-authority.ts';
 import { agentFailureDiagnosticsInterceptor, observeAgentResultDiagnostics } from '../src/slack/agent-failure-diagnostics.ts';
-import { releaseStoredAdmission } from '../src/slack/engine-admission.ts';
+import { prepareAtHandoff, releaseStoredAdmission } from '../src/slack/engine-admission.ts';
 import { abortSlackThreadAgent, promptSlackThreadAgent } from '../src/slack/flue-dispatch.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
 import {
@@ -445,7 +453,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       let checkpoints = 0;
       let toolObserved: (() => void) | undefined;
       const runs = new Map<string, string>();
-      setNodeTurnRelayWakeDefaults({
+      const relay = {
         resolveInstallation: (workspaceId) => resolveSlackInstallationExecutionContext(workspaceId),
         executeTurn(turn, assignment, _platform, options) {
           if (options?.turnId && options.runId) runs.set(options.turnId, options.runId);
@@ -472,7 +480,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             };
           }
           const seen = standIn.seen;
-          if (seen.early && options?.turnId) {
+          if (seen.early && options?.turnId && !options.engineRunnerAttempt) {
             assert.ok(state.turnJobs.assignRunner(options.turnId));
             state.turnJobs.confirmRunner(options.turnId);
           }
@@ -591,7 +599,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             } } : {}),
           });
         },
-      });
+      } satisfies Parameters<typeof setNodeTurnRelayWakeDefaults>[0];
+      setNodeTurnRelayWakeDefaults(relay);
 
       const pendingTurns = async () => {
         const list = lane.stores.slackState.listPendingTurns;
@@ -2429,6 +2438,113 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(uploads.length, 4);
           checkPrivate(outputs.map(x => x.marker), [seen.viewed.map(parts => parts[0]), traces, engineEvents], retained);
         });
+
+        for (const engine of ['claude-code', 'codex'] as const) for (const early of [false, true]) {
+          await t.test(engine + ' steers after shell delivery clears on a busy runner ' + (early ? 'with a spare' : 'cold'), async t => {
+            if (engine === 'codex') await codexTurn(t);
+            const { seen } = standIn;
+            const runner = openStateDb(':memory:');
+            const jobs = new ThreadRunnerJobStore(runner);
+            const turns = state.turnJobs;
+            const local = lane.stores.slackState as Required<Pick<typeof lane.stores.slackState, 'listPendingTurns' | 'foldTurn'>>;
+            // The runner owns this queue. Slack still enters through the signed events route.
+            t.mock.method(local, 'listPendingTurns', async () => []);
+            const claims: string[] = [];
+            const rpc = new CfSlackStateStore({
+              async slackTurnFold(request) {
+                assert.equal(turns.runnerView(request.headId).job?.executor, 'runner');
+                const claim = turns.fold(structuredClone(request));
+                claims.push(request.phase + ':' + claim.messages.length);
+                return { ok: true, value: structuredClone(claim) };
+              },
+            } as TagStateRpc);
+            t.mock.method(local, 'foldTurn', rpc.foldTurn.bind(rpc));
+            const mark = lane.slack.wireLog.length;
+            const root = timestamp();
+            const late = timestamp();
+            const id = (ts: string) => `msg:${PUBLIC_CHANNEL}:${ts}`;
+            const correction = 'Use the violet label.';
+            const executed: string[] = [];
+            const tools: string[] = [];
+            async function admit(ts: string, text: string) {
+              await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: OWNER, ts,
+                ...(ts === root ? {} : { thread_ts: root }), text });
+              const job = turns.runnerView(id(ts)).job!;
+              const threadKey = slackAgentThreadKey(job.turn, job.assignment);
+              assert.ok(turns.assignRunner(job.id));
+              if (early || ts === late) await prepareAtHandoff(laneEnv!, job, true, false,
+                deriveSlackTurnInstanceId(job.turn, job.assignment, undefined), turns, lane.stores.config);
+              assert.ok(jobs.admit({ id: job.id, threadKey, payload: {} }, Date.now()).admitted);
+              turns.confirmRunner(job.id);
+            }
+            const stop = instrument({
+              async interceptor(op, _ctx, next) {
+                if (op.type !== 'tool') return next();
+                tools.push(op.toolName);
+                if (op.toolName === 'bash') {
+                  assert.equal(jobs.get(id(root))?.state, 'running');
+                  seen.mode = 'plain-text';
+                  await admit(late, correction);
+                  assert.equal(jobs.get(id(late))?.state, 'admitted');
+                }
+                return next();
+              }, observe() {}, dispose() {},
+            });
+            const before = seen.launches.length;
+            const piBefore = pi.requests.length;
+            seen.mode = 'script';
+            seen.script = { calls: [
+              { name: 'bash', args: { command: 'printf checked' } },
+              { name: 'complete_file_delivery', args: { files: [] } },
+            ], reply: 'OK' };
+            seen.worker = true;
+            seen.early = early ? 'runner' : 'miss';
+            seen.requested = seen.stage = seen.starts = seen.spends = 0;
+            seen.consumers.clear();
+            try {
+              await admit(root, '<!subteam^SSPROUT> Run printf checked in your shell.');
+              const view = async (key: string) => structuredClone(turns.runnerView(key));
+              const result = await runThreadRunnerAlarm({
+                jobs, carried: new Map(), failures: { count: 0 },
+                turns: { view, begin: async key => ({ view: await view(key), settings: {}, nativeTurns: true }),
+                  markDelivered: async key => turns.markDelivered(key), markError: async key => turns.markError(key) },
+                armBackstop: async () => {}, clearActiveWork: async () => {},
+                execute(job, control, onRetry, runnerKey) {
+                  executed.push(job.id);
+                  return executeTurnJob(job, {
+                    env: laneEnv!, appStores: lane.stores, config: lane.stores.config,
+                    slack: state.slack, turnJobs: runnerTurnJobsPort(turns, jobs),
+                    presentationState: localSlackPresentationStatePort({ presentations: state.presentations,
+                      matchFlueObservation: turns.matchFlueObservation.bind(turns) }),
+                    resolveInstallation: workspace => resolveSlackInstallationExecutionContext(workspace),
+                    runTurn: relay.executeTurn, sandboxes: () => [], telemetry: { capture() {} },
+                  }, { latency: { lane: 'cloudflare', executor: 'runner' }, observationRoute: { executor: 'runner', runnerKey },
+                    control, onRetry });
+                },
+              });
+              assert.equal(result.record.outcome, 'drained');
+              assert.deepEqual(tools, ['bash', 'complete_file_delivery']);
+              assert.deepEqual(claims.slice(0, 2), ['turn:1', 'turn:0']);
+              assert.deepEqual(executed, [id(root)]);
+              assert.equal(jobs.get(id(late))?.state, 'done');
+              assert.equal(turns.runnerView(id(late)).status, 'done');
+              assert.deepEqual([seen.starts, seen.consumers.size], [Number(early), Number(early)]);
+              assert.deepEqual([seen.launches.length - before, seen.spends, pi.requests.length - piBefore], [1, 3, 0]);
+              const launch = seen.launches[before]!;
+              const inputs = engine === 'codex' ? launch.frames().filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text)
+                : launch.report().followUps;
+              assert.equal(inputs?.length, 1);
+              assert.ok(inputs?.[0]?.includes(correction));
+              assert.deepEqual(lane.slack.finals().filter(f => f.index >= mark).map(f => f.text), ['OK']);
+            } finally {
+              stop();
+              runner.close();
+              seen.early = '';
+              seen.worker = false;
+              seen.script = undefined;
+            }
+          });
+        }
 
         for (const engine of ['claude-code', 'codex'] as const) {
           await t.test(engine + ' starts only proven fresh turns before dispatch with matching builds and a bound spare', async () => {

@@ -175,7 +175,13 @@ export function useSlackFollowUpFold(input: {
   bindToolBoundaryFold(async () => {
     const { cycles, finishes, read } = current();
     const boundary = toolBoundaries.getStore();
-    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || input.blocked() || boundary?.pending) return;
+    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || boundary?.pending) return;
+    if (input.blocked()) {
+      // Unchecked shell work made no store call. A native client has no finish
+      // pull, so let the very next tool that clears delivery check the queue.
+      if (input.native && boundary) delete boundary.pulledAt;
+      return;
+    }
     const claimed = await claim('turn', cycles, true);
     if (!claimed?.messages.length) return;
     if (input.native) {
