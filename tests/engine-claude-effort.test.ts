@@ -80,9 +80,11 @@ test('each native and bundled Claude route binds and enforces its catalog thinki
       }, id);
       assert.deepEqual(grant.claude, settings, id);
       const different = settings.effort === 'low' ? 'high' : 'low';
-      const thinking = adaptive ? { type: 'adaptive' } : { type: 'enabled', budget_tokens: budget };
-      await check(grant, { output_config: { effort: settings.effort }, thinking }, true);
-      await check(grant, { output_config: { effort: different }, thinking }, false);
+      // The client may know a model is adaptive before the installation catalog does.
+      for (const thinking of [{ type: 'adaptive' }, { type: 'enabled', budget_tokens: budget }]) {
+        await check(grant, { output_config: { effort: settings.effort }, thinking }, true);
+        await check(grant, { output_config: { effort: different }, thinking }, false);
+      }
       await check(grant, { thinking: { type: 'enabled', budget_tokens: budget } }, !adaptive);
       await check(grant, { thinking: { type: 'adaptive' } }, false);
     }
@@ -103,7 +105,10 @@ test('only a budgeted grant tolerates absent effort and it rejects excess or unb
   await check(grant, { thinking: { type: 'enabled', budget_tokens: cap - 1 } }, true);
   await check(grant, { messages: [{ role: 'system', output_config: { effort: 'high' } }] }, false);
   await check(grant, { output_config: { effort: 'high' }, messages: [{ role: 'system', output_config: { effort: 'low' } }] }, false);
-  for (const thinking of [null, {}, { type: 'adaptive' }, { type: 'enabled' },
+  const adaptive = { type: 'adaptive' };
+  await check(grant, { thinking: adaptive, messages: [{ role: 'system', output_config: { effort: 'low' } }] }, true);
+  await check(grant, { thinking: adaptive, messages: [{ role: 'system', output_config: { effort: 'high' } }] }, false);
+  for (const thinking of [null, {}, { type: 'enabled' },
     ...[cap + 1, 0, -1, 1.5, String(cap)].map(budget_tokens => ({ type: 'enabled', budget_tokens }))]) {
     await check(grant, { output_config: { effort: 'low' }, thinking }, false);
   }

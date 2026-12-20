@@ -269,7 +269,10 @@ function checkedMessagesBody(bytes: Uint8Array, bound: Arrival['claude']): { mod
     if (cap !== undefined && parsed.thinking !== undefined) {
       if (!isRecord(parsed.thinking)) return 'body_shape';
       const { type, budget_tokens: budget } = parsed.thinking;
-      if (type !== 'disabled' && (type !== 'enabled' || typeof budget !== 'number' ||
+      // A newer client may select adaptive thinking before the catalog reflects it.
+      if (type === 'adaptive') {
+        if (effort !== bound.effort) return 'body_shape';
+      } else if (type !== 'disabled' && (type !== 'enabled' || typeof budget !== 'number' ||
           !Number.isSafeInteger(budget) || budget < 1 || budget > cap)) return 'body_shape';
     }
   }
