@@ -1,4 +1,4 @@
-import { rejectionId } from './engine-rejection.ts';
+import { listSeal, rejectionId } from './engine-rejection.ts';
 import { createHmac, randomBytes } from 'node:crypto';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { ENGINE_DAEMON_PROTOCOL, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
@@ -33,9 +33,13 @@ function sourceId({ scope, contextId }: EngineMember) {
   return rejectionId({ scope, contextId, revision: '' });
 }
 
+export function matchesMemberSource(grant: EngineGrant, member?: EngineMember) {
+  return grant.source === (member && sourceId(member));
+}
+
 export function refreshMember(grant: EngineGrant, member?: EngineMember) {
   if (!grant.source) return !member && !grant.member;
-  if (!member || !grant.member || grant.source !== sourceId(member) || member.expectedRevision !== grant.member.revision ||
+  if (!member || !grant.member || !matchesMemberSource(grant, member) || member.expectedRevision !== grant.member.revision ||
       member.authorizedAt < grant.member.authorizedAt) return false;
   grant.member = member;
   return true;
@@ -64,13 +68,14 @@ export function launchGrant(
   if (call.member && (installationId || deploymentId) && call.member.scope.installationId !== (installationId ?? deploymentId)) return 'no_grant';
   if (previous && (previous.installationId !== installationId || previous.deploymentId && deploymentId && previous.deploymentId !== deploymentId)) return 'no_grant';
   const source = call.member && sourceId(call.member);
-  if (call.member && (call.member.scope.membershipId !== turn.ownerMembershipId || selected(turn) !== 'claude-code' ||
+  if (call.member && (call.member.scope.membershipId !== turn.ownerMembershipId || selected(turn) !== call.member.scope.engine ||
+      call.member.scope.engine === 'codex' && !deploymentId ||
       call.member.expectedRevision !== undefined)) return 'no_grant';
   if (previous && previous.source !== source) return 'no_grant';
   const standalone = deploymentId ?? previous?.deploymentId;
   const digest = launchDigest(key, standalone ? { ...call, deploymentId: standalone } : call);
   if (previous) {
-    if (previous.report?.refusal) return 'no_grant';
+    if (previous.report?.refusal || previous.listRejected) return 'no_grant';
     if (!same(turn, previous.turn)) return 'busy';
     // A mixed standalone pair may have parked the same launch before the trailing argument existed.
     if (same(job, previous.job)) {
@@ -89,7 +94,7 @@ export function launchGrant(
     ...(installationId ? { installationId } : {}), ...(standalone ? { deploymentId: standalone } : {}),
     turn, first: previous?.first ?? job, job, launchDigest: digest, expiresAt, session: 'open',
     launches: (previous?.launches ?? 0) + 1, spent: previous?.spent ?? 0, spentSeq: 0, permittedSeq: 0,
-    ...(!installationId && selected(turn) === 'codex' ? { codexOperator: true as const } : {}),
+    ...(!call.member && !installationId && selected(turn) === 'codex' ? { codexOperator: true as const } : {}),
     ...(call.member && source ? { member: call.member, source } : {}),
     placeholder: placeholder(turn),
     ...(specs[selected(turn)].fixedTools ? { catalog: {
@@ -118,10 +123,13 @@ export function hasModelPermit(grant: EngineGrant) {
   return grant.permittedSeq > Math.max(grant.spentSeq, grant.closedSeq ?? 0) && grant.spent < MAX_TURN_MODEL_REQUESTS;
 }
 
-export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now = Date.now()): EngineEgressResult {
+export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now = Date.now(), epoch?: string): EngineEgressResult {
   const deny = { allow: false } as const;
   if (call.installationId !== grant.installationId || call.deploymentId && call.deploymentId !== grant.deploymentId) return deny;
   if (grant.session !== 'open' || grant.report?.refusal || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
+  if (grant.listRejected && call.op !== 'report') {
+    return call.op === 'check' && call.acceptsCodexMember && !call.acceptsCodexOperator ? { allow: true, seq: 0 } : deny;
+  }
   if (call.op === 'report') {
     const { report } = call;
     const prior = grant.report;
@@ -137,14 +145,39 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
     grant.report = report;
     return { allow: true, seq: report.seq };
   }
-  const operator = !grant.installationId && selected(grant.turn) === 'codex';
+  const codex = selected(grant.turn) === 'codex';
+  const operator = codex && !grant.source;
+  if (codex && grant.installationId || (codex && !!grant.source) !== !!call.acceptsCodexMember) return deny;
+  if (codex && grant.member && (grant.member.scope.engine !== 'codex' ||
+      grant.member.scope.installationId !== grant.deploymentId || grant.member.scope.membershipId !== grant.turn.ownerMembershipId ||
+      sourceId(grant.member) !== grant.source || call.deploymentId !== grant.deploymentId && call.op !== 'check')) return deny;
+  if (call.op === 'listRejected') {
+    const read = grant.modelsRead;
+    if (!codex || grant.codexOperator || !grant.member || !read || read === true ||
+        epoch !== call.epoch || read.epoch !== epoch || read.seq !== call.seq || grant.permittedSeq !== call.seq ||
+        read.seal !== call.seal || listSeal(grant.member) !== call.seal) return deny;
+    grant.listRejected = rejectionId(grant.member);
+    delete grant.member;
+    return { allow: true, seq: call.seq };
+  }
   if (operator !== !!grant.codexOperator || operator !== !!call.acceptsCodexOperator) return deny;
   if (!!grant.source !== !!grant.member) return deny;
+  if (call.op === 'models') {
+    if (!codex || !grant.catalog || grant.modelsRead || !hasModelPermit(grant) || call.seq !== grant.permittedSeq ||
+        grant.member && (!('expiresAt' in grant.member) || grant.member.expiresAt <= now ||
+          now < grant.member.authorizedAt - 1_000 || now >= grant.member.authorizedAt + 15_000)) return deny;
+    if (grant.member) {
+      if (!epoch) return deny;
+      grant.modelsRead = { epoch, seq: call.seq, seal: listSeal(grant.member) };
+      return { allow: true, seq: call.seq, member: grant.member, listEpoch: epoch };
+    }
+    grant.modelsRead = true;
+  }
   if (call.op === 'spend') {
     // A pre-member outbound Worker must not spend and attach its operator credential.
     if (!!call.acceptsMember !== !!grant.source || grant.member &&
         (now < grant.member.authorizedAt - 1_000 || now >= grant.member.authorizedAt + 15_000)) return deny;
-    if (call.seq !== undefined && call.seq !== grant.permittedSeq) return deny;
+    if ((call.seq !== undefined || call.acceptsCodexMember) && call.seq !== grant.permittedSeq) return deny;
     if (call.model !== grant.turn.apiModel || !hasModelPermit(grant)) return deny;
     grant.spentSeq = grant.permittedSeq;
     grant.spent++;
@@ -156,7 +189,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
   const binding = call.op === 'check' && grant.catalog && { model: grant.turn.apiModel, ...grant.catalog };
   return { allow: true, seq: grant.permittedSeq,
     ...(operator ? { codexOperator: true as const } : {}),
-    ...(grant.member ? call.op === 'spend' ? { member: grant.member } : { requiresMember: true as const } : {}),
+    ...(grant.member ? call.op === 'check' ? { requiresMember: true as const } : { member: grant.member } : {}),
     ...(call.op === 'spend' && isOccurrenceRef(grant.turn.turnJobId) ? { occurrenceReport: 1 as const } : {}),
     ...(call.op === 'check' && grant.claude ? { claude: grant.claude } : {}),
     ...(binding ? { binding } : {}) };

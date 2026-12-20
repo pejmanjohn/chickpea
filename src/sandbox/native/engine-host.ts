@@ -27,7 +27,7 @@ import { engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, ty
 /** How long the host waits for durable revocation. The companion alarm retries unfinished cleanup. */
 const RELEASE_DEADLINE_MS = 6_000;
 
-export type EngineSandbox = Pick<EngineRpc, 'engineLink'>;
+export type EngineSandbox = Pick<EngineRpc, 'engineLink' | 'codexMemberReady'>;
 
 export class EngineLinkRefused extends Error {
   constructor(readonly reason: EngineLinkRefusal) {
@@ -145,10 +145,10 @@ function createHost(
   let revision: string | undefined;
 
   function authorizeSource(member?: EngineMember, scope = member?.scope.installationId) {
-    if (member && member.scope.installationId !== scope) return false;
+    if (member && (member.scope.installationId !== scope || installationId && member.scope.engine === 'codex')) return false;
     if (installationId ? installationId !== scope : deploymentId && deploymentId !== scope) return false;
     if (source !== undefined && (source?.contextId !== member?.contextId ||
-        source?.scope.installationId !== member?.scope.installationId || source?.scope.membershipId !== member?.scope.membershipId)) return false;
+        source?.scope.engine !== member?.scope.engine || source?.scope.installationId !== member?.scope.installationId || source?.scope.membershipId !== member?.scope.membershipId)) return false;
     if (!installationId) deploymentId = scope;
     source = member ?? null;
     return true;
@@ -191,6 +191,10 @@ function createHost(
       // Speculation gets one attempt, including on a dropped connection.
       const target = fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
       const member = source && (call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit') ? source : undefined;
+      if (member && (call.op === 'claim' || call.op === 'exchange') &&
+          (call.request.job.harness !== member.scope.engine || call.request.job.fundingId !== member.scope.membershipId)) {
+        return { ok: false, reason: 'no_grant' };
+      }
       if (member && call.op === 'claim') call.member = member;
       if (member && call.op === 'exchange') {
         if (!revision) return { ok: false, reason: 'no_grant' };

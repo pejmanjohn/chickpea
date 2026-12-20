@@ -1,0 +1,16 @@
+import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
+
+// Check names only on the launch path. A member grant can never be downgraded
+// to an operator grant, including on a partially replaced deployment.
+export function codexMemberConfigured(env: object) {
+  const slots = Object.getOwnPropertyNames(env).filter(name => name.startsWith('CHICKPEA_CREDENTIAL_KEY_'));
+  return slots.length === 2 && slots.includes('CHICKPEA_CREDENTIAL_KEY_CURRENT_ID') &&
+    slots.some(name => /^CHICKPEA_CREDENTIAL_KEY_ENGINE_[A-Z0-9_]{1,57}$/.test(name)) &&
+    !['NATIVE_ENGINE_CODEX_AUTH', 'CHICKPEA_ENGINE_MEMBER_KEY_ID', 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED',
+      'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED'].some(key => Object.hasOwn(env, key));
+}
+
+export function codexMemberRing(env: object) {
+  if (!codexMemberConfigured(env)) throw new Error('Invalid engine arrangement.');
+  return loadWorkerCredentialKeyring(env as Parameters<typeof loadWorkerCredentialKeyring>[0]);
+}

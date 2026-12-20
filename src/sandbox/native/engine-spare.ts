@@ -186,7 +186,8 @@ export class SpareRouter {
       await this.deps.wait(100);
       result = await forward(true);
     }
-    if (result.ok && result.installationId !== installationId) return denied;
+    if (result.ok && (result.installationId !== installationId ||
+        'member' in call && call.member && (result.member !== true || result.codexOperator !== undefined))) return denied;
     // Until a terminal acknowledgement a cold launch can outlive the
     // original seat. Discard alone never closes that possibility.
     const terminal = call.op === 'release' && !call.unclaimedOnly ? call.first :

@@ -30,15 +30,20 @@ export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCa
 // Rejoin before strict validation, routing and launch hashing at each hop.
 export function joinThinkingBudget(input: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember, deploymentId?: string): EngineLinkCall {
   if (deploymentId !== undefined) input = { ...input, deploymentId };
-  if (codexPayment(input)) {
-    if (!('requiresCodexOperator' in input) || input.requiresCodexOperator !== true || member) throw new Error('Invalid engine link.');
+  if (input && 'member' in input) throw new Error('Invalid engine link.');
+  if (codexPayment(input) && !member) {
+    if (!('requiresCodexOperator' in input) || input.requiresCodexOperator !== true || 'requiresMember' in input) throw new Error('Invalid engine link.');
     const { requiresCodexOperator: _, ...rest } = input;
     input = rest;
   }
   let call = input;
   if (member) {
-    if (!input || !('requiresMember' in input) || input.requiresMember !== true ||
+    if (!input || 'requiresCodexOperator' in input || !('requiresMember' in input) || input.requiresMember !== true ||
         (input.op !== 'claim' && input.op !== 'exchange')) throw new Error('Invalid engine link.');
+    if (member.scope.engine !== input.request?.job?.harness || member.scope.membershipId !== input.request?.job?.fundingId ||
+        member.scope.engine === 'codex' && (!codexPayment(input) || member.scope.installationId !== deploymentId)) {
+      throw new Error('Invalid engine member.');
+    }
     const { requiresMember: _, ...rest } = input;
     call = { ...rest, member };
   }

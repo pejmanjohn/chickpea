@@ -1,3 +1,4 @@
+import { listSeal } from './engine-rejection.ts';
 import { codexPayment } from './engine-link-budget.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
@@ -16,7 +17,7 @@ import {
 import { selected, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import type { PageResult } from './pdf-page.ts';
-import { placeholder, authorizeEgress, refreshMember, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
+import { placeholder, authorizeEgress, matchesMemberSource, refreshMember, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
 import { MAX_ENGINE_ANSWER_LENGTH, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
@@ -86,8 +87,13 @@ function observerDigest(turn: EngineTurnRef, first: EngineGrant['first'], last: 
   return createHash('sha256').update(JSON.stringify([turn, first, job, consumer])).digest('hex');
 }
 
-function observed({ spent, report, turn, first, job, consumer }: EngineGrant) {
-  return report ? { spent, report, observer: observerDigest(turn, first, job.submissionId, consumer) } : { spent };
+function observations({ report, listRejected }: Pick<EngineGrant, 'report' | 'listRejected'>) {
+  return { ...(report ? { report } : {}), ...(listRejected ? { listRejected } : {}) };
+}
+
+function observed(grant: EngineGrant) {
+  const { spent, report, listRejected, turn, first, job, consumer } = grant;
+  return report || listRejected ? { spent, ...observations(grant), observer: observerDigest(turn, first, job.submissionId, consumer) } : { spent };
 }
 
 type Render = Extract<EngineLinkCall, { op: 'render' }>;
@@ -100,14 +106,14 @@ function eraseReceipt(slot: Slot, call: Command): EngineLinkResult | undefined {
   if (command.kind !== 'stop' && command.kind !== 'erase') return;
   if (slot.phase === 'active' && !call.release && same(slot.grant.job, job) && (!slot.grant.consumer || slot.grant.consumer === call.consumer) &&
       (slot.grant.session === 'erased' || command.kind === 'stop' && slot.grant.stopped)) {
-    const { spent, report } = slot.grant;
-    return { ok: true, spent, ...(report ? { report } : {}),
+    const { spent } = slot.grant;
+    return { ok: true, spent, ...observations(slot.grant),
       reply: { job, progress: { kind: command.kind === 'stop' ? 'stopped' : 'erased' } } };
   }
   if ((slot.phase !== 'closing' && slot.phase !== 'retired') || !slot.erased) return;
   if (!matchesCleanup(slot.erased, slot.spent, call)) return;
-  const { spent, report } = slot.erased;
-  return { ok: true, released: true, spent, ...(report ? { report } : {}),
+  const { spent } = slot.erased;
+  return { ok: true, released: true, spent, ...observations(slot.erased),
     reply: { job, progress: { kind: command.kind === 'stop' ? 'stopped' : 'erased' } } };
 }
 
@@ -329,7 +335,7 @@ export class EngineState {
     const ready = (slot: Slot) => !foreignDeployment(slot, call.deploymentId) && slot.phase === 'active' && this.verified === slot.epoch &&
       this.pageBoot === boot && slot.boot === boot && container.running && this.valid(slot) &&
       same(job, slot.grant.job) && slot.grant.session === 'open' && !slot.grant.cancelAt &&
-      !slot.grant.report?.refusal && (!slot.grant.attachBy || slot.grant.consumer) &&
+      !slot.grant.report?.refusal && !slot.grant.listRejected && (!slot.grant.attachBy || slot.grant.consumer) &&
       call.consumer === slot.grant.consumer && !isOccurrenceRef(slot.grant.turn.turnJobId);
     const slot = await store.read();
     if (slot.phase !== 'active' || !ready(slot)) return refuse('no_grant');
@@ -396,7 +402,13 @@ export class EngineState {
       }
       if (call.op === 'exchange' && call.release && call.request.command.kind !== 'erase') return refuse('no_grant');
       const { store, now, until, allowed } = this.deps;
-      if (call.op !== 'prepare' && call.member && call.member.authorizedAt > now() + 1_000) return refuse('no_grant');
+      if (call.op !== 'prepare' && call.member) {
+        const member = call.member;
+        if (member.authorizedAt > now() + 1_000 || member.scope.engine !== call.request.job.harness ||
+            member.scope.membershipId !== call.request.job.fundingId) return refuse('no_grant');
+        if ('expiresAt' in member && (!codexPayment(call) || member.scope.installationId !== call.deploymentId ||
+            member.expiresAt <= now() || member.authorizedAt + 15_000 <= now())) return refuse('no_grant');
+      }
       const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
       if (Buffer.byteLength(JSON.stringify(call)) > (visual ? MAX_ENGINE_MEDIA_LINK_BYTES : MAX_ENGINE_LINK_BYTES)) return refuse('unavailable');
       if (call.op === 'prepare') {
@@ -486,7 +498,7 @@ export class EngineState {
         opening = undefined;
         return this.command(call, at, joined, timing, slot.phase === 'parked' ? slot.epoch : undefined);
       });
-      if (result.ok && codexPayment(call)) result.codexOperator = true;
+      if (result.ok && !call.member && codexPayment(call)) result.codexOperator = true;
       if (result.ok && call.member) result.member = true;
       if (call.op !== 'claim' || !result.ok) return result;
       if (call.occurrenceReport) result.occurrenceReport = 1;
@@ -518,7 +530,7 @@ export class EngineState {
     try {
       const call = v.parse(engineEgressCall, raw);
       if (call.installationId !== store.installationId) return deny;
-      const decide = (slot: Slot) => {
+      const decide = (slot: Slot): EngineEgressResult => {
         if (!live(slot) || !validPlaceholder(selected('turn' in slot ? slot.turn : slot.grant.turn), call.placeholder)) return deny;
         const local = { allow: true, seq: 0, ...(call.installationId ? { installationId: call.installationId } : {}) } as const;
         // Startup GETs are local only. Zero cannot authorize a POST.
@@ -533,8 +545,11 @@ export class EngineState {
           return authorizeEgress(slot.grant, call).allow ? local : deny;
         }
         if (call.op !== 'report' && this.verified !== slot.epoch) return deny;
-        const result = authorizeEgress(slot.grant, call, this.deps.now());
+        const result = authorizeEgress(slot.grant, call, this.deps.now(), slot.epoch);
         if (!result.allow) return result;
+        if (slot.grant.member?.scope.engine === 'codex' || slot.grant.turn.engine === 'codex' && slot.grant.source) {
+          return { ...result, deploymentId: slot.grant.deploymentId!, ownerMembershipId: slot.grant.turn.ownerMembershipId };
+        }
         if (call.installationId) return { ...result, installationId: call.installationId, ownerMembershipId: slot.grant.turn.ownerMembershipId };
         return slot.grant.deploymentId ? { ...result, deploymentId: slot.grant.deploymentId } : result;
       };
@@ -549,6 +564,13 @@ export class EngineState {
       if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
+      if (call.op === 'spend' && call.acceptsCodexMember && (slot.phase !== 'active' ||
+          slot.grant.spentSeq !== call.seq || slot.grant.permittedSeq !== call.seq ||
+          !slot.grant.member || !result.member || listSeal(slot.grant.member) !== listSeal(result.member))) return deny;
+      if (call.op === 'models' && (slot.phase !== 'active' || !slot.grant.modelsRead || !hasModelPermit(slot.grant) ||
+          slot.grant.permittedSeq !== call.seq || slot.grant.report?.refusal ||
+          slot.grant.listRejected || (result.member ? !slot.grant.member || slot.epoch !== result.listEpoch ||
+            listSeal(slot.grant.member) !== listSeal(result.member) : !!slot.grant.source))) return deny;
       return slot.phase === 'active' && (call.op === 'report' || slot.epoch === this.verified) && container.running && this.valid(slot) &&
         slot.grant.session === 'open' && constantTimeTextEqual(slot.grant.placeholder, call.placeholder) ? result : deny;
     } catch {
@@ -1011,10 +1033,11 @@ export class EngineState {
       } else {
         if (slot.phase !== 'active' || !same(job, slot.grant.job)) return refuse('no_grant');
         if (slot.grant.consumer && slot.grant.consumer !== call.consumer) return refuse('no_grant');
-        if (slot.grant.report?.refusal && (command.kind === 'permit' || command.kind === 'result')) return refuse('no_grant');
+        if ((slot.grant.report?.refusal || slot.grant.listRejected) && (command.kind === 'permit' || command.kind === 'result')) return refuse('no_grant');
         if (slot.grant.cancelAt && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (slot.grant.attachBy && !slot.grant.consumer && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (call.release && (!ownsGrant(call.release, slot.grant) || slot.grant.session !== 'stopping')) return refuse('no_grant');
+        if (command.kind === 'permit' && job.harness === 'codex' && !matchesMemberSource(slot.grant, call.member)) return refuse('no_grant');
         if (command.kind === 'permit' && command.seq === 1 && slot.grant.permittedSeq === 1 && slot.grant.session === 'open') {
           // Reconnection may replay the confirmation after a lost reply. It
           // can only read status, never change credit or send a second claim.
@@ -1026,7 +1049,7 @@ export class EngineState {
         if (command.kind === 'permit' || (slot.grant.session === 'open' && (command.kind === 'stop' || command.kind === 'erase'))) {
           await store.change(({ slot }) => {
             if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Lost grant.');
-            if (command.kind === 'permit' && slot.grant.report?.refusal) throw new Error('Lost grant.');
+            if (command.kind === 'permit' && (slot.grant.report?.refusal || slot.grant.listRejected)) throw new Error('Lost grant.');
             if (command.kind === 'permit' && slot.grant.session === 'open') {
               // Replays have no new credit and must not extend the original spend window.
               if (command.seq > slot.grant.permittedSeq && !refreshMember(slot.grant, call.member)) throw new Error('Lost grant.');
@@ -1100,7 +1123,7 @@ export class EngineState {
             return current.grant;
           }));
           this.scheduleDestroy(epoch);
-          return { ok: true, released: true, reply: reply.reply, spent: grant.spent, ...(grant.report ? { report: grant.report } : {}) };
+          return { ok: true, released: true, reply: reply.reply, spent: grant.spent, ...observations(grant) };
         }
         // Close the latch before returning the last spend count the coordinator can account for.
         await store.change(({ slot }) => {
@@ -1126,7 +1149,7 @@ export class EngineState {
         current = await this.current(epoch);
       }
       if (current.phase !== 'active' || !container.running || !same(current.grant.job, job)) throw new Error('Lost session.');
-      const { spent, report, member } = current.grant;
+      const { spent, member } = current.grant;
       // A retry can carry a newer rewrap than the revision accepted on first delivery.
       const accepted = command.kind === 'permit' && member ? { memberRevision: member.revision } : {};
       if (progress.kind === 'read' && pendingUsage(current.grant)) {
@@ -1148,7 +1171,7 @@ export class EngineState {
       if (call.op === 'claim' && call.attachBy && !call.consumer) return { ok: true, found };
       const followUp = progress.kind === 'model' && progress.seq > 1 && this.instance?.followUp?.split(' ').includes(job.harness);
       return { ok: true, ...accepted, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent,
-        ...(followUp ? { followUp: true } : {}), ...(report ? { report } : {}) };
+        ...(followUp ? { followUp: true } : {}), ...observations(current.grant) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
       if (job.harness === 'codex' && command.kind !== 'stop' && command.kind !== 'erase') timing.unavailable();
@@ -1316,7 +1339,7 @@ export class EngineState {
       // cleanup on retry without inventing a terminal release proof.
       ...(slot.grant.session === 'erased' && slot.grant.stopped ? { erased: {
         cleanup: cleanupDigest(slot.grant), ...observed(slot.grant),
-      } } : slot.grant.report ? {
+      } } : slot.grant.report || slot.grant.listRejected ? {
         // Lost CLI. Keep the report without either proof that could acknowledge erase.
         erased: observed(slot.grant),
       } : {}),
@@ -1384,7 +1407,8 @@ export class EngineState {
       }
       const erased = await send('erase');
       if (!erased.ok || !erased.released) return refuse('lost');
-      return consumer ? { ok: true } : { ok: true, spent: erased.spent!, ...(erased.report ? { report: erased.report } : {}) };
+      return consumer ? { ok: true, ...(erased.listRejected ? { listRejected: erased.listRejected } : {}) }
+        : { ok: true, spent: erased.spent!, ...observations(erased) };
     });
   }
 
@@ -1396,7 +1420,7 @@ export class EngineState {
     // Only orphaned requests lack a Flue recorder. Preserve the count through
     // destruction so a lost release reply can be retried by the same job.
     let spent: number | undefined;
-    let orphan: EngineGrant['report'];
+    let orphan: ReturnType<typeof observations> | undefined;
     const epoch = await store.change(record => {
       spent = orphan = undefined;
       const { slot } = record;
@@ -1426,9 +1450,9 @@ export class EngineState {
           ? slot.erased.observer === observerDigest(turn, first, opened.at(-1), consumer)
           : isOccurrenceRef(turn.turnJobId))) {
           spent = slot.erased.spent;
-          orphan = slot.erased.report;
+          orphan = observations(slot.erased);
         } else if (spent && !slot.erased?.observer && slot.erased?.cleanup === cleanupDigest({ job: first })) {
-          orphan = slot.erased.report;
+          orphan = observations(slot.erased);
         }
         return null;
       }
@@ -1453,10 +1477,10 @@ export class EngineState {
         slot.grant.cancelAt ??= this.deps.now() + RETRY_MS;
         return slot.grant;
       }
-      if (isOccurrenceRef(turn.turnJobId) || slot.grant.report && slot.grant.session !== 'erased' &&
+      if (isOccurrenceRef(turn.turnJobId) || (slot.grant.report || slot.grant.listRejected) && slot.grant.session !== 'erased' &&
           slot.grant.consumer === consumer && slot.grant.job.submissionId === opened.at(-1)) {
         spent = slot.grant.spent;
-        orphan = slot.grant.report;
+        orphan = observations(slot.grant);
       } else if (slot.grant.attachBy && !slot.grant.consumer) spent = slot.grant.spent;
       record.slot = this.closing(slot);
       return slot.epoch;
@@ -1470,7 +1494,7 @@ export class EngineState {
     // EngineStore synced the closing fence and retry alarm together. Losing
     // this first attempt to eviction is safe. The alarm owns bounded cleanup.
     if (epoch !== null) this.scheduleDestroy(epoch);
-    return spent === undefined ? { ok: true } : { ok: true, spent, ...(orphan ? { report: orphan } : {}) };
+    return spent === undefined ? { ok: true } : { ok: true, spent, ...orphan };
   }
 
   private scheduleDestroy(epoch: string) {

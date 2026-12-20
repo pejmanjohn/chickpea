@@ -20,11 +20,22 @@ const turnRef = v.strictObject({
 });
 
 const revision = v.pipe(v.string(), v.uuid());
-const member = v.strictObject({
+const claudeMember = v.strictObject({
   scope: v.strictObject({ installationId: text, membershipId: text, engine: v.literal('claude-code') }),
   contextId: revision, revision, authorizedAt: count, expectedRevision: v.exactOptional(revision),
   envelope: v.strictObject({ version: v.literal(1), algorithm: v.literal('AES-GCM-256'), keyId: text, nonce: text, ciphertext: text }),
 });
+const coordinate = v.pipe(text, v.maxLength(256));
+const codexMember = v.strictObject({
+  scope: v.strictObject({ installationId: coordinate, membershipId: coordinate, engine: v.literal('codex') }),
+  contextId: revision, revision, authorizedAt: count, expiresAt: count, expectedRevision: v.exactOptional(revision),
+  envelope: v.strictObject({
+    version: v.literal(1), algorithm: v.literal('AES-GCM-256'),
+    keyId: v.pipe(text, v.regex(/^engine_[a-z0-9_]{1,57}$/)),
+    nonce: v.pipe(text, v.regex(/^[\w-]{16}$/)), ciphertext: v.pipe(text, v.regex(/^[\w-]{24,16384}$/)),
+  }),
+});
+const member = v.union([claudeMember, codexMember]);
 export type EngineMember = v.InferOutput<typeof member>;
 
 const report = v.strictObject({
@@ -87,17 +98,27 @@ export const engineLinkCall = v.variant('op', [
   v.strictObject({ ...installation, op: v.literal('release'), ...releaseProof, stop: v.exactOptional(v.literal(true)), unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
+const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const epoch = v.pipe(v.string(), v.uuid());
+const codexConsent = {
+  acceptsCodexOperator: v.exactOptional(v.literal(true)),
+  acceptsCodexMember: v.exactOptional(v.literal(true)),
+};
 export const engineEgressCall = v.variant('op', [
-  v.strictObject({ ...installation, op: v.literal('check'), acceptsCodexOperator: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder }),
-  v.strictObject({ ...installation, op: v.literal('spend'), acceptsCodexOperator: v.exactOptional(v.literal(true)), acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
+  v.strictObject({ ...installation, op: v.literal('check'), ...codexConsent, placeholder: enginePlaceholder }),
+  v.strictObject({ ...installation, op: v.literal('spend'), ...codexConsent, acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
+  v.strictObject({ ...installation, op: v.literal('models'), ...codexConsent, placeholder: enginePlaceholder, seq: count }),
+  v.strictObject({ op: v.literal('listRejected'), placeholder: enginePlaceholder, deploymentId: coordinate,
+    acceptsCodexMember: v.literal(true), epoch, seq: count, seal: hex, ...hosted }),
   v.strictObject({ ...installation, op: v.literal('report'), placeholder: enginePlaceholder, report }),
 ]);
 
-const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
   ...installation,
   // Pre-switch grants remain readable for cleanup but cannot authorize Codex.
   codexOperator: v.exactOptional(v.literal(true)),
+  modelsRead: v.exactOptional(v.union([v.literal(true), v.strictObject({ epoch, seq: count, seal: hex })])),
+  listRejected: v.exactOptional(hex),
   member: v.exactOptional(member), source: v.exactOptional(hex),
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
@@ -124,7 +145,6 @@ const grant = v.strictObject({
   report: v.exactOptional(report),
 });
 
-const epoch = v.pipe(v.string(), v.uuid());
 const live = { epoch, image: text, key: hex, grant };
 export const legacyEngineRecord = v.strictObject({
   version: v.literal(1),
@@ -144,7 +164,7 @@ const spare = { epoch, image: text, key: hex, claim, turn: turnRef, placeholder:
 // daemon key, job contents or spend authority survive in the receipt.
 const erased = v.exactOptional(v.strictObject({
   digest: v.exactOptional(hex), cleanup: v.exactOptional(hex), observer: v.exactOptional(hex),
-  spent: count, report: v.exactOptional(report),
+  spent: count, report: v.exactOptional(report), listRejected: v.exactOptional(hex),
 }));
 export const engineRecord = v.strictObject({
   ...hosted, version: v.literal(2),
@@ -185,11 +205,12 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; installationId?: string; codexOperator?: true; member?: true; memberRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; installationId?: string; codexOperator?: true; member?: true; memberRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport; listRejected?: string }
   | { ok: false; reason: EngineLinkRefusal; pendingCleanup?: true };
-export type EngineEgressResult = { allow: true; installationId?: string; codexOperator?: true; deploymentId?: string; ownerMembershipId?: string; seq: number; requiresMember?: true; member?: EngineMember; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
+export type EngineEgressResult = { allow: true; listEpoch?: string; installationId?: string; codexOperator?: true; deploymentId?: string; ownerMembershipId?: string; seq: number; requiresMember?: true; member?: EngineMember; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
+  codexMemberReady?(owner: string, selector: string): Promise<boolean>;
   engineLink(call: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember, deploymentId?: string): Promise<EngineLinkResult>;
   engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
 }

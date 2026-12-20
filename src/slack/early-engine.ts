@@ -129,7 +129,8 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
       if (!hosted) deploymentId = scope;
       if (!('member' in value)) return !member;
 
-      if (!value.member) return false;
+      if (!value.member || value.member.scope.engine !== engine || value.member.scope.membershipId !== turn.ownerMembershipId ||
+          hosted && engine === 'codex') return false;
       if (member && (value.member.contextId !== member.contextId || value.member.scope.installationId !== member.scope.installationId ||
           value.member.scope.membershipId !== member.scope.membershipId)) return false;
       member = value.member;
