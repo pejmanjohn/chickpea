@@ -15,7 +15,7 @@ import { parseThreadImageRecords, slackThreadImageConversationKey } from './thre
 type Entry = {
   file: string;
   label: string;
-  type: string;
+  fileType: string;
   pages?: number;
   missingText?: string;
   text: string[];
@@ -129,7 +129,7 @@ export function stageUploads(
         if (!file.handle) return;
         entries.push({
           file: file.handle, label: manifestFileLabel(clean(file.filename, privateIds)),
-          type: file.representation === 'slack_pdf_conversion' ? 'Office PDF copy' : file.kind === 'archive' ? 'zip' : file.kind,
+          fileType: file.representation === 'slack_pdf_conversion' ? 'Office PDF copy' : file.kind === 'archive' ? 'zip' : file.kind,
           ...(info.pageCount ? { pages: info.pageCount, missingText: ranges(info.missing) } : {}),
           partial: info.truncated,
           text: Array.from(clean(file.text, privateIds)).slice(0, MAX_ATTACHMENT_SIGNAL_CHARS + 1),
