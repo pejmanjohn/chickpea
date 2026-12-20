@@ -87,7 +87,8 @@ for (const warm of [false, true]) {
     assert.deepEqual(await f.spend(), { allow: false });
     assert.ok(await host.release());
     await setImmediate();
-    const trace = traces.find(item => item.process === 'companion')!;
+    // The companion also writes page lines. Take its timing trace.
+    const trace = traces.find(item => item.process === 'companion' && Array.isArray(item.spans))!;
     assert.equal(trace.launchRef, link.job.submissionId);
     if (warm) {
       const prepared = trace.spans.find(span => span.phase === 'prepare_to_parked')!;

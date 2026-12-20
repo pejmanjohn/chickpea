@@ -25,7 +25,11 @@ export function proofFailure(status: string, parent: string): ProofCheck | undef
   if (statusField(status, 'Seccomp') !== '2') return 'seccomp_mode';
   const child = statusField(status, 'Seccomp_filters');
   const above = statusField(parent, 'Seccomp_filters');
-  if (child === undefined && above === undefined) return statusField(parent, 'Seccomp') === '0' ? undefined : 'filters_absent';
+  if (child === undefined && above === undefined) {
+    // statusField also answers undefined for a repeated line. Only no line at all is absence.
+    if (/^Seccomp_filters:/m.test(status) || /^Seccomp_filters:/m.test(parent)) return 'filters_count';
+    return statusField(parent, 'Seccomp') === '0' ? undefined : 'filters_absent';
+  }
   if (child === undefined || above === undefined) return 'filters_absent';
   if (!/^\d{1,4}$/.test(child) || !/^\d{1,4}$/.test(above) || Number(child) !== Number(above) + 1) return 'filters_count';
 }

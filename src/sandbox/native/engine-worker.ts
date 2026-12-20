@@ -87,7 +87,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const call = joinThinkingBudget(input, maxThinkingTokens, member);
     return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => {
       // EngineState.link never throws, so a render lost here failed in the router or its relay hop.
-      if (call.op === 'render') pageRefused('relay');
+      if ((call as EngineLinkCall | undefined)?.op === 'render') pageRefused('relay');
       return { ok: false, reason: 'unavailable' } as const;
     });
   }

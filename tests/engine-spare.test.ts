@@ -2213,6 +2213,11 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of en
     let progress = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'permit', seq: 1 } }));
     while (progress.kind === 'running') progress = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'poll' } }));
     assert.ok(progress.kind === 'read');
+    // The pending read is named once with a fixed word, however often a poll reports it again.
+    assert.equal(readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'poll' } })).kind, 'read');
+    assert.deepEqual(l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
+      .filter(line => line?.event === 'chickpea.native_engine.page_read'),
+    [{ event: 'chickpea.native_engine.page_read', process: 'companion', request: 'page' }], path);
     const fixture = l.fixtures.get(name)!;
     const before = structuredClone(fixture.grant()!);
     assert.equal(!!before.source, !!member);

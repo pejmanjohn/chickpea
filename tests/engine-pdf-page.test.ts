@@ -218,6 +218,11 @@ test('the renderer proof names the one check that failed and never a status valu
   // A duplicated line is not one answer.
   assert.equal(proofFailure(lines(helper) + '\nCapInh:\t' + zero, lines(daemon)), 'CapInh');
   assert.equal(proofFailure(lines(helper) + '\nSeccomp:\t2', lines(daemon)), 'seccomp_mode');
+  // A repeated count line is not absence: the mode pair may stand in only for a file with no such line.
+  const twice = lines({ ...helper, Seccomp_filters: undefined }) + '\nSeccomp_filters:\t1\nSeccomp_filters:\t1';
+  assert.equal(proofFailure(twice, lines({ ...daemon, Seccomp_filters: undefined, Seccomp: '0' })), 'filters_count');
+  assert.equal(proofFailure(lines({ ...helper, Seccomp_filters: undefined }),
+    lines({ ...daemon, Seccomp_filters: undefined, Seccomp: '0' }) + '\nSeccomp_filters:\t0\nSeccomp_filters:\t0'), 'filters_count');
   // The count line on one side only proves nothing.
   assert.equal(check(helper, { ...daemon, Seccomp_filters: undefined }), 'filters_absent');
   assert.equal(check(helper, { ...daemon, Seccomp_filters: undefined, Seccomp: '0' }), 'filters_absent');
@@ -231,6 +236,20 @@ test('the renderer proof names the one check that failed and never a status valu
   // With the count line on both, a daemon without filters still needs exactly one.
   assert.equal(check({ ...helper, Seccomp_filters: '1' }, { ...daemon, Seccomp: '0', Seccomp_filters: '0' }), undefined);
   assert.equal(check({ ...helper, Seccomp_filters: '2' }, { ...daemon, Seccomp: '0', Seccomp_filters: '0' }), 'filters_count');
+});
+
+test('a file read is named by one fixed word, and a missing call refuses instead of throwing', async t => {
+  const { readRequest, EngineState } = await import('../src/sandbox/native/engine-container.ts');
+  assert.equal(readRequest({ file: 'F1' }), 'other');
+  assert.equal(readRequest({ file: 'F1', page: 2 }), 'page');
+  assert.equal(readRequest({ file: 'F1', page: 2, offset: 0 }), 'page_with_offset');
+  assert.equal(readRequest({ file: 'F1', page: 2, view: true }), 'page_with_view');
+  assert.equal(readRequest({ file: 'F1', page: '2' }), 'page_invalid');
+  const { setup } = await import('./fixtures/engine-container.ts');
+  const state = new EngineState(setup(t).deps);
+  for (const missing of [null, undefined]) {
+    assert.deepEqual(await state.link(missing as never), { ok: false, reason: 'unavailable' });
+  }
 });
 
 test('renderer verifies before input, reaps the group and emits only bounded status fields', async t => {

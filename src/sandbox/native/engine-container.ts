@@ -235,6 +235,17 @@ export function pageRefused(reason: 'invalid' | 'recover' | 'route' | 'relay') {
   console.info({ event: 'chickpea.native_engine.page_render', process: 'companion', outcome: 'refused', reason });
 }
 
+/** What a file read asked for, as one fixed word. Never a value, a file or a page number. */
+export function readRequest(args: Record<string, unknown>) {
+  if (typeof args.page !== 'number') return args.page === undefined ? 'other' : 'page_invalid';
+  return args.offset !== undefined ? 'page_with_offset' : args.view === true ? 'page_with_view' : 'page';
+}
+
+/** One line per file read the engine asked for, so a lane can tell a page that was never requested from one main refused. */
+function pageAsked(request: ReturnType<typeof readRequest>) {
+  console.info({ event: 'chickpea.native_engine.page_read', process: 'companion', request });
+}
+
 /** A claim that reached main without the page capability: never offered, as opposed to refused. */
 export function pageWithheld(reason: 'daemon' | 'codex_images' | 'relay') {
   console.info({ event: 'chickpea.native_engine.page_offer', process: 'companion', outcome: 'withheld', reason });
@@ -246,6 +257,7 @@ export class EngineState {
   // Process-local like the blank proof. A new boot must advertise for itself.
   private pageBoot: string | undefined;
   private pageRead: { epoch: string; seq: number; page: number; submissionId: string } | undefined;
+  private readSeen: string | undefined;
   private historyBoot: string | undefined;
   private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number; codexImages?: boolean; followUp?: string } | undefined;
   private joined?: { epoch: string; boot: string; nonce: string };
@@ -353,7 +365,7 @@ export class EngineState {
     let demand: EngineTurnRef | undefined;
     let opening: CompanionTiming | undefined;
     let admitted: ReturnType<EngineTiming['start']> | undefined;
-    let page: 'invalid' | 'recover' | undefined = raw.op === 'render' ? 'invalid' : undefined;
+    let page: 'invalid' | 'recover' | undefined = (raw as EngineLinkCall | undefined)?.op === 'render' ? 'invalid' : undefined;
     try {
       const origin = engineTimingOrigin();
       const at = origin.anchorMs;
@@ -1089,6 +1101,12 @@ export class EngineState {
         // The CLI can start a tool before the stream's final usage delta.
         // Keep the read pending at the daemon until accounting catches up.
         return { ok: true, spent, ...accepted, reply: { job, progress: { kind: 'running' } } };
+      }
+      if (progress.kind === 'read' && progress.name === 'read_slack_file') {
+        // A poll can report the same pending read again.
+        const seen = [epoch, job.submissionId, progress.seq].join('/');
+        if (this.readSeen !== seen) pageAsked(readRequest(progress.args));
+        this.readSeen = seen;
       }
       this.pageRead = progress.kind === 'read' && progress.name === 'read_slack_file' &&
         typeof progress.args.page === 'number' && progress.args.offset === undefined && progress.args.view !== true
