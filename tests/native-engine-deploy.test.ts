@@ -385,6 +385,8 @@ function harness(t: TestContext) {
         if (path === '/workers/scripts/' + worker + '/deployments' && state.moved && !state.changedAfterUpload) return ok({});
         if (path === '/workers/scripts/' + worker + '/deployments') return ok({ deployments: [{ versions: [{ percentage: 100, version_id: version }] }] });
         if (path === '/workers/scripts/' + lane + '/versions/' + registration.servingVersion && state.version !== registration.servingVersion) {
+          // Park can still identify the account by the prior deployment after a DELETE.
+          if (state.version === 'updated-main') return ok({ id: registration.servingVersion });
           return Response.json({ success: false }, { status: 404 });
         }
         if (path === '/workers/scripts/' + worker + '/versions/' + version) return ok({ id: version, resources: {
@@ -1247,6 +1249,7 @@ test('member cleanup requires an unbound main and an empty census, then reads ba
   await h.run('remove-member-slot');
   assert.deepEqual(h.output.at(-1), { memberSlot: false });
   assert.ok(!h.state.leftover && !JSON.stringify(h.output).includes(h.state.mainKey));
+  assert.equal(existsSync(join(h.directory, 'native-engine-member-removal.json')), false);
 });
 
 test('member verify compares the serving slot on both workers and rejects an operator switch', async t => {
@@ -1520,5 +1523,42 @@ test('member removal confirms the main secrets listing after DELETE and again on
   h.state.onlyListed = false;
   await h.run('remove-member-slot');
   assert.equal(h.mutations.length, 1);
+  assert.deepEqual(h.output.at(-1), { memberSlot: false });
+});
+
+test('park preserves a pending member removal for reconciliation without another main DELETE', async t => {
+  const h = await timedOutRemoval(t);
+  await h.run('park');
+  await h.run('remove-member-slot');
+  assert.equal(h.events.filter(event => event === 'reconcile').length, 1);
+  assert.equal(h.mutations.filter(path => path.startsWith('/workers/scripts/' + lane + '/')).length, 1);
+  assert.deepEqual(h.output.at(-1), { memberSlot: false });
+});
+
+test('only a private member removal record can resume and successful reconciliation clears it', async t => {
+  const h = await timedOutRemoval(t);
+  const path = join(h.directory, 'native-engine-member-removal.json');
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), {
+    name, removedVersion: h.state.version, intentDigest: 'test-intent',
+  });
+  chmodSync(path, 0o644);
+  await assert.rejects(h.run('remove-member-slot'), /private/);
+  chmodSync(path, 0o600);
+  await h.run('remove-member-slot');
+  assert.equal(existsSync(path), false);
+  assert.equal(h.mutations.length, 1);
+});
+
+test('an idle removal clears its private record after separate reconciliation of the same version', async t => {
+  const h = await timedOutRemoval(t);
+  const path = join(h.directory, 'native-engine-member-removal.json');
+  assert.ok(existsSync(path));
+  rmSync(join(h.directory, 'deploy-intent.json'));
+  h.registration.servingVersion = h.state.version;
+  await h.run('remove-member-slot');
+  assert.equal(existsSync(path), false);
+  assert.equal(h.mutations.length, 1);
+  assert.ok(!h.events.includes('reconcile'));
   assert.deepEqual(h.output.at(-1), { memberSlot: false });
 });

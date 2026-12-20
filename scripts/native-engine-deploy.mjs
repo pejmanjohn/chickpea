@@ -464,6 +464,8 @@ export async function nativeEngineCommand(args, {
   const evidence = assertSafeEvidenceRoot(registration.evidenceRoot);
   requireState(evidence !== root && !evidence.startsWith(root + sep), 'Companion evidence must be outside the checkout.');
   const statusPath = join(evidence, 'native-engine-status.json');
+  // Companion actions (including emergency park) replace statusPath independently.
+  const removalPath = join(evidence, 'native-engine-member-removal.json');
   const pending = join(evidence, 'deploy-intent.json');
   if (!mutating) interrupted(statusPath, name, print);
   const appName = name + '-app';
@@ -575,10 +577,10 @@ export async function nativeEngineCommand(args, {
         // A timed-out DELETE leaves an unresolved deploy intent. Only resume
         // its exact receipt, never authorize a second write or adopt another run.
         if (!cleanup || reason(error) !== 'UNRESOLVED_VERIFIER_INTENT' ||
-            !existsSync(pending) || !existsSync(statusPath)) throw error;
-        resume = readPrivateJson(statusPath);
-        if (resume.command !== command || resume.name !== name || resume.finishedAt !== undefined ||
-            !resume.removedVersion || !resume.intentDigest || resume.intentDigest !== readPrivateJson(pending).intentDigest) throw error;
+            !existsSync(pending) || !existsSync(removalPath)) throw error;
+        resume = readPrivateJson(removalPath, { label: 'Member removal receipt' });
+        if (resume.name !== name || !resume.removedVersion || !resume.intentDigest ||
+            resume.intentDigest !== readPrivateJson(pending).intentDigest) throw error;
       }
       if (!remove) unlock = lockLane(registration);
     }
@@ -683,7 +685,12 @@ export async function nativeEngineCommand(args, {
           removedVersion = resume.removedVersion;
           requireState(await reconcileMain(target) && claim(target, worktree).registration.servingVersion === removedVersion,
             'Main receipt reconciliation is incomplete.');
-          writePrivateJson(statusPath, { ...resume, finishedAt: now() });
+          writePrivateJson(statusPath, { ...status, finishedAt: now() });
+        }
+        // An operator may also have reconciled the exact version separately.
+        if (existsSync(removalPath) && !existsSync(pending)) {
+          const saved = readPrivateJson(removalPath, { label: 'Member removal receipt' });
+          if (saved.name === name && saved.removedVersion === serving.servingVersion) rmSync(removalPath);
         }
         return print({ memberSlot: false });
       }
@@ -713,15 +720,15 @@ export async function nativeEngineCommand(args, {
       }
       requireState(!after.resources.bindings.some(item => item.name === removal ||
         (cleanup && (memberSlot.test(item.name) || item.name === memberSelector))), 'Removed secret is still present on main.');
-      removedVersion = after.id;
       if (cleanup) {
-        Object.assign(status, { removedVersion, intentDigest: mainMutation.intentDigest });
-        writePrivateJson(statusPath, status);
+        writePrivateJson(removalPath, { name, removedVersion: after.id, intentDigest: mainMutation.intentDigest });
+        await confirmSlotAbsent();
       }
-      if (cleanup) await confirmSlotAbsent();
+      removedVersion = after.id;
       await waitForMainAuthority(target, removedVersion, { env, now, sleep, fetchImpl, fence, interruption, window });
       fence();
       await mainMutation.complete(removedVersion, window);
+      if (cleanup) rmSync(removalPath);
       print(cleanup ? { memberSlot: false } : { mainWorkerSecrets: { ...mainWorkerSecrets, [removal]: false } });
     } else if (parking) {
       const result = await park(api, name, record, sleep);
@@ -776,7 +783,7 @@ export async function nativeEngineCommand(args, {
     }
     writePrivateJson(statusPath, { ...status, finishedAt: now() });
   } catch (error) {
-    if (interruption.aborted) writePrivateJson(statusPath, { ...(resume ?? status), interrupted: interruption.reason });
+    if (interruption.aborted) writePrivateJson(statusPath, { ...status, interrupted: interruption.reason });
     const recovery = removedVersion
       ? ' The ' + (cleanup ? 'member slot' : 'main secret') + ' is already removed. Only reconciliation is needed. Run npm run env -- reconciliation ' + target + '.'
       : mainMutation ? ' Run npm run env -- reconciliation ' + target + ' before retrying.' : '';
