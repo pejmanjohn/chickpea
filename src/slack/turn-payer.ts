@@ -1,4 +1,4 @@
-import { replyFunding, type AgentFunding } from '../config/agent-funding-read.ts';
+import { boundPayerEnv, replyFunding, type AgentFunding } from '../config/agent-funding-read.ts';
 import type { StateDb } from '../state/state-db.ts';
 import type { ConfigStore } from '../config/store.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
@@ -11,13 +11,7 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 
-// Synchronous state transactions have no request env.
-let bindings: (() => PlatformEnv | undefined) | undefined;
-export function bindTurnPayerEnv(read: () => PlatformEnv | undefined) {
-  const prior = bindings;
-  bindings = read;
-  return () => { bindings = prior; };
-}
+export { bindTurnPayerEnv } from '../config/agent-funding-read.ts';
 
 let cached: { raw: string; routes: ReturnType<typeof parseEngineRoutes> } | undefined;
 
@@ -30,8 +24,8 @@ export interface TurnPayer {
 }
 
 export function deploymentRoute(env: PlatformEnv | undefined, agentId: string) {
-  env ??= bindings?.();
-  if (!nativeEnginesConfigured(env) || (!isCloudflareTarget() && !bindings?.())) return;
+  env ??= boundPayerEnv();
+  if (!nativeEnginesConfigured(env) || (!isCloudflareTarget() && !boundPayerEnv())) return;
   try {
     if (deploymentServesManyInstallations(env)) return;
   } catch {
@@ -79,14 +73,14 @@ export function queueFunding(db: StateDb, agentId: string) {
     return replyFunding({ db }, agentId);
   } catch (error) {
     // An isolated Node queue can precede installation of the config schema.
-    if (!bindings?.() && error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR' &&
+    if (!boundPayerEnv() && error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR' &&
         error.message === 'no such table: config_agent_funding') return;
     throw error;
   }
 }
 
 export function hasTurnPayers(): boolean {
-  return nativeEnginesConfigured(bindings?.());
+  return nativeEnginesConfigured(boundPayerEnv());
 }
 
 export function resolvedAssignmentModel(assignment: ResolvedAssignment): string | undefined {

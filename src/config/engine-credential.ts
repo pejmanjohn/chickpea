@@ -6,7 +6,7 @@ import {
   encryptSlackSecretEnvelope, type CredentialKeyring, type SlackSecretEnvelopeContext,
 } from '../slack/secret-envelope.ts';
 import type { StateDb } from '../state/state-db.ts';
-import { requireInstallationScope } from './installation-scope.ts';
+import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import type { EncryptedCredentialRevision, SettingsStoreLogic } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
@@ -83,12 +83,21 @@ export function engineCredentialContext(
   };
 }
 
+export function engineKeyring(ring: CredentialKeyring, env?: { CHICKPEA_ENGINE_MEMBER_KEY_ID?: unknown }): CredentialKeyring {
+  const id = env?.CHICKPEA_ENGINE_MEMBER_KEY_ID;
+  if (id === undefined) return ring;
+  if (typeof id !== 'string' || !/^engine_[a-z0-9_]{1,57}$/.test(id) || !Object.hasOwn(ring.keys, id)) {
+    throw new Error('invalid_engine_credential');
+  }
+  return { currentKeyId: id, keys: { [id]: ring.keys[id]! } };
+}
+
 export async function sealEngineCredential(
-  ring: CredentialKeyring, scope: EngineCredentialScope, token: string, contextId: string = crypto.randomUUID(),
+  ring: CredentialKeyring, scope: EngineCredentialScope, token: string, contextId: string = crypto.randomUUID(), env?: PlatformEnv,
 ): Promise<SealedEngineCredential> {
   const revision = crypto.randomUUID();
   const context = engineCredentialContext(scope, { key: CLAUDE_CREDENTIAL_PREFIX + scope.membershipId, contextId, revision });
-  const envelope = await encryptSlackSecretEnvelope(ring, context, { token });
+  const envelope = await encryptSlackSecretEnvelope(engineKeyring(ring, env), context, { token });
   return { contextId, revision, envelope };
 }
 
@@ -101,20 +110,10 @@ function status(row?: EncryptedCredentialRevision): EngineConnectionResult {
   return { status: { state: 'connected', version: row.contextId, createdAt: row.createdAt, updatedAt: row.updatedAt } };
 }
 
-function setDisconnected(db: StateDb, membershipId: string, disconnected: boolean) {
-  db.run(`UPDATE config_agent_funding SET disconnected = ? WHERE engine_id = 'claude-code' AND owner_membership_id = ?`,
-    disconnected ? 1 : null, membershipId);
-}
-
-export function disconnectCredential(db: StateDb, settings: SettingsStoreLogic, membershipId: string, revision: string) {
-  if (!settings.deleteEncryptedCredentialRevision(CLAUDE_CREDENTIAL_PREFIX + membershipId, revision)) return false;
-  setDisconnected(db, membershipId, true);
-  return true;
-}
-
 export function engineConnection(
   db: StateDb, stores: Stores, env: PlatformEnv | undefined, request: EngineConnectionRequest,
 ): EngineConnectionResult {
+  if (deploymentServesManyInstallations(env)) return { error: 'forbidden' };
   const { actor } = request;
   const { identity, settings } = stores;
   return db.transaction(() => {
@@ -127,20 +126,21 @@ export function engineConnection(
     if ((row?.contextId ?? null) !== request.expectedVersion) return { error: 'conflict' };
     // Member-authorized recovery. The selected installation store is the deletion boundary.
     if (request.kind === 'disconnect') {
-      return row && disconnectCredential(db, settings, member.id, row.revision) ? status() : { error: 'conflict' };
+      return row && settings.deleteEncryptedCredentialRevision(key, row.revision) ? status() : { error: 'conflict' };
     }
     const installationId = engineInstallation(stores, env);
     if (!installationId) return { error: 'unavailable' };
     if (request.kind === 'prepare') return { prepared: { installationId, expectedRevision: row?.revision ?? null } };
     if (request.kind !== 'save' || request.prepared.installationId !== installationId) return { error: 'conflict' };
     const { contextId, revision, envelope } = request.sealed;
+    const slot = env?.CHICKPEA_ENGINE_MEMBER_KEY_ID;
+    if (slot !== undefined ? envelope.keyId !== slot : envelope.keyId.startsWith('engine_')) return { error: 'conflict' };
     if (!uuid.test(contextId) || !uuid.test(revision) || contextId === row?.contextId || revision === row?.revision) {
       return { error: 'unavailable' };
     }
     const saved = settings.replaceEncryptedCredentialRevisionInTransaction({
       key, expectedRevision: request.prepared.expectedRevision, contextId, revision, envelope,
     });
-    if (saved) setDisconnected(db, member.id, false);
     return saved ? status(saved) : { error: 'conflict' };
   });
 }
