@@ -5,15 +5,7 @@ import type { EncryptedCredentialRevision as Row } from './settings-store.ts';
 import { codexKeys, CODEX_STATE_PREFIX } from './engine-credential-keys.ts';
 
 export type CodexActive = { generation: string; revision: string; expiresAt: number };
-export type RenewalOperation = {
-  id: string; generation: string; revision: string; deadline: number; resend: boolean;
-};
-type StoredActive = CodexActive & {
-  accessProof?: string;
-  operation?: RenewalOperation;
-  lastAttempt?: number;
-  recovery?: 'lost' | 'transport' | 'exhausted';
-};
+type StoredActive = CodexActive & { accessProof?: string } & import('./codex-renewal.ts').RenewalState;
 export type CodexPending = { attempt: string; baseG: string | null; deadline: number; interval: number; nextPollAt: number };
 export type CodexControl = { version: 1; active?: StoredActive; pending?: CodexPending };
 

@@ -8,6 +8,8 @@ import { rejectionId } from '../sandbox/native/engine-rejection.ts';
 import type { EngineMember } from '../sandbox/native/engine-contract.ts';
 import { CLAUDE_CREDENTIAL_PREFIX, engineCredentialContext, engineInstallation } from './engine-credential.ts';
 import { authorizeEngineStart, checkEngineAuthority, type EngineStart, type EngineDecision, type ScopedEngineDecision } from './engine-authority.ts';
+import type { DurableObjectState } from 'cloudflare:workers';
+import type { StateRpcResult, TagStateRpc } from './state-rpc.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
 function read(stores: TagStateStores, env: PlatformEnv | undefined, membershipId: string): EngineMember | undefined {
@@ -88,6 +90,19 @@ export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv |
   if (member.expiresAt > member.authorizedAt + day) return initial;
   return import('./codex-renewal.ts').then(({ renewAtStart }) =>
     renewAtStart(stores, env, decide, claimBy, options)).catch(() => 'route_changed' as const);
+}
+
+// The store wrapper catches synchronous domain failures. Await any rotation
+// outside it so neither the promise nor intermediate state crosses the RPC.
+export async function engineAuthorityReply(call: <T>(fn: (stores: TagStateStores) => T) => StateRpcResult<T>,
+  env: PlatformEnv, request: Subject, scoped: true | undefined, ctx: DurableObjectState,
+): ReturnType<TagStateRpc['engineAuthority']> {
+  const state = ctx as DurableObjectState & { waitUntil(task: Promise<void>): void };
+  const result = call(stores => authorizeEngineSource(stores, env, request, scoped === true,
+    { waitUntil: task => state.waitUntil(task) }));
+  if (!result.ok) return result;
+  const decision = await result.value;
+  return { ok: true, value: request.kind === 'occurrence' ? { kind: 'occurrence', v: 1, decision } : decision };
 }
 
 export function authorizeEarlySource(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart, scoped = false) {

@@ -2008,13 +2008,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0], scoped?: true): ReturnType<TagStateRpc['engineAuthority']> {
-    const { authorizeEngineSource } = await import('./config/engine-source.ts');
-    const state = this.ctx as DurableObjectState & { waitUntil(task: Promise<void>): void };
-    const result = this.call(stores => authorizeEngineSource(stores, this.env as PlatformEnv, request, scoped === true,
-      { waitUntil: task => state.waitUntil(task) }));
-    if (!result.ok) return result;
-    const decision = await result.value;
-    return { ok: true, value: request.kind === 'occurrence' ? { kind: 'occurrence', v: 1, decision } : decision };
+    const { engineAuthorityReply } = await import('./config/engine-source.ts');
+    return engineAuthorityReply(fn => this.call(fn), this.env as PlatformEnv, request, scoped, this.ctx);
   }
 
   async slackFlueObservationMatch(instanceId: string, submissionId?: string, withFunding?: boolean) {

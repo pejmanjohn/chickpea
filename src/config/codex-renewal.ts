@@ -5,13 +5,21 @@ import type { TagStateStores } from '../state/tag-state-stores.ts';
 import { codexMemberSelector } from './agent-funding-read.ts';
 import { clearCodexConnection, replaceCodexPair, saveCodexControl } from './codex-connection.ts';
 import { refreshCodex } from './codex-protocol.ts';
-import { codexPair, digest, matches, parse, positive, uuid, type RenewalOperation } from './codex-record.ts';
+import { codexPair, digest, matches, parse, positive, uuid } from './codex-record.ts';
 import type { ScopedEngineDecision } from './engine-authority.ts';
 import { engineInstallation, engineKeyring } from './engine-credential.ts';
 import { CODEX_REFRESH_PREFIX, CODEX_STATE_PREFIX } from './engine-credential-keys.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
 export type RenewalOptions = { fetch?: typeof fetch; waitUntil?(task: Promise<void>): void };
+type RenewalOperation = {
+  id: string; generation: string; revision: string; deadline: number; resend: boolean;
+};
+export type RenewalState = {
+  operation?: RenewalOperation;
+  lastAttempt?: number;
+  recovery?: 'lost' | 'transport' | 'exhausted';
+};
 type Member = Extract<EngineMember, { expiresAt: number }>;
 type Check = () => ScopedEngineDecision;
 const limit = 45_000;
