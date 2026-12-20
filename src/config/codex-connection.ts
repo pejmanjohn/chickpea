@@ -62,6 +62,14 @@ function proof(row: Row, pending: CodexPending) {
   return digest(row.revision, row.contextId, row.envelope, pending.interval, pending.deadline, pending.baseG);
 }
 
+export function saveCodexControl(settings: SettingsStoreLogic, owner: string, value: CodexControl) {
+  const key = CODEX_STATE_PREFIX + owner;
+  const stored = value.active || value.pending ? JSON.stringify(value) : undefined;
+  if (stored === undefined) settings.deleteSetting(key);
+  else settings.setSetting(key, stored);
+  if (settings.getSetting(key) !== stored) throw new Error('control_write_failed');
+}
+
 // Call only in the state transaction that compared the current generation and revision.
 export function clearCodexConnection(db: StateDb, settings: SettingsStoreLogic, owner: string) {
   const keys = codexKeys(owner);
@@ -71,6 +79,20 @@ export function clearCodexConnection(db: StateDb, settings: SettingsStoreLogic, 
       db.get('SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)', ...keys)) {
     throw new Error('disconnect_failed');
   }
+}
+
+// The caller must save the matching control record in this same transaction.
+export function replaceCodexPair(settings: SettingsStoreLogic, owner: string, expectedRevision: string | null,
+  { generation: contextId, revision }: CodexActive, first: SlackSecretEnvelope, second: SlackSecretEnvelope) {
+  const [accessKey, refreshKey] = codexKeys(owner);
+  const put = (key: string, envelope: SlackSecretEnvelope) => {
+    const row = settings.replaceEncryptedCredentialRevisionInTransaction({ key, expectedRevision, contextId, revision, envelope });
+    if (!row || row.revision !== revision || row.contextId !== contextId) throw new Error('pair_write_failed');
+    return row;
+  };
+  const saved = put(accessKey, first);
+  put(refreshKey, second);
+  return saved;
 }
 
 export function codexConnection(
@@ -107,16 +129,7 @@ export function codexConnection(
     const current: CodexStatus = valid && !wrongSlot ? status(control, access) : {
       state: 'disconnected', pending: false, version: digest('damaged', raw, access, refresh, sealed),
     };
-    if (valid && control.active && control.active.expiresAt <= now && request.kind !== 'disconnect') {
-      clearCodexConnection(db, settings, member.id);
-      return request.kind === 'status' ? { status: status({ version: 1 }) } : conflict;
-    }
-    const save = (value: CodexControl) => {
-      const stored = value.active || value.pending ? JSON.stringify(value) : undefined;
-      if (stored === undefined) settings.deleteSetting(key);
-      else settings.setSetting(key, stored);
-      if (settings.getSetting(key) !== stored) throw new Error('control_write_failed');
-    };
+    const save = (value: CodexControl) => saveCodexControl(settings, member.id, value);
     const deleteSeal = () => {
       if (sealed && !settings.deleteEncryptedCredentialRevision(pendingKey, sealed.revision)) throw new Error('device_delete_failed');
     };
@@ -211,13 +224,7 @@ export function codexConnection(
         !positive(expiresAt) || expiresAt <= now || !accepts(first) || !accepts(second) || first.keyId !== second.keyId) return conflict;
     // Observe R here. An in-generation change since start is safe to replace.
     const expectedRevision = control.active?.revision ?? null;
-    const put = (key: string, envelope: SlackSecretEnvelope) => {
-      const row = settings.replaceEncryptedCredentialRevisionInTransaction({ key, expectedRevision, contextId, revision, envelope });
-      if (!row || row.revision !== revision || row.contextId !== contextId) throw new Error('pair_write_failed');
-      return row;
-    };
-    const saved = put(accessKey, first);
-    put(refreshKey, second);
+    const saved = replaceCodexPair(settings, member.id, expectedRevision, active, first, second);
     deleteSeal();
     // Bind the mirror to the access ciphertext without opening a grant on a status read.
     const next = { version: 1, active: { ...active, accessProof: digest(expiresAt, first.nonce, first.ciphertext) } } as const;

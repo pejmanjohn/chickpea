@@ -1460,9 +1460,11 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
   for (const [key, value] of CUSTOM_SIGN_IN_RECORDS) settings.setSetting(key, value);
   if (stores.memberConnections) {
     const generation = '73398570-352a-42e5-bbf6-9d155254b28e';
+    const revision = 'ebf8d654-d49f-4116-b289-036cc2f1ff25';
     settings.setSetting('engine_subscription_state.codex.' + OWNER, JSON.stringify({
       version: 1,
-      active: { generation, revision: 'ebf8d654-d49f-4116-b289-036cc2f1ff25', expiresAt: SCENARIO_NOW + DAY },
+      active: { generation, revision, expiresAt: SCENARIO_NOW + DAY, lastAttempt: SCENARIO_NOW,
+        operation: { generation, revision, id: '6098f317-f2d2-4abb-9964-19b471ea391d', deadline: SCENARIO_NOW + 45000, resend: false } },
       pending: { attempt: 'f917196b-beac-48d8-a984-b959813c8668', baseG: generation, deadline: SCENARIO_NOW + 900000,
         interval: 5000, nextPollAt: SCENARIO_NOW + 5000 },
     }));

@@ -46,7 +46,7 @@ export function codexAvailable(db: Store['db'], owner: string, env = boundPayerE
   if (engineEnv(db)) return false;
   try {
     const selector = codexMemberSelector(env);
-    if (selector) return (codexPair(db, owner, selector)?.expiresAt ?? 0) > Date.now();
+    if (selector) return !!codexPair(db, owner, selector);
     if (!codexOperatorEnabled(env)) return false;
     // A start reserves the owner before the issuer returns the first seal.
     return !db.get(`SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)
