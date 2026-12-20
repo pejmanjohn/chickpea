@@ -2064,6 +2064,7 @@ test('a page relay requires the existing binding and never attaches a spare for 
     here: () => true, eligible: () => true, configured: () => true }, deps, state);
   assert.equal((await router.spare(action)).ok, false);
   storage.route = { kind: 'bound', bound: binding };
+  assert.equal((await router.spare({ op: 'forward', prepare, binding, call })).ok, false);
   assert.equal((await router.spare({ ...action, retry: true })).ok, false);
   assert.equal((await router.spare({ ...action, binding: { ...binding, ref: engineSandboxId('foreign') } })).ok, false);
   assert.equal(link.mock.callCount(), 0);

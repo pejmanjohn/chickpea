@@ -1467,5 +1467,6 @@ test('a page cannot return after its pending read is closed or start after expir
   await turn.close();
   waiting.resolve(bytes);
   assert.equal(await later, undefined);
+  assert.equal(await render('call', bytes, 2, 3), undefined);
   assert.equal(calls, 1);
 });
