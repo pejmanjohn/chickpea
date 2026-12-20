@@ -16,7 +16,7 @@ import {
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
 import type { DriverLaunch, EngineRun } from './engine-driver.ts';
 import { renderPage } from './pdf-renderer.ts';
-import { pageJpeg } from './pdf-page.ts';
+import { formatPageResult, pageJpeg, PAGE_RESULT_HEADER, type PageResult } from './pdf-page.ts';
 import { EngineTiming } from './engine-timing.ts';
 import {
   MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, MAX_ENGINE_RESULT_LENGTH, PracticeWorker,
@@ -26,7 +26,7 @@ import {
 export interface DaemonOptions {
   boot: string;
   preparation?: string;
-  render?(pdf: Uint8Array, page: number, pages: number, signal: AbortSignal): Promise<Uint8Array | undefined>;
+  render?(pdf: Uint8Array, page: number, pages: number, signal: AbortSignal, report: (result: PageResult) => void): Promise<Uint8Array | undefined>;
   key: string;
   timing?: EngineTiming;
   /** Resolves only after process proof for a fresh launch. Restore proves inside execute. */
@@ -45,6 +45,8 @@ export interface DaemonInput {
 export interface DaemonOutput {
   status: number;
   jpeg?: Uint8Array;
+  /** formatPageResult output for the companion's log. */
+  pageResult?: string;
   body?: DaemonHealth | DaemonReply;
 }
 
@@ -318,15 +320,19 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     try {
       if (pdf.length > MAX_PAGE_PDF_BYTES) return { status: 413 };
       if (!pagePdf(pdf) || current !== session || signal.aborted) return { status: 400 };
-      const running = (options.render ?? renderPage)(pdf, number, count, signal);
+      let reported: string | undefined;
+      const report = (result: PageResult) => { reported = formatPageResult(result); };
+      const running = options.render ? options.render(pdf, number, count, signal, report)
+        : renderPage(pdf, number, count, signal, undefined, undefined, undefined, report);
       current.rendering = running;
       try {
         const jpeg = await running;
+        const pageResult = reported ? { pageResult: reported } : {};
         if (signal.aborted || current !== session || !pageJpeg(jpeg)) {
           jpeg?.fill(0);
-          return { status: 422 };
+          return { status: 422, ...pageResult };
         }
-        return { status: 200, jpeg };
+        return { status: 200, jpeg, ...pageResult };
       } finally { delete current.rendering; }
     } finally { pdf.fill(0); }
   }
@@ -368,12 +374,13 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
         if (Number(req.headers['content-length']) > MAX_PAGE_PDF_BYTES) return res.writeHead(413).end();
         const ended = new AbortController();
         res.once('close', () => ended.abort());
-        const { status, jpeg } = await handle({
+        const { status, jpeg, pageResult } = await handle({
           method: req.method ?? '', path: req.url, key: typeof header === 'string' ? header : undefined,
           body: binding, pdf: () => readBody(req, MAX_PAGE_PDF_BYTES), signal: ended.signal,
         });
-        if (!jpeg) return res.writeHead(status).end();
-        return res.writeHead(status, { [PDF_PAGE_HEADER]: binding, 'content-type': 'image/jpeg' }).end(jpeg, () => jpeg.fill(0));
+        const result = pageResult ? { [PAGE_RESULT_HEADER]: pageResult } : {};
+        if (!jpeg) return res.writeHead(status, result).end();
+        return res.writeHead(status, { [PDF_PAGE_HEADER]: binding, 'content-type': 'image/jpeg', ...result }).end(jpeg, () => jpeg.fill(0));
       }
       const body = (await readBody(req, MAX_ENGINE_MEDIA_LINK_BYTES))?.toString('utf8');
       if (body === undefined) return res.writeHead(413).end();

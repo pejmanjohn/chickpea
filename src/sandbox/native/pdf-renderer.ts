@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { Readable } from 'node:stream';
 import { checkPrivileges, PDF_HELPER } from './engine-bootstrap.ts';
 import { pagePdf } from './daemon-protocol.ts';
-import { pageJpeg } from './pdf-page.ts';
+import { pageJpeg, type PageOutcome, type PageResult } from './pdf-page.ts';
 import { MAX_ENGINE_IMAGE_BYTES } from './practice-worker.ts';
 
 const filters = (status: string) => Number(/^Seccomp_filters:\s+(\d+)$/m.exec(status)?.[1]);
@@ -17,13 +17,12 @@ export function verify(status: string, parentFilters: number) {
 }
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
-type Outcome = 'ok' | 'refused_call' | 'blank' | 'no_memory' | 'no_ready' | 'unproven' | 'bad_output' |
-  'timeout' | 'stopped' | 'signal' | 'invalid';
+type Outcome = PageOutcome;
 // Fixed statuses from engine-image/pdf-page.c.
 const EXITS: Partial<Record<number, Outcome>> = { 77: 'refused_call', 78: 'blank', 79: 'no_memory' };
 
 export async function renderPage(pdf: Uint8Array, page: number, pages: number, signal: AbortSignal,
-  launch: Launch = spawn, proof = prove, timeout = 6_000) {
+  launch: Launch = spawn, proof = prove, timeout = 6_000, report?: (result: PageResult) => void) {
   const start = performance.now();
   let outcome: Outcome = 'invalid';
   let bytes = 0;
@@ -111,13 +110,15 @@ export async function renderPage(pdf: Uint8Array, page: number, pages: number, s
       for (const chunk of chunks) chunk.fill(0);
     }
   } finally {
-    logRender(outcome, Math.round(performance.now() - start), bytes, code, nr);
+    const result = logRender(outcome, Math.round(performance.now() - start), bytes, code, nr);
+    report?.(result);
   }
 }
 
-function logRender(outcome: Outcome, ms: number, bytes: number, code: number | null, nr?: number) {
+function logRender(outcome: Outcome, ms: number, bytes: number, code: number | null, nr?: number): PageResult {
   const exited = code !== null && Number.isInteger(code) && code > 0 && code <= 255;
   const refused = outcome === 'refused_call' && nr !== undefined && nr <= 4095;
-  console.info(JSON.stringify({ event: 'chickpea.native_engine.page_render', outcome, ms, bytes,
-    ...(exited ? { code } : {}), ...(refused ? { nr } : {}) }));
+  const result = { outcome, ms, bytes, ...(exited ? { code } : {}), ...(refused ? { nr } : {}) };
+  console.info(JSON.stringify({ event: 'chickpea.native_engine.page_render', ...result }));
+  return result;
 }
