@@ -148,7 +148,9 @@ export async function commitTurnAdmission(input: {
 
   // Promotion can re-resolve the assignment after the first admission check.
   const { payer } = input;
-  if ((payer?.reason && (ask || isWebConversationId(turn.channelId))) || !permitsContributor(payer, assignment.agentId, turn)) return NOT_ADMITTED;
+  if ((payer?.reason && (ask || isWebConversationId(turn.channelId))) ||
+      (!permitsContributor(payer, assignment.agentId, turn) &&
+        !(deterministicCommand && (await import('../slack/turn-commands.ts')).isHostOnlySlackCommand(turn)))) return NOT_ADMITTED;
   // A web conversation admits through its own store method, which the legacy claim path never reaches.
   const webTurn = isWebConversationId(turn.channelId);
   const recordHumanMessage = typedByPerson || (ui !== undefined && !webTurn);

@@ -312,9 +312,11 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     throw new SlackDurableEnqueueError('Engine requester could not be verified.');
   }
   if (web && payer && !payer.route) return NOT_ADMITTED;
-  if (payer && (!admissionTruth.eligible || !permitsContributor(payer, assignment.agentId, {
+  const hostOnly = payer && !permitsContributor(payer, assignment.agentId, {
     userId: turn.userId, actorMembershipId: admittedActorMembershipId,
-  }))) {
+  });
+  if (payer && (!admissionTruth.eligible || (hostOnly && (web || ask || candidateTurn || turn.setupWake ||
+      (ui && ui.surface.namespace !== 'host'))))) {
     if (ask?.kind === 'takeover') ask.outcome = 'silent';
     // Each later mention still goes through its own admission.
     if (turn.coAddressed?.position === 0) await input.admitCoAddressedTurns();
@@ -341,6 +343,14 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     }
     turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
     if (turn.managementApprovalProposalId) deterministicCommand = true;
+    else if (hostOnly) {
+      const claimed = await state.executeUiSurface?.({
+        kind: 'claim_surface', id: ui.surface.id, namespace: 'host',
+        resolution: { byUserId: turn.userId, at: Date.now(), choice: ui.choice },
+      });
+      ui.outcome = claimed?.kind === 'surface' && claimed.surface ? 'admitted' : 'answered';
+      return NOT_ADMITTED;
+    }
   }
 
   // An exact "approve" or "stop" answers a browser step this Agent is holding
@@ -355,7 +365,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         actorMembershipId: admittedActorMembershipId,
         address: commandAddress,
         // In a web conversation the admission's own transaction answers the step.
-        ...(web ? { peek: true } : {}),
+        ...(web || hostOnly ? { peek: true } : {}),
       })
     : undefined;
   if (web && browserActionAnswered?.reply) web.browserReply = browserActionAnswered.reply;
@@ -404,6 +414,13 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         placementFacts: execution?.placementFacts ?? installationTransport!,
       })
     : Promise.resolve(false);
+  if (hostOnly && (steering || browserActionAnswered)) {
+    const { settleMemberControl } = await import('./slack-member-control.ts');
+    await settleMemberControl({
+      input, assignment, evtKey, msgKey, slackClient, steering, mayUseRunningAgent, browserActionAnswered,
+    });
+    return NOT_ADMITTED;
+  }
   // An eligible message posted while its thread's run is in progress gets
   // Chickpea's 👀 at once, before any model reads it (R12, KTD9). A stop or
   // check-in is answered instead, a reaction or surface click is not a
@@ -482,6 +499,19 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   }
   const declinedProposalId = typedApproval?.kind === 'decline' ? typedApproval.proposalId : undefined;
   if (web && declinedProposalId) web.declinedProposalId = declinedProposalId;
+
+  if (hostOnly && !(await import('../slack/turn-commands.ts')).isHostOnlySlackCommand(turn, commandAddress)) {
+    if (declinedProposalId) {
+      const { retireApprovalSurfacesForTypedAnswer, surfaceMessenger } = await import('../slack/ui/host-surfaces.ts');
+      await retireApprovalSurfacesForTypedAnswer({
+        state, messenger: surfaceMessenger(slackClient, turn.channelId),
+        scope: { workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: assignment.agentId },
+        match: { proposalId: declinedProposalId }, resolution: { byUserId: turn.userId, at: Date.now(), choice: 1 },
+      });
+    }
+    if (turn.coAddressed?.position === 0) await input.admitCoAddressedTurns();
+    return NOT_ADMITTED;
+  }
 
   // A person handed the thread to another Agent while the chain was out: the
   // answer is already in the thread for that Agent, and nobody is owed it.

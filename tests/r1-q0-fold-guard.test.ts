@@ -296,3 +296,27 @@ test('a queue before config installation omits funding only without a deployment
   useOfflineEngineLaneForTests(lane);
   assert.throws(() => turns.matchFlueObservation(instanceId, undefined, true), /no such table: config_agent_funding/);
 });
+
+test('a queued member command is host-only even on replay, transfer and a mixed-build fold', async t => {
+  const owner = job(1), other = job(2, 'other'), next = job(3);
+  other.turn.text = '!memory help';
+  const { db, config, turns, start } = queue(t, owner, other, next);
+  const funding = (request: TurnJob) => queuedTurnFunding(lane, request, config as unknown as ConfigStore);
+  assert.ok(await funding(other));
+  assert.equal(await funding({ ...other, runtimePlan: plan(owner) }), false);
+  assert.equal(await funding({ ...other, turn: { ...other.turn, text: 'summarize please' } }), false);
+  assert.equal(await funding({ ...other, turn: { ...other.turn,
+    agentAsk: { fromAgentId: 'other', fromAgentName: 'Other', originMessageTs: ts(1) },
+  } }), false);
+  assert.equal(turns.permitsPaidJob(other, storedPayer(db, other.assignment)!), false);
+  assert.deepEqual(start(owner).messages, []);
+  assert.equal(start(other).requesterText, '');
+  const { instanceId } = turns.freezeRuntimePlan(owner.id, plan(owner));
+  turns.prepareFlueDispatch(owner.id, 'request', { generation: owner.id });
+  assert.deepEqual(turns.fold({ phase: 'turn', headId: owner.id, instanceId, received: 0, take: true }).messages, []);
+  assert.equal(turns.runnerView(next.id).job!.fold, undefined);
+  db.run('UPDATE turn_jobs SET fold_json = ? WHERE id = ?', JSON.stringify({
+    schemaVersion: 1, role: 'absorbed', headId: owner.id, cycle: 1, received: true, at: Date.now(),
+  }), other.id);
+  assert.equal(turns.runnerView(owner.id).status, 'recovery_required');
+});

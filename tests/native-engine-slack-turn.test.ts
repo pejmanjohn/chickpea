@@ -212,18 +212,22 @@ function piStandIn() {
 
 const ingress = new Hono().route('/channels/slack', channel.route());
 
-async function deliver(event: Record<string, unknown>) {
+async function deliver(event: Record<string, unknown>, suffix = '') {
   const ts = String(event.event_ts ?? event.ts);
   const body = JSON.stringify({
     type: 'event_callback', team_id: TEAM, api_app_id: 'A0WEBCHAT1',
-    event_id: `Ev${ts.replace('.', '')}`, event_time: Math.floor(Number(ts)), event,
+    event_id: `Ev${ts.replace('.', '')}${suffix}`, event_time: Math.floor(Number(ts)), event,
   });
+  await signedRequest('events', body);
+}
+
+async function signedRequest(kind: 'events' | 'interactions', body: string) {
   const time = Math.floor(Date.now() / 1000);
   const signature = createHmac('sha256', 'offline-signing-secret').update(`v0:${time}:${body}`).digest('hex');
   const tasks: Promise<unknown>[] = [];
-  const response = await ingress.request('/channels/slack/events', {
+  const response = await ingress.request('/channels/slack/' + kind, {
     method: 'POST', body,
-    headers: { 'content-type': 'application/json', 'x-slack-request-timestamp': String(time), 'x-slack-signature': `v0=${signature}` },
+    headers: { 'content-type': kind === 'events' ? 'application/json' : 'application/x-www-form-urlencoded', 'x-slack-request-timestamp': String(time), 'x-slack-signature': `v0=${signature}` },
   }, undefined, { waitUntil: (task: Promise<unknown>) => tasks.push(task), passThroughOnException() {}, props: {} });
   assert.equal(response.status, 200);
   for (const task of tasks) await task;
@@ -593,7 +597,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
       /** One Slack message to the Agent and everything its turn left behind. */
       async function say(input: {
-        user: string; text: string; files?: object[]; thread?: string; reactionTo?: string; mode?: string; during?: (root: string) => Promise<void>;
+        user: string; text: string; beforeAttach?: true; files?: object[]; thread?: string; reactionTo?: string; mode?: string; during?: (root: string) => Promise<void>;
       }) {
         standIn.seen.mode = input.mode ?? 'answer';
         const ts = timestamp();
@@ -611,7 +615,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const entryMark = stateEntries;
         // Nine reads exceed the trace's 64-span window. Count authorizations
         // at their start for that turn, before the trace discards any spans.
-        const starts = input.mode === 'picture-budget' || (standIn.seen.script?.calls.length ?? 0) > 8 ? t.mock.method(MainTiming.prototype, 'start') : undefined;
+        const starts = input.beforeAttach || input.mode === 'picture-budget' || (standIn.seen.script?.calls.length ?? 0) > 8 ? t.mock.method(MainTiming.prototype, 'start') : undefined;
         const responding = deliver(input.reactionTo ? {
           type: 'reaction_added', user: input.user, reaction: '+1', item_user: BOT, event_ts: ts,
           item: { type: 'message', channel: PUBLIC_CHANNEL, ts: input.reactionTo },
@@ -1022,25 +1026,203 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(standIn.seen.launches.length, launches + 1);
         });
 
-        await t.test('an owner follows a silent teammate and the engine sees the teammate as history', async () => {
-          const earlier = 'The shipping deadline is Friday.';
-          const first = await say({ user: MEMBER, text: earlier });
-          assert.deepEqual(first.finals, []);
-          lane.slack.configure({ slack: { repliesPages: [{ messages: [
-            { user: MEMBER, ts: first.root, thread_ts: first.root, text: earlier },
-          ] }] } });
-          try {
-            orders.answers.push('due Wednesday');
-            const reply = await say({ user: OWNER, text: 'When is order 43 due?', thread: first.root });
-            assert.deepEqual(reply.finals, [[PUBLIC_CHANNEL, first.root, 'Order 43: due Wednesday']]);
-            const { stdin } = reply.launches[0]!.report();
-            assert.ok(stdin.includes(earlier));
-            assert.ok(stdin.includes('When is order 43 due?'));
-            assert.equal(reply.launches.length, 1);
-          } finally {
-            lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
+        async function memberControls(engine: 'codex' | 'claude-code') {
+          const codex = engine === 'codex';
+          const tool = codex ? 'tool' : 'answer';
+          const message = (thread_ts: string, text: string) => ({
+            type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER, ts: timestamp(), thread_ts, text,
+          });
+          async function twice(event: Record<string, unknown>) {
+            await deliver(event);
+            await deliver(event);
+            await deliver(event, 'again');
           }
-        });
+          const seen = standIn.seen;
+          for (const button of [false, true]) {
+            await t.test(engine + ' member check-in and ' + (button ? 'button' : 'typed') + ' Stop during a tool', async () => {
+              const start = seen.spends;
+              orders.answers.push('already packed');
+              const turn = await say({ user: OWNER, text: 'Look up the parcel.', mode: tool, async during(root) {
+                orders.during = async () => {
+                  await twice(message(root, 'Any update?'));
+                  await twice(button ? {
+                    type: 'agent_session_stopped', channel: PUBLIC_CHANNEL, thread_ts: root, user: MEMBER,
+                    event_ts: timestamp(), streaming_message_ts: [],
+                  } : message(root, '<!subteam^SSPROUT|@sprout> stop please!'));
+                };
+              } });
+              assert.deepEqual(lane.wire(turn.mark).filter(w => w.method === 'chat.postEphemeral').map(w => w.body.user), [MEMBER]);
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${MEMBER}>.`]]);
+              assert.equal(seen.spends - start, 1);
+              assert.deepEqual(turn.link.slice(-3), ['stop', 'erase', 'release']);
+              assert.equal(standIn.grant(), undefined);
+            });
+          }
+          await t.test(engine + ' member Stop before attach', async () => {
+            const start = seen.spends;
+            let sent = false;
+            try {
+              const turn = await say({ user: OWNER, text: 'Look up the parcel.', mode: 'plain-text', beforeAttach: true, async during(root) {
+                seen.interrupt = async point => {
+                  if (point !== 'authority') return;
+                  seen.interrupt = undefined;
+                  sent = true;
+                  await twice(message(root, 'stop'));
+                };
+              } });
+              assert.ok(sent);
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${MEMBER}>.`]]);
+              assert.equal(seen.spends, start);
+              assert.equal(standIn.grant(), undefined);
+            } finally {
+              seen.interrupt = undefined;
+            }
+          });
+          for (const text of ['!memory help', '!routines help']) {
+            await t.test(engine + ' member ' + text + ' runs once without a model', async () => {
+              const first = await say({ user: OWNER, text: 'Hello!', mode: 'plain-text' });
+              const event = message(first.root, text);
+              const start = seen.spends;
+              const before = lane.slack.finals().length;
+              const piStart = pi.requests.length;
+              await twice(event);
+              assert.equal(lane.slack.finals().length, before + 1);
+              assert.match(lane.slack.finals().at(-1)!.text, /memory|routine|schedule/i);
+              assert.deepEqual([seen.spends, pi.requests.length], [start, piStart]);
+              assert.equal(state.turnJobs.getFrozenRuntimePlan(`msg:${PUBLIC_CHANNEL}:${event.ts}`), undefined);
+            });
+          }
+          for (const text of ['approve', 'no thanks']) {
+            await t.test(engine + ' member answers a pending change with ' + text, async t => {
+              const { ManagementStoreLogic } = await import('../src/management/store.ts');
+              const first = await say({ user: OWNER, text: 'Review this change.', mode: 'plain-text' });
+              const event = message(first.root, text);
+              const start = seen.spends;
+              const proposalId = 'changeset_fixture';
+              let pending = true;
+              t.mock.method(ManagementStoreLogic.prototype, 'getActiveChangeSetProposal', () => pending ? {
+                status: 'pending', proposedMessageTs: first.root, proposalId, operations: [{ kind: 'archive_agent' }],
+              } as never : undefined);
+              const retire = t.mock.method(ManagementStoreLogic.prototype, 'markChangeSetProposalStale', () => {
+                pending = false;
+                return { status: 'stale' } as never;
+              });
+              await twice(event);
+              const id = `msg:${PUBLIC_CHANNEL}:${event.ts}`;
+              if (text === 'approve') {
+                const row = lane.db.get('SELECT turn_json FROM turn_jobs WHERE id = ?', id);
+                assert.ok(row);
+                assert.equal(JSON.parse(String(row.turn_json)).managementApprovalProposalId, proposalId);
+              } else assert.equal(retire.mock.calls.length, 1);
+              assert.equal(state.turnJobs.getFrozenRuntimePlan(id), undefined);
+              assert.equal(seen.spends, start);
+            });
+          }
+          for (const text of ['approve', 'stop']) {
+            await t.test(engine + ' member browser ' + text + ' only answers their own step once', async () => {
+              const { createBrowserAction, getBrowserAction } = await import('../src/browser/actions.ts');
+              const first = await say({ user: OWNER, text: 'Hello!', mode: 'plain-text' });
+              const hold = () => createBrowserAction(lane.stores.settings, {
+                workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: first.root, agentId: AGENT,
+                actorSlackUserId: MEMBER, actorMembershipId: lane.member.membership.id,
+                loginId: 'wl_' + 'a'.repeat(32), host: 'example.org', url: 'https://example.org/',
+                title: 'Plan', ref: 'e3', role: 'button', name: 'Confirm', occurrence: 0, action: 'click', description: 'Confirm',
+              });
+              const held = await hold();
+              const event = message(first.root, text);
+              const start = seen.spends;
+              await twice(event);
+              const answered = await getBrowserAction(lane.stores.settings, held.id);
+              assert.equal(answered?.status, text === 'approve' ? 'approved' : 'consumed');
+              if (text === 'approve') assert.equal(answered?.approvedMessageTs, event.ts);
+              const next = await hold();
+              await deliver(event);
+              assert.equal((await getBrowserAction(lane.stores.settings, next.id))?.status, 'pending');
+              assert.equal(seen.spends, start);
+              assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${event.ts}`), undefined);
+            });
+          }
+          for (const kind of ['browser', 'change']) {
+            await t.test(engine + ' member ' + kind + ' buttons settle only their own card without a model', async t => {
+              const { uiSurfaceId, uiValue, uiBlockId, uiActionId } = await import('../src/slack/ui/surface.ts');
+              const { createBrowserAction, getBrowserAction } = await import('../src/browser/actions.ts');
+              const { root, turnJobId } = await say({ user: OWNER, text: 'Hello!', mode: 'plain-text' });
+              const start = seen.spends;
+              const piStart = pi.requests.length;
+              const { ManagementStoreLogic } = await import('../src/management/store.ts');
+              const proposalId = 'changeset_card';
+              let pending = false;
+              t.mock.method(ManagementStoreLogic.prototype, 'getActiveChangeSetProposal', () => pending ? {
+                status: 'pending', proposedMessageTs: root, proposalId, operations: [{ kind: 'archive_agent' }],
+              } as never : undefined);
+              const retire = t.mock.method(ManagementStoreLogic.prototype, 'markChangeSetProposalStale', () => {
+                pending = false;
+                return { status: 'stale' } as never;
+              });
+              const surface = lane.stores.slackState.executeUiSurface!;
+              for (const choice of [0, 1]) {
+                pending = kind === 'change';
+                const held = pending ? undefined : await createBrowserAction(lane.stores.settings, {
+                  workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: root, agentId: AGENT,
+                  actorSlackUserId: MEMBER, actorMembershipId: lane.member.membership.id,
+                  loginId: 'wl_' + 'a'.repeat(32), host: 'example.org', url: 'https://example.org/',
+                  title: 'Plan', ref: 'e3', role: 'button', name: 'Confirm', occurrence: 0, action: 'click', description: 'Confirm',
+                });
+                const id = uiSurfaceId(turnJobId, 'host-approval:' + choice);
+                const messageTs = timestamp(), actionTs = timestamp(), now = Date.now();
+                await surface({ kind: 'put_surface', record: {
+                  id, namespace: 'host', workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: root,
+                  conversationThreadTs: root, conversationKind: 'channel', agentId: AGENT, turnJobId, requesterUserId: MEMBER,
+                  spec: held ? { kind: 'approval', approval: 'browser_step', browserActionId: held.id, description: 'Confirm', host: held.host }
+                    : { kind: 'approval', approval: 'workspace_change', proposalId },
+                  status: 'open', messageTs, createdAt: now, updatedAt: now, expiresAt: now + 60_000,
+                } });
+                const click = (user: string) => signedRequest('interactions', new URLSearchParams({ payload: JSON.stringify({
+                  type: 'block_actions', team: { id: TEAM }, user: { id: user }, api_app_id: 'A0WEBCHAT1', trigger_id: '123.456.abc',
+                  container: { type: 'message', channel_id: PUBLIC_CHANNEL, message_ts: messageTs, is_ephemeral: false },
+                  channel: { id: PUBLIC_CHANNEL }, message: { ts: messageTs, thread_ts: root },
+                  actions: [{ type: 'button', action_id: uiActionId('host', 'approval', choice), block_id: uiBlockId('host', id, 1),
+                    value: uiValue(id, choice), action_ts: actionTs }],
+                }) }).toString());
+                await click(OWNER);
+                const open = await surface({ kind: 'get_surface', id });
+                assert.ok(open.kind === 'surface' && open.surface?.status === 'open');
+                if (held) assert.equal((await getBrowserAction(lane.stores.settings, held.id))?.status, 'pending');
+                await click(MEMBER);
+                await click(MEMBER);
+                const current = await surface({ kind: 'get_surface', id });
+                assert.ok(current.kind === 'surface' && current.surface?.resolution?.byUserId === MEMBER);
+                if (held) assert.equal((await getBrowserAction(lane.stores.settings, held.id))?.status, choice ? 'consumed' : 'approved');
+                else if (choice) assert.equal(retire.mock.calls.length, 1);
+                else {
+                  const row = lane.db.get('SELECT turn_json FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${actionTs}`);
+                  assert.ok(row);
+                  assert.equal(JSON.parse(String(row.turn_json)).managementApprovalProposalId, proposalId);
+                }
+                assert.deepEqual([seen.spends, pi.requests.length], [start, piStart]);
+              }
+            });
+          }
+          await t.test(engine + ' silent member text is excluded from fetched and retained history', async () => {
+            const earlier = 'The shipping deadline is Friday.';
+            const first = await say({ user: MEMBER, text: earlier });
+            assert.deepEqual([first.finals, first.launches, first.replyRows], [[], [], []]);
+            lane.slack.configure({ slack: { repliesPages: [{ messages: [
+              { user: MEMBER, ts: first.root, thread_ts: first.root, text: earlier },
+            ] }] } });
+            try {
+              const reply = await say({ user: OWNER, text: 'When is order 43 due?', thread: first.root, mode: 'plain-text' });
+              assert.equal(reply.launches.length, 1);
+              const launch = reply.launches[0]!;
+              const prompt = codex ? JSON.stringify(launch.frames()) : launch.report().stdin;
+              assert.ok(!prompt.includes(earlier));
+              assert.ok(prompt.includes('When is order 43 due?'));
+            } finally {
+              lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
+            }
+          });
+        }
+        await memberControls('claude-code');
 
         await t.test('a teammate\'s message during the owner\'s native turn stays silent and starts no engine', async () => {
           orders.answers.push('out for delivery');
@@ -1054,9 +1236,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   thread_ts: root, text: 'Also check order 44 for me.',
                 };
                 await deliver(late);
-                for (const text of ['stop', 'status?']) {
-                  await deliver({ ...late, ts: timestamp(), text });
-                }
+                await deliver({ ...late, ts: timestamp(), text: 'status?' });
                 await deliver({
                   type: 'reaction_added', user: MEMBER, reaction: 'eyes', event_ts: timestamp(),
                   item: { type: 'message', channel: PUBLIC_CHANNEL, ts: root },
@@ -1064,6 +1244,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               };
             },
           });
+          assert.equal(lane.wire(turn.mark).filter(w => w.method === 'chat.postEphemeral').length, 1);
           assert.ok(late, 'the teammate wrote while the owner\'s tool call ran');
           await deliver(late);
           const deadline = Date.now() + 10_000;
@@ -1457,6 +1638,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.equal(resolutions, 0);
           });
         }
+        await memberControls('codex');
         await t.test('Codex teammate is silent', async () => {
           const turn = await say({ user: MEMBER, text: 'Check order 43.' });
           assert.deepEqual([turn.launches, turn.finals], [[], []]);

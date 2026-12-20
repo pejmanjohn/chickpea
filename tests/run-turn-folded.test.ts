@@ -105,7 +105,7 @@ const THREAD_ROWS = [
   { ts: LATER_TS, user: 'U_LEAD', text: 'Posted after the request.', thread_ts: ROOT_TS },
 ];
 
-async function harness(turn: NormalizedSlackTurn) {
+async function harness(turn: NormalizedSlackTurn, rows = THREAD_ROWS) {
   const work = new SqliteWorkStore(':memory:');
   const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
     turn, assignment, sourceVisibility: 'private', admittedAt: Date.now(),
@@ -148,7 +148,7 @@ async function harness(turn: NormalizedSlackTurn) {
     conversations: {
       replies: async (input: Record<string, unknown>) => {
         reads.push(input);
-        return { ok: true, messages: THREAD_ROWS };
+        return { ok: true, messages: rows };
       },
       history: async () => ({ ok: true, messages: [] }),
     },
@@ -307,24 +307,26 @@ async function nativePlan(): Promise<NonNullable<RunTurnOptions['runtimePlanDeci
 // Defect caught: a native engine, whose CLI starts each turn with no
 // transcript, being sent only the rows after the thread's previous turn; or a
 // Pi turn losing its watermark.
-test('a native engine turn reads the whole bounded thread every turn; a Pi turn continues its transcript', async () => {
+test('a native engine rereads only the creator’s human messages and Pi continues its transcript', async () => {
   for (const [label, continues] of [['Pi', true], ['native', false]] as const) {
     const turn = continues ? threadTurn() : ownerTurn();
-    const h = await harness(turn);
+    const prior = { user: turn.userId, ts: '1790200005.000100', thread_ts: ROOT_TS, text: 'Start with the announcement.' };
+    const h = await harness(turn, [THREAD_ROWS[0]!, prior, ...THREAD_ROWS.slice(1)]);
     if (!continues) await fundTurn(true);
     useOfflineEngineLaneForTests(continues ? undefined : engineLane);
     try {
       const continuationReads: unknown[][] = [];
       const [prompt] = await promptOf(h, {
         runtimePlanDecision: continues ? frozenPlan(false) : await nativePlan(),
-        // The thread's previous turn answered the root.
+        // The thread's previous turn answered the creator.
         getThreadContinuation: async (...args) => {
           continuationReads.push(args);
-          return { messageTs: ROOT_TS, slackUserId: 'U_LEAD' };
+          return { messageTs: prior.ts, slackUserId: prior.user };
         },
       }, turn);
       assert.equal(continuationReads.length, continues ? 1 : 0, `${label}: continuation read`);
-      assert.equal(occurrences(prompt!, 'Launch is Thursday.'), continues ? 0 : 1, `${label}: the row before the previous turn`);
+      assert.equal(occurrences(prompt!, 'Launch is Thursday.'), 0, label);
+      assert.equal(occurrences(prompt!, prior.text), continues ? 0 : 1, `${label}: the row before the previous turn`);
       assert.equal(occurrences(prompt!, 'Posted after the request.'), 0, label);
       assert.equal(occurrences(prompt!, 'Draft the launch email.'), 1, label);
     } finally {

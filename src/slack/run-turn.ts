@@ -127,7 +127,7 @@ import {
   isHandedBackTurn,
   personRequestText,
 } from './agent-asks.ts';
-import { isDeterministicSlackCommand, slackTurnTypedByPerson } from './turn-commands.ts';
+import { isHostOnlySlackCommand, isDeterministicSlackCommand, slackTurnTypedByPerson } from './turn-commands.ts';
 import {
   effectiveTurnSlackInstallationId,
   resolveSlackInstallationExecutionContext,
@@ -565,13 +565,15 @@ export async function runTurn(
   const funding = options.turnFunding ?? await (await import('./turn-funding.ts')).jobFunding(platformEnv, assignment, options.appStores?.config);
   const payer = turnPayer(platformEnv, assignment.agentId, funding);
   options = { ...options, turnFunding: funding };
-  if (!permitsPlan(payer, plan, turn) || !permitsContributor(payer, assignment.agentId, turn)) {
+  const hostOnly = !permitsContributor(payer, assignment.agentId, turn);
+  if (!permitsPlan(payer, plan, turn) ||
+      (hostOnly && (plan || options.replayText !== undefined || !isHostOnlySlackCommand(turn)))) {
     await options.onDelivered?.('no_op');
     return;
   }
   // A replay delivers a recorded answer and a turn stopped before its
   // dispatch reads nothing more: neither takes follow-ups.
-  const claim = options.claimFold && options.turnId && options.replayText === undefined &&
+  const claim = !hostOnly && options.claimFold && options.turnId && options.replayText === undefined &&
       options.stopEnding?.beforeDispatch !== true
     ? await options.claimFold({ phase: 'start', headId: options.turnId })
     : undefined;
@@ -743,6 +745,11 @@ async function runTurnAttempt(
     botUserId: installationContext?.botUserId,
     ...agentSlackAddress(assignment.agent),
   };
+  const hostOnly = !permitsContributor(payer, assignment.agentId, turn);
+  if (hostOnly && !isHostOnlySlackCommand(turn, commandAddress)) {
+    await options.onDelivered?.('no_op');
+    return;
+  }
   const settingsStore = options.settingsStore ?? options.appStores?.settings;
   // env (SLACK_TAG_PUBLIC_URL) → stored slack.publicUrl (the origin the admin
   // pinned): on a button deploy nobody sets the env var, so without the stored
@@ -861,6 +868,10 @@ async function runTurnAttempt(
     }
   }
   const memoryCommand = typedByPerson ? parseMemoryCommand(turn.text) : undefined;
+  if (hostOnly && !turn.managementApprovalProposalId && !memoryCommand) {
+    await options.onDelivered?.('no_op');
+    return;
+  }
   const deterministicCommand = isDeterministicSlackCommand(turn, commandAddress);
   // Delivery-only recovery replays the exact persisted answer. It must not
   // re-resolve current Agent memory (which could both block recovery
@@ -1949,7 +1960,10 @@ async function runTurnAttempt(
     // messages are read (or were, beside the preparation) without waiting
     // for the continuation.
     const handoff = runtimePlanDecision?.runtimePlan.handoffContext ?? assignment.handoffContext ?? [];
-    const frozenHandoff = handoff.length > 0 && !(await continuationRead) ? handoff : [];
+    // Handoff rows have no Slack author to match against the payer.
+    const frozenHandoff = handoff.length > 0 && !(await continuationRead)
+      ? payer ? handoff.filter(row => row.role !== 'human') : handoff
+      : [];
     const threadRecord = threadRecordFor(frozenHandoff);
     const hydratedContext = frozenHandoff.length > 0
       ? currentMessageOnlyContext(turn)
@@ -1968,6 +1982,8 @@ async function runTurnAttempt(
     );
     timeline?.mark('names');
     const continuation = await continuationRead;
+    if (payer) context.messages = context.messages.filter(row =>
+      row.role === 'agent' || row.role === 'app' || row.userId === turn.userId);
     const promptContext = continuation
       ? slackContextSinceWatermark(context, continuation.messageTs, assignment.agentId)
       : context;
@@ -2195,6 +2211,10 @@ async function runTurnAttempt(
         await finishDelivery();
         return;
       }
+    }
+    if (hostOnly) {
+      await finishDelivery();
+      return;
     }
     if (intent?.disposition === 'react_only') {
       await joinTitle?.();

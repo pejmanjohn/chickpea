@@ -123,5 +123,8 @@ export async function queuedTurnFunding(env: PlatformEnv | undefined, job: {
 }, config?: ConfigStore): Promise<AgentFunding | false> {
   const funding = await (await import('./turn-funding.ts')).jobFunding(env, job.assignment, config);
   const payer = turnPayer(env, job.assignment.agentId, funding);
-  return permitsPlan(payer, job.runtimePlan, job.turn) && permitsContributor(payer, job.assignment.agentId, job.turn) && funding;
+  if (!permitsContributor(payer, job.assignment.agentId, job.turn)) {
+    return !job.runtimePlan && (await import('./turn-commands.ts')).isHostOnlySlackCommand(job.turn) && funding;
+  }
+  return permitsPlan(payer, job.runtimePlan, job.turn) && funding;
 }

@@ -1,4 +1,5 @@
-import { storedPayer } from './turn-payer.ts';
+import { isHostOnlySlackCommand } from './turn-commands.ts';
+import { permitsContributor, storedPayer } from './turn-payer.ts';
 import { openStateDb, type NodeStateDb } from '../state/node-state-db.ts';
 import type { StoreFallbackReason } from '../config/store-fallback.ts';
 import { addColumnIfMissing } from '../state/schema-links.ts';
@@ -657,7 +658,8 @@ export class SlackStateLogic {
       }
       const { turnJob } = input;
       const payer = turnJob && storedPayer(this.db, turnJob.assignment);
-      if (turnJob && payer && !turnJobs?.permitsPaidJob(turnJob, payer)) {
+      if (turnJob && payer && !turnJobs?.permitsPaidJob(turnJob, payer) &&
+          (permitsContributor(payer, turnJob.assignment.agentId, turnJob.turn) || !isHostOnlySlackCommand(turnJob.turn))) {
         // Keep both claims. A refused exchange never reaches the pause notice.
         return { claimed: false };
       }

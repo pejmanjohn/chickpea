@@ -246,12 +246,13 @@ export async function resolveBrowserActionReply(input: {
   scope: BrowserActionScope;
   messageTs: string;
   now?: number;
+  expectedId?: string;
   /** Say what the reply would answer, and write nothing. */
   peek?: boolean;
 }): Promise<{ kind: 'approved' | 'stopped'; id: string } | { kind: 'none'; reason: BrowserActionReplyMiss }> {
   const { word } = input;
   const id = await input.settings.getSetting(threadKey(input.scope));
-  if (!id || !ID_PATTERN.test(id)) return { kind: 'none', reason: 'no_pending' };
+  if (!id || !ID_PATTERN.test(id) || (input.expectedId && input.expectedId !== id)) return { kind: 'none', reason: 'no_pending' };
   const now = input.now ?? Date.now();
   let reason: BrowserActionReplyMiss = 'no_pending';
   const answered = (record: BrowserActionRecord): BrowserActionRecord | undefined => {
