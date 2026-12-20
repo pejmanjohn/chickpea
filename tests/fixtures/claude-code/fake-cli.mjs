@@ -254,6 +254,15 @@ async function respond() {
     return;
   }
   await modelRequest();
+  if (mode === 'page') {
+    await singleCall(use(requested, { order: '43' }));
+    await modelRequest();
+    return answer('The page describes apples.\nThere are several varieties.');
+  }
+  if (mode === 'reference') {
+    const prior = report.stdin.split('</prior_work>')[0];
+    return answer(/reference=([a-f0-9-]+)/.exec(prior)?.[1] ?? 'UNKNOWN');
+  }
   if (mode === 'script' || mode === 'picture-script') {
     const script = JSON.parse(readFileSync(reportFile + '.script', 'utf8'));
     let text;

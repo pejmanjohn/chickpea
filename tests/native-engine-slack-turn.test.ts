@@ -853,7 +853,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         await t.test('Pi abort without a Stop preserves failure diagnostics', () => abortDuringModel(false, false));
         await t.test('Pi abort with a recorded Stop is quiet', () => abortDuringModel(false, true));
 
-        await t.test('a thread whose first turn ran on Pi: the native turn works and receives no Pi tool result', async () => {
+        await t.test('a thread whose first turn ran on Pi: the native turn receives the Pi tool result once', async () => {
           pi.requests.length = resolutions = 0;
           await enroll(lane.stores.config, AGENT, AGENT_MODEL);
           setVariable(true);
@@ -871,7 +871,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           for (const earlier of ['Is order 42 packed?', 'Order 42 is packed.', 'And when is order 43 due?']) {
             assert.ok(stdin.includes(earlier), `the engine's prompt holds "${earlier}"`);
           }
-          assert.ok(!stdin.includes(piRaw), 'the Pi turn\'s tool result is in Flue\'s transcript and not in the engine\'s prompt');
+          assert.equal(stdin.split(piRaw).length, 2);
           assert.ok(JSON.stringify(pi.replies[1]).includes(piRaw), 'which the Pi turn itself did read');
         });
 
@@ -955,7 +955,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.ok(report.systemPrompt.includes('Help the team.'));
         });
 
-        await t.test('a second native turn in the thread: the prompt holds the earlier bounded thread and no earlier tool result', async () => {
+        await t.test('a second native turn in the thread: the prompt holds the earlier answer and its tool result', async () => {
           standIn.seen.parkNext = true;
           orders.answers.push('signed for by R. Okafor');
           const turn = await say({ user: OWNER, text: 'Who signed for it?', mode: 'observe', thread: nativeThread });
@@ -967,8 +967,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           for (const earlier of ['Where is order 43?', `Order 43: ${firstRaw}`, 'Who signed for it?']) {
             assert.ok(stdin.includes(earlier), `the engine's prompt holds "${earlier}"`);
           }
-          // The first turn's reply quotes its tool result, so the thread holds it once. Flue's transcript would add a second.
-          assert.equal(stdin.split(firstRaw).length - 1, 1, 'the earlier tool result itself did not cross');
+          assert.equal(stdin.split(firstRaw).length - 1, 2, 'one result and one answer, without a duplicate Slack row');
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
         });
 
@@ -1321,6 +1320,32 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(calls[0]!.result.content[0]!.text, page, 'the CLI received every line of the page');
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Item 4999']]);
         });
+
+        for (const engine of ['claude-code', 'codex'] as const) {
+          await t.test(engine + ' answers a follow-up from the hidden end of an earlier page without another read', async () => {
+            if (engine === 'codex') {
+              await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
+              laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+            }
+            try {
+              const reference = randomUUID();
+              orders.answers.push('Some text about an apple. '.repeat(350) + ' reference=' + reference);
+              const first = await say({ user: OWNER, text: 'Read the page and summarize it in two lines.', mode: 'page' });
+              assert.deepEqual(first.reads, [MCP_TOOLS.read]);
+              assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'The page describes apples.\nThere are several varieties.']]);
+              const next = await say({ user: OWNER, thread: first.root, text: 'What is the page reference?', mode: 'reference' });
+              assert.equal(next.instance, first.instance);
+              assert.deepEqual(next.reads, []);
+              assert.equal(next.reports.length, 1);
+              assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, first.root, reference]]);
+              assert.ok(!JSON.stringify([next.shadows, next.traces, next.engineEvents,
+                readStagedSlackTurnInput(next.turnJobId)]).includes(reference));
+            } finally {
+              setVariable(true);
+              await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+            }
+          });
+        }
 
         resolutions = 0;
         const ordinary = pi.replies.length;

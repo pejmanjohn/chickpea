@@ -51,6 +51,7 @@ function finish(text = 'OK') {
 }
 let slackRead;
 let script;
+let injected = [];
 let restored = 0;
 function scriptedCall(index) {
   const request = script.calls[index];
@@ -102,6 +103,11 @@ createInterface({ input: process.stdin }).on('line', async line => {
       case 'slack-script':
         script = JSON.parse(readFileSync(log + '.script', 'utf8'));
         return scriptedCall(0);
+      case 'slack-reference': {
+        const outputs = injected.filter(item => item.type === 'function_call_output').map(item => item.output);
+        return finish(/reference=([a-f0-9-]+)/.exec(outputs.join('\n'))?.[1] ?? 'UNKNOWN');
+      }
+      case 'slack-page':
       case 'slack-tool': {
         const call = tool(0, slackRead);
         call.params.arguments = { order: '43' };
@@ -155,7 +161,8 @@ createInterface({ input: process.stdin }).on('line', async line => {
   } else if (method === 'turn/interrupt') {
     if (mode !== 'hang') send({ id, result: {} });
   } else if (method === 'thread/inject_items') {
-    restored = JSON.parse(line).params.items.filter(item => item.type === 'function_call').length;
+    injected = params.items;
+    restored = injected.filter(item => item.type === 'function_call').length;
     send({ id, result: {} });
   } else if (calls) {
     const [text, image] = result.contentItems;
@@ -174,6 +181,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
   } else if (mode !== 'double' || id === 1) {
     reportUsage();
     await model();
+    if (mode === 'slack-page') return finish('The page describes apples.\nThere are several varieties.');
     if (script) return scriptedCall(id + 1);
     finish();
   }
