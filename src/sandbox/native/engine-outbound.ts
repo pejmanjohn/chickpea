@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
-import { CLAUDE_CREDENTIAL_PREFIX } from '../../config/engine-credential.ts';
+import { CLAUDE_CREDENTIAL_PREFIX, engineKeyring } from '../../config/engine-credential.ts';
 import { openEngineCredentialForOutboundOnly } from '../../config/engine-credential-outbound.ts';
 import { rejectionId } from './engine-rejection.ts';
 
@@ -113,7 +113,8 @@ function forwardedHeaders(headers: Headers): Headers | Refusal {
   if (betas.some((value) => !ANTHROPIC_BETAS.has(value))) return 'header_beta';
   const forwarded = new Headers({ 'content-type': 'application/json' });
   if (version) forwarded.set('anthropic-version', version);
-  if (betas.length) forwarded.set('anthropic-beta', betas.join(','));
+  if (!betas.includes('oauth-2025-04-20')) betas.push('oauth-2025-04-20');
+  forwarded.set('anthropic-beta', betas.join(','));
   for (const [name, value] of headers) {
     if ((FORWARDED_HEADERS.has(name) || name.startsWith(FORWARDED_HEADER_PREFIX)) && value.length <= MAX_HEADER_VALUE_LENGTH) {
       forwarded.set(name, value);
@@ -289,16 +290,24 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, limit = MAX_E
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      return undefined;
+  let timedOut = false;
+  const timeout = limit === MAX_ERROR_BODY_BYTES ? setTimeout(() => {
+    timedOut = true;
+    void reader.cancel().catch(() => {});
+  }, 1_000) : undefined;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (timedOut) return undefined;
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        void reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
-  }
+  } finally { clearTimeout(timeout); }
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
@@ -407,6 +416,7 @@ interface OutboundEnv {
   };
   CHICKPEA_TENANCY: string;
   CHICKPEA_ENGINE_UNTIL: string;
+  CHICKPEA_ENGINE_MEMBER_KEY_ID?: string;
   NATIVE_ENGINE_CLAUDE_TOKEN?: string;
   NATIVE_ENGINE_CODEX_AUTH?: string;
 }
@@ -516,7 +526,7 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       if (typeof checked === 'string') return refused(checked);
       return { model: checked.model, async send(env, deps, member) {
         // Remove the operator path once the member path is proven on a lane.
-        const token = member ? (await openEngineCredentialForOutboundOnly(loadWorkerCredentialKeyring(env),
+        const token = member ? (await openEngineCredentialForOutboundOnly(engineKeyring(loadWorkerCredentialKeyring(env), env),
           member.scope, { ...member, key: CLAUDE_CREDENTIAL_PREFIX + member.scope.membershipId })).revealPlaintextForAuthorizationHeader()
           : env.NATIVE_ENGINE_CLAUDE_TOKEN;
         if (typeof token !== 'string' || !token.trim()) throw new Error('Missing credential.');
@@ -656,9 +666,8 @@ async function answer(
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
     // A rejected credential must not wait on a possibly stalled error stream.
-    const rejected = status === 401 && spend.member;
-    if (rejected) void upstream.body?.cancel().catch(() => {});
-    const parsed = rejected ? {} : await refusalClass(upstream.body, policy.anthropicHeaders);
+    const parsed = await refusalClass(upstream.body, policy.anthropicHeaders);
+    const rejected = status === 401 && parsed.errorType === 'authentication_error' && !parsed.planRefusal && spend.member;
     // A generic 429 (even with rejected status) need not be a subscription window.
     const exhausted = status === 429 && (policy.anthropicHeaders
       ? parsed.errorType === 'rate_limit_error' && !parsed.planRefusal && limits?.status === 'rejected' &&
