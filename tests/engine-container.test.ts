@@ -610,3 +610,23 @@ test('a retired engine keeps the interrupted report for its observer without cer
   assert.deepEqual(await f.link(release(job)), receipt);
   assert.equal((await f.link({ op: 'exchange', request: { job, command: { kind: 'erase' } } })).ok, false);
 });
+
+test('stale absence cannot confirm cleanup without destroy and a fresh negative inspection', async t => {
+  const f = setup(t);
+  const { job } = await f.started();
+  const { api, calls, state } = f.container;
+  const live = await api.inspect();
+  assert.ok(live);
+  Object.defineProperty(api, 'running', { get: () => false });
+  api.inspect = async () => calls.killed === 1 ? live : null;
+  assert.equal(state.running, true);
+  assert.equal(await api.inspect(), null);
+  const stop = () => f.link({ op: 'exchange', request: { job, command: { kind: 'stop' } } });
+  assert.deepEqual(await stop(), { ok: false, reason: 'lost', pendingCleanup: true });
+  assert.equal(calls.killed, 1);
+  assert.equal(state.running, false);
+  assert.equal((await f.deps.store.read()).phase, 'closing');
+  assert.equal((await stop()).ok, true);
+  assert.equal(calls.killed, 2);
+  assert.equal((await f.deps.store.read()).phase, 'retired');
+});

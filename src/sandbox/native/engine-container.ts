@@ -1310,7 +1310,10 @@ export class EngineState {
       console.warn({ event: 'chickpea.native_engine.destroy_past_claim_expiry' });
     }
     try {
-      if (container.running || await container.inspect()) await container.destroy();
+      // A cleanup receipt needs an explicit destroy before the absence checks.
+      if (slot.phase === 'closing' && slot.pendingErase || container.running || await container.inspect()) {
+        await container.destroy();
+      }
       if (container.running || await container.inspect() !== null) return false;
       const outcome = await store.change(record => {
         if (record.slot.phase === 'draining' && record.slot.epoch === epoch) {
