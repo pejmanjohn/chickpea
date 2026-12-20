@@ -422,3 +422,50 @@ test('Codex startup during activation stays local until the grant sync completes
   assert.equal(f.grant()!.spent, 0);
   assert.equal((await f.egress({ op: 'check', placeholder: f.grant()!.placeholder })).allow, true);
 });
+
+test('Codex catalog refresh during a tool stays local across eviction without reopening the permit', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const logs = t.mock.method(console, 'log', () => {});
+  const f = setup(t);
+  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
+  assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
+  const { placeholder } = f.grant()!;
+  assert.ok((await f.egress({ op: 'spend', placeholder, model: binding.model, seq: 1 })).allow);
+  const usage = { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 };
+  assert.ok((await f.egress({ op: 'report', placeholder, report: { seq: 1, responseId: 'resp', state: 'final', usage } })).allow);
+  const tool = await f.progress(job, { kind: 'poll' });
+  assert.equal(tool.kind, 'read');
+  const grant = structuredClone(f.grant());
+  let reads = 0;
+  let forwards = 0;
+  const env = {
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    get NATIVE_ENGINE_CODEX_AUTH() {
+      reads++;
+      return JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' });
+    },
+  };
+  const handler = engineOutbound({ now: Date.now, async fetch() {
+    forwards++;
+    return Response.json({ models: [{ slug: binding.model }] });
+  } });
+  const send = (request: Request) => handler(request, env, { containerId: owner, engine: 'codex' });
+  const refresh = (token = placeholder) => send(new Request(base + 'codex/models?client_version=0.179.0', {
+    headers: { ...headers, accept: '*/*', authorization: 'Bearer ' + token },
+  }));
+  const warm = await refresh();
+  f.restart();
+  const cold = await refresh();
+  assert.deepEqual([warm.status, cold.status], [404, 404]);
+  assert.deepEqual(logs.mock.calls.map(call => JSON.parse(String(call.arguments[0])).decision), ['local', 'local']);
+  assert.equal(warnings.mock.callCount(), 0);
+  assert.equal((await send(responses(placeholder))).status, 520);
+  assert.equal((await refresh(binding.placeholder)).status, 520);
+  assert.deepEqual([reads, forwards], [0, 0]);
+  assert.deepEqual(f.grant(), grant);
+  assert.equal((await f.progress(job, { kind: 'poll' })).kind, 'read');
+  assert.equal((await send(responses(placeholder))).status, 520);
+  assert.deepEqual([reads, forwards], [0, 0]);
+});

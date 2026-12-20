@@ -14,7 +14,7 @@ import {
 } from './engine-contract.ts';
 import { selected, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
-import { placeholder, authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
+import { placeholder, authorizeEgress, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
 import { MAX_ENGINE_ANSWER_LENGTH, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
@@ -382,7 +382,13 @@ export class EngineState {
         const startup = slot.phase !== 'active' || (this.activating === slot.epoch && slot.grant.session === 'open');
         if (call.op === 'check' && startup && this.instance?.epoch === slot.epoch && container.running && this.valid(slot) &&
             constantTimeTextEqual('turn' in slot ? slot.placeholder : slot.grant.placeholder, call.placeholder)) return { allow: true, seq: 0 } as const;
-        if (slot.phase !== 'active' || (call.op !== 'report' && this.verified !== slot.epoch) || !container.running || !this.valid(slot)) return deny;
+        if (slot.phase !== 'active' || !container.running || !this.valid(slot)) return deny;
+        // Codex refreshes the catalog during tools. Even after eviction the
+        // durable grant can identify a local read, never authorize a forward.
+        if (call.op === 'check' && slot.grant.catalog && !hasModelPermit(slot.grant)) {
+          return authorizeEgress(slot.grant, call).allow ? { allow: true, seq: 0 } as const : deny;
+        }
+        if (call.op !== 'report' && this.verified !== slot.epoch) return deny;
         return authorizeEgress(slot.grant, call);
       };
       if (call.op === 'check') return decide(await store.read());

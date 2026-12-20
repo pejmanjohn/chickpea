@@ -78,6 +78,10 @@ export function prepareMessage(call: Claim, grant: EngineGrant): DaemonRequest {
   };
 }
 
+export function hasModelPermit(grant: EngineGrant) {
+  return grant.permittedSeq > Math.max(grant.spentSeq, grant.closedSeq ?? 0) && grant.spent < MAX_TURN_MODEL_REQUESTS;
+}
+
 export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): EngineEgressResult {
   const deny = { allow: false } as const;
   if (grant.session !== 'open' || grant.report?.refusal || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
@@ -95,7 +99,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
   }
   if (call.op === 'spend') {
     if (call.seq !== undefined && call.seq !== grant.permittedSeq) return deny;
-    if (call.model !== grant.turn.apiModel || grant.permittedSeq <= Math.max(grant.spentSeq, grant.closedSeq ?? 0) || grant.spent >= MAX_TURN_MODEL_REQUESTS) return deny;
+    if (call.model !== grant.turn.apiModel || !hasModelPermit(grant)) return deny;
     grant.spentSeq = grant.permittedSeq;
     grant.spent++;
     // Commit a pending record with the spend, even if headers never arrive.
