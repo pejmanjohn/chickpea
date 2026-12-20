@@ -162,3 +162,35 @@ test('the companion requires a known matching route and Codex binding before boo
   }
   assert.equal(reads, 0);
 });
+
+test('a Codex refusal before lookup can be joined to the launch without trusting the request', async t => {
+  const { container, storage } = setup(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const info = t.mock.method(console, 'info', () => {});
+  const owner = 'a'.repeat(64);
+  const env = {
+    CHICKPEA_TENANCY: 'standalone',
+    CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'codex' }]),
+    NATIVE_ENGINE_CODEX_AUTH: 'unused',
+    ENGINE_OWNER: { getByName: () => availableOwner },
+    ENGINE: { idFromName: () => owner, get() { assert.fail('off-route lookup'); } },
+  };
+  const ctx = {
+    id: owner, container: container.api, storage,
+    exports: { EngineOutbound: ({ props }: { props: unknown }) => Reflect.construct(EngineOutbound, [{ props }, env]) },
+  };
+  const rpc = new NativeEngine(ctx as never, env as never);
+  const job = { ...jobFor(), harness: 'codex', model: 'openai/gpt-5.5' };
+  const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
+  assert.ok((await rpc.engineLink({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
+  const https = container.calls.https[0]! as unknown as InstanceType<typeof EngineOutbound>;
+  assert.equal((await https.fetch(new Request('https://private.invalid/secret'))).status, 520);
+  const launch = info.mock.calls.map(c => c.arguments[0]).find(e => e.event === 'chickpea.codex.launch');
+  assert.equal(launch?.launchRef, job.submissionId);
+  assert.match(launch.turnRef, /^turn_[a-f0-9]{24}$/);
+  assert.match(launch.containerRef, /^container_[a-f0-9]{24}$/);
+  assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [{
+    event: 'chickpea.codex.failure', containerRef: launch.containerRef, errorCode: 'codex_egress', reason: 'denied_request', path: 'other',
+  }]);
+});

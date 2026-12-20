@@ -531,3 +531,34 @@ test('the pin discards large local definitions before pruning remaining composit
   assert.deepEqual(await check(withDefs, schema({})), { kind: 'deny', reason: 'tools' });
   assert.equal((await check(schema({ anyOf: [huge] }), schema({}))).kind, 'responses');
 });
+
+test('Codex names local refusals on the outbound invocation before any daemon reply', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const info = t.mock.method(console, 'info', () => {});
+  const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: turn };
+  let spent = 0;
+  const env = {
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('refusal read a credential'); },
+    ENGINE: { idFromString: String, get: () => ({
+      async engineEgress({ op }: { op: string }) {
+        if (op === 'spend') spent++;
+        return { allow: true, seq: 1, timing: refs, binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) } };
+      },
+    }) },
+  };
+  const send = engineOutbound({ now: Date.now, async fetch() { return assert.fail('refusal forwarded'); } });
+  for (const [patch, reason] of [
+    [{ tools: [{ ...tool, name: 'unmounted_private' }] }, 'tools'],
+    [{ private_field: 'sensitive' }, 'body_shape'],
+  ] as const) {
+    const request = new Request(endpoint, { method: 'POST', headers, body: JSON.stringify({ ...body, ...patch }) });
+    assert.equal((await send(request, env, { engine: 'codex', containerId: 'a'.repeat(64) })).status, 520);
+    assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [{
+      event: 'chickpea.codex.failure', ...refs, errorCode: 'codex_egress', reason, path: 'responses',
+    }]);
+    assert.equal(info.mock.calls.at(-1)?.arguments[0].turnRef, refs.turnRef);
+  }
+  assert.equal(warn.mock.calls.length, 2);
+  assert.equal(spent, 0);
+});

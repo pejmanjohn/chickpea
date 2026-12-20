@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { codexMethods, type CodexMethod } from './codex-methods.ts';
 import { clock, type engineTimingOrigin } from './engine-clock.ts';
 
@@ -60,6 +61,12 @@ export interface EngineSpan {
   method?: CodexMethod | 'other';
   instance?: 'standard-1' | 'standard-2' | 'standard-4' | 'custom-4-2';
 }
+// An off-route request must not touch the grant. Join its refusal to the
+// owning launch without logging the object ID or trusting request fields.
+export function containerRef(id: string) {
+  return 'container_' + createHash('sha256').update(id).digest('hex').slice(0, 24);
+}
+
 export interface TimingRefs { turnRef: string; launchRef: string }
 export interface EngineTrace extends TimingRefs {
   event: 'chickpea.native_engine.trace';
@@ -166,8 +173,13 @@ export class EngineTiming {
   }
 }
 
+export function validRefs({ turnRef, launchRef }: TimingRefs) {
+  return typeof turnRef === 'string' && typeof launchRef === 'string' &&
+    /^turn_[a-f0-9]{24}$/.test(turnRef) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(launchRef);
+}
+
 function emit(process: EngineTrace['process'], { turnRef, launchRef }: TimingRefs, anchorMs: number, spans: EngineSpan[], dropped: number) {
-  if (!/^turn_[a-f0-9]{24}$/.test(turnRef) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(launchRef)) return;
+  if (!validRefs({ turnRef, launchRef })) return;
   try {
     console.info({ event: 'chickpea.native_engine.trace', process, turnRef, launchRef, anchorMs, spans, dropped } satisfies EngineTrace);
   } catch { /* Timing never gates a turn. */ }
@@ -214,4 +226,5 @@ export function emitCodexFailure({ turnRef, launchRef }: TimingRefs, data: numbe
   const { phase: errorCode, reason, method } = latest;
   try { console.warn({ event: 'chickpea.codex.failure', turnRef, launchRef, errorCode, reason, ...(method && { method }) }); }
   catch { /* Timing never gates a turn. */ }
+  return true;
 }

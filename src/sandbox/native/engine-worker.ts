@@ -65,6 +65,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       owner: name => env.ENGINE_OWNER.getByName(name),
       cap: () => engineOwnerCap(env.CHICKPEA_ENGINE_OWNER_CAP),
       store: new EngineStore(ctx.storage), container: ctx.container,
+      containerId,
       outbound: engine => ctx.exports.EngineOutbound({ props: { containerId, engine } }),
       until: engineUntil(env.CHICKPEA_ENGINE_UNTIL), now: Date.now,
       defer: task => ctx.waitUntil(task()),

@@ -3,7 +3,7 @@ import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { engineTimingOrigin } from './engine-clock.ts';
-import { EngineTiming, emitCodexFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
+import { containerRef, EngineTiming, emitCodexFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
@@ -52,6 +52,7 @@ export interface EngineDeps {
   fullSeat?(epoch: string): boolean;
   container: EngineContainer;
   store: EngineStore;
+  containerId?: string;
   outbound(engine: EngineId): Fetcher;
   allowed(turn: EngineTurnRef): boolean;
   until: number;
@@ -145,13 +146,14 @@ async function together<A, B>(first: Promise<A>, second: Promise<B>): Promise<[A
 }
 
 class CompanionTiming extends EngineTiming {
-  readonly refs: TimingRefs;
+  refs: TimingRefs;
   private readonly occurrence: boolean;
-  daemon?: number[];
+  private daemon?: number[];
+  private reported = false;
   firstRequest?: ReturnType<EngineTiming['start']>;
 
-  received(id: string, at: number) {
-    if (!this.occurrence) this.refs.launchRef = id;
+  received(id: string, at: number, launch = id) {
+    if (!this.occurrence) this.refs.launchRef = launch;
     this.first = id;
     const start = Math.max(0, this.now() - (Date.now() - at));
     this.start('link', 'claim_received', start)('ok', undefined, start);
@@ -165,13 +167,35 @@ class CompanionTiming extends EngineTiming {
     this.refs = { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: this.occurrence ? randomUUID() : first };
   }
 
+  codexLaunch(id: string, containerId?: string) {
+    // A check spanning a replacement must not inherit the next launch's refs.
+    this.refs = { turnRef: this.refs.turnRef, launchRef: this.occurrence ? randomUUID() : id };
+    this.reported = false;
+    if (containerId) {
+      try { console.info({ event: 'chickpea.codex.launch', ...this.refs, containerRef: containerRef(containerId) }); }
+      catch { /* Timing never gates a turn. */ }
+    }
+  }
+
   observeDaemon(data: number[], codex: boolean) {
-    if (codex) emitCodexFailure(this.refs, data, this.daemon);
+    if (codex && emitCodexFailure(this.refs, data, this.daemon)) {
+      // Destruction may be deferred past eviction or retried by an alarm.
+      emitDaemonTiming(this.refs, data);
+      this.reported = true;
+    }
     this.daemon = data;
   }
 
+  unavailable() {
+    if (this.reported) return;
+    this.reported = true;
+    try {
+      console.warn({ event: 'chickpea.codex.failure', ...this.refs, errorCode: 'codex_connection', reason: 'daemon_unavailable' });
+    } catch { /* Timing never gates a turn. */ }
+  }
+
   end() {
-    if (this.daemon) emitDaemonTiming(this.refs, this.daemon);
+    if (this.daemon && !this.reported) emitDaemonTiming(this.refs, this.daemon);
     delete this.daemon;
     this.flush('companion', this.refs);
   }
@@ -553,6 +577,7 @@ export class EngineState {
       return this.prepared(proof.boot);
     } catch {
       parked('error');
+      if (call.engine === 'codex') timing.unavailable();
       // No input has been delivered. A joined demand may still use its
       // cold launch after confirmed destruction. Never undo a Stop fence.
       await store.change(record => {
@@ -649,6 +674,7 @@ export class EngineState {
           record.slot = binding;
         });
         slot = binding;
+        if (job.harness === 'codex') timing.codexLaunch(job.submissionId, this.deps.containerId);
       } else {
         if (!fresh || slot.phase !== 'binding') throw new Error('Lost boot.');
         grant = slot.grant;
@@ -660,7 +686,8 @@ export class EngineState {
       proof = await this.prove(slot, boot, preparation, timing);
     }
     if (!same(grant.job, job)) throw new Error('Lost claim.');
-    timing.received(grant.first.submissionId, at);
+    timing.received(grant.first.submissionId, at, job.harness === 'codex' ? job.submissionId : grant.first.submissionId);
+    if (job.harness === 'codex' && !call.replaces) timing.codexLaunch(job.submissionId, this.deps.containerId);
     // Serialize the potentially large projection during the owner RPC.
     // No daemon I/O until promotion, activation, sync and the final fence.
     const [, body] = await together(
@@ -762,7 +789,9 @@ export class EngineState {
     }
     if (this.instance?.epoch !== epoch) {
       if (!('grant' in slot)) return refuse('lost');
-      this.instance = { epoch, timing: new CompanionTiming(slot.grant.turn, slot.grant.first.submissionId) };
+      const timing = new CompanionTiming(slot.grant.turn, slot.grant.first.submissionId);
+      if (slot.grant.job.harness === 'codex') timing.codexLaunch(slot.grant.job.submissionId, this.deps.containerId);
+      this.instance = { epoch, timing };
     }
     const { timing } = this.instance;
     const poll = command.kind === 'poll' ? new AbortController() : undefined;
@@ -853,6 +882,7 @@ export class EngineState {
       }
       if (!reply?.ok || reply.boot !== active.boot) throw new Error('Lost session.');
       const progress = readProgress(job, reply.reply);
+      if (job.harness === 'codex' && progress.kind === 'stopped' && active.grant.session === 'open') timing.unavailable();
       if (progress.kind === 'read') {
         await store.change(({ slot }) => {
           if (slot.phase !== 'active' || slot.epoch !== epoch || !same(slot.grant.job, job)) throw new Error('Lost session.');
@@ -916,6 +946,7 @@ export class EngineState {
       return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent, ...(report ? { report } : {}) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
+      if (job.harness === 'codex' && command.kind !== 'stop' && command.kind !== 'erase') timing.unavailable();
       // A lost cleanup reply is ambiguous. The synced cancellation alarm
       // can retry these idempotent commands without reopening spend.
       if (slot.phase === 'active' && slot.grant.cancelAt && container.running &&

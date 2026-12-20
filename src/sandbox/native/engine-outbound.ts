@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 
-import { EngineTiming, type TimingRefs } from './engine-timing.ts';
+import { containerRef, EngineTiming, validRefs, type TimingRefs } from './engine-timing.ts';
 import { engineUntil } from './engine-config.ts';
 import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
@@ -566,9 +566,8 @@ async function codexModels(
 }
 
 async function answer(
-  request: Request, rawEnv: unknown, props: unknown, deps: EngineOutboundDeps, timing: OutboundTiming,
+  request: Request, rawEnv: unknown, target: ReturnType<typeof owner>, deps: EngineOutboundDeps, timing: OutboundTiming,
 ): Promise<Outcome> {
-  const target = owner(props);
   const env = rawEnv as OutboundEnv;
   const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
   if (!target || env.CHICKPEA_TENANCY !== 'standalone' || Date.now() >= until) return denied('denied_request');
@@ -586,8 +585,8 @@ async function answer(
   // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
     () => stub.engineEgress({ op: 'check', placeholder }, decision.local), result => !result.allow);
+  if (arrival.allow && (decision.local || engine === 'codex')) timing.refs = arrival.timing;
   if (!arrival.allow || (!arrival.seq && !decision.local)) return denied('denied_grant');
-  if (decision.local) timing.refs = arrival.timing;
   const checked = await policy.validate(request, arrival, placeholder, timing, decision);
   if ('response' in checked) return checked;
   if ('kind' in checked) {
@@ -596,7 +595,7 @@ async function answer(
   }
   const spend = await timing.measure('provider', 'grant_spend',
     () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq }), result => !result.allow);
-  if (spend.allow) timing.refs = spend.timing;
+  if (spend.allow) timing.refs = spend.timing ?? timing.refs;
   if (!spend.allow) return denied('denied_grant');
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
@@ -699,12 +698,25 @@ export function engineOutbound(deps: EngineOutboundDeps) {
     const began = deps.now();
     const timing = new OutboundTiming();
     let outcome: Outcome;
+    let target: ReturnType<typeof owner>;
     try {
-      outcome = await answer(request, rawEnv, props, deps, timing);
+      target = owner(props);
+      outcome = await answer(request, rawEnv, target, deps, timing);
     } catch {
       outcome = denied('failed');
     }
     if (outcome.decision !== 'forwarded' || !outcome.response.body) timing.end();
+    if (target?.engine === 'codex' && (outcome.decision === 'denied_request' ||
+        outcome.decision === 'denied_grant' || outcome.decision === 'failed')) {
+      const refs = timing.refs;
+      try {
+        console.warn({
+          event: 'chickpea.codex.failure', errorCode: 'codex_egress', reason: outcome.reason ?? outcome.decision,
+          path: loggedPath(request.url),
+          ...(refs && validRefs(refs) ? { turnRef: refs.turnRef, launchRef: refs.launchRef } : { containerRef: containerRef(target.containerId) }),
+        });
+      } catch { /* Timing never gates a turn. */ }
+    }
     // One line per request, made of fixed words, numbers, Anthropic's own request ID and how Anthropic counted it.
     // Codex refusals may also name a filtered error code and request parameter.
     // It never holds a request header value or a body.

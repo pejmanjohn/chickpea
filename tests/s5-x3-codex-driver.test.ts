@@ -469,3 +469,54 @@ for (const cold of [false, true]) {
     } else assert.equal(f.frames().at(-1).params.input[0].text, f.turn.message);
   });
 }
+
+for (const missing of [false, true]) {
+  test('Codex reports a failed launch before destroy ' + (missing ? 'without daemon timing' : 'with the trace'), async t => {
+    using f = fixture('stream-error');
+    const timing = new EngineTiming();
+    const warn = t.mock.method(console, 'warn', () => {});
+    const info = t.mock.method(console, 'info', () => {});
+    const engine = setup(t, (launch, entry) => prepareExecution({ ...f.launch, ...launch, timing }, entry), missing ? undefined : timing);
+    const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
+    const job = { ...jobFor(), harness: 'codex', model: f.turn.model };
+    const failures = () => warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.codex.failure');
+    const traces = () => info.mock.calls.map(c => c.arguments[0]).filter(e => e.process === 'daemon');
+    assert.ok((await engine.claimAndPermit({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
+    let p;
+    do { p = await engine.progress(job, { kind: 'poll' }); } while (p.kind === 'running' || p.kind === 'stopping');
+    assert.equal(p.kind, 'stopped');
+    assert.equal(engine.container.calls.killed, 0);
+    assert.deepEqual(failures().map(e => [e.launchRef, e.errorCode, e.reason]), [
+      [job.submissionId, 'codex_connection', missing ? 'daemon_unavailable' : 'error_event'],
+    ]);
+    if (!missing) assert.ok(traces().some(e => e.launchRef === job.submissionId &&
+      e.spans.some((s: { reason?: string }) => s.reason === 'error_event')));
+    await engine.progress(job, { kind: 'erase' });
+    assert.ok((await engine.link({ op: 'release', turn: ref, first: job, opened: [job.submissionId] })).ok);
+    await setImmediate();
+    assert.equal(failures().length, 1);
+    assert.equal(traces().length, missing ? 0 : 1);
+  });
+}
+
+test('Codex distinguishes losing the daemon from asking it to stop', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'info', () => {});
+  for (const lost of [false, true]) {
+    const engine = setup(t);
+    engine.container.state.holdTools = true;
+    const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
+    const job = { ...jobFor(), harness: 'codex', model: 'openai/gpt-5.5' };
+    assert.ok((await engine.claimAndPermit({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
+    if (lost) {
+      engine.container.state.running = false;
+      const result = await engine.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+      assert.equal(result.ok, false);
+    } else {
+      await engine.progress(job, { kind: 'stop' });
+      await engine.progress(job, { kind: 'erase' });
+    }
+    const failures = warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.codex.failure');
+    assert.deepEqual(failures.map(e => [e.launchRef, e.reason]), lost ? [[job.submissionId, 'daemon_unavailable']] : []);
+  }
+});
