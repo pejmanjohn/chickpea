@@ -1,4 +1,6 @@
+// This source is Apache-2.0. Linking Poppler (GPL) makes the built helper a GPL-3.0 binary.
 #define _GNU_SOURCE
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -7,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <stdint.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <seccomp.h>
@@ -23,6 +27,20 @@ static void require(int ok) {
 
 static void limit(int resource, rlim_t value) {
     require(setrlimit(resource, &(struct rlimit){value, value}) == 0);
+}
+
+static void refused(int signal, siginfo_t *info, void *context) {
+    uint32_t number = htole32((uint32_t)info->si_syscall);
+    ssize_t ignored = write(3, &number, sizeof number);
+    (void)ignored;
+    _exit(77);
+}
+
+static void deny_writes(scmp_filter_ctx filter, int call, unsigned int arg) {
+    const int bits[] = {O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_TMPFILE & ~O_DIRECTORY};
+    for (size_t i = 0; i < sizeof bits / sizeof *bits; ++i)
+        require(seccomp_rule_add(filter, SCMP_ACT_ERRNO(EPERM), call, 1,
+            SCMP_CMP(arg, SCMP_CMP_MASKED_EQ, bits[i], bits[i])) == 0);
 }
 
 static void isolate(int parent) {
@@ -43,16 +61,17 @@ static void isolate(int parent) {
     // Changing credentials clears the parent-death signal. Arm it afterwards.
     require(prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent);
     require(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0);
-    scmp_filter_ctx filter = seccomp_init(SCMP_ACT_ERRNO(EPERM));
+    struct sigaction action = {.sa_sigaction = refused, .sa_flags = SA_SIGINFO};
+    require(sigemptyset(&action.sa_mask) == 0 && sigaction(SIGSYS, &action, NULL) == 0);
+    scmp_filter_ctx filter = seccomp_init(SCMP_ACT_TRAP);
     require(filter != NULL);
     const int allowed[] = {
         SCMP_SYS(read), SCMP_SYS(write), SCMP_SYS(close), SCMP_SYS(lseek), SCMP_SYS(pread64),
         SCMP_SYS(fstat), SCMP_SYS(newfstatat), SCMP_SYS(statx), SCMP_SYS(getdents64),
-        SCMP_SYS(readlinkat), SCMP_SYS(faccessat), SCMP_SYS(faccessat2), SCMP_SYS(fcntl),
-        SCMP_SYS(mmap), SCMP_SYS(munmap), SCMP_SYS(mprotect), SCMP_SYS(mremap), SCMP_SYS(madvise),
+        SCMP_SYS(readlinkat), SCMP_SYS(faccessat), SCMP_SYS(faccessat2),
+        SCMP_SYS(munmap), SCMP_SYS(mremap), SCMP_SYS(madvise),
         SCMP_SYS(brk), SCMP_SYS(futex), SCMP_SYS(getrandom), SCMP_SYS(clock_gettime),
         SCMP_SYS(getpid), SCMP_SYS(gettid), SCMP_SYS(getuid), SCMP_SYS(geteuid),
-        SCMP_SYS(rt_sigaction), SCMP_SYS(rt_sigprocmask), SCMP_SYS(rt_sigreturn),
         SCMP_SYS(exit), SCMP_SYS(exit_group),
 #ifdef __x86_64__
         SCMP_SYS(access), SCMP_SYS(stat), SCMP_SYS(lstat), SCMP_SYS(readlink),
@@ -60,10 +79,41 @@ static void isolate(int parent) {
     };
     for (size_t i = 0; i < sizeof allowed / sizeof *allowed; ++i)
         require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, allowed[i], 0) == 0);
+    // Fontconfig probes caches even when its font tree is read-only.
+    const int optional[] = {
+        SCMP_SYS(fstatfs), SCMP_SYS(statfs), SCMP_SYS(getcwd), SCMP_SYS(mkdirat),
+        SCMP_SYS(unlinkat), SCMP_SYS(renameat), SCMP_SYS(renameat2), SCMP_SYS(linkat),
+        SCMP_SYS(symlinkat), SCMP_SYS(fchmod), SCMP_SYS(fchmodat), SCMP_SYS(utimensat),
+#ifdef __x86_64__
+        SCMP_SYS(mkdir), SCMP_SYS(unlink), SCMP_SYS(rename), SCMP_SYS(link),
+        SCMP_SYS(symlink), SCMP_SYS(chmod),
+#endif
+    };
+    for (size_t i = 0; i < sizeof optional / sizeof *optional; ++i)
+        require(seccomp_rule_add(filter, SCMP_ACT_ERRNO(EPERM), optional[i], 0) == 0);
+    require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(fcntl), 1, SCMP_A1(SCMP_CMP_EQ, F_SETFD)) == 0);
+    require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(fcntl), 1, SCMP_A1(SCMP_CMP_EQ, F_GETFL)) == 0);
+    require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(mmap), 1,
+        SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC, 0)) == 0);
+    require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(mprotect), 1,
+        SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC, 0)) == 0);
+#ifdef __x86_64__
+    deny_writes(filter, SCMP_SYS(open), 1);
+#endif
+    deny_writes(filter, SCMP_SYS(openat), 2);
     require(seccomp_rule_add(filter, SCMP_ACT_ALLOW, SCMP_SYS(openat), 1,
         SCMP_A2(SCMP_CMP_MASKED_EQ, O_ACCMODE | O_CREAT | O_TRUNC | (O_TMPFILE & ~O_DIRECTORY), 0)) == 0);
     require(seccomp_load(filter) == 0);
-    require(write(3, "R", 1) == 1 && close(3) == 0);
+    require(write(3, "R", 1) == 1);
+}
+
+static int white(cairo_surface_t *surface) {
+    for (int y = 0; y < cairo_image_surface_get_height(surface); ++y) {
+        const uint32_t *row = (const uint32_t *)(cairo_image_surface_get_data(surface) + y * cairo_image_surface_get_stride(surface));
+        for (int x = 0; x < cairo_image_surface_get_width(surface); ++x)
+            if ((row[x] & 0xffffff) != 0xffffff) return 0;
+    }
+    return 1;
 }
 
 static unsigned char *encode(cairo_surface_t *surface, int quality, unsigned long *size) {
@@ -117,6 +167,9 @@ int main(int argc, char **argv) {
     poppler_page_render(source, canvas);
     cairo_surface_flush(surface);
     require(cairo_status(canvas) == CAIRO_STATUS_SUCCESS && cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS);
+
+    // Cairo can silently omit an image that did not fit in the address space.
+    if (white(surface) && poppler_page_get_image_mapping(source)) _exit(78);
 
     // Keep the original resolution on noisy scans. Claude converts above 512,000 bytes.
     unsigned long size = 0;

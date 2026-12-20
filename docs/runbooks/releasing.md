@@ -300,6 +300,8 @@ not replace this real Slack/Admin acceptance.
 
 ## Publish
 
+Do not publish a prebuilt engine image without providing corresponding source for the GPL-3.0 PDF page helper and its linked libraries.
+
 The release PR carries matching package/lockfile versions and release notes.
 Publish only after the source gates and attended acceptance pass on it. Notes
 must cover prerequisites, installation links, changes, known limitations,

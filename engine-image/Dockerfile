@@ -1,15 +1,26 @@
 FROM docker.io/library/node:24.22.1-trixie-slim@sha256:c8c4a7483bb04544293c82a3eecc3081c37ff5dfedcaf819d60e6e4aaad35b12 AS page-build
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc libc6-dev pkg-config libseccomp-dev=2.6.0-2 libjpeg62-turbo-dev=1:2.1.5-4 libpoppler-glib-dev=25.03.0-5+deb13u4
+    gcc libc6-dev pkg-config libseccomp-dev libjpeg62-turbo-dev libpoppler-glib-dev
 COPY pdf-page.c /
-RUN gcc -O2 -Wall -Werror -D_FORTIFY_SOURCE=3 -fstack-protector-strong -Wl,-z,relro,-z,now \
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+        arm64) protection=-mbranch-protection=standard ;; \
+        amd64) protection=-fcf-protection=full ;; \
+        *) protection= ;; \
+    esac; \
+    gcc $protection -x c -c /dev/null -o /dev/null || protection=; \
+    gcc -O2 -Wall -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection $protection -Wl,-z,relro,-z,now \
     /pdf-page.c -o /pdf-page $(pkg-config --cflags --libs poppler-glib libseccomp libjpeg) -lm
 
 FROM docker.io/library/node:24.22.1-trixie-slim@sha256:c8c4a7483bb04544293c82a3eecc3081c37ff5dfedcaf819d60e6e4aaad35b12
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl procps util-linux \
-        libseccomp2=2.6.0-2 libjpeg62-turbo=1:2.1.5-4 libpoppler-glib8t64=25.03.0-5+deb13u4 libpoppler147=25.03.0-5+deb13u4 \
-        fonts-liberation=1:2.1.5-3 fonts-dejavu-core=2.37-8 poppler-data=0.4.12-1 \
+        libseccomp2 libjpeg62-turbo libpoppler-glib8t64 \
+        fonts-liberation fonts-dejavu-core poppler-data \
+    && dpkg-query -W 'libpoppler[0-9]*' libpoppler-glib8t64 poppler-data libcairo2 libfreetype6 libfontconfig1 fontconfig-config \
+        libglib2.0-0t64 libopenjp2-7 liblcms2-2 libtiff6 libpng16-16t64 libjpeg62-turbo libnss3 \
+        libseccomp2 fonts-liberation fonts-dejavu-core > /opt/pdf-page-packages.txt \
+    && chmod 0444 /opt/pdf-page-packages.txt \
     && mkdir -p /opt/chickpea/page-root/usr/share /opt/chickpea/page-root/etc \
     && mv /etc/fonts /opt/chickpea/page-root/etc/ \
     && mv /usr/share/fonts /usr/share/fontconfig /usr/share/poppler /opt/chickpea/page-root/usr/share/ \
