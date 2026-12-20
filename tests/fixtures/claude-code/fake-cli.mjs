@@ -110,7 +110,11 @@ for await (const line of lines) {
     save();
     // A CLI can quote its input in a warning. The driver must not pass that on.
     process.stderr.write('warning: prompt was ' + report.stdin + '\n');
-    void respond().catch(() => process.exit(2));
+    void respond().catch(() => {
+      if (mode === 'crash-on-interrupt') return;
+      if (mode === 'ignore-interrupt') return setInterval(() => {}, 1000);
+      process.exit(2);
+    });
     continue;
   }
   if (type !== 'control_request') process.exit(2);
@@ -175,7 +179,8 @@ for await (const line of lines) {
       break;
     case 'interrupt':
       save();
-      if (mode === 'stop-mid-read') continue;
+      if (mode === 'crash-on-interrupt') process.exit(1);
+      if (mode === 'stop-mid-read' || mode === 'ignore-interrupt') continue;
       response = { still_queued: [] };
       break;
     default: process.exit(2);

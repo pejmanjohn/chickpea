@@ -96,7 +96,6 @@ function processFor(launch: DriverLaunch) {
   let beforeResult: (() => Promise<void>) | undefined;
   let running = false;
   let groupKilled = false;
-  let cancelledTool = false;
   let released = false;
   let stopping: Promise<boolean> | undefined;
   let restoreDir: string | undefined;
@@ -152,7 +151,7 @@ function processFor(launch: DriverLaunch) {
         cli.setMaxListeners(cli.getMaxListeners() + 1);
         const outcome = (code: number | null, signal: NodeJS.Signals | null) => {
           if (code === 0) return 'ok';
-          if (cancelledTool && code !== null) return 'refused';
+          // Losing the tool socket during Stop cannot distinguish a nonzero exit from a crash.
           if (stopping && (signal === 'SIGTERM' && cli.killed || signal === 'SIGKILL' && groupKilled)) return 'ok';
           return 'error';
         };
@@ -311,12 +310,7 @@ function processFor(launch: DriverLaunch) {
   }
 
   async function run(turn: DriverTurn, restore?: readonly RestoredCall[], fileCheck?: RestoredFileCheck) {
-    const abort = () => {
-      // A terminal tool gets no result. Stop cuts its MCP socket before
-      // the CLI's interrupt acknowledgement, which can cause a nonzero exit.
-      cancelledTool = !!bridge?.pending && !stopping && child?.exitCode === null && child.signalCode === null;
-      void stop().catch(() => {});
-    };
+    const abort = () => { void stop().catch(() => {}); };
     turn.signal.addEventListener('abort', abort, { once: true });
     let sessionId: string;
     const steer = async (text: string, received: () => void) => {
