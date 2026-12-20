@@ -71,8 +71,50 @@ test('show_test_report reads only, links the report card, and lists an output sc
   // A card session lists each card tool's output beside its refusal.
   assert.ok(listed.outputSchema?.anyOf?.[0]?.properties?.runs, 'an output schema, like its siblings');
   assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(), ['agentId', 'changes', 'final', 'next', 'round', 'runs', 'summary']);
-  assert.deepEqual(Object.keys(listed.inputSchema.properties.runs.items.properties).sort(), ['before', 'note', 'runToken', 'verdict']);
+  assert.deepEqual(Object.keys(listed.inputSchema.properties.runs.items.properties).sort(), ['before', 'note', 'runToken', 'savedRunToken', 'verdict']);
   assert.deepEqual(Object.keys(listed.inputSchema.properties.changes.items.properties).sort(), ['effect', 'what', 'why']);
+});
+
+test('the report card pairs a draft answer with the actual saved answer to the same question', async (t) => {
+  const w = await world(t, 'report-draft');
+  const question = 'How do I add a warehouse?';
+  const savedRunToken = await w.practice(question);
+  const version = (await w.call('get_agent', { agentId: AGENT })).structuredContent!.version;
+  w.runs.outcome = { status: 'answered', failure: null, result: { reply: 'Choose Add location.', read: [] } };
+  const draft = await w.call('practice_agent', {
+    agentId: AGENT, question, draft: { version, edits: [{ find: 'Answer docs questions.', replace: 'Give the first step.' }] },
+  });
+  const report = await w.call('show_test_report', {
+    agentId: AGENT, runs: [{ runToken: draft.structuredContent!.runToken, savedRunToken, verdict: 'Shorter' }],
+    summary: 'One private comparison',
+  });
+  assert.equal(report.isError, undefined, JSON.stringify(report));
+  assert.match(report.structuredContent!.runs[0].before, /^Saved · Go to/);
+  assert.equal(report.structuredContent!.runs[0].question, 'Draft · ' + question);
+  assert.deepEqual(report._meta?.['chickpea/answers'], ['Choose Add location.']);
+});
+
+test('a service changing its result makes the paired comparison inconclusive', async (t) => {
+  const w = await world(t, 'report-drift');
+  const question = 'Has export shipped?';
+  const outcome = (stage: string) => {
+    w.runs.outcome = { status: 'answered', failure: null, result: { reply: stage, steps: [
+      { kind: 'tool', tool: 'status', input: 'export', outcome: 'ok', result: { data: stage, truncated: false, size: stage.length } },
+    ] } };
+  };
+  outcome('staging');
+  const savedRunToken = await w.practice(question);
+  outcome('production');
+  const version = (await w.call('get_agent', { agentId: AGENT })).structuredContent!.version;
+  const draft = await w.call('practice_agent', {
+    agentId: AGENT, question, draft: { version, edits: [{ find: 'Answer docs questions.', replace: 'Verify deployment.' }] },
+  });
+  const report = await w.call('show_test_report', {
+    agentId: AGENT, runs: [{ runToken: draft.structuredContent!.runToken, savedRunToken, verdict: 'Improved' }],
+    summary: 'Comparison',
+  });
+  assert.equal(report.structuredContent!.runs[0].verdict, 'Inconclusive');
+  assert.match(report.structuredContent!.runs[0].note, /different evidence/);
 });
 
 test('the report fills each question and answer from the caller\'s own runs, and only the card gets the answers', async (t) => {

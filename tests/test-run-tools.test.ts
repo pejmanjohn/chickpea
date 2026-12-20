@@ -1998,3 +1998,76 @@ test('a practice line is cut before a character, never through one', () => {
   assert.equal(line, `${'ab '.repeat(66)}…`);
   assert.doesNotMatch(line, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
 });
+
+test('draft practice isolates identical questions, pairs actual answers and binds the tested edit to a save', async (t) => {
+  const { f, call, instances } = await harness(t, 'practice-draft');
+  const original = await seedAgent(f);
+  const agentId = 'agent_tested';
+  const question = 'Can we announce a fix for a closed ticket?';
+  const edits = [{ find: original.instructions, replace: 'Verify the production rollout before announcing a fix.' }];
+  const args = { agentId, question, idempotencyKey: 'same-key' };
+  instances.settleEvery = { kind: 'answered', reply: 'Yes, the ticket closed.', read: [], steps: [] };
+  const saved = structured(await call('practice_agent', args));
+  const version = (saved.ran as { agentVersion: string }).agentVersion;
+  const draft = { version, edits };
+  instances.settleEvery = { kind: 'answered', reply: 'Production is unverified.', read: [], steps: [] };
+  const run = structured(await call('practice_agent', { ...args, draft }));
+  const testedDraftId = (run.ran as { draftId: string }).draftId;
+  assert.match(testedDraftId, /^draft_/);
+  assert.notEqual(run.runToken, saved.runToken);
+  assert.equal(run.practiceId, undefined);
+  assert.equal(run.before, undefined);
+  assert.equal(structured(await call('practice_agent', { ...args, draft })).runToken, run.runToken);
+  assert.equal(structured(await call('practice_agent', args)).runToken, saved.runToken);
+  assert.equal(instances.dispatched.length, 2);
+  const plan = parseTestTurnInitialData(instances.dispatched[1]!.initialData).runtimePlan;
+  assert.equal(plan.conversation.surface, 'test');
+  assert.match(plan.instructions, /Verify the production rollout/);
+  assert.doesNotMatch(plan.instructions, /Keep the support queue/);
+  assert.equal((await f.config.getAgent(agentId))!.instructions, original.instructions);
+  assert.deepEqual(structured(await call('get_practice_run', { runToken: run.runToken })).ran, run.ran);
+  assert.doesNotMatch(JSON.stringify(structured(await call('list_practice_runs', { agentId }))), new RegExp(String(run.runToken)));
+  const pair = { runToken: run.runToken, savedRunToken: saved.runToken, verdict: 'Better' };
+  const report = structured(await call('show_test_report', { agentId, runs: [pair], summary: 'One draft test' }));
+  assert.match(JSON.stringify(report.runs), /Saved · Yes, the ticket closed/);
+  assert.equal(report.answers, undefined, 'card-only answers stay out of the model report');
+  assert.equal(run.reply, 'Production is unverified.');
+  assert.equal(errorOf(await call('show_test_report', {
+    agentId, runs: [{ ...pair, savedRunToken: run.runToken }], summary: 'Invalid pair',
+  })).code, 'invalid_input');
+  assert.equal(errorOf(await call('practice_agent', { ...args, draft, practiceId: saved.practiceId })).code, 'invalid_input');
+  assert.equal(errorOf(await call('practice_agent', { ...args, draft: { ...draft, version: '0000000000000000' } })).code, 'changed_since_read');
+  const changed = [{ ...edits[0]!, replace: 'Send an announcement.' }];
+  assert.equal(errorOf(await call('propose_agent_change', { agentId, version, change: { edits: changed, testedDraftId } })).code, 'changed_since_read');
+  assert.equal(errorOf(await call('update_agent', { agentId, version, edits: changed, testedDraftId, idempotencyKey: 'wrong' })).code, 'changed_since_read');
+  assert.equal((await f.config.getAgent(agentId))!.instructions, original.instructions);
+  const proposal = structured(await call('propose_agent_change', { agentId, version, change: { edits, testedDraftId } }));
+  const save = (proposal.save as { arguments: Record<string, unknown> }).arguments;
+  assert.equal(save.testedDraftId, testedDraftId);
+  structured(await call('update_agent', save));
+  assert.equal((await f.config.getAgent(agentId))!.instructions, edits[0]!.replace);
+  assert.equal(errorOf(await call('practice_agent', { ...args, draft })).code, 'changed_since_read');
+  assert.equal(instances.dispatched.length, 2);
+});
+
+test('running drafts share only the exact same variant, and never take a follow-up', async (t) => {
+  const { f, deps, instances, timing, call, callAs } = await harness(t, 'draft-running', { asMember: true });
+  await seedAgent(f);
+  const agentId = 'agent_tested';
+  const args = { agentId, question: 'Is the ticket live?' };
+  const saved = await practiceAgent(deps(f.owner), args, timing);
+  assert.equal(saved.status, 'running');
+  const version = saved.ran!.agentVersion;
+  const draft = (replace: string) => ({ version, edits: [{ find: 'Keep the support queue moving.', replace }] });
+  const first = { ...args, draft: draft('Verify deployment.') };
+  const trial = await practiceAgent(deps(f.owner), first, timing);
+  const second = await practiceAgent(deps(f.owner), { ...args, draft: draft('Mention the rollout percentage.') }, timing);
+  assert.equal(new Set([saved.runToken, trial.runToken, second.runToken]).size, 3);
+  assert.notEqual(second.ran!.draftId, trial.ran!.draftId);
+  assert.equal((await practiceAgent(deps(f.owner), first, timing)).runToken, trial.runToken);
+  assert.equal(trial.practiceId, undefined);
+  assert.equal(errorOf(await call('practice_agent', { ...args, practiceId: 'draft_example' })).code, 'invalid_input');
+  assert.equal(errorOf(await call('practice_agent', { ...args, draft: { ...first.draft, model: 'local-stub/other' } })).code, 'invalid_input');
+  assert.equal(errorOf(await callAs(f.admin)('practice_agent', first)).code, 'not_found');
+  assert.equal(instances.dispatched.length, 3);
+});

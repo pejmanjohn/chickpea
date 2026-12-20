@@ -40,6 +40,8 @@ Show it in one block the person can copy. Never post it or send it to anyone: th
 
 ## 5. Plan the check-in
 
+When the person asks later whether the change helped, use `get_guide` topic `improve` to compare equivalent weeks. Do not schedule a review.
+
 Suggest a day about a week out to see how the team uses the Agent, and say what you'll look at then: its runs, what failed, and the questions people really asked (`get_guide` topic `check-in`). Close with the Agent's `links.slack` and `links.admin` from `get_agent`.
 
 <!-- include: confirm -->

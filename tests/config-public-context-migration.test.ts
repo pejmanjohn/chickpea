@@ -19,13 +19,14 @@ test('an existing extension marker still upgrades retained context before writes
     // Simulate the pre-change table while retaining the already-installed
     // extension marker and data: table creation now takes its early return.
     db.exec('ALTER TABLE config_slack_public_context DROP COLUMN content_version_ts');
+    db.exec('ALTER TABLE config_slack_public_context DROP COLUMN public_reply');
     assert.equal(db.all('PRAGMA table_info(config_slack_public_context)').some((row) => row.name === 'content_version_ts'), false);
 
     const upgraded = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
     assert.deepEqual(upgraded.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), [before]);
     assert.deepEqual(db.get('SELECT * FROM config_migrations WHERE id = ?', CONFIG_CHICKPEA_EXTENSION_MIGRATION), marker);
     assert.equal(db.all('PRAGMA table_info(config_slack_public_context)').find((row) => row.name === 'content_version_ts')?.notnull, 0);
-    upgraded.putSlackPublicContext({ ...input, messageTs: '1002.000001', text: 'New accepted message.' });
+    upgraded.putSlackPublicContext({ ...input, messageTs: '1002.000001', text: 'New accepted message.', publicReply: true });
     await reconcileSlackPublicContextMutation(upgraded, input.workspaceId, {
       type: 'message', subtype: 'message_changed', channel: input.channelId, ts: '1003.000001',
       message: { type: 'message', channel: input.channelId, thread_ts: input.rootTs,
@@ -33,6 +34,8 @@ test('an existing extension marker still upgrades retained context before writes
     });
     const edited = upgraded.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs);
     assert.equal(edited.length, 2);
+    assert.equal(edited[0]?.publicReply, undefined);
+    assert.equal(edited[1]?.publicReply, true);
     assert.equal(edited[0]?.text, 'Corrected after upgrade.');
     assert.equal(edited[0]?.contentVersionTs, '1003.000001');
 

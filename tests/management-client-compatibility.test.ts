@@ -71,6 +71,7 @@ const MCP_TOOL_ANNOTATIONS = {
   export_agents: READ_5,
   list_connected_apps: READ_5,
   list_agent_runs: READ_5,
+  review_agent_threads: READ_5,
   get_agent_run: READ_5,
   list_board_tasks: READ_5,
   get_board_task: READ_5,

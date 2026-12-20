@@ -67,6 +67,7 @@ export interface PracticeKeptInput {
 /** What a run ran: the version handle get_agent returns, never a revision or an internal ID. */
 interface PracticeRan {
   agentVersion: string;
+  draftId?: string;
   model: string;
   effort?: string;
   /** Whether the Agent's memory was in its prompt. */
@@ -131,7 +132,7 @@ export interface TestRunResult {
     changeKey?: string | undefined;
   };
   /** What a schedule preview ran, in the schedule's place: `ran` names a direct message only. */
-  previewRan?: Omit<PracticeRan, 'place'> & { place: 'channel' | 'dm' };
+  previewRan?: Omit<PracticeRan, 'place' | 'draftId'> & { place: 'channel' | 'dm' };
   /** What a schedule preview read that its real run may be refused, known at admission. */
   previewGaps?: string[];
 }

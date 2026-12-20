@@ -5,12 +5,14 @@ import { createFixtureAgent, createManagementAdapterFixture, FIXTURE_NOW } from 
 import { BASE_URL, connected } from '../../tests/helpers/mcp-card-host.ts';
 import { slackMember } from '../../tests/helpers/slack-members.ts';
 import { StubTestRuns } from '../../tests/helpers/stub-test-runs.ts';
+import { conversationHistory } from './conversations.mjs';
 
 export const desk = 'agent_sales', other = 'agent_returns', mail = 'connection_mail';
 const channelId = 'C_BRIEFS';
 const rows = 'Opening batch. '.padEnd(20_050, 'x') + ' Last batch code SUNSET-73.';
 
 export async function workspace(scene) {
+  const history = scene === 'review' ? conversationHistory() : undefined;
   const runs = new StubTestRuns({ status: 'answered', failure: null, result: {
     reply: 'There were 37 renewals.', read: ['Gmail'],
     steps: [{ kind: 'tool', service: 'Gmail', tool: 'gmail_search_messages', outcome: 'ok',
@@ -21,6 +23,7 @@ export async function workspace(scene) {
   runs.stepResult = async ({ offset }) => ({ data: kept.slice(offset, offset + 20_000), kept: kept.length });
   const f = await createManagementAdapterFixture('orchard', ({ settings }) => ({
     settings, testRuns: runs, setupBaseUrl: BASE_URL,
+    ...(history ? { runHistory: history.sources } : {}),
     slackMember: async (id) => slackMember(id, f.owner.binding.slackTeamId),
     slackFacts: async () => ({
       lookupChannel: async () => ({ id: channelId, name: 'briefs', private: false, member: true, archived: false }),
@@ -41,6 +44,7 @@ export async function workspace(scene) {
     await config.ensureWorkspaceInstallation({ workspaceId, transportMode: 'direct', defaultAgentId: desk });
     await config.putChannel({ workspaceId, channelId, label: 'briefs', lifecycle: 'active' });
     await config.putAgentChannelGrant({ workspaceId, channelId, agentId: desk, status: 'active', createdByMembershipId });
+    if (history) await history.seed(f, desk, channelId);
     const allowedCapabilities = ['gmail.messages.search'];
     await config.putConnectionAccount({
       id: mail, workspaceId, ownerKind: 'team', providerId: 'google', label: 'Gmail', lifecycle: 'ready',
@@ -85,8 +89,9 @@ export async function workspace(scene) {
       assert.equal(previous.status, 'answered');
       runs.outcome = { status: 'answered', failure: null, result: { reply: '12 of them were in France.' } };
     }
-    return { f, call, runs, tools: visible, instructions, workspaceId, routine, previous, close: () => f.close() };
+    return { f, call, runs, tools: visible, instructions, workspaceId, routine, previous, history, close: () => { history?.close(); f.close(); } };
   } catch (error) {
+    history?.close();
     f.close();
     throw error;
   }

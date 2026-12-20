@@ -159,15 +159,19 @@ export async function recordSlackThreadEventMessage(
   event: SlackMessageEvent,
   self: SlackContextSelf,
   threadHasAgent: (rootTs: string) => Promise<boolean> = async () => true,
+  internal = false,
 ): Promise<boolean> {
   const rootTs = event.thread_ts;
   if (!rootTs || rootTs === event.ts) return false;
   const row = toContextMessage(event as unknown as SlackWebApiMessage, self);
   if (!row || row.role === 'agent') return false;
   if (!(await threadHasAgent(rootTs))) return false;
-  await store.putSlackPublicContext(
-    threadRecordInput(workspaceId, event.channel, rootTs, row, recordedSlackFiles(event.files)),
-  );
+  const publicReply = internal && event.channel_type === 'channel' && row.role === 'human' &&
+    event.user && !event.edited && !event.subtype && !event.bot_id && !event.app_id;
+  await store.putSlackPublicContext({
+    ...threadRecordInput(workspaceId, event.channel, rootTs, row, recordedSlackFiles(event.files)),
+    ...(publicReply ? { publicReply: true } : {}),
+  });
   return true;
 }
 

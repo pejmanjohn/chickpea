@@ -338,6 +338,7 @@ interface SlackPublicContextRow {
   images_json?: string | null;
   file_refs_json?: string | null;
   gap_before_ts?: string | null;
+  public_reply?: string | null;
   updated_at: number;
 }
 
@@ -727,7 +728,7 @@ export class ConfigStoreLogic {
       addColumnIfMissing(this.db, 'config_slack_public_context', 'content_version_ts', 'TEXT');
       // Thread-record authorship: additive and nullable, so older code that
       // never reads them keeps working (an app row reads as a human row there).
-      for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json']) {
+      for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json', 'public_reply']) {
         addColumnIfMissing(this.db, 'config_slack_public_context', column, 'TEXT');
       }
       // Additive: older code never reads the column, so no schema-version bump.
@@ -1924,8 +1925,8 @@ export class ConfigStoreLogic {
     this.db.run(
       `INSERT INTO config_slack_public_context (
         workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
-        author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, public_reply, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(workspace_id, channel_id, root_ts, message_ts) DO UPDATE SET
         role = excluded.role,
         text = excluded.text,
@@ -1938,6 +1939,7 @@ export class ConfigStoreLogic {
         images_json = COALESCE(excluded.images_json, config_slack_public_context.images_json),
         file_refs_json = COALESCE(excluded.file_refs_json, config_slack_public_context.file_refs_json),
         gap_before_ts = COALESCE(config_slack_public_context.gap_before_ts, excluded.gap_before_ts),
+        public_reply = excluded.public_reply,
         updated_at = excluded.updated_at
       WHERE (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
         (excluded.role = 'agent' OR config_slack_public_context.content_version_ts IS NULL OR
@@ -1987,8 +1989,8 @@ export class ConfigStoreLogic {
         added += this.db.run(
           `INSERT INTO config_slack_public_context (
             workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
-            author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, public_reply, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(workspace_id, channel_id, root_ts, message_ts) DO NOTHING`,
           ...slackPublicContextValues(input, row),
           now,
@@ -3942,6 +3944,7 @@ export class ConfigStoreLogic {
         images_json TEXT,
         file_refs_json TEXT,
         gap_before_ts TEXT,
+        public_reply TEXT,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts)
       )`,
@@ -4600,6 +4603,7 @@ function rowToSlackPublicContext(row: SlackPublicContextRow): SlackPublicContext
     ...(images.length ? { images } : {}),
     ...(fileRefs.length ? { fileRefs } : {}),
     ...(row.gap_before_ts ? { gapBeforeTs: row.gap_before_ts } : {}),
+    ...(row.public_reply === 'yes' && !row.content_version_ts ? { publicReply: true as const } : {}),
     ...(row.content_version_ts ? { contentVersionTs: row.content_version_ts } : {}),
     updatedAt: Number(row.updated_at),
   };
@@ -4668,6 +4672,7 @@ function slackPublicContextValues(
     row.imagesJson,
     row.fileRefsJson,
     input.gapBeforeTs ?? null,
+    input.publicReply && !input.contentVersionTs && input.role === 'human' ? 'yes' : null,
   ];
 }
 

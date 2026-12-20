@@ -2793,6 +2793,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         });
         await processDirectSlackEvent({
           token: '', team_id: workspaceId, api_app_id: appId, event_id: eventId, event_time: eventTime,
+          ...(delivery.externallyShared === false ? { is_ext_shared_channel: false } : {}),
           type: 'event_callback', event,
         } as SlackEventFixture, env, {
           stores: { ...local, slackState },

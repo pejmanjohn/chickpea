@@ -16,13 +16,13 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import type { AuthControl } from '../src/identity/types.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { liveRunHistorySources } from '../src/management/run-history-live.ts';
-import { reconcileSlackPublicContextMutation } from '../src/slack/public-context.ts';
+import { recordSlackThreadEventMessage, reconcileSlackPublicContextMutation } from '../src/slack/public-context.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import { cardButtonIndex } from '../src/slack/ui/card-set.ts';
 import { cardSetRef, displaySurfaceId, UI_SURFACE_TTL_MS, uiSurfaceId, type UiSurfaceRecord, type UiSurfaceSpec } from '../src/slack/ui/surface.ts';
 import { AGENT_APP_BOT_EVENTS, canonicalSlackAppManifest } from '../src/slack/app-manifest.ts';
 import { RUN_HISTORY_RESULT_BYTES } from '../src/management/mcp-v5/run-history.ts';
-import { getAgentRunOutput, listAgentRunsOutput } from '../src/management/mcp-v5/run-history-schemas.ts';
+import { getAgentRunOutput, listAgentRunsOutput, reviewThreadsOutput } from '../src/management/mcp-v5/run-history-schemas.ts';
 import type { RunHistorySources } from '../src/management/run-history-sources.ts';
 import type { SlackChannel } from '../src/slack/transport/types.ts';
 import { promisify } from '../src/state/async-facade.ts';
@@ -1899,4 +1899,105 @@ test('a run opens on a store with a Durable Object\'s SQLite limits: a web chat\
   const now = Date.now();
   const { groups } = await w.share.usage.summarize({ from: now - 60 * MINUTE, to: now, groupBy: 'channel' });
   assert.deepEqual(groups.map(({ key, label }) => [key, label]).sort(), [['direct_message', 'Direct message'], ['web_chat', 'Web chat']]);
+});
+
+test('review opens one joined public thread, rechecks membership and never infers visibility of older follow-ups', async (t) => {
+  const w = await world(t, 'review');
+  await sharedAgent(w);
+  const channelId = 'C_PUBLIC';
+  const base = { channelId, conversation: 'named_channel', requester: 'owner', recordedPublic: true } as const;
+  const run = await w.run({ ...base, startedAt: Math.floor(Date.now() / 1000) * 1000 - MINUTE, ask: 'Has it shipped?', reply: 'Yes, the issue closed.' });
+  await w.run({ ...base, channelId: 'G_PRIVATE', recordedPublic: false, ask: 'PRIVATE' });
+  await w.run({ ...base, channelId: 'D_ME', conversation: 'direct_message', ask: 'DM' });
+  await w.run({ ...base, channelId: 'C_OTHER', ask: 'NOT JOINED' });
+  w.share.directory = [channelId];
+  const event = {
+    type: 'message', channel: channelId, channel_type: 'channel', thread_ts: run.messageTs, user: 'U_HUMAN',
+    text: 'Only staging.', ts: String(Number(run.messageTs.split('.')[0]) + 10) + '.000100',
+  } as const;
+  await recordSlackThreadEventMessage(w.f.config, w.workspaceId, event, {}, undefined, true);
+  await recordSlackThreadEventMessage(w.f.config, w.workspaceId, { ...event, ts: event.ts.slice(0, -3) + '200', text: 'UNKNOWN' }, {});
+  const args = { agentId: AGENT, from: new Date(Date.now() - DAY).toISOString(), until: new Date().toISOString() };
+  const index = reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', args)));
+  const page = index.windows![0]!;
+  assert.equal(page.visibleRuns, 1);
+  assert.equal(page.visibleThreads, 1);
+  assert.doesNotMatch(JSON.stringify(index), /PRIVATE|"DM"|NOT JOINED|shipped|staging|UNKNOWN/);
+  const ref = { agentId: AGENT, threadRef: page.threads[0]!.threadRef };
+  const open = async () => reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', ref))).thread!;
+  const detail = await open();
+  assert.deepEqual(detail.turns[0]!.reply, { label: LABEL, text: 'Yes, the issue closed.' });
+  assert.deepEqual(detail.turns[0]!.followUps.map((r) => r.message), [{ label: LABEL, text: 'Only staging.' }]);
+  assert.equal(code(await w.member('review_agent_threads', ref)), 'not_found');
+  await reconcileSlackPublicContextMutation(w.f.config, w.workspaceId, {
+    type: 'message', channel: channelId, ts: event.ts, subtype: 'message_deleted', previous_message: event,
+  });
+  assert.deepEqual((await open()).turns[0]!.followUps, []);
+  w.share.directory = [];
+  assert.equal(code(await w.call('review_agent_threads', ref)), 'not_found');
+});
+
+test('review compares two half-open windows, paginates after grouping and refuses a changed scope', async (t) => {
+  const w = await world(t, 'review-compare');
+  await sharedAgent(w);
+  const base = { channelId: 'C_PUBLIC', conversation: 'named_channel', requester: 'owner', recordedPublic: true } as const;
+  const until = Date.now() - MINUTE;
+  const iso = (time: number) => new Date(time).toISOString();
+  const previous = { from: iso(until - 2 * DAY), until: iso(until - DAY) };
+  const args = { agentId: AGENT, channelId: base.channelId, from: previous.until, until: iso(until), previous };
+  await w.run({ ...base, startedAt: until - DAY - 1 });
+  await w.run({ ...base, startedAt: until });
+  const first = await w.run({ ...base, startedAt: until - DAY, ask: 'first' });
+  await w.run({ ...base, startedAt: until - DAY + 4000, threadTs: first.messageTs });
+  for (let i = 0; i < 7; i++) await w.run({ ...base, startedAt: until - i * MINUTE - MINUTE });
+  const read = async (input: Record<string, unknown>) => reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', input)));
+  const index = await read(args);
+  assert.deepEqual(index.windows!.map((win) => [win.visibleRuns, win.visibleThreads, win.partial]), [[9, 8, false], [1, 1, false]]);
+  const next = { agentId: AGENT, cursor: index.nextCursor! };
+  const rest = await read(next);
+  assert.equal(rest.windows![0]!.threads.at(-1)!.runs, 2);
+  assert.equal(rest.nextCursor, undefined);
+  assert.equal(code(await w.call('review_agent_threads', { ...args, previous: { from: args.from, until: args.until } })), 'invalid_input');
+  assert.equal(code(await w.call('review_agent_threads', { ...args, cursor: next.cursor })), 'invalid_input');
+  w.share.directory = [];
+  assert.equal(code(await w.call('review_agent_threads', next)), 'not_found');
+});
+
+test('a review withholds uncertain messages, respects the end of the period and rechecks public history', async (t) => {
+  const w = await world(t, 'review-period');
+  await sharedAgent(w);
+  await createFixtureAgent(w.f, 'agent_other');
+  const startedAt = Math.floor(Date.now() / 1000) * 1000 - MINUTE;
+  const channelId = 'C_PUBLIC';
+  const run = await w.run({
+    channelId, startedAt, recordedPublic: true, conversation: 'named_channel', requester: 'owner',
+    ask: 'Can we announce?', reply: 'Merged, deployment unknown.',
+  });
+  const args = { agentId: AGENT, from: new Date(startedAt).toISOString(), until: new Date(startedAt + 10_000).toISOString() };
+  const index = reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', args)));
+  const ref = { agentId: AGENT, threadRef: index.windows![0]!.threads[0]!.threadRef };
+  const inspect = async () => reviewThreadsOutput.parse(structured(await w.call('review_agent_threads', ref))).thread!;
+  const event = {
+    type: 'message' as const, channel: channelId, user: 'U_HUMAN', channel_type: 'channel', thread_ts: run.messageTs,
+    ts: (startedAt / 1000 + 6) + '.000100', text: 'Which region?',
+  };
+  await recordSlackThreadEventMessage(w.f.config, w.workspaceId, event, {}, undefined, true);
+  await recordSlackThreadEventMessage(w.f.config, w.workspaceId, {
+    ...event, ts: (startedAt / 1000 + 10) + '.000000', text: 'After end of period',
+  }, {}, undefined, true);
+  const detail = await inspect();
+  assert.deepEqual(detail.turns[0]!.followUps.map(r => r.message), [{ label: LABEL, text: event.text }]);
+  await reconcileSlackPublicContextMutation(w.f.config, w.workspaceId, {
+    type: 'message', subtype: 'message_changed', channel: channelId, ts: event.ts,
+    message: { ...event, text: 'Edited later', edited: { ts: (startedAt / 1000 + 11) + '.000000' } },
+  });
+  assert.deepEqual((await inspect()).turns[0]!.followUps, []);
+  await w.f.config.putSlackPublicContext({
+    workspaceId: w.workspaceId, channelId, rootTs: run.messageTs, messageTs: (startedAt / 1000) + '.400000',
+    role: 'agent', agentId: 'agent_other', text: 'Another Agent answers first.',
+  });
+  assert.deepEqual((await inspect()).turns[0]!.reply, { state: 'not_kept' });
+  w.share.visibility.set(run.runId, false);
+  assert.equal(code(await w.call('review_agent_threads', ref)), 'not_found');
+  assert.equal(code(await w.call('review_agent_threads', { ...ref, threadRef: ref.threadRef + 'x' })), 'not_found');
 });

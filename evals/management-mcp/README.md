@@ -6,6 +6,13 @@ It checks the responses and reads back changes in fresh in-memory stores.
 It makes no model calls and cannot tell you how an assistant would answer.
 The offline pass runs in `npm run test:mcp`.
 
+The conversation cases use eight synthetic public threads, seven readable
+answers and six release questions. Three answers overstate availability.
+Only one gets an explicit correction. The reference client checks the two
+pages, the excerpts, missing text and bot exclusion. The model check also
+requires the three links and the qualifying count. A separate comparison
+has no earlier traffic, so it cannot show improvement.
+
 ## Try a model
 
 Use an approved Chat Completions endpoint. Set `MCP_EVAL_BASE_URL` to its

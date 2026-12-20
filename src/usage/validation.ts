@@ -333,6 +333,7 @@ function normalizeRunHistoryScope(scope: UsageRunHistoryScope): UsageRunHistoryS
   }
   return {
     membershipId: opaqueId(scope.membershipId, 'run history member', true),
+    ...(scope.channelsOnly ? { channelsOnly: true as const } : {}),
     ...(scope.channelIds === undefined
       ? {}
       : { channelIds: [...new Set(scope.channelIds.map((id) => opaqueId(id, 'run history Channel', true)))] }),

@@ -804,6 +804,7 @@ export interface SlackPublicContextFile {
  * activity; Slack edits and deletes are applied.
  */
 export interface SlackPublicContextEntry {
+  publicReply?: true;
   workspaceId: string;
   channelId: string;
   rootTs: string;

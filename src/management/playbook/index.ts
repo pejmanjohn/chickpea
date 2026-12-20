@@ -19,6 +19,7 @@ export const PLAYBOOK_TOPICS = [
   'schedule',
   'roll-out',
   'check-in',
+  'improve',
 ] as const;
 export type PlaybookTopic = typeof PLAYBOOK_TOPICS[number];
 
@@ -33,6 +34,7 @@ export const PLAYBOOK_TOPIC_ABOUT = {
   schedule: 'Make an Agent post on a schedule, after practicing its task once.',
   'roll-out': 'Share an Agent with the team: its Channels, who can change it, and an announcement the person posts.',
   'check-in': 'See how Agents are doing and how the team uses them, and turn failed real asks into tests.',
+  improve: 'Review past Slack threads for recurring problems, privately test an edit or check whether a previous change helped.',
 } as const satisfies Record<PlaybookTopic, string>;
 
 const SECTIONS: Readonly<Record<PlaybookTopic, string>> = PLAYBOOK.sections;

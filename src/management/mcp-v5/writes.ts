@@ -33,7 +33,7 @@ import {
 } from './changes.ts';
 import { fail, guideFirst, mcpToolError, versionToken } from './conventions.ts';
 import { editedText } from './long-text.ts';
-import { agentPatch, INSTRUCTIONS, resolveChannels } from './proposals.ts';
+import { agentPatch, checkTestedEdit, INSTRUCTIONS, resolveChannels } from './proposals.ts';
 import {
   connectionAccountId,
   connectionLabels,
@@ -260,6 +260,7 @@ export async function updateAgent(
   input: In<typeof schemas.updateAgentInputSchema>,
 ): Promise<ChangeResult> {
   const { agentId, version, imageModel } = input;
+  if (input.testedDraftId && !input.edits) fail('invalid_input', 'Include the instruction edits you tested.');
   const fields = agentPatch(input);
   const fieldsChange = Object.keys(fields).length > 0 || input.edits !== undefined;
   if (!fieldsChange && imageModel === undefined) fail('invalid_input', 'Name at least one field to change.');
@@ -278,6 +279,7 @@ export async function updateAgent(
         const agent = await editableAgent(deps, context, agentId, version);
         // Edits resolve against the instructions at the version just checked: the text the caller read.
         const instructions = editedText(INSTRUCTIONS, agent.instructions, input.instructions, input.edits);
+        checkTestedEdit(version, input, instructions);
         const patch = instructions === undefined ? fields : { ...fields, instructions };
         return [{ itemId: 'update_agent', kind: 'update_agent', agentId, expectedRevision: agent.revision, patch }];
       },
