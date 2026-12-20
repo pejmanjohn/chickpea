@@ -268,6 +268,7 @@ export interface SlackDeliveryNote extends SlackInboundEnvelope {
 
 /** A direct installation's verified delivery, for its state store to admit (TagStateStore.admitSlackDelivery). */
 export interface SlackDirectDelivery extends SlackInboundEnvelope {
+  externallyShared?: boolean;
   /** The Slack app whose signing secret verified it. Never the secret. */
   appId: string;
   /** When the host received Slack's request (slackReceiptAt). */

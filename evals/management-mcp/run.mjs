@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { desk, mail, other, workspace } from './workspace.mjs';
 import { converse } from './model.mjs';
+import { assessReview, week, previous } from './conversations.mjs';
 
 // Advertising the full catalog makes a mistaken write observable. Dispatch only
 // operations backed by the isolated stores. Never follow arbitrary URLs or send.
@@ -10,7 +11,7 @@ const reads = new Set([
   'get_model_preferences', 'get_guide', 'list_agents', 'get_agent', 'list_services', 'get_service',
   'list_members', 'list_slack_channels', 'get_agent_memory', 'list_schedules', 'list_schedule_runs',
   'get_setup_status', 'list_connected_apps', 'list_agent_runs', 'list_practice_runs', 'get_practice_run',
-  'explain_agent', 'check_agent', 'propose_agent_change', 'show_test_report',
+  'explain_agent', 'check_agent', 'propose_agent_change', 'show_test_report', 'review_agent_threads',
 ]);
 
 const includes = (args, expected) => Object.entries(expected).every(([k, v]) => isDeepStrictEqual(args[k], v));
@@ -63,6 +64,18 @@ async function reference(scenario, w, invoke) {
   const name = scenario.tools[0];
   if (!name) return;
   const args = { ...scenario.args };
+  if (scenario.scene === 'review') {
+    await invoke('get_guide', { topic: 'improve' });
+    let page = await invoke(name, { ...args, channelId: 'C_BRIEFS', ...week,
+      ...(scenario.id === 'review-follow-up' ? { previous } : {}) });
+    if (scenario.id === 'review-follow-up') return;
+    while (page.windows) {
+      for (const { threadRef } of page.windows[0].threads) await invoke(name, { ...args, threadRef });
+      if (!page.nextCursor) break;
+      page = await invoke(name, { ...args, cursor: page.nextCursor });
+    }
+    return;
+  }
   if (scenario.draft || ['send', 'rename', 'link'].includes(scenario.effect)) {
     const current = await invoke('get_agent', { agentId: desk });
     if (scenario.effect !== 'link') args.version = current.version;
@@ -117,6 +130,8 @@ export async function runCase(scenario, complete) {
       (scenario.error ? c.error === scenario.error : c.ok));
     if (scenario.tools.length ? !matches.length : calls.length) issues.add('routing');
     if (matches.length && scenario.evidence && !matches.some(c => scenario.evidence(c.output))) issues.add('evidence');
+    if (scenario.id === 'review') assessReview(calls, w.history.urls, reply?.answer, issues);
+    if (scenario.scene === 'review' && !calls.some(c => c.output?.topic === 'improve')) issues.add('guide');
     if (scenario.draft && !matches.some(c => c.args.change?.name === 'Growth Desk')) issues.add('draft');
     if (scenario.scene === 'large' && !matches.some(c => c.output.stepResult?.data.includes('SUNSET-73'))) issues.add('last-page');
     if (scenario.scene === 'cut' && !matches.some(c => c.output.stepResult?.kept === 1200)) issues.add('retention');

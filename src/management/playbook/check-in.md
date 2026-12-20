@@ -4,6 +4,8 @@ Give the person a short report on their Agents: what needs attention, how the te
 
 <!-- include: rules -->
 
+For recurring mistakes, repeated clarifications or whether an earlier change helped, use `get_guide` topic `improve`. A health check alone needs no conversation review.
+
 For workspace reports, Owners and Admins can check `get_workspace_usage` and `list_scheduled_activity`. Report costs as estimates and name any limits on the results.
 
 Use `get_installation` for Slack, GitHub, browser and sandbox readiness. Only on request, explain the effects and confirm `change_sandbox_settings` or the Owner’s `set_slack_app_mode`. Verify the result. Keep tokens and sign-ins on the authenticated page.

@@ -176,6 +176,52 @@ const zQuoted = z.union([
   z.strictObject({ state: z.literal('not_kept') }),
 ]);
 
+const zWindow = z.strictObject({
+  from: z.iso.datetime({ offset: true }).describe('Inclusive start, with timezone.'),
+  until: z.iso.datetime({ offset: true }).describe('Exclusive end, no later than now.'),
+});
+
+export const reviewThreadsInput = z.strictObject({
+  agentId: z.string().regex(AGENT_ID_PATTERN),
+  ...zWindow.partial().shape,
+  channelId: z.string().min(1).max(120).optional(),
+  previous: zWindow.optional().describe('An earlier, non-overlapping window of the same length, allowing for daylight saving.'),
+  cursor: zHandle.optional().describe('Send only this and agentId for the next page.'),
+  threadRef: zHandle.optional().describe('Send only this and agentId to inspect one thread. References last 30 minutes.'),
+});
+
+const zReviewThread = z.strictObject({
+  channelId: z.string(),
+  channelName: z.string().optional(),
+  slackUrl: z.string(),
+  firstRun: z.string(),
+  runs: z.number(),
+  failures: z.number(),
+});
+
+export const reviewThreadsOutput = z.strictObject({
+  windows: z.array(zWindow.extend({
+    visibleRuns: z.number(),
+    visibleThreads: z.number(),
+    partial: z.boolean().describe('If true the scan stopped early and counts are lower bounds.'),
+    threads: z.array(zReviewThread.extend({ threadRef: zHandle })),
+  })).optional().describe('Requested period first, then previous if supplied.'),
+  nextCursor: zHandle.optional(),
+  thread: zReviewThread.extend({
+    ...zWindow.shape,
+    gap: z.boolean(),
+    truncated: z.boolean(),
+    turns: z.array(z.strictObject({
+      runId: zHandle, outcome: zOutcome, slackUrl: z.string(),
+      ask: zQuoted, reply: zQuoted,
+      read: z.array(z.string()).optional(),
+      partialResult: z.boolean().optional(), refused: z.boolean().optional(),
+      followUps: z.array(z.strictObject({ slackUrl: z.string(), message: zQuoted })),
+    })),
+  }).optional().describe('Each turn has a human question, this Agent’s answer and eligible subsequent human replies. Mention status is unknown.'),
+  note: z.string(),
+});
+
 export const listAgentRunsOutput = z.strictObject({
   label: z.literal(SLACK_QUOTE_LABEL).describe('About every ask below.'),
   runs: z.array(z.strictObject({

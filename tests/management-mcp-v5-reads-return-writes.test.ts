@@ -124,6 +124,7 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
     read: 'get_agent',
     fields: {
       ...agentChange,
+      testedDraftId: writeOnly('Checks the tested edit against the current version. Only the resulting instructions are saved.'),
       name: out('name'),
       description: out('description'),
       handle: out('handle'),
@@ -345,6 +346,9 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
     fields: {
       agentId: readKey('agentId'),
       question: out('runs.question'),
+      'draft.version': writeOnly('An unsaved test has its base version in get_practice_run and no conversation listing.'),
+      'draft.edits.find': writeOnly('A private draft carries only an identifier in get_practice_run.'),
+      'draft.edits.replace': writeOnly('A private draft never saves the replacement to the Agent.'),
       practiceId: out('runs.practiceId'),
       'press.post': writeOnly('Targets a numbered schedule preview post.'),
       'press.card': writeOnly('Names the card pressed; the press shows on that card in get_practice_run\'s components, and what it told the Agent is the turn\'s question.'),

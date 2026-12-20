@@ -56,7 +56,7 @@ export const previewScheduleOutput = z.strictObject({
     .describe('In plain words: whether the schedule is off or paused, each read that failed or was refused, what its real run ' +
       'can do that a preview cannot, what it read that its real run may be refused, and each connection left out.'),
   ran: z.strictObject({
-    agentVersion: practiceRan.agentVersion,
+    agentVersion: practiceRan.agentVersion.describe('The version get_agent returns: whether this run saw an edit.'),
     model: practiceRan.model,
     effort: practiceRan.effort,
     memory: practiceRan.memory,

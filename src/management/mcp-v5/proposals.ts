@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 
 import { matchingConnectorCatalogPresets } from '../../config/presets.ts';
@@ -150,6 +150,18 @@ type AgentChange = Out<typeof proposeAgentChangeInput>['change'];
 /** The instructions as `editedText` names and bounds them, for the preview and the save alike. */
 export const INSTRUCTIONS = { what: 'instructions', field: 'instructions', max: 100_000 } as const;
 
+export function draftId(version: string, instructions: string): string {
+  return 'draft_' + createHash('sha256').update(JSON.stringify([version, instructions])).digest('hex');
+}
+
+export function checkTestedEdit(version: string, change: AgentChange, instructions: string | undefined) {
+  if (!change.testedDraftId) return;
+  if (!change.edits || instructions === undefined || change.testedDraftId !== draftId(version, instructions) ||
+      Object.keys(agentPatch(change)).length || change.imageModel !== undefined) {
+    fail('changed_since_read', 'This differs from the tested instructions. Review and test the new edit before saving.');
+  }
+}
+
 /**
  * What an edit to one Agent would change, saving nothing: each field before
  * and after, quotes from a long text, and whether saving waits for the
@@ -179,6 +191,7 @@ export async function proposeAgentChange(
   compare('handle', handle ?? null, change.handle === undefined ? undefined : normalizeAgentHandle(change.handle.replace(/^@/, '')));
   // Edits resolve against the instructions at the version the caller read, so the quotes show the exact passages the save changes.
   const instructions = editedText(INSTRUCTIONS, agent.instructions, change.instructions, change.edits);
+  checkTestedEdit(input.version, change, instructions);
   if (instructions !== undefined && instructions !== agent.instructions) {
     changes.push({ field: 'instructions', quotes: summarizeTextChange(agent.instructions, instructions) });
   }

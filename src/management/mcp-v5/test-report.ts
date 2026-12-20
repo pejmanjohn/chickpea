@@ -12,6 +12,7 @@
 import type { z } from 'zod';
 
 import { ManagementError } from '../types.ts';
+import type { TestRunResult } from '../test-run-types.ts';
 import { fail, fiveZeroCode } from './conventions.ts';
 import { agentAvatar, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
@@ -27,6 +28,25 @@ const VERDICT_CHARS = 40;
 const TRAIL_CHARS = 100;
 const LINE_CHARS = 160;
 const SUMMARY_CHARS = 200;
+
+function comparisonWarning(saved: TestRunResult, draft: TestRunResult): string | undefined {
+  if (!saved.comparisonDigest || saved.comparisonDigest !== draft.comparisonDigest ||
+      saved.ran?.effort !== draft.ran?.effort || saved.ran?.memory !== draft.ran?.memory ||
+      JSON.stringify(saved.available) !== JSON.stringify(draft.available)) {
+    return 'The practice settings or available tools changed. Check them before judging the edit.';
+  }
+  if ([saved, draft].some(run => run.replyTruncated || run.moreSteps ||
+      run.steps?.some(step => step.result?.truncated || step.input?.endsWith('…')))) {
+    return 'Part of an answer or its steps is missing. Review the evidence before saving.';
+  }
+  for (const step of draft.steps ?? []) {
+    if (step.kind === 'tool' && saved.steps?.some(old => old.kind === 'tool' && old.tool === step.tool &&
+        old.service === step.service && old.input === step.input &&
+        (old.result?.data !== step.result?.data || old.outcome !== step.outcome))) {
+      return 'The same lookup returned different evidence. The edit alone may not explain the answer.';
+    }
+  }
+}
 
 export async function showTestReport(deps: FiveZeroDeps, input: Input, cardHost: boolean): Promise<Output> {
   const store = await testRunStore(deps);
@@ -56,6 +76,18 @@ export async function showTestReport(deps: FiveZeroDeps, input: Input, cardHost:
     }
     return view;
   });
+  const saved = await Promise.all(input.runs.map(async ({ savedRunToken }, index) => {
+    if (!savedRunToken) return;
+    const draft = settled[index];
+    const baseline = await store.observe({ ...who, runToken: savedRunToken });
+    if (!draft?.result?.ran?.draftId || !draft.result.reply || draft.status !== 'answered' || baseline?.status !== 'answered' ||
+        baseline.agentId !== agent.id || baseline.turn !== 1 || baseline.question !== draft.question ||
+        baseline.result?.ran?.draftId || baseline.result?.ran?.agentVersion !== draft.result.ran.agentVersion ||
+        baseline.result.ran.model !== draft.result.ran.model || !baseline.result.reply) {
+      fail('invalid_input', 'Pair a completed draft with a readable first answer from the same saved Agent, version, model and question.');
+    }
+    return { reply: baseline.result.reply, warning: comparisonWarning(baseline.result, draft.result) };
+  }));
   // A run from before practice runs kept their question asked the Agent's first one.
   const firstAsk = settled.some((view) => view?.question === null) ? await stores.config.getAgentFirstAsk?.(agent.id) : undefined;
   const handle = agent.slackPresence?.normalizedHandle || undefined;
@@ -67,11 +99,14 @@ export async function showTestReport(deps: FiveZeroDeps, input: Input, cardHost:
     // The model's words are cut to what the card shows, so a few characters over never refuses the report.
     runs: input.runs.map(({ verdict, note, before }, index) => {
       const view = settled[index];
+      const pair = saved[index];
+      const reason = pair?.warning ?? note;
+      const earlier = pair ? undefined : before;
       return {
-        question: view ? shortLine(view.question ?? firstAsk ?? '') : '',
-        verdict: clip(verdict, VERDICT_CHARS),
-        ...(note ? { note: clip(note, LINE_CHARS) } : {}),
-        ...(before ? { before: clip(before, TRAIL_CHARS) } : {}),
+        question: view ? shortLine((view.result?.ran?.draftId ? 'Draft · ' : '') + (view.question ?? firstAsk ?? '')) : '',
+        verdict: pair?.warning ? 'Inconclusive' : clip(verdict, VERDICT_CHARS),
+        ...(reason ? { note: clip(reason, LINE_CHARS) } : {}),
+        ...(earlier ? { before: clip(earlier, TRAIL_CHARS) } : {}),
         ...(view ? {} : { gone: true as const }),
       };
     }),
@@ -88,7 +123,11 @@ export async function showTestReport(deps: FiveZeroDeps, input: Input, cardHost:
         }
       : {}),
     ...(input.final ? { final: true as const } : {}),
-    answers: settled.map((view) => view?.status === 'answered' && view.result?.reply ? view.result.reply : null),
+    answers: settled.map((view, index) => {
+      if (view?.status !== 'answered' || !view.result?.reply) return null;
+      const pair = saved[index];
+      return pair ? `Saved\n${pair.reply}\n\nDraft\n${view.result.reply}` : view.result.reply;
+    }),
     nextStep: [
       cardHost
         ? 'The card shows the person this report, and each answer when they open its row. Don\'t repeat it in your reply. It needs no press, so carry on.'

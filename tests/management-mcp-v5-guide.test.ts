@@ -218,6 +218,7 @@ const STARTS_A_JOB = {
   save_schedule: 'schedule',
   add_agent_to_channel: 'roll-out',
   check_agent: 'check-in',
+  review_agent_threads: 'improve',
 } as const satisfies Record<string, PlaybookTopic>;
 
 for (const cardSession of [true, false]) {

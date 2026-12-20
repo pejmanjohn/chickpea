@@ -67,6 +67,7 @@ export interface PracticeKeptInput {
 /** What a run ran: the version handle get_agent returns, never a revision or an internal ID. */
 interface PracticeRan {
   agentVersion: string;
+  draftId?: string;
   model: string;
   effort?: string;
   /** Whether the Agent's memory was in its prompt. */
@@ -92,6 +93,8 @@ export interface PracticeLeftOut {
  */
 export interface TestRunResult {
   ran?: PracticeRan;
+  /** Private to paired reports. Includes memory revision and tools, excludes the edited instructions. */
+  comparisonDigest?: string;
   /** A connection with no reads was left out, so an answer that needs it can't be judged. */
   partial?: true;
   /** A follow-up's oldest answered turns that its message left out for length: the Agent never saw them. */
@@ -131,7 +134,7 @@ export interface TestRunResult {
     changeKey?: string | undefined;
   };
   /** What a schedule preview ran, in the schedule's place: `ran` names a direct message only. */
-  previewRan?: Omit<PracticeRan, 'place'> & { place: 'channel' | 'dm' };
+  previewRan?: Omit<PracticeRan, 'place' | 'draftId'> & { place: 'channel' | 'dm' };
   /** What a schedule preview read that its real run may be refused, known at admission. */
   previewGaps?: string[];
 }
@@ -215,7 +218,7 @@ export interface TestRunAdmissionRequest extends PracticeAsk {
   /** The compiled plan's digest without what each compile makes anew. */
   planDigest: string;
   /** What admission knows of the run, kept beside its outcome. */
-  admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'checked' | 'fixes' | 'previewRan' | 'previewGaps'>;
+  admitted: Pick<TestRunResult, 'ran' | 'comparisonDigest' | 'partial' | 'off' | 'leftOut' | 'available' | 'checked' | 'fixes' | 'previewRan' | 'previewGaps'>;
   /** A press in place of the question; the lifecycle settles it (practice-press.ts) into `pressed` before admission. */
   press?: PracticePress;
   /**

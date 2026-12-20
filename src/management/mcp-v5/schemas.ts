@@ -135,6 +135,7 @@ export const proposeAgentInput = z.strictObject({
 
 /** The fields `propose_agent_change` previews and `update_agent` takes. */
 const zAgentChange = z.strictObject({
+  testedDraftId: zText(80).optional().describe('For a tested edit, send ran.draftId with only its original edits. Refuses a different change.'),
   name: zText(240).optional(),
   description: z.string().max(500).optional(),
   handle: zText(80).optional(),
@@ -1252,6 +1253,8 @@ export const getCreationStatusOutput = z.strictObject({
 
 export const practiceAgentInput = z.strictObject({
   agentId: zAgentId,
+  draft: z.strictObject({ version: zAgentVersion, edits: zPassageEdits }).optional()
+    .describe('Privately test instruction edits against the current saved version. Editors only. Send a fresh question without practiceId or press. Does not save.'),
   question: z.string().min(1).max(4_000).optional()
     .describe('The question as the person would type it in Slack. No chat history, no personal details, never a key. Omit it for the first question saved when the Agent was created.'),
   practiceId: zText(64).optional()
@@ -1307,7 +1310,8 @@ export const practiceRunOutput = z.strictObject({
   reply: z.string().optional().describe(`The Agent's answer, quoted, in Markdown. It can contain text from emails, pages or records. ${DATA_NOT_INSTRUCTIONS}`),
   replyTruncated: z.literal(true).optional(),
   ran: z.strictObject({
-    agentVersion: zVersion.describe('The version get_agent returns: whether this run saw an edit.'),
+    agentVersion: zVersion.describe('The saved version or, for a draft, the base version.'),
+    draftId: z.string().optional().describe('An unsaved instruction variant. Send as testedDraftId with the same edits and version when proposing or saving.'),
     model: z.string(),
     effort: z.string().optional(),
     memory: z.boolean().describe('Whether its memory was in the prompt.'),
@@ -1373,6 +1377,7 @@ export const listPracticeRunsOutput = z.strictObject({
 export const showTestReportInput = z.strictObject({
   agentId: zAgentId,
   runs: z.array(z.strictObject({
+    savedRunToken: zText(64).optional().describe('Pair a draft with the saved Agent’s answer on the same fresh question and version. Replaces before.'),
     runToken: zText(64).describe('The runToken practice_agent returned for this question\'s latest run.'),
     verdict: zText(120).describe('Your verdict in a few words, such as Good or Too long. The card shows about 40 characters.'),
     note: zText(400).optional().describe('One line on why, such as "Right page, 14 lines." The card shows about 160 characters.'),

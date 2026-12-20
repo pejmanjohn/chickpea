@@ -47,6 +47,7 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'export_agents',
   'list_connected_apps',
   'list_agent_runs',
+  'review_agent_threads',
   'get_agent_run',
   'list_board_tasks',
   'get_board_task',

@@ -23,7 +23,7 @@
     "config_chickpea_cutovers": 1,
     "config_connection_accounts": 1,
     "config_meta": 2,
-    "config_slack_public_context": 2,
+    "config_slack_public_context": 6,
     "config_workspace_installations": 1,
     "config_workspace_model_defaults": 1,
     "config_workspace_model_roles": 1

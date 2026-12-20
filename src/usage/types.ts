@@ -275,6 +275,7 @@ interface UsageCursor {
  * run history never counts.
  */
 export interface UsageRunHistoryScope {
+  channelsOnly?: true;
   membershipId: string;
   channelIds?: readonly string[];
   rows: 'visible' | 'hidden';

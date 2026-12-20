@@ -15784,6 +15784,7 @@
     "PracticeRan": {
       "object": {
         "agentVersion": "string",
+        "draftId?": "string",
         "effort?": "string",
         "memory": "boolean",
         "model": "string",
@@ -21423,6 +21424,7 @@
         "event": "#SlackEvent",
         "eventId": "string",
         "eventTime": "number",
+        "externallyShared?": "boolean",
         "receivedAt": "number",
         "workspaceId": "string"
       }
@@ -23157,6 +23159,8 @@
           "array": "#SlackPublicContextImage"
         },
         "messageTs": "string",
+        "publicReply?": "true",
+        "replyToTs?": "string",
         "role": "#SlackPublicContextRole",
         "rootTs": "string",
         "text": "string",
@@ -23182,6 +23186,8 @@
           "array": "#SlackPublicContextImage"
         },
         "messageTs": "string",
+        "publicReply?": "true",
+        "replyToTs?": "string",
         "role": "#SlackPublicContextRole",
         "rootTs": "string",
         "text": "string",
@@ -24675,6 +24681,7 @@
             }
           }
         },
+        "comparisonDigest?": "string",
         "components?": {
           "array": {
             "object": {
@@ -24893,6 +24900,7 @@
                     }
                   }
                 },
+                "comparisonDigest?": "string",
                 "fixes?": {
                   "array": "#PracticeFix"
                 },
@@ -27318,6 +27326,7 @@
         "channelIds?": {
           "array": "string"
         },
+        "channelsOnly?": "true",
         "membershipId": "string",
         "rows": {
           "union": [

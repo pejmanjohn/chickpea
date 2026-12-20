@@ -121,7 +121,7 @@ export interface SlackPublicDelivery {
 
 export async function recordDeliveredSlackAgentMessage(
   store: SlackPublicContextWriter,
-  turn: Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'threadTs'>,
+  turn: Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'threadTs'> & { messageTs?: string },
   assignment: Pick<ResolvedAssignment, 'runtimeContract' | 'agentId'>,
   delivery: SlackPublicDelivery,
 ): Promise<void> {
@@ -131,6 +131,7 @@ export async function recordDeliveredSlackAgentMessage(
     channelId: turn.channelId,
     rootTs: turn.threadTs,
     messageTs: delivery.messageTs,
+    ...(turn.messageTs ? { replyToTs: turn.messageTs } : {}),
     role: 'agent',
     agentId: assignment.agentId,
     // Later turns read this row in place of Slack's copy; quoting it must not ask.
@@ -159,15 +160,19 @@ export async function recordSlackThreadEventMessage(
   event: SlackMessageEvent,
   self: SlackContextSelf,
   threadHasAgent: (rootTs: string) => Promise<boolean> = async () => true,
+  internal = false,
 ): Promise<boolean> {
   const rootTs = event.thread_ts;
   if (!rootTs || rootTs === event.ts) return false;
   const row = toContextMessage(event as unknown as SlackWebApiMessage, self);
   if (!row || row.role === 'agent') return false;
   if (!(await threadHasAgent(rootTs))) return false;
-  await store.putSlackPublicContext(
-    threadRecordInput(workspaceId, event.channel, rootTs, row, recordedSlackFiles(event.files)),
-  );
+  const publicReply = internal && event.channel_type === 'channel' && row.role === 'human' &&
+    event.user && !event.edited && !event.subtype && !event.bot_id && !event.app_id;
+  await store.putSlackPublicContext({
+    ...threadRecordInput(workspaceId, event.channel, rootTs, row, recordedSlackFiles(event.files)),
+    ...(publicReply ? { publicReply: true } : {}),
+  });
   return true;
 }
 
@@ -257,32 +262,34 @@ export async function reconcileSlackPublicContextMutation(
   const messageTs = event.subtype === 'message_deleted'
     ? event.deleted_ts ?? message?.ts
     : message?.ts;
-  const rootTs = message?.thread_ts ?? message?.ts;
+  const rootTs = message?.thread_ts ?? messageTs;
   if (!messageTs || !rootTs) return true;
-  if (event.subtype === 'message_deleted') {
+  if (event.subtype === 'message_deleted' || (event.channel.startsWith('C') && message?.subtype === 'tombstone')) {
     await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
     return true;
   }
+  const existing = (await store.listSlackPublicContext(workspaceId, event.channel, rootTs))
+    .find((entry) => entry.messageTs === messageTs);
+  // Only delivery can replace an Agent message. Slack can echo a partial update first.
+  if (existing?.role === 'agent') return true;
+  const bot = message?.bot_id || message?.app_id || message?.bot_profile || message?.subtype === 'bot_message';
+  if (!existing && bot) return true;
   // The same projection a read uses, so an alert whose text lives in its
   // attachments, or a file share without a caption, survives its own edit.
   const text = message ? slackMessageText(message) : '';
   const files = slackFileSummaries(message?.files);
   const { images, fileRefs } = recordedSlackFiles(message?.files);
   if (!text && files.length === 0) {
+    if (bot || existing?.role === 'app') return true;
     await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
     return true;
   }
-  const existing = (await store.listSlackPublicContext(
-    workspaceId,
-    event.channel,
-    rootTs,
-  )).find((entry) => entry.messageTs === messageTs);
-  if (!existing) return true;
-  // The delivery path records every message an Agent posts or updates, with
-  // the files it shared. Slack's copy only adds rendering, and the notice
-  // that attaches a reply's file, marked edited, may not describe the file,
-  // so a rewrite from it would drop the image the delivery recorded.
-  if (existing.role === 'agent') return true;
+  if (!existing) {
+    if (message?.edited && messageTs !== rootTs && event.channel.startsWith('C')) {
+      await store.deleteSlackPublicContextMessage(workspaceId, event.channel, rootTs, messageTs);
+    }
+    return true;
+  }
   // Slack also sends message_changed for link previews and reply counts.
   // Without an edit, nothing the record holds changed: keep its version.
   if (!message?.edited && existing.text === text &&

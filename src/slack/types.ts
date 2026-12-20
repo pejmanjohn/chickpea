@@ -159,6 +159,7 @@ export type SlackEvent =
   | SlackUserChangeEvent;
 
 export interface SlackEventFixture {
+  is_ext_shared_channel?: boolean;
   token: string;
   team_id: string;
   api_app_id: string;
