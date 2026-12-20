@@ -233,8 +233,9 @@ import {
 } from '../connections/file-upload-tool.ts';
 import { BrowserTurnSession } from '../browser/turn-session.ts';
 import {
-  CODING_WORKSPACE_INSTRUCTION,
+  codingWorkspaceInstruction,
   codingWorkspaceSkill,
+  type ScheduledWorkspace,
 } from '../sandbox/workspace-skill.ts';
 import { publishActivityStatus } from '../slack/activity-publisher.ts';
 import {
@@ -1345,12 +1346,12 @@ function runtimePlanRepositoryOwner(repository: RuntimePlanRepositoryV2): string
 export function runtimePlanSkills(
   plan: Pick<RuntimePlanV2, 'apiConnections' | 'mcpConnections' | 'repositories' | 'skills' | 'codingWorkspace' | 'runtimeModelRoute' | 'browserCapability' | 'websiteLogins'> &
     Partial<Pick<RuntimePlanV2, 'agentId' | 'frontDesk'>>,
-  options: { browser?: boolean } = {},
+  options: { browser?: boolean; scheduledWorkspace?: ScheduledWorkspace } = {},
 ): ReturnType<typeof resolveProfileSkills> {
   const agentSkills = plan.skills.map((entry) => ({ ...entry, enabled: true }));
   // The Agent reaches its coding workspace through tools.
   const workspaceSkill = plan.codingWorkspace
-    ? codingWorkspaceSkill(plan.runtimeModelRoute?.source === 'native_engine' ? 'direct' : 'delegate')
+    ? codingWorkspaceSkill(plan.runtimeModelRoute?.source === 'native_engine' ? 'direct' : 'delegate', options.scheduledWorkspace)
     : undefined;
   // The browser skill rides with its tools, so it mounts only when the render
   // mounted them; like the workspace skill it comes last so a stored Agent
@@ -1392,6 +1393,7 @@ export function useRuntimePlanAgent(
      * keeping it warm and checkpointed. Scheduled runs have no follow-up.
      */
     releaseCodingWorkspace?: boolean;
+    scheduledWorkspace?: ScheduledWorkspace;
     /** This turn's frozen settings envelope; absent, tools read settings live. */
     turn?: TurnEnvelopeContext;
     /** The scheduled occurrence this run is; its speaker stages the run's files. */
@@ -1476,7 +1478,8 @@ export function useRuntimePlanAgent(
     channelId: plan.conversation.channelId,
     threadTs: plan.conversation.threadTs,
   });
-  const skills = runtimePlanSkills(plan, { browser: browserMounted });
+  const workspaceGuidance = options.scheduledWorkspace ? { scheduledWorkspace: options.scheduledWorkspace } : {};
+  const skills = runtimePlanSkills(plan, { browser: browserMounted, ...workspaceGuidance });
   // Not artifact tools: an old routine occurrence without a file destination
   // still reads the web. A file-delivery repair may not.
   const webTools = options.web?.request && !fileCompletion.repairing
@@ -1512,7 +1515,7 @@ export function useRuntimePlanAgent(
   }
   if (runtimeInstructions) useInstruction(RUNTIME_PLAN_INSTRUCTIONS.sandboxMemory);
   if (plan.codingWorkspace && isCloudflareTarget() && !fileCompletion.repairing) {
-    useInstruction(CODING_WORKSPACE_INSTRUCTION);
+    useInstruction(codingWorkspaceInstruction(options.scheduledWorkspace?.lifetime));
   }
   if (runtimeInstructions) {
     useInstruction(RUNTIME_PLAN_INSTRUCTIONS.freshSandbox);
@@ -1605,6 +1608,7 @@ export function useRuntimePlanAgent(
   if (workspaceToolsMounted) {
     tenantTools.push(...createRuntimePlanCodingTools({
       ...codingTaskInput,
+      ...workspaceGuidance,
       roster: workspaceRoster,
       taskRunning: workspaceTaskRunning,
     }));

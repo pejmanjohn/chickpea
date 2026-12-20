@@ -110,6 +110,13 @@ export function codingSandbox(onCommand: (command: string) => void) {
     commands, writes, bytes, tasks, reservations, endings, waiting: waiting.promise,
     binding: { idFromName: (id: string) => id, get: () => stub },
     get aborted() { return aborted; },
+    get running() { return running; },
+    async destroy() {
+      running = false;
+      egress = undefined;
+      onBranch = false;
+      files.clear();
+    },
     session(agentId: string, turnId: string) {
       return new WorkspaceSession<WorkspaceSandboxStub>({
         agentId, turnId, name: 'main', id: 'fixture', grants: [repository], credentialMode: 'app',

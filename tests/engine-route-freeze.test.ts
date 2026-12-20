@@ -281,7 +281,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
           const parts = await resolveRunPlan({ ...scheduled.engine, assignment: scheduled.assignment,
             workspaceId: WORKSPACE, model: pin, connections: { admitted: [] }, env, settings, roles: config });
           assert.equal(parts.codingWorkspace, undefined);
-          assert.equal(parts.directCodingWorkspace, undefined);
+          assert.equal(parts.directCodingWorkspace, true);
           await assert.rejects(freeze({ turn: { ...turn, actorMembershipId: BOB } }), { reason: 'not_owner' });
           await assert.rejects(freeze({ platformEnv: { ...env, CHICKPEA_NATIVE_ENGINES: '[]' } }), { reason: 'deployment' });
           await settings.setSetting(SANDBOX_SETTING_KEYS.enabled, 'false');

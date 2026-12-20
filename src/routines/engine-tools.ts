@@ -20,3 +20,11 @@ export function savedImageReader() {
     },
   });
 }
+
+export const scheduledWorkspace = {
+  lifetime: 'Each scheduled run starts with a fresh coding workspace. Its files are destroyed when the run ends. Push branches or attach files before finishing. Never store secrets in it.',
+  description: 'Clone, run, build, test, and verify repository changes in this scheduled run.',
+  names: 'Give each workspace a name with `workspace` (default `main`). Use `workspace_list` to check which are open. At most two can be open at once. Close one with `workspace_close` before opening a third.',
+  list: 'List the coding workspaces used in this run and whether they are open or running. Never starts a container.',
+  close: 'Close a coding workspace to free a slot. Reopen by name within this run to reuse its files. Pass discard: true to destroy it immediately.',
+};

@@ -668,7 +668,7 @@ async function prepareExecution(
       // image role its workspace or per-Agent override resolves to.
       roles: dependencies.modelRoleReader ?? getConfigStore(input.env),
       resolveModel,
-      decideCodingWorkspace: access.engine?.decideCodingWorkspace ?? (dependencies.codingWorkspaceConfigured
+      decideCodingWorkspace: dependencies.codingWorkspaceConfigured
         ? async () => {
             const configured = await dependencies.codingWorkspaceConfigured!(access.config, input.env);
             const installed = (dependencies.sandboxInstalled ?? sandboxBindingInstalled)(input.env);
@@ -681,7 +681,7 @@ async function prepareExecution(
             access.config,
             input.env,
             settingsStore,
-          )),
+          ),
     });
     const installation = installationOwnershipOf(input.env);
     envelope = createEnvelope({

@@ -21,7 +21,7 @@ import { reconnectingSandboxStub } from '../sandbox/reconnect.ts';
 import { recordWorkspaceObject, sandboxStub } from '../sandbox/sandbox-object.ts';
 import { currentWorkspaceRegistry, type WorkspaceTurnRegistry } from '../sandbox/workspace-registry.ts';
 import { defaultWorkspaceId } from '../sandbox/workspace-session.ts';
-import { WORKSPACE_DELEGATION_GUIDANCE } from '../sandbox/workspace-skill.ts';
+import { WORKSPACE_DELEGATION_GUIDANCE, type ScheduledWorkspace } from '../sandbox/workspace-skill.ts';
 import type { WorkspaceRoster } from '../sandbox/workspace-limits.ts';
 import { createWorkspaceTools } from '../sandbox/workspace-tools.ts';
 import {
@@ -74,10 +74,12 @@ interface RuntimePlanWorkspaceTaskToolInput {
  */
 export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskToolInput & {
   roster: WorkspaceRoster;
+  scheduledWorkspace?: ScheduledWorkspace;
   taskRunning: (workspaceId: string) => boolean;
 }) {
   const tasks = runtimePlanCodingTasks(input.plan);
   const workspaceTools = createWorkspaceTools({
+    ...(input.scheduledWorkspace ? { scheduledWorkspace: input.scheduledWorkspace } : {}),
     resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning, directOnly: !tasks,
   });
   if (!tasks) return workspaceTools;

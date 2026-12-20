@@ -89,6 +89,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     sandboxConversationKey: runtimePlanSandboxConversationKey(data.runtimePlan, id),
     // Nobody follows up in a scheduled run's workspace, so it never stays warm.
     releaseCodingWorkspace: true,
+    ...(turn ? { scheduledWorkspace: turn.workspace } : {}),
     ...(data.connectorUsageCorrelation
       ? { connectorUsageCorrelation: data.connectorUsageCorrelation }
       : {}),

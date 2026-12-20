@@ -13,18 +13,20 @@ import { ModelAccessError } from '../config/model-access.ts';
 import { getConfigStore, type PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import { currentRequestEnvelopeText, isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
+import { currentWorkspaceRegistry } from '../sandbox/workspace-registry.ts';
 import { occurrenceHost } from '../sandbox/native/engine-host.ts';
 import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { FILE_DELIVERY_PENDING_TOOLS, fileCheckSignal } from '../slack/file-delivery-completion.ts';
 import { checkRoutineFiles } from '../slack/presentation-tool-policy.ts';
 import { resolveSlackRunPrincipal } from '../slack/run-principal.ts';
-import { savedImageReader } from './engine-tools.ts';
+import { savedImageReader, scheduledWorkspace } from './engine-tools.ts';
 import { lookupOccurrenceExecution } from './engine-execution.ts';
 import { prepareOccurrenceReports } from './engine-report.ts';
 
 export interface ScheduledTurn extends EngineTurn {
   useSavedImage: ReturnType<typeof savedImageReader>;
+  workspace: typeof scheduledWorkspace;
   instanceId: string;
   submissionId: string;
   engine: NativeEngineId;
@@ -92,6 +94,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   let terminal: Promise<void> | undefined;
   const harness = new SlackHarnessTurn({
     turnJobId, settings: engineSettings(plan, target.engine, env), tools: 'mounted', reserved: spec.reserved,
+    exportOnlyRepair: 'schedule',
     prompt: messages => verified ? scheduledPrompt(message, repair, messages) : refuse(),
     cleanup: {
       terminal: (calls, fileCheck) => fileCheck || !calls.some(call => FILE_DELIVERY_PENDING_TOOLS.has(call.name)),
@@ -115,11 +118,15 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     } catch (cause) {
       throw new FlueError({ type: 'routine_engine_close', message: 'The routine could not complete safely.',
         details: '', dev: '', cause });
+    } finally {
+      // Finish the occurrence's workspaces before the terminal tool can release a result.
+      if (plan.codingWorkspace) await currentWorkspaceRegistry()?.drain();
     }
   }
 
   const occurrence: ScheduledTurn = {
     useSavedImage: savedImageReader(),
+    workspace: scheduledWorkspace,
     instanceId, submissionId, engine: target.engine, modelId: host.turn.apiModel,
     verify(actual, delivery) {
       if (!isDeepStrictEqual(actual, data) || delivery.kind !== 'signal') return refuse();

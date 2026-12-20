@@ -1,12 +1,15 @@
-import { routineFiles } from './helpers/engine-routine-files.ts';
-import { PROVIDER_KEY_SETTING_KEYS } from '../src/config/provider-keys.ts';
-import { look, openPicturePage } from './helpers/engine-picture.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
 import { init, instrument, type AgentInstanceHandle, type FlueExecutionInterceptor } from '@flue/runtime';
 import { start, sqlite } from '@flue/runtime/node';
+import { resolveCodingWorkspaceDecision } from '../src/agents/run-plan-resolution.ts';
+import { workspaceRegistryInterceptor } from '../src/sandbox/workspace-registry.ts';
+import { WORKSPACE_DIRECT_TOOL_NAMES } from '../src/sandbox/workspace-tools.ts';
+import { readMonthlySandboxSessions } from '../src/sandbox/session-cap.ts';
+import { SANDBOX_SETTING_KEYS } from '../src/config/sandbox-settings.ts';
+import { PROVIDER_KEY_SETTING_KEYS } from '../src/config/provider-keys.ts';
 import { ChickpeaRoutineExecution } from '../src/agents/routine-execution.ts';
 import { engineRunPlanOptions } from '../src/agents/engine-route.ts';
 import { activateBundledModelCatalog, resetModelCatalogActivationForTests, resolveActiveCatalogRoute } from '../src/model-catalog/catalog.ts';
@@ -29,12 +32,19 @@ import { executionReply } from '../src/routines/engine-execution.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
 import type { Claim, EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
 import { enroll, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { RoutineWithSandbox, routineWorkspace, codingScript, openAndClone } from './helpers/engine-routine-workspace.ts';
+import { binary, branch, checkout, clone } from './helpers/engine-workspace.ts';
+import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
+import { routineFiles } from './helpers/engine-routine-files.ts';
+import { look, openPicturePage } from './helpers/engine-picture.ts';
 import { engineSandboxStandIn } from './helpers/engine-sandbox.ts';
 import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helpers/web-chat-lane.ts';
 
 const submit = { name: 'submit_routine_result', args: { outcome: 'succeeded', message: 'The total is 42.' } };
 const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
 const cases = [
+  ...['success', 'repair', 'release', 'failure', 'pause', 'disable', 'expiry', 'cap'].flatMap(mode =>
+    ['Claude', 'Codex'].map(engine => 'coding ' + mode + ' ' + engine)),
   'images Claude', 'images Codex',
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
@@ -52,7 +62,8 @@ for (const scenario of cases) {
   test('scheduled engine - ' + scenario, async t => withLane(async lane => {
     const direct = scenario.endsWith('Codex') || scenario.startsWith('archived DM');
     const images = scenario.startsWith('images ');
-    const files = images ? routineFiles(t) : undefined;
+    const coding = scenario.startsWith('coding ') ? scenario.split(' ')[1] : undefined;
+    const files = images || coding ? routineFiles(t) : undefined;
     const looking = scenario === 'guard and ordinary' || scenario === 'Codex look';
     const engine = direct || scenario === 'Codex look' ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
@@ -100,8 +111,14 @@ for (const scenario of cases) {
     const { seen } = sandbox;
     const events: string[] = [];
     const catalogs: Claim['request']['command']['turn'][] = [];
+    const blocked = Promise.withResolvers<void>();
+    const workspace = coding ? await routineWorkspace(t, lane, events, command => {
+      if (command === 'slow test') blocked.resolve();
+    }) : undefined;
+    if (coding === 'cap') await lane.stores.settings.setSetting(SANDBOX_SETTING_KEYS.monthlySessionCap, '1');
     const checks: OccurrenceAuthority[] = [];
     const env = {
+      ...(workspace ? { SANDBOX: workspace.binding } : {}),
       ...(looking ? {
         BROWSERBASE_API_KEY: 'bb_test_not_a_key', BROWSERBASE_PROJECT_ID: 'project_test', EXA_API_KEY: 'exa_test_not_a_key',
       } : {}),
@@ -113,7 +130,7 @@ for (const scenario of cases) {
           events.push(kind);
           if (call.op === 'claim') {
             if (scenario.startsWith('long ')) assert.equal(call.request.command.turn.effort, 'high');
-            catalogs.push(call.request.command.turn);
+            if (files) catalogs.push(call.request.command.turn);
             assert.equal(call.attachBy, undefined);
             assert.equal(call.request.job.expiresAt, state.routines.getRun(occurrenceId)!.deadlineAt);
           }
@@ -123,7 +140,7 @@ for (const scenario of cases) {
           if (call.op === 'claim' && !call.replaces && (scenario === 'file continuation' || scenario === 'memory replacement')) {
             seen.script = { calls: [...scenario === 'file continuation' ? [{ name: 'complete_file_delivery', args: { files: [] } }] : [], submit], reply: '' };
           }
-          if (scenario === kind || (scenario === 'no op erase' && kind === 'erase')) throw new Error('lost ' + kind);
+          if (scenario === kind || (coding === 'release' && kind === 'release') || (scenario === 'no op erase' && kind === 'erase')) throw new Error('lost ' + kind);
           if (scenario === 'edited during close' && kind === 'erase') change();
           return result;
         },
@@ -279,9 +296,11 @@ for (const scenario of cases) {
     const original = state.config.getAgent(AGENT);
     const change = () => state.config.updateAgent(AGENT, { description: 'Counts items' }, original.revision,
       { kind: 'member', membershipId: lane.member.membership.id });
-    const runtime = await start({ agents: [ChickpeaRoutineExecution], providers: [], db: sqlite() });
+    const Agent = workspace ? RoutineWithSandbox : ChickpeaRoutineExecution;
+    const runtime = await start({ agents: [Agent], providers: [], db: sqlite() });
     let handle: AgentInstanceHandle;
     const tool: FlueExecutionInterceptor = async (op, _context, next) => {
+      if (workspace && op.type === 'tool' && op.toolName.startsWith('workspace_')) return withCloudflareUserAgent(next);
       if (op.type === 'tool' && op.toolName === 'inspect_memory') {
         events.push('inspect');
         if (scenario === 'unrelated edit') change();
@@ -293,7 +312,7 @@ for (const scenario of cases) {
       return next();
     };
     const hooks: [FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?][] = [
-      [responseMetadataInterceptor, observeResponseMetadata], [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
+      [workspaceRegistryInterceptor], [responseMetadataInterceptor, observeResponseMetadata], [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
       [presentationToolPolicyInterceptor, observePresentationToolPolicy],
       [createModelAccessInterceptor({ lookup: ctx => lookupAttemptModelAccess(ctx, async () => env),
         installationGrants: unexpected }), observeModelAccess],
@@ -317,6 +336,12 @@ for (const scenario of cases) {
     const generate = { name: 'generate_image', args: { prompt: 'Draw a pea.', count: 1 } };
     const post = (changeKey: string) => ({ name: submit.name, args: { ...submit.args, changeKey } });
     if (images) seen.script = { calls: [{ ...generate, args: { ...generate.args, count: 2 } }, post('first')], reply: '' };
+    if (coding) {
+      const script = codingScript(coding, submit);
+      seen.script = script.script;
+      seen.repair = script.repair;
+    }
+    let expired = false;
     const input = { env, store, occurrenceId, attempt };
     const run = () => state.routines.getRun(occurrenceId)!;
     const posts = () => lane.wire().filter(entry => entry.method === 'chat.postMessage');
@@ -325,7 +350,7 @@ for (const scenario of cases) {
       async dispatch(req) {
         events.push('dispatch');
         if (hosted) activateBundledModelCatalog();
-        handle = init(ChickpeaRoutineExecution, { id: run().flueAgentEnvelope!.instanceId });
+        handle = init(Agent, { id: run().flueAgentEnvelope!.instanceId });
         const copy = structuredClone(req) as typeof req & {
           message: { body: string; attributes: Record<string, string>; tagName?: string };
           initialData: { requestedModel: string };
@@ -339,12 +364,31 @@ for (const scenario of cases) {
         if (scenario === 'receipt race') await new Promise(resolve => setTimeout(resolve, 100));
         return receipt;
       },
-      async read(receipt, opts) { return handle.read(receipt, opts); },
-      async abort() { await handle.abort(); },
+      async read(receipt, opts) {
+        const reply = handle.read(receipt, opts);
+        if (coding === 'expiry' || coding === 'pause' || coding === 'disable') {
+          await Promise.race([blocked.promise, reply]);
+          if (coding === 'expiry') {
+            expired = true;
+            void reply.catch(() => {});
+            throw new DOMException('The read timed out.', 'TimeoutError');
+          }
+          await store.control({ routineId, action: coding, expectedVersion: state.routines.getRoutine(routineId)!.version,
+            idempotencyKey: coding, actorId: OWNER, actorClass: 'member' }, { kind: 'creator', membershipId: payer });
+          await drainEngineStops(state.routines, env, () => handle.abort());
+        }
+        const result = await reply;
+        events.push('reply');
+        return result;
+      },
+      async abort() { events.push('abort'); await handle.abort(); },
     };
     const execute = () => executeRoutineOccurrence(input, {
       handle: proxy, usageRecordingEnabled: true, resolveModel: unexpected, resolveCredential: unexpected,
-      resolveWorkspaceDecision: unexpected, modelRoleReader: {
+      now: () => expired ? run().deadlineAt : Date.now(),
+      ...(workspace ? { resolveWorkspaceDecision: (...args: Parameters<typeof resolveCodingWorkspaceDecision>) =>
+        withCloudflareUserAgent(() => resolveCodingWorkspaceDecision(...args)) } : {}),
+      modelRoleReader: {
         getAgentModelRole: (id, role) => role === 'image' ? config.getAgentModelRole(id, role) : unexpected(),
         getWorkspaceModelRole: (id, role) => role === 'image' ? config.getWorkspaceModelRole(id, role) : unexpected(),
       },
@@ -370,7 +414,9 @@ for (const scenario of cases) {
         mock.mock.restore();
       }
       if (scenario === 'lost dispatch') assert.equal(await execute(), 'resumable');
-      if (scenario.endsWith('during tool')) {
+      if (coding === 'pause' || coding === 'disable') {
+        await execute().catch(() => {});
+      } else if (scenario.endsWith('during tool')) {
         await execute().catch(() => {});
         await drainEngineStops(state.routines, env, () => handle.abort());
       } else if (scenario === 'duplicate observer') {
@@ -378,6 +424,79 @@ for (const scenario of cases) {
         assert.ok(outcomes.includes('completed'));
       } else await execute();
       assert.ok(!events.includes('workspace'), events.join(' '));
+      if (workspace && files) {
+        const { workspaces, destroyed } = workspace;
+        assert.deepEqual(seen.catalogs[0]?.filter(name => name.startsWith('workspace_')), WORKSPACE_DIRECT_TOOL_NAMES);
+        const { instructions, reads } = catalogs[0]!;
+        assert.match(instructions, /scheduled run starts with a fresh coding workspace/);
+        assert.match(reads.find(tool => tool.name === 'workspace_open')!.description, /scheduled run starts with a fresh/);
+        assert.doesNotMatch(JSON.stringify([instructions, reads]), /workspace_task|warm for follow-ups|warm or checkpointed/);
+        const [first] = workspaces.values();
+        assert.ok(first, JSON.stringify(seen.toolResults));
+        assert.equal(first.running, false);
+        assert.deepEqual(first.tasks, []);
+        assert.deepEqual(first.endings, []);
+        assert.equal(first.commands[0], clone);
+        assert.deepEqual(destroyed, [...workspaces.keys()]);
+        assert.equal(sandbox.grant(), undefined);
+        assert.equal(seen.destroyed, 1);
+        if (coding === 'repair') {
+          assert.equal(run().status, 'succeeded');
+          assert.equal(seen.catalogs.length, 2);
+          assert.deepEqual(seen.catalogs[1], ['read', 'grep', 'glob', 'post_artifact', 'complete_file_delivery', submit.name]);
+          assert.equal(posts().length, 1);
+          assert.match(JSON.stringify(posts()[0]), /FTESTIMG0/);
+          assert.deepEqual(files.uploads, [Buffer.from(binary)]);
+          assert.deepEqual(files.completions, ['FTESTIMG0']);
+          return;
+        }
+        if (coding === 'success' || coding === 'cap') {
+          assert.equal(run().status, 'succeeded', JSON.stringify(run().flueAgentSettlement));
+          assert.equal(posts().length, 1);
+          assert.equal(await execute(), 'superseded');
+          assert.equal((await usage.getOperation(occurrenceId))!.operation.credentialRefId, null);
+          assert.deepEqual(events.filter(event => ['stop', 'erase', 'release', 'workspace destroy', 'reply'].includes(event)),
+            ['stop', 'erase', 'release', 'workspace destroy', 'reply']);
+          if (coding === 'success') {
+            assert.deepEqual(first.commands, [clone, branch, 'npm test']);
+            assert.deepEqual(first.writes, [checkout + '/main.txt']);
+            assert.deepEqual(files.uploads, [Buffer.from(binary)]);
+            assert.deepEqual(files.completions, ['FTESTIMG0']);
+            assert.match(JSON.stringify(posts()[0]), /FTESTIMG0/);
+            assert.match(seen.toolResults.join(' '), /fresh.*scheduled|scheduled.*fresh/i);
+            assert.doesNotMatch(seen.toolResults.join(' '), /workspace_task|stays warm between requests/);
+          }
+          await nextOccurrence([...openAndClone, submit]);
+          assert.equal(run().status, 'succeeded');
+          assert.equal(workspaces.size, 2);
+          assert.match(seen.toolResults.at(-2)!, /fresh/);
+          const second = [...workspaces.values()][1]!;
+          assert.equal(second.running, false);
+          assert.deepEqual(second.commands, coding === 'cap' ? [] : [clone]);
+          if (coding === 'cap') assert.match(seen.toolResults.at(-1)!, /session_cap.*monthly session limit/);
+          assert.equal((await readMonthlySandboxSessions(lane.stores.settings, new Date())).count, coding === 'cap' ? 1 : 2);
+          assert.deepEqual(destroyed, [...workspaces.keys()]);
+          assert.equal(seen.destroyed, 2);
+          assert.equal(sandbox.grant(), undefined);
+          assert.equal(posts().length, 2);
+          assert.doesNotMatch(JSON.stringify(posts()[1]), /FTESTIMG/);
+          lane.db.run('UPDATE config_agent_schedule_references SET runs_as_membership_id=? WHERE schedule_id=?',
+            lane.member.membership.id, routineId);
+          const next = (await store.getRoutine(routineId))!.nextRunAt!;
+          assert.deepEqual((await store.claimDueSchedules({ now: next, owner: 'heartbeat', limit: 25 })).runs, []);
+          assert.equal(seen.launches.length, 2);
+          return;
+        }
+        if (coding === 'pause' || coding === 'disable') assert.equal(run().status, 'skipped');
+        else assert.equal(run().status, 'failed');
+        if (coding === 'expiry') assert.ok(events.includes('abort'));
+        if (coding === 'release') {
+          assert.equal(posts().length, 0);
+          assert.equal(run().failureClass, 'internal_error');
+        } else if (coding !== 'failure') assert.equal(first.aborted, true);
+        assert.doesNotMatch(JSON.stringify(posts()), /Never deliver|total is 42|FTESTIMG/);
+        return;
+      }
       if (images && files) {
         const picture = (index: number) => ({ type: 'image', mimeType: 'image/png', data: files.outputs[index]!.toString('base64') });
         assert.equal(run().status, 'succeeded', JSON.stringify(run().flueAgentSettlement));

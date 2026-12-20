@@ -17,10 +17,7 @@ export async function scheduledAssignment(
   if (funding.kind !== 'engine') throw new Error('Engine funding unavailable.');
   return {
     assignment: await resolveFundedAssignment(assignment, funding.modelPin, config),
-    engine: {
-      ...engine,
-      decideCodingWorkspace: async () => ({ capability: 'unavailable' as const, unavailableFallback: false }),
-    },
+    engine,
   };
 }
 

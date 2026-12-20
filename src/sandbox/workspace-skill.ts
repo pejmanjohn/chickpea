@@ -14,17 +14,23 @@ export const WORKSPACE_DELEGATION_GUIDANCE =
  * The coordinator's standing instruction when a coding workspace is
  * available. The Agent itself always works in the virtual sandbox.
  */
-export const CODING_WORKSPACE_INSTRUCTION =
+export const codingWorkspaceInstruction = (lifetime =
+  'The workspace is ephemeral: its files survive only while it is warm or checkpointed, installed dependencies are never checkpointed, ' +
+  'and a pushed branch is the only durable result. Never assume a file from an earlier request exists without checking, and never store secrets in it.',
+) =>
   'You work in a private virtual sandbox: its filesystem is fresh for each request and it runs no real processes. ' +
   'Repository work that needs a real checkout, dependencies, tests, a build, a dev server, or screenshots happens in the coding workspace, ' +
   'a separate container you reach only through the workspace tools; ' +
   'use workspace_write and workspace_read to move files between your sandbox and the workspace. ' +
-  'The workspace is ephemeral: its files survive only while it is warm or checkpointed, installed dependencies are never checkpointed, ' +
-  'and a pushed branch is the only durable result. Never assume a file from an earlier request exists without checking, and never store secrets in it. ' +
+  lifetime + ' ' +
   'If a workspace tool reports the workspace unavailable or its session limit reached, say so and use the Repositories API skill if it covers the request; ' +
   'do not retry the same call in the same reply.';
 
-const workspaceInstructions = (direct: boolean) => [
+export const CODING_WORKSPACE_INSTRUCTION = codingWorkspaceInstruction();
+
+export type ScheduledWorkspace = typeof import('../routines/engine-tools.ts').scheduledWorkspace;
+
+const workspaceInstructions = (direct: boolean, scheduled?: ScheduledWorkspace) => [
   '# Coding workspace',
   '',
   'Choose the lightest repository path that can prove the result:',
@@ -36,10 +42,11 @@ const workspaceInstructions = (direct: boolean) => [
   '',
   '## Workspace lifetime',
   '',
-  'The workspace belongs to this Agent in this Slack thread. It stays warm between requests, so files from an earlier request in this thread may still be there. After 30 minutes without use the container sleeps; when the thread resumes within three days, the workspace files are restored from a checkpoint, but installed dependencies such as `node_modules` or `.venv` are not, so reinstall them. The workspace is wiped when this Agent\'s repository access changes. Never assume either way: check before you clone.',
+  scheduled?.lifetime ?? 'The workspace belongs to this Agent in this Slack thread. It stays warm between requests, so files from an earlier request in this thread may still be there. After 30 minutes without use the container sleeps; when the thread resumes within three days, the workspace files are restored from a checkpoint, but installed dependencies such as `node_modules` or `.venv` are not, so reinstall them. The workspace is wiped when this Agent\'s repository access changes. Never assume either way: check before you clone.',
   '',
   '## Several workspaces',
   '',
+  scheduled?.names ??
   'Every workspace tool takes an optional `workspace` name (default `main`). Use one workspace per repository when a request spans two, for example `api` and `web`; a name keeps its own ' +
     (direct ? 'files and checkpoint' : 'files, checkpoint, and coding worker') +
     ' across requests in this thread. At most two workspaces can be open in this thread and each is its own container start, so prefer one workspace unless the work truly needs two. `workspace_list` shows every workspace, whether it is open, running, or checkpointed' +
@@ -59,7 +66,7 @@ const workspaceInstructions = (direct: boolean) => [
   '2. Every `workspace_exec` call starts a fresh shell, so pass the repository directory as `cwd` (for example `/workspace/{repo}`) or chain steps with `&&` in one command. Install dependencies with the repository-native command, such as `npm ci` / `npm install` or `pip install`.',
   '3. Create a feature branch and make the requested changes: write whole files with `workspace_write`, or edit in place with a command such as `sed` or `git apply` through `workspace_exec`. Read files back with `workspace_read`.',
   '4. Run the relevant verification. Prefer the repository scripts; common fallbacks are `npm test` and `pytest`. Run a build when the task or repository requires one. Give long commands a larger `timeoutMs`.',
-  '5. Commit and push the branch early with normal Git commands. The workspace disk does not outlive an idle thread, so the remote branch is the durable checkpoint. The Git author and committer are preset for this workspace: never set or change `user.name` or `user.email`, and never pass `--author`.',
+  '5. Commit and push the branch early with normal Git commands. ' + (scheduled ? '' : 'The workspace disk does not outlive an idle thread, so the remote branch is the durable checkpoint. ') + 'The Git author and committer are preset for this workspace: never set or change `user.name` or `user.email`, and never pass `--author`.',
   '6. Open the pull request through the normal GitHub API recipe in the **Repositories** skill, then report the pull-request link. If retry context says a pull request was already recorded, report that link and do not open another.',
   '',
   '## Screenshot recipe',
@@ -90,11 +97,12 @@ const workspaceInstructions = (direct: boolean) => [
 ].join('\n');
 
 /** The workspace skill: the Agent reaches its coding workspace through tools. */
-export function codingWorkspaceSkill(mode: 'direct' | 'delegate' = 'delegate'): SkillConfig {
+export function codingWorkspaceSkill(mode: 'direct' | 'delegate' = 'delegate', scheduled?: ScheduledWorkspace): SkillConfig {
   return {
     name: 'workspace',
-    description: 'Clone, run, build, test, and verify repository changes in this thread\'s coding workspace through the workspace tools.',
-    instructions: workspaceInstructions(mode === 'direct'),
+    description: scheduled?.description ??
+      'Clone, run, build, test, and verify repository changes in this thread\'s coding workspace through the workspace tools.',
+    instructions: workspaceInstructions(mode === 'direct', scheduled),
     enabled: true,
   };
 }

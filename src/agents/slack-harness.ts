@@ -14,6 +14,7 @@ import type { AnswerReleaseSetting } from '../slack/answer-release-setting.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
 import { answerBatchClock, FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
+import { SLACK_PRESENT_TABLE_TOOL_NAME } from '../slack/table-presentation.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
 
 type Command = EngineLinkRequest['command'];
@@ -62,7 +63,7 @@ export interface SlackSubmission {
   reserved?: RegExp;
   /** The Codex lab starts a separate export step without a transcript. */
   freshFileCheck?: boolean;
-  exportOnlyRepair?: boolean;
+  exportOnlyRepair?: boolean | 'schedule';
   /** Native steps must erase before returning even a draft to Flue. */
   cleanup?: {
     terminal(completed: readonly CompletedSlackTool[], fileCheck: boolean): boolean;
@@ -162,7 +163,9 @@ function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?:
   // Flue can append the check before rerendering. Keep the repair catalog
   // stable when the next render withdraws the workspace tools.
   const repairing = fileCheck && (submission.freshFileCheck || submission.exportOnlyRepair);
-  const mounted = getCurrentTools(messages).filter(tool => !repairing || FILE_REPAIR_TOOLS.has(tool.name));
+  // A schedule loses its Slack principal (and present_table) on the repair signal.
+  const mounted = getCurrentTools(messages).filter(tool => !repairing || (FILE_REPAIR_TOOLS.has(tool.name) &&
+    (submission.exportOnlyRepair !== 'schedule' || tool.name !== SLACK_PRESENT_TABLE_TOOL_NAME)));
   const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({
     name,
     alias: /^[A-Za-z0-9_-]{1,64}$/.test(name) && !reserved.test(name)
