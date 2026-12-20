@@ -10,6 +10,8 @@ Call `get_workspace` for the workspace name and the person's role, and `list_age
 
 For unfinished setup, the Owner can review `get_onboarding` and use `update_onboarding` after choosing a model. The creator can read `get_agent_setup` and use `change_agent_setup` for waiting schedules, missing accounts or an interrupted start. Confirm the Channel and schedules first. Check the checklist again afterwards.
 
+When the creator wants to finish setup in a client that draws cards, open `show_agent_setup` with the `agentId`. Let them choose a Channel, connect services and confirm the ready schedules. A connection alone never authorizes a start.
+
 ## 2. Find the chore
 
 - **The chore is already stated** in this conversation (for example "sales keeps asking me whether orders shipped"): go straight to step 3. Don't ask anything first. If an existing Agent already does that job or nearly does, propose improving that Agent instead (`get_guide` topic `edit`).

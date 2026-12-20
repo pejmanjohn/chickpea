@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
+import { ROUTINE_LIMITS } from '../../routines/limits.ts';
 import { zRunComponent, zRunStepBase } from './run-history-schemas.ts';
 import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH, MAX_HOST_PATHS, isTransportOwnedHeader } from '../../config/agent-write-rules.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOL_MATCHES, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
@@ -920,7 +921,10 @@ export const getAgentOutput = z.strictObject({
   websiteLogins: z.array(z.strictObject({
     loginId: z.string(), site: z.string(), level: z.enum(['check', 'act']), enabled: z.boolean(),
   })),
-  repositories: z.array(z.strictObject({ repository: z.string() })),
+  repositories: z.array(z.strictObject({
+    repository: z.string(),
+    enabled: z.literal(false).optional().describe('False for a disabled grant. Including it in a replacement enables it.'),
+  })),
   channels: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() }))
     .describe('The Slack Channels it answers in, besides direct messages.'),
   links: zLinks.extend({
@@ -1253,6 +1257,8 @@ export const practiceAgentInput = z.strictObject({
   practiceId: zText(64).optional()
     .describe('The practiceId of an earlier result, to ask this as a follow-up in that practice conversation: Chickpea quotes its earlier questions and answers to the Agent. A conversation takes 10 questions, each within an hour of its latest answer. Leave it out to start a new one. A preview\'s practiceId takes a press only.'),
   press: z.strictObject({
+    post: z.number().int().min(1).max(ROUTINE_LIMITS.maxPostsPerRun).optional()
+      .describe('For a schedule preview, the post number from components. The first post is 1.'),
     card: z.string().min(1).max(150).optional().describe('The card, by its exact title or its number from 1, with button.'),
     button: z.string().min(1).max(30).optional().describe('The card\'s button, by its label.'),
     option: z.string().min(1).max(75).optional().describe('A question\'s option, by its label.'),

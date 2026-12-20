@@ -89,6 +89,9 @@ const MCP_TOOL_ANNOTATIONS = {
   list_practice_runs: READ_5,
   // As practice_agent: it runs the Agent on metered usage and reads the open web; its key returns the same run.
   preview_schedule: { ...DESTRUCTIVE_5, openWorldHint: true },
+  show_access_picker: READ_5,
+  show_schedule_preview: READ_5,
+  show_agent_setup: { ...READ_5, openWorldHint: true },
   show_test_report: READ_5,
   explain_agent: READ_5,
   check_agent: { ...READ_5, openWorldHint: true },

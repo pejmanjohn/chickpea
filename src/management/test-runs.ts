@@ -47,9 +47,8 @@ export const PRACTICE_TURNS = 10;
 /** A listing's runs, newest first, at most. */
 export const PRACTICE_LISTED_RUNS = 20;
 /**
- * A schedule preview's practice conversation (mcp-v5/schedule-preview.ts) is
- * its one turn: it takes no follow-up, so no client is given its practiceId
- * and no listing holds it.
+ * A schedule preview takes a practice press but no follow-up question.
+ * Its practiceId is returned with the preview, never in a listing.
  */
 export const PREVIEW_PRACTICE_ID_PREFIX = 'pv_';
 /** How often the state store's alarm looks at a run whose instance is not erased yet. */
@@ -338,6 +337,7 @@ export class TestRunStoreLogic {
         turn: turn!,
         question: question!,
         reply: result?.reply ?? '',
+        ...(result?.routineResult ? { routineResult: result.routineResult } : {}),
         steps: result?.steps ?? [],
         ...(result?.moreSteps ? { moreSteps: result.moreSteps } : {}),
       })),

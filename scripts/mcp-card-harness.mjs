@@ -30,6 +30,7 @@ import { GATEWAY_TIMEOUT_IP } from '../tests/helpers/chatgpt-delivery.ts';
 import { createFixtureAgent, createManagementAdapterFixture } from '../tests/helpers/management-adapter-fixture.ts';
 import { slackMember } from '../tests/helpers/slack-members.ts';
 import { StubTestRuns } from '../tests/helpers/stub-test-runs.ts';
+import { exerciseCards, interactiveFixture } from './mcp-card-harness/interactive.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** This deployment's origin, which serves every Agent's picture; Chrome's requests to it are answered from the fixture. */
@@ -37,6 +38,7 @@ const ORIGIN = 'https://app.chickpea.example';
 const { values: args } = parseArgs({
   options: {
     out: { type: 'string', default: join(tmpdir(), 'chickpea-card-screens') },
+    interactive: { type: 'boolean', default: false },
     chrome: { type: 'string', default: process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
   },
 });
@@ -533,6 +535,7 @@ const OPENAI_META = 'harness/openaiMeta';
 
 /** The card each scene's tool draws. */
 const SCENE_CARDS = {
+  access: 'access-card', preview: 'preview-card', setup: 'setup-card',
   connect: 'connect-card', reconnect: 'connect-card', cancelled: 'connect-card', custom: 'connect-card', connectRenewals: 'connect-card',
   connectChoose: 'connect-card',
   health: 'health-card', healthy: 'health-card',
@@ -867,6 +870,17 @@ try {
       return { lines: Math.round(node.clientHeight / line), cut: node.scrollHeight > node.clientHeight + 1 };
     })`);
     const smallPrint = () => browser.inCard('[...document.querySelectorAll(".cp-line")].map((node) => node.textContent)');
+
+    const fixture = interactiveFixture();
+    const core = current.call;
+    Object.assign(current.scenes, fixture.scenes);
+    current.call = (name, args) => fixture.call(name, args, core);
+    await exerciseCards({ browser, open, shot, fixture });
+    current.call = core;
+    if (args.interactive) {
+      current.close();
+      continue;
+    }
 
     await open('proposal');
     await browser.waitForTitle(/^Invoice Chaser$/);

@@ -43,6 +43,9 @@ const CARD_TOOLS: Readonly<Record<string, string>> = {
   ].map((tool) => [tool, CARD_URIS['agent-card']])),
   connect_service: CARD_URIS['connect-card'],
   reconnect_service: CARD_URIS['connect-card'],
+  show_access_picker: CARD_URIS['access-card'],
+  show_schedule_preview: CARD_URIS['preview-card'],
+  show_agent_setup: CARD_URIS['setup-card'],
   show_test_report: CARD_URIS['report-card'],
 };
 const READ_5 = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -177,7 +180,7 @@ for (const protocol of [LEGACY, MODERN]) {
         // check_agent's and test_connection's connection checks send one request each to hosts the workspace configured,
         // and inspect_connection contacts the URL it is given.
         const openWorld = ['check_agent', 'test_connection', 'inspect_connection', 'get_connection_access', 'list_repository_accounts',
-          'get_agent_setup', 'get_installation', 'list_provider_models', 'list_repositories', 'list_scheduled_activity'].includes(tool.name);
+          'get_agent_setup', 'show_agent_setup', 'get_installation', 'list_provider_models', 'list_repositories', 'list_scheduled_activity'].includes(tool.name);
         assert.deepEqual(annotations, openWorld ? { ...READ_5, openWorldHint: true } : READ_5, tool.name);
       }
       assert.deepEqual(tool.securitySchemes, SCHEMES, `${tool.name}: descriptor securitySchemes`);

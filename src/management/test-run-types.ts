@@ -179,12 +179,17 @@ export interface PracticeAsk {
  * a next step, or a form's values, each by label. The host writes the turn's
  * message, as it does for a press in Slack.
  */
-export interface PracticePress {
+interface PracticeChoice {
   card?: string | undefined;
   button?: string | undefined;
   option?: string | undefined;
   nextStep?: string | undefined;
   form?: Record<string, string> | undefined;
+}
+
+export interface PracticePress extends PracticeChoice {
+  /** Older stores see no choice and refuse, instead of pressing the first post. */
+  onPost?: PracticeChoice & { post: number };
   /** The caller, as Slack knows them: the one person who can press in a practice run. */
   byUserId: string;
 }
@@ -226,6 +231,7 @@ export interface PracticeTurn {
   turn: number;
   question: string;
   reply: string;
+  routineResult?: TestRunResult['routineResult'];
   steps: readonly PracticeStep[];
   /** Its calls past the listed steps. */
   moreSteps?: number;
@@ -280,6 +286,8 @@ export type TestRunSettlement =
 /** What a run's caller learns of it: never its instance, submission, plan or IDs. */
 export interface TestRunView {
   runToken: string;
+  /** A cached preview may belong to a different key than the caller just supplied. */
+  idempotencyKey?: string;
   agentId: string;
   status: TestRunStatus;
   failure: TestRunFailure | null;

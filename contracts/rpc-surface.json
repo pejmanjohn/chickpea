@@ -15765,6 +15765,19 @@
           "index": "string"
         },
         "nextStep?": "string",
+        "onPost?": {
+          "object": {
+            "button?": "string",
+            "card?": "string",
+            "form?": {
+              "object": {},
+              "index": "string"
+            },
+            "nextStep?": "string",
+            "option?": "string",
+            "post": "number"
+          }
+        },
         "option?": "string"
       }
     },
@@ -25023,6 +25036,7 @@
             "null"
           ]
         },
+        "idempotencyKey?": "string",
         "practiceId": {
           "union": [
             "null",

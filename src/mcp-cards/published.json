@@ -96,5 +96,26 @@
       "sha256": "7f2c5a9436dc63d6a46767aa19fceced5a9e26b35603326ca531f82fd16c29d8",
       "released": false
     }
+  ],
+  "access-card": [
+    {
+      "version": 1,
+      "sha256": "3df927c2aae873630191a0933a2f530bf43427eb28c1c984876ff3b318bd3819",
+      "released": false
+    }
+  ],
+  "preview-card": [
+    {
+      "version": 1,
+      "sha256": "d9999f87b5d0433dfd67924efa854e85d1a54a989074082575ca9b0897d4b6f0",
+      "released": false
+    }
+  ],
+  "setup-card": [
+    {
+      "version": 1,
+      "sha256": "8caab73c4e2afc869bb363d5394926a72000790a51851ab150f92baf2d62155f",
+      "released": false
+    }
   ]
 }

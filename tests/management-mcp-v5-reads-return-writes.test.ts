@@ -346,6 +346,7 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
       agentId: readKey('agentId'),
       question: out('runs.question'),
       practiceId: out('runs.practiceId'),
+      'press.post': writeOnly('Targets a numbered schedule preview post.'),
       'press.card': writeOnly('Names the card pressed; the press shows on that card in get_practice_run\'s components, and what it told the Agent is the turn\'s question.'),
       'press.button': writeOnly('Names the button pressed; the press shows on its card in get_practice_run\'s components, and in the turn\'s question.'),
       'press.option': writeOnly('Names the option chosen; the answer shows on the question in get_practice_run\'s components, and in the turn\'s question.'),

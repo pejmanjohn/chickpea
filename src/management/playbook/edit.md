@@ -8,16 +8,18 @@ Preview edits and wait for approval unless the person gave you a goal. Preserve 
 
 Match by name, @handle or job with `list_agents`. Ask if ambiguous. If `canEdit` is false, refer them to the creator, Owner or Admin and stop. Keep `get_agent`'s `version`.
 
-For behavior problems, use `explain_agent` to check missing tools and context use before proposing an edit. For connections or schedules use `get_guide` topic `connect` or `schedule`.
+Before behavior edits, check tools and context with `explain_agent`. For connections or schedules use `get_guide` topic `connect` or `schedule`.
 
 ## 2. Preview the change
 
-Work out the smallest change that does what the person asked:
+For browsing, let them choose and save in `show_access_picker`. Keep named changes in chat.
+
+Make the smallest requested change.
 
 - Behavior: use `edits` in order. Each `find` must match exactly once. Send the new words in `replace` ("" deletes). Send `instructions` only to rewrite most of it.
 - Name, description or @handle: change only that field.
 - Turning the Agent off or back on: `on`.
-- Model, its effort, or the image model: pick from `list_models`, and change them only when the person asks.
+- Model, effort or image model: use `list_models` only when asked.
 - Who can edit it: `whoCanEdit`.
 - Before the first Channel, only the creator sets DM access. Use `set_agent_dm_access` or `links.dmAccess`. For GitHub, use `set_agent_repositories` or `links.repositories`. Ask before granting every current and future repository. Pass the `accountVersion` from `list_repository_accounts` to `list_repositories`. Follow `nextPage` even on empty pages.
 

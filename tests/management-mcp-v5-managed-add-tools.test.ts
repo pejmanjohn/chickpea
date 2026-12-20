@@ -274,6 +274,11 @@ test('the creator starts only ready schedules after confirmation, then clears th
   const target = { agentId: RECIPE };
   const read = async () => structured(await call('get_agent_setup', target));
   errorOf(await as('admin')('get_agent_setup', target), 'not_allowed');
+  errorOf(await as('admin')('show_agent_setup', target), 'not_allowed');
+  const checklist = structured(await call('show_agent_setup', target));
+  assert.deepEqual(checklist.schedules, (await read()).schedules);
+  assert.equal(checklist.agentId, RECIPE);
+  assert.deepEqual(kit.liveRoutines(), []);
   const original = await read();
   assert.deepEqual(original.schedules[0].needs, [{ service: 'linear', state: 'not_connected' }]);
   const propose = async (action: string, extra = {}) => structured(await call('change_agent_setup', {
@@ -619,6 +624,10 @@ test('Notion choices page safely and an incomplete listing cannot silently drop 
   }) });
   await seedSharedNotion(f, teamId);
   const target = { agentId: AGENT, connectionId: NOTION };
+  const picker = structured(await call('show_access_picker', { agentId: AGENT }));
+  assert.ok(picker.connections.some((item: { connectionId: string; resourcePicker: string }) =>
+    item.connectionId === NOTION && item.resourcePicker === 'pages'));
+  assert.equal('instructions' in picker, false);
   const read = structured(await call('get_connection_access', target));
   assert.equal(read.complete, false);
   assert.doesNotMatch(JSON.stringify(read), /00000000-0000|ca_notion/);
