@@ -545,6 +545,24 @@ test('eviction after the answer leaves the alarm alone to retry until inspection
   assert.equal(storage.alarm, null);
 });
 
+test('a silent daemon gets 2500 ms of the 6000 ms caller deadline', async t => {
+  const { answer, turn, container } = await answering(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const caller = t.mock.method(globalThis, 'setTimeout');
+  const daemon = t.mock.method(AbortSignal, 'timeout');
+  const before = container.state.beforeFetch!;
+  let deadlines: (number | undefined)[] | undefined;
+  container.state.beforeFetch = async body => {
+    await before(body);
+    if (JSON.parse(body).request?.command.kind !== 'erase') return;
+    deadlines = [daemon.mock.calls.at(-1)!.arguments[0], caller.mock.calls.at(-1)!.arguments[1]];
+    throw new Error('Lost daemon.');
+  };
+  assert.equal((await answer()).kind, 'answer');
+  await turn.close();
+  assert.deepEqual(deadlines, [2500, 6000]);
+});
+
 test('platform destruction confirms a lost daemon erase and preserves the answer and last report', async t => {
   const { answer, turn, container, last, spend } = await answering(t);
   const before = container.state.beforeFetch!;

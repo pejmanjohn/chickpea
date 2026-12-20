@@ -114,6 +114,8 @@ const refuse = (reason: EngineLinkRefusal): EngineLinkResult => ({ ok: false, re
 const deny = { allow: false } as const;
 const live = (slot: Slot): slot is Live => 'key' in slot;
 const POLL_HOLD_MS = 2_000;
+// Leave room for destruction and a receipt read inside the caller's six seconds.
+const DAEMON_CLEANUP_MS = 2_500;
 const RETRY_MS = 5_000;
 // Twelve retry intervals after spend authority ends. An abandoned owner
 // claim and a retired turn both have a bounded storage lifetime.
@@ -870,7 +872,7 @@ export class EngineState {
       if (message.kind === 'command' && active.grant.session !== 'open') message.holdMs = 0;
       const cleanup = command.kind === 'stop' || command.kind === 'erase';
       let reply = await timing.measure('link', message.kind === 'claim' ? 'daemon_claim' : `daemon_${command.kind}`,
-        () => this.observe(active, active.boot, message, Math.min(cleanupBy, now() + (cleanup ? 5_500 : 8_000)), poll?.signal),
+        () => this.observe(active, active.boot, message, Math.min(cleanupBy, now() + (cleanup ? DAEMON_CLEANUP_MS : 8_000)), poll?.signal),
         response => !response?.ok);
       if (reply?.boot === active.boot && reply.timing) timing.observeDaemon(reply.timing, job.harness === 'codex');
       if (poll?.signal.aborted) return refuse('no_grant');
@@ -1183,7 +1185,7 @@ export class EngineState {
         return this.release({ op: 'release', turn, first, opened });
       }
       const { now } = this.deps;
-      const by = now() + 5_500;
+      const by = now() + DAEMON_CLEANUP_MS;
       for (;;) {
         const stopped = await send('stop', by);
         if (!stopped.ok) return refuse('lost');
