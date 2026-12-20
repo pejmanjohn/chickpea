@@ -55,7 +55,7 @@ const CARRIED_SLACK_TURN_ATTRIBUTE_KEYS = [
   'workspaceChangeTools',
 ] as const;
 
-const MAX_ATTACHMENT_SIGNAL_CHARS = 12_000;
+export const MAX_ATTACHMENT_SIGNAL_CHARS = 12_000;
 const MAX_ATTACHMENT_COUNT = 9_999_999;
 const BEGIN_ATTACHMENT_EVIDENCE = '===== BEGIN UNTRUSTED DERIVED ATTACHMENT EVIDENCE =====';
 const END_ATTACHMENT_EVIDENCE = '===== END UNTRUSTED DERIVED ATTACHMENT EVIDENCE =====';
@@ -384,14 +384,27 @@ export function useSlackAttachmentContext(
   if (canViewSlackPictures(plan)) {
     if (intake.kind === 'ready') {
       const turn = slackAttachmentTurnContext(delivery);
-      useAgentStart(async ({ append }) => {
+      useAgentStart(async ({ append, signal }) => {
         const { uploadListing } = await import('./upload-listing.ts');
         const threadFileIds = parseThreadFileIds(turn.attributes.threadFileIds) ?? [];
-        append({ ...attachmentSignal, ...uploadListing(plan, turn, threadFileIds, intake.fileIds) });
+        const listing = { ...attachmentSignal, ...uploadListing(plan, turn, threadFileIds, intake.fileIds) };
+        const { stageUploads } = await import('./engine-uploads.ts');
+        stageUploads(delivery, listing, plan, threadFileIds, intake.fileIds, signal,
+          async () => createGateway(await resolvePlatformEnv()));
+        append(listing);
       });
       return;
     }
     if (intake.kind === 'none' && delivery.kind === 'signal' && delivery.attributes?.attachmentStatus === 'available') return;
+    if (intake.kind === 'rejected') {
+      const turn = slackAttachmentTurnContext(delivery);
+      useAgentStart(({ append }) => {
+        const rejection = formatSlackAttachmentSignal(intakeFailureResult(intake.status, intake.count), turn);
+        const { workspaceId, channelId, threadTs } = plan.conversation;
+        append({ ...rejection, attributes: { ...rejection.attributes, workspaceId, channelId, threadTs } });
+      });
+      return;
+    }
   }
 
   useInstruction([
@@ -646,6 +659,10 @@ function sanitizeAttachmentObservations(
       safe = replaceLiteral(safe, attachment.text, '[whole-document reproduction omitted]');
     }
   }
+  return sanitizeAttachmentData(safe);
+}
+
+export function sanitizeAttachmentData(safe: string): string {
   return safe
     .replace(/={3,}\s*(?:BEGIN|END)[^=\n]*={3,}/gi, '[delimiter-like text omitted]')
     .replace(/https:\/\/(?:[^\s/]+\.)?slack\.com\/\S+/gi, '[private Slack URL omitted]')

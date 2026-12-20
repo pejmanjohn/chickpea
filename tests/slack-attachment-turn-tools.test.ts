@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
 import {
@@ -18,11 +18,7 @@ import { start } from '@flue/runtime/node';
 
 import { SlackHarnessTurn } from '../src/agents/slack-harness.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
-import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, parseModelVisibleCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { GatewayAttachmentClient } from '../src/slack/gateway/client.ts';
-import { makeTextPdf } from './helpers/pdf.ts';
-import { buildZip } from './helpers/zip.ts';
-import { textFile, uploadConversation, uploadJob, uploadMessages } from './helpers/engine-uploads.ts';
 import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import {
@@ -34,7 +30,10 @@ import {
 } from '../src/slack/installation-credentials.ts';
 import { REQUIRED_SLACK_BOT_SCOPES } from '../src/slack/scopes.ts';
 import { parseSlackManagementSignal, useWorkspaceManagementSlackTools } from '../src/management/slack-tools.ts';
-import { parseCurrentRequestEnvelope, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import {
+  bindCurrentRequestConversation, memoryToolPolicyInterceptor, parseCurrentRequestEnvelope,
+  parseModelVisibleCurrentRequestEnvelope, serializeCurrentRequestEnvelope,
+} from '../src/memory/tool-policy.ts';
 import { parseSlackAttachmentIntake, useSlackAttachmentContext } from '../src/slack/attachment-context.ts';
 import { decorateAttachmentProvider } from '../src/slack/attachment-model-context.ts';
 import { slackPresentationIntentCapability } from '../src/slack/presentation-intent.ts';
@@ -43,6 +42,9 @@ import { slackDeliveryThreadImages } from '../src/agents/slack-thread.ts';
 import { conversationThreadImageInventory, serializeThreadImageRecords } from '../src/slack/thread-images.ts';
 import { SLACK_LISTS_INSTRUCTION, SLACK_LIST_TOOL_NAMES, useSlackListsTools } from '../src/slack/lists/tools.ts';
 import { resolveSlackRunPrincipal } from '../src/slack/run-principal.ts';
+import { textFile, uploadConversation, uploadJob, uploadMessages } from './helpers/engine-uploads.ts';
+import { makeTextPdf } from './helpers/pdf.ts';
+import { buildZip } from './helpers/zip.ts';
 import { withEnv } from './helpers/env.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
@@ -513,4 +515,13 @@ test('cancelling during the first download stops intake before the next file or 
     return textFile(id, 'too late');
   }, {}, stop.signal), /cancel intake/);
   assert.deepEqual(reads, ['FFIRST01']);
+});
+
+test('a short zip inventory marks omitted members even when its entire listing fits', async () => {
+  const bytes = buildZip(Array.from({ length: 201 }, (_, i) => ({ path: i + '.md', content: 'private body' })));
+  const { frame } = await dispatchUploads(['FZIP0001'], async fileId => ({
+    fileId, filename: 'archive.zip', contentType: 'application/zip', representation: 'zip_original', bytes,
+  }));
+  assert.match(frame, /199\.md.*1 more files are not listed.*"truncated":true/);
+  assert.doesNotMatch(frame, /200\.md|private body/);
 });

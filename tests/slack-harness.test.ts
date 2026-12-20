@@ -1314,7 +1314,7 @@ test('only the bound upload pair gets excerpts and a later correction stays last
         pair[index] = user(altered === 'job' ? raw.replace(turnJobId, 'earlier')
           : altered === 'listing' ? raw.replace('Upload 1', 'Another upload') : raw.replace('FNOTE001', 'FNOTE002'));
       }
-      const messages = [system, ...pair, request('Actually, summarize only.')];
+      const messages: Message[] = [system, ...pair, request('Actually, summarize only.')];
       if (altered === 'job') {
         await assert.rejects(turn.step(messages, signal), /Expected the current Slack turn/);
         assert.equal(reads, 0);
@@ -1355,7 +1355,7 @@ test('escaped excerpts fit before active history, shrink beside the catalog and 
         assert.match(start.message, /bluebird/);
         const count = start.message.match(/🪶/gu)?.length ?? 0;
         assert.ok(room === 6000 ? count > 100 && count < 1000 : count > 1000);
-        assert.ok(Buffer.byteLength(JSON.stringify(start)) <= budget);
+        assert.ok(Buffer.byteLength(JSON.stringify(sent[0].turn)) <= budget);
         assert.match(start.message, /"truncated":true/);
       }
       assert.equal(history?.omitted, room === 70_000 ? 1 : 2);
@@ -1363,5 +1363,33 @@ test('escaped excerpts fit before active history, shrink beside the catalog and 
       if (room === 70_000) assert.match(JSON.stringify(history), /blue/);
       await turn.close();
     }
+  });
+});
+
+test('catalog replacement budgets the actual escaped replay before reapplying the file preview', async () => {
+  await withConversation(async () => {
+    const { turn, sent, restores } = harness([
+      { kind: 'model', seq: 1 }, { ...read, name: 'orders' },
+      { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Done.' },
+    ], undefined, undefined, 'mounted', { maxResultLength: 2_031_616 });
+    const pair = await uploadMessages(turn, ['FNOTE001'], async id => textFile(id, 'A useful fact.'));
+    const messages = [system, ...pair];
+    const canonical = slackHarnessPrompt(messages, turnJobId);
+    await turn.step(messages, signal);
+    assert.ok(sent[0]?.kind === 'start');
+    assert.match(sent[0].turn.message, /A useful fact/);
+    const added = { ...tool, name: 'describe' };
+    const update: Message = { role: 'system', timestamp: 1, content: '', toolsAdded: [added] };
+    const next = { ...sent[0].turn, message: canonical.message, reads: [...sent[0].turn.reads,
+      { name: added.name, description: added.description, inputSchema: added.parameters }] };
+    const empty = [{ name: 'orders', callId: 'call', args: read.args, output: '' }];
+    const room = (200_000 * 0.9 - 32_000) * 3 - 16_384 - 2 * 128 - 256 - 2
+      - Buffer.byteLength(JSON.stringify(next)) - Buffer.byteLength(JSON.stringify(empty));
+    const output = '"'.repeat(Math.floor((room - 80) / 2));
+    await turn.step([...messages, call(), { ...result, content: [{ type: 'text', text: output }] }, update], signal);
+    const starts = sent.filter(command => command.kind === 'start');
+    assert.equal(starts[1]!.turn.message, canonical.message);
+    assert.equal(restores[0]![0]!.output, output);
+    await turn.close();
   });
 });

@@ -91,7 +91,7 @@ export interface EngineTurn {
   beginStep?(): void;
   stopped?(): boolean;
   onPlanLimit?(): Promise<void>;
-  readonly harness: Pick<SlackHarnessTurn, 'step'>;
+  readonly harness: Pick<SlackHarnessTurn, 'step'> & Partial<Pick<SlackHarnessTurn, 'stageUploads'>>;
   /** The Worker's own count of the step's model request, once. */
   takeReport(): EngineReport | undefined;
   /** Ends the grant. A pending draft requires confirmed revocation at operation exit. */
@@ -182,6 +182,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   return {
     get pictureReceiver() { return harness.pictureReceiver; },
     harness: {
+      stageUploads: harness.stageUploads,
       async step(...args) {
         try {
           const step = await harness.step(...args);

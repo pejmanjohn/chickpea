@@ -3,6 +3,18 @@ import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import type { LinkRequest } from '../sandbox/native/practice-worker.ts';
 
+function xml(value: string) {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+export function userSignal({ tagName, type, attributes, body }: {
+  tagName: string; type: string; attributes: Record<string, string>; body: string;
+}) {
+  const header = Object.entries({ type, ...attributes })
+    .map(([name, value]) => ` ${name}="${xml(value).replaceAll('"', '&quot;')}"`).join('');
+  return `<${tagName}${header}>\n${xml(body)}\n</${tagName}>`;
+}
+
 export interface Submission {
   instructions: string;
   tools: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[];

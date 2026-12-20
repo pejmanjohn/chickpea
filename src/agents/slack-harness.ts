@@ -10,6 +10,7 @@ import {
   MAX_CLAUDE_PICTURE_HISTORY_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_ENGINE_RESULT_LENGTH, MAX_IMAGE_BASE64,
   MAX_LINK_RESULT_LENGTH, readProgress, type EngineImage, type EngineLinkRequest, type LinkRequest,
 } from '../sandbox/native/practice-worker.ts';
+import type { UploadIntake, UploadProjection } from '../slack/engine-uploads.ts';
 import type { AnswerReleaseSetting } from '../slack/answer-release-setting.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
@@ -79,6 +80,7 @@ interface Session {
   link: SlackHarnessLink;
   prompt: string;
   history?: import('./engine-history.ts').ActiveHistory;
+  uploads?: UploadProjection;
   bindings: ReturnType<typeof bindTools>;
   completed: CompletedSlackTool[];
   completedBytes: number;
@@ -265,6 +267,8 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string, bound
 /** Only Flue runs the Slack Agent's tools. A late Slack message supersedes the native draft. */
 export class SlackHarnessTurn {
   private session?: Session;
+  private intake?: UploadIntake;
+
   private pictureReplayBytes = 0;
   private busy = false;
   private captured = false;
@@ -273,6 +277,10 @@ export class SlackHarnessTurn {
   private readonly calls = new Set<string>();
 
   constructor(private readonly submission: SlackSubmission) {}
+
+  readonly stageUploads = (job: string, intake: UploadIntake) => {
+    if (job === this.submission.turnJobId && !this.session) this.intake = intake;
+  };
 
   private check(session: Session, signal: AbortSignal) {
     signal.throwIfAborted();
@@ -321,8 +329,11 @@ export class SlackHarnessTurn {
       throw new Error('Expected a new Slack follow-up.');
     }
     const bindings = this.submission.cleanup ? undefined : bindTools(messages, this.submission);
+    const intake = this.intake;
     await this.close();
+    const uploads = intake ? await intake(prompt.message, signal) : undefined;
     const session: Session = {
+      ...(uploads ? { uploads } : {}),
       link: this.submission.open(), prompt: prompt.message, bindings: bindings ?? { tools: new Map(), reads: [] },
       completed: [], completedBytes: 0, compacted: 0, nextSeq: 1, answer: undefined,
     };
@@ -343,6 +354,7 @@ export class SlackHarnessTurn {
 
   private project(session: Session, turn: Extract<Command, { kind: 'start' }>['turn'],
     restored?: { completed: CompletedSlackTool[]; fileCheck: RestoredFileCheck | undefined }): StepCommand {
+    session.uploads?.project(session.link.job, turn, restored, session.history);
     if (session.history) {
       const history = session.history.fit(session.link.job, turn, restored);
       if (history) turn.history = history;
@@ -412,6 +424,7 @@ export class SlackHarnessTurn {
         if (!old || parts.length !== 2) throw new Error('Cannot isolate the old Slack memory.');
         session.replacementMessage = parts.join(memoryInSignal(save.body));
         session.history?.withdraw(save.previous, save.body);
+        session.uploads?.withdraw(save.previous, save.body);
         session.completed = session.completed.map(withholdCall);
         session.compacted = session.completed.length;
         session.completedBytes = session.completed.reduce((bytes, item) => bytes + Buffer.byteLength(JSON.stringify(item)), 0);
@@ -634,6 +647,7 @@ export class SlackHarnessTurn {
   get hasAnswer() { return this.session?.answer !== undefined; }
 
   async close() {
+    delete this.intake;
     if (!this.session) return;
     delete this.session.pending;
     delete this.session.sentFollowUp;

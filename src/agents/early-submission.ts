@@ -36,7 +36,7 @@ import {
   runtimePlanConnectedServicesInstruction, runtimePlanSkills, runtimePlanSlackCapabilitiesInstruction,
 } from './slack-thread.ts';
 import catalog from './shared-prefix-tools.json' with { type: 'json' };
-import type { ShadowReason, Submission } from './submission-digest.ts';
+import { userSignal, type ShadowReason, type Submission } from './submission-digest.ts';
 
 type Delivery = Extract<FlueDispatchEnvelopeV1, { schemaVersion: 2 }>['message'];
 export interface RenderFacts {
@@ -199,16 +199,6 @@ export function mountedDeclarations(input: RenderFacts): Submission['tools'] {
     ...suffix,
     ...(plan.frontDesk ? segments.front_desk.map(pinned) : []),
   ];
-}
-
-function xml(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-}
-
-function userSignal({ tagName, type, attributes, body }: Delivery) {
-  const header = Object.entries({ type, ...attributes })
-    .map(([name, value]) => ` ${name}="${xml(value).replaceAll('"', '&quot;')}"`).join('');
-  return `<${tagName}${header}>\n${xml(body)}\n</${tagName}>`;
 }
 
 // Mirrors Flue composeSystemPrompt for Chickpea's empty virtual filesystem.

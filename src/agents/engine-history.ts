@@ -114,32 +114,42 @@ function activeExchanges(messages: Message[], end: number) {
 
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
+function historyBytes(piece: ThreadHistory, codex: boolean) {
+  if (!codex) return bytes(claudeHistory(piece));
+  const encoded = codexHistory(piece, new Set());
+  return bytes(encoded) + 80 * encoded.length;
+}
+
 // The CLI adds its own catalog wrappers, identifiers and environment.
 // Reserve these separately from the UTF-8 link and model window.
-function fitHistory(exchanges: Exchange[], job: LinkRequest['job'], turn: Start,
-  restored?: Replay): ThreadHistory | undefined {
-  if (!exchanges.length) return;
+export function engineRoom(job: LinkRequest['job'], turn: Start, restored?: Replay, history?: ActiveHistory) {
   const codex = job.harness === 'codex';
   const model = resolveActiveCatalogRoute(job.model, pins[codex ? 'codex' : 'claude-code'].lane)?.model;
   const window = model?.contextWindow ?? 200_000;
   const output = turn.maxOutputTokens ?? model?.maxTokens ?? 32_000;
   const replay = restored ? bytes(restored.completed) : 0;
-  const fixed = bytes(turn) + 16_384 + turn.reads.length * 128 + replay +
+  const fixed = bytes(turn) + (history?.minimumBytes(codex) ?? 0) + 16_384 + turn.reads.length * 128 + replay +
     (restored ? bytes(restored.fileCheck ?? {}) + restored.completed.length * 256 : 0);
   // Codex counts image bytes separately. Keep room for the rest of the
   // current job. Claude shares its allowance between pictures and results.
   const wire = codex ? MAX_CODEX_TEXT_BYTES - Math.max(0, MAX_ENGINE_HISTORY_BYTES - replay)
     : MAX_ENGINE_MESSAGES_BYTES - MAX_CLAUDE_PICTURE_HISTORY_BYTES;
-  let room = Math.min(wire, MAX_ENGINE_LINK_BYTES) - fixed;
-  let tokens = Math.floor(window * (codex ? 0.9 : 1)) - output - Math.ceil(fixed / 3);
+  const room = Math.min(wire, MAX_ENGINE_LINK_BYTES) - fixed;
+  const tokens = Math.floor(window * (codex ? 0.9 : 1)) - output - Math.ceil(fixed / 3);
+  return { room, tokens };
+}
+
+function fitHistory(exchanges: Exchange[], job: LinkRequest['job'], turn: Start,
+  restored?: Replay): ThreadHistory | undefined {
+  if (!exchanges.length) return;
+  let { room, tokens } = engineRoom(job, turn, restored);
+  const codex = job.harness === 'codex';
   let omitted = exchanges.length;
   for (; omitted > 0; omitted--) {
     const exchange = exchanges[omitted - 1]!;
     const { items } = exchange;
     if (bytes(items) > room) break;
-    const piece = { items, omitted: 0 };
-    const encoded = codex ? codexHistory(piece, new Set()) : undefined;
-    const size = encoded ? bytes(encoded) + 80 * encoded.length : bytes(claudeHistory(piece));
+    const size = historyBytes({ items, omitted: 0 }, codex);
     room -= size;
     tokens -= Math.max(exchange.outputTokens, Math.ceil(size / 3));
     if (room < 0 || tokens < 0) break;
@@ -170,6 +180,11 @@ export function activeHistory(messages: Message[], end: number) {
   for (const block of blocks) withdraw(block, current);
   return {
     withdraw,
+    // Even if no earlier exchange fits beside the uploads, the omission notice still travels.
+    minimumBytes(codex: boolean) {
+      const total = exchanges.length + omitted;
+      return total ? historyBytes({ items: [], omitted: total }, codex) : 0;
+    },
     fit(job: LinkRequest['job'], turn: Start, restored?: Replay) {
       const history = fitHistory(exchanges, job, turn, restored);
       if (!history) return omitted ? { omitted, items: [] } : undefined;

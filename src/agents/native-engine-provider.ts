@@ -45,6 +45,10 @@ export function withEngineTurn<T>(turn: EngineTurn, operation: () => Promise<T>)
   return turns.run(turn, operation);
 }
 
+export function currentUploadReceiver() {
+  return turns.getStore()?.harness.stageUploads;
+}
+
 /** The pending call belongs to this Flue operation, including its nested tools. */
 export function currentPictureReceiver() {
   return turns.getStore()?.pictureReceiver;
