@@ -163,6 +163,7 @@ test('a second submission is busy while the first runs, foreign to its commands,
   assert.equal(launches.length, 2);
   assert.deepEqual(counts, { stop: 1, erase: 1 }, 'the stopped session was erased before the new one launched');
   assert.deepEqual(await send(first, poll), { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'foreign' });
+  await progress(second, { kind: 'stop' });
 });
 
 test('stop during a read ends the turn and erase follows', async () => {
@@ -185,6 +186,7 @@ test('a malformed or misdirected link request is invalid and launches nothing', 
   assert.deepEqual(await send(job, { kind: 'result', seq: 1, output: 'x' }), { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'invalid' },
     'a result for a model request is refused by the worker');
   assert.equal(launches.length, 1);
+  await send(job, { kind: 'stop' });
 });
 
 test('a start with restored calls is busy during a launch and reaches the execution after erase', async () => {
