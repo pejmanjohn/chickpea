@@ -773,6 +773,9 @@ test('a newer permit before claim acknowledgement replaces the old start value',
   assert.ok(typeof permit === 'object' && host.authorizeSource!(permit.member));
   await session.exchange({ job: session.job, command });
   assert.equal(r.grant()?.member?.revision, fresh.member.revision);
+  await session.exchange({ job: session.job, command: { kind: 'permit', seq: 1 } });
+  assert.equal(await r.request(), 200);
+  assert.ok(r.seen.valid);
   await session.exchange({ job: session.job, command: { kind: 'stop' } });
   await host.release();
 });

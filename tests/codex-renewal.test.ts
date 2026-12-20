@@ -433,7 +433,7 @@ for (const failure of ['network', 'timeout', 'lost', 'outage']) test('two failur
     await f.tasks.at(-1);
     assert.deepEqual([f.row(), f.row(true)], before);
     t.mock.timers.tick(failure === 'timeout' ? 14_999 : 59_999);
-    await f.start();
+    await ready(f.start());
     assert.equal(f.calls.length, attempt);
     t.mock.timers.tick(1);
   }

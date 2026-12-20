@@ -1,10 +1,11 @@
+import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import type { EngineMember } from '../sandbox/native/engine-contract.ts';
 import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope } from '../slack/secret-envelope.ts';
 import { loadWorkerCredentialKeyring } from '../slack/worker-credential-keyring.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
 import { codexMemberSelector } from './agent-funding-read.ts';
 import { clearCodexConnection, replaceCodexPair, saveCodexControl } from './codex-connection.ts';
-import { refreshCodex } from './codex-protocol.ts';
+import { refreshCodex, type RefreshFailure } from './codex-protocol.ts';
 import { codexPair, digest, matches, parse, positive, uuid } from './codex-record.ts';
 import type { ScopedEngineDecision } from './engine-authority.ts';
 import { engineInstallation, engineKeyring } from './engine-credential.ts';
@@ -13,16 +14,18 @@ import type { PlatformEnv } from './state-backend.ts';
 
 export type RenewalOptions = { fetch?: typeof fetch; waitUntil?(task: Promise<void>): void };
 type RenewalOperation = {
-  id: string; generation: string; revision: string; deadline: number; resend: boolean;
+  id: string; generation: string; revision: string; deadline: number;
 };
 export type RenewalState = {
   operation?: RenewalOperation;
   lastAttempt?: number;
-  recovery?: 'lost' | 'transport' | 'exhausted';
 };
 type Member = Extract<EngineMember, { expiresAt: number }>;
 type Check = () => ScopedEngineDecision;
 const limit = 45_000;
+const fullTurn = 165 * 60_000;
+type Outcome = RefreshFailure | { outcome: 'transient'; class: 'unsent' } |
+  { outcome: 'renewed' | 'paced' | 'waited' | 'proceeded_on_current' | 'stale' };
 
 // Only a wake-up optimization. A new state owner can recover from the record alone.
 const running = new Map<string, Promise<void>>();
@@ -42,20 +45,15 @@ function elect(stores: TagStateStores, decide: Check, claimBy: number) {
     if (lastAttempt !== undefined && !positive(lastAttempt)) return;
     if (operation) {
       if (operation.generation !== generation || operation.revision !== revision || !uuid.test(operation.id) ||
-          typeof operation.resend !== 'boolean' || !lastAttempt || operation.deadline !== lastAttempt + limit) return;
-      if (now < operation.deadline) return { operation };
-      if (operation.resend) {
-        clearCodexConnection(db, settings, owner);
-        return;
-      }
-    } else if (active.recovery === 'exhausted') {
-      // A transient refusal on the sole resend leaves usable access alone.
-      if (active.expiresAt <= now) clearCodexConnection(db, settings, owner);
-      return;
-    } else if (lastAttempt && now < lastAttempt + (active.recovery === 'lost' ? limit : 60_000)) return;
+          !lastAttempt || operation.deadline !== lastAttempt + limit) return;
+      // Leave time for a response at the deadline to seal and commit.
+      if (now < operation.deadline + 5000) return { operation, proceed: active.expiresAt > now + fullTurn };
+    }
+    // Even a crash or an ambiguous send only delays the next attempt.
+    if (lastAttempt && now < lastAttempt + 60_000) return 'paced' as const;
     const row = settings.getEncryptedCredentialRevision(CODEX_REFRESH_PREFIX + owner);
     if (!row || !matches(row, active, true) || row.envelope.keyId !== member.envelope.keyId) return;
-    const next = { id: crypto.randomUUID(), generation, revision, deadline: now + limit, resend: !!operation || !!active.recovery };
+    const next = { id: crypto.randomUUID(), generation, revision, deadline: now + limit };
     active.lastAttempt = now;
     active.operation = next;
     saveCodexControl(settings, owner, control);
@@ -65,7 +63,7 @@ function elect(stores: TagStateStores, decide: Check, claimBy: number) {
 
 type Winner = Extract<NonNullable<ReturnType<typeof elect>>, { member: Member }>;
 
-async function rotate(stores: TagStateStores, env: PlatformEnv, decide: Check, winner: Winner, send: typeof fetch) {
+async function rotate(stores: TagStateStores, env: PlatformEnv, decide: Check, winner: Winner, send: typeof fetch): Promise<Outcome> {
   const { operation, member, envelope } = winner;
   const { generation, revision, deadline } = operation;
   const { membershipId: owner, installationId } = member.scope;
@@ -88,50 +86,67 @@ async function rotate(stores: TagStateStores, env: PlatformEnv, decide: Check, w
     return { ring, stored };
   };
   const attempt = async () => {
+    const unsent = { outcome: 'transient', class: 'unsent' } as const;
     const credentials = await open().catch(() => undefined);
-    if (!credentials) return 'unsent' as const;
+    if (!credentials) return unsent;
     const { ring, stored } = credentials;
     const { accountId, refreshToken } = stored;
     if (!refreshToken || !accountId || !/^[\w-]{1,128}$/.test(accountId) || accountId === 'synthetic-account' ||
-        stored.expiresAt !== String(member.expiresAt) || Object.keys(stored).length !== 3) return 'unsent' as const;
+        stored.expiresAt !== String(member.expiresAt) || Object.keys(stored).length !== 3) return unsent;
     const allowed = db.transaction(() => {
       const decision = decide();
       return typeof decision === 'object' && decision.kind === 'member' && decision.member.contextId === generation &&
         decision.member.revision === revision && current();
     });
-    if (!allowed || Date.now() >= deadline) return 'unsent' as const;
+    if (!allowed || Date.now() >= deadline) return unsent;
     const result = await refreshCodex(send, deadline, accountId, refreshToken);
-    if (typeof result === 'string') return result;
-    // A failed seal or storage write after rotation must leave the operation
-    // recoverable. Never retry the network from this invocation.
-    const next = crypto.randomUUID();
-    const common = { accountId, expiresAt: String(result.expiresAt) };
-    const access = await encryptSlackSecretEnvelope(ring, context('codex', next), { ...common, accessToken: result.accessToken });
-    const refresh = await encryptSlackSecretEnvelope(ring, context('codex-refresh', next), { ...common, refreshToken: result.refreshToken });
-    return { access, refresh, revision: next, expiresAt: result.expiresAt };
+    if ('outcome' in result) return result;
+    // A refresh-only response leaves the access seal and its authenticated
+    // revision intact. Main never has to open access to store a new refresh.
+    const next = result.access ? crypto.randomUUID() : revision;
+    const expiresAt = result.access?.expiresAt ?? member.expiresAt;
+    const common = { accountId, expiresAt: String(expiresAt) };
+    const access = result.access && await encryptSlackSecretEnvelope(ring, context('codex', next),
+      { ...common, accessToken: result.access.accessToken });
+    const refresh = await encryptSlackSecretEnvelope(ring, context('codex-refresh', next),
+      { ...common, refreshToken: result.refreshToken });
+    return { access, refresh, revision: next, expiresAt };
   };
-  const answer = await attempt();
-  db.transaction(() => {
+  const answer = await attempt().catch(() => ({ outcome: 'lost' } as const));
+  const commit = (result: typeof answer): Outcome => db.transaction((): Outcome => {
     const live = current();
-    if (!live) return;
+    if (!live) return { outcome: 'stale' };
     const { control, active } = live;
-    const lost = answer === 'lost' || answer === 'transport';
-    if (answer === 'terminal' || (operation.resend && lost)) {
+    if ('outcome' in result && result.outcome === 'retired') {
       clearCodexConnection(db, settings, owner);
-      return;
+      return result;
     }
-    if (typeof answer === 'string') {
-      delete active.operation;
-      if (lost) active.recovery = answer;
-      else if (operation.resend) active.recovery = answer === 'unsent' ? 'transport' : 'exhausted';
-    } else {
-      const { access, refresh, revision: next, expiresAt } = answer;
-      control.active = { generation, revision: next, expiresAt,
-        accessProof: digest(expiresAt, access.nonce, access.ciphertext) };
-      replaceCodexPair(settings, owner, revision, control.active, access, refresh);
+    delete active.operation;
+    if (!('outcome' in result)) {
+      const { access, refresh, revision: next, expiresAt } = result;
+      if (access) {
+        control.active = { generation, revision: next, expiresAt, lastAttempt: active.lastAttempt,
+          accessProof: digest(expiresAt, access.nonce, access.ciphertext) };
+        replaceCodexPair(settings, owner, revision, control.active, access, refresh);
+      } else {
+        const row = settings.replaceEncryptedCredentialRevisionInTransaction({
+          key: CODEX_REFRESH_PREFIX + owner, expectedRevision: revision, revision, contextId: generation, envelope: refresh,
+        });
+        if (!row || row.envelope.ciphertext !== refresh.ciphertext || row.envelope.nonce !== refresh.nonce) {
+          throw new Error('refresh_write_failed');
+        }
+      }
     }
     saveCodexControl(settings, owner, control);
+    return 'outcome' in result ? result : { outcome: 'renewed' };
   });
+  // Retry the same sealed values locally. Each transaction checks ownership
+  // anew. Even the cleanup after three failed writes must lose to a new owner.
+  for (let i = 0; i < 3; i++) {
+    try { return commit(answer); }
+    catch { /* The transaction rolled back. */ }
+  }
+  return commit({ outcome: 'lost' });
 }
 
 async function wait(operation: RenewalOperation, claimBy: number) {
@@ -147,18 +162,27 @@ async function wait(operation: RenewalOperation, claimBy: number) {
 }
 
 export async function renewAtStart(stores: TagStateStores, env: PlatformEnv, decide: Check, claimBy: number,
-  options: RenewalOptions): Promise<ScopedEngineDecision> {
+  options: RenewalOptions, turnJobId: string): Promise<ScopedEngineDecision> {
+  const record = (result: Outcome) => {
+    console.info({ event: 'chickpea.native_engine.renewal', turnRef: opaqueTurnRef(turnJobId), outcome: result.outcome,
+      ...('class' in result ? { class: result.class } : {}) });
+  };
   const election = elect(stores, decide, claimBy);
-  if (election) {
+  if (election === 'paced') record({ outcome: 'paced' });
+  else if (election) {
     const { operation } = election;
     if (election.member) {
       const task = rotate(stores, env, decide, election, options.fetch ?? fetch)
-        .catch(() => {}).finally(() => { running.delete(operation.id); });
+        .then(record, () => record({ outcome: 'lost' })).finally(() => { running.delete(operation.id); });
       running.set(operation.id, task);
       options.waitUntil?.(task);
+      await wait(operation, claimBy);
+    } else if (election.proceed) record({ outcome: 'proceeded_on_current' });
+    else {
+      await wait(operation, claimBy);
+      record({ outcome: 'waited' });
     }
-    await wait(operation, claimBy);
-  }
+  } else record({ outcome: 'stale' });
   // A result is never authority. Recheck the live job, stop, identity, route
   // and current pair, stamping the decision only after the wait.
   const decision = stores.config.db.transaction(decide);

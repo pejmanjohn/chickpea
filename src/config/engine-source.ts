@@ -4,6 +4,7 @@ import { clearCodexConnection } from './codex-connection.ts';
 import { codexPair } from './codex-record.ts';
 import { codexMemberSelector, codexOperatorEnabled, operatorPays } from './agent-funding-read.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
+import { occurrenceId, occurrenceRef } from '../sandbox/native/engine-config.ts';
 import { rejectionId } from '../sandbox/native/engine-rejection.ts';
 import type { EngineMember } from '../sandbox/native/engine-contract.ts';
 import { CLAUDE_CREDENTIAL_PREFIX, engineCredentialContext, engineInstallation } from './engine-credential.ts';
@@ -89,7 +90,8 @@ export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv |
   if (!Number.isSafeInteger(claimBy) || claimBy <= member.authorizedAt) return 'turn_ended';
   if (member.expiresAt > member.authorizedAt + day) return initial;
   return import('./codex-renewal.ts').then(({ renewAtStart }) =>
-    renewAtStart(stores, env, decide, claimBy, options)).catch(() => 'route_changed' as const);
+    renewAtStart(stores, env, decide, claimBy, options,
+      subject.kind === 'occurrence' ? occurrenceRef(occurrenceId(subject.occurrenceId)) : subject.turnJobId)).catch(() => 'route_changed' as const);
 }
 
 // The store wrapper catches synchronous domain failures. Await any rotation

@@ -104,52 +104,68 @@ export async function exchangeDevice(send: typeof fetch, deadline: number, grant
   return { accessToken, refreshToken, accountId, expiresAt };
 }
 
-// One direct attempt. A cut stream or transport error after dispatch can hide
-// a rotation. A complete but unusable reply is a transient refusal.
-type RefreshResult = 'terminal' | 'transient' | 'lost' | 'transport' | {
-  accessToken: string; refreshToken: string; expiresAt: number;
+// Only fixed classifications may leave the issuer response parser on failure.
+export type RefreshFailure =
+  | { outcome: 'lost' }
+  | { outcome: 'transient'; class: 'redirect' | 'server' | 'client' | 'invalid' | 'timeout' | 'network' }
+  | { outcome: 'retired'; class: 'unauthorized' | 'grant' | 'expired' | 'reused' | 'invalidated' | 'account' };
+type RefreshResult = RefreshFailure | {
+  refreshToken: string; access?: { accessToken: string; expiresAt: number };
 };
+
+function rejection(body: { error?: string | { code?: unknown }; code?: unknown }): RefreshFailure {
+  const code = typeof body.error === 'string' ? body.error : body.error?.code ?? body.code;
+  switch (typeof code === 'string' && code.toLowerCase()) {
+    case 'invalid_grant': return { outcome: 'retired', class: 'grant' };
+    case 'refresh_token_expired': return { outcome: 'retired', class: 'expired' };
+    case 'refresh_token_reused': return { outcome: 'retired', class: 'reused' };
+    case 'refresh_token_invalidated': return { outcome: 'retired', class: 'invalidated' };
+    default: return { outcome: 'transient', class: 'client' };
+  }
+}
 
 export async function refreshCodex(send: typeof fetch, deadline: number, accountId: string, refreshToken: string): Promise<RefreshResult> {
   const controller = new AbortController();
-  const { promise, resolve } = Promise.withResolvers<'transport'>();
+  const { promise, resolve } = Promise.withResolvers<RefreshFailure>();
   const timer = setTimeout(() => {
     controller.abort();
-    resolve('transport');
+    resolve({ outcome: 'transient', class: 'timeout' });
   }, deadline - Date.now());
   const attempt = async (): Promise<RefreshResult> => {
     const response = await send(issuer + '/oauth/token', {
       method: 'POST', redirect: 'manual', signal: controller.signal, headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ client_id: client, grant_type: 'refresh_token', refresh_reason: 'proactive_expiry', refresh_token: refreshToken }),
     });
-    if (response.redirected || (!response.ok && response.status !== 400)) {
+    const clientError = response.status >= 400 && response.status < 500;
+    if (response.redirected || response.status === 401 || (!response.ok && !clientError)) {
       void response.body?.cancel().catch(() => undefined);
-      return !response.redirected && response.status === 401 ? 'terminal' : 'transient';
+      if (response.redirected || response.status < 400) return { outcome: 'transient', class: 'redirect' };
+      return response.status === 401 ? { outcome: 'retired', class: 'unauthorized' } : { outcome: 'transient', class: 'server' };
     }
     const result = await readBoundedRequestBody(response, 65536).catch(() => undefined);
-    if (!result) return 'lost';
-    if (!result.ok || !result.body) return 'transient';
+    if (!result) return { outcome: 'lost' };
+    const invalid = { outcome: 'transient', class: 'invalid' } as const;
+    if (!result.ok || !result.body) return invalid;
     try {
       const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.body));
-      if (response.status === 400) {
-        const code = typeof body.error === 'string' ? body.error : body.error?.code ?? body.code;
-        return typeof code === 'string' && ['invalid_grant', 'refresh_token_expired', 'refresh_token_reused',
-          'refresh_token_invalidated'].includes(code.toLowerCase()) ? 'terminal' : 'transient';
+      if (clientError) return rejection(body);
+      if (body.access_token == null) {
+        return body.refresh_token == null ? invalid : { refreshToken: field(body.refresh_token) };
       }
       const accessToken = field(body.access_token);
       const { accountId: received, exp } = claims(accessToken);
-      if (received !== accountId) return 'terminal';
+      if (received !== accountId) return { outcome: 'retired', class: 'account' };
       const expiresAt = exp * 1000;
       if (!Number.isSafeInteger(exp) || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() ||
-          accessToken.startsWith('cpe-codex-') || !codexAuth(JSON.stringify({ accessToken, accountId }))) return 'transient';
-      return { accessToken, expiresAt, refreshToken: Object.hasOwn(body, 'refresh_token') ? field(body.refresh_token) : refreshToken };
-    } catch { return 'transient'; }
+          accessToken.startsWith('cpe-codex-') || !codexAuth(JSON.stringify({ accessToken, accountId }))) return invalid;
+      return { access: { accessToken, expiresAt }, refreshToken: body.refresh_token == null ? refreshToken : field(body.refresh_token) };
+    } catch { return invalid; }
   };
   try {
-    const result = await Promise.race([attempt(), promise]);
-    return Date.now() >= deadline ? 'transport' : result;
+    // A complete answer already in hand can still win the conditional commit.
+    return await Promise.race([attempt(), promise]);
   } catch {
-    return 'transport';
+    return { outcome: 'transient', class: 'network' };
   } finally {
     clearTimeout(timer);
   }
