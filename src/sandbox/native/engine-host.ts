@@ -1,3 +1,4 @@
+import { requireInstallationScope } from '../../config/installation-scope.ts';
 import type { EarlyReference } from '../../agents/turn-input.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { randomUUID } from 'node:crypto';
@@ -52,7 +53,7 @@ export interface EngineHostLink extends SlackHarnessLink {
 }
 
 export interface EngineHost {
-  authorizeSource?(member?: EngineMember): boolean;
+  authorizeSource?(member?: EngineMember, installationId?: string): boolean;
   prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
   open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): EngineHostLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
@@ -119,7 +120,9 @@ function createHost(
   dependencies: { sandbox?: EngineSandbox; onPlanLimit?(): Promise<void> },
   firstJobId?: string,
 ): EngineHost & { readonly spent: number; stop(turn: EngineTurnRef, expiresAt: number): Promise<boolean> } {
-  const id = engineSandboxId(turnJobId);
+  const installationId = requireInstallationScope(env)?.installationId;
+  const id = engineSandboxId(turnJobId, installationId);
+  let deploymentId: string | undefined;
   const connect = () => connectEngine(env, id);
   let connections = 0;
   const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(() => {
@@ -141,9 +144,12 @@ function createHost(
   let source: EngineMember | null | undefined;
   let revision: string | undefined;
 
-  function authorizeSource(member?: EngineMember) {
+  function authorizeSource(member?: EngineMember, scope = member?.scope.installationId) {
+    if (member && member.scope.installationId !== scope) return false;
+    if (installationId ? installationId !== scope : deploymentId && deploymentId !== scope) return false;
     if (source !== undefined && (source?.contextId !== member?.contextId ||
         source?.scope.installationId !== member?.scope.installationId || source?.scope.membershipId !== member?.scope.membershipId)) return false;
+    if (!installationId) deploymentId = scope;
     source = member ?? null;
     return true;
   }
@@ -190,7 +196,10 @@ function createHost(
         if (!revision) return { ok: false, reason: 'no_grant' };
         call.member = { ...member, expectedRevision: revision };
       }
+      if (installationId) call.installationId = installationId;
+      else if (deploymentId) call.deploymentId = deploymentId;
       const result = await target.engineLink(call);
+      if (result.ok && result.installationId !== installationId) return { ok: false, reason: 'unavailable' };
       if (member && result.ok) {
         if (result.member !== true) return { ok: false, reason: 'unavailable' };
         revision = result.memberRevision ?? member.revision;

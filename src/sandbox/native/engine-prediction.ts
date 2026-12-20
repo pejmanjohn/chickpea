@@ -1,3 +1,4 @@
+import { enginesConfigured } from '../../config/installation-admission.ts';
 import { returned } from '../../observability/handoff-timing.ts';
 import { randomUUID } from 'node:crypto';
 import { engineRouteFor } from '../../agents/engine-route.ts';
@@ -8,7 +9,7 @@ import type { PlatformEnv } from '../../config/state-backend.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import type { PendingTurnJob } from '../../slack/turn-jobs.ts';
 import type { engineTimingOrigin } from './engine-clock.ts';
-import { nativeEnginesConfigured, type EngineRoute } from './engine-routes.ts';
+import { type EngineRoute } from './engine-routes.ts';
 import type { EngineTurnRef } from './engine-contract.ts';
 import { engineIds, legacyEngine, selected, specs } from './engine-spec.ts';
 import { engineSandboxId, isOccurrenceRef } from './engine-config.ts';
@@ -76,7 +77,7 @@ export async function preparePrediction(
     ...facts, pending: job.executor === undefined && !job.handoff && job.attempts === 0,
     runnable: !!instanceId, dispatched: job.dispatchStartedAt !== undefined ||
       !!(job.dispatchEnvelope || job.dispatchReceipt || job.flueSettlement || job.runtimePlan || job.agentInstanceId),
-    enabled: agent.enabled, lifecycle: agent.lifecycle, binding: nativeEnginesConfigured(env),
+    enabled: agent.enabled, lifecycle: agent.lifecycle, binding: enginesConfigured(env),
     turnJobId: job.id, flueSubmissionId: route && instanceId && facts.firstHandoff && !facts.web
       ? await slackTurnSubmissionId(instanceId, job.id) : undefined,
     agentId, actor: job.turn.actorMembershipId, creator: agent.creatorMembershipId, model, route,
@@ -88,7 +89,7 @@ export async function preparePrediction(
   const timer = setTimeout(late.resolve, Math.max(0, cutoff - Date.now()));
   try {
     // A single empty prepare needs neither a demand job nor a reconnecting host.
-    const target = connectEngine(env, engineSandboxId(job.id));
+    const target = connectEngine(env, engineSandboxId(job.id, installationOwnershipOf(env)?.installationId));
     dispatched = timing.now();
     const sent = Date.now();
     const request = target.engineLink({ op: 'prepare', engine: selected(predicted), turn: predicted, readyBy: cutoff });

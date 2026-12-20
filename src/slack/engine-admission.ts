@@ -1,6 +1,7 @@
+import { engineEnrollment, enginesConfigured } from '../config/installation-admission.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { engineTimingOrigin } from '../sandbox/native/engine-clock.ts';
-import { nativeEnginesConfigured, parseEngineRoutes } from '../sandbox/native/engine-routes.ts';
+import { parseEngineRoutes } from '../sandbox/native/engine-routes.ts';
 import type { TurnFoldClaim } from './turn-job-types.ts';
 import type { PendingTurnJob, TurnJobStoreLogic } from './turn-jobs.ts';
 
@@ -16,7 +17,7 @@ export async function prepareAtHandoff(
   instanceId: string | undefined, jobs: Pick<TurnJobStoreLogic, 'queuedBehind'>,
   config: Pick<import('../config/store.ts').ConfigStore, 'getAgentFunding'>,
 ): Promise<void> {
-  if (!parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => route.agentId === job.assignment.agentId)) return;
+  if (!(engineEnrollment(env)?.routes ?? parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES)).some(route => route.agentId === job.assignment.agentId)) return;
   // Snapshot queue order in the same synchronous turn as assignRunner.
   const origin = engineTimingOrigin();
   const queuedBehind = firstHandoff && !web && !!instanceId && jobs.queuedBehind(job.id);
@@ -29,7 +30,7 @@ export async function prepareAtHandoff(
 
 /** Rebuild the admission reference even after eviction. Never reuse a demand host's submission id. */
 export async function releaseAdmission(env: PlatformEnv | undefined, job: AdmissionJob, stop = false): Promise<void> {
-  if (!nativeEnginesConfigured(env)) return;
+  if (!enginesConfigured(env)) return;
   const { releasePrediction } = await import('../sandbox/native/engine-prediction.ts');
   await releasePrediction(env, job, effectiveModel(job), stop);
 }
@@ -49,7 +50,7 @@ export function discardFolded(
   env: PlatformEnv, jobs: Pick<TurnJobStoreLogic, 'runnerView'>, headId: string, claim: TurnFoldClaim,
   background: (task: Promise<void>) => void,
 ) {
-  if (nativeEnginesConfigured(env)) {
+  if (enginesConfigured(env)) {
     for (const id of new Set(claim.messages.map(message => message.turnJobId))) {
       if (id === headId) continue;
       background(releaseStoredAdmission(env, jobs, id, false));

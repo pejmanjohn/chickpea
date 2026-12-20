@@ -2240,7 +2240,7 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of en
     assert.equal(main.mock.callCount(), 3);
     for (const { arguments: args } of main.mock.calls) {
       const [render] = args;
-      assert.equal(args.length, 1);
+      assert.deepEqual(args.slice(1), member ? [undefined, undefined, scope.installationId] : []);
       assert.ok(render.op === 'render' && !('member' in render) && !('requiresMember' in render));
       assert.deepEqual(Object.keys(splitThinkingBudget(render)), ['call']);
       assert.ok(joinThinkingBudget(splitThinkingBudget(render).call) === render);

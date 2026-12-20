@@ -1,16 +1,27 @@
-import { deploymentServesManyInstallations } from '../../config/installation-scope.ts';
+import { enginesConfigured, engineEnrolled } from '../../config/installation-admission.ts';
+import { installationScopeOfObjectName, requireInstallationScope } from '../../config/installation-scope.ts';
 import { splitThinkingBudget } from './engine-link-budget.ts';
 import type { EngineSandbox } from './engine-host.ts';
-import { nativeEnginesConfigured, type EngineSandboxId } from './engine-config.ts';
+import type { EngineSandboxId } from './engine-config.ts';
 
 /** Mint a stub in this invocation. Speculative prepare never reconnects. */
 export function connectEngine(env: unknown, id: EngineSandboxId): EngineSandbox {
-  if (!nativeEnginesConfigured(env) || deploymentServesManyInstallations(env)) throw new Error('Engine unavailable.');
+  if (!enginesConfigured(env)) throw new Error('Engine unavailable.');
+  const installationId = requireInstallationScope(env)?.installationId;
+  if (installationScopeOfObjectName(id)?.installationId !== installationId) throw new Error('Engine unavailable.');
   const stub = env.ENGINE.get(env.ENGINE.idFromName(id));
   return { async engineLink(input) {
-    const { call, maxThinkingTokens, member } = splitThinkingBudget(input);
-    const result = await (member ? stub.engineLink(call, maxThinkingTokens, member) :
+    if (input.installationId !== undefined && input.installationId !== installationId ||
+        installationId && (input.deploymentId !== undefined || !engineEnrolled(env) ||
+        'turn' in input && !engineEnrolled(env, { ...input.turn, engine: input.turn.engine ?? 'claude-code' }) ||
+        'member' in input && input.member && input.member.scope.installationId !== installationId)) {
+      return { ok: false, reason: 'no_grant' };
+    }
+    const { call, maxThinkingTokens, member, deploymentId } = splitThinkingBudget(installationId ? { ...input, installationId } : input);
+    const result = await (deploymentId ? stub.engineLink(call, maxThinkingTokens, member, deploymentId) :
+      member ? stub.engineLink(call, maxThinkingTokens, member) :
       maxThinkingTokens === undefined ? stub.engineLink(call) : stub.engineLink(call, maxThinkingTokens));
+    if (result.ok && result.installationId !== installationId) return { ok: false, reason: 'unavailable' };
     if (member && result.ok && result.member !== true) return { ok: false, reason: 'unavailable' };
     if (input.op !== 'render' && result.ok && result.report?.refusal?.kind === 'rejected') {
       const { tagStateStub } = await import('../../config/state-rpc.ts');
