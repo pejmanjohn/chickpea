@@ -20,7 +20,7 @@ import { deploymentRoute, loadEngineCatalog, turnPayer } from '../src/slack/turn
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { EngineMemory } from './fixtures/engine-storage.ts';
-import { operatorMode, hostedPin, installHostedPin } from './fixtures/engine-binding.ts';
+import { codexOperatorMode, hostedPin, installHostedPin } from './fixtures/engine-binding.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 
 const hooks = registerHooks({
@@ -355,7 +355,7 @@ test('older companion cannot acknowledge a hosted claim but standalone keeps its
 test('an older companion cannot acknowledge a standalone Codex claim at its legacy address', async t => {
   const l = hosted(t, 'codex');
   const ENGINE = { idFromName: String, get: () => ({ async engineLink() { return { ok: true, spent: 0 }; } }) };
-  const legacy = engineHost({ ...operatorMode, ENGINE, CHICKPEA_NATIVE_ENGINES: '[]' }, turn.turnJobId);
+  const legacy = engineHost({ ...codexOperatorMode, ENGINE, CHICKPEA_NATIVE_ENGINES: '[]' }, turn.turnJobId);
   const first = legacy.open(l.subject);
   await assert.rejects(first.exchange({ job: first.job, command: l.command }));
   assert.equal(first.job.hostId, engineSandboxId(turn.turnJobId));

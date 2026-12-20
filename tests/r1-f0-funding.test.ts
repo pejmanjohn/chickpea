@@ -62,9 +62,10 @@ test('the prior release upgrades before access and all existing Agents start ord
   assert.ok(contract.tables.config_agents > 4);
 });
 
-test('a stored experimental Codex pin reads as Terra even after a legacy suspension, without rewriting the row', async () => {
+test('a stored experimental Codex pin reads as Terra even after a legacy suspension, without rewriting the row', async t => {
   const store = setup();
   const saved = fund(store);
+  t.after(routeForEnrollment(AGENT, CREATOR, 'codex'));
   store.db.run("UPDATE config_agent_funding SET engine_id = 'codex', model_pin = 'openai/gpt-5.5' WHERE agent_id = ?", AGENT);
   const previous = readAgentFunding(store, AGENT);
   assert.equal(previous.kind, 'engine');

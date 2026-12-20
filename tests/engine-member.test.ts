@@ -16,7 +16,7 @@ import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts
 import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
-import { operatorMode } from './fixtures/engine-binding.ts';
+import { codexOperatorMode, operatorMode } from './fixtures/engine-binding.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 import type { EngineMember } from '../src/sandbox/native/engine-contract.ts';
 
@@ -551,7 +551,7 @@ for (const change of ['ordinary', 'codex', 'generic delete', 'disconnect on Code
     const f = await state(t);
     const { config, settings, identity } = f.stores;
     // The intermediate Codex choice is available only with independent QA consent.
-    Object.assign(f.env, codexMode);
+    if (change === 'codex' || change === 'disconnect on Codex') Object.assign(f.env, codexOperatorMode);
     f.db.run("UPDATE routine_runs SET status = 'failed' WHERE id = ?", f.subject.occurrenceId);
     const select = async (engine: 'ordinary' | 'codex' | 'claude-code') => {
       const result = await config.changeAgentFunding({
@@ -601,8 +601,6 @@ test('erase removes any remaining envelope even after an interrupted stop', asyn
 });
 
 const codexSwitch = 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED';
-const codexMode = { CHICKPEA_ENV_TARGET: operatorMode.CHICKPEA_ENV_TARGET,
-  CHICKPEA_ENV_CLAIM_NONCE: 'fixture', [codexSwitch]: 'on' };
 
 for (const [reason, override] of Object.entries({
   absent: { [codexSwitch]: undefined }, invalid: { [codexSwitch]: 'yes' },
@@ -611,7 +609,7 @@ for (const [reason, override] of Object.entries({
   selector: { CHICKPEA_ENGINE_MEMBER_KEY_ID: 'engine_fixture' },
 })) test('Codex funding is unavailable for ' + reason, async t => {
   const f = await fixture(t, true, 'codex');
-  const env = { ...f.env, ...codexMode };
+  const env = { ...f.env, ...codexOperatorMode };
   const { config } = f.stores;
   bindTurnPayerEnv(() => env);
   const initial = await config.getAgentFunding(f.agent.id, f.payer);
@@ -629,7 +627,7 @@ for (const [reason, override] of Object.entries({
 test('Codex authority rechecks the actual invocation even with a funded store read', async t => {
   const f = await fixture(t, true, 'codex');
   const { authorizeEngineSource } = await import('../src/config/engine-source.ts');
-  const env = { ...f.env, ...codexMode };
+  const env = { ...f.env, ...codexOperatorMode };
   bindTurnPayerEnv(() => env);
   for (const request of [f.subject, f.slack]) {
     assert.equal(authorizeEngineSource(f.stores, env, request), 'allowed');
@@ -640,7 +638,7 @@ test('Codex authority rechecks the actual invocation even with a funded store re
 for (const keys of [['codex'], ['codex-refresh'], ['codex-pending'], ['codex', 'codex-refresh']]) {
   test('opaque Codex keys block only their owner: ' + keys.join(' and '), async t => {
     const f = await fixture(t, true, 'codex');
-    const env = { ...f.env, ...codexMode };
+    const env = { ...f.env, ...codexOperatorMode };
     bindTurnPayerEnv(() => env);
     const { config, settings } = f.stores;
     const { authorizeEngineSource } = await import('../src/config/engine-source.ts');
@@ -659,3 +657,8 @@ for (const keys of [['codex'], ['codex-refresh'], ['codex-pending'], ['codex', '
     assert.notEqual(authorizeEngineSource(f.stores, env, f.slack), 'allowed');
   });
 }
+
+test('single-engine operator fixtures grant only the selected switch', () => {
+  assert.ok(!Object.hasOwn(operatorMode, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED'));
+  assert.ok(!Object.hasOwn(codexOperatorMode, 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED'));
+});

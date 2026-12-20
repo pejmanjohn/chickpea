@@ -6,7 +6,7 @@ import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
 import type { EngineLinkCall, EngineRpc } from '../src/sandbox/native/engine-contract.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
-import { operatorMode } from './fixtures/engine-binding.ts';
+import { codexOperatorMode } from './fixtures/engine-binding.ts';
 import { availableOwner } from './fixtures/engine-storage.ts';
 import { reachable } from './helpers/import-graph.ts';
 
@@ -168,7 +168,7 @@ test('the companion requires a known matching route and Codex binding before boo
   for (const [engine, supplied] of [['unknown', true], ['claude-code', true], ['codex', false], ['codex', true]] as const) {
     const f = setup(t);
     const env = {
-      ...operatorMode, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      ...codexOperatorMode, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
       CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine }]),
       ENGINE_OWNER: { getByName: () => availableOwner },
       ENGINE: { idFromName: () => owner, idFromString: (id: string) => id, get: () => rpc },
@@ -206,7 +206,7 @@ test('a Codex refusal before lookup can be joined to the launch without trusting
   const info = t.mock.method(console, 'info', () => {});
   const owner = 'a'.repeat(64);
   const env = {
-    ...operatorMode, CHICKPEA_TENANCY: 'standalone',
+    ...codexOperatorMode, CHICKPEA_TENANCY: 'standalone',
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'codex' }]),
     NATIVE_ENGINE_CODEX_AUTH: 'unused',
@@ -242,7 +242,7 @@ test('standalone Codex cannot grant an old main a claim or a permit, or accept a
   let peer: Pick<EngineRpc, 'engineLink'>;
   const env = {
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    ...operatorMode,
+    ...codexOperatorMode,
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine: ref.engine }]),
     ENGINE: { idFromName: () => id, get: () => peer }, ENGINE_OWNER: { getByName: () => availableOwner },
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('read before spend'); },
@@ -296,7 +296,7 @@ test('a pre-switch outbound peer cannot check or spend an active standalone Code
   const job = { ...jobFor(), harness: 'codex', model: 'openai/' + ref.apiModel };
   const id = 'a'.repeat(64);
   const env = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    ...operatorMode,
+    ...codexOperatorMode,
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine: ref.engine }]),
     ENGINE: { idFromName: () => id, get: () => rpc }, ENGINE_OWNER: { getByName: () => availableOwner },
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('read before spend'); } };

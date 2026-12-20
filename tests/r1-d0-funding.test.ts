@@ -65,8 +65,10 @@ test('only a same-origin creator session can compare and change funding on a sta
   for (const modelPin of [choice.modelPin, 'openai/gpt-5.4', 'openai/gpt-5.5', 'openai/gpt-5.5-other']) {
     assert.equal((await request({ comparison: third, funding: { ...codex, modelPin } })).status, 400);
   }
+  const restoreClaude = routeForEnrollment(AGENT, CREATOR, 'codex');
   const fourth = await read(codex, { comparison: third, funding: codex });
   await read(codex);
+  restoreClaude();
   restore();
   const final = await read(ordinary, { comparison: fourth, funding: ordinary });
   assert.notEqual(first, final);

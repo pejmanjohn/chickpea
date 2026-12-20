@@ -42,8 +42,10 @@ const { EngineOwner, EngineOutbound, NativeEngine } = await import('../src/sandb
 type Exchange = Extract<EngineLinkCall, { op: 'exchange' }>['request']['command'];
 const payer = engineOwnerId(turn.ownerMembershipId);
 const id = (name: string) => createHash('sha256').update(name).digest('hex');
-function lane(t: TestContext, execution?: Parameters<typeof setup>[1], executionRef?: string, history = false,
-  render?: DaemonOptions['render']) {
+const lane = engineLane.bind(null, operatorMode);
+const codexLane = engineLane.bind(null, codexOperatorMode);
+function engineLane(mode: typeof operatorMode | typeof codexOperatorMode, t: TestContext,
+  execution?: Parameters<typeof setup>[1], executionRef?: string, history = false, render?: DaemonOptions['render']) {
   const logs = t.mock.method(console, 'info', () => {});
   const storage = new EngineMemory();
   const tasks: Promise<unknown>[] = [];
@@ -61,7 +63,7 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1], execution
   const fixtures = new Map<string, ReturnType<typeof setup>>();
   const engines = new Map<string, InstanceType<typeof NativeEngine>>();
   const env = {
-    ...operatorMode, CHICKPEA_ENGINE_OWNER_CAP: '4',
+    ...mode, CHICKPEA_ENGINE_OWNER_CAP: '4',
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 200_000_000),
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([
       { agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' },
@@ -524,7 +526,7 @@ test('PDF capability must survive both hops of a spare claim', async t => {
 
 test('a Codex spare advertises pictures only through a relay that can send them', async t => {
   for (const older of [true, false]) {
-    const l = lane(t);
+    const l = codexLane(t);
     await l.owner.pop(payer, engineSandboxId('seed'), 'codex', Date.now() + 15_000);
     await l.settle();
     l.fixtures.get(l.spare())!.container.state.render = async () => undefined;
@@ -555,7 +557,7 @@ test('a Codex spare advertises pictures only through a relay that can send them'
 
 test('a Codex claim without the daemon picture limit says the page was withheld, not refused', async t => {
   for (const codexImages of [false, true]) {
-    const l = lane(t);
+    const l = codexLane(t);
     const job = l.job('codex-direct');
     const ref = { ...job.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
     const first = { ...job.first, harness: 'codex', model: 'openai/gpt-5.5' };
@@ -577,7 +579,7 @@ test('a Codex claim without the daemon picture limit says the page was withheld,
 });
 
 test('a Codex blank answers only local startup, binds a Codex grant and rejects a different payer', async t => {
-  const l = lane(t);
+  const l = codexLane(t);
   await l.owner.pop(payer, engineSandboxId('seed'), 'codex', Date.now() + 15_000);
   await l.settle();
   const name = l.spare();
@@ -2173,7 +2175,7 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of en
     'early spare, spare rebuilt', 'early spare, relay rebuilt']) {
     let renders = 0;
     const spare = path.includes('spare');
-    const l = lane(t, async () => ({
+    const l = (engine === 'codex' ? codexLane : lane)(t, async () => ({
       async verifyParked() { return 0; },
       async execute(current, permit) {
         await permit();

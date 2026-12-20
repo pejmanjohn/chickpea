@@ -34,7 +34,7 @@ import { registerFlueAgents } from '@flue/runtime/internal';
 import { sqlite, start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
-import { enroll, operatorMode, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { enroll, codexOperatorMode, operatorMode, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { TurnTimeline } from '../src/observability/turn-timeline.ts';
 import { opaqueTurnRef, ModelStepMarks } from '../src/observability/runtime-latency.ts';
 import { responseMetadataInterceptor, observeResponseMetadata } from '../src/usage/response-metadata.ts';
@@ -411,6 +411,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         };
         useOfflineEngineLaneForTests(laneEnv);
       };
+
+      function selectEngine(engine: 'claude-code' | 'codex') {
+        delete laneEnv!.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
+        delete laneEnv!.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED;
+        Object.assign(laneEnv!, engine === 'codex' ? codexOperatorMode : operatorMode);
+        laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', engine);
+      }
 
       const stagedReads: string[] = [];
       const engineInterceptor = createNativeEngineInterceptor({
@@ -1775,7 +1782,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           await t.test(engine + ' answers a follow-up from the hidden end of an earlier page without another read', async () => {
             if (engine === 'codex') {
               await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-              laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+              selectEngine('codex');
             }
             try {
               const reference = randomUUID();
@@ -1803,7 +1810,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const fund = async () => {
               if (engine === 'codex') {
                 await enroll(config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-                laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+                selectEngine('codex');
               } else await enroll(config, AGENT, AGENT_MODEL);
             };
             const actorMembershipId = lane.owner.membership.id;
@@ -1871,7 +1878,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         resolutions = 0;
         const ordinary = pi.replies.length;
         await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-        laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+        selectEngine('codex');
         for (const mode of ['answer', 'tool']) {
           await t.test('Codex subscription ' + mode, async () => {
             if (mode === 'tool') orders.answers.push('parcel-in-transit');
@@ -2091,7 +2098,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               const account = await ordersAccount();
               const memory = await lane.stores.memory.getAgentMemory(AGENT);
               const marker = 'Sort receipts by parcel number.';
-              laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', engine);
+              selectEngine(engine);
               await enroll(config, AGENT, pin, engine);
               pi.requests.length = resolutions = 0;
               forbidCredential = true;
@@ -2310,9 +2317,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
         async function codexTurn(t: TestContext) {
           await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-          laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+          selectEngine('codex');
           t.after(async () => {
-            laneEnv!.CHICKPEA_NATIVE_ENGINES = engines;
+            selectEngine('claude-code');
             await enroll(lane.stores.config, AGENT, AGENT_MODEL);
           });
         }
@@ -2727,7 +2734,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           await t.test(engine + ' starts only proven fresh turns before dispatch with matching builds and a bound spare', async () => {
             if (engine === 'codex') {
               await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-              laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+              selectEngine('codex');
             }
             const seen = standIn.seen;
             try {
@@ -3088,7 +3095,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
         await t.test('Codex predictions exclude continuing user history without remote MCP', async () => {
           await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
-          laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+          selectEngine('codex');
           try {
             const first = await say({ user: OWNER, text: 'When does the warehouse open?' });
             const second = await say({ user: OWNER, text: 'And tomorrow?', thread: first.root });
@@ -3449,7 +3456,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
         for (const [engine, pin] of fundedEngines) {
           await t.test(engine + ' answers only its creator after each teammate edit without rewriting funding', async () => {
-            laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', engine);
+            selectEngine(engine);
             await enroll(config, AGENT, pin, engine);
             const before = await currentAgent();
             const account = await ordersAccount();
@@ -3590,7 +3597,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const { createLiveWorkspaceManagementService } = await import('../src/management/live-service.ts');
             const { identity, management } = lane.stores;
             setVariable(true);
-            laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', engine);
+            selectEngine(engine);
             await enroll(config, AGENT, pin, engine);
             const first = await say({ user: OWNER, text: 'Review this thread.', mode: engine === 'codex' ? 'answer' : 'plain-text' });
             const id = 'catalog-' + engine;

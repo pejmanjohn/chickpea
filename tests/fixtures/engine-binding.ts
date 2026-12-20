@@ -2,20 +2,21 @@ import { useOfflineEngineLaneForTests as setEngineLane } from '../../src/agents/
 import { bindTurnPayerEnv, deploymentRoute } from '../../src/slack/turn-payer.ts';
 
 import { boundPayerEnv } from '../../src/config/agent-funding-read.ts';
+import { parseEngineRoutes } from '../../src/sandbox/native/engine-routes.ts';
 import { QA_TARGETS } from '../../src/config/qa-targets.ts';
 
-export const codexOperatorMode = {
-  CHICKPEA_ENV_TARGET: QA_TARGETS[0], CHICKPEA_ENV_CLAIM_NONCE: 'fixture',
-  CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
-};
-
-export const operatorMode = {
-  ...codexOperatorMode, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
-};
+const claim = { CHICKPEA_ENV_TARGET: QA_TARGETS[0], CHICKPEA_ENV_CLAIM_NONCE: 'fixture' };
+export const operatorMode = { ...claim, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' };
+export const codexOperatorMode = { ...claim, CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on' };
 
 export function useOfflineEngineLaneForTests(env: Parameters<typeof setEngineLane>[0]) {
   setEngineLane(env);
-  bindTurnPayerEnv(() => env && { ...operatorMode, ...env });
+  const routes = parseEngineRoutes(env?.CHICKPEA_NATIVE_ENGINES);
+  const mode = routes.some(route => route.engine === 'codex') ? codexOperatorMode : operatorMode;
+  bindTurnPayerEnv(() => {
+    if (!env || env.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED || env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED) return env;
+    return { ...mode, ...env };
+  });
 }
 
 export const unusedEngineBinding = {
@@ -25,8 +26,9 @@ export const unusedEngineBinding = {
 
 export function routeForEnrollment(agentId: string, ownerMembershipId: string, engine = 'claude-code') {
   // Existing operator-funded fixtures keep their payer even while the route is unbound.
-  if (!boundPayerEnv()) bindTurnPayerEnv(() => operatorMode);
-  const env = { ...operatorMode, ENGINE: unusedEngineBinding,
+  const mode = engine === 'codex' ? codexOperatorMode : operatorMode;
+  if (!boundPayerEnv()) bindTurnPayerEnv(() => mode);
+  const env = { ...mode, ENGINE: unusedEngineBinding,
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId, ownerMembershipId, engine }]) };
   return bindTurnPayerEnv(() => env);
 }
