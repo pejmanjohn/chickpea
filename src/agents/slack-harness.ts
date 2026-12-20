@@ -356,12 +356,16 @@ export class SlackHarnessTurn {
       if (room < 0 || tokens < 0) throw new Error('Slack worker failed.');
       const withdrawn = history.withdrawn;
       const fitted = history.fit(route, turn);
-      if (fitted && fitted.omitted > withdrawn) {
-        if (this.summaries) throw new Error('Slack worker failed.');
+      if (fitted && fitted.omitted > withdrawn && !this.summaries) {
         const { prepareSummaries } = await import('./engine-compaction.ts');
-        this.summaries = prepareSummaries(messages, boundary);
-        if (uploads) this.stagedUploads = uploads;
-        throw new HistoryOverflow();
+        const plan = prepareSummaries(messages, boundary, route, this.submission.settings);
+        // Keep the fitted tail and its omission count if recovery cannot
+        // help, including when the tail still overflows after a summary.
+        if (plan && !plan.oversized) {
+          this.summaries = plan;
+          if (uploads) this.stagedUploads = uploads;
+          throw new HistoryOverflow();
+        }
       }
       prepared = { kind: 'start', turn: { ...turn, ...(fitted ? { history: fitted } : {}) } };
     }
@@ -402,12 +406,9 @@ export class SlackHarnessTurn {
   private async summary(messages: Message[], signal: AbortSignal, maxTokens: number): Promise<StepCommand> {
     // A summary uses the normal launch, permit and erase loop, without
     // reply tools, streaming, uploads or terminal release of the turn.
-    const prompt = this.summaries?.take(messages);
+    const turn = this.summaries?.take(messages, maxTokens);
     const route = this.submission.compaction;
-    if (!prompt || !route || this.session) throw new Error('Slack worker failed.');
-    const settings = this.submission.settings;
-    const turn = { ...prompt, ...settings, reads: [], exactReadHistory: true as const,
-      ...(settings?.maxOutputTokens ? { maxOutputTokens: Math.min(maxTokens, settings.maxOutputTokens) } : {}) };
+    if (!turn || !route || this.session) throw new Error('Slack worker failed.');
     const { engineRoom } = await import('./engine-history.ts');
     const { room, tokens } = engineRoom(route, turn);
     if (room < 0 || tokens < 0) throw new Error('Slack worker failed.');
@@ -417,7 +418,7 @@ export class SlackHarnessTurn {
     const link = this.submission.open(deadline, 'summary');
     this.summaryDeadline = link.job.expiresAt;
     this.session = {
-      link, prompt: prompt.message, bindings: { tools: new Map(), reads: [] },
+      link, prompt: turn.message, bindings: { tools: new Map(), reads: [] },
       completed: [], completedBytes: 0, compacted: 0, nextSeq: 1, answer: undefined,
     };
     await this.authorize(this.session, signal, 'start');

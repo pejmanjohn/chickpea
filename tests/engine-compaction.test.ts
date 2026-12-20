@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
+import { getCurrentSystemPrompt, type Message, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 import { init, instrument, useTool } from '@flue/runtime';
 import { sqlite, start } from '@flue/runtime/node';
 
+import { instructionBytes, instructionDigests, type SummaryKind } from '../src/agents/engine-compaction.ts';
+import { userText } from '../src/agents/engine-history.ts';
+import { sha256HexNode } from '../src/security/digest.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { openEngineTurn } from '../src/agents/engine-turn.ts';
 import { useFrozenModel } from '../src/agents/frozen-model.ts';
@@ -91,7 +94,8 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
             if (turn.message.includes('PREFIX of a turn')) return 'Prefix checkpoint.';
             return turn.message.includes('orchard') ? 'Stored <orchard> & details.' : 'UNKNOWN';
           }
-          const history = JSON.stringify(turn.history);
+          if (turn.history?.omitted) return 'Answered with trimmed history.';
+          const history = JSON.stringify(turn.history ?? {});
           return history.includes('Stored <orchard>') && history.includes('Tuesday') ? 'Orchard on Tuesday.' : 'UNKNOWN';
         },
         async stop() { return true; },
@@ -161,7 +165,7 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
     await ask('Date?' + (split ? '' : 'w'.repeat(33000)));
   }
   return { ask, fill, events, records, sent, granted, deadlines, model, pi, get reads() { return reads; },
-    smallWindow() { workspaceModel = 'local-stub/small'; },
+    smallWindow(small = true) { workspaceModel = small ? 'local-stub/small' : 'local-stub/ordinary'; },
     get resolved() { return resolved; }, fail(reason: string) { fail = reason; } };
 }
 
@@ -238,14 +242,23 @@ test('one lost erase receipt is read back without repeating the spend', async t 
   assert.deepEqual(f.events, ['summary', 'erase', 'reply', 'erase']);
 });
 
-test('a single oversized exchange with no valid cut cannot invent a summary or a spend', async t => {
+async function trimmedReply(f: Awaited<ReturnType<typeof fixture>>, summaries: number, omitted: number) {
+  const before = f.records.length;
+  assert.equal(await f.ask('Current question', true), 'Answered with trimmed history.');
+  const requests = [...Array<string>(summaries).fill('summary'), 'reply'];
+  assert.deepEqual(f.events, requests.flatMap(kind => [kind, 'erase']));
+  assert.deepEqual(f.records.slice(before).map(row => [row.purpose, row.inputTokens]),
+    requests.map((kind, i) => [kind === 'reply' ? 'reply' : 'compaction', 101 + i]));
+  const [, message, history] = JSON.parse(f.sent.at(-1)!);
+  assert.match(message, /Current question/);
+  assert.equal(history.omitted, omitted);
+}
+
+test('a single oversized exchange with no valid cut keeps the omission notice and answers', async t => {
   const f = await fixture(t, 'codex');
   f.pi.setResponses([fauxAssistantMessage('First answer.')]);
   await f.ask('<'.repeat(600_000));
-  const before = f.records.length;
-  await assert.rejects(f.ask('Too long', true));
-  assert.deepEqual(f.events, []);
-  assert.equal(f.records.length, before);
+  await trimmedReply(f, 0, 1);
 });
 
 test('the ordinary route after an engine turn still sends Flue’s original threshold request on the workspace key', async t => {
@@ -283,8 +296,52 @@ test('a cut whose cleaned text alone exceeds the model window never reaches the 
   f.pi.setResponses([fauxAssistantMessage('x'.repeat(600_000)), fauxAssistantMessage('Recent.')]);
   await f.ask('Large answer.');
   await f.ask('w'.repeat(33_000));
-  const before = f.records.length;
-  await assert.rejects(f.ask('Current question', true));
-  assert.deepEqual(f.events, []);
-  assert.equal(f.records.length, before);
+  await trimmedReply(f, 0, 1);
+});
+
+test('an oversized prefix prevents spending on either half of a split cut', async t => {
+  const f = await fixture(t, 'codex');
+  f.pi.setResponses([fauxAssistantMessage('Old answer.'), fauxAssistantMessage('Recent.' + 'x'.repeat(33_000))]);
+  await f.ask('orchard');
+  await f.ask('w'.repeat(600_000));
+  await trimmedReply(f, 0, 2);
+});
+
+test('a retained tail that still overflows after compaction answers without a second cut', async t => {
+  const f = await fixture(t, 'codex');
+  f.pi.setResponses([fauxAssistantMessage('Old answer.'), fauxAssistantMessage('Recent.')]);
+  await f.ask('orchard');
+  await f.ask('w'.repeat(600_000));
+  await trimmedReply(f, 1, 2);
+});
+
+test('installed Flue summary instructions match src/agents/engine-compaction.ts', async t => {
+  const f = await fixture(t, 'codex');
+  const pin = 'Recheck the installed Flue prompts in src/agents/engine-compaction.ts';
+  const seen: SummaryKind[] = [];
+  function check(key: keyof typeof instructionDigests, text: string) {
+    assert.equal(sha256HexNode(text), instructionDigests[key], pin + ' (' + key + ')');
+    assert.equal(Buffer.byteLength(JSON.stringify(text)) - 2, instructionBytes[key], pin);
+  }
+  const capture = (kind: SummaryKind) => ({ messages }: { messages: Message[] }) => {
+    const user = messages.at(-1)!;
+    assert.ok(user.role === 'user', pin);
+    check('system', getCurrentSystemPrompt(messages));
+    const delimiter = kind === 'update' ? '</previous-summary>\n\n' : '</conversation>\n\n';
+    const text = userText(user);
+    assert.ok(text.includes(delimiter), pin);
+    check(kind, text.slice(text.lastIndexOf(delimiter) + delimiter.length));
+    seen.push(kind);
+    return fauxAssistantMessage('Checkpoint.');
+  };
+  await f.fill(true);
+  f.smallWindow();
+  f.pi.setResponses([fauxAssistantMessage('First.'), capture('history'), capture('prefix')]);
+  await f.ask('First cut');
+  f.smallWindow(false);
+  await f.fill(false);
+  f.smallWindow();
+  f.pi.setResponses([fauxAssistantMessage('Second.'), capture('update')]);
+  await f.ask('Second cut');
+  assert.deepEqual(seen, ['history', 'prefix', 'update'], pin);
 });

@@ -1,17 +1,28 @@
 import { getCurrentSystemPrompt, type Message } from '@earendil-works/pi-ai';
 import type { HistoryItem } from '../sandbox/native/thread-history.ts';
 import { sha256HexNode } from '../security/digest.ts';
-import { activeHistory, userData, userText } from './engine-history.ts';
+import type { SlackSubmission } from './slack-harness.ts';
+import { activeHistory, engineRoom, type HistoryRoute, userData, userText } from './engine-history.ts';
 
 // Flue 2.3.1 passes one flat user string. Check the exact data prefix and
 // the static instruction suffix separately. Never search untrusted text
 // for a delimiter, or forward any part of the original conversation.
-const instructions = {
+export const instructionDigests = {
   system: '78c24210d5ba3e2fbcb8b13289c2488d52f3d5317fe5bfc4055dfc126e4b8570',
   history: '9b00aa68df1a64279bc36e9093367f638701d48ec82e3d08436f65092a515f9b',
   update: '240c52982209146eae47d73c7172f6ba1dab60f44520bcb6a6ec1a883fef2ec7',
   prefix: '9aeeb36ea731a8497d38abb03c2da351d81bcade4b2ae389bb6ae74300cf6ba5',
 };
+
+// JSON string bytes excluding quotes. The runtime probe pins both the
+// digests and these sizes so we can check every segment before recovery.
+export const instructionBytes = { system: 319, history: 914, update: 1300, prefix: 453 };
+export type SummaryKind = Exclude<keyof typeof instructionDigests, 'system'>;
+
+function summaryTurn(instructions: string, message: string, settings: SlackSubmission['settings'], maxTokens: number) {
+  return { instructions, message, ...settings, reads: [], exactReadHistory: true as const,
+    ...(settings?.maxOutputTokens ? { maxOutputTokens: Math.min(maxTokens, settings.maxOutputTokens) } : {}) };
+}
 
 function clip(text: string) {
   return text.length <= 2000 ? text : text.slice(0, 2000) + '\n\n[... ' + (text.length - 2000) + ' more characters truncated]';
@@ -58,7 +69,7 @@ function data(items: HistoryItem[]) {
     .replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
 }
 
-export function prepareSummaries(input: Message[], boundary: number) {
+export function prepareSummaries(input: Message[], boundary: number, route: HistoryRoute, settings: SlackSubmission['settings']) {
   const messages = input.filter(message => message.role !== 'system');
   const trigger = input.slice(0, boundary).filter(message => message.role !== 'system').length;
   const first = messages[0];
@@ -77,7 +88,8 @@ export function prepareSummaries(input: Message[], boundary: number) {
     ? messages.findLastIndex((m, i) => i >= start && i < cut && m.role === 'user') : -1;
   const sources = new Map<HistoryItem, number>();
   const { items } = activeHistory(messages, trigger, sources);
-  const pending = new Map<string, { raw: string; clean: string }>();
+  const pending = new Map<SummaryKind, { raw: string; clean: string }>();
+  let oversized: SummaryKind | undefined;
   function segment(from: number, end: number, prefix: boolean) {
     const conversation = records.slice(from, end).flatMap(record => record.lines).join('\n\n');
     const update = !prefix && previous;
@@ -90,24 +102,31 @@ export function prepareSummaries(input: Message[], boundary: number) {
     const old = selected.find(item => item.role === 'summary');
     const clean = '<conversation>\n' + data(selected.filter(item => !update || item.role !== 'summary')) + '\n</conversation>\n\n' +
       (update && old ? '<previous-summary>\n' + data([old]) + '\n</previous-summary>\n\n' : '');
-    pending.set(prefix ? instructions.prefix : update ? instructions.update : instructions.history, { raw, clean });
+    const kind = prefix ? 'prefix' : update ? 'update' : 'history';
+    // Flue reserves at most 20k, with 50% for prefixes and 80% for history.
+    const turn = summaryTurn(' '.repeat(instructionBytes.system), clean + ' '.repeat(instructionBytes[kind]),
+      settings, prefix ? 10_000 : 16_000);
+    const { room, tokens } = engineRoom(route, turn);
+    if (room < 0 || tokens < 0) oversized ??= kind;
+    pending.set(kind, { raw, clean });
   }
   if (split !== start) segment(start, split < 0 ? cut : split, false);
   if (split >= start) segment(split, cut, true);
   return {
+    oversized,
     get complete() { return !pending.size; },
-    take(request: Message[]) {
+    take(request: Message[], maxTokens: number) {
       const [system, user] = request;
       if (request.length !== 2 || system?.role !== 'system' || user?.role !== 'user') return;
       const systemPrompt = getCurrentSystemPrompt(request);
-      if (sha256HexNode(systemPrompt) !== instructions.system) return;
+      if (sha256HexNode(systemPrompt) !== instructionDigests.system) return;
       const text = userText(user);
       for (const [key, { raw, clean }] of pending) {
         if (!text.startsWith(raw)) continue;
         const suffix = text.slice(raw.length);
-        if (sha256HexNode(suffix) !== key) continue;
+        if (sha256HexNode(suffix) !== instructionDigests[key]) continue;
         pending.delete(key);
-        return { instructions: systemPrompt, message: clean + suffix };
+        return summaryTurn(systemPrompt, clean + suffix, settings, maxTokens);
       }
     },
   };
