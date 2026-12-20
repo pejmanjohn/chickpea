@@ -104,7 +104,8 @@ function reportedUsage({ usage: { input, output, cacheRead, cacheWrite } }: Engi
 
 // Flue can start the history and prefix together. Queue the whole step,
 // including erase and taking its report. A failed predecessor ends the pair.
-function summarize(scope: Operation, model: Model<Api>, messages: Message[], signal: AbortSignal, maxTokens: number) {
+function summarize(scope: Operation, model: Model<Api>, messages: Message[], signal: AbortSignal,
+  attempt: ReturnType<NonNullable<EngineTurn['prepareSummary']>>) {
   const stream = createAssistantMessageEventStream();
   const previous = scope.summary;
   scope.summary = stream.result();
@@ -114,18 +115,20 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
     let unspent = true;
     try {
       if (previous && (await previous).stopReason !== 'stop') throw new Error();
+      if (!attempt.turn) throw new Error();
       signal.throwIfAborted();
       if (scope.closed) throw new Error();
       turn.beginStep?.();
       let step;
       try {
         unspent = false;
-        step = await turn.harness.step(messages, signal, undefined, maxTokens);
+        step = await turn.harness.step(messages, signal, undefined, attempt.turn);
       } finally {
         report = turn.takeReport(() => { unspent = true; });
         if (turn.stopped?.()) noteStoppedPrompt();
       }
       if (signal.aborted || turn.stopped?.() || report?.state !== 'final' || step.kind !== 'answer' || !step.text.trim()) throw new Error();
+      attempt.finish('ok');
       stream.push({ type: 'done', reason: 'stop', message: {
         ...message(model), content: [{ type: 'text', text: step.text }], responseId: report.responseId, usage: reportedUsage(report),
       } });
@@ -136,6 +139,7 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
         ...message(model), stopReason: 'error', errorMessage: 'Slack worker failed.',
         ...(report && report.state !== 'unknown' ? { responseId: report.responseId, usage: reportedUsage(report) } : {}),
       };
+      attempt.finish(signal.aborted || turn.stopped?.() ? 'stopped' : !attempt.turn ? 'unmatched' : unspent ? 'refused' : 'failed');
       if (unspent) markUnspentEngineRequest(final);
       stream.push({ type: 'error', reason: 'error', error: final });
     } finally {
@@ -150,8 +154,9 @@ const engineStep: StreamFunction = (model, context, options) => {
   const scope = turns.getStore();
   if (!scope || scope.closed) return refused(model);
   const { turn } = scope;
-  if (purpose === 'compaction' && turn.summaries && options?.maxTokens && options.maxTokens > 0) {
-    return summarize(scope, model, context.messages, options.signal ?? new AbortController().signal, options.maxTokens);
+  if (purpose === 'compaction' && turn.prepareSummary) {
+    return summarize(scope, model, context.messages, options?.signal ?? new AbortController().signal,
+      turn.prepareSummary(context.messages, options?.maxTokens ?? 0));
   }
   if (purpose !== 'reply') return refused(model);
   turn.beginStep?.();

@@ -114,6 +114,8 @@ export function prepareSummaries(input: Message[], boundary: number, route: Hist
   if (split >= start) segment(split, cut, true);
   return {
     oversized,
+    kind: pending.keys().next().value!,
+    get nextKind() { return pending.keys().next().value; },
     get complete() { return !pending.size; },
     take(request: Message[], maxTokens: number) {
       const [system, user] = request;
@@ -126,7 +128,7 @@ export function prepareSummaries(input: Message[], boundary: number, route: Hist
         const suffix = text.slice(raw.length);
         if (sha256HexNode(suffix) !== instructionDigests[key]) continue;
         pending.delete(key);
-        return summaryTurn(systemPrompt, clean + suffix, settings, maxTokens);
+        return { kind: key, turn: summaryTurn(systemPrompt, clean + suffix, settings, maxTokens) };
       }
     },
   };

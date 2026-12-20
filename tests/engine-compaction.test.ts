@@ -18,6 +18,7 @@ import {
 } from '../src/config/model-access.ts';
 import { registeredPiProvider, registerPiProvider } from '../src/config/pi-provider-registry.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
 import { MAX_TURN_LAUNCHES } from '../src/sandbox/native/engine-contract.ts';
 import type { NativeEngineId } from '../src/sandbox/native/engine-config.ts';
 import { engineHost } from '../src/sandbox/native/engine-host.ts';
@@ -51,6 +52,10 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
     tokenSize: { min: 50000, max: 50000 } });
   registerPiProvider(pi.provider);
   const records: ModelRequestRecord[] = [];
+  const logs: unknown[] = [];
+  t.mock.method(console, 'info', (entry: { event?: string }) => {
+    if (entry?.event === 'chickpea.native_engine.summary') logs.push(entry);
+  });
   const events: string[] = [];
   const sent: string[] = [];
   const granted: string[] = [];
@@ -137,6 +142,11 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
           },
         },
       });
+      if (fail === 'unmatched') {
+        const match = turn.prepareSummary!;
+        return withEngineTurn({ ...turn, prepareSummary: (messages, max) => match(messages.slice(1), max) }, next)
+          .finally(() => turn.close());
+      }
       try { return await withEngineTurn(turn, next); }
       finally { await turn.close(); }
     }),
@@ -171,7 +181,12 @@ async function fixture(t: TestContext, engine: NativeEngineId) {
     await ask('Read the page.');
     await ask('Date?' + (split ? '' : 'w'.repeat(33000)));
   }
-  return { ask, fill, events, records, sent, granted, deadlines, model, pi, get reads() { return reads; },
+  function checkLogs(...expected: [number, SummaryKind, string][]) {
+    assert.deepEqual(logs, expected.map(([turn, kind, outcome]) => ({
+      event: 'chickpea.native_engine.summary', turnRef: opaqueTurnRef('turn-' + turn), kind, outcome,
+    })));
+  }
+  return { ask, fill, checkLogs, events, records, sent, granted, deadlines, model, pi, get reads() { return reads; },
     smallWindow(small = true) { workspaceModel = small ? 'local-stub/small' : 'local-stub/ordinary'; },
     get resolved() { return resolved; }, fail(reason: string) { fail = reason; } };
 }
@@ -195,6 +210,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
     if (split) assert.match(f.sent.at(-1)!, /Prefix checkpoint/);
     assert.equal(await f.ask('Follow up', true), 'Orchard on Tuesday.');
     assert.deepEqual(f.events.slice(requests.length * 2), ['reply', 'erase']);
+    if (split) f.checkLogs([3, 'history', 'ok'], [3, 'prefix', 'ok']);
+    else f.checkLogs([3, 'history', 'ok']);
     assert.equal(f.resolved, 2);
     assert.equal(f.reads, 1);
     let ordinary = '';
@@ -217,6 +234,7 @@ test('a second overflow updates the existing summary and keeps the new trigger',
   assert.match(f.sent[2]!, /previous-summary.*Stored .*orchard.*Update the existing/);
   assert.doesNotMatch(f.sent[2]!, /PRIVATE_|Second overflow/);
   assert.match(f.sent[3]!, /Second overflow/);
+  f.checkLogs([3, 'history', 'ok'], [6, 'update', 'ok']);
   assert.equal(f.reads, 2);
 });
 
@@ -228,6 +246,9 @@ for (const fault of ['reject', 'stop', 'cleared', 'changed', 'expired', 'launche
     f.fail(fault);
     await assert.rejects(f.ask('Current question', true));
     assert.deepEqual(f.events, ['summary', 'erase']);
+    if (fault === 'stop') f.checkLogs([3, 'history', 'stopped'], [3, 'prefix', 'stopped']);
+    if (fault === 'reject') f.checkLogs([3, 'history', 'failed'], [3, 'prefix', 'refused']);
+    if (fault === 'expired' || fault === 'launches') f.checkLogs([3, 'history', 'ok'], [3, 'prefix', 'refused']);
     assert.deepEqual(f.records.slice(before).map(row => [row.providerResponseId, row.inputTokens]),
       [['response_1', 101]]);
     let next = '';
@@ -266,6 +287,7 @@ test('a single oversized exchange with no valid cut keeps the omission notice an
   f.pi.setResponses([fauxAssistantMessage('First answer.')]);
   await f.ask('<'.repeat(600_000));
   await trimmedReply(f, 0, 1);
+  f.checkLogs([2, 'history', 'no_cut']);
 });
 
 test('the ordinary route after an engine turn still sends Flue’s original threshold request on the workspace key', async t => {
@@ -303,6 +325,17 @@ for (const [engine, fault] of [['claude-code', 'interrupted'], ['codex', 'interr
   });
 }
 
+test('a changed Flue request fails before any engine spend', async t => {
+  const f = await fixture(t, 'codex');
+  await f.fill(false);
+  f.fail('unmatched');
+  const before = f.records.length;
+  await assert.rejects(f.ask('Current question', true));
+  assert.deepEqual(f.events, []);
+  assert.equal(f.records.length, before);
+  f.checkLogs([3, 'history', 'unmatched']);
+});
+
 test('a teammate cannot start even the summary on the creator grant', async t => {
   const f = await fixture(t, 'codex');
   await f.fill(false);
@@ -311,6 +344,7 @@ test('a teammate cannot start even the summary on the creator grant', async t =>
   await assert.rejects(f.ask('Current question', true));
   assert.deepEqual(f.events, []);
   assert.equal(f.records.length, before);
+  f.checkLogs([3, 'history', 'refused']);
 });
 
 test('a cut whose cleaned text alone exceeds the model window never reaches the engine', async t => {
@@ -319,6 +353,7 @@ test('a cut whose cleaned text alone exceeds the model window never reaches the 
   await f.ask('Large answer.');
   await f.ask('w'.repeat(33_000));
   await trimmedReply(f, 0, 1);
+  f.checkLogs([3, 'history', 'oversized']);
 });
 
 test('an oversized prefix prevents spending on either half of a split cut', async t => {
@@ -327,6 +362,7 @@ test('an oversized prefix prevents spending on either half of a split cut', asyn
   await f.ask('orchard');
   await f.ask('w'.repeat(600_000));
   await trimmedReply(f, 0, 2);
+  f.checkLogs([3, 'prefix', 'oversized']);
 });
 
 test('a retained tail that still overflows after compaction answers without a second cut', async t => {
@@ -335,6 +371,7 @@ test('a retained tail that still overflows after compaction answers without a se
   await f.ask('orchard');
   await f.ask('w'.repeat(600_000));
   await trimmedReply(f, 1, 2);
+  f.checkLogs([3, 'history', 'ok'], [3, 'history', 'still_over']);
 });
 
 test('installed Flue summary instructions match src/agents/engine-compaction.ts', async t => {

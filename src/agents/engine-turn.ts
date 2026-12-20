@@ -91,7 +91,7 @@ export interface EngineTurn {
   beginStep?(): void;
   stopped?(): boolean;
   onPlanLimit?(): Promise<void>;
-  readonly summaries?: true;
+  readonly prepareSummary?: SlackHarnessTurn['prepareSummary'];
   readonly harness: Pick<SlackHarnessTurn, 'step'> & Partial<Pick<SlackHarnessTurn, 'stageUploads'>>;
   /** The Worker's own count of the step's model request, once. */
   takeReport(onUnspent?: () => void): EngineReport | undefined;
@@ -183,7 +183,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     },
   });
   return {
-    summaries: true,
+    prepareSummary: harness.prepareSummary,
     get pictureReceiver() { return harness.pictureReceiver; },
     harness: {
       stageUploads: harness.stageUploads,
