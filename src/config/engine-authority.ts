@@ -2,6 +2,9 @@ import { resolveOccurrence } from '../routines/engine-execution.ts';
 import { isOccurrenceRef, occurrenceRef } from '../sandbox/native/engine-config.ts';
 import { engineBounds } from '../slack/turn-jobs.ts';
 import { isDeepStrictEqual } from 'node:util';
+import type { SlackSubmission } from '../agents/slack-harness.ts';
+import { installationRefusesWork, InstallationNotAdmittedError } from './installation-admission.ts';
+import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { engineAccess, EngineReplyRefused } from '../agents/engine-route.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.ts';
@@ -13,6 +16,23 @@ import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { activeConnectionMembership, connectionActorMatches } from '../connections/runtime.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
 import type { CustomAgentConfig } from './types.ts';
+
+export async function requireEngineAdmission(env: PlatformEnv | undefined): Promise<void> {
+  if (await installationRefusesWork(env)) throw new InstallationNotAdmittedError();
+}
+
+type Authorize = (phase: Parameters<SlackSubmission['authorize']>[0], attaching?: boolean) => Promise<boolean>;
+
+// An attaching Agent can win the race with dispatch. Its start then grants
+// permit one without a separate permit command.
+export function enginePermitAuthority(env: PlatformEnv | undefined, check: Authorize): Authorize {
+  if (!deploymentServesManyInstallations(env)) return check;
+  return async (phase, attaching) => {
+    const allowed = await check(phase);
+    if (allowed && (phase === 'permit' || (attaching && phase === 'start'))) await requireEngineAdmission(env);
+    return allowed;
+  };
+}
 
 export interface EngineAuthorityRequest {
   kind?: 'slack_turn';

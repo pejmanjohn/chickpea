@@ -7,6 +7,7 @@ import {
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
 import { noteStoppedPrompt } from '../observability/prompt.ts';
+import { requireEngineAdmission } from '../config/engine-authority.ts';
 import { currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
@@ -222,6 +223,7 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
     const plan = input?.runtimePlan;
     const route = plan?.runtimeModelRoute;
     if (!plan?.runtimeModel || route?.source !== 'native_engine') return next();
+    await requireEngineAdmission(platformEnv);
     // The render resolves the model at once, so its provider exists before the render does.
     registerNativeEngineModel(route.engine, plan.runtimeModel.slice(route.engine.length + 1));
     const turn = open({

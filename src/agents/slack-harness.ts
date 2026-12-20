@@ -4,6 +4,9 @@ import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil
 import * as v from 'valibot';
 
 import type { SummaryKind } from './engine-compaction.ts';
+import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
+import { enginePermitAuthority } from '../config/engine-authority.ts';
+import type { PlatformEnv } from '../config/state-backend.ts';
 import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope, type CurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
@@ -59,6 +62,7 @@ export interface SlackHarnessLink {
 type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix' | 'refresh';
 
 export interface SlackSubmission {
+  env?: PlatformEnv | undefined;
   settings?: Pick<Extract<Command, { kind: 'start' }>['turn'], 'effort' | 'maxOutputTokens'>;
   prompt?(messages: Message[]): ReturnType<typeof slackHarnessPrompt>;
   shadow?: unknown;
@@ -288,7 +292,11 @@ export class SlackHarnessTurn {
   private lastTextEnd?: number;
   private readonly calls = new Set<string>();
 
-  constructor(private readonly submission: SlackSubmission) {}
+  private readonly authority: ReturnType<typeof enginePermitAuthority>;
+
+  constructor(private readonly submission: SlackSubmission) {
+    this.authority = enginePermitAuthority(submission.env, phase => submission.authorize(phase));
+  }
 
   readonly stageUploads = (job: string, intake: UploadIntake) => {
     if (job === this.submission.turnJobId && !this.session) this.intake = intake;
@@ -301,9 +309,20 @@ export class SlackHarnessTurn {
 
   private async authorize(session: Session, signal: AbortSignal, phase: Authorization) {
     this.check(session, signal);
-    const allowed = await bounded(this.submission.authorize(phase), session.link.job.expiresAt, signal);
+    const allowed = await bounded(this.authority(phase, session.link.attaching), session.link.job.expiresAt, signal);
     this.check(session, signal);
     if (!allowed) throw new Error('Slack turn access ended.');
+  }
+
+  private async permit(session: Session, signal: AbortSignal, seq: number) {
+    try {
+      await this.authorize(session, signal, 'permit');
+    } catch (error) {
+      // Before permit one there is no daemon session to stop or erase.
+      // Release the reservation directly. Stop would leave a cold boot waiting for its alarm.
+      if (seq === 1 && error instanceof InstallationNotAdmittedError) delete this.session;
+      throw error;
+    }
   }
 
   private async start(messages: Message[], signal: AbortSignal): Promise<StepCommand> {
@@ -629,11 +648,11 @@ export class SlackHarnessTurn {
       sent = latest;
     };
     for (;;) {
-      if (command.kind !== 'poll' && command.kind !== 'start') await this.authorize(session, signal, command.kind);
+      if (command.kind === 'permit') await this.permit(session, signal, command.seq);
+      else if (command.kind === 'start' && session.link.firstPermit && !session.link.attaching) {
+        await this.permit(session, signal, 1);
+      } else if (command.kind === 'result') await this.authorize(session, signal, 'result');
       else this.check(session, signal);
-      if (command.kind === 'start' && session.link.firstPermit && !session.link.attaching) {
-        await this.authorize(session, signal, 'permit');
-      }
       const response = send(session.link, command, signal);
       if (steering && command.kind === 'permit' && command.followUp && session.sentFollowUp) {
         steering.reason = 'not_claimed';

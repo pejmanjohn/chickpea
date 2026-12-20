@@ -137,7 +137,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   let stopped = false;
   const onStop = () => { stopped = true; };
   const harness = new SlackHarnessTurn({
-    turnJobId, settings: engineSettings(plan, engine, input.env),
+    env: input.env, turnJobId, settings: engineSettings(plan, engine, input.env),
     compaction: { model: plan.model, harness: engine },
     history: !input.early && !!input.shadow && typeof input.shadow === 'object' &&
       'reason' in input.shadow && input.shadow.reason === 'thread_history',

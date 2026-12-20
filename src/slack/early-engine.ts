@@ -97,6 +97,8 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   const { turnJobId, instanceId, submissionId, shadow } = staged;
   if (!shadow || !submissionId || !plan.actorMembershipId) { await stage(); return; }
   const { env, firstStart, state } = input;
+  const hosted = deploymentServesManyInstallations(env);
+  if (hosted && firstStart && body && fresh) await (await import('../config/engine-authority.ts')).requireEngineAdmission(env);
   const { turn, hostId, engine, job } = identity(plan, turnJobId, instanceId, submissionId);
   const link = () => connectEngine(env, hostId);
   const build = cloudflareWorkerVersionId(env);
@@ -146,7 +148,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   // An older state has no transient bounds, even when its RPC proxy
   // synthesizes callable properties for methods that do not exist.
   const reason = await chooseFirstStart(firstStart, plan, shadow.reason,
-    !!env && !deploymentServesManyInstallations(env), fresh, probe, bounds ? build : undefined, candidate);
+    !!env && !hosted, fresh, probe, bounds ? build : undefined, candidate);
   const early = staged.early;
   if (!early || !input.pendingStart || !body) {
     console.info({ ...mark, reason });
@@ -164,6 +166,8 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     console.info({ ...mark, reason, authorityStartAt, authorityEndAt });
     return;
   }
+  // Staging can outlive the runner's cached answer. This claim can spend before Flue accepts.
+  if (hosted) await (await import('../config/engine-authority.ts')).requireEngineAdmission(env);
   const timer = setTimeout(() => void releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, 'unattached'),
     Math.max(0, early.attachBy + CLOCK_MARGIN_MS - Date.now()));
   input.pendingStart.finish = () => clearTimeout(timer);

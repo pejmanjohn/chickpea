@@ -8,6 +8,7 @@ import type { EngineTurn } from '../agents/engine-turn.ts';
 import { assertRuntimePlanInstallation } from '../agents/runtime-plan.ts';
 import { parseRoutineExecutionInitialData, type RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { SlackHarnessTurn } from '../agents/slack-harness.ts';
+import { requireEngineAdmission } from '../config/engine-authority.ts';
 import { assertInstallationOwnership } from '../config/installation-scope.ts';
 import { ModelAccessError } from '../config/model-access.ts';
 import { getConfigStore, type PlatformEnv } from '../config/state-backend.ts';
@@ -69,6 +70,7 @@ function scheduledPrompt(signal: Signal, repair: Signal, messages: Message[]) {
 }
 
 export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string, submissionId: string) {
+  await requireEngineAdmission(env);
   const stub = tagStateStub(env);
   const lookup = await lookupOccurrenceExecution(stub, instanceId, submissionId, true);
   if (!lookup?.envelope) return refuse();
@@ -94,7 +96,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   let verified = false;
   let terminal: Promise<void> | undefined;
   const harness = new SlackHarnessTurn({
-    turnJobId, settings: engineSettings(plan, target.engine, env), tools: 'mounted', reserved: spec.reserved,
+    env, turnJobId, settings: engineSettings(plan, target.engine, env), tools: 'mounted', reserved: spec.reserved,
     exportOnlyRepair: 'schedule',
     prompt: messages => verified ? scheduledPrompt(message, repair, messages) : refuse(),
     cleanup: {
