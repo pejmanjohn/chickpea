@@ -565,9 +565,10 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       if (decision.kind === 'deny') return denied('denied_request', decision.reason);
       if (decision.kind === 'models') return decision;
       return { model: decision.model, async send(env, deps, member) {
+        checkCodexWindow(env, request.signal, member);
         const credential = await codexCredential(env, member);
         const rebuilt = decision.rebuild(credential);
-        beforeCodexFetch(env, rebuilt, member);
+        checkCodexWindow(env, rebuilt.signal, member);
         return deps.fetch(rebuilt);
       } };
     },
@@ -597,10 +598,10 @@ async function codexCredential(env: OutboundEnv, member?: Arrival['member']) {
   return credential;
 }
 
-function beforeCodexFetch(env: OutboundEnv, request: Request, member?: Arrival['member']) {
+function checkCodexWindow(env: OutboundEnv, signal: AbortSignal, member?: Arrival['member']) {
   const now = Date.now();
   if (member && 'expiresAt' in member && now >= member.expiresAt) throw new ExpiredCodexCredential();
-  if (request.signal.aborted || now >= engineUntil(env.CHICKPEA_ENGINE_UNTIL) ||
+  if (signal.aborted || now >= engineUntil(env.CHICKPEA_ENGINE_UNTIL) ||
       member && (now < member.authorizedAt - 1000 || now >= member.authorizedAt + 15000)) throw new Error('Grant ended.');
 }
 
@@ -618,7 +619,7 @@ async function codexModels(
 ): Promise<Outcome> {
   const credential = await codexCredential(env, member);
   const rebuilt = decision.rebuild(credential);
-  beforeCodexFetch(env, rebuilt, member);
+  checkCodexWindow(env, rebuilt.signal, member);
   const upstream = await deps.fetch(rebuilt);
   if (upstream.status !== 200) {
     // The CLI can stop after this read without ever making a model request.
@@ -693,8 +694,10 @@ async function answer(
       try { await stub.engineEgress(call); }
       catch { await env.ENGINE.get(id).engineEgress(call).catch(() => {}); }
     };
-    try { return await codexModels(checked, env, deps, reserved, reject); }
-    catch (error) {
+    try {
+      checkCodexWindow(env, request.signal, reserved.member);
+      return await codexModels(checked, env, deps, reserved, reject);
+    } catch (error) {
       if (error instanceof ExpiredCodexCredential) await reject();
       throw error;
     }

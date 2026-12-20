@@ -486,3 +486,31 @@ test('operator list refusal has no member receipt or key read', async t => {
   assert.equal(r.grant()?.spent, 0);
   assert.ok(!r.grant()?.listRejected && !r.grant()?.report);
 });
+
+for (const list of [true, false]) test('credit that ages out during storage sync never opens, list = ' + list, async t => {
+  const r = await runtime(t);
+  await r.launch();
+  const sync = r.storage.sync.bind(r.storage);
+  let delayed = false;
+  r.storage.sync = async () => {
+    await sync();
+    if (!delayed) {
+      delayed = true;
+      t.mock.method(Date, 'now', () => r.member.authorizedAt + 15_000);
+    }
+  };
+  assert.notEqual(await r.request(list), 200);
+  assert.equal(r.grant()?.spent, list ? 0 : 1);
+  assert.equal(r.seen.opens, 0);
+  assert.deepEqual(r.seen.sends, []);
+});
+
+test('eviction cannot turn a reserved catalog into another upstream read', async t => {
+  const r = await runtime(t);
+  await r.launch();
+  assert.equal(await r.request(true), 200);
+  r.restart();
+  assert.equal(await r.request(true), 404);
+  assert.equal(await r.request(), 520);
+  assert.deepEqual(r.seen.sends, ['GET']);
+});

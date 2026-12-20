@@ -541,7 +541,8 @@ export class EngineState {
         if (slot.phase !== 'active' || !container.running || !this.valid(slot)) return deny;
         // Codex refreshes the catalog during tools. Even after eviction the
         // durable grant can identify a local read, never authorize a forward.
-        if (call.op === 'check' && slot.grant.catalog && !hasModelPermit(slot.grant)) {
+        if (call.op === 'check' && slot.grant.catalog &&
+            (!hasModelPermit(slot.grant) || slot.grant.modelsRead && this.verified !== slot.epoch)) {
           return authorizeEgress(slot.grant, call).allow ? local : deny;
         }
         if (call.op !== 'report' && this.verified !== slot.epoch) return deny;
