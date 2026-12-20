@@ -30,11 +30,12 @@ const day = 86_400_000;
 
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const commands = ['deploy', 'park', 'delete', 'remove-member-slot', 'remove-main-secret'];
-const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-member-slot | remove-main-secret [--secret NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH]
+const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | member-census | park | delete | remove-member-slot | remove-main-secret [--secret NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH]
 Deploy: npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine --secrets-file PATH
 The dummy file contains only {"NATIVE_ENGINE_CLAUDE_TOKEN":"disabled-parked-native-engine"}.
 For member funding supply one dedicated slot through CHICKPEA_DEPLOY_SECRETS_FILE and use the dummy file.
 For operator funding omit the member slot and enable CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED=on on both deploy commands.
+Use member-census on unbound main to check for rows and an installed member slot without changing either.
 For remove-member-slot, disconnect all members, park, then deploy unbound main without the member file or funding switch.
 For remove-main-secret, first deploy main from this branch without the engine flag to stamp its current claim.
 Teardown: park, deploy main from this branch without CHICKPEA_DEPLOY_NATIVE_ENGINE or CHICKPEA_NATIVE_ENGINES,
@@ -376,12 +377,13 @@ export async function nativeEngineCommand(args, {
   if (command === '--help' && args.length === 1) return print(usage);
   const deploy = command === 'deploy';
   const plan = command === 'plan';
+  const census = command === 'member-census';
   const cleanup = command === 'remove-member-slot';
   const remove = cleanup || command === 'remove-main-secret';
   const explicitRemoval = !cleanup && remove && args.length === 3 && flag === '--secret' && [secret, codexSecret].includes(file);
   let removal = explicitRemoval ? file : secret;
   const mutating = commands.includes(command);
-  requireState((mutating || plan || command === 'verify')
+  requireState((mutating || plan || census || command === 'verify')
     && (deploy ? args.length === 3 && flag === '--secrets-file' : args.length === 1 || explicitRemoval), usage);
   assertEngineInputs(env);
   const target = env.CHICKPEA_DEPLOY_TARGET;
@@ -558,7 +560,11 @@ export async function nativeEngineCommand(args, {
         requireState(routes.length === 1 && routes[0].type === 'plain_text' && routes[0].text === report.vars.CHICKPEA_NATIVE_ENGINES,
           'Main and companion CHICKPEA_NATIVE_ENGINES differ.');
         checkMode(servingSlot, operatorPaysIfUnconnected);
-        if (!operatorPaysIfUnconnected) requireState(sentinel[secret] === true, 'Operator credential must be disabled.');
+      }
+      if (report.credentialRing || (bound && report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && !operatorPaysIfUnconnected)) {
+        requireState(sentinel[secret] !== 'unknown',
+          'No local sentinel receipt matches this version. Run verify on the deploying machine with its private evidence directory.');
+        requireState(sentinel[secret] === true, 'Operator credential must be disabled.');
       }
       return;
     }
@@ -566,22 +572,27 @@ export async function nativeEngineCommand(args, {
     if (deploy && (values[secret] !== parked || supplied) && leftover) {
       throw new CompanionError(secret + ' remains on main. Run native-engine-deploy.mjs remove-main-secret before deploying a real token.');
     }
+    if (cleanup || census) {
+      const slots = main.filter(item => memberSlot.test(item.name));
+      requireState(!main.some(item => ['ENGINE', memberSelector, operatorSwitch].includes(item.name)),
+        'Deploy unbound main before checking the member census.');
+      requireState(census || slots.length === 1 && slots[0].type === 'secret_text',
+        'Deploy unbound main with exactly one dedicated member slot before cleanup.');
+      const { token, url } = resolveLaneAuthorityCredentials(target, { env });
+      requireState(token && url && new URL(url).protocol === 'https:', 'Missing lane authority for member cleanup.');
+      redactions.push(token);
+      const check = await fetchImpl(url, { headers: { Authorization: 'Bearer ' + token, 'X-Chickpea-Member-Cleanup': '1' },
+        redirect: 'error', signal: AbortSignal.timeout(20_000) });
+      const proof = check.ok && await check.json();
+      requireState(proof?.version === registration.servingVersion && proof.target === target && typeof proof.empty === 'boolean',
+        'Member census must match the unbound main version.');
+      if (census) return print({ empty: proof.empty, memberSlot: slots.length > 0 });
+      requireState(proof.empty, 'Member slot removal requires an empty credential census on the unbound main version.');
+      removal = slots[0].name;
+      redactions.push(removal);
+    }
     if (remove) {
-      if (cleanup) {
-        const slots = main.filter(item => memberSlot.test(item.name));
-        requireState(!main.some(item => ['ENGINE', memberSelector, operatorSwitch].includes(item.name)) && slots.length === 1 &&
-          slots[0].type === 'secret_text', 'Deploy unbound main with exactly one dedicated member slot before cleanup.');
-        removal = slots[0].name;
-        redactions.push(removal);
-        const { token, url } = resolveLaneAuthorityCredentials(target, { env });
-        requireState(token && url && new URL(url).protocol === 'https:', 'Missing lane authority for member cleanup.');
-        redactions.push(token);
-        const check = await fetchImpl(url, { headers: { Authorization: 'Bearer ' + token, 'X-Chickpea-Member-Cleanup': '1' },
-          redirect: 'error', signal: AbortSignal.timeout(20_000) });
-        const proof = check.ok && await check.json();
-        requireState(proof?.version === registration.servingVersion && proof.target === target && proof.empty === true,
-          'Member slot removal requires an empty credential census on the unbound main version.');
-      } else if (!mainWorkerSecrets[removal]) return print({ mainWorkerSecrets });
+      if (!cleanup && !mainWorkerSecrets[removal]) return print({ mainWorkerSecrets });
       requireState(main.filter(item => item.name === removal).length === 1 && main.some(item => item.name === removal && item.type === 'secret_text'),
         'Only the exact ' + (cleanup ? 'member slot' : removal) + ' secret_text binding can be removed.');
       mainMutation = await beginMain(target, registration, worktree);

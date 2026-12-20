@@ -130,7 +130,22 @@ test('cleanup confirms an empty census only for unbound main under live QA autho
   assert.deepEqual(await (await check()).json(), { target: env.CHICKPEA_ENV_TARGET, version: VERSION, empty: true });
   rows.push({ credentialClass: 'engine_subscription', keyId: 'other' });
   assert.equal((await (await check()).json() as { empty: boolean }).empty, false);
-  env.ENGINE = {};
-  assert.equal((await check()).status, 503);
+  for (const binding of ['ENGINE', 'CHICKPEA_ENGINE_MEMBER_KEY_ID', 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED']) {
+    env[binding] = 'configured';
+    assert.equal((await check()).status, 503);
+    delete env[binding];
+  }
   assert.equal(calls.length, 0);
+});
+
+for (const other of [false, true]) test('cleanup refuses a dedicated slot used by ' + (other ? 'another class' : 'the ordinary selector'), async () => {
+  const { env, input } = fixture();
+  const rows = other ? [{ credentialClass: 'model', keyId: 'engine_fixture', count: 1 }] : [];
+  Object.assign(env, { CHICKPEA_ENV_CLAIM_NONCE: 'fixture',
+    CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: Buffer.alloc(32, 7).toString('base64url'),
+    TAG_STATE: { getByName: () => ({ async encryptedCredentialCensus() { return { ok: true, value: rows }; } }) } });
+  if (!other) env.CHICKPEA_CREDENTIAL_KEY_CURRENT_ID = 'engine_fixture';
+  const response = await environmentAuthorityResponse({ ...input, memberCleanup: true });
+  if (other) assert.equal((await response.json() as { empty: boolean }).empty, false);
+  else assert.equal(response.status, 503);
 });

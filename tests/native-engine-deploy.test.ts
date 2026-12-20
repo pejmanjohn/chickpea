@@ -69,7 +69,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
-    keepRing: false, wrongRing: false, censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
+    keepRing: false, wrongRing: false, censusVersion: '', censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
@@ -235,7 +235,7 @@ function harness(t: TestContext) {
     },
     async fetchImpl(url: string, init: RequestInit) {
       if (url === 'https://example.invalid/census') {
-        return Response.json({ version: state.version, target: registration.target, empty: state.censusEmpty });
+        return Response.json({ version: state.censusVersion || state.version, target: registration.target, empty: state.censusEmpty });
       }
       const base = 'https://api.cloudflare.com/client/v4/accounts/' + account;
       assert.ok(url.startsWith(base + '/'));
@@ -1104,14 +1104,40 @@ test('upload failure redacts even a transformed representation of the slot', asy
     !error.message.includes(h.state.stderr) && !error.message.includes(h.slot) && error.message.includes('before[redacted]after'));
 });
 
-test('member cleanup requires an unbound main and an empty census, then reads back removal', async t => {
+function cleanupFixture(t: TestContext) {
   const h = harness(t);
   delete h.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
   const prefix = 'CHICKPEA_ENV_' + h.registration.target.toUpperCase() + '_LIVE_AUTHORITY';
   h.env[prefix + '_URL'] = 'https://example.invalid/census';
   h.env[prefix + '_READ_TOKEN'] = 'fabricated';
   h.state.mainKey = 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE';
-  h.state.leftover = h.state.bound = true;
+  h.state.leftover = true;
+  return h;
+}
+
+test('cleanup refuses an empty census from a different serving version', async t => {
+  const h = cleanupFixture(t);
+  h.state.censusVersion = 'superseded';
+  await assert.rejects(h.run('remove-member-slot'), /census/);
+  assert.equal(h.mutations.length, 0);
+  assert.ok(h.state.leftover);
+});
+
+test('member census reports emptiness and slot presence without changing the installation', async t => {
+  const h = cleanupFixture(t);
+  await h.run('member-census');
+  assert.deepEqual(h.output.at(-1), { empty: true, memberSlot: true });
+  h.state.leftover = h.state.censusEmpty = false;
+  await h.run('member-census');
+  assert.deepEqual(h.output.at(-1), { empty: false, memberSlot: false });
+  h.state.censusVersion = 'stale';
+  await assert.rejects(h.run('member-census'), /census/);
+  assert.equal(h.mutations.length, 0);
+});
+
+test('member cleanup requires an unbound main and an empty census, then reads back removal', async t => {
+  const h = cleanupFixture(t);
+  h.state.bound = true;
   await assert.rejects(h.run('remove-member-slot'), /unbound main/);
   h.state.bound = false;
   h.state.censusEmpty = false;
@@ -1147,4 +1173,22 @@ test('operator plan and verify report consent only when enabled and no member sl
     assert.equal(result.operatorPaysIfUnconnected, true);
     assert.equal(result.credentialRing, false);
   }
+});
+
+test('member verify needs the local sentinel receipt for the serving companion', async t => {
+  const h = memberMode(t);
+  await h.run('deploy');
+  rmSync(join(h.directory, 'native-engine-secret-status.json'));
+  await assert.rejects(h.run('verify'), /local.*receipt.*deploying machine/i);
+  h.state.bound = true;
+  h.state.mainMember = 'engine_fixture';
+  await assert.rejects(h.run('verify'), /local.*receipt.*deploying machine/i);
+});
+
+test('deploy redacts the dedicated selector and binding name from Wrangler errors', async t => {
+  const h = memberMode(t);
+  h.state.failUpload = true;
+  h.state.stderr = 'first engine_fixture second CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE';
+  await assert.rejects(h.run('deploy'), (error: Error) => !/engine_fixture/i.test(error.message) &&
+    error.message.includes('first [redacted] second [redacted]'));
 });
