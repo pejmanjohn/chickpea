@@ -1478,3 +1478,21 @@ test('a cleanup rerun cannot reconcile an intent that changed during the census'
   assert.ok(!h.events.includes('reconcile'));
   assert.equal(h.mutations.length, 1);
 });
+
+async function timedOutRemoval(t: TestContext) {
+  const h = cleanupFixture(t);
+  h.state.pendingIntent = true;
+  h.state.authorityLag = Infinity;
+  h.env.CHICKPEA_DEPLOY_READINESS_TIMEOUT_MS = '1000';
+  await assert.rejects(h.run('remove-member-slot'), /already removed/);
+  h.state.authorityLag = 0;
+  return h;
+}
+
+test('a member slot that reappears during recovery cannot trigger a second DELETE', async t => {
+  const h = await timedOutRemoval(t);
+  h.state.leftover = true;
+  await assert.rejects(h.run('remove-member-slot'), /reappeared.*second deletion/);
+  assert.equal(h.mutations.length, 1);
+  assert.ok(!h.events.includes('reconcile'));
+});
