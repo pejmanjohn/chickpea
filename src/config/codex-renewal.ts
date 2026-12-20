@@ -125,7 +125,7 @@ async function rotate(stores: TagStateStores, env: PlatformEnv, decide: Check, w
     if (!('outcome' in result)) {
       const { access, refresh, revision: next, expiresAt } = result;
       if (access) {
-        control.active = { generation, revision: next, expiresAt, lastAttempt: active.lastAttempt,
+        control.active = { generation, revision: next, expiresAt, lastAttempt: deadline - limit,
           accessProof: digest(expiresAt, access.nonce, access.ciphertext) };
         replaceCodexPair(settings, owner, revision, control.active, access, refresh);
       } else {
