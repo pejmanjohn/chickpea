@@ -74,9 +74,14 @@ async function fixture(t: TestContext, defaultGate = false) {
     [workerCredentialKeySlot(slot.currentKeyId)]: slot.keys[slot.currentKeyId],
     TAG_STATE: { getByName: () => ({ async codexConnection(input: CodexRequest) {
       const { codexConnection } = await import('../src/config/codex-connection.ts');
-      const value = codexConnection(db, stores, env, input);
-      rpc.push(JSON.stringify([input, value]));
-      return { ok: true, value };
+      let result;
+      try {
+        result = { ok: true, value: codexConnection(db, stores, env, input) };
+      } catch {
+        result = { ok: false, error: { code: 'internal', message: 'state failure' } };
+      }
+      rpc.push(JSON.stringify([input, result]));
+      return result;
     } }) },
   };
   const fake = {
@@ -487,6 +492,7 @@ test('a failed second write rolls back the first, including replacement', async 
     await finish(a, 503);
     db.exec('DROP TRIGGER fail_refresh');
     assert.deepEqual([row(), row('codex-refresh')], before);
+    assert.equal(row('codex-pending'), undefined);
     assert.deepEqual(await request('GET', 200), current);
   }
 });
@@ -631,7 +637,7 @@ test('a failed control write rolls back both seals, including an ignored SQLite 
   db.exec(`CREATE TRIGGER ignore_active BEFORE UPDATE ON app_settings
     WHEN NEW.key = '${stateKey}' AND instr(NEW.value, '"active"') > 0 BEGIN SELECT RAISE(IGNORE); END`);
   await finish(a, 503);
-  assert.ok(!row() && !row('codex-refresh'));
+  assert.ok(!row() && !row('codex-refresh') && !row('codex-pending'));
   assert.deepEqual(await request('GET', 200), empty);
 });
 

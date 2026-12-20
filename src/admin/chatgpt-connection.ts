@@ -153,7 +153,9 @@ export async function chatgptConnection(c: Context, principal: AuthPrincipal | u
       const common = { accountId, expiresAt: String(expiresAt) };
       const access = await encryptSlackSecretEnvelope(ring, context(installationId, 'codex', generation, revision), { accessToken, ...common });
       const refresh = await encryptSlackSecretEnvelope(ring, context(installationId, 'codex-refresh', generation, revision), { refreshToken, ...common });
-      return respond(await execute(env, { kind: 'commit', actor, checked, active: { generation, revision, expiresAt }, access, refresh }));
+      const result = await execute(env, { kind: 'commit', actor, checked, active: { generation, revision, expiresAt }, access, refresh });
+      if (!('status' in result)) await cancel();
+      return respond(result);
     } catch (error) {
       const cleared = await cancel();
       if ('error' in cleared && cleared.error === 'authorization_expired') return respond(cleared);
