@@ -1222,6 +1222,90 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             }
           });
         }
+        async function creatorFold(engine: 'codex' | 'claude-code') {
+          const codex = engine === 'codex';
+          const seen = standIn.seen;
+          await t.test(engine + ' joins only the creator at the tool boundary and leaves undelivered input queued', async () => {
+            for (const path of ['accepted', 'old daemon', 'refused', 'stop']) {
+              const start = seen.spends;
+              const launches = seen.launches.length;
+              const piStart = pi.requests.length;
+              const memberText = 'Also check the depot for my parcel.';
+              const creatorText = 'Use the south depot instead.';
+              const late: Promise<void>[] = [];
+              let event: Record<string, unknown> | undefined;
+              seen.oldDaemon = path === 'old daemon';
+              orders.answers.push('warehouse receipt');
+              try {
+                const turn = await say({
+                  user: OWNER, text: 'Look up my parcel.', mode: path === 'refused' ? 'refuse-steer' : codex ? 'tool' : 'answer',
+                  async during(root) {
+                    orders.during = async () => {
+                      const member = {
+                        type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER, ts: timestamp(),
+                        thread_ts: root, text: memberText,
+                      };
+                      await deliver(member);
+                      await deliver(member, 'again');
+                      assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${member.ts}`), undefined);
+                      const ts = timestamp();
+                      event = { ...member, ts, user: OWNER, text: creatorText };
+                      seen.mode = 'plain-text';
+                      late.push(deliver(event));
+                      const until = Date.now() + 5_000;
+                      while (!lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${ts}`)) {
+                        assert.ok(Date.now() < until, 'the creator message entered the queue');
+                        await new Promise(resolve => setTimeout(resolve, 10));
+                      }
+                      late.push(deliver(event, 'again'));
+                      if (path === 'stop') await deliver({ ...member, ts: timestamp(), text: 'stop' });
+                    };
+                  },
+                });
+                assert.ok(event);
+                await Promise.all(late);
+                const until = Date.now() + 10_000;
+                while ((await pendingTurns()).length > 0) {
+                  assert.ok(Date.now() < until, 'the thread drained');
+                  await new Promise(resolve => setTimeout(resolve, 20));
+                }
+                await deliver(event);
+                const first = turn.launches[0]!;
+                const frames = codex ? first.frames() : [];
+                const sent = codex ? frames.filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text) : [];
+                const accepted = path === 'accepted';
+                assert.equal(first.grantLaunches, 1);
+                assert.equal(turn.shadows[0]?.match.signals, true);
+                const stopped = path === 'stop';
+                const waiting = !accepted && !stopped;
+                assert.equal(sent.length, path === 'old daemon' || stopped ? 0 : 1, path);
+                if (sent.length) {
+                  assert.ok(sent[0]!.includes(creatorText));
+                  assert.ok(!sent[0]!.includes(memberText));
+                  assert.ok(!frames.find(f => f.method === 'turn/start')!.params.input[0]!.text.includes(creatorText));
+                  assert.match(JSON.stringify(frames), /warehouse receipt/);
+                }
+                assert.equal(seen.launches.length - launches, waiting ? 2 : 1, path);
+                assert.equal(seen.spends - start, stopped ? 1 : waiting ? 3 : 2, path);
+                assert.equal(pi.requests.length, piStart);
+                assert.deepEqual(turn.reads, [MCP_TOOLS.read]);
+                const replies = lane.slack.finals().filter(f => f.index >= turn.mark);
+                assert.equal(replies.length, waiting ? 2 : 1, path);
+                if (stopped) assert.equal(replies[0]!.text,
+                  `Stopped by <@${MEMBER}>.\n\n1 message was not read and can be sent again.`);
+                if (waiting) {
+                  const next = seen.launches.at(-1)!;
+                  const text = codex ? JSON.stringify(next.frames()) : next.report().stdin;
+                  assert.ok(text.includes(creatorText) && !text.includes(memberText));
+                }
+                assert.equal(standIn.grant(), undefined);
+              } finally {
+                orders.during = undefined;
+                seen.oldDaemon = false;
+              }
+            }
+          });
+        }
         await memberControls('claude-code');
 
         await t.test('a teammate\'s message during the owner\'s native turn stays silent and starts no engine', async () => {
@@ -1639,6 +1723,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           });
         }
         await memberControls('codex');
+        await creatorFold('codex');
         await t.test('Codex teammate is silent', async () => {
           const turn = await say({ user: MEMBER, text: 'Check order 43.' });
           assert.deepEqual([turn.launches, turn.finals], [[], []]);

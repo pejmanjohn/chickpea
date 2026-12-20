@@ -108,6 +108,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
         return finish(/reference=([a-f0-9-]+)/.exec(outputs.reverse().join('\n'))?.[1] ?? 'UNKNOWN');
       }
       case 'slack-page':
+      case 'slack-refuse-steer':
       case 'slack-tool': {
         const call = tool(0, slackRead);
         call.params.arguments = { order: '43' };
@@ -158,6 +159,13 @@ createInterface({ input: process.stdin }).on('line', async line => {
       case 'hang': setInterval(() => {}, 1000); return;
       default: return finish();
     }
+  } else if (method === 'turn/steer') {
+    assert.equal(params.threadId, 'thread');
+    assert.equal(params.expectedTurnId, 'turn');
+    assert.equal(params.input.length, 1);
+    assert.equal(params.input[0].type, 'text');
+    send(mode === 'slack-refuse-steer' ? { id, error: { code: -32600, message: 'no active turn to steer' } }
+      : { id, result: { turnId: 'turn' } });
   } else if (method === 'turn/interrupt') {
     if (mode !== 'hang') send({ id, result: {} });
   } else if (method === 'thread/inject_items') {

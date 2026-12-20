@@ -198,7 +198,9 @@ function createHost(
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };
       opened.push(job.submissionId);
       let maxImageBytes = 0;
+      let followUp = false;
       return {
+        get followUp() { return followUp; },
         get media() { return maxImageBytes > 0; },
         get maxImageBytes() { return maxImageBytes; },
         job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[selected(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
@@ -207,6 +209,8 @@ function createHost(
         },
         async exchange(request, terminal = false) {
           const { command } = request;
+          if ('followUp' in command && (!followUp || command.kind !== 'permit' || command.seq === 1 ||
+              request.job.submissionId !== job.submissionId || !is(engineLinkRequest, request))) throw new EngineLinkRefused('no_grant');
           if ('images' in command && (command.kind !== 'result' || !maxImageBytes ||
               request.job.submissionId !== job.submissionId || !is(engineLinkRequest, request))) {
             throw new EngineLinkRefused('no_grant');
@@ -244,6 +248,7 @@ function createHost(
             throw new EngineLinkRefused(result.reason);
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
+          followUp = !firstJobId && result.followUp === true;
           if (command.kind === 'start' && result.media === true) {
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);

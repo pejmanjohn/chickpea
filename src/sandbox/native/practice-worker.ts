@@ -30,11 +30,11 @@ const projection = v.strictObject({
   maxOutputTokens: v.exactOptional(v.pipe(positive, v.maxValue(ENGINE_MAX_OUTPUT_TOKENS))),
   exactReadHistory: v.exactOptional(v.literal(true)), history: v.exactOptional(threadHistory), reads,
 });
+const permit = v.strictObject({ kind: v.literal('permit'), seq: positive, streamAnswer: v.exactOptional(v.literal(true)) });
 const commands = [
   v.strictObject({ kind: v.literal('start'), turn: projection, streamAnswer: v.exactOptional(v.literal(true)) }),
   v.strictObject({ kind: v.literal('attach') }),
   v.strictObject({ kind: v.literal('poll') }),
-  v.strictObject({ kind: v.literal('permit'), seq: positive, streamAnswer: v.exactOptional(v.literal(true)) }),
   v.strictObject({ kind: v.literal('stop') }),
   v.strictObject({ kind: v.literal('erase') }),
 ] as const;
@@ -44,7 +44,7 @@ const result = v.strictObject({
   /** The turn's tool list from this result on. */
   reads: v.exactOptional(reads),
 });
-export const linkRequest = v.strictObject({ job: identity, command: v.variant('kind', [...commands, result]) });
+export const linkRequest = v.strictObject({ job: identity, command: v.variant('kind', [...commands, permit, result]) });
 
 export const ENGINE_CALL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 export const ENGINE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
@@ -84,12 +84,13 @@ export const engineImage = v.pipe(v.strictObject({
     case 'image/webp': return data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP';
   }
 }));
+const enginePermit = v.strictObject({ ...permit.entries, followUp: v.exactOptional(name) });
 const engineResult = v.pipe(v.strictObject({
   ...result.entries, output: v.pipe(v.string(), v.maxLength(MAX_ENGINE_RESULT_LENGTH)),
   images: v.exactOptional(v.pipe(v.array(engineImage), v.minLength(1), v.maxLength(MAX_ENGINE_RESULT_IMAGES))),
 }), v.check(command => !(command.images && command.error)));
 export const engineLinkRequest = v.pipe(v.strictObject({
-  job: identity, command: v.variant('kind', [...commands, engineResult]),
+  job: identity, command: v.variant('kind', [...commands, enginePermit, engineResult]),
 }), v.check(({ job, command }) => command.kind !== 'result' || !command.images || job.harness === 'claude-code' || job.harness === 'codex'));
 
 export type EngineImage = v.InferOutput<typeof engineImage>;
@@ -102,10 +103,10 @@ const progress = v.variant('kind', [
   })) }),
   v.strictObject({ kind: v.literal('model'), seq: positive }),
   v.strictObject({
-    kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()),
+    kind: v.literal('read'), seq: positive, received: v.exactOptional(positive), name, args: v.record(v.string(), v.unknown()),
     callId: v.exactOptional(v.pipe(v.string(), v.regex(ENGINE_CALL_ID))),
   }),
-  v.strictObject({ kind: v.literal('answer'), text: v.pipe(name, v.maxLength(MAX_ENGINE_ANSWER_LENGTH)) }),
+  v.strictObject({ kind: v.literal('answer'), received: v.exactOptional(positive), text: v.pipe(name, v.maxLength(MAX_ENGINE_ANSWER_LENGTH)) }),
   v.strictObject({ kind: v.literal('stopping') }),
   v.strictObject({ kind: v.literal('stopped') }),
   v.strictObject({ kind: v.literal('erased') }),
@@ -135,10 +136,12 @@ export class ToolFailure extends Error {
   }
 }
 
+export type RequestPermit = (steer?: (text: string, received: () => void) => Promise<void>) => Promise<number>;
+
 export interface WorkerExecution {
   verifyParked?(): Promise<number>;
   disposed?(): boolean;
-  execute(turn: PrivateTurn, requestPermit: () => Promise<number>): Promise<string>;
+  execute(turn: PrivateTurn, requestPermit: RequestPermit): Promise<string>;
   /** Idempotent for this job, including when an earlier stop has yet to return. */
   stop(): Promise<boolean>;
   erase(): Promise<void>;
@@ -148,7 +151,7 @@ export interface WorkerExecution {
 
 type Pending = {
   event: Extract<LinkProgress, { kind: 'model' | 'read' }>;
-  result: PromiseWithResolvers<EngineReadResult>;
+  result: PromiseWithResolvers<EngineReadResult & { followUp?: string }>;
 };
 type Outcome = Extract<LinkProgress, { kind: 'answer' | 'stopped' }>;
 type WorkerState = { kind: 'running' } | { kind: 'stopping'; outcome: Outcome } | Outcome | { kind: 'erased' };
@@ -159,6 +162,7 @@ export class PracticeWorker {
   private readonly lifetime = new AbortController();
   private readonly pending: Pending[] = [];
   private sequence = 0;
+  private received: number | undefined;
   private prefix: { seq: number; text: string } | undefined;
   private state: WorkerState = { kind: 'stopped' };
   private timer?: ReturnType<typeof setTimeout>;
@@ -203,11 +207,12 @@ export class PracticeWorker {
         if ((head.event.kind === 'model') !== (command.kind === 'permit')) throw new Error('Wrong practice response.');
         if (command.kind === 'result' && command.reads) this.execution.retool?.(this.bind(command.reads));
         this.pending.shift();
+        this.received = undefined;
         if (command.kind === 'permit' && command.streamAnswer) this.prefix = { seq: command.seq, text: '' };
         if (command.kind === 'result' && command.error) head.result.reject(new ToolFailure(command.output));
         else head.result.resolve(command.kind === 'result'
           ? { output: command.output, ...(command.images ? { images: command.images } : {}) }
-          : { output: '' });
+          : { output: '', ...(command.followUp ? { followUp: command.followUp } : {}) });
       }
     }
     if (this.owner.generation !== job.generation) throw new Error('Displaced practice coordinator.');
@@ -218,13 +223,17 @@ export class PracticeWorker {
       if (text) return { job, progress: { kind: 'running', prefix: { seq: this.prefix.seq, text } } };
     }
     if (command.kind === 'stop' && this.state.kind === 'answer') this.state = { kind: 'stopped' };
-    return { job, progress: this.pending[0]?.event ?? this.state };
+    const progress = this.pending[0]?.event ?? this.state;
+    if (this.received && (progress.kind === 'read' || progress.kind === 'answer')) {
+      return { job, progress: { ...progress, received: this.received } };
+    }
+    return { job, progress };
   }
 
   private async ask(event: Pending['event']) {
     this.lifetime.signal.throwIfAborted();
     this.prefix = undefined;
-    const result = Promise.withResolvers<EngineReadResult>();
+    const result = Promise.withResolvers<EngineReadResult & { followUp?: string }>();
     this.pending.push({ event, result });
     this.limits.changed?.();
     return result.promise;
@@ -253,13 +262,17 @@ export class PracticeWorker {
           this.limits.changed?.();
         },
         reads: this.bind(turn.reads),
-      }, async () => {
+      }, async steer => {
         const seq = ++this.sequence;
         if (seq === 1 && this.limits.firstPermit) {
           await this.limits.firstPermit();
           if (streamAnswer) this.prefix = { seq, text: '' };
         }
-        else await this.ask({ kind: 'model', seq });
+        else {
+          const { followUp } = await this.ask({ kind: 'model', seq });
+          this.lifetime.signal.throwIfAborted();
+          if (followUp && steer) await steer(followUp, () => { this.received = seq; });
+        }
         this.lifetime.signal.throwIfAborted();
         return seq;
       });

@@ -106,7 +106,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
             ? new Response(null, { status: output.status })
             : Response.json(output.body, { status: output.status,
               headers: seen.oldDaemon === true ? {} : {
-                'x-chickpea-image-bytes': '8388608', ...(!seen.oldDaemon ? { 'x-chickpea-codex-image-bytes': '8388608', 'x-chickpea-thread-history': '1' } : {}),
+                'x-chickpea-image-bytes': '8388608', ...(!seen.oldDaemon ? { 'x-chickpea-codex-image-bytes': '8388608', 'x-chickpea-thread-history': '1', 'x-chickpea-follow-up': 'codex' } : {}),
               } });
         } };
       },

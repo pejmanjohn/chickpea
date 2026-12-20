@@ -41,6 +41,7 @@ type RelaunchReason = 'memory' | 'file_check' | 'tools' | 'result';
 
 export interface SlackHarnessLink {
   readonly media?: boolean;
+  readonly followUp?: boolean;
   readonly maxImageBytes?: number;
   maxResultLength?: number;
   retool?: true;
@@ -83,6 +84,7 @@ interface Session {
   completedBytes: number;
   compacted: number;
   replacementMessage?: string;
+  followUps?: string;
   fileCheck?: string;
   nextSeq: number;
   pending?: ToolCall & { seq: number; preamble?: string; picture?: EngineImage };
@@ -464,7 +466,7 @@ export class SlackHarnessTurn {
     const notice = omitted ? `\n\n${omitted} earlier tool calls omitted. Do not repeat completed actions.` : '';
     return this.project(this.session, {
       ...this.submission.settings, instructions: getCurrentSystemPrompt(messages),
-      message: (session.replacementMessage ?? session.prompt) + notice, reads: bindings.reads, exactReadHistory: true,
+      message: (session.replacementMessage ?? session.prompt) + (session.followUps ?? '') + notice, reads: bindings.reads, exactReadHistory: true,
     }, { completed, fileCheck });
   }
 
@@ -501,6 +503,7 @@ export class SlackHarnessTurn {
     let firstDeadline: number | undefined;
     const due = () => Math.max(this.nextPrefix, firstDeadline ?? 0);
     let permitted: number | undefined;
+    let followUp: ReturnType<typeof import('../slack/tool-boundary.ts').takeNativeFollowUp>;
     let sent = '';
     let latest = '';
     const flush = async () => {
@@ -559,6 +562,12 @@ export class SlackHarnessTurn {
         command = { kind: 'poll' };
         continue;
       }
+      if ((event.kind === 'answer' || event.kind === 'read') && event.received !== undefined) {
+        if (!followUp || permitted !== event.received) throw new Error('Unexpected Slack follow-up receipt.');
+        session.followUps = (session.followUps ?? '') + '\n\n' + followUp.text;
+        await followUp.received();
+        followUp = undefined;
+      }
       if (event.kind === 'answer') {
         if (!permitted || !event.text.startsWith(latest)) {
           throw new Error('Unexpected Slack answer.');
@@ -586,7 +595,11 @@ export class SlackHarnessTurn {
       if (event.kind === 'model') {
         if (permitted) throw new Error('Unexpected second Slack model request.');
         permitted = event.seq;
-        command = { kind: 'permit', seq: event.seq, ...(stream ? { streamAnswer: true } : {}) };
+        if (afterTool && session.link.followUp) {
+          followUp = (await import('../slack/tool-boundary.ts')).takeNativeFollowUp(this.submission.turnJobId);
+        }
+        command = { kind: 'permit', seq: event.seq, ...(stream ? { streamAnswer: true } : {}),
+          ...(followUp ? { followUp: followUp.text } : {}) };
         continue;
       }
       const name = session.bindings.tools.get(event.name);

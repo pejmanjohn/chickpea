@@ -6,7 +6,7 @@ import { engineTimingOrigin } from './engine-clock.ts';
 import { containerRef, EngineTiming, emitCodexFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
   type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
@@ -206,7 +206,7 @@ export class EngineState {
   // active session must authenticate again after eviction.
   // Process-local like the blank proof. A new boot must advertise for itself.
   private historyBoot: string | undefined;
-  private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number; codexImages?: boolean } | undefined;
+  private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number; codexImages?: boolean; followUp?: string } | undefined;
   private joined?: { epoch: string; boot: string; nonce: string };
   private pending?: { epoch: string; boot: string; message: Delivery; prediction?: Claim };
   private poll?: AbortController;
@@ -943,7 +943,9 @@ export class EngineState {
       const found = joined ? 'booting' : slot.phase === 'parked' ? 'parked' : 'none';
       // The runner owns no observation, including when a recovered daemon ACK contains a result.
       if (call.op === 'claim' && call.attachBy && !call.consumer) return { ok: true, found };
-      return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent, ...(report ? { report } : {}) };
+      const followUp = progress.kind === 'model' && progress.seq > 1 && this.instance?.followUp === job.harness;
+      return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent,
+        ...(followUp ? { followUp: true } : {}), ...(report ? { report } : {}) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
       if (job.harness === 'codex' && command.kind !== 'stop' && command.kind !== 'erase') timing.unavailable();
@@ -1079,6 +1081,7 @@ export class EngineState {
     });
     const reply = v.parse(daemonReply, JSON.parse(body));
     if (response.headers.get(THREAD_HISTORY_HEADER) === '1') this.historyBoot = reply.boot;
+    if (instance) instance.followUp = response.headers.get(FOLLOW_UP_HEADER) ?? '';
     if (instance && Number(response.headers.get(ENGINE_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {
       instance.maxImageBytes = MAX_ENGINE_IMAGE_BYTES;
     }

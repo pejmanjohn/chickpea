@@ -1,6 +1,7 @@
 import type { spawn } from 'node:child_process';
 
 import type { PrivateTurn } from '../../agents/native-practice.ts';
+import type { RequestPermit } from './practice-worker.ts';
 import type { EngineTiming } from './engine-timing.ts';
 
 export type EngineId = 'claude-code' | 'codex';
@@ -25,7 +26,7 @@ export interface DriverLaunch {
   verify?: (pid: number) => Promise<void>;
 }
 
-export type DriverTurn = PrivateTurn & { requestPermit(): Promise<number> };
+export type DriverTurn = PrivateTurn & { requestPermit: RequestPermit };
 
 export interface EngineRun {
   readonly result: Promise<string>;

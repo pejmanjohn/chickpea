@@ -208,7 +208,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   void failed.promise.catch(() => {});
   let stopping: Promise<boolean> | undefined;
   let next = 0;
-  let pending: { method: string; announcedTurn?: string; resolve(): void } | undefined;
+  let pending: { method: string; announcedTurn?: string; resolve(accepted: boolean): void } | undefined;
   let threadId: string | undefined;
   let turnId: string | undefined;
   let model: string | undefined;
@@ -280,21 +280,28 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     check(!pending, 'pending');
     const finish = method === 'initialize' ? timing?.start('cli', 'app_initialize') :
       method === 'thread/start' ? timing?.start('cli', 'thread_start') : undefined;
-    const reply = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<boolean>();
     pending = { method, resolve: reply.resolve };
     send({ id: ++next, method, params });
     const timeout = setTimeout(() => protocolFailure('timeout'), 15_000);
     try {
-      await Promise.race([reply.promise, failed.promise]);
+      const accepted = await Promise.race([reply.promise, failed.promise]);
+      live();
       finish?.();
+      return accepted;
     } finally {
       finish?.('error');
       clearTimeout(timeout);
     }
-    live();
   }
   function response(msg: Record<string, unknown>) {
     check(pending && msg.id === next, 'rpc_id');
+    if (pending.method === 'turn/steer' && 'error' in msg && !('result' in msg) &&
+        [-32600, -32001].includes(object(msg.error, 'rpc_error').code as number)) {
+      pending.resolve(false);
+      pending = undefined;
+      return;
+    }
     if ('error' in msg) return protocolFailure('rpc_error', failureCode(msg.error));
     const result = object(msg.result, 'result');
     if (pending.method === 'initialize') {
@@ -311,14 +318,20 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       check(started.status === 'inProgress' && (!pending.announcedTurn || pending.announcedTurn === started.id), 'start_reply');
       turnId = id(started.id, 'turn_id');
     }
-    pending.resolve();
+    if (pending.method === 'turn/steer') check(result.turnId === turnId, 'turn');
+    pending.resolve(true);
     pending = undefined;
+  }
+  async function steer(text: string, received: () => void) {
+    live();
+    if (!threadId || !turnId || completed || !queued) return;
+    if (await request('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] })) received();
   }
   async function permit() {
     live();
     check(turn && permits < launch.maxModelRequests, 'permit_limit');
     permits++;
-    const credit = () => Promise.race([turn!.requestPermit(), failed.promise]);
+    const credit = () => Promise.race([turn!.requestPermit(queued ? steer : undefined), failed.promise]);
     try { await (timing ? timing.measure('cli', 'permit_wait', credit) : credit()); }
     catch (error) { if (!stopping) capture(error, 'permit'); throw error; }
     live();
