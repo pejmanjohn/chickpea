@@ -211,6 +211,7 @@ for (const [name, reply] of Object.entries({
   unknown: () => Response.json({ error: marker }, { status: 400 }),
   malformed: () => new Response(marker), oversized: () => new Response(' '.repeat(65536) + JSON.stringify({ access_token: token() })),
   missing: () => good({ access_token: undefined }), account: () => good({ access_token: token(null) }),
+  unsafe: () => good({ access_token: token() + '?' }),
   string: () => good({ access_token: token(account, String(expiry())) }),
   past: () => good({ access_token: token(account, expiry() - 864000) }),
   empty: () => good({ refresh_token: '' }), null: () => good({ refresh_token: null }),
@@ -308,6 +309,7 @@ for (const slow of ['headers', 'body']) test('hard 45 second ' + slow + ' limit 
   await Promise.all(f.tasks);
   assert.equal(f.calls[0]!.signal.aborted, true);
   assert.equal(f.status().state, 'connected');
+  f.vendor.reply = async () => good();
   await f.start();
   assert.equal(f.calls.length, 1);
 });
@@ -361,3 +363,93 @@ test('a failed second write rolls back the access row and leaves recovery fenced
   assert.equal(f.status().state, 'connected');
   assert.equal(f.control().active.operation.deadline, Date.now() + 45000);
 });
+
+test('no time for a refresh at the gate margin, no authority after a stalled gate', async t => {
+  const f = await setup(t);
+  assert.equal((await f.start(f.slack, 2000))?.revision, f.p.member.revision);
+  assert.equal(f.calls.length, 0);
+  f.vendor.reply = async () => {
+    t.mock.timers.setTime(Date.now() + 15_000);
+    return good();
+  };
+  assert.equal(await f.start(), undefined);
+  assert.equal(f.calls.length, 1);
+  assert.notEqual(f.row()?.revision, f.p.member.revision);
+});
+
+test('the election rechecks a fresh pair installed while loading the renewal module', async t => {
+  const f = await setup(t);
+  const fresh = await pair(f.payer, { expiresAt: Date.now() + day + 1 });
+  const start = f.start();
+  fresh.save(f.stores);
+  assert.equal((await start)?.revision, fresh.member.revision);
+  assert.equal(f.calls.length, 0);
+});
+
+for (const bad of ['generation', 'revision', 'deadline', 'second crash']) {
+  test('a stranded operation with ' + bad + ' cannot send', async t => {
+    const f = await setup(t);
+    const record = f.control();
+    const active = record.active;
+    active.lastAttempt = Date.now() - 45_000;
+    active.operation = { id: crypto.randomUUID(), generation: active.generation, revision: active.revision,
+      deadline: Date.now(), resend: bad === 'second crash' };
+    if (bad === 'deadline') active.operation.deadline--;
+    else if (bad !== 'second crash') active.operation[bad] = crypto.randomUUID();
+    f.stores.settings.setSetting(f.key, JSON.stringify(record));
+    await f.start();
+    assert.equal(f.calls.length, 0);
+    assert.equal(!!f.row(), bad !== 'second crash');
+  });
+}
+
+for (const change of ['generation', 'revision', 'operation', 'selector', 'installation']) {
+  test('late terminal response must still match ' + change, async t => {
+    const f = await setup(t);
+    const pending = Promise.withResolvers<Response>();
+    f.vendor.reply = () => pending.promise;
+    const start = f.start();
+    await f.sent();
+    const record = f.control();
+    if (change === 'selector') f.env.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_other';
+    if (change === 'installation') f.stores.settings.setSetting('slack.gateway.deploymentIdentity.v1',
+      JSON.stringify({ version: 1, deploymentId: 'deployment_' + 'z'.repeat(32) }));
+    if (change === 'operation') record.active.operation.id = crypto.randomUUID();
+    if (change === 'generation' || change === 'revision') {
+      const column = change === 'generation' ? 'context_id' : 'revision';
+      const value = crypto.randomUUID();
+      record.active[change] = value;
+      f.db.run('UPDATE app_encrypted_credential_revisions SET ' + column + ' = ? WHERE credential_key IN (?, ?)',
+        value, ...codexKeys(f.payer).slice(0, 2));
+    }
+    f.stores.settings.setSetting(f.key, JSON.stringify(record));
+    pending.resolve(new Response(null, { status: 401 }));
+    await start;
+    assert.deepEqual(f.control(), record);
+    assert.ok(f.row() && f.row(true));
+    assert.equal(f.calls.length, 1);
+  });
+}
+
+for (const change of ['expiry mirror', 'settlement', 'delay']) {
+  test('before fetch recheck ' + change, async t => {
+    const f = await setup(t);
+    if (change === 'expiry mirror') {
+      const record = f.control();
+      record.active.expiresAt--;
+      const { nonce, ciphertext } = f.p.member.envelope;
+      record.active.accessProof = digest(record.active.expiresAt, nonce, ciphertext);
+      f.stores.settings.setSetting(f.key, JSON.stringify(record));
+    } else {
+      Object.defineProperty(f.env, 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE', { get() {
+        if (change === 'settlement') f.settle();
+        else t.mock.timers.setTime(Date.now() + 45_000);
+        return companion.CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE;
+      } });
+    }
+    await f.start(f.subject, 60_000);
+    await Promise.all(f.tasks);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.control().active.operation, undefined);
+  });
+}
