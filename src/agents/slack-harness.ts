@@ -330,13 +330,18 @@ export class SlackHarnessTurn {
     }
     const bindings = this.submission.cleanup ? undefined : bindTools(messages, this.submission);
     const intake = this.intake;
+    const previous = this.session?.uploads ? this.session : undefined;
     await this.close();
-    const uploads = intake ? await intake(prompt.message, signal) : undefined;
+    const uploads = intake ? await intake(prompt.message, signal) : previous?.uploads;
     const session: Session = {
       ...(uploads ? { uploads } : {}),
       link: this.submission.open(), prompt: prompt.message, bindings: bindings ?? { tools: new Map(), reads: [] },
       completed: [], completedBytes: 0, compacted: 0, nextSeq: 1, answer: undefined,
     };
+    if (previous?.replacementMessage) {
+      session.replacementMessage = previous.replacementMessage + prompt.message.slice(previous.prompt.length);
+      prompt.message = session.replacementMessage;
+    }
     this.session = session;
     // Project the mounted tools locally while the first state read is in flight.
     // The separate permit still follows that decision, before any claim.
@@ -347,7 +352,7 @@ export class SlackHarnessTurn {
     session.bindings = projected;
     if (boundary && this.submission.history) {
       const { activeHistory } = await import('./engine-history.ts');
-      session.history = activeHistory(messages, boundary);
+      session.history = previous?.history ?? activeHistory(messages, boundary);
     }
     return this.project(session, { ...prompt, ...this.submission.settings, reads: projected.reads, exactReadHistory: true });
   }

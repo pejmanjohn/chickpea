@@ -1393,3 +1393,26 @@ test('catalog replacement budgets the actual escaped replay before reapplying th
     await turn.close();
   });
 });
+
+test('a correction after the first draft keeps the original upload in place without a second download', async () => {
+  await withConversation(async () => {
+    const { turn, sent } = harness([
+      { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Draft.' },
+      { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Revised.' },
+    ], undefined, undefined, 'mounted');
+    let reads = 0;
+    const pair = await uploadMessages(turn, ['FNOTE001'], async id => {
+      reads++;
+      return textFile(id, 'The price is $12.');
+    });
+    const late = request('Actually, just the price.');
+    await turn.step([system, ...pair], signal);
+    await turn.step([system, ...pair, fauxAssistantMessage('Draft.'), late], signal);
+    const starts = sent.filter(command => command.kind === 'start');
+    assert.equal(starts.length, 2);
+    assert.match(starts[1]!.turn.message, /The price is \$12/);
+    assert.equal(starts[1]!.turn.message, starts[0]!.turn.message + '\n\n' + late.content);
+    assert.equal(reads, 1);
+    await turn.close();
+  });
+});
