@@ -75,6 +75,7 @@ async function watch(response, source) {
 
 async function attach(servers) {
   url = servers.chickpea.url;
+  report.serverTimeout = servers.chickpea.timeout;
   await rpc('server/discover', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } });
   await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.345' } });
   await rpc('notifications/initialized', undefined, true);

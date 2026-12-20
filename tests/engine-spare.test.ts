@@ -1498,6 +1498,7 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
   { label: 'early start, only the spare reconstructed', seconds: [75], keepRelay: true },
   { label: 'a second tool', seconds: [75, 1] },
   { label: 'two long tools', seconds: [35, 75] },
+  { label: 'silent MCP call', seconds: [400] },
   { label: 'large result near expiry', seconds: [9_599], large: true },
   { label: 'without early start', seconds: [75], ordinaryStart: true },
   { label: 'after the spare expires', seconds: [75], idle: true },
@@ -1569,6 +1570,14 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
       const { session, consumer } = f.grant()!;
       assert.equal(session, 'open');
       assert.equal((await spend()).allow, false, 'no unused credit during a tool');
+      // The fake CLI has no idle watchdog. Model the pinned client's observed
+      // silent-call cutoff unless the SDK registered a per-server timeout.
+      let premature: Promise<void> | undefined;
+      const watchdog = setTimeout(() => {
+        premature = (async () => {
+          assert.equal((await spend()).allow, false, 'no credit for an idle error continuation');
+        })();
+      }, driver.report().serverTimeout ?? 330_000);
       const end = Date.now() + duration * 1000;
       const tool = new Promise<string>(resolve => setTimeout(() => resolve(output), duration * 1000));
       if (early && index === 0) {
@@ -1587,6 +1596,7 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
         assert.equal(f.container.calls.killed, 1);
         assert.equal(f.grant(), undefined);
         assert.equal((await spend()).allow, false);
+        clearTimeout(watchdog);
         t.mock.timers.tick(end - Date.now());
         const late = await rpc({ op: 'exchange', consumer, request: { job: first,
           command: { kind: 'result', seq: 2, output: await tool } } });
@@ -1594,6 +1604,9 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
         break;
       }
       t.mock.timers.tick(end - Date.now());
+      clearTimeout(watchdog);
+      await premature;
+      assert.equal(premature, undefined, 'client sent an idle error continuation before the tool returned');
       const args = { order: String(43 + index) };
       assert.deepEqual(step.args, args);
       messages.push(fauxAssistantMessage(fauxToolCall(step.name, args, { id: step.callId }), { stopReason: 'toolUse' }),

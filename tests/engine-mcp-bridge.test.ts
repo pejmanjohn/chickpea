@@ -210,3 +210,37 @@ test('the bridge returns text then images in order on the ordinary result permit
     await bridge.close();
   }
 });
+
+test('a long tool keeps the separate MCP subscription alive without releasing a result or a permit', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const running = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<string>();
+  let permits = 0;
+  const bridge = await startMcpBridge([{
+    name: 'slow', description: '', inputSchema: schema,
+    call() { running.resolve(); return finish.promise; },
+  }], async () => { permits++; });
+  try {
+    const subscription = await fetch(bridge.url, { headers: { accept: 'text/event-stream' } });
+    const reader = subscription.body!.getReader();
+    const response = rpc(bridge.url, 'tools/call', { name: 'slow' });
+    await running.promise;
+    // The pinned CLI reconnects a silent GET after six minutes, then aborts
+    // the unrelated pending POST even when the subscription has recovered.
+    for (let elapsed = 0; elapsed < 600; elapsed += 60) {
+      t.mock.timers.tick(60_000);
+      const timeout = setTimeout(() => void reader.cancel(), 1000);
+      const chunk = await reader.read();
+      clearTimeout(timeout);
+      assert.match(new TextDecoder().decode(chunk.value), /^(?::[^\n]*\n\n)+$/, 'expected only SSE comments');
+      assert.equal(permits, 0);
+    }
+    finish.resolve('ready');
+    assert.equal((await (await response).json()).result.content[0].text, 'ready');
+    assert.equal(permits, 1);
+    await reader.cancel();
+  } finally {
+    finish.resolve('ready');
+    await bridge.close();
+  }
+});

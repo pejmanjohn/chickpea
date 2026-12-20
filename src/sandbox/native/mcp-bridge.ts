@@ -111,7 +111,13 @@ export async function startMcpBridge(
     if (req.method === 'GET' && req.headers.accept?.includes('text/event-stream')) {
       stream?.end();
       stream = res;
-      res.once('close', () => { if (stream === res) stream = undefined; });
+      // Claude treats a silent subscription reconnect as a lost tools/call
+      // response, even though that POST is still open on another socket.
+      const keepAlive = setInterval(() => res.write(':\n\n'), 60_000);
+      res.once('close', () => {
+        clearInterval(keepAlive);
+        if (stream === res) stream = undefined;
+      });
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
       return res.flushHeaders();
     }

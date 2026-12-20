@@ -272,7 +272,8 @@ function processFor(launch: DriverLaunch) {
   async function listen(reads: DriverTurn['reads']) {
     bridge = await timing.measure('cli', 'bridge_listening', () =>
       startMcpBridge(reads, () => beforeResult!(), timing, () => released && !stopping));
-    return { chickpea: { type: 'http' as const, url: bridge.url } };
+    // MCP_TOOL_TIMEOUT alone leaves Claude's shorter silent-call watchdog active.
+    return { chickpea: { type: 'http' as const, url: bridge.url, timeout: ENGINE_TURN_MAX_MS } };
   }
 
   async function catalog(query: Query, deadline: number, refreshing: boolean) {
