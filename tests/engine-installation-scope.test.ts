@@ -731,3 +731,129 @@ test('folded and stored Slack admissions release with only the binding and scope
   assert.deepEqual(link.mock.calls.map(({ arguments: [call] }) => [call.op, call.installationId,
     call.op === 'release' && !!call.unclaimedOnly]), [['release', 'a', false], ['release', 'a', true]]);
 });
+
+test('state and relay independently reject crossed calls before storage or spare selection', async t => {
+  const { EngineState } = await import('../src/sandbox/native/engine-container.ts');
+  const { EngineStore } = await import('../src/sandbox/native/engine-store.ts');
+  const { placeholder } = await import('../src/sandbox/native/engine-grant.ts');
+  const l = hosted(t, 'claude-code');
+  const f = setup(t);
+  const state = new EngineState({ ...f.deps, store: new EngineStore(f.storage, 'a') });
+  const { job } = engineHost(l.scoped('a'), turn.turnJobId).open(turn);
+  const release = { op: 'release' as const, first: job, opened: [job.submissionId], turn };
+  assert.deepEqual(await state.link({ ...release, installationId: 'b' }), { ok: false, reason: 'no_grant' });
+  const read = t.mock.method(f.storage, 'get');
+  assert.equal((await state.egress({ op: 'check', installationId: 'b', placeholder: placeholder(l.subject) })).allow, false);
+  assert.equal(read.mock.callCount(), 0);
+  assert.ok((await state.link({ ...release, installationId: 'a' })).ok);
+  const relay = l.object(l.ref('a'));
+  const prepare = { op: 'prepare' as const, turn, engine: 'claude-code' as const, readyBy: Date.now() + 10_000 };
+  assert.equal((await relay.engineLink({ ...prepare, installationId: 'b' })).ok, false);
+  assert.equal(l.fixtures.get(l.ref('a'))!.storage.route, undefined);
+  assert.equal(l.seats.size, 0);
+});
+
+test('a blank spare checks startup scope before local egress and a stopped object checks vacancy scope', async t => {
+  const l = hosted(t, 'claude-code');
+  const owner = l.payer('a');
+  await l.owner(owner).pop(owner, l.ref('a'), 'claude-code', Date.now() + 12_000);
+  await l.settle();
+  const name = slotName(l.pool('a').slots[0]!.ticket);
+  const spare = l.object(name);
+  const { boot } = l.fixtures.get(name)!.storage.route as { boot: { placeholder: string } };
+  const check = { op: 'check' as const, placeholder: boot.placeholder };
+  assert.deepEqual(await spare.engineEgress({ ...check, installationId: 'a' }, true), { allow: true, seq: 0, installationId: 'a' });
+  assert.equal((await spare.engineEgress({ ...check, installationId: 'b' }, true)).allow, false);
+  const stopped = l.object(l.ref('a', 'stopped'));
+  assert.equal((await stopped.spare({ op: 'vacant', installationId: 'a' })).ok, true);
+  assert.equal((await stopped.spare({ op: 'vacant', installationId: 'b' })).ok, false);
+});
+
+test('a hosted Claude grant requires a member and checks scope even with the correct placeholder', async t => {
+  const { launchGrant, authorizeEgress } = await import('../src/sandbox/native/engine-grant.ts');
+  const l = hosted(t, 'claude-code');
+  const { job } = engineHost(l.scoped('a'), turn.turnJobId).open(turn);
+  const claim = { installationId: 'a', op: 'claim' as const, turn, request: { job, command: startCommand } };
+  assert.equal(launchGrant(claim, 'key', job.expiresAt), 'no_grant');
+  const grant = launchGrant({ ...claim, member: (await l.member('a'))! }, 'key', job.expiresAt);
+  assert.ok(typeof grant === 'object');
+  const check = { op: 'check' as const, placeholder: grant.placeholder };
+  assert.ok(authorizeEgress(grant, { ...check, installationId: 'a' }).allow);
+  assert.equal(authorizeEgress(grant, { ...check, installationId: 'b' }).allow, false);
+});
+
+test('a crossed record is fenced even when the claim, grant, job and member are local', async t => {
+  const { EngineStore } = await import('../src/sandbox/native/engine-store.ts');
+  const l = hosted(t, 'claude-code');
+  const host = engineHost(l.scoped('a'), turn.turnJobId);
+  assert.ok(host.authorizeSource!(await l.member('a')));
+  const session = host.open(turn);
+  await session.exchange({ job: session.job, command: l.command });
+  const { storage } = l.fixtures.get(l.ref('a'))!;
+  const store = new EngineStore(storage, 'a');
+  const slot = await store.read();
+  assert.ok('claim' in slot && 'grant' in slot);
+  const original = storage.value as EngineRecord;
+  storage.value = { ...original, installationId: 'b' };
+  await assert.rejects(store.read(), /Wrong engine installation/);
+  storage.value = original;
+  assert.ok(await host.release());
+  await l.settle();
+});
+
+test('outbound checks the enrolled owner before spend and checks the seal before forwarding', async t => {
+  const { placeholder } = await import('../src/sandbox/native/engine-grant.ts');
+  const l = hosted(t, 'claude-code');
+  const props = { installationId: 'a', engine: 'claude-code', containerId: String(id(l.ref('a'))) };
+  for (const fault of ['owner', 'seal', 'none']) {
+    const operations: string[] = [];
+    const ownerMembershipId = fault === 'owner' ? 'other' : turn.ownerMembershipId;
+    const member = await l.member(fault === 'seal' ? 'b' : 'a');
+    Object.assign(l.env.ENGINE, { get: () => ({
+      async engineEgress({ op }: { op: string }) {
+        operations.push(op);
+        return { allow: true, installationId: 'a', ownerMembershipId, seq: 1,
+          ...(op === 'check' ? { requiresMember: true } : { member }) };
+      },
+    }) });
+    const result = await l.outbound(l.post(placeholder(l.subject)), l.env, props);
+    await result.text();
+    assert.equal(result.status, fault === 'none' ? 200 : 520);
+    assert.deepEqual(operations.slice(0, 2), fault === 'owner' ? ['check'] : ['check', 'spend']);
+    assert.equal(l.sends.length, fault === 'none' ? 1 : 0);
+  }
+});
+
+for (const layer of ['connection', 'host']) test(layer + ' independently requires the exact installation acknowledgement', async t => {
+  const l = hosted(t, 'claude-code');
+  for (const installationId of [undefined, 'b', 'a']) {
+    const sandbox = { async engineLink() { return { ok: true as const, ...(installationId ? { installationId } : {}) }; } };
+    const env = { ...l.scoped('a'), ENGINE: { idFromName: String, get: () => sandbox } };
+    const result = layer === 'host' ? await engineHost(env, turn.turnJobId, { sandbox }).prepare(turn) :
+      await connectEngine(env, l.ref('a')).engineLink({ op: 'prepare', engine: 'claude-code', turn, readyBy: Date.now() + 5000 });
+    if (installationId === 'a') assert.ok(result.ok);
+    else assert.deepEqual(result, { ok: false, reason: 'unavailable' });
+  }
+});
+
+test('a crossed persisted Slack plan is refused before the state owner reads funding', async t => {
+  const { checkEngineAuthority } = await import('../src/config/engine-authority.ts');
+  const f = await fixture(t);
+  const view = f.stores.turnJobs.runnerView(f.slack.turnJobId);
+  assert.ok(view.job?.runtimePlan);
+  view.job.runtimePlan = { ...view.job.runtimePlan, installation: { version: 1, installationId: 'b' } };
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  const funding = t.mock.method(f.stores.config, 'turnFunding');
+  const env = scopeInstallationEnv(many, { installationId: 'a' });
+  assert.equal(checkEngineAuthority(f.stores, f.slack, env), 'route_changed');
+  assert.equal(funding.mock.callCount(), 0);
+});
+
+test('an installation engine requires a scoped name that resolves to its own object id', t => {
+  const l = hosted(t, 'claude-code');
+  const actual = id(l.ref('a'));
+  for (const name of [undefined, engineSandboxId(turn.turnJobId), l.ref('b')]) {
+    assert.throws(() => new NativeEngine({ id: { ...actual, name } } as never, l.env as never), /Wrong engine address/);
+  }
+  assert.ok(l.object(l.ref('a')));
+});
