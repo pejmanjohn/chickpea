@@ -231,7 +231,7 @@ export class EngineState {
   private demands = new Set<EngineTurnRef>();
   private tail = Promise.resolve();
   private verified: string | undefined;
-  private activatingCodex: string | undefined;
+  private activating: string | undefined;
 
   constructor(private readonly deps: EngineDeps) {}
 
@@ -379,7 +379,7 @@ export class EngineState {
         if (!live(slot) || !validPlaceholder(selected('turn' in slot ? slot.turn : slot.grant.turn), call.placeholder)) return deny;
         // Startup GETs are local only. Zero cannot authorize a POST.
         // The active row can be readable while activate still awaits storage.sync().
-        const startup = slot.phase !== 'active' || (this.activatingCodex === slot.epoch && slot.grant.session === 'open');
+        const startup = slot.phase !== 'active' || (this.activating === slot.epoch && slot.grant.session === 'open');
         if (call.op === 'check' && startup && this.instance?.epoch === slot.epoch && container.running && this.valid(slot) &&
             constantTimeTextEqual('turn' in slot ? slot.placeholder : slot.grant.placeholder, call.placeholder)) return { allow: true, seq: 0 } as const;
         if (slot.phase !== 'active' || (call.op !== 'report' && this.verified !== slot.epoch) || !container.running || !this.valid(slot)) return deny;
@@ -616,7 +616,7 @@ export class EngineState {
   private async activate(slot: Live, grant: EngineGrant, boot: string, timing: CompanionTiming) {
     const { epoch, key, image, claim } = slot;
     this.verified = undefined;
-    if (selected(grant.turn) === 'codex') this.activatingCodex = epoch;
+    this.activating = epoch;
     try {
       const committed = await timing.measure('boot', 'active_commit', () => this.deps.store.change(record => {
         const current = record.slot;
@@ -629,7 +629,7 @@ export class EngineState {
       if (committed) this.verified = epoch;
       return committed;
     } finally {
-      this.activatingCodex = undefined;
+      this.activating = undefined;
     }
   }
 

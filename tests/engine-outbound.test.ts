@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 
-import { setup as setupContainer } from './fixtures/engine-container.ts';
+import { jobFor, setup as setupContainer, startCommand, turn } from './fixtures/engine-container.ts';
 import { SandboxPolicyState, type SandboxPolicyStorage } from '../src/sandbox/cloudflare-policy.ts';
 import {
   githubSandboxOutbound,
@@ -848,6 +848,45 @@ test('the scanner never reads a line longer than any usage event, split or whole
     assert.deepEqual(reports, [STARTED, FINAL], `${chunks.length} chunks`);
     assert.deepEqual(passed, stream);
   }
+});
+
+test('a restoring Claude client gets local settings during activation without a Messages permit', async t => {
+  const f = setupContainer(t);
+  const first = await f.started();
+  await f.progress(first.job, { kind: 'stop' });
+  await f.progress(first.job, { kind: 'erase' });
+  const job = jobFor(first.job.expiresAt);
+  let tokenReads = 0;
+  let forwards = 0;
+  const env = {
+    CHICKPEA_ENGINE_UNTIL: String(f.deps.until), CHICKPEA_TENANCY: 'standalone',
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
+    get NATIVE_ENGINE_CLAUDE_TOKEN() { tokenReads++; return TOKEN; },
+  };
+  const send = engineOutbound({ now: Date.now, async fetch() { forwards++; return new Response(); } });
+  const statuses: number[] = [];
+  const sync = f.storage.sync.bind(f.storage);
+  f.storage.sync = async () => {
+    const grant = f.grant();
+    if (!statuses.length && grant?.job.submissionId === job.submissionId && grant.permittedSeq === 1) {
+      const headers = h0Headers({ authorization: 'Bearer ' + grant.placeholder });
+      const settings = 'https://api.anthropic.com/api/claude_code/settings';
+      for (const request of [
+        h0Request({ method: 'GET', url: settings, headers }),
+        h0Request({ method: 'GET', url: settings.replace('settings', 'policy_limits'), headers }),
+        h0Request({ method: 'GET', url: settings, headers: h0Headers({ authorization: 'Bearer ' + first.placeholder }) }),
+        h0Request({ headers }),
+      ]) statuses.push((await send(request, env, { containerId: OWNER })).status);
+    }
+    await sync();
+  };
+  const restore = [{ name: 'lookup', callId: 'toolu_1', args: { order: '43' }, output: 'shipped' }];
+  assert.ok((await f.claimAndPermit({ op: 'claim', turn, request: { job, command: startCommand },
+    replaces: first.job.submissionId, restore })).ok);
+  assert.deepEqual(statuses, [404, 404, 520, 520]);
+  assert.equal(tokenReads, 0);
+  assert.equal(forwards, 0);
+  assert.equal(f.grant()!.spent, 0);
 });
 
 test('a denied Messages request writes nothing and the token getter observes a committed, synced spend', async t => {
