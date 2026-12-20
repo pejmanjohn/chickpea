@@ -87,12 +87,17 @@ function eraseReceipt(slot: Slot, call: Command): EngineLinkResult | undefined {
       reply: { job, progress: { kind: command.kind === 'stop' ? 'stopped' : 'erased' } } };
   }
   if ((slot.phase !== 'closing' && slot.phase !== 'retired') || !slot.erased) return;
-  // No reader won the attach race if the receipt has an orphan count.
-  const reader = slot.spent === undefined && call.consumer ? { consumer: call.consumer } : {};
-  if (call.release ? slot.erased.digest !== eraseDigest(call) : slot.erased.cleanup !== cleanupDigest({ job, ...reader })) return;
+  if (!matchesCleanup(slot.erased, slot.spent, call)) return;
   const { spent, report } = slot.erased;
   return { ok: true, released: true, spent, ...(report ? { report } : {}),
     reply: { job, progress: { kind: command.kind === 'stop' ? 'stopped' : 'erased' } } };
+}
+
+type Cleanup = Extract<Command, { op: 'exchange' }>;
+function matchesCleanup(proof: NonNullable<Extract<Slot, { phase: 'closing' }>['erased']>, spent: number | undefined, call: Cleanup) {
+  // No reader won the attach race if the receipt has an orphan count.
+  const reader = spent === undefined && call.consumer ? { consumer: call.consumer } : {};
+  return call.release ? proof.digest === eraseDigest(call) : proof.cleanup === cleanupDigest({ job: call.request.job, ...reader });
 }
 
 const refuse = (reason: EngineLinkRefusal): EngineLinkResult => ({ ok: false, reason });
@@ -272,6 +277,11 @@ export class EngineState {
       if (terminal) {
         const receipt = eraseReceipt(terminal, call);
         if (receipt) return receipt;
+        if (call.op === 'exchange' && terminal.phase === 'closing' && terminal.pendingErase &&
+            matchesCleanup(terminal.pendingErase, terminal.spent, call)) {
+          await this.serial(() => this.destroy(terminal.epoch));
+          return eraseReceipt(await store.read(), call) ?? { ok: false, reason: 'lost', pendingCleanup: true };
+        }
       }
       if (now() >= until || now() >= job.expiresAt) return refuse('expired');
       if (job.generation !== 1 || job.expiresAt > now() + ENGINE_GRANT_MAX_MS) return refuse('unavailable');
@@ -953,6 +963,11 @@ export class EngineState {
       // can retry these idempotent commands without reopening spend.
       if (slot.phase === 'active' && slot.grant.cancelAt && container.running &&
           (command.kind === 'stop' || command.kind === 'erase')) return refuse('lost');
+      if (call.op === 'exchange' && (command.kind === 'stop' || command.kind === 'erase')) {
+        await this.revoke(epoch, call);
+        await this.destroy(epoch);
+        return eraseReceipt(await store.read(), call) ?? { ok: false, reason: 'lost', pendingCleanup: true };
+      }
       // A failed claim will not take the seat after destruction.
       if (call.op === 'claim') this.demands.delete(call.turn);
       await this.close(epoch);
@@ -1116,7 +1131,7 @@ export class EngineState {
       collectAt: collectionTime(this.deps, { expiresAt }) };
   }
 
-  private revoke(epoch?: string) {
+  private revoke(epoch?: string, cleanup?: Cleanup) {
     const finish = this.instance?.timing.start('close', 'revoke');
     return this.deps.store.change(record => {
       const { slot } = record;
@@ -1124,6 +1139,16 @@ export class EngineState {
       if (epoch !== undefined && slot.epoch !== epoch) return;
       if (epoch === undefined && live(slot) && this.valid(slot)) return;
       record.slot = this.closing(slot);
+      // Losing the daemon reply proves nothing. Only retirement after a
+      // negative platform inspection can promote this exact cleanup receipt.
+      if (cleanup && slot.phase === 'active' && record.slot.phase === 'closing' &&
+          same(slot.grant.job, cleanup.request.job) && slot.grant.session === 'stopping' &&
+          (!slot.grant.consumer || slot.grant.consumer === cleanup.consumer) &&
+          (!cleanup.release || ownsGrant(cleanup.release, slot.grant))) {
+        const { spent, report } = slot.grant;
+        record.slot.pendingErase = { cleanup: cleanupDigest(slot.grant), spent, ...(report ? { report } : {}),
+          ...(cleanup.release ? { digest: eraseDigest(cleanup) } : {}) };
+      }
       return slot.epoch;
     }).then(result => {
       if (result) { this.poll?.abort(); finish?.(); }
@@ -1281,7 +1306,8 @@ export class EngineState {
           return 'cold' as const;
         }
         if (record.slot.phase !== 'closing' || record.slot.epoch !== epoch) return false;
-        const { firstId, collectAt, erased, spent } = record.slot;
+        const { firstId, collectAt, pendingErase, spent } = record.slot;
+        const erased = pendingErase ?? record.slot.erased;
         record.slot = { phase: 'retired', firstId, collectAt, ...(erased ? { erased } : {}), ...(spent === undefined ? {} : { spent }) };
         return true;
       });

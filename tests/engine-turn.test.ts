@@ -452,7 +452,11 @@ async function answering(t: TestContext, loseErase = false) {
   const host = engineHost(undefined, TURN, { sandbox: { async engineLink(call) {
     calls.push(call.op === 'exchange' ? call.request.command.kind : call.op);
     const result = await link(call);
-    if (loseErase && result.ok && result.released) throw new Error('Lost terminal reply');
+    if (loseErase && result.ok && result.released) {
+      loseErase = false;
+      fixture.restart();
+      throw new Error('Lost terminal reply');
+    }
     if (call.op === 'release') releases.push(result);
     return result;
   } } });
@@ -541,14 +545,14 @@ test('eviction after the answer leaves the alarm alone to retry until inspection
   assert.equal(storage.alarm, null);
 });
 
-test('a lost erase acknowledgment withholds the answer and preserves the last report', async t => {
+test('platform destruction confirms a lost daemon erase and preserves the answer and last report', async t => {
   const { answer, turn, container, last, spend } = await answering(t);
   const before = container.state.beforeFetch!;
   container.state.beforeFetch = async body => {
     await before(body);
     if (JSON.parse(body).request?.command.kind === 'erase') throw new Error('Lost daemon.');
   };
-  await assert.rejects(answer(), { reason: 'lost' });
+  assert.deepEqual(await answer(), { kind: 'answer', text: 'Order 43: shipped' });
   assert.deepEqual(turn.takeReport(), last);
   await turn.close();
   assert.deepEqual(await spend(), { allow: false });
@@ -679,14 +683,14 @@ test('a native answer checks authority during erase, then again after revocation
   assert.deepEqual(during, ['start', 'erase']);
 });
 
-test('lost terminal erase reply withholds the answer and confirms release without a stop loop', async t => {
+test('a lost terminal erase reply resumes from the exact receipt after companion eviction', async t => {
   const { answer, turn, tasks, calls, releases, deps } = await answering(t, true);
-  await assert.rejects(answer);
+  assert.deepEqual(await answer(), { kind: 'answer', text: 'Order 43: shipped' });
   await turn.close();
   await Promise.all(tasks);
   assert.equal((await deps.store.read()).phase, 'retired');
-  assert.deepEqual(releases, [{ ok: true }]);
-  assert.ok(calls.filter(kind => kind === 'stop').length <= 1);
+  assert.deepEqual(releases, []);
+  assert.deepEqual(calls.filter(kind => kind !== 'poll'), ['claim', 'permit', 'result', 'permit', 'erase', 'erase']);
 });
 
 test('a final erase closes the grant with one durable write and one round trip', async t => {
@@ -739,4 +743,36 @@ test('native tool projection overlaps start but claim waits for the separate per
   await turn.close();
   assert.deepEqual(duringStart, ['check', 'bind']);
   assert.deepEqual(waits, []);
+});
+
+test('a waiting answer resumes after an inconclusive platform inspection and companion restart', async t => {
+  const { answer, turn, container, deps, restart, last, spend } = await answering(t);
+  const inspect = container.api.inspect;
+  const lingering = await inspect();
+  assert.ok(lingering);
+  const before = container.state.beforeFetch!;
+  const pending = Promise.withResolvers<void>();
+  container.state.beforeFetch = async body => {
+    await before(body);
+    if (JSON.parse(body).request?.command.kind === 'erase') {
+      container.api.inspect = async () => {
+        pending.resolve();
+        return lingering;
+      };
+      throw new Error('Lost daemon.');
+    }
+  };
+  let delivered = false;
+  const result = answer().then(step => { delivered = true; return step; });
+  await Promise.race([pending.promise, result]);
+  assert.equal(delivered, false);
+  assert.equal((await deps.store.read()).phase, 'closing');
+  assert.deepEqual(await spend(), { allow: false });
+  container.api.inspect = inspect;
+  restart();
+  assert.equal((await result).kind, 'answer');
+  assert.equal((await deps.store.read()).phase, 'retired');
+  assert.deepEqual(turn.takeReport(), last);
+  await turn.close();
+  assert.equal(container.calls.started.length, 1);
 });

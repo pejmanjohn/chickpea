@@ -170,10 +170,10 @@ test('release ends the grant of every link it opened, makes no call without one,
   const second = failing.host.open(turn, first.job.expiresAt);
   assert.equal(await failing.host.release(), false, 'a release the companion did not take is not confirmed');
   assert.deepEqual(failing.calls, [
-    { op: 'release', turn, first: first.job, opened: [first.job.submissionId, second.job.submissionId] },
+    ...Array(2).fill({ op: 'release', turn, first: first.job, opened: [first.job.submissionId, second.job.submissionId] }),
   ]);
   await failing.host.release();
-  assert.equal(failing.calls.length, 1, 'a grant is released once');
+  assert.equal(failing.calls.length, 2, 'callers share the bounded confirmation attempt');
 
   const answering = stand(() => ({ ok: true }));
   answering.host.open(turn);
@@ -298,4 +298,22 @@ test('a link requires a fresh engine media capability before transmitting any by
       assert.equal(JSON.stringify(calls).includes(images[0]!.bytes), false);
     }
   }
+});
+
+test('a silent release can still be confirmed within the original six seconds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let sent = false;
+  const { host, calls } = stand(() => {
+    if (sent) return { ok: true };
+    sent = true;
+    return new Promise(() => {});
+  });
+  host.open(turn);
+  const confirmation = host.release();
+  t.mock.timers.tick(3000);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(3000);
+  assert.equal(await confirmation, true);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
 });

@@ -132,7 +132,7 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('starting'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('binding'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('active'), ...live, claim, boot: epoch }),
-    v.strictObject({ phase: v.literal('closing'), epoch, erased, firstId: job.entries.submissionId, claim, retryAt: count, retrySince: v.exactOptional(count), seatReturned: v.exactOptional(v.literal(true)), collectAt: count, spent: v.exactOptional(count) }),
+    v.strictObject({ phase: v.literal('closing'), epoch, erased, pendingErase: erased, firstId: job.entries.submissionId, claim, retryAt: count, retrySince: v.exactOptional(count), seatReturned: v.exactOptional(v.literal(true)), collectAt: count, spent: v.exactOptional(count) }),
     v.strictObject({ phase: v.literal('retired'), erased, firstId: job.entries.submissionId, collectAt: count, spent: v.exactOptional(count) }),
   ]),
 });
@@ -157,7 +157,7 @@ export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
   | { ok: true; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
-  | { ok: false; reason: EngineLinkRefusal };
+  | { ok: false; reason: EngineLinkRefusal; pendingCleanup?: true };
 export type EngineEgressResult = { allow: true; seq: number; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {

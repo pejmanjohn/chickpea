@@ -126,21 +126,51 @@ function createHost(
   let report: EngineReport | undefined;
 
   async function link(call: EngineLinkCall): Promise<EngineLinkResult> {
+    const cleanup = call.op === 'release' ? !call.unclaimedOnly :
+      call.op === 'exchange' && (call.request.command.kind === 'stop' || call.request.command.kind === 'erase');
+    const unavailable = { ok: false, reason: 'unavailable' } as const;
+    if (!cleanup) return await send(call) ?? unavailable;
+    // Re-read the same receipt on a dropped reply. A silent call can still
+    // win while its retry runs, within the caller's original deadline.
+    const slow = Promise.withResolvers<undefined>();
+    const timer = setTimeout(slow.resolve, RELEASE_DEADLINE_MS / 2);
+    try {
+      const by = Date.now() + RELEASE_DEADLINE_MS;
+      const first = send(call);
+      let result = await Promise.race([first, slow.promise]);
+      if (!result) {
+        const retry = send(call, true);
+        result = await Promise.race([first.then(value => value ?? retry), retry]);
+      }
+      for (const ms of [250, 1000, 4000]) {
+        if (!result || result.ok || !result.pendingCleanup || Date.now() + ms >= by) break;
+        await new Promise(resolve => setTimeout(resolve, ms));
+        result = await send(call, true);
+      }
+      return result ?? unavailable;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function send(call: EngineLinkCall, fresh = false): Promise<EngineLinkResult | undefined> {
     timing?.firstLink?.();
     const phase = call.op === 'exchange' ? call.request.command.kind : call.op;
     const start = timing?.now();
     const finish = timing?.start('link', phase, start);
     try {
       // Speculation gets one attempt, including on a dropped connection.
-      const target = call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
+      const target = fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
       const result = await target.engineLink(call);
       if (call.op === 'claim' && !call.replaces && result.ok && result.found) {
         timing?.start('link', `claim_${result.found}`, start)('ok', undefined, start);
       }
       finish?.(result.ok ? 'ok' : 'refused');
       return result;
-    } catch {
+    } catch (error) {
       finish?.('error');
+      if (!error || typeof error !== 'object' ||
+          !('overloaded' in error && error.overloaded || 'name' in error && error.name === 'AbortError')) return;
       return { ok: false, reason: 'unavailable' };
     }
   }

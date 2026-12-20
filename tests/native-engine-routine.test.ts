@@ -50,6 +50,7 @@ const cases = [
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
   'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
   'edited before claim', 'edited before claim Codex', 'unrelated edit',
+  ...['stop', 'erase', 'release'].flatMap(kind => ['Claude', 'Codex'].map(engine => 'lost ' + kind + ' ' + engine)),
   'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'long Claude', 'long Codex', 'deadline',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
@@ -139,6 +140,9 @@ for (const scenario of cases) {
           const result = await sandbox.forTurn(name).engineLink(call);
           if (call.op === 'claim' && !call.replaces && (scenario === 'file continuation' || scenario === 'memory replacement')) {
             seen.script = { calls: [...scenario === 'file continuation' ? [{ name: 'complete_file_delivery', args: { files: [] } }] : [], submit], reply: '' };
+          }
+          if (scenario.startsWith('lost ' + kind + ' ') && events.filter(event => event === kind).length === 1) {
+            throw new Error('lost confirmation');
           }
           if (scenario === kind || (coding === 'release' && kind === 'release') || (scenario === 'no op erase' && kind === 'erase')) throw new Error('lost ' + kind);
           if (scenario === 'edited during close' && kind === 'erase') change();
@@ -642,7 +646,9 @@ for (const scenario of cases) {
       }
       assert.equal(seen.spends, scenario === 'file correction' || scenario === 'file continuation' ? 4 : before.length + 1);
       assert.equal(seen.launches.length, scenario === 'memory replacement' || scenario === 'file continuation' ? 2 : 1);
-      assert.deepEqual(seen.link.slice(-3), ['stop', 'erase', 'release']);
+      const cleanup = ['stop', 'erase', 'release'].flatMap(kind =>
+        scenario.startsWith('lost ' + kind + ' ') ? [kind, kind] : [kind]);
+      assert.deepEqual(seen.link.slice(-cleanup.length), cleanup);
       const detail = (await usage.getOperation(occurrenceId))!;
       assert.equal(detail.measurements.length, 1);
       assert.equal(detail.measurements[0]!.providerRoute, engine);

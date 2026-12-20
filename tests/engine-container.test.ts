@@ -566,3 +566,28 @@ test('one 8 MiB picture fits beside a maximum text result and requires no call I
   await f.progress(job, { kind: 'permit', seq: model.seq });
   assert.equal((await f.egress({ op: 'spend', placeholder, model: turn.apiModel, seq: model.seq })).allow, true);
 });
+
+test('a lost daemon Stop proves cleanup only for the exact job after the alarm confirms absence', async t => {
+  const f = setup(t);
+  const { job, placeholder } = await f.started();
+  const send = (target: Job, kind: 'stop' | 'erase') =>
+    f.link({ op: 'exchange', request: { job: target, command: { kind } } });
+  const inspect = f.container.api.inspect;
+  const lingering = await inspect();
+  assert.ok(lingering);
+  f.container.api.inspect = async () => lingering;
+  f.container.state.reachable = false;
+  assert.equal((await send(job, 'stop')).ok, false);
+  assert.equal((await f.deps.store.read()).phase, 'closing');
+  assert.equal((await send(job, 'erase')).ok, false);
+  assert.equal((await f.egress({ op: 'spend', placeholder, model: turn.apiModel })).allow, false);
+  f.restart();
+  f.container.api.inspect = inspect;
+  f.clock.now = f.storage.alarm!;
+  await f.alarm();
+  assert.equal((await f.deps.store.read()).phase, 'retired');
+  assert.equal((await send({ ...job, instanceId: 'other' }, 'erase')).ok, false);
+  assert.equal((await f.progress(job, { kind: 'stop' })).kind, 'stopped');
+  assert.equal((await f.progress(job, { kind: 'erase' })).kind, 'erased');
+  assert.equal(f.container.calls.started.length, 1);
+});
