@@ -133,8 +133,10 @@ export function engineConnection(
     if (request.kind === 'prepare') return { prepared: { installationId, expectedRevision: row?.revision ?? null } };
     if (request.kind !== 'save' || request.prepared.installationId !== installationId) return { error: 'conflict' };
     const { contextId, revision, envelope } = request.sealed;
-    const slot = env?.CHICKPEA_ENGINE_MEMBER_KEY_ID;
-    if (slot !== undefined ? envelope.keyId !== slot : envelope.keyId.startsWith('engine_')) return { error: 'conflict' };
+    // An intake started on a bound Worker can finish after main has removed the member selector.
+    const current = env?.CHICKPEA_CREDENTIAL_KEY_CURRENT_ID;
+    const slot = env?.CHICKPEA_ENGINE_MEMBER_KEY_ID ?? (typeof current === 'string' ? current.trim().toLowerCase() : undefined);
+    if (slot !== undefined && envelope.keyId !== slot) return { error: 'conflict' };
     if (!uuid.test(contextId) || !uuid.test(revision) || contextId === row?.contextId || revision === row?.revision) {
       return { error: 'unavailable' };
     }

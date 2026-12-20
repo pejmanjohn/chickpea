@@ -235,3 +235,19 @@ test('prepared installation and revision must match even at the current generati
   }
   assert.ok('status' in run(save));
 });
+
+test('an unbound Worker rejects a late member seal and honors its own selector regardless of name', async t => {
+  const { stores, actor, ring } = await fixture(t);
+  const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
+  const dedicated = generateCredentialKeyring('engine_fixture');
+  const current = { CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: ring.currentKeyId };
+  const request = { actor, expectedVersion: null };
+  const pending = credentials.engineConnection(stores.config.db, stores, current, { kind: 'prepare', ...request });
+  assert.ok('prepared' in pending);
+  const scope = { installationId: pending.prepared.installationId, membershipId: actor.membershipId, engine: 'claude-code' as const };
+  const sealed = await credentials.sealEngineCredential(dedicated, scope, marker);
+  const save = { kind: 'save' as const, ...request, prepared: pending.prepared, sealed };
+  assert.deepEqual(credentials.engineConnection(stores.config.db, stores, current, save), { error: 'conflict' });
+  const own = { CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: dedicated.currentKeyId };
+  assert.ok('status' in credentials.engineConnection(stores.config.db, stores, own, save));
+});
