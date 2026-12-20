@@ -6,6 +6,7 @@ import { thinkingBudgetForLevel } from '@earendil-works/pi-ai/api/simple-options
 import { ANTHROPIC_MODELS } from '@earendil-works/pi-ai/providers/anthropic.models';
 import * as v from 'valibot';
 
+import { summaryTurn } from '../src/agents/engine-compaction.ts';
 import { engineSettings } from '../src/agents/engine-settings.ts';
 import { commandDigests, submissionDigests } from '../src/agents/submission-digest.ts';
 import { MODEL_EFFORTS, type ModelEffort } from '../src/config/model-effort.ts';
@@ -124,4 +125,19 @@ test('a predicted Claude budget must match the actual start before attachment', 
   });
   assert.deepEqual(actual(settings.maxThinkingTokens), predicted);
   assert.notEqual(actual(settings.maxThinkingTokens + 1).signals, predicted.signals);
+});
+
+test('a summary launch keeps its answer room above the thinking budget', () => {
+  for (const effort of ['low', 'medium', 'high'] as const) {
+    const budgeted = engineSettings({ model: 'anthropic/claude-haiku-4-5', effort }, 'claude-code');
+    assert.ok(budgeted.maxThinkingTokens, effort);
+    for (const room of [10_000, 16_000]) {
+      const turn = summaryTurn('', '', budgeted, room);
+      assert.equal(turn.maxThinkingTokens, budgeted.maxThinkingTokens);
+      assert.equal(turn.maxOutputTokens! - turn.maxThinkingTokens!, room, effort);
+    }
+  }
+  const adaptive = engineSettings({ model: 'anthropic/claude-sonnet-5-5', effort: 'high' }, 'claude-code');
+  assert.equal(adaptive.maxThinkingTokens, undefined);
+  assert.equal(summaryTurn('', '', adaptive, 10_000).maxOutputTokens, 10_000);
 });

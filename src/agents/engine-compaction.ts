@@ -19,9 +19,12 @@ export const instructionDigests = {
 export const instructionBytes = { system: 319, history: 914, update: 1300, prefix: 453 };
 export type SummaryKind = Exclude<keyof typeof instructionDigests, 'system'>;
 
-function summaryTurn(instructions: string, message: string, settings: SlackSubmission['settings'], maxTokens: number) {
+export function summaryTurn(instructions: string, message: string, settings: SlackSubmission['settings'], maxTokens: number) {
+  // A thinking budget counts against the output limit, and the vendor refuses a
+  // budget that reaches it. Keep Flue's answer room above the budget, as Pi does.
+  const budget = settings?.maxThinkingTokens ?? 0;
   return { instructions, message, ...settings, reads: [], exactReadHistory: true as const,
-    ...(settings?.maxOutputTokens ? { maxOutputTokens: Math.min(maxTokens, settings.maxOutputTokens) } : {}) };
+    ...(settings?.maxOutputTokens ? { maxOutputTokens: Math.min(maxTokens + budget, settings.maxOutputTokens) } : {}) };
 }
 
 function clip(text: string) {
