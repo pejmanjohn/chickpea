@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { isQaTarget } from '../../src/config/qa-targets.ts';
+import { isQaTarget, QA_TARGETS } from '../../src/config/qa-targets.ts';
 import { companionRoutes as parseEngineRoutes } from '../../src/sandbox/native/engine-spec.ts';
 
 export function engineRoutes(raw) {
@@ -34,9 +34,15 @@ export function companionName(env, authority) {
   if (registration.role !== 'branch' || registration.installation || !registration.authDatabaseId) {
     throw new Error('Expected a branch lane with AUTH_DB and no installation.');
   }
-  if (registration.workerName !== `chickpea-${target}-live`
-    || (env.CHICKPEA_DEPLOY_WORKER_NAME && env.CHICKPEA_DEPLOY_WORKER_NAME !== registration.workerName)) {
-    throw new Error(`Expected the claimed main Worker chickpea-${target}-live.`);
+  // The claimed registration names the lane's Worker. Lanes registered before
+  // the chickpea-<lane>-live convention keep their names, so refuse by what a
+  // lane Worker is never called. The length leaves room for the companion
+  // suffix in a 63 character script name.
+  const name = registration.workerName ?? '';
+  if (!/^chickpea-[a-z0-9-]{1,40}$/.test(name) || /production|staging|cloud/.test(name)
+    || QA_TARGETS.some(lane => lane !== target && name.includes(lane))
+    || (env.CHICKPEA_DEPLOY_WORKER_NAME && env.CHICKPEA_DEPLOY_WORKER_NAME !== name)) {
+    throw new Error(`Expected the claimed main Worker registered for ${target}.`);
   }
   for (const [key, value] of Object.entries({
     CHICKPEA_DEPLOY_STATE_MODE: 'permanent', CHICKPEA_TELEMETRY_ENVIRONMENT: 'test', CHICKPEA_TENANCY: 'standalone',

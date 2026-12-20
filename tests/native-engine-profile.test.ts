@@ -128,13 +128,26 @@ test('the lane --var cannot bypass artifact checks or override the reviewed rout
   assert.doesNotMatch(readFileSync(harness.logPath, 'utf8'), /CHICKPEA_NATIVE_ENGINES/);
 });
 
-test('every lane including violet requires the exact canonical main Worker name', () => {
-  for (const target of ['violet', 'cobalt', 'amber']) {
-    const env = { CHICKPEA_DEPLOY_TARGET: target };
-    const authority = { registration: { ...registration, target, workerName: 'alternate' }, claim: { target, leaseNonce: 'nonce' } };
+// Defect caught: violet and cobalt are registered under older Worker names, so
+// a rule that demanded chickpea-<lane>-live refused every sandbox lane.
+test('the companion takes the claimed lane\'s registered main Worker name, and nothing that is not a lane Worker', () => {
+  const lanes: [string, string][] = [
+    ['violet', 'chickpea-legacy-install-0000-abcd'], ['cobalt', 'chickpea-cobalt-grid'], ['amber', 'chickpea-amber-live'],
+  ];
+  for (const [target, registered] of lanes) {
+    const env: Record<string, string> = { CHICKPEA_DEPLOY_TARGET: target };
+    const authority = { registration: { ...registration, target, workerName: registered }, claim: { target, leaseNonce: 'nonce' } };
+    assert.equal(companionName(env, authority), registered + '-native-engine');
+    assert.ok((registered + '-native-engine').length <= 63);
+    env.CHICKPEA_DEPLOY_WORKER_NAME = 'chickpea-' + target + '-live-2';
     assert.throws(() => companionName(env, authority), /claimed main Worker/);
-    authority.registration.workerName = 'chickpea-' + target + '-live';
-    assert.equal(companionName(env, authority), authority.registration.workerName + '-native-engine');
+    delete env.CHICKPEA_DEPLOY_WORKER_NAME;
+    const another = target === 'amber' ? 'cobalt' : 'amber';
+    for (const refused of ['alternate', '', 'chickpea-cloud-production-sandbox', 'chickpea-staging', 'chickpea-cloud',
+      'Chickpea-Violet-Live', 'chickpea-' + 'a'.repeat(41), 'chickpea-' + another + '-live', 'chickpea-' + another + '-grid']) {
+      authority.registration.workerName = refused;
+      assert.throws(() => companionName(env, authority), /claimed main Worker/, refused);
+    }
   }
 });
 
