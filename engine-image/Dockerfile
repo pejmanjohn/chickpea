@@ -1,6 +1,18 @@
+FROM docker.io/library/node:24.22.1-trixie-slim@sha256:c8c4a7483bb04544293c82a3eecc3081c37ff5dfedcaf819d60e6e4aaad35b12 AS page-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc libc6-dev pkg-config libseccomp-dev=2.6.0-2 libjpeg62-turbo-dev=1:2.1.5-4 libpoppler-glib-dev=25.03.0-5+deb13u4
+COPY pdf-page.c /
+RUN gcc -O2 -Wall -Werror -D_FORTIFY_SOURCE=3 -fstack-protector-strong -Wl,-z,relro,-z,now \
+    /pdf-page.c -o /pdf-page $(pkg-config --cflags --libs poppler-glib libseccomp libjpeg) -lm
+
 FROM docker.io/library/node:24.22.1-trixie-slim@sha256:c8c4a7483bb04544293c82a3eecc3081c37ff5dfedcaf819d60e6e4aaad35b12
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl procps util-linux \
+        libseccomp2=2.6.0-2 libjpeg62-turbo=1:2.1.5-4 libpoppler-glib8t64=25.03.0-5+deb13u4 libpoppler147=25.03.0-5+deb13u4 \
+        fonts-liberation=1:2.1.5-3 fonts-dejavu-core=2.37-8 poppler-data=0.4.12-1 \
+    && mkdir -p /opt/chickpea/page-root/usr/share /opt/chickpea/page-root/etc \
+    && mv /etc/fonts /opt/chickpea/page-root/etc/ \
+    && mv /usr/share/fonts /usr/share/fontconfig /usr/share/poppler /opt/chickpea/page-root/usr/share/ \
     && rm -rf /var/lib/apt/lists/* \
     && test "$(id -u node)" = 1000 && test "$(id -g node)" = 1000 \
     && test -x /usr/bin/setpriv && test -x /bin/kill \
@@ -17,6 +29,7 @@ RUN mkdir -p /opt/chickpea/engine/codex/bin \
     && tar -xOzf /tmp/codex.tgz package/vendor/x86_64-unknown-linux-musl/bin/codex > /opt/chickpea/engine/codex/bin/codex \
     && echo "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316  /opt/chickpea/engine/codex/bin/codex" | sha256sum -c - \
     && chmod 0555 /opt/chickpea/engine/codex/bin/codex && rm /tmp/codex.tgz
+COPY --from=page-build --chown=0:0 --chmod=0500 /pdf-page /opt/chickpea/engine/pdf-page
 WORKDIR /opt/chickpea/engine
 COPY --chown=0:0 --chmod=0444 daemon.mjs daemon.sha256 ./
 RUN sha256sum -c daemon.sha256 \

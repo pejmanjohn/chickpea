@@ -11,6 +11,7 @@ export const CLAUDE_BINARY = ROOT + '/claude/claude';
 export const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 export const BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
 const SYSTEM = '/etc/ssl/certs/ca-certificates.system.crt';
+export const PDF_HELPER = ROOT + '/pdf-page';
 export const ENGINE_UID = 1000;
 const KILL = '/usr/bin/kill';
 export const SETPRIV = '/usr/bin/setpriv';
@@ -37,7 +38,7 @@ export function checkImage(
 ) {
   if (platform !== 'linux' || uid !== 0) throw new Error('Expected a root daemon on Linux.');
   const marker = ROOT + '/image-id';
-  for (const file of [marker, ROOT + '/daemon.mjs', CLAUDE_BINARY, CODEX_BINARY, SETPRIV, KILL, '/usr/bin/stat', SYSTEM]) {
+  for (const file of [marker, PDF_HELPER, ROOT + '/daemon.mjs', CLAUDE_BINARY, CODEX_BINARY, SETPRIV, KILL, '/usr/bin/stat', SYSTEM]) {
     let path = '';
     for (const part of file.slice(1).split('/')) {
       path += '/' + part;
@@ -77,8 +78,8 @@ export async function trustContainerCA(
   throw new Error('No container CA.');
 }
 
-export function checkPrivileges(status: string) {
-  const ids = Array(4).fill(ENGINE_UID).join(' ');
+export function checkPrivileges(status: string, uid = ENGINE_UID) {
+  const ids = Array(4).fill(uid).join(' ');
   const fields: Record<string, string> = {
     Uid: ids, Gid: ids, Groups: '', NoNewPrivs: '1',
     CapInh: '0000000000000000', CapPrm: '0000000000000000', CapEff: '0000000000000000',

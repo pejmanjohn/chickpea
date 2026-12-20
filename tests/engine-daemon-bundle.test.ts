@@ -14,7 +14,7 @@ const root = join(import.meta.dirname, '..');
 test('staging excludes checkout files and detects changed recipe, stale bundle or checksum and extra inputs', (t) => {
   const context = stageEngineImage(root);
   t.after(() => rmSync(context, { recursive: true }));
-  assert.deepEqual(readdirSync(context).sort(), ['Dockerfile', 'daemon.mjs', 'daemon.sha256']);
+  assert.deepEqual(readdirSync(context).sort(), ['Dockerfile', 'daemon.mjs', 'daemon.sha256', 'pdf-page.c']);
   assert.deepEqual(engineDaemonFindings(root, root, context), []);
   for (const name of readdirSync(context)) {
     const path = join(context, name);

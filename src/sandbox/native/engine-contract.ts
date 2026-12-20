@@ -1,6 +1,6 @@
 import { engineId } from './engine-spec.ts';
 import * as v from 'valibot';
-import { MAX_TURN_MODEL_REQUESTS, enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
+import { MAX_TURN_MODEL_REQUESTS, pageNumber, pagePdf, enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
 import type { TimingRefs } from './engine-timing.ts';
 import { engineLinkRequest, linkRequest } from './practice-worker.ts';
 
@@ -64,6 +64,11 @@ export const engineLinkCall = v.variant('op', [
       return NEVER;
     })),
   }),
+  v.pipe(v.strictObject({
+    op: v.literal('render'), job, consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
+    boot: v.pipe(v.string(), v.uuid()), seq: v.pipe(count, v.minValue(2)), page: pageNumber, pages: pageNumber,
+    pdf: v.custom<Uint8Array>(bytes => bytes instanceof Uint8Array && pagePdf(bytes)),
+  }), v.check(call => call.page <= call.pages)),
   v.strictObject({ op: v.literal('release'), ...releaseProof, stop: v.exactOptional(v.literal(true)), unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
@@ -161,7 +166,7 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal; pendingCleanup?: true };
 export type EngineEgressResult = { allow: true; seq: number; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 

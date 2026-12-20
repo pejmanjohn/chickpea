@@ -39,12 +39,12 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
   const daemons: Array<{ key: string; handle(input: DaemonInput): Promise<DaemonOutput> }> = [];
   const jobs = new Map<string, Job>();
   const inputs: string[] = [];
-  const state = { history: false, holdTools: false, initialize: async () => {}, verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
+  const state = { render: undefined as DaemonOptions['render'], history: false, holdTools: false, initialize: async () => {}, verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
 
   function boot(key: string, preparation?: string) {
     const name = randomUUID();
     daemons.push({ key, handle: engineDaemon({
-      boot: name, key, ...(timing ? { timing } : {}), ...(preparation ? { preparation } : {}),
+      boot: name, key, ...(state.render ? { render: state.render } : {}), ...(timing ? { timing } : {}), ...(preparation ? { preparation } : {}),
       async execution(launch, entry) {
         launches.push(launch);
         await state.verify();
@@ -101,6 +101,13 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
         assert.equal(port, ENGINE_DAEMON_PORT);
         const daemon = daemons.at(-1);
         if (!state.running || !state.reachable || !daemon) throw new TypeError('connection refused');
+        if (request.url.endsWith('/page')) {
+          const binding = request.headers.get('x-chickpea-pdf-page')!;
+          const output = await daemon.handle({ method: 'POST', path: '/page', key: request.headers.get(ENGINE_KEY_HEADER)!,
+            body: binding, pdf: new Uint8Array(await request.arrayBuffer()), signal: request.signal });
+          return new Response(output.jpeg ? Uint8Array.from(output.jpeg) : null, { status: output.status,
+            headers: { 'content-type': 'image/jpeg', 'x-chickpea-pdf-page': binding } });
+        }
         const body = await request.text();
         await state.beforeFetch?.(body);
         const message = JSON.parse(body) as { request?: { job: Job } };
@@ -112,6 +119,7 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
         });
         return output.body === undefined ? new Response(null, { status: output.status }) : Response.json(output.body, {
           status: output.status, headers: { 'x-chickpea-image-bytes': '8388608', 'x-chickpea-codex-image-bytes': '8388608',
+            ...(state.render ? { 'x-chickpea-pdf-page': '1' } : {}),
             ...(state.history ? { 'x-chickpea-thread-history': '1' } : {}) },
         });
       }

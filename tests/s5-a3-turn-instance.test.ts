@@ -193,8 +193,10 @@ test('fresh main hosts recompute a stable turn address across retries, relaunch 
         return { async engineLink(call: EngineLinkCall) {
           calls.push(call.op === 'exchange' ? call.request.command.kind : call.op);
           assert.ok(call.op !== 'prepare');
-          assert.equal((call.op === 'release' ? call.first : call.request.job).hostId, name);
-          return { ok: true, spent: 0 };
+          const job = call.op === 'release' ? call.first : call.op === 'render' ? call.job : call.request.job;
+          assert.equal(job.hostId, name);
+          if (call.op === 'render') throw Object.assign(new Error('Lost reply'), { retryable: true });
+          return { ok: true, spent: 0, media: true, pageBoot: randomUUID() };
         } };
       },
     },
@@ -209,8 +211,10 @@ test('fresh main hosts recompute a stable turn address across retries, relaunch 
   fresh.open(turn);
   const replacement = fresh.open(turn);
   await replacement.exchange({ job: replacement.job, command: startCommand });
+  assert.ok(replacement.renderPage);
+  assert.equal(await replacement.renderPage(2, new TextEncoder().encode('%PDF-1.7'), 1, 1), undefined);
   await fresh.release();
-  assert.deepEqual(calls, ['claim', 'permit', 'result', 'poll', 'erase', 'stop', 'claim', 'release']);
+  assert.deepEqual(calls, ['claim', 'permit', 'result', 'poll', 'erase', 'stop', 'claim', 'render', 'release']);
   assert.ok(names.length >= 7);
   assert.deepEqual([...new Set(names)], [engineSandboxId(turn.turnJobId)]);
   assert.notEqual(engineOwnerId('payer', 'x'), engineOwnerId('payer', 'y'));

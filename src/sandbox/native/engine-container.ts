@@ -4,9 +4,9 @@ import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { engineTimingOrigin } from './engine-clock.ts';
 import { containerRef, EngineTiming, emitCodexFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
-import { readBoundedText } from '../../http/bounded-body.ts';
+import { readBoundedBytes, readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
   type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
@@ -83,7 +83,8 @@ function observed({ spent, report, turn, first, job, consumer }: EngineGrant) {
   return report ? { spent, report, observer: observerDigest(turn, first, job.submissionId, consumer) } : { spent };
 }
 
-type Command = Exclude<EngineLinkCall, Release | Prepare>;
+type Render = Extract<EngineLinkCall, { op: 'render' }>;
+type Command = Exclude<EngineLinkCall, Release | Prepare | Render>;
 // Check both before waiting (destruction can be slow) and inside the
 // command queue (another erase may have committed while we waited).
 function eraseReceipt(slot: Slot, call: Command): EngineLinkResult | undefined {
@@ -222,6 +223,8 @@ export class EngineState {
   // Only this isolate can finish an in-flight preparation. A surviving
   // active session must authenticate again after eviction.
   // Process-local like the blank proof. A new boot must advertise for itself.
+  private pageBoot: string | undefined;
+  private pageRead: { epoch: string; seq: number; page: number; submissionId: string } | undefined;
   private historyBoot: string | undefined;
   private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number; codexImages?: boolean; followUp?: string } | undefined;
   private joined?: { epoch: string; boot: string; nonce: string };
@@ -254,6 +257,42 @@ export class EngineState {
     return slot;
   }
 
+  private async render(call: Render): Promise<EngineLinkResult> {
+    const { store, container, now, until } = this.deps;
+    const { job, boot, seq, page, pages, pdf } = call;
+    const ready = (slot: Slot) => slot.phase === 'active' && this.verified === slot.epoch &&
+      this.pageBoot === boot && slot.boot === boot && container.running && this.valid(slot) &&
+      same(job, slot.grant.job) && slot.grant.session === 'open' && !slot.grant.cancelAt &&
+      !slot.grant.report?.refusal && (!slot.grant.attachBy || slot.grant.consumer) &&
+      call.consumer === slot.grant.consumer && !isOccurrenceRef(slot.grant.turn.turnJobId);
+    const slot = await store.read();
+    if (slot.phase !== 'active' || !ready(slot) || this.pageRead?.epoch !== slot.epoch ||
+        this.pageRead.submissionId !== job.submissionId ||
+        this.pageRead.seq !== seq || this.pageRead.page !== page) return refuse('no_grant');
+    this.pageRead = undefined;
+    const binding = [boot, job.submissionId, job.generation, seq, page, pages].join('/');
+    const abort = this.poll = new AbortController();
+    try {
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(Math.min(8000, until - now(), deadline(slot) - now()))]);
+      const response = await container.getTcpPort(ENGINE_DAEMON_PORT).fetch(new Request('http://engine-daemon/page', {
+        method: 'POST', signal, body: pdf as Uint8Array<ArrayBuffer>,
+        headers: { 'content-type': 'application/pdf', [ENGINE_KEY_HEADER]: slot.key, [PDF_PAGE_HEADER]: binding },
+      }));
+      if (response.status !== 200 || response.headers.get(PDF_PAGE_HEADER) !== binding ||
+          response.headers.get('content-type') !== 'image/jpeg') {
+        await response.body?.cancel();
+        return refuse('unavailable');
+      }
+      const jpeg = await readBoundedBytes(response, { signal, maxBytes: MAX_ENGINE_IMAGE_BYTES,
+        onOversize: () => new Error('Oversized page.') });
+      const { pageJpeg } = await import('./pdf-page.ts');
+      if (!pageJpeg(jpeg) || !ready(await store.read()) || signal.aborted) return refuse('lost');
+      return { ok: true, pageBoot: boot, seq, jpeg };
+    } finally {
+      if (this.poll === abort) delete this.poll;
+    }
+  }
+
   async link(raw: EngineLinkCall): Promise<EngineLinkResult> {
     let demand: EngineTurnRef | undefined;
     let opening: CompanionTiming | undefined;
@@ -263,6 +302,7 @@ export class EngineState {
       const at = origin.anchorMs;
       const call = v.parse(engineLinkCall, raw);
       if (call.op === 'release') return await this.release(call);
+      if (call.op === 'render') return await this.serial(() => this.render(call));
       if (call.op === 'exchange' && call.release && call.request.command.kind !== 'erase') return refuse('no_grant');
       const { store, now, until, allowed } = this.deps;
       const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
@@ -356,7 +396,8 @@ export class EngineState {
       if (call.occurrenceReport) result.occurrenceReport = 1;
       // Earlier v5 daemons advertise only Claude's picture limit.
       if (selected(call.turn) === 'codex' && !this.instance?.codexImages) return result;
-      return { ...result, media: true, ...(this.instance?.maxImageBytes ? { maxImageBytes: this.instance.maxImageBytes } : {}) };
+      const pageBoot = this.pageBoot;
+      return { ...result, media: true, ...(pageBoot && !call.occurrenceReport ? { pageBoot } : {}), ...(this.instance?.maxImageBytes ? { maxImageBytes: this.instance.maxImageBytes } : {}) };
     } catch {
       admitted?.('error');
       return refuse('unavailable');
@@ -967,6 +1008,9 @@ export class EngineState {
         // Keep the read pending at the daemon until accounting catches up.
         return { ok: true, spent, reply: { job, progress: { kind: 'running' } } };
       }
+      this.pageRead = progress.kind === 'read' && progress.name === 'read_slack_file' &&
+        typeof progress.args.page === 'number' && progress.args.offset === undefined && progress.args.view !== true
+        ? { epoch, seq: progress.seq, page: progress.args.page, submissionId: job.submissionId } : undefined;
       const found = joined ? 'booting' : slot.phase === 'parked' ? 'parked' : 'none';
       // The runner owns no observation, including when a recovered daemon ACK contains a result.
       if (call.op === 'claim' && call.attachBy && !call.consumer) return { ok: true, found };
@@ -1112,6 +1156,7 @@ export class EngineState {
       signal: request.signal, onOversize: () => new Error('Oversized daemon reply.'),
     });
     const reply = v.parse(daemonReply, JSON.parse(body));
+    this.pageBoot = response.headers.get(PDF_PAGE_HEADER) === '1' ? reply.boot : undefined;
     if (response.headers.get(THREAD_HISTORY_HEADER) === '1') this.historyBoot = reply.boot;
     if (instance) instance.followUp = response.headers.get(FOLLOW_UP_HEADER) ?? '';
     if (instance && Number(response.headers.get(ENGINE_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {

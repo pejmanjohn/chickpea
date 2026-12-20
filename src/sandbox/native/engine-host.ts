@@ -8,7 +8,7 @@ import { selected, specs } from './engine-spec.ts';
 import { engineSandboxId, isOccurrenceRef, occurrenceRef, type OccurrenceId } from './engine-config.ts';
 import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
-import { ENGINE_TURN_MAX_MS, type RestoredFileCheck } from './daemon-protocol.ts';
+import { ENGINE_TURN_MAX_MS, pagePdf, type RestoredFileCheck } from './daemon-protocol.ts';
 import {
   type EngineJob, type EngineRpc,
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
@@ -234,8 +234,23 @@ function createHost(
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };
       opened.push(job.submissionId);
       let maxImageBytes = 0;
+      let pageBoot: string | undefined;
+      async function renderPage(seq: number, pdf: Uint8Array, page: number, pages: number) {
+        const boot = pageBoot;
+        if (!boot || !pagePdf(pdf)) return;
+        const { pageJpeg } = await import('./pdf-page.ts');
+        if (!maxImageBytes || releasing || pageBoot !== boot || opened.at(-1) !== job.submissionId) return;
+        // A stored ZIP member may be a view onto the entire archive.
+        const body = pdf.byteLength === pdf.buffer.byteLength ? pdf : Uint8Array.from(pdf);
+        // Bypass reconnect. A lost reply must not deliver the document twice.
+        const result = await send({ op: 'render', job, boot, seq, pdf: body, page, pages,
+          ...(early && consumer ? { consumer } : {}) }, true);
+        if (result?.ok && result.pageBoot === boot && pageBoot === boot && result.seq === seq &&
+            !releasing && opened.at(-1) === job.submissionId && pageJpeg(result.jpeg)) return result.jpeg;
+      }
       let followUp = false;
       return {
+        get renderPage() { return pageBoot && maxImageBytes ? renderPage : undefined; },
         get followUp() { return followUp; },
         get media() { return maxImageBytes > 0; },
         get maxImageBytes() { return maxImageBytes; },
@@ -256,6 +271,7 @@ function createHost(
           if (command.kind === 'start') {
             maxImageBytes = 0;
             sealed = false;
+            pageBoot = undefined;
             permit = 1;
             report = undefined;
             if (early && consumer) {
@@ -273,6 +289,7 @@ function createHost(
               if (firstJobId && result.ok && result.occurrenceReport !== 1) throw new EngineLinkRefused('unavailable');
             }
           } else {
+            if (command.kind === 'stop' || command.kind === 'erase') pageBoot = undefined;
             if (command.kind === 'permit') {
               sealed = false;
               permit = command.seq;
@@ -293,6 +310,7 @@ function createHost(
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
           followUp = !firstJobId && result.followUp === true;
           if (command.kind === 'start' && result.media === true) {
+            pageBoot = result.pageBoot;
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);
           }

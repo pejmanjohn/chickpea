@@ -26,7 +26,7 @@ export type Blank = Pool['slots'][number];
 export type Vacancy = { op: 'vacant' };
 export type PoolAction = { op: 'fill' | 'drop' | 'probe'; ticket: Ticket };
 export type Forward = {
-  op: 'forward'; retry?: true; history?: true; followUp?: true; media?: true; codexMedia?: true; maxImageBytes?: number;
+  op: 'forward'; retry?: true; pdfPage?: true; history?: true; followUp?: true; media?: true; codexMedia?: true; maxImageBytes?: number;
   binding: Binding; prepare: Prepare; call: EngineLinkCall; maxThinkingTokens?: number;
 };
 export interface PoolEngine {

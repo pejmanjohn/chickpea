@@ -142,12 +142,12 @@ export class SpareRouter {
     if (call.op === 'prepare' && isOccurrenceRef(call.turn.turnJobId)) return denied;
     // A probe cannot select a route, pop a spare or start a cold prepare.
     // Forwarding can complete a previously committed binding at the spare.
-    const route = call.op === 'prepare' && call.probe ? await this.read() : await this.serial(() => this.choose(call));
-    if (route?.kind === 'local') return this.state.link(call);
+    const route = call.op === 'render' || call.op === 'prepare' && call.probe ? await this.read() : await this.serial(() => this.choose(call));
+    if (route?.kind === 'local' || (!route && call.op === 'render')) return this.state.link(call);
     if (route?.kind !== 'remote') return denied;
     const { bound, prepare } = route;
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
-      op: 'forward', history: true, followUp: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare,
+      op: 'forward', pdfPage: true, history: true, followUp: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare,
       ...splitThinkingBudget(call),
       ...(bound.ticket.engine === 'codex' ? { codexMedia: true } : {}), ...(retry ? { retry: true } : {}),
     });
@@ -158,7 +158,7 @@ export class SpareRouter {
     catch (error) {
       // Retry this hop once from the stable turn object. Never repeat pop
       // or mint a different binding. Refusals and overload are final.
-      if (!isSandboxDisconnect(error)) throw error;
+      if (call.op === 'render' || !isSandboxDisconnect(error)) throw error;
       await this.deps.wait(100);
       result = await forward(true);
     }
@@ -196,11 +196,17 @@ export class SpareRouter {
     const slot = v.parse(ticket, action.op === 'forward' ? action.binding.ticket : action.ticket);
     if (!this.io.here(slotName(slot))) return denied;
     if (action.op === 'forward') {
-      if (!await this.serial(() => this.attach(action))) return denied;
       // Validation exceptions retain the input. Keep them off the relay RPC.
       const parsed = v.safeParse(engineLinkCall, joinThinkingBudget(action.call, action.maxThinkingTokens));
       if (!parsed.success) return denied;
       const call = parsed.output;
+      if (call.op === 'render') {
+        const route = await this.read();
+        if (action.pdfPage !== true || action.retry || route?.kind !== 'bound' ||
+            !isDeepStrictEqual(route.bound, action.binding)) return denied;
+        return this.state.link(call);
+      }
+      if (!await this.serial(() => this.attach(action))) return denied;
       if ('turn' in call && !this.allows(call.turn)) return denied;
       if (action.retry && call.op === 'exchange' && call.request.command.kind === 'result') {
         // Ask the exact daemon before redelivering private tool output.
@@ -216,6 +222,7 @@ export class SpareRouter {
       if (result.ok && !action.history) delete result.history;
       if (result.ok && !action.followUp) delete result.followUp;
       if (result.ok && (action.media !== true || (slot.engine === 'codex' && action.codexMedia !== true))) delete result.media;
+      if (result.ok && (action.pdfPage !== true || !result.media)) delete result.pageBoot;
       if (result.ok && (!result.media || !action.maxImageBytes || action.maxImageBytes < MAX_ENGINE_IMAGE_BYTES)) {
         delete result.maxImageBytes;
       }

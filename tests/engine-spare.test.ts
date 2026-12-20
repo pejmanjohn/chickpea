@@ -489,6 +489,28 @@ test('a real turn interrupts a still verifying refill at cap', async t => {
   assert.equal(l.pool().slots.length, 0);
 });
 
+test('PDF capability must survive both hops of a spare claim', async t => {
+  for (const older of ['relay', 'daemon', 'neither']) {
+    const l = lane(t);
+    await l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
+    await l.settle();
+    const spare = l.engine(l.spare());
+    const send = spare.spare.bind(spare);
+    if (older !== 'daemon') l.fixtures.get(l.spare())!.container.state.render = async () => undefined;
+    if (older === 'relay') t.mock.method(spare, 'spare', (action: Parameters<typeof send>[0]) => {
+      if (action.op === 'forward') delete action.pdfPage;
+      return send(action);
+    });
+    const job = l.job('pdf');
+    assert.ok((await job.start()).ok);
+    const claim = await job.claim();
+    assert.ok(claim.ok && claim.media);
+    assert.equal(!!claim.pageBoot, older === 'neither');
+    await job.release();
+    await l.settle();
+  }
+});
+
 test('a Codex spare advertises pictures only through a relay that can send them', async t => {
   for (const older of [true, false]) {
     const l = lane(t);

@@ -151,6 +151,7 @@ export interface WorkerExecution {
 }
 
 type Pending = {
+  rendering?: AbortController;
   event: Extract<LinkProgress, { kind: 'model' | 'read' }>;
   result: PromiseWithResolvers<EngineReadResult & { followUp?: string }>;
 };
@@ -208,6 +209,7 @@ export class PracticeWorker {
       if (head && head.event.seq === command.seq) {
         if ((head.event.kind === 'model') !== (command.kind === 'permit')) throw new Error('Wrong practice response.');
         if (command.kind === 'result' && command.reads) this.execution.retool?.(this.bind(command.reads));
+        head.rendering?.abort();
         this.pending.shift();
         // The SDK can acknowledge input after a read was polled but before its tool returns.
         if (this.received === this.reported) this.received = undefined;
@@ -233,6 +235,17 @@ export class PracticeWorker {
       return { job, progress: { ...progress, received: this.received } };
     }
     return { job, progress };
+  }
+
+  /** A repeated poll of the same read must not make its page renderable twice. */
+  claimPage(submissionId: string, generation: number, seq: number, page: number) {
+    const head = this.pending[0];
+    const event = head?.event;
+    if (!head || head.rendering || this.owner?.submissionId !== submissionId || this.owner.generation !== generation ||
+        Date.now() >= this.owner.expiresAt || event?.kind !== 'read' || event.seq !== seq ||
+        event.name !== 'read_slack_file' || event.args.page !== page || event.args.offset !== undefined || event.args.view === true) return;
+    head.rendering = new AbortController();
+    return AbortSignal.any([head.rendering.signal, this.lifetime.signal]);
   }
 
   private async ask(event: Pending['event']) {

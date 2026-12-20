@@ -50,6 +50,7 @@ export interface SlackHarnessLink {
   readonly media?: boolean;
   readonly followUp?: boolean;
   readonly maxImageBytes?: number;
+  readonly renderPage?: ((seq: number, pdf: Uint8Array, page: number, pages: number) => Promise<Uint8Array | undefined>) | undefined;
   maxResultLength?: number;
   retool?: true;
   firstPermit?: true;

@@ -184,7 +184,7 @@ function harness(t: TestContext) {
       assert.equal(active, command[2] === 'list' ? undefined : window);
       if (command[1] === 'build') {
         state.context = command[2]!;
-        assert.deepEqual(readdirSync(state.context).sort(), ['Dockerfile', 'daemon.mjs', 'daemon.sha256']);
+        assert.deepEqual(readdirSync(state.context).sort(), ['Dockerfile', 'daemon.mjs', 'daemon.sha256', 'pdf-page.c']);
         for (const entry of readdirSync(state.context)) assert.ok(!readFileSync(join(state.context, entry)).includes(token));
         if (state.rotated) state.nonce = 'changed';
       } else if (command[1] === 'push') {

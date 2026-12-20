@@ -42,12 +42,18 @@ export function bundleEngineDaemon(sourceRoot, packageRoot = sourceRoot) {
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // Pin the whole recipe so a later layer cannot undo the CLI checks or replace the launcher.
-const recipeDigest = '68b17d237507d1e51933a110dd55e5e2986e74b6bb6a576dc1e92eea95b7060e';
+export const recipeDigest = '10cb1fd659dd7dbf7b09cbf729bc2fd7656c6e0865c9e07086f23539f5452198';
+
+const recipe = ['Dockerfile', 'pdf-page.c'];
+
+export function engineRecipeDigest(root) {
+  return sha256(recipe.map(name => sha256(readFileSync(join(root, 'engine-image', name)))).join(''));
+}
 
 function contextFiles(sourceRoot, packageRoot) {
   const daemon = bundleEngineDaemon(sourceRoot, packageRoot);
   return {
-    Dockerfile: readFileSync(join(sourceRoot, 'engine-image/Dockerfile')),
+    ...Object.fromEntries(recipe.map(name => [name, readFileSync(join(sourceRoot, 'engine-image', name))])),
     'daemon.mjs': daemon,
     'daemon.sha256': Buffer.from(sha256(daemon) + '  daemon.mjs\n'),
   };
@@ -55,7 +61,7 @@ function contextFiles(sourceRoot, packageRoot) {
 
 export function engineDaemonFindings(sourceRoot, packageRoot = sourceRoot, context) {
   const findings = [];
-  if (sha256(readFileSync(join(sourceRoot, 'engine-image/Dockerfile'))) !== recipeDigest) {
+  if (engineRecipeDigest(sourceRoot) !== recipeDigest) {
     findings.push('engine-image/Dockerfile: changed pinned recipe');
   }
   if (/\/opt\/chickpea\/engine|claude-code-linux/.test(readFileSync(join(sourceRoot, 'Dockerfile'), 'utf8'))) {
@@ -63,7 +69,7 @@ export function engineDaemonFindings(sourceRoot, packageRoot = sourceRoot, conte
   }
   const directory = context ?? join(sourceRoot, 'engine-image');
   const entries = readdirSync(directory, { withFileTypes: true });
-  if (!context && entries.length === 1 && entries[0].name === 'Dockerfile' && entries[0].isFile()) return findings;
+  if (!context && entries.length === recipe.length && entries.every(entry => recipe.includes(entry.name) && entry.isFile())) return findings;
   const files = contextFiles(sourceRoot, packageRoot);
   for (const entry of entries) {
     if (!entry.isFile() || !Object.hasOwn(files, entry.name)) findings.push('Unexpected engine context entry: ' + entry.name);

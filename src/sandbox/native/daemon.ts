@@ -10,11 +10,13 @@ import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV,
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { legacyEngine } from './engine-spec.ts';
 import {
-  bootPreparation, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
+  bootPreparation, MAX_PAGE_PDF_BYTES, pagePdf, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
 import type { DriverLaunch, EngineRun } from './engine-driver.ts';
+import { renderPage } from './pdf-renderer.ts';
+import { pageJpeg } from './pdf-page.ts';
 import { EngineTiming } from './engine-timing.ts';
 import {
   MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, MAX_ENGINE_RESULT_LENGTH, PracticeWorker,
@@ -24,6 +26,7 @@ import {
 export interface DaemonOptions {
   boot: string;
   preparation?: string;
+  render?(pdf: Uint8Array, page: number, pages: number, signal: AbortSignal): Promise<Uint8Array | undefined>;
   key: string;
   timing?: EngineTiming;
   /** Resolves only after process proof for a fresh launch. Restore proves inside execute. */
@@ -35,14 +38,17 @@ export interface DaemonInput {
   path: string;
   key: string | undefined;
   body: string;
+  pdf?: Uint8Array | (() => Promise<Uint8Array | undefined>);
+  signal?: AbortSignal;
 }
 
 export interface DaemonOutput {
   status: number;
+  jpeg?: Uint8Array;
   body?: DaemonHealth | DaemonReply;
 }
 
-type Session = { job: PracticeJob; worker: PracticeWorker; last?: string; latest?: symbol; wake?: () => void };
+type Session = { rendering?: Promise<unknown>; job: PracticeJob; worker: PracticeWorker; last?: string; latest?: symbol; wake?: () => void };
 type Reply = Awaited<ReturnType<PracticeWorker['receive']>>;
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -99,6 +105,11 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     const gate = Promise.withResolvers<void>();
     const worker = new PracticeWorker({ hostId, harness, model, fundingId }, {
       ...execution,
+      async stop() {
+        const stopped = await execution.stop();
+        await current.rendering;
+        return stopped;
+      },
       async execute(turn, permit) {
         const ended = () => { ready.resolve(false); gate.resolve(); };
         turn.signal.addEventListener('abort', ended, { once: true });
@@ -291,34 +302,81 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     }
   }
 
-  return async ({ method, path, key: presented, body }) => {
+  async function pageRequest(binding: string, input: DaemonInput['pdf'], interrupted?: AbortSignal): Promise<DaemonOutput> {
+    const current = session;
+    const [epoch, id, generation, seq, page, pages, ...extra] = binding.split('/');
+    const count = Number(pages), number = Number(page);
+    if (!current || current.rendering || !input || epoch !== boot || id !== current.job.submissionId ||
+        generation !== String(current.job.generation) || extra.length ||
+        ![seq, page, pages].every(n => n && /^[1-9]\d*$/.test(n) && Number.isSafeInteger(Number(n))) ||
+        number > count || count > 100) return { status: 409 };
+    const active = current.worker.claimPage(id, Number(generation), Number(seq), number);
+    if (!active) return { status: 409 };
+    const signal = interrupted ? AbortSignal.any([active, interrupted]) : active;
+    const pdf = typeof input === 'function' ? await input() : input;
+    if (!pdf) return { status: 413 };
+    try {
+      if (pdf.length > MAX_PAGE_PDF_BYTES) return { status: 413 };
+      if (!pagePdf(pdf) || current !== session || signal.aborted) return { status: 400 };
+      const running = (options.render ?? renderPage)(pdf, number, count, signal);
+      current.rendering = running;
+      try {
+        const jpeg = await running;
+        if (signal.aborted || current !== session || !pageJpeg(jpeg)) {
+          jpeg?.fill(0);
+          return { status: 422 };
+        }
+        return { status: 200, jpeg };
+      } finally { delete current.rendering; }
+    } finally { pdf.fill(0); }
+  }
+
+  return async ({ method, path, key: presented, body, pdf, signal }) => {
     if (method === 'GET' && path === '/health') {
       return { status: 200, body: { ok: true, boot, protocol: ENGINE_DAEMON_PROTOCOL } };
     }
-    if (path !== '/link') return { status: 404 };
+    if (path !== '/link' && path !== '/page') return { status: 404 };
     if (method !== 'POST') return { status: 405 };
     if (presented === undefined || !timingSafeEqual(digest(presented), key)) return { status: 401 };
+    if (path === '/page') return pageRequest(body, pdf, signal).catch(() => ({ status: 422 }));
     return link(body);
   };
 }
 
-async function readBody(req: IncomingMessage) {
+async function readBody(req: IncomingMessage, limit: number) {
   let size = 0;
   const chunks: Buffer[] = [];
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > MAX_ENGINE_MEDIA_LINK_BYTES) return undefined;
-    chunks.push(chunk);
+  try {
+    for await (const chunk of req as AsyncIterable<Buffer>) {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > limit) return undefined;
+    }
+    return Buffer.concat(chunks, size);
+  } finally {
+    if (limit === MAX_PAGE_PDF_BYTES) for (const chunk of chunks) chunk.fill(0);
   }
-  return Buffer.concat(chunks).toString('utf8');
 }
 
 export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<DaemonOutput>, port = ENGINE_DAEMON_PORT) {
   return createServer((req, res) => {
     void (async () => {
-      const body = await readBody(req);
-      if (body === undefined) return res.writeHead(413).end();
       const header = req.headers[ENGINE_KEY_HEADER];
+      if (req.url === '/page') {
+        const binding = req.headers[PDF_PAGE_HEADER];
+        if (typeof binding !== 'string' || req.headers['content-type'] !== 'application/pdf') return res.writeHead(400).end();
+        if (Number(req.headers['content-length']) > MAX_PAGE_PDF_BYTES) return res.writeHead(413).end();
+        const ended = new AbortController();
+        res.once('close', () => ended.abort());
+        const { status, jpeg } = await handle({
+          method: req.method ?? '', path: req.url, key: typeof header === 'string' ? header : undefined,
+          body: binding, pdf: () => readBody(req, MAX_PAGE_PDF_BYTES), signal: ended.signal,
+        });
+        if (!jpeg) return res.writeHead(status).end();
+        return res.writeHead(status, { [PDF_PAGE_HEADER]: binding, 'content-type': 'image/jpeg' }).end(jpeg, () => jpeg.fill(0));
+      }
+      const body = (await readBody(req, MAX_ENGINE_MEDIA_LINK_BYTES))?.toString('utf8');
+      if (body === undefined) return res.writeHead(413).end();
       const { status, body: reply } = await handle({
         method: req.method ?? '', path: req.url ?? '', key: typeof header === 'string' ? header : undefined, body,
       });
@@ -327,7 +385,7 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
       res.writeHead(status, {
         'content-type': 'application/json', [ENGINE_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
         [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES, [FOLLOW_UP_HEADER]: 'codex claude-code',
-        [THREAD_HISTORY_HEADER]: '1',
+        [THREAD_HISTORY_HEADER]: '1', [PDF_PAGE_HEADER]: '1',
       }).end(JSON.stringify(reply));
     })().catch(() => {
       if (!res.headersSent) res.writeHead(500);

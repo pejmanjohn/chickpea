@@ -36,7 +36,7 @@ const phases = [
   ...daemonPhases,
   'step_to_link', 'answer_to_flue', 'authorize_start', 'authorize_permit', 'authorize_result',
   'authorize_answer', 'authorize_read', 'authorize_prefix', 'authorize_interruption', 'authorize_refresh',
-  'start', 'attach', 'poll', 'permit', 'result', 'stop', 'erase', 'release',
+  'start', 'attach', 'poll', 'permit', 'result', 'stop', 'erase', 'release', 'render',
   'admission', 'reserve', 'container_start', 'inactivity_timeout', 'intercept_http', 'intercept_https',
   'readiness', 'active_commit', 'daemon_start', 'daemon_attach', 'daemon_poll', 'daemon_permit',
   'daemon_result', 'daemon_stop', 'daemon_erase', 'spend_commit', 'revoke', 'destroy',
