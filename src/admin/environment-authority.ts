@@ -45,7 +45,8 @@ export async function environmentAuthorityResponse(input: {
       stage = 'member_cleanup';
       const { deploymentServesManyInstallations } = await import('../config/installation-scope.ts');
       if (deploymentServesManyInstallations(input.env) || input.env.ENGINE || !input.env.CHICKPEA_ENV_CLAIM_NONCE ||
-          input.env.CHICKPEA_ENGINE_MEMBER_KEY_ID || input.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED) throw new Error();
+          input.env.CHICKPEA_ENGINE_MEMBER_KEY_ID || input.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED ||
+          input.env.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED !== undefined) throw new Error();
       const ring = loadWorkerCredentialKeyring(input.env);
       if (ring.currentKeyId.startsWith('engine_')) throw new Error();
       const { tagStateStub } = await import('../config/state-rpc.ts');

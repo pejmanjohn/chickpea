@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 // @ts-expect-error Deployment tooling JavaScript helper.
-import { mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from '../scripts/lib/deploy-operator-secrets.mjs';
+import { engineMode, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from '../scripts/lib/deploy-operator-secrets.mjs';
 
 // mkdtemp creates an owner-only (0700) directory, which readPrivateJson requires.
 function withSecretsFile(contents: string, mode = 0o600): { path: string; cleanup: () => void } {
@@ -93,4 +93,13 @@ test('only explicit engine provisioning accepts a complete ring and never overwr
   assert.ok(fresh.CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE === slot);
   assert.ok(!('CHICKPEA_CREDENTIAL_KEY_CURRENT_ID' in fresh));
   assert.deepEqual(Object.keys(readOperatorSecretsFile(file.path, { existingSlots: new Set(Object.keys(data)) })), []);
+});
+
+test('a dedicated member slot refuses the independent Codex switch', t => {
+  const file = withSecretsFile(JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: Buffer.alloc(32, 7).toString('base64url') }));
+  t.after(file.cleanup);
+  const mode = { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on' };
+  assert.throws(() => engineMode({ ...mode, [OPERATOR_SECRETS_ENV]: file.path }), /mutually exclusive/);
+  assert.equal(engineMode(mode).codexPays, true);
+  assert.equal(engineMode(mode).pays, false);
 });

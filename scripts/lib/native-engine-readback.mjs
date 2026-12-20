@@ -1,4 +1,4 @@
-import { memberSlot, ringPrefix, currentSlot, ringSlot } from './deploy-operator-secrets.mjs';
+import { codexSwitch, memberSlot, ringPrefix, currentSlot, ringSlot } from './deploy-operator-secrets.mjs';
 import { engineUntil } from '../../src/sandbox/native/engine-config.ts';
 import { engineRoutes } from './native-engine-profile.mjs';
 
@@ -207,12 +207,15 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
   binding(resources.bindings, secret, 'secret_text');
   const codex = resources.bindings.some(item => item.name === codexSecret);
   if (codex || expected?.codex) binding(resources.bindings, codexSecret, 'secret_text');
+  const switches = resources.bindings.filter(item => item.name === codexSwitch);
+  const codexPays = switches.length === 1 && switches[0].type === 'plain_text' && switches[0].text === 'on';
+  requireState(!switches.length || codexPays, 'Invalid ' + codexSwitch + ' binding.');
   const vars = {};
   for (const key of ['CHICKPEA_TENANCY', 'CHICKPEA_NATIVE_ENGINES', 'CHICKPEA_ENGINE_UNTIL']) {
     vars[key] = binding(resources.bindings, key, 'plain_text').text;
     if (expected) expect(key + '.text', vars[key], expected.vars[key]);
   }
-  expect('resources.bindings.length', resources.bindings.length, (legacy ? 5 : 6) + Number(codex) + ring.length);
+  expect('resources.bindings.length', resources.bindings.length, (legacy ? 5 : 6) + Number(codex) + switches.length + ring.length);
   expect('CHICKPEA_TENANCY.text', vars.CHICKPEA_TENANCY, 'standalone');
   const parked = vars.CHICKPEA_ENGINE_UNTIL === '0';
   if (parked) expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, '[]');
@@ -220,8 +223,6 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     requireState(engineUntil(vars.CHICKPEA_ENGINE_UNTIL), 'Invalid CHICKPEA_ENGINE_UNTIL.text, saw ' + observed(vars.CHICKPEA_ENGINE_UNTIL));
     expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, engineRoutes(vars.CHICKPEA_NATIVE_ENGINES));
   }
-  requireState(codex || !JSON.parse(vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex'),
-    'Codex route requires its secret binding.');
   const runtime = resources.script_runtime;
   requireObject('resources.script_runtime', runtime);
   // The versions created by parking through the API can omit containers.
@@ -237,7 +238,10 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     matches(field + ' digest', image.slice(repository.length), /^@sha256:[a-f0-9]{64}$/);
     report.image = image.replace(repository, name + '-app');
   }
+  const routed = JSON.parse(vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex');
+  requireState(codex === codexPays && (!codexPays || (!parked && !ring.length)) && (!routed || codexPays) &&
+    (!expected || expected.codex === codexPays), 'Check ' + codexSwitch + ' and the Codex credential. Park before changing modes.');
   await checkExposure(api, name, environment);
   onVersion?.(id, codex, ring.find(item => memberSlot.test(item.name))?.name);
-  return { ...report, publicRoute: false, vars, credentialRing: ring.length > 0 };
+  return { ...report, publicRoute: false, vars, codexOperatorPaysIfUnconnected: codexPays, credentialRing: ring.length > 0 };
 }

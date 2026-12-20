@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { engineMode, memberSelector, operatorSwitch } from './deploy-operator-secrets.mjs';
+import { codexSwitch, engineMode, memberSelector, operatorSwitch } from './deploy-operator-secrets.mjs';
 import { isQaTarget, QA_TARGETS } from '../../src/config/qa-targets.ts';
 import { companionRoutes as parseEngineRoutes } from '../../src/sandbox/native/engine-spec.ts';
 
@@ -12,8 +12,16 @@ export function engineRoutes(raw) {
   return JSON.stringify(routes);
 }
 
+export function fundedEngineRoutes(env, mode) {
+  const routes = engineRoutes(env.CHICKPEA_NATIVE_ENGINES);
+  if (!mode.codexPays && JSON.parse(routes).some(route => route.engine === 'codex')) {
+    throw new Error('Codex routes require ' + codexSwitch + '=on on both deploy commands. Disable Codex in member mode.');
+  }
+  return routes;
+}
+
 export function assertEngineInputs(env) {
-  if (memberSelector in env || (operatorSwitch in env && (env[operatorSwitch] !== 'on' ||
+  if (memberSelector in env || [operatorSwitch, codexSwitch].some(key => key in env && (env[key] !== 'on' ||
       !isQaTarget(env.CHICKPEA_DEPLOY_TARGET) || (env.CHICKPEA_TENANCY ?? 'standalone') !== 'standalone'))) {
     throw new Error('Invalid native engine funding mode.');
   }
@@ -64,7 +72,7 @@ export function companionName(env, authority) {
 function overlay(config, selected, env, authority) {
   assertEngineInputs(env);
   if (env.CHICKPEA_DEPLOY_NATIVE_ENGINE === undefined) {
-    if (operatorSwitch in env || env.CHICKPEA_NATIVE_ENGINES !== undefined) throw new Error('Engine routes require CHICKPEA_DEPLOY_NATIVE_ENGINE=on.');
+    if (operatorSwitch in env || codexSwitch in env || env.CHICKPEA_NATIVE_ENGINES !== undefined) throw new Error('Engine routes require CHICKPEA_DEPLOY_NATIVE_ENGINE=on.');
     return;
   }
   const script_name = companionName(env, authority);
@@ -74,8 +82,9 @@ function overlay(config, selected, env, authority) {
     || (config.vars?.CHICKPEA_TENANCY ?? 'standalone') !== 'standalone') {
     throw new Error('The native engine must match the claimed permanent standalone Worker.');
   }
-  const { id, pays } = engineMode(env);
-  return { id, pays, binding: { name: 'ENGINE', class_name: 'NativeEngine', script_name }, routes: engineRoutes(env.CHICKPEA_NATIVE_ENGINES) };
+  const mode = engineMode(env);
+  const { id, pays, codexPays } = mode;
+  return { id, pays, codexPays, binding: { name: 'ENGINE', class_name: 'NativeEngine', script_name }, routes: fundedEngineRoutes(env, mode) };
 }
 
 function checkMain(config, expected) {
@@ -85,6 +94,7 @@ function checkMain(config, expected) {
   const vars = config.vars ?? {};
   if (!isDeepStrictEqual(bindings, expected ? [expected.binding] : [])
     || vars.CHICKPEA_NATIVE_ENGINES !== expected?.routes
+    || vars[codexSwitch] !== (expected?.codexPays ? 'on' : undefined)
     || vars[memberSelector] !== expected?.id || vars[operatorSwitch] !== (expected?.pays ? 'on' : undefined)
     || ['ENGINE', 'NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH', 'CHICKPEA_ENGINE_UNTIL', 'CHICKPEA_ENGINE_ACTIVATION'].some(key => key in vars)
     || config.services?.some(service => service.binding === 'ENGINE' || service.service?.endsWith('-native-engine')
@@ -108,6 +118,7 @@ export function applyNativeEngineOverlay(config, selected, env, authority) {
   config.durable_objects.bindings.push(expected.binding);
   config.vars.CHICKPEA_NATIVE_ENGINES = expected.routes;
   if (expected.id) config.vars[memberSelector] = expected.id;
+  if (expected.codexPays) config.vars[codexSwitch] = 'on';
   if (expected.pays) config.vars[operatorSwitch] = 'on';
 }
 

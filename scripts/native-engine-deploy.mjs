@@ -16,9 +16,9 @@ import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEn
   preflightEnvironmentMutation, readEnvironmentDeployReceipt, resolveLaneAuthorityCredentials, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
 import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTargetLockStatus } from './lib/environment-registry.mjs';
 import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
-import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
+import { assertEngineInputs, companionName, fundedEngineRoutes } from './lib/native-engine-profile.mjs';
 import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret, codexSecret } from './lib/native-engine-readback.mjs';
-import { engineMode, currentSlot, ringPrefix, ringSlot, memberSlot, memberSelector, operatorSwitch } from './lib/deploy-operator-secrets.mjs';
+import { codexSwitch, engineMode, currentSlot, ringPrefix, ringSlot, memberSlot, memberSelector, operatorSwitch } from './lib/deploy-operator-secrets.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
 import { readPrivateJson, writePrivateJson, writePrivateText } from './lib/upgrade-receipt.mjs';
@@ -34,7 +34,9 @@ const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | memb
 Deploy: npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine --secrets-file PATH
 The dummy file contains only {"NATIVE_ENGINE_CLAUDE_TOKEN":"disabled-parked-native-engine"}.
 For member funding supply one dedicated slot through CHICKPEA_DEPLOY_SECRETS_FILE and use the dummy file.
-For operator funding omit the member slot and enable CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED=on on both deploy commands.
+For operator funding omit the member slot. On both deploy commands set CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED=on
+for Claude, CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED=on for Codex, or both. Supply Codex auth only with its switch.
+Use the Claude dummy value when Claude operator funding is off. Member mode requires Codex routes and both switches off.
 Use member-census on unbound main to check for rows and an installed member slot without changing either.
 For remove-member-slot, disconnect all members, park, then deploy unbound main without the member file or funding switch.
 For remove-main-secret, first deploy main from this branch without the engine flag to stamp its current claim.
@@ -42,7 +44,7 @@ Teardown: park, deploy main from this branch without CHICKPEA_DEPLOY_NATIVE_ENGI
 then delete from this branch. Only then switch to a named branch at origin/main, restamp and restore the lane.
 Token custody and resource or secret deletion require the maintainer's grant.`;
 
-function activeVars(env, now, expiresAt, sharedEnd = Infinity) {
+function activeVars(env, mode, now, expiresAt, sharedEnd = Infinity) {
   engineInstance(env.CHICKPEA_ENGINE_INSTANCE);
   const requested = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
   requireState(requested > 0, 'Set CHICKPEA_ENGINE_UNTIL to a future epoch in milliseconds.');
@@ -52,7 +54,7 @@ function activeVars(env, now, expiresAt, sharedEnd = Infinity) {
     'Less than 10 minutes remain. Renew the hold and set CHICKPEA_ENGINE_UNTIL to a future epoch at least 10 minutes away.');
   const expiry = { iso: new Date(until).toISOString(), minutesFromNow: Math.floor((until - now) / 60_000),
     bound: until === claimEnd ? 'lane claim' : until === requested ? 'requested' : '24 hours' };
-  const vars = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: engineRoutes(env.CHICKPEA_NATIVE_ENGINES),
+  const vars = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: fundedEngineRoutes(env, mode),
     CHICKPEA_ENGINE_UNTIL: String(until) };
   return { vars, expiry };
 }
@@ -256,7 +258,9 @@ async function park(api, name, record) {
   const body = new FormData();
   body.set('settings', JSON.stringify({ bindings: [
     { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
-    ...ownerBinding, ...replacements,
+    // Both secrets were overwritten above. Drop Codex entirely so a later
+    // member deployment cannot inherit a write-only secret binding.
+    ...ownerBinding, replacements[0],
     ...Object.entries(inert).map(([name, text]) => ({ type: 'plain_text', name, text })),
   ] }));
   try {
@@ -269,16 +273,16 @@ async function park(api, name, record) {
   try {
     const { resources, id } = await currentVersion(api, name);
     requireState(!resources.bindings.some(item => item.name?.startsWith(ringPrefix)), 'Credential ring removal unconfirmed.');
-    for (const { name } of replacements) {
-      const matches = resources.bindings.filter(item => item.name === name);
-      requireState(matches.length === 1 && matches[0].type === 'secret_text', 'Could not confirm parked secret binding.');
-    }
+    const claude = resources.bindings.filter(item => item.name === secret);
+    requireState(claude.length === 1 && claude[0].type === 'secret_text', 'Could not confirm parked secret binding.');
     for (const [key, value] of Object.entries(inert)) {
       const matches = resources.bindings.filter(item => item.name === key);
       requireState(matches.length === 1 && matches[0].type === 'plain_text' && matches[0].text === value,
         'Could not confirm parked ' + key + '.');
     }
-    record(id, true, true);
+    requireState(!resources.bindings.some(item => item.name === codexSwitch || item.name === codexSecret),
+      'Codex operator removal unconfirmed.');
+    record(id, true, 'absent', false);
   } catch (error) {
     return { tokenReplaced: true, parked: false, readbackError: reason(error) };
   }
@@ -406,11 +410,11 @@ export async function nativeEngineCommand(args, {
   const appName = name + '-app';
   const lane = { target, ...worktree };
   const sharedEnd = plan ? holdUntil(lane) : undefined;
-  const requested = plan || deploy ? activeVars(env, now(), authority.claim.expiresAt, sharedEnd) : undefined;
   const mode = plan || deploy ? engineMode(env) : {};
+  const requested = plan || deploy ? activeVars(env, mode, now(), authority.claim.expiresAt, sharedEnd) : undefined;
   const ring = mode.slot ? [currentSlot, mode.slot] : [];
   if (plan) {
-    print({ name, operatorPaysIfUnconnected: mode.pays, credentialRing: ring.length > 0, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
+    print({ name, operatorPaysIfUnconnected: mode.pays, codexOperatorPaysIfUnconnected: mode.codexPays, credentialRing: ring.length > 0, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
       steps: ['Check the claimed account and lane', 'Build and push the staged engine image', 'Recompute expiry against the request, 24 hours and the lane claim',
         'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
@@ -431,8 +435,8 @@ export async function nativeEngineCommand(args, {
   function checkSecrets(vars) {
     requireState(!supplied || matchesAccount(codex, vars.CHICKPEA_ENGINE_UNTIL),
       'Invalid NATIVE_ENGINE_CODEX_AUTH.');
-    requireState(supplied || !JSON.parse(vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex'),
-      'Codex routes require NATIVE_ENGINE_CODEX_AUTH.');
+    requireState(!supplied || mode.codexPays, codexSecret + ' requires ' + codexSwitch + '=on.');
+    requireState(!mode.codexPays || supplied, 'Codex routes require NATIVE_ENGINE_CODEX_AUTH.');
     requireState(!Object.values(vars).some(containsSecret), 'Do not supply the companion secret in variables.');
   }
   if (deploy) checkSecrets(requested.vars);
@@ -446,7 +450,8 @@ export async function nativeEngineCommand(args, {
   let account = env.CLOUDFLARE_ACCOUNT_ID;
   // Cloudflare redacts secret_text. Only attribute a write to the exact serving version.
   const receipt = join(evidence, 'native-engine-secret-status.json');
-  const record = (id, claude, codex) => writePrivateJson(receipt, { name, id, [secret]: claude, [codexSecret]: codex });
+  const record = (id, claude, codex, codexOperatorPaysIfUnconnected) =>
+    writePrivateJson(receipt, { name, id, [secret]: claude, [codexSecret]: codex, codexOperatorPaysIfUnconnected });
   const redactions = [...sensitive, mode.id, mode.slot, codex?.accountId, env.CLOUDFLARE_API_TOKEN];
   let parking = command === 'park';
   let uploading = false;
@@ -531,23 +536,29 @@ export async function nativeEngineCommand(args, {
       codexLeftover ||= secrets.some(item => item.name === codexSecret);
       leftover ||= secrets.some(item => item.name === secret);
     }
+    if ((deploy || command === 'verify') && codexLeftover) throw new CompanionError(codexSecret + ' remains on main.');
     const mainWorkerSecrets = { [secret]: leftover, [codexSecret]: codexLeftover };
     const repository = 'registry.cloudflare.com/' + account + '/' + appName;
     const bound = main.some(item => item.name === 'ENGINE');
     const operatorPaysIfUnconnected = main.some(item => item.name === operatorSwitch && item.type === 'plain_text' && item.text === 'on');
-    function checkMode(slot, pays) {
+    function checkMode(slot, pays, codexPays) {
+      const switches = main.filter(item => item.name === codexSwitch);
+      requireState(codexPays ? !slot && switches.length === 1 && switches[0].type === 'plain_text' && switches[0].text === 'on' &&
+        !main.some(item => memberSlot.test(item.name)) : !switches.length, 'Main and companion credential modes differ.');
       const selected = main.find(item => item.name === memberSelector);
       requireState(operatorPaysIfUnconnected === pays && (!slot ? !selected : !pays &&
         selected?.type === 'plain_text' && selected.text === slot.slice(ringPrefix.length).toLowerCase() &&
         main.some(item => item.type === 'secret_text' && item.name === slot)), 'Main and companion credential modes differ.');
     }
-    if (deploy && bound) checkMode(mode.slot, mode.pays);
+    if (deploy && bound) checkMode(mode.slot, mode.pays, mode.codexPays);
     if (command === 'verify') {
       let servingSlot;
       const sentinel = { [secret]: 'absent', [codexSecret]: 'absent' };
       const report = await inspect(api, name, repository, undefined, { onVersion(id, codex, slot) {
         servingSlot = slot;
         const saved = existsSync(receipt) && readPrivateJson(receipt, { label: 'Secret write receipt' });
+        if (codex) requireState(saved?.name === name && saved.id === id && saved.codexOperatorPaysIfUnconnected === true &&
+          saved[codexSecret] === false, 'No matching Codex operator receipt. Run verify on the deploying machine.');
         for (const key of codex ? [secret, codexSecret] : [secret]) {
           sentinel[key] = saved?.name === name && saved.id === id && typeof saved[key] === 'boolean' ? saved[key] : 'unknown';
         }
@@ -559,7 +570,7 @@ export async function nativeEngineCommand(args, {
         const routes = main.filter(item => item.name === 'CHICKPEA_NATIVE_ENGINES');
         requireState(routes.length === 1 && routes[0].type === 'plain_text' && routes[0].text === report.vars.CHICKPEA_NATIVE_ENGINES,
           'Main and companion CHICKPEA_NATIVE_ENGINES differ.');
-        checkMode(servingSlot, operatorPaysIfUnconnected);
+        checkMode(servingSlot, operatorPaysIfUnconnected, report.codexOperatorPaysIfUnconnected);
       }
       if (report.credentialRing || (bound && report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && !operatorPaysIfUnconnected)) {
         requireState(sentinel[secret] !== 'unknown',
@@ -568,13 +579,12 @@ export async function nativeEngineCommand(args, {
       }
       return;
     }
-    if (deploy && codexLeftover) throw new CompanionError(codexSecret + ' remains on main.');
     if (deploy && (values[secret] !== parked || supplied) && leftover) {
       throw new CompanionError(secret + ' remains on main. Run native-engine-deploy.mjs remove-main-secret before deploying a real token.');
     }
     if (cleanup || census) {
       const slots = main.filter(item => memberSlot.test(item.name));
-      requireState(!main.some(item => ['ENGINE', memberSelector, operatorSwitch].includes(item.name)),
+      requireState(!main.some(item => ['ENGINE', memberSelector, operatorSwitch, codexSwitch].includes(item.name)),
         'Deploy unbound main before checking the member census.');
       requireState(census || slots.length === 1 && slots[0].type === 'secret_text',
         'Deploy unbound main with exactly one dedicated member slot before cleanup.');
@@ -632,7 +642,8 @@ export async function nativeEngineCommand(args, {
       const image = await buildImage(run, appName, repository, now);
       const end = holdUntil(lane);
       const current = claim(target, worktree);
-      const { vars, expiry } = activeVars(env, now(), current.claim.expiresAt, end);
+      const { vars, expiry } = activeVars(env, mode, now(), current.claim.expiresAt, end);
+      if (mode.codexPays) vars[codexSwitch] = 'on';
       checkSecrets(vars);
       status.CHICKPEA_ENGINE_UNTIL = vars.CHICKPEA_ENGINE_UNTIL;
       writePrivateJson(statusPath, status);
@@ -642,7 +653,7 @@ export async function nativeEngineCommand(args, {
       try {
         await uploadSecret(directory, values, run, signals);
         report = await inspect(api, name, repository, { image, vars, codex: supplied, ring }, {
-          onVersion: id => record(id, values[secret] === parked, supplied ? false : 'unknown'),
+          onVersion: id => record(id, values[secret] === parked, supplied ? false : 'absent', mode.codexPays),
         });
         fence();
         window?.commit(null);

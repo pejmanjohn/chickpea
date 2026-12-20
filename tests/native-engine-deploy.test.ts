@@ -32,6 +32,7 @@ const runtime = { migration_tag: 'v2', compatibility_date: '2026-09-30',
   compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'], usage_model: 'standard' };
 const placeholder = 'disabled-parked-native-engine';
 const token = 'fake-private-engine-credential';
+const codexSwitch = 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED';
 const codexSecret = 'NATIVE_ENGINE_CODEX_AUTH';
 const secret = 'NATIVE_ENGINE_CLAUDE_TOKEN';
 function fixtureAuth(accountId = 'fixture-account', exp = now / 1000 + 86_401) {
@@ -69,7 +70,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
-    keepRing: false, wrongRing: false, censusVersion: '', censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
+    mainCodex: false, keepCodex: false, keepSwitch: false, keepRing: false, wrongRing: false, censusVersion: '', censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
@@ -211,7 +212,7 @@ function harness(t: TestContext) {
           ...(env.CHICKPEA_ENGINE_INSTANCE === undefined ? {} : {
             define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(env.CHICKPEA_ENGINE_INSTANCE) },
           }),
-          vars: { ...vars, CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES!, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
+          vars: { ...vars, ...(env[codexSwitch] ? { [codexSwitch]: 'on' } : {}), CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES!, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
             state.sharedEnd, state.clock + 86_400_000)) },
           durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }, { name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] },
           migrations: [{ tag: 'v1', new_sqlite_classes: ['NativeEngine'] }, { tag: 'v2', new_sqlite_classes: ['EngineOwner'] }],
@@ -264,15 +265,21 @@ function harness(t: TestContext) {
         mutations.push(path);
         assert.equal(path, '/workers/scripts/' + name + '/settings');
         assert.ok(init.body instanceof FormData);
-        assert.deepEqual(JSON.parse(String(init.body.get('settings'))), { bindings: [
+        const patch = JSON.parse(String(init.body.get('settings')));
+        const retained = patch.bindings.some((item: { name: string }) => item.name === codexSecret);
+        assert.deepEqual(patch, { bindings: [
           { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
           ...(state.migration === 'v2' ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : []),
           { name: secret, type: 'secret_text', text: placeholder },
-          { name: codexSecret, type: 'secret_text', text: placeholder },
+          ...(retained ? [{ name: codexSecret, type: 'secret_text', text: placeholder }] : []),
           ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
-        if (!state.dropped) { state.vars = inert; if (!state.keepRing) state.ring = []; }
+        if (!state.dropped) {
+          state.vars = state.keepSwitch ? { ...inert, ...{ [codexSwitch]: 'on' } } : inert;
+          if (!state.keepRing) state.ring = [];
+          if (!retained && !state.keepCodex) state.codex = '';
+        }
         state.containers = undefined;
         return ok({});
       }
@@ -318,6 +325,7 @@ function harness(t: TestContext) {
           { name: 'CHICKPEA_ENGINE_MEMBER_KEY_ID', type: 'plain_text', text: state.mainMember },
           { name: 'CHICKPEA_CREDENTIAL_KEY_' + state.mainMember.toUpperCase(), type: 'secret_text' },
         ] : []),
+        ...(state.mainCodex ? [{ name: codexSwitch, type: 'plain_text', text: 'on' }] : []),
         ...(state.mainOperator ? [{ name: 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED', type: 'plain_text', text: 'on' }] : []),
         ...(state.bound ? [{ name: 'ENGINE' }, { name: 'CHICKPEA_NATIVE_ENGINES', type: 'plain_text', text: state.routes }] : []),
         ...(state.otherBinding ? [{ name: 'OTHER', script_name: name }] : []),
@@ -382,7 +390,7 @@ test('post-deploy readback does not park when disabled observability or its enab
     h.state.exists = h.state.app = false;
     Object.assign(h.state.settings, settings);
     await h.run('deploy');
-    assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false });
+    assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, codexOperatorPaysIfUnconnected: false });
     assert.deepEqual(h.mutations, []);
   }
 });
@@ -451,7 +459,7 @@ test('verify reads live vars and policy without treating public exposure as priv
   const h = harness(t);
   await h.run('verify');
   assert.deepEqual(h.calls, [auth]);
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, codexOperatorPaysIfUnconnected: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
     sentinel: { [secret]: 'unknown', [codexSecret]: 'absent' } }]);
   assert.deepEqual(h.events, []);
   h.state.exposed = true;
@@ -462,8 +470,8 @@ test('verify omits the image when the parked version has no containers entry', a
   const h = harness(t);
   await h.run('park');
   await h.run('verify');
-  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, credentialRing: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
-    sentinel: { [secret]: true, [codexSecret]: true } });
+  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, credentialRing: false, codexOperatorPaysIfUnconnected: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+    sentinel: { [secret]: true, [codexSecret]: 'absent' } });
 });
 
 test('verify rejects missing containers while the routes are still active after a failed settings update', async t => {
@@ -484,7 +492,7 @@ test('verify flags a leftover main Worker token by name without disclosing its v
   const h = harness(t);
   h.state.leftover = true;
   await h.run('verify');
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: true, [codexSecret]: false },
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, credentialRing: false, codexOperatorPaysIfUnconnected: false, operatorPaysIfUnconnected: false, mainWorkerSecrets: { [secret]: true, [codexSecret]: false },
     sentinel: { [secret]: 'unknown', [codexSecret]: 'absent' } }]);
   assert.deepEqual(h.mutations, []);
 });
@@ -628,6 +636,7 @@ test('Codex auth on main blocks upload and can be removed by exact name', async 
   const h = harness(t);
   h.state.mainKey = codexSecret;
   h.state.leftover = true;
+  await assert.rejects(h.run('verify'), /NATIVE_ENGINE_CODEX_AUTH remains/);
   await assert.rejects(h.run('deploy'), /NATIVE_ENGINE_CODEX_AUTH remains/);
   await h.run('remove-main-secret', '--secret', codexSecret);
   assert.deepEqual(h.mutations, ['/workers/scripts/' + lane + '/secrets/' + codexSecret]);
@@ -955,6 +964,7 @@ test('the optional instance is a validated companion definition and leaves the r
 
 test('Codex routes require strict private JSON, upload both secrets and park both before settings', async t => {
   const h = harness(t);
+  h.env[codexSwitch] = 'on';
   h.env.CHICKPEA_NATIVE_ENGINES = vars.CHICKPEA_NATIVE_ENGINES.replace('claude-code', 'codex');
   await assert.rejects(h.run('deploy'), /require NATIVE_ENGINE_CODEX_AUTH/);
   const auth = fixtureAuth();
@@ -973,9 +983,9 @@ test('Codex routes require strict private JSON, upload both secrets and park bot
   assert.deepEqual((h.output.at(-1) as { sentinel: object }).sentinel, { [secret]: false, [codexSecret]: false });
   await h.run('park');
   assert.deepEqual(h.state.puts, [secret, codexSecret]);
-  assert.equal(h.state.codex, placeholder);
+  assert.equal(h.state.codex, '');
   await h.run('verify');
-  assert.deepEqual((h.output.at(-1) as { sentinel: object }).sentinel, { [secret]: true, [codexSecret]: true });
+  assert.deepEqual((h.output.at(-1) as { sentinel: object }).sentinel, { [secret]: true, [codexSecret]: 'absent' });
   for (const value of Object.values(auth)) assert.ok(!JSON.stringify([h.output, h.events, h.calls]).includes(value));
 });
 
@@ -1001,6 +1011,7 @@ for (const failedKey of [secret, codexSecret]) {
 
 test('a short account selector may occur within another identifier but cannot be a route value', async t => {
   const h = harness(t);
+  h.env[codexSwitch] = 'on';
   h.state.expectedAuth = JSON.stringify(fixtureAuth('agent'));
   writeFileSync(h.file, JSON.stringify({ [secret]: token, [codexSecret]: h.state.expectedAuth }));
   h.env.CHICKPEA_NATIVE_ENGINES = vars.CHICKPEA_NATIVE_ENGINES.replace('agent_a', 'agent');
@@ -1011,6 +1022,7 @@ test('a short account selector may occur within another identifier but cannot be
 
 test('Codex custody rejects env input and redacts both components from upload failures', async t => {
   const h = harness(t);
+  h.env[codexSwitch] = 'on';
   const auth = fixtureAuth('private-fixture');
   h.env.NATIVE_ENGINE_CODEX_AUTH = JSON.stringify(auth);
   await assert.rejects(h.run('deploy'), /private companion secrets file/);
@@ -1029,6 +1041,7 @@ test('Codex custody rejects env input and redacts both components from upload fa
 
 test('a build cannot extend the activation past the validated token lifetime', async t => {
   const h = harness(t);
+  h.env[codexSwitch] = 'on';
   h.env.CHICKPEA_ENGINE_UNTIL = String(now + 2 * 86_400_000);
   h.state.buildMs = 2000;
   h.state.expectedAuth = JSON.stringify(fixtureAuth());
@@ -1191,4 +1204,119 @@ test('deploy redacts the dedicated selector and binding name from Wrangler error
   h.state.stderr = 'first engine_fixture second CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE';
   await assert.rejects(h.run('deploy'), (error: Error) => !/engine_fixture/i.test(error.message) &&
     error.message.includes('first [redacted] second [redacted]'));
+});
+
+const codexRoutes = vars.CHICKPEA_NATIVE_ENGINES.replace('claude-code', 'codex');
+
+test('companion plan and deploy name the missing Codex switch before any side effects', async t => {
+  for (const h of [harness(t), memberMode(t)]) {
+    h.env.CHICKPEA_NATIVE_ENGINES = codexRoutes;
+    for (const action of ['plan', 'deploy']) await assert.rejects(h.run(action), new RegExp(codexSwitch));
+    h.env[codexSwitch] = 'yes';
+    await assert.rejects(h.run('plan'), /funding mode/);
+    assert.deepEqual([h.calls, h.events, h.mutations], [[], [], []]);
+  }
+});
+
+test('an operator file cannot carry stale Codex auth when disabled or in member mode', async t => {
+  for (const h of [harness(t), memberMode(t)]) {
+    const auth = fixtureAuth();
+    h.state.expectedAuth = JSON.stringify(auth);
+    writeFileSync(h.file, JSON.stringify({ [secret]: placeholder, [codexSecret]: h.state.expectedAuth }));
+    await assert.rejects(h.run('deploy'), (error: Error) =>
+      error.message.includes(codexSwitch) && Object.values(auth).every(value => !error.message.includes(value)));
+    assert.deepEqual(h.calls, []);
+  }
+});
+
+test('a dedicated member slot and the Codex switch cannot be planned or deployed together', async t => {
+  const h = memberMode(t);
+  h.env[codexSwitch] = 'on';
+  for (const action of ['plan', 'deploy']) await assert.rejects(h.run(action), /mutually exclusive/);
+  assert.deepEqual(h.calls, []);
+});
+
+test('Codex-only plan, version receipt, main agreement and park use explicit booleans', async t => {
+  const h = harness(t);
+  delete h.env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
+  h.env[codexSwitch] = 'on';
+  h.env.CHICKPEA_NATIVE_ENGINES = h.state.routes = codexRoutes;
+  const auth = fixtureAuth();
+  h.state.expectedAuth = JSON.stringify(auth);
+  writeFileSync(h.file, JSON.stringify({ [secret]: placeholder, [codexSecret]: h.state.expectedAuth }));
+  await h.run('plan');
+  const mode = () => (h.output.at(-1) as { codexOperatorPaysIfUnconnected: boolean }).codexOperatorPaysIfUnconnected;
+  assert.equal(mode(), true);
+  assert.ok(!JSON.stringify(h.output).includes(codexSwitch));
+  await h.run('deploy');
+  assert.equal(mode(), true);
+  const receipt = join(h.directory, 'native-engine-secret-status.json');
+  assert.equal(JSON.parse(readFileSync(receipt, 'utf8')).codexOperatorPaysIfUnconnected, true);
+  h.state.bound = true;
+  for (const action of ['verify', 'deploy']) await assert.rejects(h.run(action), /credential modes differ/);
+  h.state.mainCodex = true;
+  await h.run('verify');
+  assert.equal(mode(), true);
+  assert.deepEqual((h.output.at(-1) as { sentinel: object }).sentinel, { [secret]: true, [codexSecret]: false });
+  const saved = JSON.parse(readFileSync(receipt, 'utf8'));
+  for (const change of [{ id: 'prior' }, { codexOperatorPaysIfUnconnected: false }, { [codexSecret]: true }]) {
+    writeFileSync(receipt, JSON.stringify({ ...saved, ...change }));
+    await assert.rejects(h.run('verify'), /receipt/);
+  }
+  await h.run('park');
+  assert.equal(JSON.parse(readFileSync(receipt, 'utf8')).codexOperatorPaysIfUnconnected, false);
+  await h.run('verify');
+  assert.equal(mode(), false);
+  for (const part of Object.values(auth)) assert.ok(!JSON.stringify([h.output, h.events, h.calls, saved]).includes(part));
+});
+
+test('verify rejects an old active Codex deployment and a stale secret even without a route', async t => {
+  const h = harness(t);
+  h.state.codex = 'present';
+  for (const routes of [codexRoutes, vars.CHICKPEA_NATIVE_ENGINES]) {
+    h.state.vars = { ...vars, CHICKPEA_NATIVE_ENGINES: routes };
+    await assert.rejects(h.run('verify'), new RegExp(codexSwitch));
+  }
+});
+
+test('verify rejects a malformed companion switch without disclosing it', async t => {
+  const h = harness(t);
+  h.state.vars = { ...vars, ...{ [codexSwitch]: 'sensitive-text' } };
+  await assert.rejects(h.run('verify'), (error: Error) =>
+    error.message.includes(codexSwitch) && !error.message.includes('sensitive-text'));
+});
+
+test('verify and deploy reject an unexpected Codex switch on bound main', async t => {
+  const h = harness(t);
+  h.state.bound = h.state.mainCodex = h.state.mainOperator = true;
+  for (const action of ['verify', 'deploy']) await assert.rejects(h.run(action), /credential modes differ/);
+});
+
+test('park refuses a retained Codex operator switch', async t => {
+  const h = harness(t);
+  h.state.keepSwitch = true;
+  await assert.rejects(h.run('park'), /unconfirmed/);
+});
+
+test('member census and cleanup refuse a main that still selects Codex operator payment', async t => {
+  const h = cleanupFixture(t);
+  h.state.mainCodex = true;
+  for (const action of ['member-census', 'remove-member-slot']) await assert.rejects(h.run(action), /unbound main/);
+  assert.deepEqual(h.mutations, []);
+});
+
+test('park must revoke and remove the Codex binding so the next member upload cannot inherit it', async t => {
+  const h = harness(t);
+  await h.run('park');
+  assert.deepEqual(h.state.puts, [secret, codexSecret]);
+  assert.equal(h.state.codex, '');
+  h.state.keepCodex = true;
+  await assert.rejects(h.run('park'), /unconfirmed/);
+});
+
+test('member verify refuses a stale Codex credential even with a matching ring and Claude sentinel', async t => {
+  const h = memberMode(t);
+  await h.run('deploy');
+  h.state.codex = 'present';
+  await assert.rejects(h.run('verify'), new RegExp(codexSwitch));
 });

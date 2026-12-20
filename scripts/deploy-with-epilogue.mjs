@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { assertEngineInputs, validateNativeEngineOverlay } from './lib/native-engine-profile.mjs';
 import { exportsNativeEngine, hasScheduledComposition } from './worker-artifact.mjs';
 import { builtWorkerConfigPath } from './lib/built-worker-config.mjs';
-import { memberSelector, memberSlot, ringPrefix, operatorSwitch, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
+import { codexSwitch, memberSelector, memberSlot, ringPrefix, operatorSwitch, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
 import { isCobaltGrid, isQaLane } from './lib/qa-lanes.mjs';
 import { describeLaneSecrets, ensureLaneSeedToken, LANE_SEED_TOKEN_BINDING, resolveLaneSecrets } from './lib/lane-secrets.mjs';
 import { wranglerInspector, deploymentFingerprint } from './lib/inspect-deployment.mjs';
@@ -184,7 +184,7 @@ let installationApi;
 try {
   assertEngineInputs(process.env);
   const engineEnabled = process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on';
-  if (!engineEnabled && operatorSwitch in process.env) throw new Error('Operator funding requires the guarded native engine deployment.');
+  if (!engineEnabled && (operatorSwitch in process.env || codexSwitch in process.env)) throw new Error('Operator funding requires the guarded native engine deployment.');
   if (engineEnabled && (!isQaLane(requestedDeploymentTarget) || releaseTagOption || upgradeContextPath
     || deployArgs.includes('--dry-run') || process.env.CI || process.env.WORKERS_CI)) {
     throw new Error('Native engines require a claimed standalone QA deployment.');
@@ -205,7 +205,7 @@ try {
         deployArgs.splice(i--, arg === '--var' ? 2 : 1);
         continue;
       }
-      if (/^(?:CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED|NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
+      if (/^(?:CHICKPEA_(?:CLAUDE|CODEX)_OPERATOR_PAYS_IF_UNCONNECTED|NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
         throw new Error('Engine bindings cannot be supplied as Worker variables.');
       }
       if (engineEnabled && value?.startsWith('CHICKPEA_SLACK_ANSWER_RELEASE:')) {
@@ -1556,7 +1556,7 @@ try {
       throw new Error('The dedicated member slot must be fresh and match the reviewed build. ' + recovery);
     }
     // Cleanup can identify a single dedicated slot only. Never stack a second one after a partial deploy.
-    if (slot && [...deploymentAuthority.existingSlots].some(name => name.startsWith(ringPrefix + 'ENGINE_'))) {
+    if ((slot || builtArtifact.config.vars[codexSwitch]) && [...deploymentAuthority.existingSlots].some(name => name.startsWith(ringPrefix + 'ENGINE_'))) {
       throw new Error('Main already has a dedicated member slot. ' + recovery);
     }
   }

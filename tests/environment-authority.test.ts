@@ -149,3 +149,12 @@ for (const other of [false, true]) test('cleanup refuses a dedicated slot used b
   if (other) assert.equal((await response.json() as { empty: boolean }).empty, false);
   else assert.equal(response.status, 503);
 });
+
+test('a remaining Codex operator switch blocks the member census before state access', async () => {
+  const { env, input } = fixture();
+  let calls = 0;
+  Object.assign(env, { CHICKPEA_ENV_CLAIM_NONCE: 'fixture', CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
+    TAG_STATE: { getByName: () => ({ async encryptedCredentialCensus() { calls++; return { ok: true, value: [] }; } }) } });
+  assert.equal((await environmentAuthorityResponse({ ...input, memberCleanup: true })).status, 503);
+  assert.equal(calls, 0);
+});

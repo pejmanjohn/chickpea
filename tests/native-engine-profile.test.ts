@@ -292,3 +292,52 @@ test('private main upload reports a fixed failing step and status without Wrangl
   assert.doesNotMatch(partial.stdout, /Current Version ID/);
   assert.match(partial.stderr, /Wrangler deploy failed with exit status 27.*upload observed/i);
 });
+
+const codexSwitch = 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED';
+const codex = { ...enabled, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ ...route, engine: 'codex' }]) };
+test('the main Codex route requires its own explicit switch, including alongside Claude', t => {
+  for (const mode of [codex, { ...codex, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }]) {
+    assert.throws(() => apply(config(), mode, { nativeEngineClaim }), new RegExp(codexSwitch));
+    const main = config();
+    const paid = { ...mode, [codexSwitch]: 'on' };
+    const selected = apply(main, paid, { nativeEngineClaim });
+    assert.equal(main.vars[codexSwitch], 'on');
+    validateNativeEngineOverlay(main, selected, paid, nativeEngineClaim);
+    delete main.vars[codexSwitch];
+    assert.throws(() => validateNativeEngineOverlay(main, selected, paid, nativeEngineClaim), /Unsafe/);
+  }
+  const { harness } = mainDeployment(t);
+  const file = join(harness.root, 'member.json');
+  writeFileSync(file, JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: Buffer.alloc(32, 7).toString('base64url') }), { mode: 0o600 });
+  const member = { ...codex, CHICKPEA_DEPLOY_SECRETS_FILE: file };
+  assert.throws(() => apply(config(), member, { nativeEngineClaim }), new RegExp(codexSwitch));
+  assert.throws(() => apply(config(), { ...member, [codexSwitch]: 'on' }, { nativeEngineClaim }), /mutually exclusive/);
+});
+
+test('unbound, invalid, preloaded and command-line Codex switches are refused', t => {
+  const { harness, env, args } = mainDeployment(t);
+  for (const flags of [['--var', codexSwitch + ':on'], ['--var=' + codexSwitch + '=on']]) {
+    const result = runHarness(harness, [...args, ...flags], env);
+    assert.match(result.stderr, /Engine bindings cannot be supplied/);
+  }
+  const result = runHarness(harness, ['--skip-build'], { ...env, CHICKPEA_DEPLOY_NATIVE_ENGINE: undefined, [codexSwitch]: 'on' });
+  assert.match(result.stderr, /Operator funding requires/);
+  assert.throws(() => apply(config(), { ...lane, [codexSwitch]: 'on' }));
+  assert.throws(() => apply(config(), { ...codex, [codexSwitch]: 'yes' }, { nativeEngineClaim }));
+  assert.throws(() => apply({ ...config(), vars: { [codexSwitch]: 'on' } }, enabled, { nativeEngineClaim }));
+  assert.equal(existsSync(harness.logPath), false);
+});
+
+test('a retained dedicated slot cannot accompany a main Codex operator deploy', t => {
+  const { harness, env, enableOverlay } = mainDeployment(t);
+  enableOverlay();
+  const file = join(harness.root, 'dist-cf/chickpea/wrangler.json');
+  const artifact = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(artifact.vars, { [codexSwitch]: 'on', CHICKPEA_NATIVE_ENGINES: codex.CHICKPEA_NATIVE_ENGINES });
+  writeFileSync(file, JSON.stringify(artifact));
+  const result = runHarness(harness, ['--skip-build'], { ...env, [codexSwitch]: 'on', CHICKPEA_NATIVE_ENGINES: codex.CHICKPEA_NATIVE_ENGINES,
+    DEPLOY_TEST_SECRET_LIST: JSON.stringify([...JSON.parse(env.DEPLOY_TEST_SECRET_LIST), { name: 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE' }]) });
+  assert.match(result.stderr, /remove-member-slot/);
+  assert.doesNotMatch(result.stderr + result.stdout, /engine_fixture/i);
+  assert.ok(!existsSync(harness.secretCapturePath));
+});

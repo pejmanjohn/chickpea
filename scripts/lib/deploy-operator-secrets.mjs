@@ -29,6 +29,7 @@ export const currentSlot = ringPrefix + 'CURRENT_ID';
 export const ringSlot = /^CHICKPEA_CREDENTIAL_KEY_[A-Z0-9][A-Z0-9_]{0,63}$/;
 
 export const memberSlot = /^CHICKPEA_CREDENTIAL_KEY_ENGINE_[A-Z0-9_]{1,57}$/;
+export const codexSwitch = 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED';
 export const operatorSwitch = 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED';
 export const memberSelector = 'CHICKPEA_ENGINE_MEMBER_KEY_ID';
 
@@ -36,8 +37,9 @@ export function engineMode(env) {
   const operator = env[OPERATOR_SECRETS_ENV] ? readOperatorSecretsFile(env[OPERATOR_SECRETS_ENV], { existingSlots: new Set() }) : {};
   const slot = Object.keys(operator).find(name => memberSlot.test(name));
   const pays = env[operatorSwitch] === 'on';
-  if (slot && pays) throw new Error('Operator funding and member credentials are mutually exclusive.');
-  return { pays, slot, id: slot?.slice(ringPrefix.length).toLowerCase(), material: operator[slot] };
+  const codexPays = env[codexSwitch] === 'on';
+  if (slot && (pays || codexPays)) throw new Error('Operator funding and member credentials are mutually exclusive.');
+  return { pays, codexPays, slot, id: slot?.slice(ringPrefix.length).toLowerCase(), material: operator[slot] };
 }
 
 export function readOperatorSecretsFile(filePath, { existingSlots } = {}) {
