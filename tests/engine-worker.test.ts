@@ -251,6 +251,10 @@ test('standalone Codex cannot grant an old main a claim or a permit, or accept a
     exports: { EngineOutbound: () => ({}) } } as never, env as never);
   peer = current;
   const link = connectEngine(env, engineSandboxId(ref.turnJobId));
+  const disabled = Object.create(env);
+  disabled.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED = undefined;
+  const unconsented = connectEngine(disabled, engineSandboxId(ref.turnJobId));
+  assert.equal((await unconsented.engineLink(claim)).ok, false);
   const log = t.mock.method(console, 'info', () => {});
   assert.equal((await current.engineLink(claim)).ok, false);
   assert.deepEqual(log.mock.calls.map(({ arguments: [line] }) => line), [

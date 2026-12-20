@@ -581,7 +581,7 @@ test('Codex names local refusals on the outbound invocation before any daemon re
 });
 
 test('a legacy or stripped Codex grant reply cannot trigger an operator read', async () => {
-  for (const stripped of ['check', 'spend']) {
+  for (const stripped of ['check', 'spend']) for (const invalid of [{}, { codexOperator: 'yes' }, { codexOperator: true, member: {} }]) {
     let reads = 0;
     const env = {
       CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
@@ -589,7 +589,7 @@ test('a legacy or stripped Codex grant reply cannot trigger an operator read', a
       get NATIVE_ENGINE_CODEX_AUTH() { reads++; return undefined; },
       ENGINE: { idFromString: String, get: () => ({
         async engineEgress({ op }: { op: string }) {
-          return { allow: true, seq: 1, ...(op === stripped ? {} : { codexOperator: true }),
+          return { allow: true, seq: 1, ...(op === stripped ? invalid : { codexOperator: true }),
             binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) } };
         },
       }) },

@@ -640,7 +640,8 @@ async function answer(
   if ('response' in checked) return checked;
   if ('kind' in checked) {
     if (!arrival.seq || !arrival.binding || request.signal.aborted || Date.now() >= until) return denied('denied_grant');
-    if (operator && (!arrival.codexOperator || arrival.requiresMember || !codexOperatorConfigured(env))) return denied('denied_grant');
+    if (operator && (arrival.codexOperator !== true || arrival.member || arrival.requiresMember ||
+        !codexOperatorConfigured(env))) return denied('denied_grant');
     return codexModels(checked, env, deps, arrival.seq);
   }
   const spend = await timing.measure('provider', 'grant_spend',
@@ -653,7 +654,8 @@ async function answer(
       (spend.member?.scope.installationId !== installationId || spend.member?.scope.membershipId !== owner)) return denied('denied_grant');
   // Count a valid POST before testing this invocation's arrangement. Never read
   // operator auth for a legacy grant, a member, or an ambiguous deployment.
-  if (operator && (!arrival.codexOperator || !spend.codexOperator || spend.member || !codexOperatorConfigured(env))) {
+  if (operator && (arrival.codexOperator !== true || spend.codexOperator !== true || arrival.member ||
+      spend.requiresMember || spend.member || !codexOperatorConfigured(env))) {
     return denied('denied_grant');
   }
   let latest: UsageReport | undefined;
