@@ -10,7 +10,6 @@ import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
-import { codexAvailable, codexMemberSelector } from './agent-funding-read.ts';
 import { readAgentFunding, type AgentFunding } from './agent-funding.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
@@ -58,8 +57,9 @@ export interface OccurrenceAuthority {
 }
 
 type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
-export type EngineDecision = EngineAuthorityDecision | { kind: 'member'; member: import('../sandbox/native/engine-contract.ts').EngineMember };
-export type ScopedEngineDecision = EngineDecision | { kind: 'installation'; installationId: string; member?: never };
+export type EngineDecision = EngineAuthorityDecision |
+  { kind: 'workspace'; source: import('../sandbox/native/engine-source-contract.ts').ClaimSource };
+export type ScopedEngineDecision = EngineDecision;
 export type EngineAuthorityReply = ScopedEngineDecision | { kind: 'occurrence'; v: 1; decision: ScopedEngineDecision };
 
 export type EngineAuthorityDecision =
@@ -159,8 +159,7 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
   const funding = earlyFunding ?? config.turnFunding(agentId);
   if (earlyFunding) config.loadEngineCatalog(agentId);
   if (funding.kind !== 'engine' || funding.ownerMembershipId !== actorMembershipId) return 'agent_changed';
-  if (funding.engine === 'codex' && (plan.installation || !env ||
-      (codexMemberSelector(env) ? !onPayer : !codexAvailable(config.db, actorMembershipId, env)))) return 'route_changed';
+  if (deploymentServesManyInstallations(env)) return 'route_changed';
   const agent = config.getAgent(agentId);
   if (!isOccurrenceRef(request.turnJobId) && incarnation !== agent.credentialIncarnation) return 'agent_changed';
   const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),

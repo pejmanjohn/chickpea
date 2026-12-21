@@ -76,25 +76,10 @@ export function sameScope(a: ConnectionScope, b: ConnectionScope) {
   return a.installationId === b.installationId && a.workspaceId === b.workspaceId && a.vendor === b.vendor;
 }
 
-// v1 stored a snapshot of key evidence, sometimes even before a selection.
-// Discard those projections on read. No migration rewrites stored controls.
 function decode(raw: string) {
   try {
     const data = JSON.parse(raw);
     if (data?.version === 2 && data.revision === null && !data.pending) return;
-    if (data?.version === 1) {
-      data.version = 2;
-      if (data.key) {
-        delete data.key.generation;
-        delete data.key.revision;
-      }
-      if (data.subscription) delete data.subscription.limitedUntil;
-      if (data.revision === null && !data.subscription && !data.retired &&
-          (data.method === null || data.method === 'api_key')) {
-        delete data.key;
-        data.method = null;
-      }
-    }
     return v.parse(schema, data);
   } catch { return; }
 }
@@ -253,9 +238,13 @@ export function connectionView(store: ConnectionStore, c: Connection, expected?:
   return { ...view, usable: true, state: 'active' };
 }
 
+export function readConnectionInTransaction(store: ConnectionStore, vendor: Vendor, expected?: ConnectionBinding) {
+  return connectionView(store, loadConnection(store, workspaceScope(store, vendor)), expected);
+}
+
 export function readWorkspaceConnection(store: ConnectionStore, vendor: Vendor, expected?: ConnectionBinding): ConnectionView {
   try {
-    return store.db.transaction(() => connectionView(store, loadConnection(store, workspaceScope(store, vendor)), expected));
+    return store.db.transaction(() => readConnectionInTransaction(store, vendor, expected));
   } catch {
     return { installationId: '', workspaceId: '', vendor, revision: null, method: null, usable: false, state: 'unavailable',
       generation: null, accessRevision: null, ref: null, endpointPolicyId: null };

@@ -71,13 +71,10 @@ export async function engineStepRefusal(turn: EngineTurnContext): Promise<Engine
   const timer = setTimeout(() => timeout.resolve('turn_ended'), 15_000);
   try {
     const decision = await Promise.race([authority.check(request), timeout.promise]);
-    if (typeof decision === 'object' && decision?.kind === 'installation') {
-      return decision.installationId && turn.authorizeSource?.(undefined, decision.installationId) ? undefined : 'route_changed';
-    }
-    if (typeof decision === 'object') return decision?.kind === 'member' && decision.member &&
-      turn.authorizeSource?.(decision.member) ? undefined : 'route_changed';
+    if (typeof decision === 'object') return decision?.kind === 'workspace' && decision.source &&
+      turn.authorizeSource?.(decision.source) ? undefined : 'route_changed';
     switch (decision) {
-      case 'allowed': return turn.authorizeSource?.() === false ? 'route_changed' : undefined;
+      case 'allowed': return turn.authorizeSource ? 'route_changed' : undefined;
       case 'stopped': turn.onStop?.(); return 'turn_ended';
       case 'not_staged': case 'route_changed': case 'not_owner': case 'agent_changed':
       case 'member_inactive': return decision;
@@ -131,16 +128,16 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   let releasing: Promise<boolean> | undefined;
   const engine = decodeEngine(plan.runtimeModelRoute?.source === 'native_engine' ? plan.runtimeModelRoute : {});
   const spec = specs[engine];
-  const reference = (ownerMembershipId: string) => ({
+  const reference = () => ({
     turnJobId, instanceId, flueSubmissionId: submissionId, agentId: plan.agentId,
-    ownerMembershipId, ...encodeEngine(engine), apiModel: plan.model.slice(spec.provider.length),
+    ...encodeEngine(engine), apiModel: plan.model.slice(spec.provider.length),
   });
   const release = () => {
     if (releasing) return releasing;
     const current = launches === 0 ? route() : undefined;
     releasing = launches === 0 && plan.actorMembershipId && plan.model.startsWith(spec.provider) &&
         (!current || current.ownerMembershipId === plan.actorMembershipId)
-      ? host.release({ unclaimedOnly: true, turn: reference(plan.actorMembershipId) })
+      ? host.release({ unclaimedOnly: true, turn: reference() })
       : host.release();
     return releasing;
   };
@@ -190,7 +187,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
         throw new Error('The engine launch was refused.');
       }
       launches++;
-      return host.open(reference(current.ownerMembershipId), expiresAt, timing, launches === 1 ? input.early : undefined);
+      return host.open(reference(), expiresAt, timing, launches === 1 ? input.early : undefined);
     },
   });
   return {

@@ -507,7 +507,7 @@ export function replaySafeStateRpc(method: string, op?: string): boolean {
 export async function engineAuthorityVia(stub: TagStateRpc, request: import('./engine-authority.ts').EngineAuthorityRequest) {
   const result = await sentRpc('engineAuthority', stub.engineAuthority(request, true));
   return result?.ok === true && Object.keys(result).length === 2 &&
-    (typeof result.value === 'string' || result.value?.kind === 'member' || result.value?.kind === 'installation') ? result.value : 'turn_ended';
+    (typeof result.value === 'string' || result.value?.kind === 'workspace') ? result.value : 'turn_ended';
 }
 
 async function rpcVia<T>(

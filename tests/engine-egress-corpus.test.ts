@@ -1,3 +1,4 @@
+import { workspaceSource, transport, accessToken, scopeOf } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -18,7 +19,7 @@ const { model, stream, store, tool_choice, include, prompt_cache_key, text, clie
 const rebuilt = JSON.stringify({ model, stream, store, tool_choice, include, prompt_cache_key, text, client_metadata,
   input: [message, { type: 'function_call', id: 'fc_1', name: 'echo', arguments: '{}', call_id: 'call_1' }, body.input[2]],
   tools, parallel_tool_calls, reasoning });
-const account = { authorization: 'Bearer fixture', 'chatgpt-account-id': 'fixture-account',
+const account = { authorization: 'Bearer ' + accessToken, 'chatgpt-account-id': 'fixture-account',
   'user-agent': headers['user-agent'], originator: 'chickpea' };
 const requests = {
   messages: { url: messages, method: 'POST', redirect: 'manual',
@@ -143,6 +144,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       method, headers: { ...responses ? headers : auth, ...c.extra },
       body: c.get ? null : c.raw ?? JSON.stringify({ ...responses ? body : prompt, ...c.patch }),
     });
+    const source = await workspaceSource(responses ? 'openai' : 'anthropic');
     const seq = c.gate === 'parked' ? 0 : 1;
     const send = engineOutbound({ now: () => 1, async fetch(input, init) {
       const outgoing = new Request(input, init);
@@ -153,17 +155,19 @@ for (const engine of ['claude-code', 'codex'] as const) {
     } });
     const response = await send(request, {
       CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60000),
-      CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
-      get NATIVE_ENGINE_CLAUDE_TOKEN() { reads.push('messages'); return c.gate === 'credential' ? '' : 'fixture'; },
-      get NATIVE_ENGINE_CODEX_AUTH() {
-        reads.push('responses');
-        return c.gate === 'credential' ? '' : JSON.stringify({ accessToken: 'fixture', accountId: 'fixture-account' });
+      get NATIVE_ENGINE_CLAUDE_TOKEN() { reads.push('forbidden'); return 'forbidden'; },
+      get NATIVE_ENGINE_CODEX_AUTH() { reads.push('forbidden'); return 'forbidden'; },
+      get CHICKPEA_ENGINE_TRANSPORT_KEY() {
+        assert.equal(calls.at(-1)?.op, c.get ? 'models' : 'spend');
+        reads.push(responses ? 'responses' : 'messages');
+        return c.gate === 'credential' ? '' : transport.CHICKPEA_ENGINE_TRANSPORT_KEY;
       },
       ENGINE: { idFromString: String, get: () => ({ async engineEgress(call: EngineEgressCall) {
         calls.push(call);
         if (c.gate === 'spent' && call.op === 'spend' || c.gate === 'list' && call.op === 'models') return { allow: false };
-        return { allow: true, seq, occurrenceReport: 1, ...responses ? {
-          codexOperator: c.gate !== 'payer' || call.op !== 'spend',
+        return { allow: true, seq, occurrenceReport: 1, ...scopeOf(source),
+          ...(call.op === 'models' ? { source, listEpoch: crypto.randomUUID() } : {}),
+          ...(call.op === 'spend' && c.gate !== 'payer' ? { source } : {}), ...responses ? {
           binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) },
         } : {} };
       } }) },

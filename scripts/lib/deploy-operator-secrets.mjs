@@ -25,24 +25,19 @@ const MAX_VALUE_LENGTH = 4096;
 const RESERVED_PREFIXES = ['CHICKPEA_'];
 
 export const ringPrefix = 'CHICKPEA_CREDENTIAL_KEY_';
-export const currentSlot = ringPrefix + 'CURRENT_ID';
-export const ringSlot = /^CHICKPEA_CREDENTIAL_KEY_[A-Z0-9][A-Z0-9_]{0,63}$/;
+export const transportKey = 'CHICKPEA_ENGINE_TRANSPORT_KEY';
+export const retiredEngineInputs = [
+  'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED', 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED',
+  'CHICKPEA_ENGINE_MEMBER_KEY_ID', 'NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH',
+];
 
-export const memberSlot = /^CHICKPEA_CREDENTIAL_KEY_ENGINE_[A-Z0-9_]{1,57}$/;
-export const codexSwitch = 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED';
-export const operatorSwitch = 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED';
-export const memberSelector = 'CHICKPEA_ENGINE_MEMBER_KEY_ID';
-
-export function engineMode(env) {
-  const operator = env[OPERATOR_SECRETS_ENV] ? readOperatorSecretsFile(env[OPERATOR_SECRETS_ENV], { existingSlots: new Set() }) : {};
-  const slot = Object.keys(operator).find(name => memberSlot.test(name));
-  const pays = env[operatorSwitch] === 'on';
-  const codexPays = env[codexSwitch] === 'on';
-  if (slot && (pays || codexPays)) throw new Error('Operator funding and member credentials are mutually exclusive.');
-  return { pays, codexPays, slot, id: slot?.slice(ringPrefix.length).toLowerCase(), material: operator[slot] };
+export function engineTransport(env) {
+  const secrets = readOperatorSecretsFile(env[OPERATOR_SECRETS_ENV], { engine: true });
+  if (!secrets[transportKey]) throw new Error('Supply a dedicated transport key in ' + OPERATOR_SECRETS_ENV + '.');
+  return secrets[transportKey];
 }
 
-export function readOperatorSecretsFile(filePath, { existingSlots } = {}) {
+export function readOperatorSecretsFile(filePath, { engine } = {}) {
   if (typeof filePath !== 'string' || filePath.length === 0) {
     throw new Error(`${OPERATOR_SECRETS_ENV} must be an absolute path to an owner-only JSON file.`);
   }
@@ -58,19 +53,13 @@ export function readOperatorSecretsFile(filePath, { existingSlots } = {}) {
   if (entries.length === 0) throw new Error(`${OPERATOR_SECRETS_ENV} names no secrets.`);
   if (entries.length > MAX_SECRETS) throw new Error(`${OPERATOR_SECRETS_ENV} names too many secrets.`);
   const secrets = {};
-  const ring = existingSlots && entries.filter(([name]) => name.startsWith(ringPrefix));
-  if (ring?.length) {
-    const [[name, value]] = ring;
-    if (ring.length !== 1 || !memberSlot.test(name) || typeof value !== 'string' ||
-        !/^[A-Za-z0-9_-]{43}$/.test(value) || Buffer.from(value, 'base64url').toString('base64url') !== value) {
-      throw new Error('Invalid Worker credential ring. Supply one dedicated member slot.');
-    }
-    // A lane can add a fresh member-only slot without moving the ordinary selector. Existing material is write-only
-    // at the provider and can never be compared or safely replaced here.
-    if (!existingSlots.has(name)) secrets[name] = value;
-  }
   for (const [name, value] of entries) {
-    if (existingSlots && name.startsWith(ringPrefix)) continue;
+    if (engine && name === transportKey) {
+      if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value) ||
+          Buffer.from(value, 'base64url').toString('base64url') !== value) throw new Error('Invalid engine transport key.');
+      secrets[name] = value;
+      continue;
+    }
     if (name.startsWith(ringPrefix)) throw new Error('Worker credential slots are managed by the deployment wrapper.');
     if (!NAME.test(name)) throw new Error(`${OPERATOR_SECRETS_ENV}: "${name}" is not a valid secret name.`);
     if (name === 'NATIVE_ENGINE_CLAUDE_TOKEN' || name === 'NATIVE_ENGINE_CODEX_AUTH' || name === 'ENGINE' || RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) {

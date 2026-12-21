@@ -9,19 +9,20 @@ import { enginePlaceholder } from './daemon-protocol.ts';
 import { engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { pageRefused, pageWithheld, within, type BlankBoot, type EngineDeps, type EngineState } from './engine-container.ts';
 import {
-  engineLinkCall, engineRecord, type EngineEgressCall, type EngineLinkCall, type EngineLinkResult, type EngineTurnRef, type Prepare,
+  engineLinkCall, linkProjection, engineRecord, type EngineEgressCall, type EngineLinkCall, type EngineLinkResult, type EngineTurnRef, type Prepare,
 } from './engine-contract.ts';
 import { joinThinkingBudget, splitThinkingBudget } from './engine-link-budget.ts';
 import { placeholder } from './engine-grant.ts';
 import { binding, FULL, QUIET, RETRY, retryDelay, slotName, ticket, type Forward, type PoolAction, type PoolEngine, type PoolOwner, type Ticket, type Vacancy } from './engine-pool.ts';
 import { MAX_ENGINE_IMAGE_BYTES, readProgress } from './practice-worker.ts';
-import { engineId, decodeEngine, engineSpec } from './engine-spec.ts';
+import { engineId, decodeEngine, engineSpec, specs } from './engine-spec.ts';
 import { KEY, type EngineStorage } from './engine-store.ts';
 import { EngineTiming } from './engine-timing.ts';
 
 const ROUTE = 'chickpea.engine.route';
 const uuid = v.pipe(v.string(), v.uuid());
-const prepareSchema = engineLinkCall.options[0];
+const prepareSchema = v.strictObject({ ...linkProjection.options[0].entries,
+  turn: linkProjection.options[4].entries.turn });
 const routeSchema = v.variant('kind', [
   v.strictObject({ kind: v.literal('pending'), prepare: prepareSchema }),
   v.strictObject({ kind: v.literal('remote'), prepare: prepareSchema, bound: binding, retireAt: v.exactOptional(v.number()) }),
@@ -117,7 +118,8 @@ export class SpareRouter {
 
   allows(turn: EngineTurnRef) {
     return this.route?.kind === 'bound' && this.route.bound.ref === engineSandboxId(turn.turnJobId, this.deps.store.installationId) &&
-      this.route.bound.ticket.owner === engineOwnerId(turn.ownerMembershipId, this.deps.store.installationId) && this.route.bound.ticket.engine === decodeEngine(turn);
+      this.route.bound.ticket.owner === engineOwnerId(turn.installation!, this.deps.store.installationId) && this.route.bound.ticket.engine === decodeEngine(turn) &&
+      this.route.bound.ticket.provider === specs[decodeEngine(turn)].provider;
   }
 
   private async choose(call: EngineLinkCall) {
@@ -130,7 +132,8 @@ export class SpareRouter {
     const { turn, engine } = prepare;
     const { now, until } = this.deps;
     const ref = engineSandboxId(turn.turnJobId, this.deps.store.installationId);
-    if (!this.io.here(ref) || !this.io.eligible(turn) || engine !== decodeEngine(turn)) return;
+    if (!turn.installation || !turn.connection || turn.installation !== prepare.deploymentId ||
+        !this.io.here(ref) || !this.io.eligible(turn) || engine !== decodeEngine(turn)) return;
     if (!route) {
       if (now() >= Math.min(until, prepare.readyBy)) return;
       prepare.readyBy = Math.min(until, prepare.readyBy, now() + 15_000);
@@ -138,10 +141,10 @@ export class SpareRouter {
     }
     const timing = new EngineTiming();
     const finish = timing.start('boot', 'spare_bind');
-    const owner = engineOwnerId(turn.ownerMembershipId, this.deps.store.installationId);
+    const owner = engineOwnerId(turn.installation, this.deps.store.installationId);
     const reply = await within(this.io.owner(owner).pop(owner, ref, engine, prepare.readyBy), 3000);
     const bound = reply === null ? null : v.parse(binding, reply);
-    if (bound && (bound.ref !== ref || bound.ticket.owner !== owner || bound.ticket.engine !== engine ||
+    if (bound && (bound.ref !== ref || bound.ticket.owner !== owner || bound.ticket.engine !== engine || bound.ticket.provider !== specs[engine].provider ||
         bound.readyBy !== prepare.readyBy || bound.expiresAt !== bound.readyBy + FULL)) return;
     const next: Route = bound ? { kind: 'remote', prepare, bound } : { kind: 'local', readyBy: prepare.readyBy };
     // A cold fallback may start long after readyBy and outlive the first seat.
@@ -156,7 +159,7 @@ export class SpareRouter {
     const call = v.parse(engineLinkCall, raw);
     const { installationId } = this.deps.store;
     if (call.installationId !== installationId || installationId && (call.deploymentId ||
-        'member' in call && call.member && call.member.scope.installationId !== installationId)) return denyRoute(call, 'route');
+        'source' in call && call.source && call.source.installationId !== installationId)) return denyRoute(call, 'route');
     if (installationId) {
       const name = 'turn' in call ? engineSandboxId(call.turn.turnJobId, installationId) :
         call.op === 'render' ? call.job.hostId : call.request.job.hostId;
@@ -170,6 +173,8 @@ export class SpareRouter {
     if (route?.kind === 'local' || (!route && call.op === 'render')) return this.state.link(call);
     if (route?.kind !== 'remote') return denyRoute(call, 'route');
     const { bound, prepare } = route;
+    if (call.op === 'claim' && (call.turn.connection !== prepare.turn.connection ||
+        call.turn.installation !== prepare.turn.installation || bound.ticket.provider !== specs[decodeEngine(call.turn)].provider)) return denied;
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
       op: 'forward', pdfPage: true, history: true, followUp: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare,
       ...splitThinkingBudget(call),
@@ -187,7 +192,7 @@ export class SpareRouter {
       result = await forward(true);
     }
     if (result.ok && (result.installationId !== installationId ||
-        'member' in call && call.member && (result.member !== true || result.codexOperator !== undefined))) return denied;
+        'source' in call && call.source && (result.sourceVersion !== 1 || result.bindingDigest !== call.source.bindingDigest))) return denied;
     // Until a terminal acknowledgement a cold launch can outlive the
     // original seat. Discard alone never closes that possibility.
     const terminal = call.op === 'release' && !call.unclaimedOnly ? call.first :
@@ -227,10 +232,24 @@ export class SpareRouter {
     }
     if (action.op === 'forward') {
       // Validation exceptions retain the input. Keep them off the relay RPC.
-      const parsed = v.safeParse(engineLinkCall, joinThinkingBudget(action.call, action.maxThinkingTokens, action.member, action.deploymentId));
-      if (!parsed.success || parsed.output.installationId !== installationId || action.prepare.installationId !== installationId ||
+      const parsed = v.safeParse(engineLinkCall, joinThinkingBudget(action.call, action.maxThinkingTokens));
+      if (!parsed.success || !v.is(prepareSchema, action.prepare) || parsed.output.installationId !== installationId || action.prepare.installationId !== installationId ||
           installationScopeOfObjectName(action.binding.ref)?.installationId !== installationId) return denyRoute(action.call, 'relay');
       const call = parsed.output;
+      if (!slot.provider) {
+        // A pre-cutover binding can reach only its existing grant or receipt.
+        // Never adopt a blank or initiate a launch from an old prepare.
+        const cleanup = call.op === 'release' || call.op === 'exchange' &&
+          (call.request.command.kind === 'stop' || call.request.command.kind === 'erase');
+        const route = await this.read();
+        if (!cleanup || route?.kind !== 'bound' || !isDeepStrictEqual(route.bound, action.binding) ||
+            !('ownerMembershipId' in action.prepare.turn) ||
+            engineSandboxId(action.prepare.turn.turnJobId, installationId) !== route.bound.ref ||
+            (call.op === 'release' ? call.first : call.request.job).hostId !== route.bound.ref ||
+            (await this.deps.store.read()).phase === 'absent') return denied;
+        return this.state.link(call);
+      }
+      if (!v.is(engineLinkCall, action.prepare)) return denyRoute(call, 'relay');
       if (call.op === 'render') {
         const route = await this.read();
         if (action.pdfPage !== true || action.retry || route?.kind !== 'bound' ||
@@ -238,7 +257,10 @@ export class SpareRouter {
         return this.state.link(call);
       }
       if (!await this.serial(() => this.attach(action))) return denied;
-      if ('turn' in call && !this.allows(call.turn)) return denied;
+      if ('turn' in call) {
+        const turn = call.op === 'release' ? { installation: action.prepare.turn.installation!, ...call.turn } : call.turn;
+        if (!this.allows(turn)) return denied;
+      }
       if (action.retry && call.op === 'exchange' && call.request.command.kind === 'result') {
         // Ask the exact daemon before redelivering private tool output.
         const { job, command } = call.request;
@@ -328,6 +350,8 @@ export class SpareRouter {
     const bound = v.parse(binding, action.binding);
     const { ticket, ref, readyBy, expiresAt } = bound;
     const route = await this.read();
+    if (action.call.op === 'claim' && (action.call.turn.connection !== action.prepare.turn.connection ||
+        action.call.turn.installation !== action.prepare.turn.installation || ticket.provider !== specs[ticket.engine].provider)) return false;
     if (route?.kind === 'bound') {
       if (!isDeepStrictEqual(route.bound, bound)) return false;
       // An expired, never-forwarded blank was destroyed and its seat
@@ -343,7 +367,7 @@ export class SpareRouter {
     }
     const prepare = v.parse(engineLinkCall, action.prepare);
     if (prepare.op !== 'prepare' || isOccurrenceRef(prepare.turn.turnJobId) || prepare.engine !== ticket.engine || decodeEngine(prepare.turn) !== ticket.engine ||
-        engineOwnerId(prepare.turn.ownerMembershipId, prepare.installationId) !== ticket.owner || engineSandboxId(prepare.turn.turnJobId, prepare.installationId) !== ref ||
+        engineOwnerId(prepare.turn.installation!, prepare.installationId) !== ticket.owner || engineSandboxId(prepare.turn.turnJobId, prepare.installationId) !== ref ||
         !this.io.eligible(prepare.turn) || route?.kind !== 'blank' || !isDeepStrictEqual(ticket, route.ticket)) return false;
     const actual = await this.io.owner(ticket.owner).inspectSlot(ticket);
     if (!isDeepStrictEqual(bound, actual)) return false;

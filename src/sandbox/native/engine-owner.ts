@@ -1,16 +1,15 @@
-import { companionEnrollment } from '../../config/installation-admission.ts';
 import { installationScopeOfObjectName, scopedObjectName, splitInstallationObjectName } from '../../config/installation-scope.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import * as v from 'valibot';
-import { engineOwnerCap, engineOwnerId, engineUntil } from './engine-config.ts';
+import { engineOwnerCap, engineUntil } from './engine-config.ts';
 import { within } from './engine-container.ts';
 import type { OwnerRpc } from './engine-contract.ts';
-import { engineId } from './engine-spec.ts';
+import { engineId, specs } from './engine-spec.ts';
 import type { EngineStorage } from './engine-store.ts';
 import {
   drop, FULL, payer, poolSchema, pop, RETRY, retryDelay, SLOW, slotName, supply, ticket, turnName as name,
-  type Pool, type PoolAction, type PoolEngine, type PoolOwner, type Ticket,
+  type PoolAction, type PoolEngine, type PoolOwner, type Ticket,
 } from './engine-pool.ts';
 
 const KEY = 'claims';
@@ -18,8 +17,20 @@ const expiry = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const token = v.pipe(v.string(), v.uuid());
 const spareAddress = v.pipe(v.string(), v.check(value => /^spare\/v2\/[0-9a-f]{64}\/[0-9a-f-]{36}$/.test(splitInstallationObjectName(value).name)));
 const claims = v.map(name, v.union([expiry, v.strictObject({ epoch: token, expiresAt: expiry, spare: v.exactOptional(spareAddress), checkingSince: v.exactOptional(expiry) })]));
-const stored = v.strictObject({ held: claims, pool: poolSchema });
-type State = { held: v.InferOutput<typeof claims>; pool?: Pool };
+const legacy = v.strictObject({ held: claims, pool: poolSchema });
+const stored = v.strictObject({ version: v.literal(2), held: claims, pools: v.map(v.string(), poolSchema) });
+type State = v.InferOutput<typeof stored>;
+function decode(value: unknown): State {
+  if (value === undefined || value instanceof Map) {
+    return { version: 2, held: v.parse(claims, value ?? new Map()), pools: new Map() };
+  }
+  if (v.is(legacy, value)) {
+    // Unversioned blanks cannot be checked out or replenished.
+    return { version: 2, held: value.held, pools: new Map([['legacy', { ...value.pool, quiet: 0 }]]) };
+  }
+  return v.parse(stored, value);
+}
+const seatsUsed = (pools: State['pools']) => Array.from(pools.values()).flatMap(pool => pool.slots);
 const end = (entry: number | { expiresAt: number }) => typeof entry === 'number' ? entry : entry.expiresAt;
 interface Env {
   CHICKPEA_TENANCY?: string;
@@ -54,28 +65,29 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     this.#checkOwner(scope ? scopedObjectName(scope, owner) : owner);
   }
 
-  #enrolled(engine?: Ticket['engine']) {
-    const id = this.#installationId;
-    if (!id) return this.env?.CHICKPEA_TENANCY !== 'installation';
-    return companionEnrollment(this.env.CHICKPEA_TENANCY, id)?.routes.some(route =>
-      (!engine || engine === route.engine) && engineOwnerId(route.ownerMembershipId, id) === this.ctx.id.name);
+  #enrolled(_engine?: Ticket['engine']) {
+    return !this.#installationId && this.env?.CHICKPEA_TENANCY !== 'installation';
   }
 
-  #validate({ held, pool }: State) {
+  #validate({ held, pools }: State) {
     for (const [ref, entry] of held) {
       this.#checkScope(ref);
       if (typeof entry === 'object' && entry.spare) this.#checkSpare(entry.spare);
     }
-    if (!pool) return;
-    this.#checkScope(pool.owner);
-    this.#checkOwner(pool.owner);
-    for (const ref of pool.misses.keys()) this.#checkScope(ref);
-    for (const slot of pool.slots) if (slot.ticket.owner !== pool.owner) throw new Error('Wrong owner.');
-    for (const [ref, bound] of pool.bindings) {
-      this.#checkScope(ref);
-      this.#checkScope(bound.ref);
-      this.#checkScope(bound.ticket.owner);
-      if (this.#installationId && (ref !== bound.ref || bound.ticket.owner !== pool.owner)) throw new Error('Wrong owner.');
+    for (const [provider, pool] of pools) {
+      if (provider !== 'legacy' && (provider !== specs[pool.engine].provider ||
+          [...pool.slots, ...pool.bindings.values()].some(({ ticket }) =>
+            ticket.engine !== pool.engine || ticket.provider !== provider))) throw new Error('Wrong provider.');
+      this.#checkScope(pool.owner);
+      this.#checkOwner(pool.owner);
+      for (const ref of pool.misses.keys()) this.#checkScope(ref);
+      for (const slot of pool.slots) if (slot.ticket.owner !== pool.owner) throw new Error('Wrong owner.');
+      for (const [ref, bound] of pool.bindings) {
+        this.#checkScope(ref);
+        this.#checkScope(bound.ref);
+        this.#checkScope(bound.ticket.owner);
+        if (ref !== bound.ref || bound.ticket.owner !== pool.owner) throw new Error('Wrong owner.');
+      }
     }
   }
 
@@ -84,8 +96,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     const { result, actions, expired } = await this.ctx.blockConcurrencyWhile(async () => {
       const storage = this.#storage;
       const value = await storage.get(KEY);
-      const state: State = value === undefined ? { held: new Map() } :
-        value instanceof Map ? { held: v.parse(claims, value) } : v.parse(stored, value);
+      const state = decode(value);
       this.#validate(state);
       const { held } = state;
       const now = Date.now();
@@ -96,7 +107,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
         // charging a failed teardown against capacity while retrying it.
         if (typeof entry === 'number' || !this.env?.ENGINE) held.delete(ref);
         else {
-          const bound = state.pool?.bindings.get(ref);
+          const bound = Array.from(state.pools.values(), pool => pool.bindings.get(ref)).find(Boolean);
           // A new epoch can be a cold replacement in S or a local
           // launch from a legacy pending decision. Require both vacant.
           const target = entry.spare ?? (bound?.ticket.id === entry.epoch ? slotName(bound.ticket) : ref);
@@ -106,28 +117,27 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
           entry.expiresAt = now + retryDelay(entry.checkingSince, now);
         }
       }
-      if (state.pool) {
-        const pool = state.pool;
+      for (const pool of state.pools.values()) {
         for (const [ref, expiry] of pool.misses) if (expiry <= now) pool.misses.delete(ref);
         if (!this.#enrolled(pool.engine) || now >= engineUntil(this.env.CHICKPEA_ENGINE_UNTIL)) pool.quiet = 0;
       }
       const result = update(state, now);
-      const { pool } = state;
+      const { pools } = state;
       const actions: PoolAction[] = [];
       const deadlines = Array.from(held.values(), end);
-      if (pool) {
+      for (const [provider, pool] of pools) {
         for (const [ref, entry] of pool.bindings) if (entry.expiresAt <= now && !held.has(ref)) pool.bindings.delete(ref);
         pool.quiet = Math.min(pool.quiet, engineUntil(this.env.CHICKPEA_ENGINE_UNTIL));
-        const seats = engineOwnerCap(this.env.CHICKPEA_ENGINE_OWNER_CAP) - held.size;
+        const seats = engineOwnerCap(this.env.CHICKPEA_ENGINE_OWNER_CAP) - held.size - seatsUsed(pools).length + pool.slots.length;
         actions.push(...supply(pool, seats, now, fill));
         deadlines.push(...pool.slots.map(s => s.checkAt), ...Array.from(pool.bindings.values(), b => b.expiresAt).filter(at => at > now), ...pool.misses.values());
         if (pool.quiet > now) {
           deadlines.push(pool.quiet);
           if (pool.burst > now) deadlines.push(pool.burst);
           if (pool.retry > now || !fill) deadlines.push(Math.max(pool.retry, now + RETRY));
-        } else if (!pool.slots.length && !pool.bindings.size) delete state.pool;
+        } else if (!pool.slots.length && !pool.bindings.size) pools.delete(provider);
       }
-      const next = state.pool ? state : held.size ? held : undefined;
+      const next = pools.size ? state : held.size ? held : undefined;
       // A consumed alarm needs rearming even on a read-only pass.
       if (!alarm && isDeepStrictEqual(value, next)) return { result, actions, expired };
       if (!next) await storage.deleteAll();
@@ -156,7 +166,8 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   async #run(action: PoolAction, refill = true) {
     const { ticket, op } = action;
     const result = await this.env.ENGINE.getByName(slotName(ticket)).spare(action);
-    await this.#change(({ pool }, now) => {
+    await this.#change(({ pools }, now) => {
+      const pool = pools.get(ticket.provider ?? 'legacy');
       const slot = pool?.slots.find(s => s.ticket.id === ticket.id);
       if (!pool || !slot) return;
       // Supply already scheduled the next check. A bind still needs its
@@ -198,9 +209,10 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     // Read a candidate without holding the owner gate during the RPC.
     // The commit below may consume only that exact, still-parked ticket.
     const value = await this.#storage.get(KEY);
-    const state = value && !(value instanceof Map) ? v.parse(stored, value) : undefined;
-    if (state) this.#validate(state);
-    const snapshot = state?.pool;
+    const state = decode(value);
+    this.#validate(state);
+    const provider = specs[engine].provider;
+    const snapshot = state.pools.get(provider);
     const candidate = snapshot && snapshot.owner === owner && snapshot.quiet > Date.now() &&
       !snapshot.bindings.has(ref) && !snapshot.misses.has(ref) && readyBy > Date.now()
       ? snapshot.slots.find(s => s.phase === 'parked' && s.ticket.engine === engine)?.ticket : undefined;
@@ -210,10 +222,12 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     return this.#change((state, now) => {
       // Recover an acknowledged or lost pop even after the prediction
       // deadline. The slot alone decides whether the launch is still usable.
-      const existing = state.pool?.bindings.get(ref);
+      const existing = state.pools.get(provider)?.bindings.get(ref);
       if (existing) return existing.expiresAt > now && existing.ticket.owner === owner && existing.ticket.engine === engine ? existing : null;
       if (readyBy <= now || readyBy > now + 20_000 || now >= engineUntil(this.env.CHICKPEA_ENGINE_UNTIL)) return null;
-      const pool = state.pool ??= { owner, engine, quiet: 0, burst: 0, retry: 0, slots: [], bindings: new Map(), misses: new Map() };
+      if (Array.from(state.pools.values()).some(p => p.bindings.has(ref))) return null;
+      const pool = state.pools.get(provider) ?? { owner, engine, quiet: 0, burst: 0, retry: 0, slots: [], bindings: new Map(), misses: new Map() };
+      state.pools.set(provider, pool);
       if (pool.owner !== owner) throw new Error('Owner mismatch.');
       if (state.held.has(ref)) return null;
       // A late alarm must not let fresh demand renew an expired blank.
@@ -231,9 +245,11 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   }
 
   inspectSlot(raw: Ticket, abandon = false) {
-    const { owner, id, engine } = v.parse(ticket, raw);
+    const { owner, id, engine, provider } = v.parse(ticket, raw);
+    if (provider !== specs[engine].provider) return Promise.resolve(null);
     this.#checkScope(owner);
-    return this.#change(({ pool, held }, now) => {
+    return this.#change(({ pools, held }, now) => {
+      const pool = pools.get(provider);
       if (pool?.owner !== owner) return null;
       const slot = pool.slots.find(s => s.ticket.id === id && s.ticket.engine === engine);
       if (slot && slot.phase !== 'dropping') {
@@ -261,16 +277,18 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     if (spare !== undefined) this.#checkSpare(spare);
     if (!this.#enrolled()) throw new Error('Wrong owner.');
     v.parse(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(32)), cap);
+    cap = Math.min(cap, engineOwnerCap(this.env?.CHICKPEA_ENGINE_OWNER_CAP));
     const full = { ok: false, reason: 'capacity' } as const;
     const attempted = new Set<string>();
     for (;;) {
-      const result = await this.#change(({ held, pool }, now) => {
+      const result = await this.#change(({ held, pools }, now) => {
+        const slots = seatsUsed(pools);
         const prior = held.get(ref);
         if (expiresAt <= now || expiresAt > now + FULL + 5_000) return full;
-        if (prior === undefined && held.size + (pool?.slots.length ?? 0) >= cap) {
+        if (prior === undefined && held.size + slots.length >= cap) {
           // Rejoin a recent drop first. A failed or backed-off victim
           // must not hide a disposable sibling from real demand.
-          const candidates = pool?.slots.filter(s => !attempted.has(s.ticket.id)) ?? [];
+          const candidates = slots.filter(s => !attempted.has(s.ticket.id));
           const victim = candidates.find(s => s.phase === 'dropping' && now - (s.droppingAt ?? now) < SLOW)
             ?? candidates.find(s => s.phase !== 'dropping')
             // A backed-off blank may already have stopped. Demand can

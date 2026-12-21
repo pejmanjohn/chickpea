@@ -1,3 +1,4 @@
+import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -1887,6 +1888,7 @@ test('personal connections never turn a foreign request into information for an 
   config.createAgent({ ...job('head', '101').assignment.agent, creatorMembershipId: route.ownerMembershipId });
   const { writeAgentFunding, readAgentFunding } = await import('../src/config/agent-funding.ts');
   useOfflineEngineLaneForTests({ ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
+  await seedSubscription(s.db, 'anthropic');
   assert.equal(writeAgentFunding(config, {
     agentId: route.agentId, expectedRevision: 1, actorMembershipId: route.ownerMembershipId,
     expectedComparison: readAgentFunding(config, route.agentId).comparison,

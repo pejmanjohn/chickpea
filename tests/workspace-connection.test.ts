@@ -118,7 +118,7 @@ async function fixture(t: TestContext, tenancy = false) {
       state.settings.getSetting('provider.' + vendor + '.connection') ?? '', /private-session|fabricated|DISPLAY-ONLY/);
   });
   t.after(() => storage.database.close());
-  return { state, storage, request, claude, start, device, connect, actor, admin, member: principal(member), change,
+  return { stores, state, storage, request, claude, start, device, connect, actor, admin, member: principal(member), change,
     read, advance, row, saveKey, calls, issuer, requests, ring, send };
 }
 
@@ -813,7 +813,7 @@ test('another administrator can discover and cancel the current attempt but cann
   assert.deepEqual(f.read(), current);
 });
 
-test('old explicit key controls still read through ordinary rotation without rewriting the control', async t => {
+test('unpublished v1 controls require repair and are never rewritten on read', async t => {
   const f = await fixture(t);
   f.saveKey();
   const before = f.read();
@@ -823,7 +823,7 @@ test('old explicit key controls still read through ordinary rotation without rew
       revision: before.accessRevision, endpointPolicyId: before.endpointPolicyId } });
   f.state.settings.setSetting('provider.openai.connection', raw);
   f.state.settings.setSetting('provider.openai.apiKey', 'fabricated_replacement');
-  assert.equal(f.read().usable, true);
+  assert.equal(f.read().state, 'needs_reconnect');
   assert.equal(f.state.settings.getSetting('provider.openai.connection'), raw);
 });
 
@@ -917,4 +917,36 @@ test('transport binds only current workspace access, independently of the storag
   await assert.rejects(issueSource(f.state, replacement));
   f.advance(600_000);
   await assert.rejects(openTransport(transport, source));
+});
+
+test('the state owner applies only the exact live rejection and renews an expired rejection', async t => {
+  const { rejectEngineCredential } = await import('../src/config/engine-source.ts');
+  const { issueSource } = await import('../src/config/engine-transport.ts');
+  const f = await fixture(t);
+  const { env } = f.state;
+  env.CHICKPEA_ENGINE_TRANSPORT_KEY = Buffer.alloc(32, 7).toString('base64url');
+  const reject = (id: string) => rejectEngineCredential(f.stores, env, 'codex', id);
+  await f.connect();
+  const old = await issueSource(f.state, f.read());
+  await f.connect(old.selectionRevision);
+  const replacement = f.read();
+  assert.equal(await reject(old.bindingDigest), false);
+  const selected = await issueSource(f.state, replacement);
+  assert.ok(f.read().usable);
+  assert.equal(await renewWorkspaceSubscription(f.state, replacement, f.send), 'renewed');
+  assert.equal(await reject(selected.bindingDigest), false);
+  const renewed = await issueSource(f.state, f.read());
+  assert.equal(renewed.generation, selected.generation);
+  assert.notEqual(renewed.revision, selected.revision);
+  f.advance(renewed.expiresAt! - Date.now());
+  const before = f.calls.length;
+  t.mock.method(globalThis, 'fetch', f.send);
+  assert.equal(await reject(renewed.bindingDigest), false);
+  assert.equal(f.calls.length, before + 1);
+  assert.ok(f.read().usable);
+  const active = await issueSource(f.state, f.read());
+  assert.equal(await reject(active.bindingDigest), true);
+  assert.equal(f.read().usable, false);
+  assert.equal(f.row('access'), undefined);
+  assert.equal(await reject(active.bindingDigest), false);
 });

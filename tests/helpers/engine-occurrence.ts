@@ -8,7 +8,7 @@ import { engineAuthorityRequest } from '../../src/config/engine-authority.ts';
 import { resolveEffectiveConnectionAccounts } from '../../src/connections/runtime.ts';
 import type { RoutineAgentSettlementV1 } from '../../src/routines/types.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../../src/state/tag-state-stores.ts';
-import { enroll, codexOperatorMode, unusedEngineBinding, useOfflineEngineLaneForTests } from '../fixtures/engine-binding.ts';
+import { enroll, workspaceEnv, unusedEngineBinding, useOfflineEngineLaneForTests } from '../fixtures/engine-binding.ts';
 import { turnJob } from '../fixtures/state-db/maintenance.ts';
 import { START, WORKSPACE, CHANNEL } from './agent-recipe-setup.ts';
 import { scheduleKit } from './funded-schedule.ts';
@@ -39,7 +39,7 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
   config.createAgent({ id: agentId, name: 'Reader', instructions: 'Read.', enabled: true,
     creatorMembershipId: payer, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
   const route = { agentId, ownerMembershipId: payer, engine };
-  const env = { ...(engine === 'codex' ? codexOperatorMode : {}), CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
+  const env = { ...workspaceEnv, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
   useOfflineEngineLaneForTests(env);
   t.after(() => useOfflineEngineLaneForTests(undefined));
   await enroll(ports.config, agentId, model, engine);

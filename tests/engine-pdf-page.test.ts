@@ -1,3 +1,4 @@
+import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as tick } from 'node:timers/promises';
@@ -116,12 +117,14 @@ test('the host negotiates pages afresh, checks reply identity and JPEG, and clea
   let stale = false;
   for (const engine of ['claude-code', 'codex'] as const) {
     capable = false;
+    const source = engine === 'codex' ? codexSource : claudeSource;
     const host = engineHost(undefined, turn.turnJobId, { sandbox: {
       async engineLink(call) {
         if (call.op === 'render') return { ok: true, jpeg: data, seq: call.seq, pageBoot: stale ? randomUUID() : boot };
-        return { ok: true, spent: 0, media: true, ...(capable ? { pageBoot: boot } : {}) };
+        return { ok: true, sourceVersion: 1, bindingDigest: source.bindingDigest, spent: 0, media: true, ...(capable ? { pageBoot: boot } : {}) };
       },
     } });
+    assert.ok(host.authorizeSource!(source));
     const open = async () => {
       const link = host.open({ ...turn, engine });
       await link.exchange({ job: link.job, command });
@@ -457,10 +460,11 @@ test('the connection wrapper passes only the PDF member to the current read and 
         const [call] = args;
         return call.op === 'render'
           ? { ok: true, pageBoot: boot, seq: received.length === 2 ? 42 : call.seq, jpeg }
-          : { ok: true, spent: 0, media: true, pageBoot: boot };
+          : { ok: true, sourceVersion: 1, bindingDigest: claudeSource.bindingDigest, spent: 0, media: true, pageBoot: boot };
       },
     }) },
   }, turn.turnJobId);
+  assert.ok(host.authorizeSource!(claudeSource));
   const link = host.open(turn);
   await link.exchange({ job: link.job, command: { ...command, turn: { ...command.turn, maxThinkingTokens: 2048 } } });
   assert.equal(received[0]![1], 2048);
@@ -473,7 +477,7 @@ test('the connection wrapper passes only the PDF member to the current read and 
   assert.equal(await link.renderPage(2, jpeg, 2, 2), undefined);
   assert.deepEqual(logs.mock.calls.map(({ arguments: [line] }) => line), [['refused', 'mismatch'], ['unsupported', 'host']]
     .map(([outcome, reason]) => ({ event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason })));
-  assert.deepEqual(received[2], [{ op: 'render', job: link.job, boot, seq: 2, page: 2, pages: 2, pdf }]);
+  assert.deepEqual(received[2], [{ op: 'render', deploymentId: claudeSource.installationId, job: link.job, boot, seq: 2, page: 2, pages: 2, pdf }]);
   assert.equal((received[2]![0] as { pdf: Uint8Array }).pdf.buffer.byteLength, pdf.length);
   const stopping = link.exchange({ job: link.job, command: { kind: 'stop' } });
   assert.equal(link.renderPage, undefined);

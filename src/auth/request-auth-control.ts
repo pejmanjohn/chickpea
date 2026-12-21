@@ -1,6 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
 
-import { isEngineConnection } from '../admin/route-paths.ts';
 import { ENVIRONMENT_AUTHORITY_PATH } from '../admin/environment-authority.ts';
 import { isPublicAssetPath } from '../assets/public-assets.ts';
 import { SLACK_RECOVERY_CALLBACK_PATH } from '../slack/app-manifest.ts';
@@ -80,11 +79,9 @@ export function recoveryOnlyGate(
 ): MiddlewareHandler {
   return (c, next) => runWithRequestTiming(async () => {
     const path = c.req.path;
-    if (isEngineConnection(path)) c.header('Cache-Control', 'no-store');
     if (CAPABILITY_PATHS.has(path) || isPublicAssetPath(path.slice(1))) return next();
     const control = await requestAuthControl(c, () => timed('authctl', () => identity(c).getAuthControl()));
     if (control?.healthGate !== 'recovery_only' || RECOVERY_PATHS.has(path)) return next();
-    if (isEngineConnection(path)) return c.json({ error: 'not_found' }, 404);
     return await responders.get(path)?.(c) ?? c.notFound();
   });
 }

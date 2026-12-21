@@ -111,7 +111,8 @@ test('a spend needs a permit newer than the last spend, so permits that were not
 
 test('a replacement launch takes over its turn\'s grant with a new placeholder, the first expiry and the turn\'s counts', async (t) => {
   const { link, egress, started, replaced, grant, container, clock } = setup(t);
-  const first = await started();
+  // Leave the replacement within the workspace permit's 15 second freshness window.
+  const first = await started(jobFor(clock.now + 70_000));
   assert.deepEqual(await egress({ op: 'spend', placeholder: first.placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
   const report: EngineReport = { seq: 1, responseId: 'msg_1', state: 'final', usage };
   assert.deepEqual(await egress({ op: 'report', placeholder: first.placeholder, report }), { allow: true, seq: 1 });

@@ -16,7 +16,7 @@ import { activateBundledModelCatalog, resetModelCatalogActivationForTests, resol
 import { loadModelCatalog } from '../src/model-catalog/refresh.ts';
 import { lookupAttemptModelAccess } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
-import { checkEngineAuthority, type OccurrenceAuthority } from '../src/config/engine-authority.ts';
+import { type OccurrenceAuthority } from '../src/config/engine-authority.ts';
 import { configureModelRequestRecorder, configureModelAccessResolver, createModelAccessInterceptor, observeModelAccess } from '../src/config/model-access.ts';
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import { presentationToolPolicyInterceptor, observePresentationToolPolicy } from '../src/slack/presentation-tool-policy.ts';
@@ -32,7 +32,7 @@ import { engineReportReply } from '../src/routines/engine-report.ts';
 import { executionReply } from '../src/routines/engine-execution.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
 import type { Claim, EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
-import { enroll, codexOperatorMode, operatorMode, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { enroll, workspaceEnv, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { RoutineWithSandbox, routineWorkspace, codingScript, openAndClone } from './helpers/engine-routine-workspace.ts';
 import { binary, branch, checkout, clone } from './helpers/engine-workspace.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
@@ -124,7 +124,7 @@ for (const scenario of cases) {
       ...(looking ? {
         BROWSERBASE_API_KEY: 'bb_test_not_a_key', BROWSERBASE_PROJECT_ID: 'project_test', EXA_API_KEY: 'exa_test_not_a_key',
       } : {}),
-      ...(engine === 'codex' ? codexOperatorMode : operatorMode),
+      ...(workspaceEnv),
       CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, ownerMembershipId: payer, engine }]),
       ENGINE: { idFromName: String, get: (name: string) => ({
         async engineLink(call: EngineLinkCall) {
@@ -178,7 +178,8 @@ for (const scenario of cases) {
             } } } };
           }
           if (hosted) activateBundledModelCatalog();
-          return { ok: true, value: { kind: 'occurrence', v: 1, decision: checkEngineAuthority(state, request, env) } };
+          return { ok: true, value: { kind: 'occurrence', v: 1, decision: await withCloudflareUserAgent(async () =>
+            (await import('../src/config/engine-source.ts')).authorizeEngineSource(state, env, request)) } };
         },
       }) },
     };

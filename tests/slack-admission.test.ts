@@ -9,7 +9,6 @@ import { SlackAdmissionService } from '../src/auth/slack-admission.ts';
 import { NodeBetterAuthBackend } from '../src/auth/better-auth-node.ts';
 import type { SlackOidcGateway, SlackOidcProof } from '../src/auth/slack-oidc.ts';
 import { mintSetupCapability } from '../src/auth/setup-capability.mjs';
-import { CODEX_STATE_PREFIX, codexKeys } from '../src/config/engine-credential-keys.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
@@ -410,8 +409,8 @@ test('a removed Admin needs a fresh invitation and exact OIDC reactivates the sa
     assert.equal((await fixture.identity.resolveSlackIdentity('TACME', 'UREMOVED'))?.membership.status, 'removed');
 
     // Simulate removal by an older build that left the member's connection behind.
-    const keys = codexKeys(firstResolution.membership.id);
-    const control = CODEX_STATE_PREFIX + firstResolution.membership.id;
+    const keys = ['codex', 'codex-refresh', 'codex-pending'].map(part => 'engine_subscription.' + part + '.' + firstResolution.membership.id);
+    const control = 'engine_subscription_state.codex.' + firstResolution.membership.id;
     for (const key of keys) {
       assert.ok(await fixture.settings.replaceEncryptedCredentialRevision({
         key, revision: crypto.randomUUID(), contextId: crypto.randomUUID(), expectedRevision: null,
@@ -440,8 +439,8 @@ test('a removed Admin needs a fresh invitation and exact OIDC reactivates the sa
     assert.equal(reactivated.binding.id, firstResolution.binding.id);
     assert.equal(reactivated.membership.role, 'admin');
     assert.equal(reactivated.membership.status, 'active');
-    for (const key of keys) assert.equal(await fixture.settings.getEncryptedCredentialRevision(key), undefined);
-    assert.equal(await fixture.settings.getSetting(control), undefined);
+    for (const key of keys) assert.equal((await fixture.settings.getEncryptedCredentialRevision(key))?.envelope.keyId, 'old');
+    assert.equal(await fixture.settings.getSetting(control), '{}');
   } finally {
     backend.close();
     fixture.close();

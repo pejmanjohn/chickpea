@@ -2,13 +2,11 @@ import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import { engineRuntimeModel } from '../../../src/agents/engine-route.ts';
 import { compileRuntimePlanV2 } from '../../../src/agents/runtime-plan.ts';
 import { bindTurnPayerEnv } from '../../../src/config/agent-funding-read.ts';
-import { replaceCodexPair, saveCodexControl } from '../../../src/config/codex-connection.ts';
-import { digest, parse } from '../../../src/config/codex-record.ts';
+import { seedSubscription, workspaceEnv } from '../workspace-subscription.ts';
+import { credential, setting, type Connection } from '../../../src/config/workspace-connection-record.ts';
+import { digest } from '../../../src/config/codex-record.ts';
 import { engineAuthorityRequest, type EngineAuthorityRequest } from '../../../src/config/engine-authority.ts';
-import { CODEX_STATE_PREFIX, codexKeys } from '../../../src/config/engine-credential-keys.ts';
 import { authorizeEngineSource } from '../../../src/config/engine-source.ts';
-import { GATEWAY_DEPLOYMENT_IDENTITY_SETTING } from '../../../src/slack/gateway/identity.ts';
-import { encodeCredentialKey, encryptSlackSecretEnvelope } from '../../../src/slack/secret-envelope.ts';
 import { DoSqlStateDb } from '../../../src/state/do-state-db.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../../../src/state/tag-state-stores.ts';
 import { createSlackOwner } from '../../helpers/slack-owner.ts';
@@ -17,15 +15,11 @@ import { turnJob } from '../state-db/maintenance.ts';
 
 const agentId = 'agent_fixture';
 const model = 'openai/gpt-6.1-terra';
-const keyId = 'engine_fixture';
-// The synthetic key must survive a hard restart of the isolate.
-const key = encodeCredentialKey(new Uint8Array(32).fill(7));
 const route = (ownerMembershipId: string) => ({ ownerMembershipId, agentId, engine: 'codex' as const });
 function bindings(owner: string) {
   return {
     ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route(owner)]),
-    CHICKPEA_ENGINE_MEMBER_KEY_ID: keyId, CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: keyId,
-    CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: key,
+    ...workspaceEnv,
   };
 }
 
@@ -40,21 +34,7 @@ export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
     const { turn, assignment } = job;
     const { membership } = await createSlackOwner(ports.identity, { teamId: turn.workspaceId, userId: turn.userId });
     const owner = membership.id;
-    const installationId = 'deployment_' + 'x'.repeat(32);
-    const active = { generation: crypto.randomUUID(), revision: crypto.randomUUID(), expiresAt: Date.now() + 600_000 };
-    const seal = (appId: string, fields: Record<string, string>) => encryptSlackSecretEnvelope(
-      { currentKeyId: keyId, keys: { [keyId]: key } }, {
-        purpose: 'engine_subscription', identityClass: 'workspace_installation', identityId: installationId,
-        teamId: owner, deploymentId: active.generation, revision: active.revision, appId,
-      }, { ...fields, accountId: 'fabricated_account', expiresAt: String(active.expiresAt) });
-    const access = await seal('codex', { accessToken: 'fabricated_access' });
-    const refresh = await seal('codex-refresh', { refreshToken: 'fabricated_refresh' });
-    config.db.transaction(() => {
-      settings.setSetting(GATEWAY_DEPLOYMENT_IDENTITY_SETTING, JSON.stringify({ version: 1, deploymentId: installationId }));
-      replaceCodexPair(settings, owner, null, active, access, refresh);
-      saveCodexControl(settings, owner, { version: 1, active });
-    });
-
+    await seedSubscription(config.db, 'openai', 600_000);
     bindTurnPayerEnv(() => bindings(owner));
     config.createAgent({ id: agentId, name: 'Fixture', instructions: 'Read.', enabled: true,
       creatorMembershipId: owner, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
@@ -85,9 +65,8 @@ export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
 
   async read() {
     const { settings } = this.stores;
-    const owner = this.subject().actorMembershipId;
-    const active = parse(settings.getSetting(CODEX_STATE_PREFIX + owner))!.active!;
-    const [access, refresh] = codexKeys(owner);
+    const active = (JSON.parse(settings.getSetting(setting('openai'))!) as Connection).subscription!;
+    const access = credential('openai', 'access'), refresh = credential('openai', 'refresh');
     const row = (key: string) => {
       const { revision, envelope } = settings.getEncryptedCredentialRevision(key)!;
       return { revision, seal: digest(envelope.ciphertext) };
@@ -108,7 +87,7 @@ export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
       ...(held && { waitUntil: (task: Promise<void>) => state.waitUntil(task) }),
     });
     const decision = typeof result === 'string' ? result : result.kind;
-    const revision = typeof result === 'object' && result.kind === 'member' ? result.member.revision : null;
+    const revision = typeof result === 'object' && result.kind === 'workspace' ? result.source.revision : null;
     return { began, elapsed: Date.now() - began, decision, revision };
   }
 }

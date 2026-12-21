@@ -1,7 +1,4 @@
-import { codexPair } from './codex-record.ts';
-import { CLAUDE_CREDENTIAL_PREFIX, CODEX_STATE_PREFIX, codexKeys } from './engine-credential-keys.ts';
 import { engineEnv } from './installation-admission.ts';
-import { isQaTarget } from './qa-targets.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { validAgentCredentialIncarnation } from './connection-credential-binding.ts';
@@ -19,47 +16,19 @@ export function bindTurnPayerEnv(read: () => PlatformEnv | undefined) {
 
 export function boundPayerEnv() { return bindings?.(); }
 
-export function operatorPays(env = boundPayerEnv()) {
-  return env?.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED === 'on' && claimedOperator(env);
-}
-
-export function codexOperatorEnabled(env: PlatformEnv | undefined) {
-  return env?.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED === 'on' && claimedOperator(env);
-}
-
-function claimedOperator(env: PlatformEnv) {
-  return env.CHICKPEA_ENGINE_MEMBER_KEY_ID === undefined && isQaTarget(env.CHICKPEA_ENV_TARGET) &&
-    typeof env.CHICKPEA_ENV_CLAIM_NONCE === 'string' && !!env.CHICKPEA_ENV_CLAIM_NONCE &&
-    !deploymentServesManyInstallations(env);
-}
-
-export function codexMemberSelector(env: PlatformEnv | undefined) {
-  const id = env?.CHICKPEA_ENGINE_MEMBER_KEY_ID;
-  if (env && typeof id === 'string' && /^engine_[a-z0-9_]{1,57}$/.test(id) && !deploymentServesManyInstallations(env) &&
-      env?.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED === undefined &&
-      env?.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED === undefined && !Object.hasOwn(env, 'NATIVE_ENGINE_CODEX_AUTH')) return id;
-}
-
-// A standalone operator may pay only for an owner with no Codex records.
-// Even an unreadable or unfinished sign-in reserves that owner's choice.
-export function codexAvailable(db: Store['db'], owner: string, env = boundPayerEnv()) {
-  if (engineEnv(db)) return false;
+// Routing hint only. The state owner authenticates and re-reads the complete
+// WS1 binding before every claim. Expired access may still be renewed there.
+function connected(db: Store['db'], engine: FundingEngine) {
+  if (deploymentServesManyInstallations(engineEnv(db) ?? boundPayerEnv())) return false;
   try {
-    const selector = codexMemberSelector(env);
-    if (selector) return !!codexPair(db, owner, selector);
-    if (!codexOperatorEnabled(env)) return false;
-    // A start reserves the owner before the issuer returns the first seal.
-    return !db.get(`SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?, ?)
-      UNION ALL SELECT 1 FROM app_settings WHERE key = ? LIMIT 1`, ...codexKeys(owner), CODEX_STATE_PREFIX + owner);
-  } catch {
-    return false;
-  }
-}
-
-function connected(db: Store['db'], owner: string) {
-  if (operatorPays(engineEnv(db))) return true;
-  return !!db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_encrypted_credential_revisions'") &&
-    !!db.get('SELECT 1 FROM app_encrypted_credential_revisions WHERE credential_key = ?', CLAUDE_CREDENTIAL_PREFIX + owner);
+    const vendor = pins[engine].provider.slice(0, -1);
+    return !!db.get(`SELECT 1 FROM app_settings s JOIN app_encrypted_credential_revisions a
+      ON a.credential_key = ? AND a.context_id = json_extract(s.value, '$.subscription.generation')
+        AND a.revision = json_extract(s.value, '$.subscription.revision')
+      WHERE s.key = ? AND json_extract(s.value, '$.version') = 2 AND json_extract(s.value, '$.vendor') = ?
+        AND json_extract(s.value, '$.method') = 'subscription'`,
+      'workspace_subscription.' + vendor + '.access', 'provider.' + vendor + '.connection', vendor);
+  } catch { return false; }
 }
 
 export type FundingEngine = NativeEngineId;
@@ -120,7 +89,7 @@ export function decodeFunding(db: Store['db'], row: Record<string, unknown>, com
       row.agent_kind !== 'user' || !knownEngine(row.engine_id) || !validPin(row.engine_id, modelPin) ||
       typeof row.owner_membership_id !== 'string' || !row.owner_membership_id.trim() ||
       row.owner_membership_id !== row.creator_membership_id ||
-      (row.engine_id === 'claude-code' ? !connected(db, row.owner_membership_id) : !codexAvailable(db, row.owner_membership_id)) ||
+      !connected(db, row.engine_id) ||
       !positive(row.agent_revision) || !positive(row.revision) || row.agent_revision > row.revision ||
       !positive(row.created_at) || !positive(row.updated_at) || row.updated_at < row.created_at) {
     return { kind: 'unavailable', comparison, ...(!comparison ? { creator: String(row.creator_membership_id ?? '') } : {}) };

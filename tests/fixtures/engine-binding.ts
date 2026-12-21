@@ -1,22 +1,12 @@
 import { useOfflineEngineLaneForTests as setEngineLane } from '../../src/agents/engine-route.ts';
 import { bindTurnPayerEnv, deploymentRoute } from '../../src/slack/turn-payer.ts';
 
-import { boundPayerEnv } from '../../src/config/agent-funding-read.ts';
-import { parseEngineRoutes } from '../../src/sandbox/native/engine-routes.ts';
-import { QA_TARGETS } from '../../src/config/qa-targets.ts';
-
-const claim = { CHICKPEA_ENV_TARGET: QA_TARGETS[0], CHICKPEA_ENV_CLAIM_NONCE: 'fixture' };
-export const operatorMode = { ...claim, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' };
-export const codexOperatorMode = { ...claim, CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on' };
+import { seedSubscription, workspaceEnv } from './workspace-subscription.ts';
+export { workspaceEnv };
 
 export function useOfflineEngineLaneForTests(env: Parameters<typeof setEngineLane>[0]) {
   setEngineLane(env);
-  const routes = parseEngineRoutes(env?.CHICKPEA_NATIVE_ENGINES);
-  const mode = routes.some(route => route.engine === 'codex') ? codexOperatorMode : operatorMode;
-  bindTurnPayerEnv(() => {
-    if (!env || env.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED || env.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED) return env;
-    return { ...mode, ...env };
-  });
+  bindTurnPayerEnv(() => env);
 }
 
 export const unusedEngineBinding = {
@@ -25,16 +15,15 @@ export const unusedEngineBinding = {
 };
 
 export function routeForEnrollment(agentId: string, ownerMembershipId: string, engine = 'claude-code') {
-  // Existing operator-funded fixtures keep their payer even while the route is unbound.
-  const mode = engine === 'codex' ? codexOperatorMode : operatorMode;
-  if (!boundPayerEnv()) bindTurnPayerEnv(() => mode);
-  const env = { ...mode, ENGINE: unusedEngineBinding,
+  const env = { ...workspaceEnv, ENGINE: unusedEngineBinding,
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId, ownerMembershipId, engine }]) };
   return bindTurnPayerEnv(() => env);
 }
 
 export async function enroll(config: import('../../src/config/store.ts').ConfigStore, agentId: string,
   modelPin = 'anthropic/claude-sonnet-4-6', engine: 'claude-code' | 'codex' = 'claude-code') {
+  const { db } = config as unknown as import('../../src/config/store.ts').ConfigStoreLogic;
+  if (db) await seedSubscription(db, engine === 'codex' ? 'openai' : 'anthropic');
   const { revision, creatorMembershipId } = await config.getAgent(agentId);
   const previous = await config.getAgentFunding(agentId, creatorMembershipId!);
   // Some tests seed a funded row before removing the route. Keep a configured lane intact.

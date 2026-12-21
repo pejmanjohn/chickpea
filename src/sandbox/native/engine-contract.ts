@@ -1,3 +1,4 @@
+import { claimSource, sourceGeneration, type ClaimSource } from './engine-source-contract.ts';
 import { payer } from './engine-pool.ts';
 import { engineId } from './engine-spec.ts';
 import * as v from 'valibot';
@@ -13,31 +14,15 @@ const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const job = linkRequest.entries.job;
 
 const turnRef = v.strictObject({
-  turnJobId: text, instanceId: text, flueSubmissionId: text, agentId: text, ownerMembershipId: text,
+  turnJobId: text, instanceId: text, flueSubmissionId: text, agentId: text, installation: v.exactOptional(text), connection: v.exactOptional(text),
   /** Legacy records without an engine use the original harness. */
   engine: v.exactOptional(engineId),
   apiModel: text,
 });
 
 const revision = v.pipe(v.string(), v.uuid());
-const bearerMember = v.strictObject({
-  scope: v.strictObject({ installationId: text, membershipId: text, engine: v.literal('claude-code') }),
-  contextId: revision, revision, authorizedAt: count, expectedRevision: v.exactOptional(revision),
-  envelope: v.strictObject({ version: v.literal(1), algorithm: v.literal('AES-GCM-256'), keyId: text, nonce: text, ciphertext: text }),
-});
 const coordinate = v.pipe(text, v.maxLength(256));
-const expiringMember = v.strictObject({
-  scope: v.strictObject({ installationId: coordinate, membershipId: coordinate, engine: v.literal('codex') }),
-  contextId: revision, revision, authorizedAt: count, expiresAt: count, expectedRevision: v.exactOptional(revision),
-  envelope: v.strictObject({
-    version: v.literal(1), algorithm: v.literal('AES-GCM-256'),
-    keyId: v.pipe(text, v.regex(/^engine_[a-z0-9_]{1,57}$/)),
-    nonce: v.pipe(text, v.regex(/^[\w-]{16}$/)), ciphertext: v.pipe(text, v.regex(/^[\w-]{24,16384}$/)),
-  }),
-});
-const member = v.union([bearerMember, expiringMember]);
-export type EngineMember = v.InferOutput<typeof member>;
-
+const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const report = v.strictObject({
   /** The permit that let the request through. */
   seq: v.pipe(count, v.minValue(1)),
@@ -53,18 +38,22 @@ const report = v.strictObject({
 const hosted = { installationId: v.exactOptional(text) };
 const installation = { ...hosted, deploymentId: v.exactOptional(text) };
 
+// An old caller can present the original actor-bound proof only for cleanup.
+const oldTurn = v.strictObject({ turnJobId: text, instanceId: text, flueSubmissionId: text, agentId: text,
+  ownerMembershipId: text, engine: v.exactOptional(engineId), apiModel: text });
+const savedTurn = v.union([turnRef, v.pipe(oldTurn, v.transform(value => value as v.InferOutput<typeof turnRef>))]);
 const releaseProof = {
-  turn: turnRef, first: job,
+  turn: savedTurn, first: job,
   opened: v.pipe(v.array(job.entries.submissionId), v.minLength(1), v.maxLength(MAX_TURN_LAUNCHES)),
 };
 
-export const engineLinkCall = v.variant('op', [
+export const linkProjection = v.variant('op', [
   v.strictObject({
     ...installation, op: v.literal('prepare'), turn: turnRef, engine: engineId, readyBy: count,
     probe: v.exactOptional(v.literal(true)),
   }),
   v.strictObject({
-    ...installation, op: v.literal('claim'), member: v.exactOptional(member), turn: turnRef, occurrenceReport: v.exactOptional(v.literal(1)),
+    ...installation, op: v.literal('claim'), source: v.exactOptional(claimSource), turn: turnRef, occurrenceReport: v.exactOptional(v.literal(1)),
     // Both senders present the same launch. Only Flue owns a consumer.
     attachBy: v.exactOptional(count),
     consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
@@ -80,7 +69,7 @@ export const engineLinkCall = v.variant('op', [
     restoredFileCheck: v.exactOptional(restoredFileCheck),
   }),
   v.strictObject({
-    ...installation, op: v.literal('exchange'), member: v.exactOptional(member), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
+    ...installation, op: v.literal('exchange'), source: v.exactOptional(claimSource), expectedRevision: v.exactOptional(revision), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
     /** Only with terminal erase. A repairable draft keeps its erased reservation. */
     release: v.exactOptional(v.strictObject(releaseProof)),
     request: v.pipe(engineLinkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
@@ -98,28 +87,36 @@ export const engineLinkCall = v.variant('op', [
   v.strictObject({ ...installation, op: v.literal('release'), ...releaseProof, stop: v.exactOptional(v.literal(true)), unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
-const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+// Hosts construct the projection before the state owner has replied. Only the
+// completed, strict projection is valid at either companion ingress.
+export const engineLinkCall = v.pipe(linkProjection, v.check(call => {
+  if (call.op === 'prepare') return !!call.turn.installation && !!call.turn.connection &&
+    call.turn.installation === call.deploymentId && !call.installationId;
+  if (call.op !== 'claim' && call.op !== 'exchange') return true;
+  if (call.op === 'exchange' && call.request.command.kind !== 'permit') return !call.source && !call.expectedRevision;
+  const source = call.source;
+  if (!source || call.installationId || call.deploymentId !== source.installationId ||
+      !call.request.job.model.startsWith(source.provider + '/')) return false;
+  return call.op === 'claim' ? call.turn.installation === source.installationId && call.turn.connection === sourceGeneration(source)
+    : !!call.expectedRevision;
+}));
+
 const epoch = v.pipe(v.string(), v.uuid());
-const payerConsent = {
-  acceptsCodexOperator: v.exactOptional(v.literal(true)),
-  acceptsCodexMember: v.exactOptional(v.literal(true)),
-};
+const scope = { ...hosted, deploymentId: coordinate, bindingDigest: hex, seal: hex };
 export const engineEgressCall = v.variant('op', [
-  v.strictObject({ ...installation, op: v.literal('check'), ...payerConsent, placeholder: enginePlaceholder }),
-  v.strictObject({ ...installation, op: v.literal('spend'), ...payerConsent, acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
-  v.strictObject({ ...installation, op: v.literal('models'), ...payerConsent, placeholder: enginePlaceholder, seq: count }),
-  v.strictObject({ op: v.literal('listRejected'), placeholder: enginePlaceholder, deploymentId: coordinate,
-    acceptsCodexMember: v.literal(true), epoch, seq: count, seal: hex, ...hosted }),
-  v.strictObject({ ...installation, op: v.literal('report'), placeholder: enginePlaceholder, report }),
+  v.strictObject({ ...installation, op: v.literal('check'), placeholder: enginePlaceholder }),
+  v.strictObject({ ...scope, op: v.literal('spend'), placeholder: enginePlaceholder, model: v.string(), seq: count }),
+  v.strictObject({ ...scope, op: v.literal('models'), placeholder: enginePlaceholder, seq: count }),
+  v.strictObject({ ...scope, op: v.literal('listRejected'), placeholder: enginePlaceholder, epoch, seq: count }),
+  v.strictObject({ ...installation, op: v.literal('report'), placeholder: enginePlaceholder, report,
+    bindingDigest: v.exactOptional(hex), seal: v.exactOptional(hex) }),
 ]);
 
 const grant = v.strictObject({
-  ...installation,
-  // Pre-switch grants remain readable for cleanup but cannot authorize an explicit payer.
-  codexOperator: v.exactOptional(v.literal(true)),
+  ...installation, version: v.literal(1), generationDigest: hex, bindingDigest: hex, seal: hex,
+  source: v.exactOptional(claimSource),
   modelsRead: v.exactOptional(v.union([v.literal(true), v.strictObject({ epoch, seq: count, seal: hex })])),
   listRejected: v.exactOptional(hex),
-  member: v.exactOptional(member), source: v.exactOptional(hex),
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
   claude: v.exactOptional(v.strictObject({
@@ -145,7 +142,13 @@ const grant = v.strictObject({
   report: v.exactOptional(report),
 });
 
-const live = { epoch, image: text, key: hex, grant };
+// Old records retain opaque fields only for destruction and scoped accounting.
+// They are never upgraded to a spendable shape.
+const oldGrant = v.looseObject({ ...installation, version: v.exactOptional(v.never()), first: job, turn: oldTurn, job,
+  session: grant.entries.session, launchDigest: hex, expiresAt: count, launches: count, placeholder: enginePlaceholder,
+  permittedSeq: count, spentSeq: count, spent: count, report: v.exactOptional(report) });
+const savedGrant = v.union([grant, v.pipe(oldGrant, v.transform(value => value as unknown as v.InferOutput<typeof grant>))]);
+const live = { epoch, image: text, key: hex, grant: savedGrant };
 export const legacyEngineRecord = v.strictObject({
   version: v.literal(1),
   slot: v.variant('phase', [
@@ -159,11 +162,12 @@ export const legacyEngineRecord = v.strictObject({
 // Empty launches never carry a grant. Only active can spend. Draining
 // preserves the single speculative launch charge through confirmed teardown.
 const claim = v.strictObject({ owner: payer, ref: text, expiresAt: count });
-const spare = { epoch, image: text, key: hex, claim, turn: turnRef, placeholder: enginePlaceholder, readyBy: count };
+const spare = { epoch, image: text, key: hex, claim, turn: savedTurn, placeholder: enginePlaceholder, readyBy: count };
 // A lost terminal erase reply is recoverable after destruction. No input,
 // daemon key, job contents or spend authority survive in the receipt.
 const erased = v.exactOptional(v.strictObject({
   digest: v.exactOptional(hex), cleanup: v.exactOptional(hex), observer: v.exactOptional(hex),
+  deploymentId: v.exactOptional(coordinate), connection: v.exactOptional(hex),
   spent: count, report: v.exactOptional(report), listRejected: v.exactOptional(hex),
 }));
 export const engineRecord = v.strictObject({
@@ -172,9 +176,9 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('absent') }),
     v.strictObject({ phase: v.literal('preparing'), ...spare }),
     v.strictObject({ phase: v.literal('parked'), ...spare, boot: epoch, nonce: epoch }),
-    v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: turnRef, retryAt: count, retrySince: v.exactOptional(count), seatReturned: v.exactOptional(v.literal(true)) }),
+    v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: savedTurn, retryAt: count, retrySince: v.exactOptional(count), seatReturned: v.exactOptional(v.literal(true)) }),
     // New launch fences need only the job id. Read the original full reference too.
-    v.strictObject({ phase: v.literal('cold'), turn: v.union([v.strictObject({ turnJobId: text }), turnRef]), collectAt: count,
+    v.strictObject({ phase: v.literal('cold'), turn: v.union([v.strictObject({ turnJobId: text }), savedTurn]), collectAt: count,
       // Cancellation arrived before reservation. Fence a late prepare without charging a launch.
       unlaunched: v.exactOptional(v.literal(true)) }),
     // Old starting records can only time out and close.
@@ -205,12 +209,11 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; installationId?: string; codexOperator?: true; member?: true; memberRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport; listRejected?: string }
+  | { ok: true; installationId?: string; sourceVersion?: 1; bindingDigest?: string; sourceRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport; listRejected?: string }
   | { ok: false; reason: EngineLinkRefusal; pendingCleanup?: true };
-export type EngineEgressResult = { allow: true; listEpoch?: string; installationId?: string; codexOperator?: true; deploymentId?: string; ownerMembershipId?: string; seq: number; requiresMember?: true; member?: EngineMember; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
+export type EngineEgressResult = { allow: true; listEpoch?: string; installationId?: string; deploymentId?: string; bindingDigest?: string; seal?: string; seq: number; source?: ClaimSource; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
-  codexMemberReady?(owner: string, selector: string): Promise<boolean>;
-  engineLink(call: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember, deploymentId?: string): Promise<EngineLinkResult>;
+  engineLink(call: EngineLinkCall, maxThinkingTokens?: number): Promise<EngineLinkResult>;
   engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
 }

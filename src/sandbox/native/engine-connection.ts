@@ -1,16 +1,11 @@
 import { decodeEngine, engineSpec } from './engine-spec.ts';
 import type { EngineTurnRef } from './engine-contract.ts';
-import { engineBound, enginesConfigured, engineEnrolled } from '../../config/installation-admission.ts';
+import { engineBound, enginesConfigured } from '../../config/installation-admission.ts';
 import { installationScopeOfObjectName, requireInstallationScope } from '../../config/installation-scope.ts';
-import { payer } from './engine-payments.ts';
-import { requiresPayer, splitThinkingBudget } from './engine-link-budget.ts';
+import { splitThinkingBudget } from './engine-link-budget.ts';
+import { sourceGeneration, validSource } from './engine-source-contract.ts';
 import type { EngineSandbox } from './engine-host.ts';
 import type { EngineSandboxId } from './engine-config.ts';
-
-async function memberAcknowledged(stub: EngineSandbox, owner: string, selector: string) {
-  try { return await stub.codexMemberReady?.(owner, selector) === true; }
-  catch { return false; }
-}
 
 /** Mint a stub in this invocation. Speculative prepare never reconnects. */
 export function connectEngine(env: unknown, id: EngineSandboxId, active?: EngineTurnRef): EngineSandbox {
@@ -20,43 +15,40 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
   const stub = env.ENGINE.get(env.ENGINE.idFromName(id));
   let acknowledged: string | undefined;
   return {
-    async codexMemberReady(owner, selector) {
-      return selector === payer.memberSelector(env) && memberAcknowledged(stub, owner, selector);
-    },
     async engineLink(input) {
+      const deny = { ok: false, reason: 'no_grant' } as const;
       if (input.installationId !== undefined && input.installationId !== installationId ||
-          installationId && (input.deploymentId !== undefined ||
-          'member' in input && input.member && input.member.scope.installationId !== installationId)) {
-        return { ok: false, reason: 'no_grant' };
-      }
-      if (input.op === 'prepare' || input.op === 'claim' ||
-          input.op === 'exchange' && ['start', 'permit', 'result'].includes(input.request.command.kind)) {
-        const turn = input.op === 'exchange' ? active : input.turn;
-        if (installationId ? !turn || !engineEnrolled(env, { ...turn, engine: decodeEngine(turn) }) : !enginesConfigured(env)) {
-          return { ok: false, reason: 'no_grant' };
-        }
-      }
-      const { call, maxThinkingTokens, member, deploymentId } = splitThinkingBudget(installationId ? { ...input, installationId } : input);
-      const operator = requiresPayer(call) && !member;
-      if (engineSpec(member?.scope.engine)?.explicitPayer && !requiresPayer(call)) return { ok: false, reason: 'no_grant' };
-      if (member && requiresPayer(call)) {
-        if (!engineSpec(member.scope.engine)?.explicitPayer || member.envelope.keyId !== payer.memberSelector(env) || member.scope.installationId !== deploymentId ||
-            !('request' in call) || member.scope.membershipId !== call.request.job.fundingId ||
-            call.op === 'claim' && !await memberAcknowledged(stub, member.scope.membershipId, member.envelope.keyId)) return { ok: false, reason: 'no_grant' };
-      }
-      if (operator && !payer.operatorEnabled(env)) return { ok: false, reason: 'no_grant' };
-      const result = await (deploymentId ? stub.engineLink(call, maxThinkingTokens, member, deploymentId) :
-        member ? stub.engineLink(call, maxThinkingTokens, member) :
-        maxThinkingTokens === undefined ? stub.engineLink(call) : stub.engineLink(call, maxThinkingTokens));
-      if (result.ok && result.installationId !== installationId) return { ok: false, reason: 'unavailable' };
-      if (operator && result.ok && (result.codexOperator !== true || result.member !== undefined)) return { ok: false, reason: 'unavailable' };
-      if (member && result.ok && (result.member !== true || result.codexOperator !== undefined)) return { ok: false, reason: 'unavailable' };
-      const rejected = result.ok && ((!installationId && payer.memberSelector(env) ? result.listRejected : undefined) ??
-        (result.report?.refusal?.kind === 'rejected' ? result.report.refusal.id : undefined));
-      if (input.op !== 'render' && rejected && rejected !== acknowledged) {
+          installationId && input.deploymentId !== undefined) return deny;
+      const cleanup = input.op === 'release' || input.op === 'exchange' &&
+        (input.request.command.kind === 'stop' || input.request.command.kind === 'erase');
+      if (!cleanup && (installationId || !enginesConfigured(env))) return deny;
+      const source = 'source' in input ? input.source : undefined;
+      if (input.op === 'prepare') {
         const { tagStateStub } = await import('../../config/state-rpc.ts');
-        const owner = input.op === 'exchange' ? input.request.job.fundingId : input.turn.ownerMembershipId;
-        const saved = await tagStateStub(env).engineRejected(owner, rejected);
+        const scope = await tagStateStub(env).engineScope(input.engine);
+        if (!scope.ok || !scope.value || !scope.value.installation || !scope.value.connection) return deny;
+        if (input.deploymentId !== undefined && input.deploymentId !== scope.value.installation ||
+            input.turn.installation !== undefined && input.turn.installation !== scope.value.installation ||
+            input.turn.connection !== undefined && input.turn.connection !== scope.value.connection) return deny;
+        input = { ...input, turn: { ...input.turn, ...scope.value }, deploymentId: scope.value.installation };
+      }
+      if (input.op === 'claim' || input.op === 'exchange' && input.request.command.kind === 'permit') {
+        if (!validSource(source) || source.installationId !== input.deploymentId ||
+            engineSpec(input.request.job.harness)?.provider !== source.provider + '/' ||
+            input.op === 'claim' && (input.turn.installation !== input.deploymentId ||
+              input.turn.connection !== sourceGeneration(source))) return deny;
+      }
+      const { call, maxThinkingTokens } = splitThinkingBudget(installationId ? { ...input, installationId } : input);
+      const result = await (maxThinkingTokens === undefined ? stub.engineLink(call) : stub.engineLink(call, maxThinkingTokens));
+      if (!result.ok) return result;
+      if (result.installationId !== installationId || source && (result.sourceVersion !== 1 ||
+          result.bindingDigest !== source.bindingDigest)) return { ok: false, reason: 'unavailable' };
+      const rejected = result.listRejected ?? (result.report?.refusal?.kind === 'rejected' ? result.report.refusal.id : undefined);
+      if (input.op !== 'render' && rejected && rejected !== acknowledged) {
+        const turn = 'turn' in input ? input.turn : active;
+        if (!turn) return deny;
+        const { tagStateStub } = await import('../../config/state-rpc.ts');
+        const saved = await tagStateStub(env).engineRejected(decodeEngine(turn), rejected);
         if (!saved.ok) throw new Error('Engine authority unavailable.');
         acknowledged = rejected;
       }

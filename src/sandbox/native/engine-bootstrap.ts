@@ -3,7 +3,7 @@ import { X509Certificate } from 'node:crypto';
 import { lstatSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 
-import { decodeEngine, engineIds, specs } from './engine-spec.ts';
+import { engineIds, specs } from './engine-spec.ts';
 
 const ROOT = '/opt/chickpea/engine';
 export const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
@@ -112,7 +112,7 @@ function executable(path: string) {
 }
 
 export async function verifyCli(
-  pid: number, identity = executable, read = (path: string) => readFileSync(path, 'utf8'), binary: string = specs[decodeEngine()].binary,
+  pid: number, identity = executable, read = (path: string) => readFileSync(path, 'utf8'), binary: string,
 ) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Missing CLI process.');
   const proc = '/proc/' + pid;

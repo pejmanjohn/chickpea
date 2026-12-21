@@ -491,7 +491,7 @@ test('early release retries the previous companion shape after a strict refusal'
     },
   }) } };
   await releaseEarly(env as unknown as Parameters<typeof releaseEarly>[0], {
-    model: job.model, agentId: turn.agentId, actorMembershipId: turn.ownerMembershipId,
+    model: job.model, agentId: turn.agentId, actorMembershipId: 'member_owner',
     runtimeModelRoute: { source: 'native_engine', engine: job.harness },
   } as Parameters<typeof releaseEarly>[1], {
     ...turn, submissionId: turn.flueSubmissionId, early: { executionId: job.submissionId, expiresAt: job.expiresAt },

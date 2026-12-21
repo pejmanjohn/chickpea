@@ -14,7 +14,7 @@
  * check configured refuses, as the model resolver does, and says so loudly:
  * the host installs one once, at module scope, and proves it is there.
  */
-import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-routes.ts';
+import { nativeEnginesConfigured, type EngineRoute } from '../sandbox/native/engine-routes.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { errorChainIncludes } from './error-chain.ts';
 import {
@@ -184,23 +184,12 @@ export function resetInstallationAdmissionForTests(options: { now?: () => number
 interface EngineEnrollment {
   routes: readonly EngineRoute[];
 }
-type EnrollmentReader = (installationId: string) => EngineEnrollment | undefined;
-
-let readEnrollment: EnrollmentReader | undefined;
-
-// Queue and funding decisions run inside synchronous state transactions.
-export function configureEngineEnrollment(reader: EnrollmentReader | undefined) {
-  readEnrollment = reader;
-}
-
 export function engineEnrollment(env: PlatformEnv | undefined): EngineEnrollment | undefined {
   try {
     if (!deploymentServesManyInstallations(env)) return;
-    const scope = requireInstallationScope(env);
-    const entry = scope && readEnrollment?.(scope.installationId);
-    if (!entry) return { routes: [] };
-    // Only Claude carries a sealed member credential on the claim.
-    return { routes: parseEngineRoutes(entry.routes).filter(route => route.engine === 'claude-code') };
+    // Workspace sign-in is unavailable on shared deployments.
+    requireInstallationScope(env);
+    return { routes: [] };
   } catch {
     return { routes: [] };
   }

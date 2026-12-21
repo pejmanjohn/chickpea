@@ -1,3 +1,4 @@
+import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bash, defineTool, init, instrument, useModel, usePersistentState, useSandbox, useTool, type FlueExecutionInterceptor } from '@flue/runtime';
@@ -128,7 +129,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
             host: engineHost(env, turnJobId, { sandbox: standIn.forTurn(engineSandboxId(turnJobId)) }),
             authority: {
               staged: () => ({ turnJobId, instanceId, submissionId, runtimePlan: plan }),
-              route: () => route, check: async () => revoked ? 'agent_changed' : 'allowed',
+              route: () => route, check: async () => revoked ? 'agent_changed' : { kind: 'workspace', source: engine === 'codex' ? codexSource : claudeSource },
             },
           });
           active = true;

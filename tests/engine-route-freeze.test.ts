@@ -8,7 +8,7 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { scheduledAssignment } from '../src/routines/engine-dispatch.ts';
 import { GITHUB_SETTING_KEYS } from '../src/config/github-app.ts';
 import { SANDBOX_SETTING_KEYS } from '../src/config/sandbox-settings.ts';
-import { codexOperatorMode, enroll, unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { workspaceEnv, enroll, unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { fundedAssignment } from '../src/slack/turn-funding.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import { withEnv } from './helpers/env.ts';
@@ -212,7 +212,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       const { settings, config } = lane.stores;
       const pin = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-4-6';
       const route = { agentId: UNREADY_AGENT, engine, ownerMembershipId: ALICE };
-      const env = { ...(engine === 'codex' ? codexOperatorMode : {}), ENGINE: unusedEngineBinding,
+      const env = { ...workspaceEnv, ENGINE: unusedEngineBinding,
         CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), SANDBOX: {} };
       const grant = { id: 'fixture', accountLogin: 'fixture', fullName: 'fixture/example', installationId: 1, enabled: true };
       const assignment = await lane.assignment(fixture.agentId, fixture.place);

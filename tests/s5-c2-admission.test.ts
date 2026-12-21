@@ -1,3 +1,6 @@
+import { claudeSource } from './fixtures/workspace-source.ts';
+import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
+const scope = { installation: claudeSource.installationId, connection: sourceGeneration(claudeSource) };
 import { reachable } from './helpers/import-graph.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -37,7 +40,8 @@ import { useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 
-const { agentId, ownerMembershipId, turnJobId } = turn;
+const { agentId, turnJobId } = turn;
+const ownerMembershipId = 'member_owner';
 const route = { agentId, ownerMembershipId, engine: 'claude-code' as const };
 const model = 'anthropic/' + turn.apiModel;
 const funded = { async getAgentFunding() {
@@ -82,6 +86,7 @@ function fixture(t: TestContext) {
     return f.link(call);
   } };
   const env = {
+    TAG_STATE: { getByName: () => ({ async engineScope() { return { ok: true, value: scope }; } }) },
     ENGINE: { idFromName: (name: string) => name, get: (id: string) => {
       assert.equal(id, engineSandboxId(turnJobId));
       return sandbox;
@@ -112,6 +117,7 @@ function fixture(t: TestContext) {
   }
   async function claim(actual?: EngineTurnRef) {
     const host = engineHost(env, job.id);
+    assert.ok(host.authorizeSource!(claudeSource));
     const timing = new MainTiming();
     const target = actual ?? await ref();
     const link = host.open(target, undefined, timing);
@@ -285,7 +291,7 @@ for (const failure of [false, true]) {
     await Promise.all(h.tasks);
     const call = f.calls[0];
     assert.ok(call?.op === 'prepare');
-    assert.deepEqual(f.calls, [{ op: 'prepare', turn: await f.ref(), engine: 'claude-code', readyBy: call.readyBy }]);
+    assert.deepEqual(f.calls, [{ op: 'prepare', deploymentId: scope.installation, turn: { ...await f.ref(), ...scope }, engine: 'claude-code', readyBy: call.readyBy }]);
     assert.equal(f.traces[0]?.spans[0]?.phase, 'prepare');
     assert.equal(f.traces[0]?.spans[1]?.phase, 'prepare_dispatch');
   });
@@ -466,7 +472,7 @@ test('the first demand host takes the admission launch, spends once and survives
   assert.ok(await host.release());
 });
 
-for (const key of ['agentId', 'ownerMembershipId', 'apiModel', 'instanceId', 'flueSubmissionId'] as const) {
+for (const key of ['agentId', 'apiModel', 'instanceId', 'flueSubmissionId'] as const) {
   test('drift of ' + key + ' drains before cold verification and preserves the launch charge', async t => {
     const f = fixture(t);
     const events: string[] = [];
@@ -480,14 +486,14 @@ for (const key of ['agentId', 'ownerMembershipId', 'apiModel', 'instanceId', 'fl
     let verified = false;
     f.container.state.verify = async () => {
       assert.equal(f.container.calls.killed, 1);
-      assert.deepEqual(events, key === 'ownerMembershipId' ? ['take', 'release', 'take'] : ['take', 'take']);
+      assert.deepEqual(events, ['take', 'take']);
       assert.equal(f.grant()?.permittedSeq, 0);
       assert.deepEqual(f.container.inputs, []);
       verified = true;
     };
     const host = await f.claim(actual);
     assert.ok(verified);
-    assert.deepEqual(f.grant()?.turn, actual);
+    assert.deepEqual(f.grant()?.turn, { ...actual, ...scope });
     assert.equal(f.grant()?.launches, 2);
     assert.equal(f.grant()?.permittedSeq, 1);
     assert.deepEqual(await f.egress({ op: 'check', placeholder: stale }), { allow: false });
@@ -676,7 +682,7 @@ test('production hand-off and harness share one launch, with start and permit ch
     env: f.env, turnJobId, instanceId, submissionId, plan,
     authority: {
       staged: () => ({ turnJobId, instanceId, submissionId, runtimePlan: plan }),
-      route: () => route, check: async () => { checks++; return 'allowed'; },
+      route: () => route, check: async () => { checks++; return { kind: 'workspace', source: claudeSource }; },
     },
   });
   let spent = false;
@@ -722,6 +728,7 @@ test('a rejected or uncertain claim for a different job cannot evict the parked 
   await f.prepare();
   const other = { ...await f.ref(), turnJobId: 'different' };
   const host = engineHost(undefined, other.turnJobId, { sandbox: { engineLink: f.link } });
+  assert.ok(host.authorizeSource!(claudeSource));
   const link = host.open(other);
   await assert.rejects(link.exchange({ job: link.job, command: startCommand }), { reason: 'busy' });
   assert.equal(await f.phase(), 'parked');

@@ -101,7 +101,7 @@ async function probe(t: TestContext) {
     id++;
     posts.length = 0;
     const before = await call<Snapshot>('seed');
-    assert.equal(before.active.operation, undefined);
+    assert.equal(before.active.lease, undefined);
     assert.equal(before.active.lastAttempt, undefined);
     return before;
   }
@@ -116,7 +116,7 @@ async function probe(t: TestContext) {
     onPost = answer;
     await boot();
     const after = await read();
-    const { lastAttempt, operation } = after.active;
+    const { lastAttempt, lease: operation } = after.active;
     assert.ok(operation?.id);
     assert.ok(lastAttempt && lastAttempt >= sent && lastAttempt <= posts[0]!);
     assert.equal(operation.deadline, lastAttempt + 45_000);
@@ -135,7 +135,7 @@ function rotated(before: Snapshot, after: Snapshot) {
   assert.ok(after.active.revision);
   assert.notEqual(after.active.revision, before.active.revision);
   assert.equal(after.active.generation, before.active.generation);
-  assert.equal(after.active.operation, undefined);
+  assert.equal(after.active.lease, undefined);
   assert.deepEqual(after.revisions, [after.active.revision]);
   for (const name of ['access', 'refresh'] as const) {
     assert.equal(before[name].revision, before.active.revision);
@@ -164,7 +164,7 @@ for (const [mode, gap] of [['held', 250], ['abort', 32_000], ['plain', 32_000], 
     let pending: ServerResponse | undefined;
     p.respond(response => { pending = response; });
     const result = await p.start(mode);
-    assert.equal(result.decision, 'member');
+    assert.equal(result.decision, 'workspace');
     assert.equal(result.revision, before.active.revision);
     assert.ok(result.elapsed >= 950 && result.elapsed < 3000, 'wait for the gate and retain the claim');
     assert.ok(pending);
@@ -173,10 +173,10 @@ for (const [mode, gap] of [['held', 250], ['abort', 32_000], ['plain', 32_000], 
     answer(pending);
     // Give the renewal time to commit without a new invocation keeping the object busy.
     await delay(250);
-    const after = await until(p.read, state => !state.active.operation);
+    const after = await until(p.read, state => !state.active.lease);
     t.diagnostic(JSON.stringify({ mode, gap, decision: result.decision, gateMs: result.elapsed, replyMs: reply - result.began,
       observedMs: Date.now() - result.began, posts: p.posts.length, changed: after.active.revision !== before.active.revision,
-      cleared: !after.active.operation }));
+      cleared: !after.active.lease }));
     assert.equal(p.posts.length, 1);
     rotated(before, after);
   });
@@ -192,7 +192,7 @@ test('after a crash the record alone gates starts and allows one paced retry', {
   const { after, lastAttempt, operation } = await p.crash();
   const early = await p.start();
   assert.ok(early.began + early.elapsed < operation.deadline + 5000);
-  assert.equal(early.decision, 'member');
+  assert.equal(early.decision, 'workspace');
   assert.equal(early.revision, after.active.revision);
   assert.equal(p.posts.length, 1);
   assert.deepEqual((await p.read()).active, after.active);
@@ -200,7 +200,7 @@ test('after a crash the record alone gates starts and allows one paced retry', {
   await delay(lastAttempt + 55_000 - Date.now(), undefined, { signal: t.signal });
   const paced = await p.start();
   assert.ok(paced.began >= operation.deadline + 5000 && paced.began < lastAttempt + 60_000);
-  assert.equal(paced.decision, 'member');
+  assert.equal(paced.decision, 'workspace');
   assert.equal(paced.revision, after.active.revision);
   assert.equal(p.posts.length, 1);
   await delay(lastAttempt + 65_000 - Date.now(), undefined, { signal: t.signal });
@@ -212,7 +212,7 @@ test('after a crash the record alone gates starts and allows one paced retry', {
   assert.equal(p.posts.length, 2);
   assert.ok(p.posts[1]! >= late.began);
   assert.ok(renewed.active.lastAttempt! >= late.began);
-  assert.equal(late.decision, 'member');
+  assert.equal(late.decision, 'workspace');
   assert.equal(late.revision, renewed.active.revision);
   rotated(after, renewed);
 });
@@ -225,7 +225,7 @@ test('32 overlapping starts in one workerd object share a single renewal', { tim
   const starts = Promise.all(Array.from({ length: 32 }, () => p.start('join')));
   const waiting = await until(p.read, state => state.starts === 32 && !!pending);
   assert.equal(waiting.starts, 32);
-  assert.ok(waiting.active.operation);
+  assert.ok(waiting.active.lease);
   assert.ok(pending);
   answer(pending);
   const decisions = await starts;
@@ -234,7 +234,7 @@ test('32 overlapping starts in one workerd object share a single renewal', { tim
   t.diagnostic(JSON.stringify({ starts: waiting.starts, posts: p.posts.length, revisions: after.revisions.length,
     longestMs: Math.max(...decisions.map(result => result.elapsed)) }));
   assert.equal(p.posts.length, 1);
-  assert.ok(decisions.every(result => result.decision === 'member'));
+  assert.ok(decisions.every(result => result.decision === 'workspace'));
   assert.deepEqual(revisions, new Set([after.active.revision]));
   rotated(before, after);
 });

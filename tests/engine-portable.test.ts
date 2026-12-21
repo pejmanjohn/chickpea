@@ -1,3 +1,5 @@
+import { claudeSource, scopeOf } from './fixtures/workspace-source.ts';
+const scope = scopeOf(claudeSource);
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -14,9 +16,9 @@ import { engineIds, registerHarnesses, type EngineSpec } from '../src/sandbox/na
 
 test('a registered third harness prepares, claims, spends once and reports a model answer', async t => {
   const spec: EngineSpec = {
-    pattern: /^fixture\/model$/, provider: 'fixture/', lane: 'fixture', api: 'test',
+    pattern: /^fixture\/model$/, provider: 'anthropic/', lane: 'fixture', api: 'test',
     reserved: /^reserved$/, binary: 'fixture', version: '1', prefix: 'test-', placeholder: 'fixture',
-    fixedTools: false, pictures: false, explicitPayer: false, hosted: false, modelList: false, failureTelemetry: undefined,
+    fixedTools: false, pictures: false, modelList: false, failureTelemetry: undefined,
   };
   const placeholder = spec.prefix + 'a'.repeat(32);
   const url = 'https://model.invalid/generate';
@@ -34,7 +36,6 @@ test('a registered third harness prepares, claims, spends once and reports a mod
         }, token => [url, { method: 'POST', body, headers: { authorization: token } }]);
       } };
     },
-    allowsSpend: () => true,
     responseHeaders: () => new Headers(),
     async refusal() { throw new Error('unexpected refusal'); },
     scan(report) {
@@ -50,7 +51,7 @@ test('a registered third harness prepares, claims, spends once and reports a mod
     ENGINE: { idFromString: String, get: () => ({ async engineEgress(call: EngineEgressCall) {
       order.push(call.op);
       calls.push(call);
-      return { allow: true, seq: 1 };
+      return { allow: true, seq: 1, ...scope, ...(call.op === 'spend' && { source: claudeSource }) };
     } }) },
   };
   const driver: EngineDriver<'fixture'> = {
@@ -73,7 +74,9 @@ test('a registered third harness prepares, claims, spends once and reports a mod
     },
   };
   // Add one registration to both isolated runtime views.
-  const extra = registerHarnesses({ fixture: spec }, { fixture: { driver, policy } });
+  const extra = registerHarnesses({ fixture: spec }, { fixture: { driver, policy, binary: 'override', provider: 'other/' } });
+  assert.equal(extra.fixture.binary, spec.binary);
+  assert.equal(extra.fixture.provider, spec.provider);
   const drivers = Object.fromEntries(engineIds.map(id => [id, engineEntry(id)]));
   const entry = engineEntry('fixture', { ...drivers, ...extra });
   t.mock.method(console, 'log', () => {});
@@ -96,30 +99,24 @@ test('a registered third harness prepares, claims, spends once and reports a mod
   assert.deepEqual(order, ['prepare', 'claim', 'permit', 'check', 'spend', 'open', 'send', 'report']);
   assert.deepEqual(calls, [
     { op: 'check', placeholder },
-    { op: 'spend', placeholder, model: 'model', seq: 1 },
-    { op: 'report', placeholder, report: { state: 'final', responseId: 'response', seq: 1, usage } },
+    { op: 'spend', ...scope, placeholder, model: 'model', seq: 1 },
+    { op: 'report', ...scope, placeholder, report: { state: 'final', responseId: 'response', seq: 1, usage } },
   ]);
   await execution.erase();
 });
 
 // The registries are the composition roots. Everything they dispatch to lives
 // in a vendor module. A protocol name is allowed only where peers speak it.
-const registries = new Set(['engine-spec.ts', 'engine-policies.ts', 'engine-registry.ts', 'engine-payments.ts', 'engine-telemetry.ts']);
-const consent = ['acceptsCodexMember', 'acceptsCodexOperator'];
-const bindings = ['CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED', 'NATIVE_ENGINE_CODEX_AUTH', 'NATIVE_ENGINE_CLAUDE_TOKEN'];
+const registries = new Set(['engine-spec.ts', 'engine-policies.ts', 'engine-registry.ts', 'engine-telemetry.ts']);
 const wire = new Map<string, string[]>([
   ['daemon-protocol.ts', ['CODEX_IMAGE_BYTES_HEADER', 'x-chickpea-codex-image-bytes']],
   ['daemon.ts', ['CODEX_IMAGE_BYTES_HEADER']],
-  ['engine-connection.ts', ['codexMemberReady', 'codexOperator']],
-  ['engine-container.ts', ['CODEX_IMAGE_BYTES_HEADER', 'codex_images', 'codexOperator', 'acceptsCodexMember']],
-  ['engine-contract.ts', ['claude-code', 'codex', 'claude', 'codexMemberReady', 'codexOperator', ...consent]],
-  ['engine-grant.ts', ['claude', 'codexOperator', ...consent]],
-  ['engine-host.ts', ['codexMemberReady']],
-  ['engine-link-budget.ts', ['requiresCodexOperator']],
-  ['engine-policy.ts', ['claude', ...bindings, ...consent]],
+  ['engine-container.ts', ['CODEX_IMAGE_BYTES_HEADER', 'codex_images']],
+  ['engine-contract.ts', ['claude-code', 'codex', 'claude']],
+  ['engine-grant.ts', ['claude']],
+  ['engine-policy.ts', ['claude']],
   ['engine-pool.ts', ['codexMedia']],
-  ['engine-spare.ts', ['codexMedia', 'codexOperator']],
-  ['engine-worker.ts', ['codexMemberReady', ...bindings]],
+  ['engine-spare.ts', ['codexMedia']],
 ]);
 
 test('shared engine code names vendors only at existing protocol fields', () => {

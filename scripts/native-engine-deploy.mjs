@@ -9,16 +9,15 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 
 import { acquireTargetLock, releaseOwnedTargetLock, targetLockPath } from '../qa/live/safety/lock.ts';
-import { codexAuth } from '../src/sandbox/native/codex-auth.ts';
 import { engineInstance, engineUntil } from '../src/sandbox/native/engine-config.ts';
 import { stageEngineImage } from './lib/engine-daemon-bundle.mjs';
 import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEnvironmentDeployment,
   preflightEnvironmentMutation, readBoundedAuthorityJson, readEnvironmentDeployReceipt, resolveLaneAuthorityCredentials, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
 import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTargetLockStatus } from './lib/environment-registry.mjs';
 import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
-import { assertEngineInputs, companionName, fundedEngineRoutes } from './lib/native-engine-profile.mjs';
-import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret, codexSecret } from './lib/native-engine-readback.mjs';
-import { codexSwitch, engineMode, currentSlot, ringPrefix, ringSlot, memberSlot, memberSelector, operatorSwitch } from './lib/deploy-operator-secrets.mjs';
+import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
+import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret } from './lib/native-engine-readback.mjs';
+import { engineTransport, OPERATOR_SECRETS_ENV, retiredEngineInputs, ringPrefix } from './lib/deploy-operator-secrets.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
 import { readPrivateJson, writePrivateJson, writePrivateText } from './lib/upgrade-receipt.mjs';
@@ -29,22 +28,15 @@ const parked = 'disabled-parked-native-engine';
 const day = 86_400_000;
 
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
-const commands = ['deploy', 'park', 'delete', 'remove-member-slot', 'remove-main-secret'];
-const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | member-census | park | delete | remove-member-slot | remove-main-secret [--secret NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH]
-Deploy: npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine --secrets-file PATH
-The dummy file contains only {"NATIVE_ENGINE_CLAUDE_TOKEN":"disabled-parked-native-engine"}.
-For member funding supply one dedicated slot through CHICKPEA_DEPLOY_SECRETS_FILE and use the dummy file.
-For operator funding omit the member slot. On both deploy commands set CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED=on
-for Claude, CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED=on for Codex, or both. Supply Codex auth only with its switch.
-Use the Claude dummy value when Claude operator funding is off. Member mode permits Codex routes with both switches off and no Codex auth.
-Use member-census on unbound main to check for rows and an installed member slot without changing either.
-For remove-member-slot, disconnect all members, park, then deploy unbound main without the member file or funding switch.
-For remove-main-secret, first deploy main from this branch without the engine flag to stamp its current claim.
-Teardown: park, deploy main from this branch without CHICKPEA_DEPLOY_NATIVE_ENGINE or CHICKPEA_NATIVE_ENGINES,
-then delete from this branch. Only then switch to a named branch at origin/main, restamp and restore the lane.
-Token custody and resource or secret deletion require the maintainer's grant.`;
+const commands = ['deploy', 'park', 'delete', 'remove-main-secret'];
+const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret [--secret NAME]
+Deploy with npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine
+Supply CHICKPEA_ENGINE_TRANSPORT_KEY in CHICKPEA_DEPLOY_SECRETS_FILE on both deployments.
+Teardown in order. Park, deploy main without CHICKPEA_DEPLOY_NATIVE_ENGINE or CHICKPEA_NATIVE_ENGINES,
+remove the transport secret from unbound main, then delete from this branch. Only then switch to a named branch at origin/main, restamp and restore the lane.
+Resource or secret deletion requires the maintainer's grant.`;
 
-function activeVars(env, mode, now, expiresAt, sharedEnd = Infinity) {
+function activeVars(env, now, expiresAt, sharedEnd = Infinity) {
   engineInstance(env.CHICKPEA_ENGINE_INSTANCE);
   const requested = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
   requireState(requested > 0, 'Set CHICKPEA_ENGINE_UNTIL to a future epoch in milliseconds.');
@@ -54,39 +46,9 @@ function activeVars(env, mode, now, expiresAt, sharedEnd = Infinity) {
     'Less than 10 minutes remain. Renew the hold and set CHICKPEA_ENGINE_UNTIL to a future epoch at least 10 minutes away.');
   const expiry = { iso: new Date(until).toISOString(), minutesFromNow: Math.floor((until - now) / 60_000),
     bound: until === claimEnd ? 'lane claim' : until === requested ? 'requested' : '24 hours' };
-  const vars = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: fundedEngineRoutes(env, mode),
+  const vars = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: engineRoutes(env.CHICKPEA_NATIVE_ENGINES),
     CHICKPEA_ENGINE_UNTIL: String(until) };
   return { vars, expiry };
-}
-
-// Stock Codex login/src/token_data.rs, parse_chatgpt_account_user_id.
-// Local consistency check only. The service verifies the signature.
-function matchesAccount(auth, until) {
-  try {
-    const parts = auth.accessToken.split('.');
-    if (parts.length !== 3 || !parts.every(part => /^[A-Za-z0-9_-]+$/.test(part))) return false;
-    const bytes = Buffer.from(parts[1], 'base64url');
-    if (bytes.toString('base64url') !== parts[1]) return false;
-    const claims = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    return claims['https://api.openai.com/auth']?.chatgpt_account_id === auth.accountId &&
-      Number.isSafeInteger(claims.exp) && claims.exp > Number(until) / 1000;
-  } catch { return false; }
-}
-
-function planSecret(file) {
-  requireState(isAbsolute(file) && !realpathSync(file).startsWith(root + sep), 'Use an absolute private secrets file outside the checkout.');
-  let data;
-  try {
-    data = readPrivateJson(file, { label: 'The companion secrets file' });
-  } catch {
-    throw new CompanionError('Use an owner-only private JSON file in an owner-only directory.');
-  }
-  const value = data?.[secret];
-  requireState(typeof value === 'string' && Object.keys(data).every(key => key === secret || key === codexSecret) && value.trim() && value === value.trim()
-    && value.length <= 4096, 'Expected only a nonempty NATIVE_ENGINE_CLAUDE_TOKEN.');
-  const auth = codexAuth(data[codexSecret]);
-  requireState(!(codexSecret in data) || auth, 'Invalid NATIVE_ENGINE_CODEX_AUTH.');
-  return { values: data, auth, sensitive: [value, ...(auth ? [data[codexSecret], auth.accessToken] : [])] };
 }
 
 function configFor(name, account_id, vars, image, instance) {
@@ -240,12 +202,13 @@ async function park(api, name, record, sleep) {
   const base = '/workers/scripts/' + name;
   const inventory = await api(base + '/settings').catch(() => undefined);
   const slots = (Array.isArray(inventory?.bindings) ? inventory.bindings : []).flatMap(item =>
-    typeof item?.name === 'string' && ringSlot.test(item.name) ? [item.name] : []);
-  const replacements = [secret, codexSecret].map(name => ({ type: 'secret_text', name, text: parked }));
+    typeof item?.name === 'string' && (item.name.startsWith(ringPrefix) ||
+      retiredEngineInputs.includes(item.name) && item.type === 'secret_text') ? [item.name] : []);
+  const disabled = { type: 'secret_text', name: secret, text: parked };
   // Remove spending authority first, even if the settings endpoint rejects the binding update.
-  // Each PUT creates a version. Serialize them, attempting both even after a failed response.
+  // Each PUT creates a version. Serialize them, attempting all even after a failed response.
   let failure;
-  for (const replacement of [...replacements, ...slots.map(name => ({ type: 'secret_text', name, text: parked }))]) {
+  for (const replacement of [disabled, ...slots.map(name => ({ type: 'secret_text', name, text: parked }))]) {
     try { await api(base + '/secrets', 'PUT', { body: JSON.stringify(replacement) }); }
     catch (error) { failure ??= error; }
   }
@@ -258,8 +221,8 @@ async function park(api, name, record, sleep) {
   const body = new FormData();
   body.set('settings', JSON.stringify({ bindings: [
     { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
-    // Keep the Claude sentinel. Omission alone need not remove a secret.
-    ...ownerBinding, replacements[0],
+    // Keep an invalid transport sentinel. Omission alone need not remove a secret.
+    ...ownerBinding, disabled,
     ...Object.entries(inert).map(([name, text]) => ({ type: 'plain_text', name, text })),
   ] }));
   try {
@@ -278,27 +241,22 @@ async function park(api, name, record, sleep) {
     };
     for (const slot of slots) await remove(slot, 'Credential ring');
     let after = await currentVersion(api, name);
-    if (after.resources.bindings.some(item => item.name === codexSecret)) {
-      await remove(codexSecret, 'Codex operator');
-      after = await currentVersion(api, name);
-    }
     for (let retry = 0; retry < 4 && after.resources.bindings.some(item =>
-      item.name?.startsWith(ringPrefix) || item.name === codexSecret); retry++) {
+      item.name?.startsWith(ringPrefix) || retiredEngineInputs.includes(item.name)); retry++) {
       await sleep(5000);
       after = await currentVersion(api, name);
     }
     const { resources, id } = after;
     requireState(!resources.bindings.some(item => item.name?.startsWith(ringPrefix)), 'Credential ring removal unconfirmed.');
-    const claude = resources.bindings.filter(item => item.name === secret);
-    requireState(claude.length === 1 && claude[0].type === 'secret_text', 'Could not confirm parked secret binding.');
+    const transport = resources.bindings.filter(item => item.name === secret);
+    requireState(transport.length === 1 && transport[0].type === 'secret_text', 'Could not confirm parked secret binding.');
     for (const [key, value] of Object.entries(inert)) {
       const matches = resources.bindings.filter(item => item.name === key);
       requireState(matches.length === 1 && matches[0].type === 'plain_text' && matches[0].text === value,
         'Could not confirm parked ' + key + '.');
     }
-    requireState(!resources.bindings.some(item => item.name === codexSwitch || item.name === codexSecret),
-      'Codex operator removal unconfirmed.');
-    record(id, true, 'absent', false);
+    requireState(!resources.bindings.some(item => retiredEngineInputs.includes(item.name)), 'Retired binding removal unconfirmed.');
+    record(id, true);
   } catch (error) {
     return { tokenReplaced: true, parked: false, readbackError: reason(error) };
   }
@@ -389,7 +347,7 @@ export async function mainSecretMutation(target, registration, worktree) {
 }
 
 // Secret deletion has no fresh deploy activation capability. Poll the
-// authenticated authority (without the census header) for the same healthy
+// authenticated authority for the same healthy
 // gateway version required by deploy-with-epilogue, then complete exactly once.
 async function waitForMainAuthority(target, version, { env, now, sleep, fetchImpl, fence, interruption, window }) {
   const { token, url } = resolveLaneAuthorityCredentials(target, { env });
@@ -422,31 +380,22 @@ async function waitForMainAuthority(target, version, { env, now, sleep, fetchImp
   throw new CompanionError('Current-version gateway authority did not settle in time.');
 }
 
-async function reconcileRemovedSlot(target) {
-  const { runEnvironmentCli, EXECUTABLE_IO } = await import('./chickpea-environment.mjs');
-  return await runEnvironmentCli(['reconciliation', target, '--worktree', root], {
-    ...EXECUTABLE_IO, stdout() {}, stderr() {},
-  }) === 0;
-}
-
 export async function nativeEngineCommand(args, {
   env = process.env, now = Date.now, print = value => console.log(JSON.stringify(value, null, 2)),
   claim = assertLiveEnvironmentClaim, checkIdle = assertEnvironmentReleaseAllowed, lease = requireLaneLease, openWindow = openLaneDeployWindow,
   admit = admitQaCandidate, recheck = recheckQaCandidate, child = runChild, fetchImpl = fetch, signals = process,
-  beginMain = mainSecretMutation, reconcileMain = reconcileRemovedSlot, holdUntil = laneHoldUntil, sleep = wait,
+  beginMain = mainSecretMutation, holdUntil = laneHoldUntil, sleep = wait,
 } = {}) {
   const [command, flag, file] = args;
   if (command === '--help' && args.length === 1) return print(usage);
   const deploy = command === 'deploy';
   const plan = command === 'plan';
-  const census = command === 'member-census';
-  const cleanup = command === 'remove-member-slot';
-  const remove = cleanup || command === 'remove-main-secret';
-  const explicitRemoval = !cleanup && remove && args.length === 3 && flag === '--secret' && [secret, codexSecret].includes(file);
-  let removal = explicitRemoval ? file : secret;
+  const remove = command === 'remove-main-secret';
+  const explicitRemoval = remove && args.length === 3 && flag === '--secret' &&
+    [secret, 'NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH'].includes(file);
+  const removal = explicitRemoval ? file : secret;
   const mutating = commands.includes(command);
-  requireState((mutating || plan || census || command === 'verify')
-    && (deploy ? args.length === 3 && flag === '--secrets-file' : args.length === 1 || explicitRemoval), usage);
+  requireState((mutating || plan || command === 'verify') && (args.length === 1 || explicitRemoval), usage);
   assertEngineInputs(env);
   const target = env.CHICKPEA_DEPLOY_TARGET;
   const worktree = { worktreePath: root, ownerHeadMayMove: !deploy && !remove };
@@ -464,57 +413,39 @@ export async function nativeEngineCommand(args, {
   const evidence = assertSafeEvidenceRoot(registration.evidenceRoot);
   requireState(evidence !== root && !evidence.startsWith(root + sep), 'Companion evidence must be outside the checkout.');
   const statusPath = join(evidence, 'native-engine-status.json');
-  // Companion actions (including emergency park) replace statusPath independently.
-  const removalPath = join(evidence, 'native-engine-member-removal.json');
   const pending = join(evidence, 'deploy-intent.json');
   if (!mutating) interrupted(statusPath, name, print);
   const appName = name + '-app';
   const lane = { target, ...worktree };
   const sharedEnd = plan ? holdUntil(lane) : undefined;
-  const mode = plan || deploy ? engineMode(env) : {};
-  const requested = plan || deploy ? activeVars(env, mode, now(), authority.claim.expiresAt, sharedEnd) : undefined;
-  const ring = mode.slot ? [currentSlot, mode.slot] : [];
+  const material = plan || deploy ? engineTransport(env) : undefined;
+  if (material) {
+    const path = env[OPERATOR_SECRETS_ENV];
+    requireState(isAbsolute(path) && !realpathSync(path).startsWith(root + sep), 'Use a private secrets file outside the checkout.');
+  }
+  const requested = plan || deploy ? activeVars(env, now(), authority.claim.expiresAt, sharedEnd) : undefined;
+  if (requested) requireState(!JSON.stringify(requested).includes(material), 'Do not supply the transport key in variables.');
   if (plan) {
-    print({ name, ...(mode.slot && JSON.parse(requested.vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex') ? { codexMember: true } : {}),
-      operatorPaysIfUnconnected: mode.pays, codexOperatorPaysIfUnconnected: mode.codexPays, credentialRing: ring.length > 0, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
+    print({ name, transportKeySupplied: true, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
       steps: ['Check the claimed account and lane', 'Build and push the staged engine image', 'Recompute expiry against the request, 24 hours and the lane claim',
         'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
   }
-  const { values, auth: codex, sensitive } = deploy ? planSecret(file) : { values: {}, sensitive: [] };
-  if (deploy && !mode.pays) requireState(values[secret] === parked, 'Disable the operator credential unless operator funding is enabled.');
-  if (mode.slot) {
-    values[currentSlot] = mode.id;
-    values[mode.slot] = mode.material;
-    sensitive.push(mode.material);
-  }
-  const supplied = codexSecret in values;
-  // Avoid matching short selectors inside unrelated identifiers. Retain
-  // substring checks for long IDs and for credentials of any length.
-  const containsSecret = value => sensitive.some(part => value.includes(part)) ||
-    [codex?.accountId, mode.id].some(id => id && (id.length >= 8 ? value.includes(id) :
-      value.split(/[^\w-]+/).includes(id)));
-  function checkSecrets(vars) {
-    requireState(!supplied || matchesAccount(codex, vars.CHICKPEA_ENGINE_UNTIL),
-      'Invalid NATIVE_ENGINE_CODEX_AUTH.');
-    requireState(!supplied || mode.codexPays, codexSecret + ' requires ' + codexSwitch + '=on.');
-    requireState(!mode.codexPays || supplied, 'Codex routes require NATIVE_ENGINE_CODEX_AUTH.');
-    requireState(!Object.values(vars).some(containsSecret), 'Do not supply the companion secret in variables.');
-  }
-  if (deploy) checkSecrets(requested.vars);
+  const values = { [secret]: material };
+  const sensitive = material ? [material] : [];
+  const containsSecret = value => sensitive.some(part => value.includes(part));
   if (mutating) owned(() => lease(lane));
   const admission = deploy ? admit(root) : undefined;
   const temp = realpathSync(tmpdir());
   requireState(temp !== root && !temp.startsWith(root + sep), 'Select a temporary directory outside the checkout.');
   const directory = mkdtempSync(join(temp, 'chickpea-companion-'));
   const configPath = join(directory, 'wrangler.json');
-  let unlock, window, mainMutation, removedVersion, resume;
+  let unlock, window, mainMutation, removedVersion;
   let account = env.CLOUDFLARE_ACCOUNT_ID;
   // Cloudflare redacts secret_text. Only attribute a write to the exact serving version.
   const receipt = join(evidence, 'native-engine-secret-status.json');
-  const record = (id, claude, codex, codexOperatorPaysIfUnconnected) =>
-    writePrivateJson(receipt, { name, id, [secret]: claude, [codexSecret]: codex, codexOperatorPaysIfUnconnected });
-  const redactions = [...sensitive, mode.id, mode.slot, codex?.accountId, env.CLOUDFLARE_API_TOKEN];
+  const record = (id, parked) => writePrivateJson(receipt, { name, id, parked });
+  const redactions = [...sensitive, env.CLOUDFLARE_API_TOKEN];
   let parking = command === 'park';
   let uploading = false;
   const status = { command, name, CHICKPEA_ENGINE_UNTIL: '0', startedAt: now() };
@@ -573,16 +504,7 @@ export async function nativeEngineCommand(args, {
       requireState(targetLock !== 'live', 'TARGET_LOCK_LIVE');
       if (targetLock === 'clear') unlock = lockLane(registration);
     } else if (mutating) {
-      try { checkIdle(target, worktree); }
-      catch (error) {
-        // A timed-out DELETE leaves an unresolved deploy intent. Only resume
-        // its exact receipt, never authorize a second write or adopt another run.
-        if (!cleanup || reason(error) !== 'UNRESOLVED_VERIFIER_INTENT' ||
-            !existsSync(pending) || !existsSync(removalPath)) throw error;
-        resume = readPrivateJson(removalPath, { label: 'Member removal receipt' });
-        if (resume.name !== name || !resume.removedVersion || !resume.intentDigest ||
-            resume.intentDigest !== readPrivateJson(pending).intentDigest) throw error;
-      }
+      checkIdle(target, worktree);
       if (!remove) unlock = lockLane(registration);
     }
     if (!account) {
@@ -597,111 +519,40 @@ export async function nativeEngineCommand(args, {
     const auth = parseOutput(await run(['auth', 'token', '--json']), 'auth token');
     const api = cloudflare(account, auth, fetchImpl, fence);
     redactions.push(auth.token);
-    const serving = resume ? { ...registration, servingVersion: resume.removedVersion } : registration;
-    const main = await checkLane(api, serving, command);
+    const main = await checkLane(api, registration, command);
     checkInterrupted();
-    let codexLeftover = main.some(item => item.name === codexSecret);
-    let leftover = main.some(item => item.name === secret);
-    async function mainSecrets() {
-      const secrets = await api('/workers/scripts/' + registration.workerName + '/secrets');
-      requireState(Array.isArray(secrets) && secrets.every(item => typeof item?.name === 'string'), 'Invalid main secret inventory.');
-      return secrets;
-    }
-    async function confirmSlotAbsent() {
-      requireState(!(await mainSecrets()).some(item => memberSlot.test(item.name)), 'A member slot is still listed on main.');
-    }
-    if (deploy || command === 'verify') {
-      const secrets = await mainSecrets();
-      codexLeftover ||= secrets.some(item => item.name === codexSecret);
-      leftover ||= secrets.some(item => item.name === secret);
-    }
-    if ((deploy || command === 'verify') && codexLeftover) throw new CompanionError(codexSecret + ' remains on main.');
-    const mainWorkerSecrets = { [secret]: leftover, [codexSecret]: codexLeftover };
     const repository = 'registry.cloudflare.com/' + account + '/' + appName;
     const bound = main.some(item => item.name === 'ENGINE');
-    const operatorPaysIfUnconnected = main.some(item => item.name === operatorSwitch && item.type === 'plain_text' && item.text === 'on');
-    function checkMode(slot, pays, codexPays) {
-      const switches = main.filter(item => item.name === codexSwitch);
-      requireState(codexPays ? !slot && switches.length === 1 && switches[0].type === 'plain_text' && switches[0].text === 'on' &&
-        !main.some(item => memberSlot.test(item.name)) : !switches.length, 'Main and companion credential modes differ.');
-      const selected = main.find(item => item.name === memberSelector);
-      requireState(operatorPaysIfUnconnected === pays && (!slot ? !selected : !pays &&
-        selected?.type === 'plain_text' && selected.text === slot.slice(ringPrefix.length).toLowerCase() &&
-        main.some(item => item.type === 'secret_text' && item.name === slot)), 'Main and companion credential modes differ.');
+    if (deploy || command === 'verify') {
+      const secrets = await api('/workers/scripts/' + registration.workerName + '/secrets');
+      requireState(Array.isArray(secrets) && secrets.every(item => typeof item?.name === 'string'), 'Invalid main secret inventory.');
+      requireState(![...main, ...secrets].some(item => retiredEngineInputs.includes(item.name)), 'Retired engine binding remains on main.');
+      const slots = main.filter(item => item.name === secret);
+      requireState(slots.length <= 1 && (!slots.length || slots[0].type === 'secret_text') &&
+        (!bound || slots.length === 1 && secrets.some(item => item.name === secret)), 'Main transport binding mismatch.');
     }
-    if (deploy && bound) checkMode(mode.slot, mode.pays, mode.codexPays);
     if (command === 'verify') {
-      let servingSlot;
-      const sentinel = { [secret]: 'absent', [codexSecret]: 'absent' };
-      const report = await inspect(api, name, repository, undefined, { onVersion(id, codex, slot) {
-        servingSlot = slot;
+      const report = await inspect(api, name, repository, undefined, { onVersion(id, parked) {
         const saved = existsSync(receipt) && readPrivateJson(receipt, { label: 'Secret write receipt' });
-        if (codex) requireState(saved?.name === name && saved.id === id && saved.codexOperatorPaysIfUnconnected === true &&
-          saved[codexSecret] === false, 'No matching Codex operator receipt. Run verify on the deploying machine.');
-        for (const key of codex ? [secret, codexSecret] : [secret]) {
-          sentinel[key] = saved?.name === name && saved.id === id && typeof saved[key] === 'boolean' ? saved[key] : 'unknown';
-        }
+        requireState(saved?.name === name && saved.id === id && saved.parked === parked,
+          'No matching transport receipt for this version. Run verify on the deploying machine.');
       } });
-      print({ operatorPaysIfUnconnected, credentialRing: false, ...report, mainWorkerSecrets, sentinel });
       requireState(report.exists === Boolean(report.application), report.exists
         ? 'Missing companion container application.' : 'Orphan companion application. Run delete after unbinding main.');
       if (report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && bound) {
         const routes = main.filter(item => item.name === 'CHICKPEA_NATIVE_ENGINES');
         requireState(routes.length === 1 && routes[0].type === 'plain_text' && routes[0].text === report.vars.CHICKPEA_NATIVE_ENGINES,
           'Main and companion CHICKPEA_NATIVE_ENGINES differ.');
-        checkMode(servingSlot, operatorPaysIfUnconnected, report.codexOperatorPaysIfUnconnected);
       }
-      if (report.credentialRing || (bound && report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && !operatorPaysIfUnconnected)) {
-        requireState(sentinel[secret] !== 'unknown',
-          'No local sentinel receipt matches this version. Run verify on the deploying machine with its private evidence directory.');
-        requireState(sentinel[secret] === true, 'Operator credential must be disabled.');
-      }
+      print({ ...report, mainBound: bound, mainTransportBinding: main.some(item => item.name === secret) });
       return;
     }
-    if (deploy && (values[secret] !== parked || supplied) && leftover) {
-      throw new CompanionError(secret + ' remains on main. Run native-engine-deploy.mjs remove-main-secret before deploying a real token.');
-    }
-    if (cleanup || census) {
-      const slots = main.filter(item => memberSlot.test(item.name));
-      requireState(!main.some(item => ['ENGINE', memberSelector, operatorSwitch, codexSwitch].includes(item.name)),
-        'Deploy unbound main before checking the member census.');
-      requireState(!resume || !slots.length, 'Member slot reappeared after removal. Refusing a second deletion.');
-      requireState(census || !slots.length || (slots.length === 1 && slots[0].type === 'secret_text'),
-        'Deploy unbound main with exactly one dedicated member slot before cleanup.');
-      const { token, url } = resolveLaneAuthorityCredentials(target, { env });
-      requireState(token && url && new URL(url).protocol === 'https:', 'Missing lane authority for member cleanup.');
-      redactions.push(token);
-      const check = await fetchImpl(url, { headers: { Authorization: 'Bearer ' + token, 'X-Chickpea-Member-Cleanup': '1' },
-        redirect: 'error', signal: AbortSignal.timeout(20_000) });
-      const proof = check.ok && await check.json();
-      requireState(proof?.version === serving.servingVersion && proof.target === target && typeof proof.empty === 'boolean',
-        'Member census must match the unbound main version.');
-      if (!slots.length) await confirmSlotAbsent();
-      if (census) return print({ empty: proof.empty, memberSlot: slots.length > 0 });
-      requireState(proof.empty, 'Member slot removal requires an empty credential census on the unbound main version.');
-      if (!slots.length) {
-        if (resume) {
-          fence();
-          requireState(readPrivateJson(pending).intentDigest === resume.intentDigest, 'Deployment intent changed during cleanup.');
-          removedVersion = resume.removedVersion;
-          requireState(await reconcileMain(target) && claim(target, worktree).registration.servingVersion === removedVersion,
-            'Main receipt reconciliation is incomplete.');
-          writePrivateJson(statusPath, { ...status, finishedAt: now() });
-        }
-        // An operator may also have reconciled the exact version separately.
-        if (existsSync(removalPath) && !existsSync(pending)) {
-          const saved = readPrivateJson(removalPath, { label: 'Member removal receipt' });
-          if (saved.name === name && saved.removedVersion === serving.servingVersion) rmSync(removalPath);
-        }
-        return print({ memberSlot: false });
-      }
-      removal = slots[0].name;
-      redactions.push(removal);
-    }
+    const mainWorkerSecrets = { [removal]: main.some(item => item.name === removal) };
     if (remove) {
-      if (!cleanup && !mainWorkerSecrets[removal]) return print({ mainWorkerSecrets });
+      requireState(!bound, 'Deploy unbound main before removing a secret.');
+      if (!mainWorkerSecrets[removal]) return print({ mainWorkerSecrets });
       requireState(main.filter(item => item.name === removal).length === 1 && main.some(item => item.name === removal && item.type === 'secret_text'),
-        'Only the exact ' + (cleanup ? 'member slot' : removal) + ' secret_text binding can be removed.');
+        'Only the exact ' + removal + ' secret_text binding can be removed.');
       mainMutation = await beginMain(target, registration, worktree);
     }
     checkInterrupted();
@@ -719,18 +570,12 @@ export async function nativeEngineCommand(args, {
         fence();
         after = await currentVersion(api, registration.workerName);
       }
-      requireState(!after.resources.bindings.some(item => item.name === removal ||
-        (cleanup && (memberSlot.test(item.name) || item.name === memberSelector))), 'Removed secret is still present on main.');
-      if (cleanup) {
-        writePrivateJson(removalPath, { name, removedVersion: after.id, intentDigest: mainMutation.intentDigest });
-        await confirmSlotAbsent();
-      }
+      requireState(!after.resources.bindings.some(item => item.name === removal), 'Removed secret is still present on main.');
       removedVersion = after.id;
       await waitForMainAuthority(target, removedVersion, { env, now, sleep, fetchImpl, fence, interruption, window });
       fence();
       await mainMutation.complete(removedVersion, window);
-      if (cleanup) rmSync(removalPath);
-      print(cleanup ? { memberSlot: false } : { mainWorkerSecrets: { ...mainWorkerSecrets, [removal]: false } });
+      print({ mainWorkerSecrets: { [removal]: false } });
     } else if (parking) {
       const result = await park(api, name, record, sleep);
       if (!result.parked) {
@@ -746,9 +591,8 @@ export async function nativeEngineCommand(args, {
       const image = await buildImage(run, appName, repository, now);
       const end = holdUntil(lane);
       const current = claim(target, worktree);
-      const { vars, expiry } = activeVars(env, mode, now(), current.claim.expiresAt, end);
-      if (mode.codexPays) vars[codexSwitch] = 'on';
-      checkSecrets(vars);
+      const { vars, expiry } = activeVars(env, now(), current.claim.expiresAt, end);
+      requireState(!Object.values(vars).some(containsSecret), 'Do not supply the transport key in variables.');
       status.CHICKPEA_ENGINE_UNTIL = vars.CHICKPEA_ENGINE_UNTIL;
       writePrivateJson(statusPath, status);
       print({ expiry });
@@ -756,9 +600,7 @@ export async function nativeEngineCommand(args, {
       let report;
       try {
         await uploadSecret(directory, values, run, signals);
-        report = await inspect(api, name, repository, { image, vars, codex: supplied, ring }, {
-          onVersion: id => record(id, values[secret] === parked, supplied ? false : 'absent', mode.codexPays),
-        });
+        report = await inspect(api, name, repository, { image, vars }, { onVersion: record });
         fence();
         window?.commit(null);
       } catch (error) {
@@ -786,7 +628,7 @@ export async function nativeEngineCommand(args, {
   } catch (error) {
     if (interruption.aborted) writePrivateJson(statusPath, { ...status, interrupted: interruption.reason });
     const recovery = removedVersion
-      ? ' The ' + (cleanup ? 'member slot' : 'main secret') + ' is already removed. Only reconciliation is needed. Run npm run env -- reconciliation ' + target + '.'
+      ? ' The main secret is already removed. Only reconciliation is needed. Run npm run env -- reconciliation ' + target + '.'
       : mainMutation ? ' Run npm run env -- reconciliation ' + target + ' before retrying.' : '';
     throw new CompanionError(scrub(reason(error), redactions) + recovery);
   } finally {

@@ -1,3 +1,4 @@
+import { claudeSource, codexSource, transport } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -69,7 +70,7 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
   }) });
   const runtime = setup(t);
   t.mock.method(console, 'info', () => {});
-  const { container, link, egress } = runtime;
+  const { container, link, rawEgress: egress } = runtime;
   const seen = {
     now: 0, status: 'admitted' as InstallationAdmission, reads: [] as string[], steps: [] as AssistantMessage[],
     opened: 0, checks: 0, commands: [] as string[], forwarded: [] as number[], records: [] as string[],
@@ -107,8 +108,7 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
     body: JSON.stringify(codex ? defaultBody : { ...messagesRequest.body, output_config: { effort: 'medium' } }),
   }), {
     ENGINE: { idFromString: String, get: () => ({ engineEgress: egress }) },
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(runtime.deps.until),
-    NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture', NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture', accountId: 'fixture' }),
+    ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(runtime.deps.until),
   }, { containerId: 'a'.repeat(64), engine });
   let issued = 0;
   container.state.verify = async () => { if (seen.suspendOnBoot) suspend(); };
@@ -139,7 +139,7 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
           seen.checks++;
           if (seen.suspendOnStart && seen.checks === 1) suspend();
           if (seen.expireEach) expire();
-          return 'allowed';
+          return { kind: 'workspace', source: codex ? codexSource : claudeSource };
         },
       } });
     },
@@ -254,7 +254,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     Object.assign(f.runtime.deps, { fullSeat: () => true });
     const { instanceId } = f.staged;
     assert.ok((await f.host.prepare({ turnJobId, instanceId, flueSubmissionId: submissionId,
-      agentId, ownerMembershipId, engine, apiModel: f.apiModel })).ok);
+      agentId, engine, apiModel: f.apiModel })).ok);
     await f.run(() => { f.seen.status = 'refused'; f.seen.now += INSTALLATION_ADMISSION_TTL_MS - 1; });
     assert.deepEqual(f.seen.forwarded, [1, 3]);
     assert.deepEqual(f.seen.reads, [installationId]);
@@ -291,7 +291,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     Object.assign(f.runtime.deps, { fullSeat: () => true });
     const { instanceId } = f.staged;
     assert.ok((await f.host.prepare({ turnJobId, instanceId, flueSubmissionId: submissionId,
-      agentId, ownerMembershipId, engine, apiModel: f.apiModel })).ok);
+      agentId, engine, apiModel: f.apiModel })).ok);
     const now = Date.now();
     f.staged.early = {
       executionId: randomUUID(), permit: 1, lastInputAt: now, attachBy: now + 10_000, expiresAt: now + 120_000,
@@ -318,6 +318,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
         instanceId, submissionId, engine, agentId, model: f.model, runsAsMembershipId: ownerMembershipId,
         occurrenceId: occurrenceId('run_orders'), firstJobId: randomUUID(), expiresAt: Date.now() + 900_000,
       }, { sandbox: { engineLink: f.runtime.link } });
+      assert.ok(host.authorizeSource!(engine === 'codex' ? codexSource : claudeSource));
       const harness = new SlackHarnessTurn({
         env: f.env, turnJobId: host.turn.turnJobId, tools: 'mounted', open: () => host.open(),
         authorize: async () => true, prompt: () => ({ instructions: 'Answer.', message: 'Order?' }),

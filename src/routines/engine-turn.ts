@@ -105,8 +105,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     },
     async authorize(phase) {
       const decision = await check(launches === 1 && phase === 'start');
-      if (typeof decision === 'object' && decision.kind === 'installation') return host.authorizeSource(undefined, decision.installationId);
-      return typeof decision === 'object' ? host.authorizeSource(decision.member) : decision === 'allowed' && host.authorizeSource();
+      return typeof decision === 'object' && decision.kind === 'workspace' && host.authorizeSource(decision.source);
     },
     open(_expiresAt, reason) {
       if (terminal || (launches && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools))) return refuse();

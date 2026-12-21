@@ -1,134 +1,148 @@
 import { deploymentServesManyInstallations } from './installation-scope.ts';
-import { engineEnrolled, engineEnv } from './installation-admission.ts';
-import { clearCodexConnection } from './codex-connection.ts';
-import { codexPair } from './codex-record.ts';
-import { codexMemberSelector, codexOperatorEnabled, operatorPays } from './agent-funding-read.ts';
+import { specs, type EngineId } from '../sandbox/native/engine-spec.ts';
+import { bindingDigest, sourceGeneration } from '../sandbox/native/engine-source-contract.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
-import { occurrenceId, occurrenceRef } from '../sandbox/native/engine-config.ts';
-import { rejectionId } from '../sandbox/native/engine-rejection.ts';
-import type { EngineMember } from '../sandbox/native/engine-contract.ts';
-import { CLAUDE_CREDENTIAL_PREFIX, engineCredentialContext, engineInstallation } from './engine-credential.ts';
-import { authorizeEngineStart, checkEngineAuthority, type EngineStart, type EngineDecision, type ScopedEngineDecision } from './engine-authority.ts';
+import { authorizeEngineStart, checkEngineAuthority, type EngineStart, type ScopedEngineDecision } from './engine-authority.ts';
 import type { DurableObjectState } from 'cloudflare:workers';
 import type { StateRpcResult, TagStateRpc } from './state-rpc.ts';
 import type { PlatformEnv } from './state-backend.ts';
-
-function read(stores: TagStateStores, env: PlatformEnv | undefined, membershipId: string): EngineMember | undefined {
-  if (!engineEnrolled(env, { engine: 'claude-code', ownerMembershipId: membershipId })) throw new Error('invalid_engine_credential');
-  const row = stores.settings.getEncryptedCredentialRevision(CLAUDE_CREDENTIAL_PREFIX + membershipId);
-  if (!row) return;
-  const installationId = engineInstallation(stores, env);
-  if (!installationId) throw new Error('invalid_engine_credential');
-  const scope = { engine: 'claude-code' as const, installationId, membershipId };
-  engineCredentialContext(scope, row);
-  const { contextId, revision, envelope } = row;
-  return { scope, contextId, revision, envelope, authorizedAt: Date.now() };
-}
-
-function codex(stores: TagStateStores, env: PlatformEnv | undefined, membershipId: string): Extract<EngineMember, { expiresAt: number }> | undefined {
-  const selector = codexMemberSelector(env);
-  if (!selector || engineEnv(stores.config.db)) return;
-  const pair = codexPair(stores.config.db, membershipId, selector);
-  const installationId = pair && engineInstallation(stores, env);
-  if (!pair || !installationId) return;
-  const { contextId, revision, envelope } = pair.access;
-  return { scope: { engine: 'codex', installationId, membershipId }, contextId, revision, envelope,
-    authorizedAt: Date.now(), expiresAt: pair.expiresAt };
-}
+import { connectionOutcome, readConnectionInTransaction, readWorkspaceConnection, sameConnectionGeneration,
+  type ConnectionStore, type ConnectionView, type Vendor } from './workspace-connection-record.ts';
+import { renewWorkspaceSubscription } from './workspace-renewal.ts';
+import { issueSource } from './engine-transport.ts';
 
 const day = 86_400_000;
-function sourceReader(stores: TagStateStores, env: PlatformEnv | undefined, gate: 'early' | 'claim' | 'check') {
-  let member: EngineMember | undefined;
-  let deferred = false;
-  return {
-    read(owner: string, engine: 'codex' | 'claude-code', staged = false) {
-      if (engine === 'codex') {
-        if (codexOperatorEnabled(env)) return true;
-        const current = codex(stores, env, owner);
-        if (!current) return false;
-        const remaining = current.expiresAt - current.authorizedAt;
-        if (gate === 'early' && !staged && remaining <= day) {
-          deferred = true;
-          return false;
-        }
-        if (gate !== 'claim' && remaining <= 0) return false;
-        member = current;
-      } else {
-        member = read(stores, env, owner);
-        if (!member && !operatorPays(env)) throw new Error('invalid_engine_credential');
-      }
-      return true;
-    },
-    get member() { return member; },
-    get deferred() { return deferred; },
-  };
-}
-
 type Subject = Parameters<typeof checkEngineAuthority>[1];
-type RenewalOptions = import('./codex-renewal.ts').RenewalOptions;
-export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject): EngineDecision;
-export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject, scoped: boolean): ScopedEngineDecision;
-export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject, scoped: boolean,
-  options: RenewalOptions): ScopedEngineDecision | Promise<ScopedEngineDecision>;
-export function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject, scoped = false,
-  options?: RenewalOptions): ScopedEngineDecision | Promise<ScopedEngineDecision> {
-  const claimBy = options && !('early' in subject) ? subject.claimBy : undefined;
-  const decide = (): ScopedEngineDecision => {
-    const source = sourceReader(stores, env, claimBy ? 'claim' : 'check');
-    const decision = checkEngineAuthority(stores, subject, env, source.read);
-    const { member } = source;
-    if (decision !== 'allowed') return decision;
-    if (member) return { kind: 'member', member };
-    if (!scoped) return decision;
-    const installationId = engineInstallation(stores, env);
-    return installationId ? { kind: 'installation', installationId } : deploymentServesManyInstallations(env) ? 'route_changed' : decision;
-  };
-  const initial = stores.config.db.transaction(decide);
-  if (!claimBy || !env || !options || typeof initial !== 'object' || initial.kind !== 'member' ||
-      !('expiresAt' in initial.member)) return initial;
-  const { member } = initial;
-  if (!Number.isSafeInteger(claimBy) || claimBy <= member.authorizedAt) return 'turn_ended';
-  if (member.expiresAt > member.authorizedAt + day) return initial;
-  return import('./codex-renewal.ts').then(({ renewAtStart }) =>
-    renewAtStart(stores, env, decide, claimBy, options,
-      subject.kind === 'occurrence' ? occurrenceRef(occurrenceId(subject.occurrenceId)) : subject.turnJobId)).catch(() => 'route_changed' as const);
+type Options = { fetch?: typeof fetch; waitUntil?(task: Promise<void>): void };
+const running = new Map<string, Promise<void>>();
+
+function storeFor(stores: TagStateStores, env: PlatformEnv): ConnectionStore {
+  return { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
 }
 
-// The store wrapper catches synchronous domain failures. Await any rotation
-// outside it so neither the promise nor intermediate state crosses the RPC.
+function subscription(store: ConnectionStore, engine: EngineId, read = readWorkspaceConnection) {
+  if (deploymentServesManyInstallations(store.env)) return;
+  const vendor = specs[engine]?.provider.slice(0, -1) as Vendor;
+  const view = read(store, vendor);
+  if (view.method !== 'subscription' || !view.installationId || !view.workspaceId || !view.ref ||
+      !view.generation || !view.revision || !view.accessRevision || !view.endpointPolicyId ||
+      !view.usable && !(view.expiresAt && view.expiresAt <= Date.now())) return;
+  return view;
+}
+
+function identity(view: ConnectionView) {
+  return { installationId: view.installationId, workspaceId: view.workspaceId, ref: view.ref!, provider: view.vendor,
+    generation: view.generation!, selectionRevision: view.revision!, revision: view.accessRevision! };
+}
+
+// A blank receives only a comparison fence, never access.
+export function engineScope(stores: TagStateStores, env: PlatformEnv, engine: EngineId) {
+  const view = subscription(storeFor(stores, env), engine);
+  return view ? { installation: view.installationId, connection: sourceGeneration(identity(view)) } : null;
+}
+
+async function renew(store: ConnectionStore, initial: ConnectionView, by: number, options: Options, live: () => boolean) {
+  const key = sourceGeneration(identity(initial));
+  const timeout = Promise.withResolvers<void>();
+  const ms = Math.min(45_000, by - 2000 - Date.now());
+  if (ms <= 0) return;
+  const timer = setTimeout(timeout.resolve, ms);
+  try {
+    let task = running.get(key);
+    if (task && initial.expiresAt! > Date.now() + 165 * 60_000) return;
+    if (!task) {
+      const send: typeof fetch = (input, init) => {
+        if (!live()) throw new Error('invalid_engine_authority');
+        return (options.fetch ?? fetch)(input, init);
+      };
+      task = renewWorkspaceSubscription(store, initial, send).then(async outcome => {
+        if (outcome !== 'busy' || initial.expiresAt! > Date.now() + 165 * 60_000) return;
+        // Another isolate owns the lease. Never replay a refresh on its behalf.
+        for (let remaining = ms; remaining > 0 && Date.now() < by - 2000 && live(); remaining -= 250) {
+          const current = readWorkspaceConnection(store, initial.vendor);
+          if (!sameConnectionGeneration(current, initial) || current.accessRevision !== initial.accessRevision) break;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+      }).finally(() => running.delete(key));
+      running.set(key, task);
+      options.waitUntil?.(task);
+    }
+    await Promise.race([task, timeout.promise]);
+  } finally { clearTimeout(timer); }
+}
+
+export async function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject,
+  _scoped = true, options: Options = {}): Promise<ScopedEngineDecision> {
+  if (!env || deploymentServesManyInstallations(env)) return 'route_changed';
+  const store = storeFor(stores, env);
+  const decide = () => store.db.transaction(() => {
+    let view: ConnectionView | undefined;
+    const decision = checkEngineAuthority(stores, subject, env, (_, engine) => !!(view = subscription(store, engine, readConnectionInTransaction)));
+    return decision === 'allowed' ? view ?? 'route_changed' : decision;
+  });
+  try {
+    const initial = decide();
+    if (typeof initial === 'string') return initial;
+    const by = !('early' in subject) && subject.claimBy;
+    const live = () => {
+      const current = decide();
+      return typeof current !== 'string' && sameConnectionGeneration(current, initial);
+    };
+    const due = by && initial.expiresAt && initial.expiresAt <= Date.now() + day;
+    if (by && (!Number.isSafeInteger(by) || by <= Date.now())) return 'turn_ended';
+    if (due && by) await renew(store, initial, by, options, live);
+    const current = decide();
+    if (typeof current === 'string') return current;
+    if (!sameConnectionGeneration(current, initial) || !current.usable ||
+        due && current.expiresAt! <= Date.now() + 300_000) return 'route_changed';
+    const source = await issueSource(store, current);
+    if (by && Date.now() >= by) return 'turn_ended';
+    const final = decide();
+    if (typeof final === 'string') return final;
+    return final.usable && sameConnectionGeneration(final, initial) && final.accessRevision === source.revision
+      ? { kind: 'workspace', source } : 'route_changed';
+  } catch { return 'route_changed'; }
+}
+
 export async function engineAuthorityReply(call: <T>(fn: (stores: TagStateStores) => T) => StateRpcResult<T>,
   env: PlatformEnv, request: Subject, scoped: true | undefined, ctx: DurableObjectState,
 ): ReturnType<TagStateRpc['engineAuthority']> {
   const state = ctx as DurableObjectState & { waitUntil(task: Promise<void>): void };
-  const result = call(stores => authorizeEngineSource(stores, env, request, scoped === true,
-    { waitUntil: task => state.waitUntil(task) }));
+  const result = call(stores => stores);
   if (!result.ok) return result;
-  const decision = await result.value;
+  const decision = await authorizeEngineSource(result.value, env, request, scoped, { waitUntil: task => state.waitUntil(task) });
   return { ok: true, value: request.kind === 'occurrence' ? { kind: 'occurrence', v: 1, decision } : decision };
 }
 
-export function authorizeEarlySource(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart, scoped = false) {
-  const source = sourceReader(stores, env, 'early');
-  const early = authorizeEngineStart(stores, env, input, source.read);
-  if (source.deferred) return { defer: true } as const;
-  const { member } = source;
-  if (!early || input.ordinary) return early;
-  if (member) return { early, member };
-  if (!scoped) return early;
-  const installationId = engineInstallation(stores, env);
-  return installationId ? { early, installationId } : deploymentServesManyInstallations(env) ? null : early;
+export async function authorizeEarlySource(stores: TagStateStores, env: PlatformEnv, input: EngineStart) {
+  if (input.ordinary) return authorizeEngineStart(stores, env, input);
+  const store = storeFor(stores, env);
+  let deferred = false;
+  const decide = () => {
+    let view: ConnectionView | undefined;
+    const early = authorizeEngineStart(stores, env, input, (_, engine, staged) => {
+      view = subscription(store, engine, readConnectionInTransaction);
+      if (view?.expiresAt && !staged && view.expiresAt <= Date.now() + day) deferred = true;
+      return !deferred && !!view?.usable;
+    });
+    return early && view ? { early, view } : null;
+  };
+  const start = decide();
+  if (deferred) return { defer: true } as const;
+  if (!start) return null;
+  const source = await issueSource(store, start.view);
+  const live = decide();
+  if (!live || !sameConnectionGeneration(live.view, start.view) || live.view.accessRevision !== source.revision) return null;
+  return { early: start.early, source };
 }
 
-export function rejectEngineCredential(stores: TagStateStores, env: PlatformEnv | undefined, membershipId: string, id: string) {
-  return stores.config.db.transaction(() => {
-    const grant = codex(stores, env, membershipId);
-    if (grant && rejectionId(grant) === id) {
-      // A local expiry shares the rejection receipt. Leave it renewable.
-      if (grant.expiresAt <= Date.now()) return false;
-      clearCodexConnection(stores.config.db, stores.settings, membershipId);
-      return true;
-    }
-    const current = read(stores, env, membershipId);
-    return !!current && rejectionId(current) === id && stores.settings.deleteEncryptedCredentialRevision(CLAUDE_CREDENTIAL_PREFIX + membershipId, current.revision);
-  });
+export async function rejectEngineCredential(stores: TagStateStores, env: PlatformEnv, engine: EngineId, id: string) {
+  const store = storeFor(stores, env);
+  const current = subscription(store, engine);
+  if (!current || bindingDigest(identity(current)) !== id) return false;
+  if (current.expiresAt && current.expiresAt <= Date.now()) {
+    await renewWorkspaceSubscription(store, current);
+    return false;
+  }
+  return connectionOutcome(store, current, { kind: 'rejected' });
 }

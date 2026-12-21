@@ -125,9 +125,7 @@ export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: s
           const answer = result.value;
           if (typeof answer !== 'object' || answer?.kind !== 'occurrence' || answer.v !== 1 ||
               Object.keys(answer).length !== 3) return 'turn_ended';
-          if (typeof answer.decision === 'object' && answer.decision?.kind === 'installation' &&
-              typeof answer.decision.installationId === 'string' && answer.decision.installationId) return answer.decision;
-          if (typeof answer.decision === 'object') return answer.decision?.kind === 'member' && answer.decision.member ? answer.decision : 'turn_ended';
+          if (typeof answer.decision === 'object') return answer.decision?.kind === 'workspace' && answer.decision.source ? answer.decision : 'turn_ended';
           switch (answer.decision) {
             case 'allowed': case 'stopped': case 'agent_changed': case 'route_changed': case 'not_owner':
             case 'member_inactive': return answer.decision;

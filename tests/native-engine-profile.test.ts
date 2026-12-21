@@ -87,7 +87,10 @@ function mainDeployment(t: TestContext) {
   const harness = createHarness();
   t.after(() => rmSync(harness.root, { recursive: true, force: true }));
   writeCutoverArtifact(harness, { target: 'cobalt', databaseId: registration.authDatabaseId });
+  const secrets = join(harness.root, 'transport.json');
+  writeFileSync(secrets, JSON.stringify({ CHICKPEA_ENGINE_TRANSPORT_KEY: Buffer.alloc(32, 7).toString('base64url') }), { mode: 0o600 });
   const env = {
+    CHICKPEA_DEPLOY_SECRETS_FILE: secrets,
     ...lane, CHICKPEA_DEPLOY_SCHEMA_GENERATION: 'd1:0002_mcp_oauth;do:v9', DEPLOY_TEST_REGISTERED_WORKER: workerName,
     DEPLOY_TEST_WORKER_EXISTS: '1',
     DEPLOY_TEST_SECRET_LIST: JSON.stringify(['CHICKPEA_AUTH_SECRET', 'CHICKPEA_CREDENTIAL_KEY_CURRENT_ID',
@@ -166,9 +169,9 @@ test('only the explicit native-engine deploy command dispatches through the guar
   const { harness, env } = mainDeployment(t);
   writeFileSync(join(harness.root, 'scripts/native-engine-deploy.mjs'),
     'export function runCompanionCli(args) { console.log(JSON.stringify(args)); }');
-  const result = runHarness(harness, ['native-engine', '--secrets-file', '/placeholder'], env);
+  const result = runHarness(harness, ['native-engine'], env);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), '["deploy","--secrets-file","/placeholder"]');
+  assert.equal(result.stdout.trim(), '["deploy"]');
 });
 
 test('bound main deploy forwards only validated Slack answer release settings alongside the overlay', t => {
@@ -189,7 +192,9 @@ test('bound main deploy forwards only validated Slack answer release settings al
     assert.equal(result.status, 0, result.stderr);
     const deploy = commands(harness.logPath).filter(line => line.startsWith('wrangler:["deploy"')).at(-1);
     assert.ok(deploy);
-    assert.deepEqual(JSON.parse(deploy.slice('wrangler:'.length)), ['deploy', ...flags]);
+    const sent = JSON.parse(deploy.slice('wrangler:'.length));
+    assert.deepEqual(sent.slice(0, -1), ['deploy', ...flags, '--secrets-file']);
+    assert.ok(sent.at(-1));
   }
 });
 
@@ -222,67 +227,36 @@ test('bound main deploy refuses invalid Slack settings, other vars and engine se
   assert.equal(existsSync(harness.logPath), false);
 });
 
-test('only a claimed overlay may select operator funding or an isolated member slot', t => {
-  const { harness } = mainDeployment(t);
-  const file = join(harness.root, 'operator.json');
-  writeFileSync(file, JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: Buffer.alloc(32, 7).toString('base64url') }), { mode: 0o600 });
-  const member = { ...enabled, CHICKPEA_DEPLOY_SECRETS_FILE: file };
-  const operator = { ...enabled, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' };
-  for (const mode of [member, operator]) {
-    assert.throws(() => apply(config(), mode));
-    assert.throws(() => apply(config(), { ...mode, CHICKPEA_TENANCY: 'installation' }, { nativeEngineClaim }));
-    const main = config();
-    const selected = apply(main, mode, { nativeEngineClaim });
-    validateNativeEngineOverlay(main, selected, mode, nativeEngineClaim);
-    assert.equal(main.vars.CHICKPEA_ENGINE_MEMBER_KEY_ID, mode === member ? 'engine_fixture' : undefined);
-    assert.equal(main.vars.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED, mode === operator ? 'on' : undefined);
-    assert.ok(!Object.keys(main.vars).some(name => name.startsWith('CHICKPEA_CREDENTIAL_KEY_')));
-    main.vars.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_other';
-    assert.throws(() => validateNativeEngineOverlay(main, selected, mode, nativeEngineClaim));
-  }
-  assert.throws(() => apply(config(), { ...member, ...operator }, { nativeEngineClaim }));
-  assert.throws(() => apply(config(), { ...enabled, CHICKPEA_ENGINE_MEMBER_KEY_ID: 'engine_other' }, { nativeEngineClaim }));
-  assert.throws(() => apply(config(), { ...lane, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }));
-});
-
-function memberUpload(t: TestContext) {
+function transportUpload(t: TestContext) {
   const { harness, args, env, enableOverlay } = mainDeployment(t);
   enableOverlay();
   const file = join(harness.root, 'operator.json');
   const slot = Buffer.alloc(32, 7).toString('base64url');
-  writeFileSync(file, JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: slot }), { mode: 0o600 });
-  const artifact = join(harness.root, 'dist-cf/chickpea/wrangler.json');
-  const config = JSON.parse(readFileSync(artifact, 'utf8'));
-  config.vars.CHICKPEA_ENGINE_MEMBER_KEY_ID = 'engine_fixture';
-  writeFileSync(artifact, JSON.stringify(config));
+  writeFileSync(file, JSON.stringify({ CHICKPEA_ENGINE_TRANSPORT_KEY: slot }), { mode: 0o600 });
   return { harness, slot, run: (overrides: Record<string, string> = {}) => runHarness(harness, args, {
     ...env, CHICKPEA_DEPLOY_SECRETS_FILE: file, ...overrides,
   }), inventory: JSON.parse(env.DEPLOY_TEST_SECRET_LIST) };
 }
 
-test('guarded main upload adds the single member slot without replacing the ordinary selector', t => {
-  const { harness, slot, run } = memberUpload(t);
+test('guarded main upload adds the transport key without replacing the ordinary selector', t => {
+  const { harness, slot, run } = transportUpload(t);
   const result = run();
   assert.equal(result.status, 0);
   const { values } = JSON.parse(readFileSync(harness.secretCapturePath, 'utf8'));
-  assert.ok(values.CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE === slot);
+  assert.ok(values.CHICKPEA_ENGINE_TRANSPORT_KEY === slot);
   assert.ok(!('CHICKPEA_CREDENTIAL_KEY_CURRENT_ID' in values));
   assert.ok(!('CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED' in values));
   assert.ok(!result.stdout.includes(slot) && !result.stderr.includes(slot));
   assert.doesNotMatch(result.stdout + result.stderr, /engine_fixture/i);
 });
 
-for (const existing of ['FIXTURE', 'EARLIER']) test('refuse an existing member slot before upload: ' + existing, t => {
-  const { harness, run, inventory } = memberUpload(t);
-  const result = run({ DEPLOY_TEST_SECRET_LIST: JSON.stringify([...inventory, { name: 'CHICKPEA_CREDENTIAL_KEY_ENGINE_' + existing }]) });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /deploy unbound.*remove-member-slot.*fresh slot/i);
-  assert.doesNotMatch(result.stderr + result.stdout, /engine_(fixture|earlier)/i);
-  assert.ok(!existsSync(harness.secretCapturePath));
+test('transport rotation accepts an existing transport slot without changing the storage ring', t => {
+  const { run, inventory } = transportUpload(t);
+  assert.equal(run({ DEPLOY_TEST_SECRET_LIST: JSON.stringify([...inventory, { name: 'CHICKPEA_ENGINE_TRANSPORT_KEY' }]) }).status, 0);
 });
 
 test('private main upload reports a fixed failing step and status without Wrangler output', t => {
-  const { run } = memberUpload(t);
+  const { run } = transportUpload(t);
   const result = run({ DEPLOY_TEST_DEPLOY_R2_DISABLED: '1' });
   assert.equal(result.status, 1);
   assert.doesNotMatch(result.stdout + result.stderr, /Uploaded 1 of 3 assets|10042|enable R2/i);
@@ -293,54 +267,16 @@ test('private main upload reports a fixed failing step and status without Wrangl
   assert.match(partial.stderr, /Wrangler deploy failed with exit status 27.*upload observed/i);
 });
 
-const codexSwitch = 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED';
-const codex = { ...enabled, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ ...route, engine: 'codex' }]) };
-test('the main Codex route requires either its own explicit switch or a dedicated member slot', t => {
-  for (const mode of [codex, { ...codex, CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }]) {
-    assert.throws(() => apply(config(), mode, { nativeEngineClaim }), new RegExp(codexSwitch));
-    const main = config();
-    const paid = { ...mode, [codexSwitch]: 'on' };
-    const selected = apply(main, paid, { nativeEngineClaim });
-    assert.equal(main.vars[codexSwitch], 'on');
-    validateNativeEngineOverlay(main, selected, paid, nativeEngineClaim);
-    delete main.vars[codexSwitch];
-    assert.throws(() => validateNativeEngineOverlay(main, selected, paid, nativeEngineClaim), /Unsafe/);
+test('neither provider accepts retired funding switches or transport material in plain vars', () => {
+  for (const engine of ['claude-code', 'codex']) {
+    const env = { ...enabled, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ ...route, engine }]) };
+    for (const key of ['CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED', 'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED',
+      'CHICKPEA_ENGINE_MEMBER_KEY_ID', 'CHICKPEA_ENGINE_TRANSPORT_KEY']) {
+      assert.throws(() => apply(config(), { ...env, [key]: 'on' }, { nativeEngineClaim }));
+      const main = config();
+      const selected = apply(main, env, { nativeEngineClaim });
+      main.vars[key] = 'on';
+      assert.throws(() => validateNativeEngineOverlay(main, selected, env, nativeEngineClaim));
+    }
   }
-  const { harness } = mainDeployment(t);
-  const file = join(harness.root, 'member.json');
-  writeFileSync(file, JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: Buffer.alloc(32, 7).toString('base64url') }), { mode: 0o600 });
-  const member = { ...codex, CHICKPEA_DEPLOY_SECRETS_FILE: file };
-  const overlay = config();
-  const selected = apply(overlay, member, { nativeEngineClaim });
-  validateNativeEngineOverlay(overlay, selected, member, nativeEngineClaim);
-  assert.equal(overlay.vars[codexSwitch], undefined);
-  assert.throws(() => apply(config(), { ...member, [codexSwitch]: 'on' }, { nativeEngineClaim }), /mutually exclusive/);
-});
-
-test('unbound, invalid, preloaded and command-line Codex switches are refused', t => {
-  const { harness, env, args } = mainDeployment(t);
-  for (const flags of [['--var', codexSwitch + ':on'], ['--var=' + codexSwitch + '=on']]) {
-    const result = runHarness(harness, [...args, ...flags], env);
-    assert.match(result.stderr, /Engine bindings cannot be supplied/);
-  }
-  const result = runHarness(harness, ['--skip-build'], { ...env, CHICKPEA_DEPLOY_NATIVE_ENGINE: undefined, [codexSwitch]: 'on' });
-  assert.match(result.stderr, /Operator funding requires/);
-  assert.throws(() => apply(config(), { ...lane, [codexSwitch]: 'on' }));
-  assert.throws(() => apply(config(), { ...codex, [codexSwitch]: 'yes' }, { nativeEngineClaim }));
-  assert.throws(() => apply({ ...config(), vars: { [codexSwitch]: 'on' } }, enabled, { nativeEngineClaim }));
-  assert.equal(existsSync(harness.logPath), false);
-});
-
-test('a retained dedicated slot cannot accompany a main Codex operator deploy', t => {
-  const { harness, env, enableOverlay } = mainDeployment(t);
-  enableOverlay();
-  const file = join(harness.root, 'dist-cf/chickpea/wrangler.json');
-  const artifact = JSON.parse(readFileSync(file, 'utf8'));
-  Object.assign(artifact.vars, { [codexSwitch]: 'on', CHICKPEA_NATIVE_ENGINES: codex.CHICKPEA_NATIVE_ENGINES });
-  writeFileSync(file, JSON.stringify(artifact));
-  const result = runHarness(harness, ['--skip-build'], { ...env, [codexSwitch]: 'on', CHICKPEA_NATIVE_ENGINES: codex.CHICKPEA_NATIVE_ENGINES,
-    DEPLOY_TEST_SECRET_LIST: JSON.stringify([...JSON.parse(env.DEPLOY_TEST_SECRET_LIST), { name: 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE' }]) });
-  assert.match(result.stderr, /remove-member-slot/);
-  assert.doesNotMatch(result.stderr + result.stdout, /engine_fixture/i);
-  assert.ok(!existsSync(harness.secretCapturePath));
 });

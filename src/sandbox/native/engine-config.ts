@@ -38,8 +38,8 @@ export function engineSandboxId(turnJobId: string, installation?: string): Engin
   return (installation ? scopedObjectName({ installationId: installation }, name) : name) as EngineSandboxId;
 }
 
-export function engineOwnerId(membershipId: string, installation?: string) {
-  const name = address('owner', membershipId, installation);
+export function engineOwnerId(installationId: string, installation?: string) {
+  const name = address('owner', 'workspace/v1/' + installationId, installation);
   return installation ? scopedObjectName({ installationId: installation }, name) : name;
 }
 

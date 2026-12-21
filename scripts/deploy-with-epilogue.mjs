@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { assertEngineInputs, validateNativeEngineOverlay } from './lib/native-engine-profile.mjs';
 import { exportsNativeEngine, hasScheduledComposition } from './worker-artifact.mjs';
 import { builtWorkerConfigPath } from './lib/built-worker-config.mjs';
-import { codexSwitch, memberSelector, memberSlot, ringPrefix, operatorSwitch, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
+import { transportKey, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
 import { isCobaltGrid, isQaLane } from './lib/qa-lanes.mjs';
 import { describeLaneSecrets, ensureLaneSeedToken, LANE_SEED_TOKEN_BINDING, resolveLaneSecrets } from './lib/lane-secrets.mjs';
 import { wranglerInspector, deploymentFingerprint } from './lib/inspect-deployment.mjs';
@@ -184,7 +184,6 @@ let installationApi;
 try {
   assertEngineInputs(process.env);
   const engineEnabled = process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on';
-  if (!engineEnabled && (operatorSwitch in process.env || codexSwitch in process.env)) throw new Error('Operator funding requires the guarded native engine deployment.');
   if (engineEnabled && (!isQaLane(requestedDeploymentTarget) || releaseTagOption || upgradeContextPath
     || deployArgs.includes('--dry-run') || process.env.CI || process.env.WORKERS_CI)) {
     throw new Error('Native engines require a claimed standalone QA deployment.');
@@ -1547,18 +1546,10 @@ try {
   // receipt keeps matching the Worker. Names are logged; values never are.
   const operatorSecrets = process.env[OPERATOR_SECRETS_ENV]
     ? readOperatorSecretsFile(process.env[OPERATOR_SECRETS_ENV], selectedEnvironmentTarget && process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on'
-      ? { existingSlots: deploymentAuthority?.existingSlots } : {})
+      ? { engine: true } : {})
     : undefined;
   if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
-    const slot = Object.keys(operatorSecrets ?? {}).find(name => memberSlot.test(name));
-    const recovery = 'Deploy unbound, run remove-member-slot, then deploy with a fresh slot.';
-    if (builtArtifact.config.vars[memberSelector] !== slot?.slice(ringPrefix.length).toLowerCase()) {
-      throw new Error('The dedicated member slot must be fresh and match the reviewed build. ' + recovery);
-    }
-    // Cleanup can identify a single dedicated slot only. Never stack a second one after a partial deploy.
-    if ((slot || builtArtifact.config.vars[codexSwitch]) && [...deploymentAuthority.existingSlots].some(name => name.startsWith(ringPrefix + 'ENGINE_'))) {
-      throw new Error('Main already has a dedicated member slot. ' + recovery);
-    }
+    if (!operatorSecrets?.[transportKey]) throw new Error('A dedicated engine transport key is required.');
   }
   if (operatorSecrets) {
     console.log(`Deploying with operator secrets: ${Object.keys(operatorSecrets).filter(name => !name.startsWith(CREDENTIAL_KEY_PREFIX)).join(', ')}`);
@@ -1706,8 +1697,8 @@ if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
   }
 }
 
-// Wrangler prints plain binding values and secret names. Keep the member slot out of operator output.
-const privateMemberUpload = Boolean(builtArtifact.config.vars[memberSelector]);
+// Wrangler prints plain binding values and secret names. Suppress output for private transport uploads.
+const privateTransportUpload = process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on';
 const child = spawn(
   process.execPath,
   [
@@ -1716,7 +1707,7 @@ const child = spawn(
     ...deployArgs,
     ...(preparedSecrets ? ['--secrets-file', preparedSecrets.file] : []),
   ],
-  { cwd: projectRoot, stdio: ['inherit', 'pipe', privateMemberUpload ? 'ignore' : 'inherit'] },
+  { cwd: projectRoot, stdio: ['inherit', 'pipe', privateTransportUpload ? 'ignore' : 'inherit'] },
 );
 activeChild = child;
 laneWindow?.watch(child);
@@ -1726,7 +1717,7 @@ let deployedVersionId = '';
 let workerUploaded = false;
 let tail = '';
 child.stdout.on('data', (chunk) => {
-  if (!privateMemberUpload) process.stdout.write(chunk);
+  if (!privateTransportUpload) process.stdout.write(chunk);
   // Line-oriented scan without unbounded buffering: keep only a joining tail
   // in case the URL straddles a chunk boundary.
   const text = tail + chunk.toString('utf8');
@@ -1908,7 +1899,7 @@ function sandboxRecovery() {
 child.on('close', async (code) => {
   cleanupSecrets();
   if (code !== 0) {
-    if (privateMemberUpload) console.error('Wrangler deploy failed with exit status ' + (code ?? 1) +
+    if (privateTransportUpload) console.error('Wrangler deploy failed with exit status ' + (code ?? 1) +
       (workerUploaded || deployedVersionId ? '. Main upload observed. Check serving authority before recovery.' :
         '. Main upload could not be confirmed.'));
     // Wrangler activates the uploaded version before it creates the Container

@@ -52,7 +52,7 @@ export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
   if (!model || !pattern.test(model)) return 'model';
   if (!f.actor || f.actor !== f.creator || f.actor !== route.ownerMembershipId) return 'owner';
   if (!turnJobId || isOccurrenceRef(turnJobId) || !instanceId || !flueSubmissionId) return 'reference';
-  return { turnJobId, instanceId, flueSubmissionId, agentId, ownerMembershipId: f.actor,
+  return { turnJobId, instanceId, flueSubmissionId, agentId,
     ...encodeEngine(route.engine), apiModel: model.slice(provider.length) };
 }
 
@@ -125,7 +125,7 @@ export async function releasePrediction(
     unclaimedOnly: !stop,
     turn: {
       turnJobId: job.id, instanceId, flueSubmissionId,
-      agentId, ownerMembershipId, ...encodeEngine(engine), apiModel: model.slice(specs[engine].provider.length),
+      agentId, ...encodeEngine(engine), apiModel: model.slice(specs[engine].provider.length),
     },
   });
 }

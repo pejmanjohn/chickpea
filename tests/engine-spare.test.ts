@@ -15,8 +15,10 @@ import { SlackHarnessTurn, type SlackSubmission } from '../src/agents/slack-harn
 import { commandDigests, submissionDigests } from '../src/agents/submission-digest.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { ENGINE_TURN_MAX_MS } from '../src/sandbox/native/daemon-protocol.ts';
-import { codexOperatorMode, operatorMode } from './fixtures/engine-binding.ts';
-import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
+import { claudeSource, codexSource, scopeOf, transport } from './fixtures/workspace-source.ts';
+import { scopedCall } from './fixtures/engine-container.ts';
+import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
+import { connectEngine as connect } from '../src/sandbox/native/engine-connection.ts';
 import { splitThinkingBudget, joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
@@ -40,11 +42,19 @@ const hooks = registerHooks({
 const { EngineOwner, EngineOutbound, NativeEngine } = await import('../src/sandbox/native/engine-worker.ts').finally(() => hooks.deregister());
 
 type Exchange = Extract<EngineLinkCall, { op: 'exchange' }>['request']['command'];
-const payer = engineOwnerId(turn.ownerMembershipId);
+const payer = engineOwnerId('synthetic_installation');
 const id = (name: string) => createHash('sha256').update(name).digest('hex');
-const lane = engineLane.bind(null, operatorMode);
-const codexLane = engineLane.bind(null, codexOperatorMode);
-function engineLane(mode: typeof operatorMode | typeof codexOperatorMode, t: TestContext,
+function connectEngine(...args: Parameters<typeof connect>) {
+  const rpc = connect(...args);
+  return { engineLink: (call: EngineLinkCall) => rpc.engineLink(scopedCall(call)) };
+}
+async function engineScope(engine: string) {
+  const source = engine === 'codex' ? codexSource : claudeSource;
+  return { ok: true, value: { installation: source.installationId, connection: sourceGeneration(source) } };
+}
+const lane = engineLane.bind(null, 'claude-code');
+const codexLane = engineLane.bind(null, 'codex');
+function engineLane(mode: string, t: TestContext,
   execution?: Parameters<typeof setup>[1], executionRef?: string, history = false, render?: DaemonOptions['render']) {
   const logs = t.mock.method(console, 'info', () => {});
   const storage = new EngineMemory();
@@ -63,11 +73,11 @@ function engineLane(mode: typeof operatorMode | typeof codexOperatorMode, t: Tes
   const fixtures = new Map<string, ReturnType<typeof setup>>();
   const engines = new Map<string, InstanceType<typeof NativeEngine>>();
   const env = {
-    ...mode, CHICKPEA_ENGINE_OWNER_CAP: '4',
+    ...transport, TAG_STATE: { getByName: () => ({ engineScope }) }, CHICKPEA_ENGINE_OWNER_CAP: '4',
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 200_000_000),
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([
-      { agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' },
-      { agentId: 'agent_b', ownerMembershipId: turn.ownerMembershipId, engine: 'codex' },
+      { agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'claude-code' },
+      { agentId: 'agent_b', ownerMembershipId: 'member_owner', engine: 'codex' },
     ]),
     get NATIVE_ENGINE_CODEX_AUTH(): string { throw new Error('Unexpected credential access'); },
     get NATIVE_ENGINE_CLAUDE_TOKEN(): string { throw new Error('Unexpected credential access'); },
@@ -91,7 +101,10 @@ function engineLane(mode: typeof operatorMode | typeof codexOperatorMode, t: Tes
         blockConcurrencyWhile(fn: () => Promise<void>) { waitUntil(fn()); },
         exports: { EngineOutbound: ({ props }: { props: unknown }) => Reflect.construct(EngineOutbound, [{ props }, env]) },
       };
-      engines.set(key, new NativeEngine(context as never, env as never));
+      const obj = new NativeEngine(context as never, env as never);
+      const send = obj.engineLink.bind(obj);
+      obj.engineLink = (call, budget) => send(scopedCall(call), budget);
+      engines.set(key, obj);
     }
     return engines.get(key)!;
   }
@@ -105,7 +118,7 @@ function engineLane(mode: typeof operatorMode | typeof codexOperatorMode, t: Tes
       release: () => engine(ref).engineLink({ op: 'release', turn: prepare.turn, first, opened: [first.submissionId] }),
     };
   }
-  function pool() { return (storage.value as { pool: Pool })?.pool; }
+  function pool() { return (storage.value as { pools: Map<string, Pool> })?.pools?.get(mode === 'codex' ? 'openai/' : 'anthropic/')!; }
   function spare() { return slotName(pool().slots[0]!.ticket); }
   return { env, logs, settle, fixtures, engine, storage, job, pool, spare, get owner() { return owner; },
     restart(name: string) { engines.delete(id(name)); owner = new EngineOwner(ctx as never, env); } };
@@ -125,7 +138,7 @@ test('miss promotes, hit skips promotion, bare outbound and forged bindings fail
   assert.equal(slot.storage.value, undefined);
   const placeholder = slot.container.launches[0]!.placeholder;
   assert.deepEqual(await stub.engineEgress({ op: 'check', placeholder }), { allow: false });
-  assert.deepEqual(await stub.engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel }), { allow: false });
+  assert.deepEqual(await stub.engineEgress({ op: 'spend', ...scopeOf(claudeSource), placeholder, seq: 1, model: turn.apiModel }), { allow: false });
   const handler = slot.container.calls.https[0] as unknown as InstanceType<typeof EngineOutbound>;
   const headers = { authorization: 'Bearer ' + placeholder };
   assert.equal((await handler.fetch(new Request('https://api.anthropic.com/api/settings', { headers }))).status, 404);
@@ -240,7 +253,7 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
           forgotten++;
         }
         const placeholder = f.container.launches[0]!.placeholder;
-        assert.equal((await l.engine(name).engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
+        assert.equal((await l.engine(name).engineEgress({ op: 'spend', ...scopeOf(claudeSource), placeholder, seq: 1, model: turn.apiModel })).allow, false);
         assert.deepEqual(f.container.inputs, []);
         continue;
       }
@@ -353,7 +366,7 @@ test('SDK loopback proof sends its first request after the parked blank is bound
     assert.ok(fixture.storage.synced && record.phase === 'active' && record.grant.permittedSeq === 1);
     const arrival = await l.engine(name).engineEgress({ op: 'check', placeholder: body.placeholder });
     assert.ok(arrival.allow && arrival.seq === 1);
-    const spend = await l.engine(name).engineEgress({ op: 'spend', seq: arrival.seq, ...body });
+    const spend = await l.engine(name).engineEgress({ op: 'spend', ...scopeOf(claudeSource), seq: arrival.seq, ...body });
     assert.ok(spend.allow && fixture.storage.synced);
     request.resolve(at);
     res.end();
@@ -388,6 +401,26 @@ test('SDK loopback proof sends its first request after the parked blank is bound
   await b.release();
   await a.release();
   await l.settle();
+});
+
+test('provider pools share one installation limit across blanks and active turns', async t => {
+  const l = lane(t);
+  l.env.CHICKPEA_ENGINE_OWNER_CAP = '2';
+  for (const engine of ['claude-code', 'codex'] as const) {
+    assert.equal(await l.owner.pop(payer, engineSandboxId(engine), engine, Date.now() + 15_000), null);
+    await l.settle();
+  }
+  const snapshot = () => l.storage.value as { pools: Map<string, Pool>; held: Map<string, unknown> };
+  const slots = () => [...snapshot().pools.values()].flatMap(pool => pool.slots);
+  assert.deepEqual(slots().map(slot => slot.ticket.provider).sort(), ['anthropic/', 'openai/']);
+  for (const name of ['first', 'second', 'third']) {
+    const result = await l.owner.claim(engineSandboxId(name), Date.now() + 15_000, 4, crypto.randomUUID());
+    if (name === 'third') assert.deepEqual(result, { ok: false, reason: 'capacity' });
+    else assert.ok(result.ok);
+    await l.settle();
+    assert.equal(snapshot().held.size + slots().length, 2);
+  }
+  assert.equal(snapshot().held.size, 2);
 });
 
 test('a miss during refill raises the target until the burst expires, wrong engine never pops', async t => {
@@ -538,7 +571,7 @@ test('a Codex spare advertises pictures only through a relay that can send them'
     });
     const job = l.job('codex');
     const ref = { ...job.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
-    const first = { ...job.first, harness: 'codex', model: 'openai/gpt-5.5' };
+    const first = { ...job.first, harness: 'codex', fundingId: 'openai/', model: 'openai/gpt-5.5' };
     l.engine(job.ref);
     const rpc = connectEngine(l.env, job.ref);
     assert.ok((await rpc.engineLink({ ...job.prepare, turn: ref, engine: 'codex' })).ok);
@@ -560,7 +593,7 @@ test('a Codex claim without the daemon picture limit says the page was withheld,
     const l = codexLane(t);
     const job = l.job('codex-direct');
     const ref = { ...job.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
-    const first = { ...job.first, harness: 'codex', model: 'openai/gpt-5.5' };
+    const first = { ...job.first, harness: 'codex', fundingId: 'openai/', model: 'openai/gpt-5.5' };
     l.engine(job.ref);
     const rpc = connectEngine(l.env, job.ref);
     const { state } = l.fixtures.get(job.ref)!.container;
@@ -592,12 +625,12 @@ test('a Codex blank answers only local startup, binds a Codex grant and rejects 
   assert.equal((await handler.fetch(req)).status, 520);
   const b = l.job('codex');
   const ref = { ...b.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
-  const first = { ...b.first, harness: 'codex', model: 'openai/gpt-5.5' };
+  const first = { ...b.first, harness: 'codex', fundingId: 'openai/', model: 'openai/gpt-5.5' };
   l.engine(b.ref);
   const rpc = connectEngine(l.env, b.ref);
   assert.ok((await rpc.engineLink({ ...b.prepare, turn: ref, engine: 'codex' })).ok);
   const claim = { op: 'claim' as const, turn: ref, request: { job: first, command: startCommand } };
-  assert.equal((await rpc.engineLink({ ...claim, turn: { ...ref, ownerMembershipId: 'other' } })).ok, false);
+  assert.equal((await rpc.engineLink({ ...claim, turn: { ...ref, installation: 'other' } })).ok, false);
   assert.equal(f.grant(), undefined);
   assert.ok((await rpc.engineLink(claim)).ok);
   assert.equal(f.grant()?.placeholder, placeholder);
@@ -619,13 +652,13 @@ test('early start and reattachment keep the Claude budget outside both strict cl
   const command = { ...startCommand, turn: { ...startCommand.turn, ...settings, exactReadHistory: true as const } };
   const { instructions, message: user, reads: tools } = command.turn;
   const body = { instructions, tools, user, signals: { harness: 'claude-code', model, ...settings } };
-  const plan = { model, agentId: turn.agentId, actorMembershipId: turn.ownerMembershipId, conversation: { surface: 'channel_thread' },
+  const plan = { model, agentId: turn.agentId, actorMembershipId: 'member_owner', conversation: { surface: 'channel_thread' },
     runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' } } as Parameters<typeof stageAndStart>[2];
   const input = {
     env: {
       ENGINE: l.env.ENGINE, CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES, CF_VERSION_METADATA: { id: 'build' },
       TAG_STATE: { getByName: () => ({
-        async engineStart({ early }: { early: unknown }) { return { ok: true, value: early }; },
+        engineScope, async engineStart({ early }: { early: unknown }) { return { ok: true, value: { early, source: claudeSource } }; },
       }) },
     },
     state: {}, firstStart: { runner: true, creator: true, person: true, attempt: 1, stopped: () => false },
@@ -644,6 +677,7 @@ test('early start and reattachment keep the Claude budget outside both strict cl
   const start = main.mock.calls.find(c => c.arguments[0].op === 'claim');
   assert.ok((await start?.result)?.ok);
   const host = engineHost(l.env, turn.turnJobId);
+  assert.ok(host.authorizeSource!(claudeSource));
   const link = host.open(turn, undefined, undefined, staged.early);
   await link.exchange({ job: link.job, command });
   const fixture = l.fixtures.get(spare)!;
@@ -686,9 +720,11 @@ test('ordinary and scheduled tool-free starts and restores carry the Claude budg
     const rpc = t.mock.method(l.engine(ref), 'engineLink');
     const expiresAt = Date.now() + 300_000;
     const host = engineHost(l.env, turn.turnJobId);
+    assert.ok(host.authorizeSource!(claudeSource));
     const occurrence = occurrenceHost(l.env, { occurrenceId: id, instanceId: turn.instanceId, agentId: turn.agentId,
-      engine: 'claude-code', model, runsAsMembershipId: turn.ownerMembershipId, submissionId: turn.flueSubmissionId,
+      engine: 'claude-code', model, runsAsMembershipId: 'member_owner', submissionId: turn.flueSubmissionId,
       firstJobId: crypto.randomUUID(), expiresAt });
+    assert.ok(occurrence.authorizeSource!(claudeSource));
     for (const restore of [false, true]) {
       const link = scheduled ? occurrence.open() : host.open({ ...turn, apiModel }, expiresAt);
       if (restore) link.restore!([{ name: 'lookup', callId: 'lookup_1', args: {}, output: 'Ready' }]);
@@ -789,7 +825,7 @@ for (const stop of ['authorized', 'started', 'attached'] as const) {
     assert.ok((await b.release()).ok);
     assert.equal((await link.engineLink(claim)).ok, false);
     assert.equal((await link.engineLink(attach)).ok, false);
-    assert.equal((await l.engine(spare).engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
+    assert.equal((await l.engine(spare).engineEgress({ op: 'spend', ...scopeOf(claudeSource), placeholder, seq: 1, model: turn.apiModel })).allow, false);
     await seed.release();
     await l.settle();
     assert.equal(fixture.container.calls.posted.filter(c => c.kind === 'claim').length, Number(stop !== 'authorized'));
@@ -1002,8 +1038,9 @@ test('a second disconnect and overload are final, a replaced active object reatt
 test('bound turn scope rejects another job, payer or engine even for unclaimed discard', async t => {
   const { l, s, f, job, ticket } = await parked(t);
   const binding = (await l.owner.pop(payer, job.ref, 'claude-code', job.prepare.readyBy))!;
-  const forward = (prepare: Prepare, call: EngineLinkCall) => s.spare({ op: 'forward', binding, prepare, call });
-  for (const wrong of [{ agentId: 'unconfigured' }, { ownerMembershipId: 'other' }, { turnJobId: 'other' }]) {
+  const forward = (prepare: Prepare, call: EngineLinkCall) =>
+    s.spare({ op: 'forward', binding, prepare: scopedCall(prepare) as Prepare, call: scopedCall(call) });
+  for (const wrong of [{ agentId: 'unconfigured' }, { installation: 'other' }, { turnJobId: 'other' }]) {
     const prepare = { ...job.prepare, turn: { ...job.prepare.turn, ...wrong } };
     assert.equal((await forward(prepare, job.prepare)).ok, false);
     assert.equal(f.storage.value, undefined);
@@ -1012,7 +1049,7 @@ test('bound turn scope rejects another job, payer or engine even for unclaimed d
   const other = l.job('other');
   assert.deepEqual(await forward(job.prepare, { op: 'claim', turn: other.prepare.turn,
     request: { job: other.first, command: startCommand } }), { ok: false, reason: 'no_grant' });
-  const wrong = { ...job.prepare.turn, ownerMembershipId: 'other' };
+  const wrong = { ...job.prepare.turn, installation: 'other' };
   assert.equal((await forward(job.prepare, { op: 'release', turn: wrong, first: { ...job.first, fundingId: 'other' },
     opened: [job.first.submissionId], unclaimedOnly: true })).ok, false);
   assert.equal((await s.spare({ op: 'drop', ticket })).ok, false);
@@ -1352,8 +1389,8 @@ test('overlapping terminal erases return the same release receipt for one paid a
   const rpc = l.engine(job.ref);
   const send = (command: Exchange) => rpc.engineLink({ op: 'exchange', request: { job: job.first, command } });
   const placeholder = f.grant()!.placeholder;
-  assert.ok((await s.engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow);
-  assert.ok((await s.engineEgress({ op: 'report', placeholder, report: { seq: 1, state: 'final', responseId: 'fake',
+  assert.ok((await s.engineEgress({ op: 'spend', ...scopeOf(claudeSource), placeholder, seq: 1, model: turn.apiModel })).allow);
+  assert.ok((await s.engineEgress({ op: 'report', ...scopeOf(claudeSource), placeholder, report: { seq: 1, state: 'final', responseId: 'fake',
     usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } } })).allow);
   assert.ok((await send({ kind: 'result', seq: 2, output: 'shipped' })).ok);
   assert.ok((await send({ kind: 'permit', seq: 3 })).ok);
@@ -1431,7 +1468,7 @@ test('a revoked turn returns its seat after the inactivity timeout and still ret
   assert.equal(f.storage.alarm, Date.now() + 60_000);
   assert.ok(f.container.api.running);
   assert.ok(warn.mock.calls.some(c => c.arguments[0].reason === 'revoked_seat_expired'));
-  assert.equal((await s.engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
+  assert.equal((await s.engineEgress({ op: 'spend', ...scopeOf(claudeSource), placeholder, seq: 1, model: turn.apiModel })).allow, false);
   assert.equal((await s.engineEgress({ op: 'check', placeholder })).allow, false);
   assert.equal((await l.job('hit').claim()).ok, false);
   assert.equal(f.container.inputs.length, 1);
@@ -1484,7 +1521,7 @@ test('recovered pop checks engine, payer and seat expiry before returning a stor
   assert.equal(await l.owner.pop(payer, job.ref, 'codex', job.prepare.readyBy), null);
   const stored = l.pool().bindings.get(job.ref)!;
   stored.ticket.owner = engineOwnerId('other');
-  assert.equal(await pop(), null);
+  await assert.rejects(pop(), /Wrong owner/);
   l.pool().bindings.set(job.ref, structuredClone(binding));
   assert.deepEqual(await pop(), binding);
   t.mock.timers.tick(9_675_000);
@@ -1696,6 +1733,7 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
     const rpc = (call: EngineLinkCall) => l.engine(ref).engineLink(call);
     const { turnJobId } = prepare.turn;
     const host = engineHost(undefined, turnJobId, { sandbox: { engineLink: rpc } });
+    assert.ok(host.authorizeSource!(claudeSource));
 
     const envelope = serializeCurrentRequestEnvelope('Lookup', false, 'U1', '123.000001', { schemaVersion: 2 });
     const message = `<slack_message type="slack.message" turnJobId="${turnJobId}" slackUserId="U1" messageTs="123.000001">\nLookup\n${envelope}\n</slack_message>`;
@@ -1713,11 +1751,11 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
     };
     const release = { op: 'release' as const, turn: prepare.turn, first, opened: [first.submissionId] };
     const placeholder = f.container.launches[0]!.placeholder;
-    const spend = () => l.engine(name).engineEgress({ op: 'spend', placeholder, model: turn.apiModel });
+    const spend = () => l.engine(name).engineEgress({ op: 'spend', ...scopeOf(claudeSource), placeholder, seq: 1, model: turn.apiModel });
     if (early) {
       assert.ok((await rpc({ op: 'claim', turn: prepare.turn, request: { job: first, command }, attachBy: early.attachBy })).ok);
       assert.ok((await spend()).allow);
-      assert.ok((await l.engine(name).engineEgress({ op: 'report', placeholder, report: {
+      assert.ok((await l.engine(name).engineEgress({ op: 'report', ...scopeOf(claudeSource), placeholder, report: {
         seq: 1, state: 'final', responseId: 'first', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
       } })).allow);
     }
@@ -1726,6 +1764,8 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
     const harness = new SlackHarnessTurn({
       turnJobId, tools: 'mounted', open: () => host.open(prepare.turn, undefined, undefined, early),
       async authorize(phase) {
+        const fresh = scopedCall({ op: 'claim', turn: prepare.turn, request: { job: first, command } });
+        assert.ok(fresh.op === 'claim' && host.authorizeSource!(fresh.source!));
         if (phase === 'result') results++;
         if (phase === 'answer') assert.equal((await spend()).allow, false, 'answer already fenced spend');
         return true;
@@ -1980,11 +2020,11 @@ for (const phase of ['poll', 'result', 'before attach', 'erase', 'consumer stop'
     const consumer = crypto.randomUUID();
     assert.ok((await rpc.engineLink(claim)).ok);
     const placeholder = f.grant()!.placeholder;
-    const spend = () => s.engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel });
+    const spend = () => s.engineEgress({ op: 'spend', ...scopeOf(claudeSource), placeholder, seq: 1, model: turn.apiModel });
     assert.ok((await spend()).allow);
     const report = { seq: 1, state: 'started' as const, responseId: 'cut',
       usage: { input: 12, output: 1, cacheRead: 3, cacheWrite: 0 } };
-    assert.ok((await s.engineEgress({ op: 'report', placeholder, report })).allow);
+    assert.ok((await s.engineEgress({ op: 'report', ...scopeOf(claudeSource), placeholder, report })).allow);
     if (phase !== 'before attach') assert.ok((await rpc.engineLink({ ...claim, consumer })).ok);
     const release = { turn: claim.turn, first: job.first, opened: [job.first.submissionId] };
     const cancel = () => rpc.engineLink({ op: 'release', ...release, stop: true });
@@ -2094,10 +2134,11 @@ test('a page relay requires the existing binding and never attaches a spare for 
   const { EngineState } = await import('../src/sandbox/native/engine-container.ts');
   const { randomUUID } = await import('node:crypto');
   const l = lane(t);
-  const { first, ref, prepare } = l.job('page-relay');
+  const { first, ref, prepare: input } = l.job('page-relay');
+  const prepare = scopedCall(input) as Prepare;
   const binding = { ref, readyBy: prepare.readyBy, expiresAt: prepare.readyBy + 60_000,
-    ticket: { owner: payer, id: randomUUID(), engine: 'claude-code' as const } };
-  const call = { op: 'render' as const, job: first, boot: randomUUID(), seq: 2, page: 1, pages: 1,
+    ticket: { owner: payer, id: randomUUID(), engine: 'claude-code' as const, provider: 'anthropic/' } };
+  const call = { op: 'render' as const, deploymentId: claudeSource.installationId, job: first, boot: randomUUID(), seq: 2, page: 1, pages: 1,
     pdf: new TextEncoder().encode('%PDF-1.7') };
   const action = { op: 'forward' as const, pdfPage: true as const, prepare, binding, call };
   const { storage, deps } = setup(t);
@@ -2156,14 +2197,11 @@ test('a render never chooses a route or retries a disconnected spare', async t =
   assert.equal(forwarded.mock.callCount(), 1);
   assert.deepEqual(forwarded.mock.calls[0]?.arguments[0], { op: 'forward', pdfPage: true, media: true,
     history: true, followUp: true, maxImageBytes: 8388608, binding: (storage.route as { bound: unknown }).bound,
-    prepare: job.prepare, call });
+    prepare: job.prepare, call: scopedCall(call) });
 });
 
-for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['operator', 'member']) test(engine + ' ' + funding + ' page render preserves authority across direct, spare and rebuilt engines', async t => {
-  const { sealEngineCredential } = await import('../src/config/engine-credential.ts');
-  const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
-  const scope = { membershipId: turn.ownerMembershipId, installationId: 'fixture', engine: 'claude-code' as const };
-  const sealed = await sealEngineCredential(generateCredentialKeyring('fixture'), scope, 'fabricated');
+for (const engine of ['claude-code', 'codex'] as const) test(engine + ' workspace page render preserves authority across direct, spare and rebuilt engines', async t => {
+  const source = engine === 'codex' ? codexSource : claudeSource;
   const { JpegEncoder } = await import('image-in-browser/lib/src/formats/jpeg-encoder.js');
   const { MemoryImage } = await import('image-in-browser/lib/src/image/image.js');
   const jpeg = new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
@@ -2183,13 +2221,6 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['
       async stop() { return true; },
       async erase() {},
     }), spare ? undefined : engineSandboxId('page'), false, async () => { renders++; return jpeg.slice(); });
-    const { pair, companion } = await import('./fixtures/codex/member.ts');
-    const personal = funding === 'member' && engine === 'codex' ? await pair(turn.ownerMembershipId) : undefined;
-    if (personal) {
-      Reflect.deleteProperty(l.env, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED');
-      Reflect.deleteProperty(l.env, 'NATIVE_ENGINE_CODEX_AUTH');
-      Object.assign(l.env, companion);
-    }
     if (spare) {
       await l.owner.pop(payer, engineSandboxId('seed'), engine, Date.now() + 15_000);
       await l.settle();
@@ -2197,21 +2228,20 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['
     const { ref, prepare: claude, first: claudeJob } = l.job('page');
     const prepare = engine === 'codex'
       ? { ...claude, engine, turn: { ...claude.turn, engine, agentId: 'agent_b', apiModel: 'gpt-5.5' } } : claude;
-    const first = engine === 'codex' ? { ...claudeJob, harness: engine, model: 'openai/gpt-5.5' } : claudeJob;
+    const first = engine === 'codex' ? { ...claudeJob, harness: engine, fundingId: 'openai/', model: 'openai/gpt-5.5' } : claudeJob;
     const name = spare ? l.spare() : ref;
     assert.ok((await l.engine(ref).engineLink(prepare)).ok);
     await l.settle();
-    const member = personal?.member ?? (funding === 'member' ? { ...sealed, scope, authorizedAt: Date.now() } : undefined);
-    const rpc = () => connectEngine({ ...(personal ? { CHICKPEA_ENGINE_MEMBER_KEY_ID: companion.CHICKPEA_CREDENTIAL_KEY_CURRENT_ID } : engine === 'codex' ? codexOperatorMode : {}),
+    const rpc = () => connectEngine({
       CHICKPEA_NATIVE_ENGINES: l.env.CHICKPEA_NATIVE_ENGINES,
       ENGINE: { idFromName: id, get: () => l.engine(ref) } }, ref);
     const host = engineHost(undefined, prepare.turn.turnJobId, { sandbox: { engineLink: call => rpc().engineLink(call) } });
-    assert.ok(host.authorizeSource!(member));
+    assert.ok(host.authorizeSource!(source));
     first.expiresAt = Date.now() + ENGINE_TURN_MAX_MS;
     const early = path.startsWith('early') ? { executionId: first.submissionId, permit: 1 as const, expiresAt: first.expiresAt,
       attachBy: Date.now() + 10_000, lastInputAt: Date.now(), digests: commandDigests(first, command) } : undefined;
     // Dispatch does not wait for the early claim, so the attach can overtake it.
-    const claimed = early && rpc().engineLink({ op: 'claim', ...(personal ? { deploymentId: personal.member.scope.installationId } : {}), ...(member ? { member } : {}), turn: prepare.turn,
+    const claimed = early && rpc().engineLink({ op: 'claim', source, turn: prepare.turn,
       request: { job: first, command }, attachBy: early.attachBy });
     if (claimed && !path.endsWith('concurrent')) assert.ok((await claimed).ok);
     // The early claim and the turn's attach can reach different isolates.
@@ -2233,9 +2263,7 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['
     [{ event: 'chickpea.native_engine.page_read', process: 'companion', request: 'page' }], path);
     const fixture = l.fixtures.get(name)!;
     const before = structuredClone(fixture.grant()!);
-    assert.equal(!!before.source, !!member);
-    assert.ok(before.member?.revision === member?.revision);
-    assert.equal(before.member?.authorizedAt, member?.authorizedAt);
+    assert.deepEqual(before.source, source);
     assert.equal(before.permittedSeq, 1);
     assert.equal(before.spent, 0);
     const posted = fixture.container.calls.posted;
@@ -2253,28 +2281,27 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['
     assert.equal(main.mock.callCount(), 3);
     for (const { arguments: args } of main.mock.calls) {
       const [render] = args;
-      assert.deepEqual(args.slice(1), member ? [undefined, undefined, member.scope.installationId] : []);
-      assert.ok(render.op === 'render' && !('member' in render) && !('requiresMember' in render));
+      assert.deepEqual(args.slice(1), []);
+      assert.ok(render.op === 'render' && !('source' in render) && !('requiresMember' in render));
       assert.deepEqual(Object.keys(splitThinkingBudget(render)), ['call']);
       assert.ok(joinThinkingBudget(splitThinkingBudget(render).call) === render);
     }
     if (forwards) {
       assert.equal(forwards.mock.callCount(), 3);
       for (const { arguments: [forward] } of forwards.mock.calls) {
-        assert.ok(forward.op === 'forward' && forward.call.op === 'render' && !('member' in forward) && !('member' in forward.call));
+        assert.ok(forward.op === 'forward' && forward.call.op === 'render' && !('source' in forward) && !('source' in forward.call));
       }
     }
     const commands = posted.slice(offset).map(entry => (entry.request as { command?: { kind: string } })?.command?.kind);
     assert.equal(commands.filter(kind => kind === 'poll').length, path === 'cold, rebuilt' || path.endsWith('spare rebuilt') ? 1 : 0);
     assert.ok(!commands.includes('permit'));
     const after = fixture.grant()!;
-    assert.ok(after.source === before.source && after.member?.revision === before.member?.revision &&
-      after.member?.authorizedAt === before.member?.authorizedAt && after.member?.envelope.ciphertext === before.member?.envelope.ciphertext);
+    assert.deepEqual(after.source, before.source);
     assert.equal(after.permittedSeq, before.permittedSeq);
     assert.equal(after.closedSeq, before.closedSeq);
     assert.equal(after.spentSeq, before.spentSeq);
     assert.equal(after.spent, before.spent);
-    assert.ok(!JSON.stringify([posted, l.logs.mock.calls]).includes(sealed.envelope.ciphertext));
+    assert.ok(!JSON.stringify([posted, l.logs.mock.calls]).includes(source.accessEnvelope.ciphertext));
     const lines = l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
       .filter(line => line?.event === 'chickpea.native_engine.page_render');
     assert.deepEqual(lines.map(({ process, outcome, reason }) => [process, outcome, reason]), [
@@ -2288,15 +2315,10 @@ for (const engine of ['claude-code', 'codex'] as const) for (const funding of ['
 });
 
 for (const strip of ['seal', 'acknowledgement']) test('Codex relay refuses a stripped ' + strip, async t => {
-  const { pair, companion } = await import('./fixtures/codex/member.ts');
   const l = codexLane(t);
-  Reflect.deleteProperty(l.env, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED');
-  Reflect.deleteProperty(l.env, 'NATIVE_ENGINE_CODEX_AUTH');
-  Object.assign(l.env, companion);
-  const { member } = await pair(turn.ownerMembershipId);
   await l.owner.pop(payer, engineSandboxId('seed'), 'codex', Date.now() + 15_000);
   await l.settle();
-  const { ref, prepare, first } = l.job('member');
+  const { ref, prepare, first } = l.job('workspace');
   const target = { ...prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
   const relay = l.engine(ref);
   const spare = l.engine(l.spare());
@@ -2307,19 +2329,19 @@ for (const strip of ['seal', 'acknowledgement']) test('Codex relay refuses a str
   spare.spare = async action => {
     if (action.op !== 'forward' || action.call.op !== 'claim') return forward(action);
     calls++;
-    if (strip === 'seal') delete action.member;
+    if (strip === 'seal') delete action.call.source;
     const result = await forward(action);
     if (strip === 'acknowledgement') {
-      acknowledged = result.ok && result.member === true;
-      if (result.ok) delete result.member;
+      acknowledged = result.ok && result.sourceVersion === 1;
+      if (result.ok) delete result.sourceVersion;
     }
     return result;
   };
-  const job = { ...first, harness: 'codex', model: 'openai/gpt-5.5' };
+  const job = { ...first, harness: 'codex', fundingId: 'openai/', model: 'openai/gpt-5.5' };
   // Inspect the relay's own answer before main can independently reject it.
-  const projected = splitThinkingBudget({ op: 'claim', member, deploymentId: member.scope.installationId,
+  const projected = splitThinkingBudget({ op: 'claim', source: codexSource, deploymentId: codexSource.installationId,
     turn: target, request: { job, command: startCommand } });
-  const result = await relay.engineLink(projected.call, projected.maxThinkingTokens, projected.member, projected.deploymentId);
+  const result = await relay.engineLink(projected.call, projected.maxThinkingTokens);
   assert.equal(result.ok, false);
   assert.equal(calls, 1);
   assert.equal(acknowledged, strip === 'acknowledgement');

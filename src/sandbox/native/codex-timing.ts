@@ -33,7 +33,8 @@ export const appServerTelemetry = {
   unavailable(refs: TimingRefs) {
     console.warn({ event: 'chickpea.codex.failure', ...refs, errorCode: 'codex_connection', reason: 'daemon_unavailable' });
   },
-  failure({ turnRef, launchRef }: TimingRefs, { phase: errorCode, reason, method }: EngineSpan) {
+  failure({ turnRef, launchRef }: TimingRefs, span: EngineSpan) {
+    const { phase: errorCode, reason, method } = span;
     console.warn({ event: 'chickpea.codex.failure', turnRef, launchRef, errorCode, reason, ...(method && { method }) });
   },
 };

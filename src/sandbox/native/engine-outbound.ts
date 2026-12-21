@@ -1,10 +1,9 @@
-import { companionEnrollment } from '../../config/installation-admission.ts';
-import { rejectionId } from './engine-rejection.ts';
+import { envelopeDigest, validSource } from './engine-source-contract.ts';
 import { EngineTiming, type TimingRefs } from './engine-timing.ts';
 import { decodeEngine } from './engine-spec.ts';
 import { companion } from './engine-policies.ts';
 import {
-  denied, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
+  denied, localReply, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
   type Arrival, type OutboundPolicy, type Outcome, type UsageReport,
 } from './engine-policy.ts';
 import { engineUntil } from './engine-config.ts';
@@ -13,7 +12,7 @@ export { decideEngineEgress, usageScanner, type EngineEgressDecision } from './e
 export { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 export type { EngineOutboundDeps } from './engine-policy.ts';
 
-type Policies = Readonly<Record<string, { policy: OutboundPolicy }>>;
+type Policies = Readonly<Record<string, { policy: OutboundPolicy; provider: string }>>;
 
 function owner(props: unknown, registry: Policies) {
   if (!isRecord(props) || Object.getPrototypeOf(props) !== Object.prototype) return;
@@ -44,11 +43,8 @@ async function answer(
   const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
   if (!target || Date.now() >= until) return denied('denied_request');
   const { engine, containerId, installationId } = target;
-  const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
-  if (enrollment && !enrollment.routes.some(route => route.engine === engine)) return denied('denied_request');
-  const scope = installationId ? { installationId } : {};
-  const { policy } = registry[engine]!;
-  const consent = policy.consent?.(env, !enrollment) ?? {};
+  if (env.CHICKPEA_TENANCY !== 'standalone' || installationId !== undefined) return denied('denied_request');
+  const { policy, provider } = registry[engine]!;
   const decision = policy.identify(request);
   if (!decision) return denied('denied_request');
   if ('response' in decision) return decision;
@@ -58,26 +54,38 @@ async function answer(
   const stub = env.ENGINE.get(id);
   // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
-    () => stub.engineEgress({ op: 'check', placeholder, ...scope, ...consent }, decision.local), result => !result.allow);
+    () => stub.engineEgress({ op: 'check', placeholder }, decision.local), result => !result.allow);
   if (arrival.allow && (decision.local || policy.traceCheck)) timing.refs = arrival.timing;
   if (!arrival.allow || arrival.installationId !== installationId || (!arrival.seq && !decision.local)) return denied('denied_grant');
-  // A standalone spare was intercepted before its first claim. Only a current peer
-  // can return the deployment identity, so legacy peers keep the old projection.
-  const authority = arrival.deploymentId ? { deploymentId: arrival.deploymentId } : scope;
-  const owner = arrival.ownerMembershipId;
-  if (enrollment && arrival.seq && (!owner || !enrollment.routes.some(route =>
-      route.engine === engine && route.ownerMembershipId === owner))) return denied('denied_grant');
+  const { deploymentId, bindingDigest, seal } = arrival;
   const checked = await decision.validate(arrival, timing);
   if ('response' in checked) return checked;
-  if ('read' in checked) return checked.read({ env, deps, stub, reconnect: () => env.ENGINE.get(id), authority, consent, until });
-
+  if (!deploymentId || !bindingDigest || !seal || arrival.source || !arrival.seq ||
+      Date.now() >= until || request.signal.aborted) return denied('denied_grant');
+  const authority = { deploymentId, bindingDigest, seal };
+  const scoped = (answer: Arrival) => answer.installationId === installationId && answer.deploymentId === deploymentId &&
+    answer.bindingDigest === bindingDigest && answer.seal === seal && answer.seq === arrival.seq;
+  const matches = (answer: Arrival) => validSource(answer.source) && answer.source.provider + '/' === provider &&
+    answer.source.installationId === deploymentId && answer.source.bindingDigest === bindingDigest &&
+    envelopeDigest(answer.source) === seal;
+  if ('read' in checked) {
+    if (!arrival.binding) return denied('denied_grant');
+    const reserved = await stub.engineEgress({ op: 'models', placeholder, seq: arrival.seq, ...authority });
+    if (!reserved.allow) return localReply(arrival.seq);
+    const { source, listEpoch: epoch } = reserved;
+    if (!scoped(reserved) || !source || !epoch || !matches(reserved) || request.signal.aborted ||
+        Date.now() >= until) return denied('denied_grant');
+    const reject = async () => {
+      const call = { op: 'listRejected' as const, placeholder, ...authority, seq: reserved.seq, epoch };
+      try { await stub.engineEgress(call); }
+      catch { await env.ENGINE.get(id).engineEgress(call).catch(() => {}); }
+    };
+    return checked.read({ env, deps, reserved: { ...reserved, source }, reject });
+  }
   const spend = await timing.measure('provider', 'grant_spend',
-    () => stub.engineEgress({ op: 'spend', placeholder, ...authority, ...consent, model: checked.model, seq: arrival.seq,
-      ...(arrival.requiresMember ? { acceptsMember: true as const } : {}) }), result => !result.allow);
-  if (spend.allow) timing.refs = spend.timing ?? timing.refs;
-  if (!spend.allow || spend.installationId !== installationId || spend.deploymentId !== arrival.deploymentId ||
-      spend.ownerMembershipId !== owner ||
-      !!arrival.requiresMember !== !!spend.member) return denied('denied_grant');
+    () => stub.engineEgress({ op: 'spend', placeholder, ...authority, model: checked.model, seq: arrival.seq }), result => !result.allow);
+  if (!spend.allow || !scoped(spend)) return denied('denied_grant');
+  timing.refs = spend.timing ?? timing.refs;
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
     const call = { op: 'report' as const, placeholder, ...authority, report: { ...report, seq: spend.seq } };
@@ -90,33 +98,24 @@ async function answer(
         return env.ENGINE.get(id).engineEgress(call);
       }
     }, result => !result.allow);
-    if (!stored.allow || stored.installationId !== installationId || stored.deploymentId !== arrival.deploymentId ||
-        stored.ownerMembershipId !== owner) throw new Error('The grant ended before its usage was stored.');
+    if (!stored.allow || !scoped(stored)) throw new Error('The grant ended before its usage was stored.');
     latest = report;
   };
   const interrupted = async () => {
     const report = policy.interrupted?.(latest);
     if (report) await storeReport(report);
   };
-  // An invalid payment arrangement still counts. Never open credentials before this check.
-  if (!policy.allowsSpend(arrival, spend, consent, env, !!enrollment)) {
+  const { source } = spend;
+  if (!source || !matches(spend) || Date.now() >= until || request.signal.aborted) {
     await interrupted();
     return denied('denied_grant');
   }
-  if (Date.now() >= until || request.signal.aborted) {
-    await interrupted();
-    return denied('denied_grant');
-  }
-  const rejectedReport = (member: NonNullable<Arrival['member']>) => storeReport({
-    state: 'unknown', responseId: '', refusal: { v: 1, kind: 'rejected', id: rejectionId(member) },
+  const rejectedReport = () => storeReport({
+    state: 'unknown', responseId: '', refusal: { v: 1, kind: 'rejected', id: bindingDigest },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   });
-  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, spend.member), response => !response.ok)
-    .catch(async error => {
-      if (policy.rejectsCredential?.(error, consent) && spend.member) await rejectedReport(spend.member);
-      else await interrupted();
-      throw error;
-    });
+  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, source), response => !response.ok)
+    .catch(async error => { await interrupted(); throw error; });
   if (upstream.ok && !upstream.body) await interrupted();
   const headersAt = timing.now();
   const sent = { seq: spend.seq, ...policy.metadata?.(upstream.headers) };
@@ -125,9 +124,9 @@ async function answer(
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
     // A rejected credential must not wait on a possibly stalled error stream.
-    const { fields, rejected, exhausted } = await policy.refusal(upstream, !!spend.member, consent, sent.limits);
-    if (rejected && spend.member) {
-      await rejectedReport(spend.member);
+    const { fields, rejected, exhausted } = await policy.refusal(upstream, sent.limits);
+    if (rejected) {
+      await rejectedReport();
     } else if (spend.occurrenceReport === 1 && exhausted) {
       await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
@@ -195,13 +194,13 @@ export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = co
     if (outcome.decision !== 'forwarded' || !outcome.response.body) timing.end();
     if (target && (outcome.decision === 'denied_request' || outcome.decision === 'denied_grant' || outcome.decision === 'failed')) {
       try {
-        registry[target.engine]!.policy.failure?.(outcome.reason ?? outcome.decision, loggedPath(request.url), target.containerId, timing.refs);
+        registry[target.engine]!.policy.failure?.(outcome.reason && /^[a-z_]{1,40}$/.test(outcome.reason) ? outcome.reason : outcome.decision, loggedPath(request.url), target.containerId, timing.refs);
       } catch { /* Timing never gates a turn. */ }
     }
     // Only policy-filtered fields belong here. Never log headers or body text.
     console.log(JSON.stringify({
       component: 'engine_egress', event: 'request', decision: outcome.decision,
-      ...('reason' in outcome ? { reason: outcome.reason } : {}),
+      ...('reason' in outcome && outcome.reason && /^[a-z_]{1,40}$/.test(outcome.reason) ? { reason: outcome.reason } : {}),
       ...(outcome.decision === 'models' ? { models: outcome.models } : {}),
       method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
       status: outcome.response.status, seq: outcome.seq, requestId: outcome.requestId, ms: deps.now() - began,

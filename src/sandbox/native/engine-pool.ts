@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import * as v from 'valibot';
 import { ENGINE_TURN_MAX_MS } from './daemon-protocol.ts';
 import type { EngineLinkCall, EngineLinkResult, Prepare } from './engine-contract.ts';
-import { engineId } from './engine-spec.ts';
+import { engineId, specs } from './engine-spec.ts';
 
 export const QUIET = 300_000;
 export const RETRY = 5_000;
@@ -13,7 +13,7 @@ export const FULL = ENGINE_TURN_MAX_MS + 60_000;
 const time = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 export const payer = v.pipe(v.string(), v.check(value => /^[0-9a-f]{64}$/.test(splitInstallationObjectName(value).name)));
 export const turnName = v.pipe(v.string(), v.check(value => /^turn\/v2\/[0-9a-f]{64}$/.test(splitInstallationObjectName(value).name)));
-export const ticket = v.strictObject({ owner: payer, id: v.pipe(v.string(), v.uuid()), engine: engineId });
+export const ticket = v.strictObject({ owner: payer, provider: v.exactOptional(v.string()), id: v.pipe(v.string(), v.uuid()), engine: engineId });
 export const binding = v.strictObject({ ticket, ref: turnName, readyBy: time, expiresAt: time });
 export const poolSchema = v.strictObject({
   owner: payer, engine: engineId, quiet: time, burst: time, retry: time,
@@ -28,7 +28,7 @@ export type Vacancy = { op: 'vacant'; installationId?: string };
 export type PoolAction = { op: 'fill' | 'drop' | 'probe'; ticket: Ticket };
 export type Forward = {
   op: 'forward'; retry?: true; pdfPage?: true; history?: true; followUp?: true; media?: true; codexMedia?: true; maxImageBytes?: number;
-  deploymentId?: string; binding: Binding; prepare: Prepare; call: EngineLinkCall; maxThinkingTokens?: number; member?: import('./engine-contract.ts').EngineMember;
+  binding: Binding; prepare: Prepare; call: EngineLinkCall; maxThinkingTokens?: number;
 };
 export interface PoolEngine {
   spare(action: PoolAction | Forward | Vacancy): Promise<EngineLinkResult>;
@@ -91,7 +91,7 @@ export function supply(pool: Pool, seats: number, now: number, fill = true) {
   }
   if (fill && now >= pool.retry) {
     while (kept < target && pool.slots.length < seats) {
-      const ticket = { owner: pool.owner, id: randomUUID(), engine: pool.engine };
+      const ticket = { owner: pool.owner, provider: specs[pool.engine].provider, id: randomUUID(), engine: pool.engine };
       pool.slots.push({ ticket, phase: 'filling', checkAt: now + 45_000 });
       actions.push({ op: 'fill', ticket });
       kept++;

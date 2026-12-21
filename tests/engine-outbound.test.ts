@@ -1,3 +1,7 @@
+import { workspaceSource, scopeOf, transport } from './fixtures/workspace-source.ts';
+const TOKEN = 'synthetic-workspace-credential-only';
+const claudeSource = await workspaceSource('anthropic', undefined, TOKEN);
+const scope = scopeOf(claudeSource);
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
@@ -33,7 +37,6 @@ const LANE_HEADERS = JSON.parse(
 const TRANSPORT_HEADERS = ['connection', 'host', 'accept-encoding', 'content-length'];
 
 const PLACEHOLDER = 'sk-ant-oat01-cpe-' + '5e'.repeat(16);
-const TOKEN = 'sk-ant-oat01-cpe-' + 'b1'.repeat(16);
 const OWNER = 'a'.repeat(64);
 const MESSAGES = 'https://api.anthropic.com/v1/messages?beta=true';
 const SEQ = 7;
@@ -123,7 +126,7 @@ function setup(t: TestContext, options: {
         spent += 1;
       }
       if (call.op === 'report' && options.reportAllowed === false) return { allow: false };
-      return { allow: true, seq: SEQ, ...(call.op === 'check' && options.claude ? { claude: options.claude } : {}) };
+      return { allow: true, seq: SEQ, ...scope, ...(call.op === 'spend' ? { source: claudeSource } : {}), ...(call.op === 'check' && options.claude ? { claude: options.claude } : {}) };
     },
   };
   const env = {
@@ -135,7 +138,8 @@ function setup(t: TestContext, options: {
     },
     ...options.env,
   };
-  Object.defineProperty(env, 'NATIVE_ENGINE_CLAUDE_TOKEN', { enumerable: true, get: () => { tokenReads += 1; return TOKEN; } });
+  Object.defineProperty(env, 'NATIVE_ENGINE_CLAUDE_TOKEN', { get: () => assert.fail('retired credential') });
+  Object.defineProperty(env, 'CHICKPEA_ENGINE_TRANSPORT_KEY', { enumerable: true, get: () => { tokenReads += 1; return transport.CHICKPEA_ENGINE_TRANSPORT_KEY; } });
   let clock = 1_000;
   const handler = engineOutbound({
     now: () => (clock += 5),
@@ -258,9 +262,9 @@ test('the captured request goes upstream rebuilt: a constant URL, the CLI\'s own
   assert.deepEqual(opened, [OWNER], 'the container\'s own Sandbox, by the ID the platform set');
   assert.deepEqual(calls, [
     { op: 'check', placeholder: PLACEHOLDER },
-    { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ },
-    { op: 'report', placeholder: PLACEHOLDER, report: { ...STARTED, seq: SEQ } },
-    { op: 'report', placeholder: PLACEHOLDER, report: { ...FINAL, seq: SEQ } },
+    { op: 'spend', ...scope, placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ },
+    { op: 'report', ...scope, placeholder: PLACEHOLDER, report: { ...STARTED, seq: SEQ } },
+    { op: 'report', ...scope, placeholder: PLACEHOLDER, report: { ...FINAL, seq: SEQ } },
   ]);
   assert.deepEqual(output.requests(), [{
     component: 'engine_egress', event: 'request', decision: 'forwarded', method: 'POST', path: '/v1/messages',
@@ -381,7 +385,7 @@ test('the body sent is the parsed body serialized again, so a repeated key canno
     body: '{"model":"claude-opus-4-7","model":"claude-sonnet-4-6", "max_tokens":100,\n"stream":true,"messages":[],"\\u006dodel":"claude-sonnet-4-6"}',
   }));
   assert.equal(forwarded[0]!.body, '{"model":"claude-sonnet-4-6","max_tokens":100,"stream":true,"messages":[]}');
-  assert.deepEqual(calls[1], { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ });
+  assert.deepEqual(calls[1], { op: 'spend', ...scope, placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ });
 
   await denied(h0Request({
     body: '{"model":"claude-sonnet-4-6","model":"claude-opus-4-7","max_tokens":100,"stream":true,"messages":[]}',
@@ -579,7 +583,7 @@ test('the scope of every cache_control is deleted, as the flag that allows it is
 test('without a permit, or with a placeholder that is not the grant\'s, the request gets the denial and nothing goes upstream', async (t) => {
   const none = setup(t, { permits: 0 });
   await none.denied(h0Request());
-  assert.deepEqual(none.calls, [{ op: 'check', placeholder: PLACEHOLDER }, { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ }]);
+  assert.deepEqual(none.calls, [{ op: 'check', placeholder: PLACEHOLDER }, { op: 'spend', ...scope, placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ }]);
   assert.deepEqual(none.forwarded, []);
   assert.equal(none.tokenReads(), 0);
   assert.equal(none.output.requests()[0]!.decision, 'denied_grant');
@@ -608,7 +612,10 @@ test('an upstream refusal reaches the CLI as its status and a fixed body, and a 
     component: 'engine_egress', event: 'request', decision: 'upstream_refused', method: 'POST', path: '/v1/messages',
     status: 401, seq: SEQ, requestId: 'req_err', ms: 5, errorType: 'authentication_error',
   });
-  assert.deepEqual(unauthorized.calls.map(({ op }) => op), ['check', 'spend'], 'the permit is spent, so a retry is denied');
+  assert.deepEqual(unauthorized.calls.map(({ op }) => op), ['check', 'spend', 'report'], 'the permit is spent, so a retry is denied');
+  const receipt = unauthorized.calls.at(-1)!;
+  assert.ok(receipt.op === 'report');
+  assert.deepEqual(receipt.report.refusal, { v: 1, kind: 'rejected', id: claudeSource.bindingDigest });
 
   for (const [status, passed, headers] of [
     [429, 429, { 'content-type': 'application/json', 'retry-after': '30' }],
@@ -860,7 +867,7 @@ test('a restoring Claude client gets local settings during activation without a 
   let forwards = 0;
   const env = {
     CHICKPEA_ENGINE_UNTIL: String(f.deps.until), CHICKPEA_TENANCY: 'standalone',
-    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.rawEgress }) },
     get NATIVE_ENGINE_CLAUDE_TOKEN() { tokenReads++; return TOKEN; },
   };
   const send = engineOutbound({ now: Date.now, async fetch() { forwards++; return new Response(); } });
@@ -890,15 +897,15 @@ test('a restoring Claude client gets local settings during activation without a 
 });
 
 test('a denied Messages request writes nothing and the token getter observes a committed, synced spend', async t => {
-  const { started, egress, storage, grant } = setupContainer(t);
+  const { started, rawEgress: egress, storage, grant } = setupContainer(t);
   const { placeholder } = await started();
   const reads: unknown[] = [];
   const env = {
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000), CHICKPEA_TENANCY: 'standalone',
     ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: egress }) },
-    get NATIVE_ENGINE_CLAUDE_TOKEN() {
+    get CHICKPEA_ENGINE_TRANSPORT_KEY() {
       reads.push({ spent: grant()?.spent, synced: storage.synced });
-      return TOKEN;
+      return transport.CHICKPEA_ENGINE_TRANSPORT_KEY;
     },
   };
   const handler = engineOutbound({ now: Date.now, fetch: async () => new Response(null) });
@@ -920,7 +927,7 @@ test('outbound timing follows the original stream through both usage reports and
   const timing = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: 'e197fd5c-8d89-4e7a-bcd8-807fffc73f1b' };
   const { send, output } = setup(t, { env: { ENGINE: {
     idFromString: (id: string) => id,
-    get: () => ({ engineEgress: async () => ({ allow: true, seq: SEQ, timing }) }),
+    get: () => ({ engineEgress: async (call: EngineEgressCall) => ({ allow: true, seq: SEQ, ...scope, timing, ...(call.op === 'spend' && { source: claudeSource }) }) }),
   } } });
   const records: EngineTrace[] = [];
   const capture = console.info;
@@ -1025,7 +1032,7 @@ test('Messages forwards inline tool images, CLI conversions and replay with the 
   assert.deepEqual(f.output.requests().at(-1), refusalLine('body_size'));
   assert.equal(f.tokenReads(), cases.length);
   assert.deepEqual(f.calls.filter(call => call.op === 'spend'), cases.map(() => ({
-    op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ,
+    op: 'spend', ...scope, placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ,
   })));
 });
 
@@ -1064,5 +1071,5 @@ test('a lost final usage write retries just the observation on a fresh stub', as
   assert.deepEqual(opened, [OWNER, OWNER]);
   assert.equal(forwarded.length, 1);
   assert.deepEqual(calls.map(call => call.op), ['check', 'spend', 'report', 'report']);
-  assert.deepEqual(calls.at(-1), { op: 'report', placeholder: PLACEHOLDER, report: { ...FINAL, seq: SEQ } });
+  assert.deepEqual(calls.at(-1), { op: 'report', ...scope, placeholder: PLACEHOLDER, report: { ...FINAL, seq: SEQ } });
 });

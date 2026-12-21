@@ -1997,14 +1997,23 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.turnJobs.recordFlueSettlement(id, settlement));
   }
 
-  async engineStart(request: Parameters<TagStateRpc['engineStart']>[0], scoped?: true) {
+  async engineStart(request: Parameters<TagStateRpc['engineStart']>[0], _scoped?: true) {
     const { authorizeEarlySource } = await import('./config/engine-source.ts');
-    return this.call(stores => authorizeEarlySource(stores, this.env as PlatformEnv, request, scoped === true));
+    const result = this.call(stores => stores);
+    if (!result.ok) return result;
+    return { ok: true as const, value: await authorizeEarlySource(result.value, this.env as PlatformEnv, request) };
   }
 
-  async engineRejected(membershipId: string, id: string) {
+  async engineScope(engine: Parameters<TagStateRpc['engineScope']>[0]) {
+    const { engineScope } = await import('./config/engine-source.ts');
+    return this.call(stores => engineScope(stores, this.env as PlatformEnv, engine));
+  }
+
+  async engineRejected(engine: Parameters<TagStateRpc['engineRejected']>[0], id: string) {
     const { rejectEngineCredential } = await import('./config/engine-source.ts');
-    return this.call(stores => rejectEngineCredential(stores, this.env as PlatformEnv, membershipId, id));
+    const result = this.call(stores => stores);
+    if (!result.ok) return result;
+    return { ok: true as const, value: await rejectEngineCredential(result.value, this.env as PlatformEnv, engine, id) };
   }
 
   async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0], scoped?: true): ReturnType<TagStateRpc['engineAuthority']> {
@@ -2272,16 +2281,6 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return { ok: true as const, value };
   }
 
-  async codexConnection(request: Parameters<TagStateRpc['codexConnection']>[0]) {
-    const { codexConnection } = await import('./config/codex-connection.ts');
-    return this.call(stores => codexConnection(stores.config.db, stores, this.env as PlatformEnv, request));
-  }
-
-  async engineConnection(request: Parameters<TagStateRpc['engineConnection']>[0]) {
-    const { engineConnection } = await import('./config/engine-credential.ts');
-    return this.call(stores => engineConnection(stores.config.db, stores, this.env as PlatformEnv, request));
-  }
-
   async encryptedCredentialGet(key: string) {
     return this.call((stores) => stores.settings.getEncryptedCredentialRevision(key) ?? null);
   }
@@ -2290,9 +2289,6 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.settings.replaceEncryptedCredentialRevision(input) ?? null);
   }
 
-  async hasCodexConnections() {
-    return this.call(stores => !!stores.config.db.get("SELECT 1 FROM app_settings WHERE key GLOB 'engine_subscription_state.codex.*' LIMIT 1"));
-  }
 
   async encryptedCredentialCensus() {
     return this.call((stores) => stores.settings.censusEncryptedCredentialRevisions());

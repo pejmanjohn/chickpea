@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { authorizeEngineSource, rejectEngineCredential } from '../src/config/engine-source.ts';
 import { joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
 import { fakeClefEnv } from './helpers/fake-clef.ts';
@@ -37,14 +38,14 @@ import { registerFlueAgents } from '@flue/runtime/internal';
 import { sqlite, start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
-import { enroll, codexOperatorMode, operatorMode, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { enroll, workspaceEnv, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { TurnTimeline } from '../src/observability/turn-timeline.ts';
 import { opaqueTurnRef, ModelStepMarks } from '../src/observability/runtime-latency.ts';
 import { responseMetadataInterceptor, observeResponseMetadata } from '../src/usage/response-metadata.ts';
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
-import { authorizeEngineStart, type EngineStart } from '../src/config/engine-authority.ts';
+import { type EngineStart } from '../src/config/engine-authority.ts';
 import { agentFailureDiagnosticsInterceptor, observeAgentResultDiagnostics } from '../src/slack/agent-failure-diagnostics.ts';
 import { prepareAtHandoff, releaseStoredAdmission } from '../src/slack/engine-admission.ts';
 import { abortSlackThreadAgent, promptSlackThreadAgent } from '../src/slack/flue-dispatch.ts';
@@ -57,7 +58,7 @@ import { admitSetupWake, channel } from '../src/channels/slack.ts';
 import { configureModelRequestRecorder, currentModelRequestPurpose, observeModelAccess } from '../src/config/model-access.ts';
 import { configureModelAccessResolver } from '../src/config/model-access.ts';
 import { registerPiProvider } from '../src/config/pi-provider-registry.ts';
-import { checkEngineAuthority, type EngineAuthorityRequest } from '../src/config/engine-authority.ts';
+import { type EngineAuthorityRequest } from '../src/config/engine-authority.ts';
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
@@ -327,6 +328,11 @@ for (const name of Object.keys(slackGroups) as (keyof typeof slackGroups)[]) {
 }
 
 async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
+  // Several simulated RPCs overlap the Node runner. Scope Worker keyring selection to the state call.
+  const worker = new AsyncLocalStorage<boolean>();
+  const agent = navigator.userAgent;
+  t.mock.getter(Object.getPrototypeOf(navigator), 'userAgent', () => worker.getStore() ? 'Cloudflare-Workers' : agent);
+  const withCloudflareUserAgent = <T>(run: () => Promise<T>) => worker.run(true, run);
   const seconds = Math.floor(Date.now() / 1000) - 60;
   let tick = 0;
   const timestamp = () => `${seconds}.${String(++tick).padStart(6, '0')}`;
@@ -420,14 +426,15 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
       const memberChecks: EngineAuthorityRequest[] = [];
       const setVariable = (present: boolean) => {
         laneEnv = {
-          ...operatorMode,
+          ...workspaceEnv,
           CF_VERSION_METADATA: { id: 'fixture-build' },
           TAG_STATE: { getByName: () => ({
             async engineStart(request: EngineStart) {
               standIn.seen.starts++;
               if (standIn.seen.lose === 'stop-authority') standIn.seen.pressStop!();
               if (standIn.seen.lose === 'refused') return { ok: true, value: null };
-              const value = authorizeEngineStart(state, laneEnv, structuredClone(request));
+              const value = await withCloudflareUserAgent(async () =>
+                (await import('../src/config/engine-source.ts')).authorizeEarlySource(state, laneEnv!, structuredClone(request)));
               if (standIn.seen.lose === 'authority') {
                 standIn.seen.lose = '';
                 throw new Error('lost authority');
@@ -435,33 +442,36 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               return { ok: true, value };
             },
             ...(standIn.seen.lose === 'missing-method' ? { engineStart: undefined } : {}),
-            async engineRejected(owner: string, id: string) {
-              return { ok: true, value: rejectEngineCredential(state, laneEnv, owner, id) };
+            async engineScope(engine: 'claude-code' | 'codex') {
+              return { ok: true, value: await withCloudflareUserAgent(async () =>
+                (await import('../src/config/engine-source.ts')).engineScope(state, laneEnv!, engine)) };
+            },
+            async engineRejected(engine: 'claude-code' | 'codex', id: string) {
+              return { ok: true, value: await withCloudflareUserAgent(() => rejectEngineCredential(state, laneEnv!, engine, id)) };
             },
             async engineAuthority(request: EngineAuthorityRequest) {
               stateEntries++;
               await standIn.seen.interrupt?.('authority');
               if (standIn.seen.refuseCatalog) {
                 memberChecks.push(request);
-                const { companion, pair } = await import('./fixtures/codex/member.ts');
-                const value = await authorizeEngineSource(state, { ...laneEnv, ...companion }, request, true, {
+                const { syntheticAccess } = await import('./fixtures/workspace-subscription.ts');
+                const value = await withCloudflareUserAgent(() => authorizeEngineSource(state, laneEnv, request, true, {
                   async fetch() {
                     rotations++;
-                    const rotated = await pair(request.actorMembershipId, { expiresAt: Date.now() + 172_800_000 });
-                    return Response.json({ access_token: rotated.accessToken, refresh_token: 'fabricated_rotated' });
+                    return Response.json({ access_token: syntheticAccess(Date.now() + 172_800_000), refresh_token: 'fabricated_rotated' });
                   },
-                });
+                }));
                 return { ok: true, value };
               }
-              return { ok: true, value: checkEngineAuthority(state, structuredClone(request), laneEnv) };
+              return { ok: true, value: await withCloudflareUserAgent(() => authorizeEngineSource(state, laneEnv, structuredClone(request))) };
             },
           }) },
           ENGINE: {
             idFromName(name: string) { return name; },
             get: (name: string) => ({
-              async codexMemberReady() { return !!standIn.seen.refuseCatalog; },
+
               engineLink(...args: Parameters<typeof joinThinkingBudget>) {
-                const call = standIn.seen.refuseCatalog ? joinThinkingBudget(...args) : args[0];
+                const call = joinThinkingBudget(...args);
                 if (!standIn.seen.early && call.op !== 'prepare') assert.equal(name, engineSandboxId(stagedReads.at(-1)!));
                 return standIn.forTurn(name).engineLink(call);
               },
@@ -473,9 +483,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
       };
 
       function selectEngine(engine: 'claude-code' | 'codex') {
-        delete laneEnv!.CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED;
-        delete laneEnv!.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED;
-        Object.assign(laneEnv!, engine === 'codex' ? codexOperatorMode : operatorMode);
+
+
+        Object.assign(laneEnv!, workspaceEnv);
         laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', engine);
       }
 
@@ -645,10 +655,14 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                         const route = plan.runtimeModelRoute;
                         assert.ok(route?.source === 'native_engine');
                         const sandbox = standIn.forTurn(engineSandboxId(staged.turnJobId));
+                        const scope = await withCloudflareUserAgent(async () =>
+                          (await import('../src/config/engine-source.ts')).engineScope(state, laneEnv!, route.engine));
+                        assert.ok(scope);
                         const prepared = await sandbox.engineLink({
+                          deploymentId: scope.installation,
                           op: 'prepare', engine: route.engine, readyBy: Date.now() + 15_000, turn: {
-                            turnJobId: staged.turnJobId, instanceId: staged.instanceId, flueSubmissionId: staged.submissionId!,
-                            ownerMembershipId: plan.actorMembershipId!, agentId: plan.agentId, apiModel: plan.model.split('/')[1]!,
+                            ...scope, turnJobId: staged.turnJobId, instanceId: staged.instanceId, flueSubmissionId: staged.submissionId!,
+                            agentId: plan.agentId, apiModel: plan.model.split('/')[1]!,
                             ...(route.engine === 'codex' ? { engine: route.engine } : {}),
                           },
                         });
@@ -1674,7 +1688,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                     const { placeholder, turn: { apiModel: model }, permittedSeq: seq } = grant;
                     assert.equal(grant.closedSeq, seq);
                     assert.equal(grant.spent, 1);
-                    assert.equal(authorizeEgress(structuredClone(grant), { op: 'spend', placeholder, model, seq }).allow, false);
+                    assert.equal(authorizeEgress(structuredClone(grant), { op: 'spend', placeholder, model, seq, deploymentId: grant.source!.installationId, seal: grant.seal, bindingDigest: grant.bindingDigest }).allow, false);
                     closed.push(seq);
                   };
                   orders.during = async () => {
@@ -1752,24 +1766,22 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           const turn = await say({ user: MEMBER, text: 'Check order 43.' });
           assert.deepEqual([turn.launches, turn.finals], [[], []]);
         });
-        await t.test('a rejected Codex catalog ends the member connection before any model request', async t => {
-          const { companion, memberMode, pair } = await import('./fixtures/codex/member.ts');
+        await t.test('a rejected Codex catalog ends the workspace connection before any model request', async t => {
+          const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
+          const { removePart, setting, credential } = await import('../src/config/workspace-connection-record.ts');
+          const { transport: companion } = await import('./fixtures/workspace-source.ts');
           const { base, headers } = await import('./fixtures/codex/request.ts');
           const { engineOutbound } = await import('../src/sandbox/native/engine-outbound.ts');
           const { bindTurnPayerEnv } = await import('../src/config/agent-funding-read.ts');
-          const payer = lane.owner.membership.id;
-          const p = await pair(payer);
-          const gateway = 'slack.gateway.deploymentIdentity.v1';
-          const prior = state.settings.getSetting(gateway);
-          p.save(state);
-          delete laneEnv!.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED;
-          Object.assign(laneEnv!, memberMode);
-          t.after(bindTurnPayerEnv(() => laneEnv));
-          t.after(() => {
-            standIn.seen.refuseCatalog = undefined;
-            if (prior === undefined) state.settings.deleteSetting(gateway);
-            else state.settings.setSetting(gateway, prior);
+          const store = { db: state.config.db, settings: state.settings, identity: state.identity, env: laneEnv! };
+          store.db.transaction(() => {
+            removePart(store, 'openai', 'access');
+            removePart(store, 'openai', 'refresh');
+            state.settings.deleteSetting(setting('openai'));
           });
+          await seedSubscription(store.db, 'openai', 600_000);
+          t.after(bindTurnPayerEnv(() => laneEnv));
+          t.after(() => { standIn.seen.refuseCatalog = undefined; });
           const requests: string[] = [];
           const statuses: number[] = [];
           const before = standIn.seen.spends;
@@ -1803,7 +1815,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.deepEqual(statuses, [401, 404]);
             assert.equal(standIn.seen.spends, before);
             assert.equal(state.config.turnFunding(AGENT).kind, 'unavailable');
-            assert.equal(state.settings.getSetting('engine_subscription_state.codex.' + payer), undefined);
+            assert.equal(state.settings.getEncryptedCredentialRevision(credential('openai', 'access')), undefined);
           }
         });
         setVariable(true);
@@ -2999,7 +3011,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               assert.deepEqual(executed, [id(root)]);
               assert.equal(jobs.get(id(late))?.state, 'done');
               assert.equal(turns.runnerView(id(late)).status, 'done');
-              assert.deepEqual([seen.starts, seen.consumers.size], [Number(early), Number(early)]);
+              assert.deepEqual([seen.starts, seen.consumers.size], [early ? 2 : 0, Number(early)]);
               assert.deepEqual([seen.launches.length - before, seen.spends, pi.requests.length - piBefore], [1, coding ? 4 : 3, 0]);
               const launch = seen.launches[before]!;
               const inputs = engine === 'codex' ? launch.frames().filter(f => f.method === 'turn/steer').map(f => f.params.input[0]!.text)
@@ -3092,7 +3104,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 const launch = turn.launches[0]!;
                 assert.equal(engine === 'codex' ? launch.frames().find(frame => frame.method === 'turn/start')!.params.effort
                   : launch.report().effort, 'high');
-                assert.equal(seen.starts, order === 'older' || order === 'missing' ? 2 : Number(early));
+                assert.equal(seen.starts, order === 'older' || order === 'missing' || early ? 2 : 0);
                 assert.equal(seen.consumers.size, Number(early));
                 assert.equal(turn.link.filter(k => k === 'erase').length, 1);
                 assert.equal(standIn.grant(), undefined);
@@ -3122,7 +3134,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               await late;
               assert.ok(late);
               assert.equal(steered.shadows[0]?.mismatch, 'none');
-              assert.deepEqual([seen.starts, seen.consumers.size, steered.launches.length, seen.spends], [1, 1, 1, 2]);
+              assert.deepEqual([seen.starts, seen.consumers.size, steered.launches.length, seen.spends], [2, 1, 1, 2]);
               const launch = steered.launches[0]!;
               const input = engine === 'codex' ? launch.frames().find(f => f.method === 'turn/steer')?.params.input[0]?.text
                 : launch.report().followUps?.[0];
@@ -3268,7 +3280,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                   };
                 },
               });
-              assert.equal(seen.starts, 1);
+              assert.equal(seen.starts, phase === 'stop-attached' ? 2 : 1);
               assert.equal(seen.consumers.size, Number(phase === 'stop-attached'));
               assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
             } finally {
@@ -3346,7 +3358,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               assert.equal(turn.reports.length, fault === 'stage' ? 0 : 1);
               assert.equal(turn.launches.length, 1);
               assert.equal(turn.reads.length, 0);
-              assert.equal(seen.starts, fault === 'authority' ? 2 : 1);
+              assert.equal(seen.starts, fault === 'authority' ? 3 : fault === 'stage' ? 1 : 2);
               assert.equal(seen.consumers.size, refused ? 0 : 1);
               assert.equal(turn.link.filter(k => k === 'erase').length, fault === 'stage' ? 0 : 1);
               if (refused) assert.ok(turn.link.includes('release'));
@@ -3445,7 +3457,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               : 'Add a preference for metric units to your instructions.' });
             assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
             assert.equal(clef.managementCalls.length, 1);
-            assert.equal(seen.starts, Number(start === 'runner'));
+            assert.equal(seen.starts, start === 'runner' ? 2 : 0);
             assert.equal(turn.launches.length, refresh ? 2 : 1);
             assert.equal(turn.shadows[0]?.mismatch, 'none');
             assert.equal(turn.turnRow.credential, null);
@@ -3535,7 +3547,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           }
           const result = await scripted(engine, 'Add a preference for metric units to your instructions.',
             [authoring, apply((await currentAgent()).revision, { instructions })], 'Added the preference.');
-          if (engine) assert.equal(seen.starts, 1);
+          if (engine) assert.equal(seen.starts, 2);
           assert.equal(cards(result.mark), 0);
           assert.match(result.outputs[1]!, /applied/);
           assert.equal((await currentAgent()).instructions, instructions);

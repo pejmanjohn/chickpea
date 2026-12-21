@@ -1,3 +1,4 @@
+import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import { scheduleKit } from './helpers/funded-schedule.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -29,8 +30,9 @@ function install(db: StateDb = openStateDb(':memory:')) {
   return new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
 }
 
-function setup(db = openStateDb(':memory:')) {
+async function setup(db = openStateDb(':memory:')) {
   const store = install(db);
+  await seedSubscription(db, 'anthropic');
   store.createAgent(recipeAgent());
   return store;
 }
@@ -63,8 +65,9 @@ test('the prior release upgrades before access and all existing Agents start ord
 });
 
 test('a stored experimental Codex pin reads as Terra even after a legacy suspension, without rewriting the row', async t => {
-  const store = setup();
+  const store = await setup();
   const saved = fund(store);
+  await seedSubscription(store.db, 'openai');
   t.after(routeForEnrollment(AGENT, CREATOR, 'codex'));
   store.db.run("UPDATE config_agent_funding SET engine_id = 'codex', model_pin = 'openai/gpt-5.5' WHERE agent_id = ?", AGENT);
   const previous = readAgentFunding(store, AGENT);
@@ -83,8 +86,8 @@ test('a stored experimental Codex pin reads as Terra even after a legacy suspens
   assert.deepEqual(row(), suspended);
 });
 
-test('the pin, payer, revision and times survive restart and repinning keeps creation time', () => {
-  const store = setup();
+test('the pin, payer, revision and times survive restart and repinning keeps creation time', async () => {
+  const store = await setup();
   const saved = fund(store);
   assert.deepEqual(saved, {
     ...engine, ownerMembershipId: CREATOR, agentRevision: 2, comparison: saved.comparison,
@@ -100,8 +103,8 @@ test('the pin, payer, revision and times survive restart and repinning keeps cre
   assert.equal(repin.funding.modelPin, 'anthropic/claude-opus-4-6');
 });
 
-test('a present but unusable choice never reads ordinary, and even its removal compares the exact row', () => {
-  const store = setup();
+test('a present but unusable choice never reads ordinary, and even its removal compares the exact row', async () => {
+  const store = await setup();
   fund(store);
   for (const [column, value] of [
     ['model_pin', 'anthropic/'], ['model_pin', 'openai/gpt-5'], ['model_pin', 'anthropic/claude-4 bad'],
@@ -117,8 +120,8 @@ test('a present but unusable choice never reads ordinary, and even its removal c
   }
 });
 
-test('removing an absent choice preserves the revision after checking authority and both comparisons', () => {
-  const store = setup();
+test('removing an absent choice preserves the revision after checking authority and both comparisons', async () => {
+  const store = await setup();
   const remove = edit(store, ordinary);
   const funding = readAgentFunding(store, AGENT);
   assert.deepEqual(writeAgentFunding(store, { ...remove, actorMembershipId: ADMIN }), { outcome: 'refused', reason: 'forbidden' });
@@ -127,8 +130,8 @@ test('removing an absent choice preserves the revision after checking authority 
   assert.equal(store.getAgent(AGENT).revision, remove.expectedRevision);
 });
 
-test('only the creator can choose, repin or remove, with both comparisons current', () => {
-  const store = setup();
+test('only the creator can choose, repin or remove, with both comparisons current', async () => {
+  const store = await setup();
   const first = edit(store);
   const forbidden = (change: AgentFundingChange) => {
     for (const actorMembershipId of [ADMIN, BYSTANDER, '']) {
@@ -157,7 +160,7 @@ test('two SQLite writers starting from the same choice have one winner', async (
   const path = join(dir, 'state.sqlite');
   const db = openStateDb(path);
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
-  const store = setup(db);
+  const store = await setup(db);
   const workers = [engine.modelPin, 'anthropic/claude-opus-4-6'].map((modelPin) => new Worker(`
     import { parentPort, workerData } from 'node:worker_threads';
     import { register } from 'tsx/esm/api';
@@ -186,7 +189,7 @@ test('two SQLite writers starting from the same choice have one winner', async (
 });
 
 test('portable export omits funding and creating from the clone preview starts ordinary', async () => {
-  const store = setup();
+  const store = await setup();
   const saved = fund(store);
   const source = { listUserAgents: async () => store.listUserAgents() };
   const recipe = await exportWorkspaceRecipe(source, { agentIds: [AGENT] });
@@ -207,7 +210,7 @@ test('portable export omits funding and creating from the clone preview starts o
 });
 
 test('a second Agent created from a recipe starts ordinary even with the same creator', async () => {
-  const store = setup();
+  const store = await setup();
   const saved = fund(store);
   const id = 'agent_recipe_copy';
   const created = await store.createAgentFromRecipe({
@@ -220,11 +223,15 @@ test('a second Agent created from a recipe starts ordinary even with the same cr
   assert.deepEqual(readAgentFunding(store, AGENT), saved);
 });
 
-test('archive and database restore retain the original choice only for its creator', () => {
-  const store = setup();
+test('archive and database restore retain the original choice only for its creator', async () => {
+  const store = await setup();
   const saved = fund(store);
   store.archiveAgent(AGENT, undefined, 'system');
   const snapshot = snapshotStorage(store.db, contract);
+  // The config snapshot omits encrypted material. A full database restore preserves it too.
+  const table = 'app_encrypted_credential_revisions';
+  snapshot.ddl.push(String(store.db.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", table)!.sql));
+  snapshot.rows[table] = store.db.all('SELECT * FROM app_encrypted_credential_revisions') as typeof snapshot.rows[string];
   for (const creator of [CREATOR, ADMIN, null]) {
     const db = openStateDb(':memory:');
     restoreStorage(db, snapshot);
@@ -237,8 +244,8 @@ test('archive and database restore retain the original choice only for its creat
   }
 });
 
-test('a surviving funding row cannot pay for a recreated Agent with the same id, creator and revision', () => {
-  const store = setup();
+test('a surviving funding row cannot pay for a recreated Agent with the same id, creator and revision', async () => {
+  const store = await setup();
   const saved = fund(store);
   const { db } = store;
   db.exec('CREATE TEMP TABLE surviving_choice AS SELECT * FROM config_agent_funding');
@@ -256,9 +263,9 @@ test('a surviving funding row cannot pay for a recreated Agent with the same id,
     replacement.credentialIncarnation);
 });
 
-test('both deletes cascade and a recreated Agent rejects edits from its predecessor', () => {
+test('both deletes cascade and a recreated Agent rejects edits from its predecessor', async () => {
   for (const withMemory of [false, true]) {
-    const store = setup();
+    const store = await setup();
     const stale = edit(store);
     fund(store);
     const agent = store.getAgent(AGENT);
@@ -280,6 +287,7 @@ test('enrollment cancels manual and timer work, releases reservations and needs 
   await f.add('routine_timer', ADMIN);
   const timer = (await f.routines.claimDueSchedules({ now: routine.nextRunAt!, owner: 'test', limit: 25 }))
     .runs.find(run => run.routineId === 'routine_timer')!;
+  await seedSubscription(f.db, 'anthropic');
   fund(f.configLogic);
   for (const run of [manual, timer]) assert.equal((await f.routines.getRun(run.id))?.status, 'cancelled');
   assert.deepEqual(f.db.all('SELECT * FROM routine_schedule_reservations'), []);
@@ -307,7 +315,7 @@ test('enrollment cancels manual and timer work, releases reservations and needs 
 });
 
 test('a prior state owner and a prior Worker both refuse a lagging choice without switching accounts', async () => {
-  const store = setup();
+  const store = await setup();
   const initial = fund(store);
   store.updateAgent(AGENT, { instructions: 'New' }, undefined, { kind: 'member', membershipId: ADMIN });
   const revision = store.getAgent(AGENT).revision;

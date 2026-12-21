@@ -1,4 +1,3 @@
-import { CHATGPT_CONNECTION_PATH, CLAUDE_CONNECTION_PATH, isEngineConnection } from './route-paths.ts';
 import { agentEditor } from '../config/store.ts';
 import { planDependencies, planStatus, preparePlanConnection, pollPlanHandoff, completePlanHandoff, confirmPlanConnection, cancelPlanConnection, disconnectPlan, resolvePlanSession } from '../chatgpt-plan/connection.ts';
 import {
@@ -1009,7 +1008,6 @@ function adminEnvironmentTimestamp(input: unknown): input is string {
 }
 
 interface AdminRoutesOptions {
-  codexDevice?: import('./chatgpt-connection.ts').CodexDeviceOptions;
   /** Test seam for the Agent Slack app token page: the service for an env. */
   agentSlackApps?: AgentSlackAppAdminDeps['service'];
   updateFetch?: typeof fetch | undefined;
@@ -2185,7 +2183,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // routes the host's browser does not serve now (hostedWebsiteLoginRoute).
   app.use('*', async (c, next) => {
     const path = canonicalRoutePath(c.req.path);
-    if (isEngineConnection(path) || /^\/admin\/api\/providers\/[^/]+\/connection(?:\/|$)/.test(path)) {
+    if (/^\/admin\/api\/providers\/[^/]+\/connection(?:\/|$)/.test(path)) {
       c.header('Cache-Control', 'no-store');
       if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation') return c.json({ error: 'not_found' }, 404);
     }
@@ -2252,7 +2250,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
 
   // Operator-only lane attestation has its own token, separate from Admin auth.
   app.get(ENVIRONMENT_AUTHORITY_PATH, (c) => environmentAuthorityResponse({
-    memberCleanup: c.req.header('X-Chickpea-Member-Cleanup') === '1',
     authorization: c.req.header('authorization'),
     env: (c.env ?? {}) as PlatformEnv,
     gateway: () => createGatewayDeploymentClient(c.env as PlatformEnv | undefined),
@@ -3664,7 +3661,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           const provenance = validateMutationProvenance(c.req.raw, principal, {
             canonicalOrigin: origin,
             maxBodyBytes: isLargeUpload(c.req.path) ? MAX_SKILL_UPLOAD_BODY_BYTES : MAX_ADMIN_MUTATION_BODY_BYTES,
-            requireJson: c.req.method !== 'DELETE' || isEngineConnection(c.req.path),
+            requireJson: c.req.method !== 'DELETE',
           });
           if (!provenance.ok) {
             // The permission passed; a chat request its route never sees is recorded here.
@@ -5061,10 +5058,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     app.all(path, (c) => c.notFound());
   }
   app.use('/admin/*', adminGate);
-  app.all(CHATGPT_CONNECTION_PATH, async c =>
-    (await import('./chatgpt-connection.ts')).chatgptConnection(c, principalByContext.get(c), options.codexDevice));
-  app.all(CLAUDE_CONNECTION_PATH, async c =>
-    (await import('./engine-connection.ts')).claudeConnection(c, principalByContext.get(c)));
   app.use('/admin/api/*', (c, next) => {
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) return next();
     const slackInstallationMutation =
@@ -13930,7 +13923,7 @@ function permissionForAdminRequest(c: Context, _principal: AuthPrincipal): Permi
     ['/admin/slack-gateway/reconnect', '/admin/slack-gateway/refresh'].includes(c.req.path)
   ) return 'account.view';
   if (isAdminPageGet(c)) return permissionForAdminPage(c.req.path);
-  if (c.req.path === '/admin/logout' || isEngineConnection(c.req.path)) return 'account.view';
+  if (c.req.path === '/admin/logout') return 'account.view';
   // The coding-agent client table is the same public material `/connect.md`
   // serves unauthenticated, so any signed-in person may read it to connect
   // their own client — it grants no configuration authority.

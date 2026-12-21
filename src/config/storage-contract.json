@@ -9,12 +9,12 @@
     "2026-08-24-chickpea-cutover-v1"
   ],
   "tables": {
-    "app_settings": 2,
+    "app_settings": 3,
     "config_agent_archive_snapshots": 3,
     "config_agent_channel_grants": 1,
     "config_agent_connection_bindings": 2,
     "config_agent_deletion_receipts": 1,
-    "config_agent_funding": 11,
+    "config_agent_funding": 12,
     "config_agent_model_roles": 1,
     "config_agent_recipe_creates": 1,
     "config_agent_schedule_references": 5,
@@ -54,7 +54,7 @@
   "settings": {
     "browser.*": 2,
     "connector.*": 3,
-    "engine_subscription_state.*": 4,
+    "engine_subscription_state.*": 5,
     "mcp.*": 4,
     "provider.anthropic.connection": 2,
     "provider.openai.connection": 2,
@@ -65,7 +65,7 @@
     "website_login_state.*": 1
   },
   "credentialPurposes": {
-    "engine_subscription": 7,
+    "engine_subscription": 8,
     "workspace_subscription": 2
   }
 }

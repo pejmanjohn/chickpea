@@ -1,3 +1,5 @@
+import { scopedCall } from './fixtures/engine-container.ts';
+import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
@@ -13,12 +15,14 @@ function fixture(t: TestContext, engine: 'claude-code' | 'codex' = 'claude-code'
   const calls: EngineLinkCall[] = [];
   const sandbox = { async engineLink(call: EngineLinkCall) { calls.push(call); return link(call); } };
   const target = { occurrenceId: occurrenceId(turn.turnJobId), instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
-    agentId: turn.agentId, runsAsMembershipId: turn.ownerMembershipId, engine,
+    agentId: turn.agentId, runsAsMembershipId: 'member_owner', engine,
     model: engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6',
     firstJobId: randomUUID(), expiresAt: clock.now + 900_000 };
   const host = hosts.occurrenceHost(undefined, target, { sandbox });
+  host.authorizeSource(engine === 'codex' ? codexSource : claudeSource);
   const timing = new hosts.MainTiming();
   const start = async () => {
+    host.authorizeSource({ ...(engine === 'codex' ? codexSource : claudeSource), authorizedAt: clock.now });
     const session = host.open(timing);
     assert.notEqual(timing.launchRef, target.firstJobId);
     await session.exchange({ job: session.job, command: startCommand });
@@ -48,19 +52,20 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.equal(claim.turn.turnJobId, 'occurrence/v1/' + target.occurrenceId);
     assert.equal(engineSandboxId(claim.turn.turnJobId), first.hostId);
     assert.notEqual(engineSandboxId(claim.turn.turnJobId, 'other'), first.hostId);
-    assert.equal(owner.mock.calls[0]!.arguments[0], engineOwnerId(turn.ownerMembershipId));
-    const observer = hosts.occurrenceHost(undefined, target, { sandbox }).open();
+    assert.equal(owner.mock.calls[0]!.arguments[0], engineOwnerId('synthetic_installation'));
+    const retry = hosts.occurrenceHost(undefined, target, { sandbox });
+    retry.authorizeSource(engine === 'codex' ? codexSource : claudeSource);
+    const observer = retry.open();
     assert.deepEqual(observer.job, first);
     await observer.exchange({ job: observer.job, command: startCommand });
     assert.equal(container.launches.length, 1);
-    const consent = engine === 'codex' ? { acceptsCodexOperator: true as const } : {};
     const model = claim.turn.apiModel;
     for (const count of [16, 16, 1, 0]) {
       const placeholder = container.launches.at(-1)!.placeholder;
       for (let i = 0; i < count; i++) {
         const seq = 2 * i + 1;
         if (i) await session.exchange({ job: session.job, command: { kind: 'permit', seq } });
-        const spend = () => egress({ ...consent, op: 'spend', placeholder, model, seq });
+        const spend = () => egress({ op: 'spend', placeholder, model, seq });
         assert.equal((await spend()).allow, true);
         assert.equal((await spend()).allow, false);
       }
@@ -73,14 +78,14 @@ for (const engine of ['claude-code', 'codex'] as const) {
     }
     const placeholder = container.launches.at(-1)!.placeholder;
     assert.equal(grant()?.spent, 33);
-    assert.equal((await egress({ ...consent, op: 'spend', placeholder, model })).allow, true);
+    assert.equal((await egress({ op: 'spend', placeholder, model })).allow, true);
     assert.equal(grant()?.launches, 4);
     grant()!.spent = 65_536;
     await session.exchange({ job: session.job, command: { kind: 'permit', seq: 3 } });
-    assert.equal((await egress({ ...consent, op: 'spend', placeholder, model })).allow, false);
+    assert.equal((await egress({ op: 'spend', placeholder, model })).allow, false);
     assert.ok(!calls.some(call => call.op === 'prepare'));
     clock.now = first.expiresAt;
-    assert.equal((await egress({ ...consent, op: 'check', placeholder })).allow, false);
+    assert.equal((await egress({ op: 'check', placeholder })).allow, false);
   });
 }
 
@@ -144,8 +149,8 @@ test('a misdirected occurrence prepare cannot pop a spare', async t => {
     storage, here: () => true, configured: () => true, eligible: () => true,
     owner: () => assert.fail('tried to pop'), engine: () => assert.fail('tried to forward'),
   }, deps, new EngineState(deps));
-  assert.equal((await router.link({ op: 'prepare', engine: 'claude-code', readyBy: clock.now + 1000,
-    turn: { ...turn, turnJobId: 'occurrence/v1/' + turn.turnJobId } })).ok, false);
+  assert.equal((await router.link(scopedCall({ op: 'prepare', engine: 'claude-code', readyBy: clock.now + 1000,
+    turn: { ...turn, turnJobId: 'occurrence/v1/' + turn.turnJobId } }))).ok, false);
   assert.equal(storage.route, undefined);
 });
 

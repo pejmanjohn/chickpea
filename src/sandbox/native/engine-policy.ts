@@ -1,3 +1,4 @@
+import type { ClaimSource } from './engine-source-contract.ts';
 import type { Claim, EngineEgressCall, EngineEgressResult, EngineGrant, EngineReport } from './engine-contract.ts';
 import type { EngineTiming, TimingRefs } from './engine-timing.ts';
 
@@ -7,23 +8,18 @@ export interface EngineOutboundDeps {
 }
 
 export interface OutboundEnv {
-  [slot: `CHICKPEA_CREDENTIAL_KEY_${string}`]: unknown;
+  CHICKPEA_ENGINE_TRANSPORT_KEY?: string;
   ENGINE: {
     idFromString(id: string): { toString(): string };
     get(id: { toString(): string }): { engineEgress(call: EngineEgressCall, local?: boolean): Promise<EngineEgressResult> };
   };
   CHICKPEA_TENANCY: string;
   CHICKPEA_ENGINE_UNTIL: string;
-  CHICKPEA_ENGINE_MEMBER_KEY_ID?: string;
-  NATIVE_ENGINE_CLAUDE_TOKEN?: string;
-  CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED?: string;
-  NATIVE_ENGINE_CODEX_AUTH?: string;
 }
 
 export type Arrival = Extract<EngineEgressResult, { allow: true }>;
 export type UsageReport = Omit<EngineReport, 'seq'>;
 
-type Consent = Pick<Extract<EngineEgressCall, { op: 'check' }>, 'acceptsCodexMember' | 'acceptsCodexOperator'>;
 type Limits = Record<string, string>;
 type RefusalClass = { errorType?: string; planRefusal?: string; errorCode?: string; errorParam?: string };
 type Metadata = { requestId?: string; limits?: Limits };
@@ -31,28 +27,29 @@ type Metadata = { requestId?: string; limits?: Limits };
 export interface ReadContext {
   env: OutboundEnv;
   deps: EngineOutboundDeps;
-  stub: ReturnType<OutboundEnv['ENGINE']['get']>;
-  reconnect(): ReadContext['stub'];
-  authority: { deploymentId?: string; installationId?: string };
-  consent: Consent;
-  until: number;
+  reserved: Arrival & { source: ClaimSource };
+  reject(): Promise<void>;
 }
 
-// A read reserves its own capability. A model request can send only after spend.
 type Read = { read(context: ReadContext): Promise<Outcome> };
-type Forward = { model: string; send(env: OutboundEnv, deps: EngineOutboundDeps, member?: Arrival['member']): Promise<Response> };
+type Forward = { model: string; send(env: OutboundEnv, deps: EngineOutboundDeps, source: ClaimSource): Promise<Response> };
 
-// Keep the credential type private to each adapter. Only the shared spend path
-// can invoke send. A synchronous operator read stays adjacent to its fetch.
+export function checkWindow(env: OutboundEnv, signal: AbortSignal, source: ClaimSource) {
+  const now = Date.now();
+  const until = Number(env.CHICKPEA_ENGINE_UNTIL);
+  if (!Number.isSafeInteger(until) || now >= until || signal.aborted ||
+      source.expiresAt !== null && now >= source.expiresAt ||
+      now < source.authorizedAt - 1000 || now >= source.authorizedAt + 15000) throw new Error('Grant ended.');
+}
+
 export function modelRequest<T>(
   model: string,
-  open: (env: OutboundEnv, member: Arrival['member']) => T | Promise<T>,
-  rebuild: (credential: T, env: OutboundEnv, member: Arrival['member']) => [Request] | [string, RequestInit],
+  open: (env: OutboundEnv, source: ClaimSource) => T | Promise<T>,
+  rebuild: (credential: T, env: OutboundEnv, source: ClaimSource) => [Request] | [string, RequestInit],
 ): Forward {
-  return { model, async send(env, deps, member) {
-    const opened = open(env, member);
-    const credential = opened instanceof Promise ? await opened : opened;
-    const args = rebuild(credential, env, member);
+  return { model, async send(env, deps, source) {
+    const credential = await open(env, source);
+    const args = rebuild(credential, env, source);
     return args.length === 1 ? deps.fetch(args[0]) : deps.fetch(args[0], args[1]);
   } };
 }
@@ -65,19 +62,11 @@ interface Identified {
 
 export interface OutboundPolicy {
   binding?(turn: Claim['request']['command']['turn']): Pick<EngineGrant, 'claude' | 'catalog'>;
-  payer?: {
-    member(env: object): boolean;
-    operator(env: Pick<OutboundEnv, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED'>): boolean;
-    ready(env: object, selector: string): boolean;
-  };
   path(url: string): string | undefined;
   identify(request: Request): Identified | Outcome | undefined;
-  consent?(env: OutboundEnv, standalone: boolean): Consent;
-  allowsSpend(arrival: Arrival, spend: Arrival, consent: Consent, env: OutboundEnv, hosted: boolean): boolean;
-  rejectsCredential?(error: unknown, consent: Consent): boolean;
   interrupted?(latest: UsageReport | undefined): UsageReport | undefined;
   metadata?(headers: Headers): Metadata;
-  refusal(response: Response, member: boolean, consent: Consent, limits?: Limits): Promise<{
+  refusal(response: Response, limits?: Limits): Promise<{
     fields: RefusalClass; rejected: boolean; exhausted: boolean;
   }>;
   retryAfter?(headers: Headers): string | null;

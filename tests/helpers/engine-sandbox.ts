@@ -1,3 +1,5 @@
+import { transportProof, transportRing } from '../../src/sandbox/native/engine-source-contract.ts';
+import { scopeOf, transport } from '../fixtures/workspace-source.ts';
 import { fixtureLauncher } from '../fixtures/claude-code/launcher.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { MCP_ACCOUNT, MCP_TOOLS } from './test-run-lane.ts';
 import type { Fetcher } from '@cloudflare/workers-types';
-import { joinThinkingBudget } from '../../src/sandbox/native/engine-link-budget.ts';
+
 import { EngineTiming } from '../../src/sandbox/native/engine-timing.ts';
 import { EngineMemory, availableOwner } from '../fixtures/engine-storage.ts';
 import { EngineStore } from '../../src/sandbox/native/engine-store.ts';
@@ -194,8 +196,10 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
         await seen.refuseCatalog(state, placeholder);
         return;
       }
-      const spent = await state.egress({ op: 'spend', placeholder, model,
-        ...(grant()?.turn.engine === 'codex' ? { acceptsCodexOperator: true } : {}) });
+      const live = grant();
+      if (!live?.source) return;
+      const scope = scopeOf(live.source);
+      const spent = await state.egress({ op: 'spend', placeholder, model, seq: live.permittedSeq, ...scope });
       if (!spent.allow) return;
       if (seen.early) seen.events.push('request');
       seen.requested ||= performance.now();
@@ -214,7 +218,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
       };
       if (seen.limit) Object.assign(report, { state: 'unknown', responseId: '',
         refusal: { v: 1, kind: 'plan_limit' }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-      const recorded = await state.egress({ op: 'report', placeholder, report });
+      const recorded = await state.egress({ op: 'report', placeholder, report, ...scope });
       if (!recorded.allow || recorded.seq !== seq) return;
       seen.reports.push(report);
       return report;
@@ -229,14 +233,14 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
       async engineLink(call: EngineLinkCall) {
         const command = call.op === 'exchange' ? call.request.command : undefined;
         if (call.op === 'prepare' && call.probe && seen.early && seen.early !== 'miss') {
-          assert.ok((await state.link({ op: 'prepare', turn: call.turn, engine: call.engine, readyBy: Date.now() + 15_000 })).ok);
+          assert.ok((await state.link({ op: 'prepare', deploymentId: call.deploymentId!, turn: call.turn, engine: call.engine, readyBy: Date.now() + 15_000 })).ok);
         }
         if (call.op === 'claim' && call.attachBy && !call.consumer && seen.early === 'flue') {
           while (!grant()?.consumer && Date.now() < call.attachBy) await new Promise(resolve => setTimeout(resolve, 2));
         }
         if (seen.parkNext && call.op === 'claim') {
           seen.parkNext = false;
-          const parked = await state.link({ op: 'prepare', turn: call.turn, engine: call.turn.engine ?? 'claude-code', readyBy: Date.now() + 15_000 });
+          const parked = await state.link({ op: 'prepare', deploymentId: call.deploymentId!, turn: call.turn, engine: call.turn.engine ?? 'claude-code', readyBy: Date.now() + 15_000 });
           assert.ok(parked.ok);
           assert.equal(grant(), undefined);
           if (call.turn.engine !== 'codex') assert.equal(seen.launches.at(-1)!.report().stdin, undefined);
@@ -258,7 +262,12 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
           await modelRequest(seen.launches.at(-1)!.placeholder, MODEL_ID);
         }
         if (command?.kind === 'result' && command.images) seen.pictureResults++;
-        const result = await state.link('requiresCodexOperator' in call ? joinThinkingBudget(call) : call);
+        // Keep the simulated state-owner clock aligned with the companion during long tools.
+        if (seen.elapsed && 'source' in call && call.source) {
+          const source = { ...call.source, authorizedAt: call.source.authorizedAt + seen.elapsed };
+          call = { ...call, source: { ...source, proof: transportProof(transportRing(transport), source) } };
+        }
+        const result = await state.link(call);
         if (call.op === 'prepare' && seen.oldRelay && result.ok) Reflect.deleteProperty(result, 'history');
         if (call.op === 'claim' && seen.noMedia && result.ok) delete result.media;
         if (call.op === 'release' && result.ok && seen.lose === 'dispatch') {
@@ -280,7 +289,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
         if (call.op === 'claim' && call.replaces && result.ok) {
           const previous = seen.launches.at(-2)!;
           seen.launches.at(-1)!.previousAllowed = (await state.egress({ op: 'check', placeholder: previous.placeholder,
-            ...(call.turn.engine === 'codex' ? { acceptsCodexOperator: true } : {}) })).allow;
+            })).allow;
         }
         if (command?.kind === 'poll' && result.ok && result.report?.state === 'started') seen.onWaiting?.();
         return result;

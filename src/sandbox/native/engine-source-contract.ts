@@ -1,3 +1,4 @@
+import { subscriptionProviders, expiringSubscription } from './engine-spec.ts';
 import * as v from 'valibot';
 import { createHmac } from 'node:crypto';
 import { sha256HexNode } from '../../security/digest.ts';
@@ -11,7 +12,7 @@ const hash = v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/));
 const keyId = 'transport_v1';
 const shape = v.strictObject({
   version: v.literal(1), source: v.literal('workspace-subscription'),
-  installationId: coordinate, workspaceId: coordinate, provider: v.picklist(['anthropic', 'openai']),
+  installationId: coordinate, workspaceId: coordinate, provider: v.picklist(subscriptionProviders),
   ref: coordinate, selectionRevision: id, generation: id, revision: id, bindingDigest: hash,
   expiresAt: v.nullable(time), authorizedAt: time, proof: hash,
   accessEnvelope: v.strictObject({
@@ -32,7 +33,7 @@ export function bindingDigest(s: Identity) {
 }
 
 export const claimSource = v.pipe(shape, v.check(s => s.ref === 'workspace_subscription.' + s.provider + '.access' &&
-  (s.provider === 'openai') === (s.expiresAt !== null) && s.generation !== s.revision && bindingDigest(s) === s.bindingDigest));
+  (s.provider === expiringSubscription) === (s.expiresAt !== null) && s.generation !== s.revision && bindingDigest(s) === s.bindingDigest));
 
 export function validSource(value: unknown): value is ClaimSource { return v.is(claimSource, value); }
 

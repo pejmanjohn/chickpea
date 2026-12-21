@@ -1,11 +1,5 @@
 import { PUBLIC_ASSET_PATHS } from '../assets/public-assets.ts';
 
-export const CLAUDE_CONNECTION_PATH = '/admin/api/me/engine-connections/claude';
-export const CHATGPT_CONNECTION_PATH = '/admin/api/me/engine-connections/chatgpt';
-export function isEngineConnection(path: string) {
-  return path === CLAUDE_CONNECTION_PATH || path === CHATGPT_CONNECTION_PATH;
-}
-
 /**
  * Every path Admin, the setup links and the connect pages answer
  * (admin/routes.ts, management/setup-routes.ts, management/connect-routes.ts).

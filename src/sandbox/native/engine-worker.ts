@@ -1,15 +1,14 @@
-import { memberReadiness, companion } from './engine-policies.ts';
-import { companionEnrollment } from '../../config/installation-admission.ts';
+import { verifySource } from './engine-source-contract.ts';
 import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
-import { companionRoutes, decodeEngine } from './engine-spec.ts';
-import { requiresPayer, joinThinkingBudget } from './engine-link-budget.ts';
+import { companionRoutes, decodeEngine, specs } from './engine-spec.ts';
+import { joinThinkingBudget } from './engine-link-budget.ts';
 import { SpareRouter } from './engine-spare.ts';
 import type { Forward, PoolAction, PoolEngine, PoolOwner, Vacancy } from './engine-pool.ts';
 import type { EngineId } from './engine-driver.ts';
-import { engineInstance, engineOwnerCap, engineOwnerId, engineSandboxId, engineUntil } from './engine-config.ts';
-import { EngineState, pageRefused, pageWithheld, type EngineContainer, type EngineDeps } from './engine-container.ts';
+import { engineInstance, engineOwnerCap, engineSandboxId, engineUntil } from './engine-config.ts';
+import { EngineState, pageRefused, type EngineContainer, type EngineDeps } from './engine-container.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineTurnRef, EngineRpc, OwnerRpc } from './engine-contract.ts';
 import { engineModelOutbound } from './engine-outbound.ts';
 import { EngineStore, type EngineStorage } from './engine-store.ts';
@@ -32,15 +31,7 @@ interface CompanionEnv {
   CHICKPEA_ENGINE_UNTIL: string;
   CHICKPEA_NATIVE_ENGINES: string;
   CHICKPEA_TENANCY: string;
-  CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED?: string;
-  NATIVE_ENGINE_CODEX_AUTH?: string;
-  NATIVE_ENGINE_CLAUDE_TOKEN?: string;
-}
-
-function payerConfigured(call: EngineLinkCall, env: CompanionEnv, member: boolean) {
-  if (call.op !== 'claim' && call.op !== 'exchange') return false;
-  const payer = companion[call.request.job.harness as EngineId]?.policy.payer;
-  return !!payer && (member ? payer.member(env) : payer.operator(env));
+  CHICKPEA_ENGINE_TRANSPORT_KEY?: string;
 }
 
 interface EngineContext extends DurableObjectState {
@@ -63,19 +54,11 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;
     if ((env.CHICKPEA_TENANCY === 'installation') !== !!installationId ||
         installationId && !here(ctx.id.name!)) throw new Error('Wrong engine address.');
-    const routes = (engine: EngineId) => {
-      const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
-      if (enrollment) return enrollment.routes;
-      const payer = companion[engine].policy.payer;
-      return !payer || payer.operator(env) || payer.member(env) ? standalone : [];
+    const configured = ({ engine, provider }: { engine: EngineId; provider?: string; owner: string }) => {
+      return provider === specs[engine].provider && standalone.some(route => route.engine === engine);
     };
-    const configured = ({ engine, owner }: { engine: EngineId; owner: string }) => {
-      return routes(engine).some(r => r.engine === engine && engineOwnerId(r.ownerMembershipId, installationId) === owner);
-    };
-    const eligible = (turn: EngineTurnRef) => {
-      const engine = decodeEngine(turn);
-      return routes(engine).some(r => r.engine === engine && r.agentId === turn.agentId && r.ownerMembershipId === turn.ownerMembershipId);
-    };
+    const eligible = (turn: EngineTurnRef) => !!turn.installation &&
+      standalone.some(r => r.engine === decodeEngine(turn) && r.agentId === turn.agentId);
     const deps: EngineDeps = {
       instance: engineInstance(env.CHICKPEA_ENGINE_INSTANCE ??
         (typeof CHICKPEA_ENGINE_INSTANCE === 'undefined' ? undefined : CHICKPEA_ENGINE_INSTANCE)),
@@ -99,25 +82,11 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     if (ctx.container?.running) ctx.blockConcurrencyWhile(() => this.#router?.restore() ?? this.#state.restoreInactivity());
   }
 
-  async codexMemberReady(owner: string, selector: string) {
-    const env = this.env;
-    if (this.#installationId || env.CHICKPEA_TENANCY !== 'standalone' || engineUntil(env.CHICKPEA_ENGINE_UNTIL) <= Date.now() ||
-        !companionRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => companion[route.engine].policy.payer === memberReadiness.codexMemberReady && route.ownerMembershipId === owner)) return false;
-    try { return memberReadiness.codexMemberReady.ready(env, selector); }
-    catch { return false; }
-  }
-
-  engineLink(input: EngineLinkCall, maxThinkingTokens?: number, member?: import('./engine-contract.ts').EngineMember, deploymentId?: string) {
-    let call;
-    try { call = joinThinkingBudget(input, maxThinkingTokens, member, deploymentId); }
-    catch {
-      if (input?.op === 'render') pageRefused('invalid');
-      if (input?.op === 'claim' && !input.occurrenceReport && requiresPayer(input)) pageWithheld('relay');
-      return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
-    }
-    if (requiresPayer(call) && (this.#installationId || this.env.CHICKPEA_TENANCY !== 'standalone' ||
-        !payerConfigured(call, this.env, !!member))) {
-      if (call.op === 'claim' && !call.occurrenceReport) pageWithheld('relay');
+  engineLink(input: EngineLinkCall, maxThinkingTokens?: number) {
+    const call = joinThinkingBudget(input, maxThinkingTokens);
+    if (arguments.length > 2 || !call || 'source' in call &&
+        (this.env.CHICKPEA_TENANCY !== 'standalone' || !verifySource(this.env, call.source))) {
+      if (call?.op === 'render') pageRefused('invalid');
       return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
     }
     return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => {
@@ -127,8 +96,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     });
   }
   async spare(action: PoolAction | Forward | Vacancy) {
-    if (action.op === 'forward' && requiresPayer(action.call) &&
-        !payerConfigured(action.call, this.env, !!action.member)) {
+    if (action.op === 'forward' && ('member' in action || 'deploymentId' in action ||
+        'source' in action.call && (this.env.CHICKPEA_TENANCY !== 'standalone' || !verifySource(this.env, action.call.source)))) {
       return { ok: false, reason: 'no_grant' } as const;
     }
     return this.#router?.spare(action) ?? { ok: false, reason: 'unavailable' } as const;

@@ -1,6 +1,5 @@
 import { AGENT, CREATOR, recipeAgent } from './helpers/agent-recipe-setup.ts';
 import { routeForEnrollment, unusedEngineBinding } from './fixtures/engine-binding.ts';
-import { configureEngineEnrollment } from '../src/config/installation-admission.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -867,24 +866,17 @@ test('the state store refuses preview admission, replay and model access after e
   const request = { ...admission(installation, { agentId: AGENT }), newPracticeId: 'pv_first' };
   assert.equal(testRuns.admit(request, NOON).kind, 'admitted');
   const restore = routeForEnrollment(AGENT, CREATOR);
-  // A deployment that serves many installations takes engine funding only for an enrolled one.
-  const route = { agentId: AGENT, ownerMembershipId: CREATOR, engine: 'claude-code' as const };
+  // Existing hosted rows survive the removal of enrollment, without becoming usable.
   const choice = { kind: 'engine' as const, engine: 'claude-code' as const, modelPin: 'anthropic/claude-sonnet-4-6' };
   assert.deepEqual(await config.changeAgentFunding({
     agentId: AGENT, actorMembershipId: CREATOR, expectedRevision: 1,
     expectedComparison: (await config.getAgentFunding(AGENT, CREATOR)).comparison, choice,
   }), { outcome: 'refused', reason: 'forbidden' });
-  configureEngineEnrollment(id => id === installation.installationId ? { routes: [route] } : undefined);
-  try {
-    assert.equal((await config.changeAgentFunding({
-      agentId: AGENT, actorMembershipId: CREATOR, expectedRevision: 1,
-      expectedComparison: (await config.getAgentFunding(AGENT, CREATOR)).comparison,
-      choice: { kind: 'engine', engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-6' },
-    })).outcome, 'written');
-  } finally {
-    restore();
-    configureEngineEnrollment(undefined);
-  }
+  restore();
+  config.db.run(`INSERT INTO config_agent_funding
+    (agent_id, credential_incarnation, engine_id, model_pin, owner_membership_id, agent_revision, created_at, updated_at)
+    SELECT id, credential_incarnation, ?, ?, creator_membership_id, revision, ?, ? FROM config_agents WHERE id = ?`,
+    choice.engine, choice.modelPin, NOON, NOON, AGENT);
   assert.equal(testRuns.bindModelAccess(request.instanceId, 'submission')?.runtimePlan, undefined);
   assert.equal(testRuns.replay(request, NOON), undefined);
   assert.throws(() => testRuns.admit(request, NOON), /not available/);

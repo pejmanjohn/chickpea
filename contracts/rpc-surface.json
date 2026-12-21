@@ -1358,20 +1358,6 @@
             ]
           }
         },
-        "codexConnection": {
-          "params": [
-            {
-              "name": "request",
-              "type": "#CodexRequest"
-            }
-          ],
-          "returns": {
-            "ref": "#StateRpcResult",
-            "args": [
-              "#CodexResult"
-            ]
-          }
-        },
         "configActivateChickpeaCutover": {
           "params": [
             {
@@ -3019,25 +3005,16 @@
             ]
           }
         },
-        "engineConnection": {
-          "params": [
-            {
-              "name": "request",
-              "type": "#EngineConnectionRequest"
-            }
-          ],
-          "returns": {
-            "ref": "#StateRpcResult",
-            "args": [
-              "#EngineConnectionResult"
-            ]
-          }
-        },
         "engineRejected": {
           "params": [
             {
-              "name": "membershipId",
-              "type": "string"
+              "name": "engine",
+              "type": {
+                "union": [
+                  "\"claude-code\"",
+                  "\"codex\""
+                ]
+              }
             },
             {
               "name": "id",
@@ -3045,9 +3022,48 @@
             }
           ],
           "returns": {
+            "union": [
+              {
+                "object": {
+                  "error": "#StateRpcError",
+                  "ok": "false"
+                }
+              },
+              {
+                "object": {
+                  "ok": "true",
+                  "value": "boolean"
+                }
+              }
+            ]
+          }
+        },
+        "engineScope": {
+          "params": [
+            {
+              "name": "engine",
+              "type": {
+                "union": [
+                  "\"claude-code\"",
+                  "\"codex\""
+                ]
+              }
+            }
+          ],
+          "returns": {
             "ref": "#StateRpcResult",
             "args": [
-              "boolean"
+              {
+                "union": [
+                  "null",
+                  {
+                    "object": {
+                      "connection": "string",
+                      "installation": "string"
+                    }
+                  }
+                ]
+              }
             ]
           }
         },
@@ -3058,95 +3074,78 @@
               "type": "#EngineStart"
             },
             {
-              "name": "scoped",
+              "name": "_scoped",
               "optional": true,
               "type": "true"
             }
           ],
           "returns": {
-            "ref": "#StateRpcResult",
-            "args": [
+            "union": [
               {
-                "union": [
-                  "#EarlyReference",
-                  "null",
-                  {
-                    "object": {
-                      "defer": "true",
-                      "early?": "undefined",
-                      "installationId?": "undefined",
-                      "member?": "undefined"
-                    }
-                  },
-                  {
-                    "object": {
-                      "defer?": "undefined",
-                      "early": "#EarlyReference",
-                      "installationId": "string",
-                      "member?": "undefined"
-                    }
-                  },
-                  {
-                    "object": {
-                      "defer?": "undefined",
-                      "early": "#EarlyReference",
-                      "installationId?": "undefined",
-                      "member": {
-                        "union": [
-                          {
+                "object": {
+                  "error": "#StateRpcError",
+                  "ok": "false"
+                }
+              },
+              {
+                "object": {
+                  "ok": "true",
+                  "value": {
+                    "union": [
+                      "#EarlyReference",
+                      "null",
+                      {
+                        "object": {
+                          "defer": "true",
+                          "early?": "undefined",
+                          "source?": "undefined"
+                        }
+                      },
+                      {
+                        "object": {
+                          "defer?": "undefined",
+                          "early": "#EarlyReference",
+                          "source": {
                             "object": {
-                              "authorizedAt": "number",
-                              "contextId": "string",
-                              "envelope": {
+                              "accessEnvelope": {
                                 "object": {
                                   "algorithm": "\"AES-GCM-256\"",
                                   "ciphertext": "string",
-                                  "keyId": "string",
+                                  "keyId": "\"transport_v1\"",
                                   "nonce": "string",
                                   "version": "1"
                                 }
                               },
-                              "expectedRevision?": "string",
-                              "expiresAt": "number",
-                              "revision": "string",
-                              "scope": {
-                                "object": {
-                                  "engine": "\"codex\"",
-                                  "installationId": "string",
-                                  "membershipId": "string"
-                                }
-                              }
-                            }
-                          },
-                          {
-                            "object": {
                               "authorizedAt": "number",
-                              "contextId": "string",
-                              "envelope": {
-                                "object": {
-                                  "algorithm": "\"AES-GCM-256\"",
-                                  "ciphertext": "string",
-                                  "keyId": "string",
-                                  "nonce": "string",
-                                  "version": "1"
-                                }
+                              "bindingDigest": "string",
+                              "expiresAt": {
+                                "union": [
+                                  "null",
+                                  "number"
+                                ]
                               },
-                              "expectedRevision?": "string",
+                              "generation": "string",
+                              "installationId": "string",
+                              "proof": "string",
+                              "provider": {
+                                "union": [
+                                  "\"anthropic\"",
+                                  "\"openai\""
+                                ]
+                              },
+                              "ref": "string",
                               "revision": "string",
-                              "scope": {
-                                "object": {
-                                  "engine": "\"claude-code\"",
-                                  "installationId": "string",
-                                  "membershipId": "string"
-                                }
-                              }
+                              "selectionRevision": "string",
+                              "source": "\"workspace-subscription\"",
+                              "version": "1",
+                              "workspaceId": "string"
                             }
                           }
-                        ]
+                        }
                       }
-                    }
+                    ]
                   }
-                ]
+                }
               }
             ]
           }
@@ -3162,15 +3161,6 @@
             "ref": "#StateRpcResult",
             "args": [
               "null"
-            ]
-          }
-        },
-        "hasCodexConnections": {
-          "params": [],
-          "returns": {
-            "ref": "#StateRpcResult",
-            "args": [
-              "boolean"
             ]
           }
         },
@@ -8136,217 +8126,6 @@
         }
       }
     },
-    "CodexActive": {
-      "object": {
-        "expiresAt": "number",
-        "generation": "string",
-        "revision": "string"
-      }
-    },
-    "CodexActor": {
-      "object": {
-        "membershipId": "string",
-        "organizationId": "string",
-        "userId": "string"
-      }
-    },
-    "CodexChecked": {
-      "object": {
-        "attempt": "string",
-        "baseG": {
-          "union": [
-            "null",
-            "string"
-          ]
-        },
-        "deadline": "number",
-        "installationId": "string",
-        "proof": "string"
-      }
-    },
-    "CodexRequest": {
-      "union": [
-        {
-          "object": {
-            "access": "#SlackSecretEnvelope",
-            "active": "#CodexActive",
-            "actor": "#CodexActor",
-            "checked": "#CodexChecked",
-            "kind": "\"commit\"",
-            "refresh": "#SlackSecretEnvelope"
-          }
-        },
-        {
-          "object": {
-            "actor": "#CodexActor",
-            "attempt": "string",
-            "expectedVersion": "string",
-            "kind": "\"inspect\""
-          }
-        },
-        {
-          "object": {
-            "actor": "#CodexActor",
-            "checked": "#CodexChecked",
-            "kind": {
-              "union": [
-                "\"cancel\"",
-                "\"poll\""
-              ]
-            }
-          }
-        },
-        {
-          "object": {
-            "actor": "#CodexActor",
-            "checked": "#CodexChecked",
-            "kind": {
-              "union": [
-                "\"exchange\"",
-                "\"wait\""
-              ]
-            },
-            "nextPollAt": "number"
-          }
-        },
-        {
-          "object": {
-            "actor": "#CodexActor",
-            "envelope": "#SlackSecretEnvelope",
-            "interval": "number",
-            "kind": "\"publish\"",
-            "reservation": "#CodexReservation",
-            "revision": "string"
-          }
-        },
-        {
-          "object": {
-            "actor": "#CodexActor",
-            "expectedVersion": "string",
-            "kind": "\"disconnect\""
-          }
-        },
-        {
-          "object": {
-            "actor": "#CodexActor",
-            "expectedVersion": {
-              "union": [
-                "null",
-                "string"
-              ]
-            },
-            "kind": "\"start\""
-          }
-        },
-        {
-          "object": {
-            "actor": "#CodexActor",
-            "kind": "\"abandon\"",
-            "reservation": "#CodexReservation"
-          }
-        },
-        {
-          "object": {
-            "actor": "#CodexActor",
-            "kind": "\"status\""
-          }
-        }
-      ]
-    },
-    "CodexReservation": {
-      "object": {
-        "attempt": "string",
-        "baseG": {
-          "union": [
-            "null",
-            "string"
-          ]
-        },
-        "deadline": "number",
-        "installationId": "string"
-      }
-    },
-    "CodexResult": {
-      "union": [
-        {
-          "object": {
-            "checked": "#CodexChecked",
-            "interval": "number",
-            "row": "#EncryptedCredentialRevision"
-          }
-        },
-        {
-          "object": {
-            "error": {
-              "union": [
-                "\"authorization_expired\"",
-                "\"conflict\"",
-                "\"forbidden\"",
-                "\"unavailable\""
-              ]
-            }
-          }
-        },
-        {
-          "object": {
-            "exchange": "true"
-          }
-        },
-        {
-          "object": {
-            "expiresAt": "number",
-            "nextPollAt": "number",
-            "waiting": "#CodexStatus"
-          }
-        },
-        {
-          "object": {
-            "nextPollAt": "number",
-            "proceed": "true"
-          }
-        },
-        {
-          "object": {
-            "reservation": "#CodexReservation"
-          }
-        },
-        {
-          "object": {
-            "status": "#CodexStatus"
-          }
-        }
-      ]
-    },
-    "CodexStatus": {
-      "union": [
-        {
-          "object": {
-            "createdAt": "number",
-            "pending": "boolean",
-            "state": "\"connected\"",
-            "updatedAt": "number",
-            "version": {
-              "union": [
-                "null",
-                "string"
-              ]
-            }
-          }
-        },
-        {
-          "object": {
-            "pending": "boolean",
-            "state": "\"disconnected\"",
-            "version": {
-              "union": [
-                "null",
-                "string"
-              ]
-            }
-          }
-        }
-      ]
-    },
     "CodingWorkerBinding": {
       "union": [
         "#CodingWorkerBindingV1",
@@ -10008,73 +9787,49 @@
         "\"turn_ended\"",
         {
           "object": {
-            "decision": "#ScopedEngineDecision",
+            "decision": "#EngineDecision",
             "kind": "\"occurrence\"",
             "v": "1"
           }
         },
         {
           "object": {
-            "installationId": "string",
-            "kind": "\"installation\"",
-            "member?": "undefined"
-          }
-        },
-        {
-          "object": {
-            "kind": "\"member\"",
-            "member": {
-              "union": [
-                {
+            "kind": "\"workspace\"",
+            "source": {
+              "object": {
+                "accessEnvelope": {
                   "object": {
-                    "authorizedAt": "number",
-                    "contextId": "string",
-                    "envelope": {
-                      "object": {
-                        "algorithm": "\"AES-GCM-256\"",
-                        "ciphertext": "string",
-                        "keyId": "string",
-                        "nonce": "string",
-                        "version": "1"
-                      }
-                    },
-                    "expectedRevision?": "string",
-                    "expiresAt": "number",
-                    "revision": "string",
-                    "scope": {
-                      "object": {
-                        "engine": "\"codex\"",
-                        "installationId": "string",
-                        "membershipId": "string"
-                      }
-                    }
+                    "algorithm": "\"AES-GCM-256\"",
+                    "ciphertext": "string",
+                    "keyId": "\"transport_v1\"",
+                    "nonce": "string",
+                    "version": "1"
                   }
                 },
-                {
-                  "object": {
-                    "authorizedAt": "number",
-                    "contextId": "string",
-                    "envelope": {
-                      "object": {
-                        "algorithm": "\"AES-GCM-256\"",
-                        "ciphertext": "string",
-                        "keyId": "string",
-                        "nonce": "string",
-                        "version": "1"
-                      }
-                    },
-                    "expectedRevision?": "string",
-                    "revision": "string",
-                    "scope": {
-                      "object": {
-                        "engine": "\"claude-code\"",
-                        "installationId": "string",
-                        "membershipId": "string"
-                      }
-                    }
-                  }
-                }
-              ]
+                "authorizedAt": "number",
+                "bindingDigest": "string",
+                "expiresAt": {
+                  "union": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "generation": "string",
+                "installationId": "string",
+                "proof": "string",
+                "provider": {
+                  "union": [
+                    "\"anthropic\"",
+                    "\"openai\""
+                  ]
+                },
+                "ref": "string",
+                "revision": "string",
+                "selectionRevision": "string",
+                "source": "\"workspace-subscription\"",
+                "version": "1",
+                "workspaceId": "string"
+              }
             }
           }
         }
@@ -10093,106 +9848,55 @@
         "workspaceId": "string"
       }
     },
-    "EngineConnectionActor": {
-      "object": {
-        "membershipId": "string",
-        "organizationId": "string",
-        "userId": "string"
-      }
-    },
-    "EngineConnectionPreparation": {
-      "object": {
-        "expectedRevision": {
-          "union": [
-            "null",
-            "string"
-          ]
-        },
-        "installationId": "string"
-      }
-    },
-    "EngineConnectionRequest": {
+    "EngineDecision": {
       "union": [
+        "\"agent_changed\"",
+        "\"allowed\"",
+        "\"member_inactive\"",
+        "\"not_owner\"",
+        "\"not_staged\"",
+        "\"route_changed\"",
+        "\"stopped\"",
+        "\"turn_ended\"",
         {
           "object": {
-            "actor": "#EngineConnectionActor",
-            "expectedVersion": "string",
-            "kind": "\"disconnect\""
-          }
-        },
-        {
-          "object": {
-            "actor": "#EngineConnectionActor",
-            "expectedVersion": {
-              "union": [
-                "null",
-                "string"
-              ]
-            },
-            "kind": "\"prepare\""
-          }
-        },
-        {
-          "object": {
-            "actor": "#EngineConnectionActor",
-            "expectedVersion": {
-              "union": [
-                "null",
-                "string"
-              ]
-            },
-            "kind": "\"save\"",
-            "prepared": "#EngineConnectionPreparation",
-            "sealed": "#SealedEngineCredential"
-          }
-        },
-        {
-          "object": {
-            "actor": "#EngineConnectionActor",
-            "kind": "\"status\""
-          }
-        }
-      ]
-    },
-    "EngineConnectionResult": {
-      "union": [
-        {
-          "object": {
-            "error": {
-              "union": [
-                "\"conflict\"",
-                "\"forbidden\"",
-                "\"unavailable\""
-              ]
+            "kind": "\"workspace\"",
+            "source": {
+              "object": {
+                "accessEnvelope": {
+                  "object": {
+                    "algorithm": "\"AES-GCM-256\"",
+                    "ciphertext": "string",
+                    "keyId": "\"transport_v1\"",
+                    "nonce": "string",
+                    "version": "1"
+                  }
+                },
+                "authorizedAt": "number",
+                "bindingDigest": "string",
+                "expiresAt": {
+                  "union": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "generation": "string",
+                "installationId": "string",
+                "proof": "string",
+                "provider": {
+                  "union": [
+                    "\"anthropic\"",
+                    "\"openai\""
+                  ]
+                },
+                "ref": "string",
+                "revision": "string",
+                "selectionRevision": "string",
+                "source": "\"workspace-subscription\"",
+                "version": "1",
+                "workspaceId": "string"
+              }
             }
-          }
-        },
-        {
-          "object": {
-            "prepared": "#EngineConnectionPreparation"
-          }
-        },
-        {
-          "object": {
-            "status": "#EngineConnectionStatus"
-          }
-        }
-      ]
-    },
-    "EngineConnectionStatus": {
-      "union": [
-        {
-          "object": {
-            "createdAt": "number",
-            "state": "\"connected\"",
-            "updatedAt": "number",
-            "version": "string"
-          }
-        },
-        {
-          "object": {
-            "state": "\"disconnected\"",
-            "version": "null"
           }
         }
       ]
@@ -22180,90 +21884,6 @@
         "slackUserId": "string",
         "threadTs": "string",
         "workspaceId": "string"
-      }
-    },
-    "ScopedEngineDecision": {
-      "union": [
-        "\"agent_changed\"",
-        "\"allowed\"",
-        "\"member_inactive\"",
-        "\"not_owner\"",
-        "\"not_staged\"",
-        "\"route_changed\"",
-        "\"stopped\"",
-        "\"turn_ended\"",
-        {
-          "object": {
-            "installationId": "string",
-            "kind": "\"installation\"",
-            "member?": "undefined"
-          }
-        },
-        {
-          "object": {
-            "kind": "\"member\"",
-            "member": {
-              "union": [
-                {
-                  "object": {
-                    "authorizedAt": "number",
-                    "contextId": "string",
-                    "envelope": {
-                      "object": {
-                        "algorithm": "\"AES-GCM-256\"",
-                        "ciphertext": "string",
-                        "keyId": "string",
-                        "nonce": "string",
-                        "version": "1"
-                      }
-                    },
-                    "expectedRevision?": "string",
-                    "expiresAt": "number",
-                    "revision": "string",
-                    "scope": {
-                      "object": {
-                        "engine": "\"codex\"",
-                        "installationId": "string",
-                        "membershipId": "string"
-                      }
-                    }
-                  }
-                },
-                {
-                  "object": {
-                    "authorizedAt": "number",
-                    "contextId": "string",
-                    "envelope": {
-                      "object": {
-                        "algorithm": "\"AES-GCM-256\"",
-                        "ciphertext": "string",
-                        "keyId": "string",
-                        "nonce": "string",
-                        "version": "1"
-                      }
-                    },
-                    "expectedRevision?": "string",
-                    "revision": "string",
-                    "scope": {
-                      "object": {
-                        "engine": "\"claude-code\"",
-                        "installationId": "string",
-                        "membershipId": "string"
-                      }
-                    }
-                  }
-                }
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "SealedEngineCredential": {
-      "object": {
-        "contextId": "string",
-        "envelope": "#SlackSecretEnvelope",
-        "revision": "string"
       }
     },
     "SemanticActivityPhase": {

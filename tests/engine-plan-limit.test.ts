@@ -1,3 +1,4 @@
+import { claudeSource, codexSource, transport } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -21,13 +22,14 @@ function occurrence(t: TestContext, engine: 'codex' | 'claude-code' = 'claude-co
   f.container.state.holdTools = true;
   const target = {
     occurrenceId: occurrenceId('run_test'), instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
-    agentId: turn.agentId, runsAsMembershipId: turn.ownerMembershipId, engine,
+    agentId: turn.agentId, runsAsMembershipId: 'member_owner', engine,
     model: engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6',
     firstJobId: randomUUID(), expiresAt: f.clock.now + 600_000,
   };
   const sandbox = { engineLink: f.link };
   const onPlanLimit = t.mock.fn(async () => {});
   const host = occurrenceHost(undefined, target, { sandbox, onPlanLimit });
+  host.authorizeSource(engine === 'codex' ? codexSource : claudeSource);
   const session = host.open();
   const start = async () => {
     await session.exchange({ job: session.job, command });
@@ -77,8 +79,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
         headers: { ...codex ? headers : messages.headers, authorization: 'Bearer ' + placeholder },
       });
       const response = await send(request, {
-        ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
-        CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+        ENGINE: { idFromString: String, get: () => ({ engineEgress: f.rawEgress }) },
+        ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
         NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture', NATIVE_ENGINE_CODEX_AUTH: '{"accessToken":"fixture","accountId":"test"}',
       }, { containerId: 'a'.repeat(64), engine });
       assert.equal(response.status, status);
@@ -145,10 +147,12 @@ test('an occurrence needs a versioned claim in both directions before permit one
   assert.equal((await f.link(call)).ok, false);
   assert.equal(f.container.launches.length, 0);
   const sent: EngineLinkCall[] = [];
-  const old = occurrenceHost(undefined, f.target, { sandbox: { async engineLink(call) {
+  const peer = occurrenceHost(undefined, f.target, { sandbox: { async engineLink(call) {
     sent.push(call);
-    return { ok: true, spent: 0 };
-  } } }).open();
+    return { ok: true, spent: 0, sourceVersion: 1, bindingDigest: claudeSource.bindingDigest };
+  } } });
+  peer.authorizeSource!(claudeSource);
+  const old = peer.open();
   await assert.rejects(old.exchange({ job: old.job, command }));
   assert.equal(sent.length, 1);
   assert.ok(sent[0]?.op === 'claim' && sent[0].occurrenceReport === 1);

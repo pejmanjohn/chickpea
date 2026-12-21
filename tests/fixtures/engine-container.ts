@@ -1,3 +1,6 @@
+import { claudeSource, codexSource, scopeOf, transport } from './workspace-source.ts';
+import { sourceGeneration, transportProof, transportRing, type ClaimSource } from '../../src/sandbox/native/engine-source-contract.ts';
+import { decodeEngine } from '../../src/sandbox/native/engine-spec.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { TestContext } from 'node:test';
@@ -11,9 +14,32 @@ import { engineDaemon, type DaemonOptions, type DaemonInput, type DaemonOutput }
 import { ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type EngineLaunch } from '../../src/sandbox/native/daemon-protocol.ts';
 import { readProgress } from '../../src/sandbox/native/practice-worker.ts';
 
+export const creator = 'member_owner';
+export function scopedCall(call: EngineLinkCall, now = Date.now(), selected?: ClaimSource): EngineLinkCall {
+  const engine = 'turn' in call ? decodeEngine(call.turn) : call.op === 'exchange' ? call.request.job.harness : call.job.harness;
+  const base = selected ?? (engine === 'codex' ? codexSource : claudeSource);
+  const updated = { ...base, authorizedAt: now };
+  const source = { ...updated, proof: transportProof(transportRing(transport), updated) };
+  const fence = { installation: source.installationId, connection: sourceGeneration(source) };
+  const scoped = { deploymentId: source.installationId, ...call };
+  if ('turn' in scoped) scoped.turn = { ...fence, ...scoped.turn };
+  if (scoped.op === 'claim') scoped.source ??= source;
+  if (scoped.op === 'exchange') {
+    if (scoped.request.command.kind === 'permit') {
+      scoped.source ??= source;
+      scoped.expectedRevision ??= base.revision;
+    }
+    if (scoped.release) scoped.release = { ...scoped.release, turn: { ...fence, ...scoped.release.turn } };
+  }
+  return scoped;
+}
+type TestEgress<T = EngineEgressCall> = T extends EngineEgressCall
+  ? Omit<T, 'deploymentId' | 'bindingDigest' | 'seal' | 'seq'> & { seq?: number; deploymentId?: string; bindingDigest?: string; seal?: string }
+  : never;
+
 export function jobFor(expiresAt = Date.now() + 300_000) {
   return {
-    hostId: String(engineSandboxId(turn.turnJobId)), harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6', fundingId: turn.ownerMembershipId,
+    hostId: String(engineSandboxId(turn.turnJobId)), harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6', fundingId: 'anthropic/',
     instanceId: 'instance', submissionId: String(randomUUID()), generation: 1, expiresAt,
   };
 }
@@ -21,7 +47,7 @@ export type Job = ReturnType<typeof jobFor>;
 
 export const turn = {
   turnJobId: 'turnjob_1', instanceId: 'instance', flueSubmissionId: 'flue_1', agentId: 'agent_a',
-  ownerMembershipId: 'member_owner', apiModel: 'claude-sonnet-4-6',
+  apiModel: 'claude-sonnet-4-6',
 };
 export const startCommand = {
   kind: 'start' as const,
@@ -148,8 +174,27 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
   const restart = () => { engine = new EngineState(deps); };
   t.after(() => container.stopSessions());
 
-  const link = (call: EngineLinkCall) => engine.link(call);
-  const egress = (call: EngineEgressCall) => engine.egress(call);
+  const sources = new Map<string, ClaimSource>();
+  const rawEgress = (call: EngineEgressCall) => engine.egress(call);
+  function link(call: EngineLinkCall) {
+    const ref = 'turn' in call ? call.turn.installation : call.deploymentId ??
+      (storage.value && (storage.value as EngineRecord).slot ? grant()?.deploymentId : undefined);
+    const source = ref && sources.get(ref);
+    return engine.link(scopedCall(call, clock.now, source || undefined));
+  }
+  async function egress(call: TestEgress) {
+    const current = storage.value ? grant() : undefined;
+    const source = current?.source ?? (current?.catalog ? codexSource : claudeSource);
+    const request = call.op === 'check' ? call : { ...scopeOf(source),
+      ...(call.op === 'report' ? {} : { seq: current?.permittedSeq ?? 1 }), ...call };
+    const result = await engine.egress(request as EngineEgressCall);
+    if (!result.allow || !result.seq) return result;
+    const { deploymentId, bindingDigest, seal, source: returned, ...rest } = result;
+    assert.deepEqual({ deploymentId, bindingDigest, seal }, scopeOf(source));
+    if (call.op === 'spend' || call.op === 'models') assert.deepEqual(returned, source);
+    else assert.equal(returned, undefined);
+    return rest;
+  }
   async function progress(job: Job, command: Extract<EngineLinkCall, { op: 'exchange' }>['request']['command']) {
     const result = await link({ op: 'exchange', request: { job, command } });
     assert.equal(result.ok, true, JSON.stringify(result));
@@ -178,5 +223,5 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
     const slot = (storage.value as EngineRecord).slot;
     return 'grant' in slot ? slot.grant : undefined;
   };
-  return { storage, deps, restart, container, clock, alarm: () => storage.fire(() => engine.alarm()), link, claimAndPermit, egress, progress, started, replaced, grant };
+  return { storage, sources, rawEgress, deps, restart, container, clock, alarm: () => storage.fire(() => engine.alarm()), link, claimAndPermit, egress, progress, started, replaced, grant };
 }

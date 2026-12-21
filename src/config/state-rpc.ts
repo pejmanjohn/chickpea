@@ -1,6 +1,4 @@
 import type { ConnectionRequest, ConnectionResult } from './workspace-connection.ts';
-import type { CodexRequest, CodexResult } from './codex-connection.ts';
-import type { EngineConnectionRequest, EngineConnectionResult } from './engine-credential.ts';
 import type { AgentEditor } from './store.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
 import type { EngineAuthorityReply, EngineAuthorityRequest, OccurrenceAuthority } from './engine-authority.ts';
@@ -671,8 +669,9 @@ export interface TagStateRpc {
     id: string,
     settlement: FlueSettlementCheckpointV1,
   ): Promise<StateRpcResult<FlueSettlementCheckpointV1>>;
-  engineStart(request: import('./engine-authority.ts').EngineStart, scoped?: true): Promise<StateRpcResult<ReturnType<typeof import('./engine-source.ts').authorizeEarlySource>>>;
-  engineRejected(membershipId: string, id: string): Promise<StateRpcResult<boolean>>;
+  engineStart(request: import('./engine-authority.ts').EngineStart, scoped?: true): Promise<StateRpcResult<Awaited<ReturnType<typeof import('./engine-source.ts').authorizeEarlySource>>>>;
+  engineScope(engine: import('../sandbox/native/engine-spec.ts').EngineId): Promise<StateRpcResult<{ installation: string; connection: string } | null>>;
+  engineRejected(engine: import('../sandbox/native/engine-spec.ts').EngineId, id: string): Promise<StateRpcResult<boolean>>;
   engineAuthority(request: EngineAuthorityRequest | OccurrenceAuthority, scoped?: true): Promise<StateRpcResult<EngineAuthorityReply>>;
   slackFlueObservationMatch(
     instanceId: string,
@@ -765,8 +764,6 @@ export interface TagStateRpc {
     values: readonly string[],
   ): Promise<StateRpcResult<string[]>>;
   workspaceConnection(request: ConnectionRequest): Promise<StateRpcResult<ConnectionResult>>;
-  codexConnection(request: CodexRequest): Promise<StateRpcResult<CodexResult>>;
-  engineConnection(request: EngineConnectionRequest): Promise<StateRpcResult<EngineConnectionResult>>;
   encryptedCredentialGet(
     key: string,
   ): Promise<StateRpcResult<EncryptedCredentialRevision | null>>;
@@ -780,7 +777,6 @@ export interface TagStateRpc {
   /** Settings and encrypted revisions, fenced and written in one transaction. */
   encryptedCredentialPatch(patch: CredentialSettingsPatch): Promise<StateRpcResult<boolean>>;
   /** Encrypted revisions per class and key ID; no value is read. */
-  hasCodexConnections(): Promise<StateRpcResult<boolean>>;
   encryptedCredentialCensus(): Promise<StateRpcResult<EncryptedCredentialCensusRow[]>>;
   /** The revisions whose key starts with `prefix`, compared literally. */
   encryptedCredentialList(prefix: string): Promise<StateRpcResult<EncryptedCredentialRevision[]>>;

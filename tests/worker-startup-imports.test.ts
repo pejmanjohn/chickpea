@@ -232,15 +232,15 @@ test('the main Worker cannot load the companion grant or provider token swap, ev
     'engine-policies', 'claude-outbound', 'codex-policy']) {
     assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
   }
-  assert.equal(graph.get('src/config/engine-credential-outbound.ts'), undefined);
+  assert.equal(graph.get('src/config/engine-transport-outbound.ts'), undefined);
 });
 
 test('the container daemon cannot load the grant, a vendor policy or the code that opens a credential', () => {
   const graph = reachable(['src/sandbox/native/daemon.ts'], true);
-  for (const module of ['engine-policies', 'claude-outbound', 'codex-policy', 'codex-member', 'engine-grant', 'engine-outbound']) {
+  for (const module of ['engine-policies', 'claude-outbound', 'codex-policy', 'engine-grant', 'engine-outbound']) {
     assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
   }
-  assert.equal(graph.get('src/config/engine-credential-outbound.ts'), undefined);
+  assert.equal(graph.get('src/config/engine-transport-outbound.ts'), undefined);
 });
 
 test('transport opening is companion-only and resealing is state-owner-only', () => {

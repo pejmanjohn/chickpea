@@ -1,3 +1,5 @@
+import { scopeOf, codexSource, transport, accessToken } from './fixtures/workspace-source.ts';
+const scope = scopeOf(codexSource);
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -224,7 +226,7 @@ test('matches only the pinned wire projection of mounted Slack schemas', async (
 test('Codex egress logs only fixed endpoint labels, with no data from unknown requests', async t => {
   const logs = t.mock.method(console, 'log', () => {});
   const env = {
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('startup requested a credential'); },
     ENGINE: { idFromString: (id: string) => id, get: () => ({
       async engineEgress({ op }: { op: string }) {
@@ -254,10 +256,10 @@ test('Codex egress logs only fixed endpoint labels, with no data from unknown re
 test('Codex refusals log the safe code and parameter independently, never provider prose or identifiers', async t => {
   const logs = t.mock.method(console, 'log', () => {});
   const env = {
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-    NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' }),
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    ...transport,
     ENGINE: { idFromString: String, get: () => ({
-      async engineEgress() { return { allow: true, codexOperator: true, seq: 1, binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) } }; },
+      async engineEgress({ op }: { op: string }) { return { allow: true, ...scope, ...(op === 'spend' && { source: codexSource }), seq: 1, binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) } }; },
     }) },
   };
   const code = 'invalid_function_parameters';
@@ -322,19 +324,20 @@ test('only a verified Codex launch can read model metadata, without spending or 
   let reads = 0;
   let active = false;
   const env = {
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-    get NATIVE_ENGINE_CODEX_AUTH() {
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('deployment credential read'); },
+    get CHICKPEA_ENGINE_TRANSPORT_KEY() {
       reads++;
-      return JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' });
+      return transport.CHICKPEA_ENGINE_TRANSPORT_KEY;
     },
     ENGINE: { idFromString: String, get: () => ({
       async engineEgress(call: unknown) {
         if ((call as { op: string }).op === 'models') {
-          assert.deepEqual(call, { op: 'models', seq: 1, placeholder, acceptsCodexOperator: true });
-          return { allow: true, codexOperator: true, seq: 1 };
+          assert.deepEqual(call, { op: 'models', seq: 1, placeholder, ...scope });
+          return { allow: true, ...scope, source: codexSource, listEpoch: crypto.randomUUID(), seq: 1 };
         }
-        assert.deepEqual(call, { op: 'check', placeholder, acceptsCodexOperator: true });
-        return active ? { allow: true, codexOperator: true, seq: 1, binding: { model, effort: 'low', digest: catalogDigest(binding.tools) } }
+        assert.deepEqual(call, { op: 'check', placeholder });
+        return active ? { allow: true, ...scope, seq: 1, binding: { model, effort: 'low', digest: catalogDigest(binding.tools) } }
           : { allow: true, seq: 0 };
       },
     }) },
@@ -349,7 +352,7 @@ test('only a verified Codex launch can read model metadata, without spending or 
     assert.equal(request.body, null);
     assert.equal(request.redirect, 'manual');
     assert.deepEqual(Object.fromEntries(request.headers), {
-      accept: 'application/json', authorization: 'Bearer fixture-token', 'chatgpt-account-id': 'fixture-account',
+      accept: 'application/json', authorization: 'Bearer ' + accessToken, 'chatgpt-account-id': 'fixture-account',
       originator: 'chickpea', 'user-agent': headers['user-agent'],
     });
     return reply;
@@ -373,7 +376,7 @@ test('only a verified Codex launch can read model metadata, without spending or 
   assert.deepEqual(JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0])).models, models.map(m => m.slug));
   for (reply of [
     Response.redirect('https://example.invalid/private'), Response.json({ models }, { status: 401 }),
-    Response.json({ models: [{ slug: 'gpt-6.1-terra', description: 'fixture-token' }] }),
+    Response.json({ models: [{ slug: 'gpt-6.1-terra', description: accessToken }] }),
     Response.json({ models: [{ slug: 'gpt-6.1-terra', description: 'fixture-account' }] }),
     Response.json({ models: [{ slug: 'private@example.invalid' }] }), new Response('private'),
     new Response('x'.repeat(2 * 1024 * 1024 + 1)),
@@ -559,7 +562,7 @@ test('Codex names local refusals on the outbound invocation before any daemon re
   const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: turn };
   let spent = 0;
   const env = {
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('refusal read a credential'); },
     ENGINE: { idFromString: String, get: () => ({
       async engineEgress({ op }: { op: string }) {
@@ -593,7 +596,7 @@ test('a legacy or stripped Codex grant reply cannot trigger an operator read', a
       get NATIVE_ENGINE_CODEX_AUTH() { reads++; return undefined; },
       ENGINE: { idFromString: String, get: () => ({
         async engineEgress({ op }: { op: string }) {
-          return { allow: true, seq: 1, ...(op === stripped ? invalid : { codexOperator: true }),
+          return { allow: true, seq: 1, ...(op === stripped ? invalid : { ...scope, ...(op === 'spend' && { source: codexSource }) }),
             binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) } };
         },
       }) },

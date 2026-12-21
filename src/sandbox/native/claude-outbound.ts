@@ -1,9 +1,7 @@
-import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
-import { CLAUDE_CREDENTIAL_PREFIX, engineKeyring } from '../../config/engine-credential.ts';
-import { openEngineCredentialForOutboundOnly } from '../../config/engine-credential-outbound.ts';
+import { openTransport } from '../../config/engine-transport-outbound.ts';
 import type { EngineReport } from './engine-contract.ts';
 import { validPlaceholder } from './engine-spec.ts';
-import { isRecord, localReply, modelRequest, readCapped, refusalClass, type Arrival, type OutboundPolicy, type Outcome, type UsageReport } from './engine-policy.ts';
+import { isRecord, checkWindow, localReply, modelRequest, readCapped, refusalClass, type Arrival, type OutboundPolicy, type Outcome, type UsageReport } from './engine-policy.ts';
 import { ENGINE_IMAGE_TYPES, ENGINE_MAX_OUTPUT_TOKENS, MAX_ENGINE_MESSAGES_BYTES } from './practice-worker.ts';
 
 const MODEL_HOST = 'api.anthropic.com';
@@ -387,14 +385,10 @@ export const messagesPolicy: OutboundPolicy = {
       if (!bytes) return refused('body_size');
       const checked = checkedMessagesBody(bytes, arrival.claude);
       if (typeof checked === 'string') return refused(checked);
-      return modelRequest<{ revealPlaintextForAuthorizationHeader(): string | undefined }>(checked.model, (env, member) => {
-        if (member && 'expiresAt' in member) throw new Error('Invalid credential.');
-        return member ? openEngineCredentialForOutboundOnly(engineKeyring(loadWorkerCredentialKeyring(env), env),
-          member.scope, { ...member, key: CLAUDE_CREDENTIAL_PREFIX + member.scope.membershipId })
-          : { revealPlaintextForAuthorizationHeader: () => env.NATIVE_ENGINE_CLAUDE_TOKEN };
-      }, credential => {
-        const token = credential.revealPlaintextForAuthorizationHeader();
-        if (typeof token !== 'string' || !token.trim()) throw new Error('Missing credential.');
+      return modelRequest(checked.model, openTransport, (credential, env, source) => {
+        const token = 'token' in credential && credential.token;
+        checkWindow(env, request.signal, source);
+        if (!token) throw new Error('Missing credential.');
         headers.set('authorization', `Bearer ${token}`);
         return [beta ? MESSAGES_URL + BETA_QUERY : MESSAGES_URL, {
           method: 'POST', headers, body: checked.body, redirect: 'manual', signal: request.signal,
@@ -402,17 +396,13 @@ export const messagesPolicy: OutboundPolicy = {
       });
     } };
   },
-  allowsSpend(arrival, spend, _consent, _env, hosted) {
-    return !hosted || (spend.member?.scope.installationId === arrival.installationId &&
-      spend.member?.scope.membershipId === arrival.ownerMembershipId);
-  },
   metadata(headers) {
     const requestId = /^[\w-]{1,64}$/.exec(headers.get('request-id') ?? '')?.[0];
     const limits = countedAs(headers);
     return { ...(requestId ? { requestId } : {}), ...(limits ? { limits } : {}) };
   },
-  async refusal({ body, status }, member, _consent, limits) {
-    const fields = await refusalClass(body, status === 401 && member, ({ message }) => {
+  async refusal({ body, status }, limits) {
+    const fields = await refusalClass(body, status === 401, ({ message }) => {
       const planRefusal = typeof message === 'string' ? PLAN_REFUSALS.find(([, text]) => text.test(message))?.[0] : undefined;
       return planRefusal ? { planRefusal } : {};
     });

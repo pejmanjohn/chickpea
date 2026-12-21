@@ -1,3 +1,4 @@
+import { CLAUDE_BINARY } from '../src/sandbox/native/engine-spec.ts';
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import type { Stats } from 'node:fs';
@@ -61,7 +62,7 @@ test('an unreadable executable during the uid transition does not reject a subse
       throw Object.assign(new Error('stat failed'), { status: 1 });
     }
     return 'same';
-  }, path => path.endsWith('/stat') ? '11 (exec) ' + '0 '.repeat(19) + '2' : status.join('\n'));
+  }, path => path.endsWith('/stat') ? '11 (exec) ' + '0 '.repeat(19) + '2' : status.join('\n'), CLAUDE_BINARY);
 });
 
 test('a timed out executable check must not retry into a successful privilege proof', async () => {
@@ -70,18 +71,18 @@ test('a timed out executable check must not retry into a successful privilege pr
   await assert.rejects(verifyCli(11, path => {
     if (path === '/proc/11/exe' && ++attempts === 1) throw timeout;
     return 'same';
-  }, path => path.endsWith('/stat') ? '11 (exec) ' + '0 '.repeat(19) + '2' : status.join('\n')), timeout);
+  }, path => path.endsWith('/stat') ? '11 (exec) ' + '0 '.repeat(19) + '2' : status.join('\n'), CLAUDE_BINARY), timeout);
   assert.equal(attempts, 1);
 });
 
 test('a changed executable or recycled PID across the parent status read invalidates the proof', async () => {
   const stat = '11 (exec) ' + '0 '.repeat(19);
   const read = (path: string) => path.endsWith('/stat') ? stat + '2' : status.join('\n');
-  await verifyCli(11, () => 'same', read);
+  await verifyCli(11, () => 'same', read, CLAUDE_BINARY);
   let n = 0;
-  await assert.rejects(verifyCli(11, () => ++n === 3 ? 'other' : 'same', read));
+  await assert.rejects(verifyCli(11, () => ++n === 3 ? 'other' : 'same', read, CLAUDE_BINARY));
   n = 0;
-  await assert.rejects(verifyCli(11, () => 'same', path => ++n === 3 ? stat + '3' : read(path)));
+  await assert.rejects(verifyCli(11, () => 'same', path => ++n === 3 ? stat + '3' : read(path), CLAUDE_BINARY));
 });
 
 test('cleanup drops every privilege and cannot signal a group or consume a flag as a PID', () => {

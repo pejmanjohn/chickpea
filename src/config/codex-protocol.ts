@@ -1,6 +1,6 @@
 import { codexAuth, codexClaims } from '../sandbox/native/codex-auth.ts';
 import { readBoundedRequestBody } from '../security/request-body-limit.ts';
-import { deviceTimeout } from './codex-connection.ts';
+const deviceTimeout = 10_000;
 
 // The issuer and public client belong to this credential format. Never take
 // either, or a callback URL, from a request or a device response.

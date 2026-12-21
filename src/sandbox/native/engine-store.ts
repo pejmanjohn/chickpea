@@ -1,3 +1,4 @@
+import { engineOwnerId } from './engine-config.ts';
 import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import { isDeepStrictEqual } from 'node:util';
 import * as v from 'valibot';
@@ -52,7 +53,11 @@ export class EngineStore {
           installationScopeOfObjectName(record.slot.claim.ref)?.installationId !== this.installationId) ||
         'grant' in record.slot && (record.slot.grant.installationId !== this.installationId ||
           installationScopeOfObjectName(record.slot.grant.job.hostId)?.installationId !== this.installationId ||
-          this.installationId && record.slot.grant.member && record.slot.grant.member.scope.installationId !== this.installationId)) {
+          record.slot.grant.version === 1 && (this.installationId || !record.slot.grant.deploymentId ||
+            record.slot.grant.turn.installation !== record.slot.grant.deploymentId ||
+            record.slot.claim.owner !== engineOwnerId(record.slot.grant.deploymentId) ||
+            record.slot.claim.ref !== record.slot.grant.job.hostId ||
+            record.slot.grant.source && record.slot.grant.source.installationId !== record.slot.grant.deploymentId))) {
       throw new Error('Wrong engine installation.');
     }
     return record;

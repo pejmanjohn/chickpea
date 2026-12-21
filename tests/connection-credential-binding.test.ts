@@ -1,3 +1,4 @@
+import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -538,6 +539,7 @@ test('a stored key marks only its own pending credential incarnation ready', asy
 
     const current = boundApiCredentialRef(created.id, repointed.apiConnections[0]!);
     const restore = (await import('./fixtures/engine-binding.ts')).routeForEnrollment(created.id, 'owner');
+    await seedSubscription(db, 'anthropic');
     const enrolled = await store.changeAgentFunding({
       agentId: created.id, actorMembershipId: 'owner', expectedRevision: repointed.revision,
       expectedComparison: (await store.getAgentFunding(created.id, 'owner')).comparison,

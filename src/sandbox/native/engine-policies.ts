@@ -9,8 +9,4 @@ export const companion = registerHarnesses<EngineId, Record<EngineId, { policy: 
   codex: { policy: responsesPolicy },
 });
 
-// The RPC name selects the matching payment handshake, even if another
-// harness later gains its own member credential.
-export const memberReadiness = { codexMemberReady: companion.codex.policy.payer! };
-
 export { decideEngineEgress, usageScanner, type EngineEgressDecision } from './claude-outbound.ts';

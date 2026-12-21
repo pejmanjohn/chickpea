@@ -1,5 +1,4 @@
-import { listSeal } from './engine-rejection.ts';
-import { requiresPayer } from './engine-link-budget.ts';
+import { envelopeDigest } from './engine-source-contract.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
@@ -15,10 +14,10 @@ import {
   type Claim, type Prepare, type Spare, type EngineGrant, MAX_TURN_MODEL_REQUESTS,
 } from './engine-contract.ts';
 import { telemetry, type Telemetry } from './engine-telemetry.ts';
-import { decodeEngine, engineSpec, validPlaceholder } from './engine-spec.ts';
+import { decodeEngine, engineSpec, specs, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import type { PageResult } from './pdf-page.ts';
-import { placeholder, authorizeEgress, matchesMemberSource, refreshMember, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
+import { placeholder, authorizeEgress, matchesSource, refreshSource, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
 import { MAX_ENGINE_ANSWER_LENGTH, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
@@ -27,13 +26,14 @@ function stopGrant(grant: EngineGrant) {
   // A consumer attached while open already met the bound. A fast result
   // stopping before attach keeps its deadline even if a reader arrives.
   if (grant.consumer) delete grant.attachBy;
-  delete grant.member;
+  delete grant.source;
   grant.session = 'stopping';
   if (grant.catalog && grant.report?.state === 'started') grant.report.state = 'unknown';
 }
 
 function foreignDeployment(slot: Slot, deploymentId?: string) {
-  return deploymentId && 'grant' in slot && slot.grant.deploymentId && slot.grant.deploymentId !== deploymentId;
+  const stored = 'grant' in slot ? slot.grant.deploymentId : 'erased' in slot ? slot.erased?.deploymentId : undefined;
+  return deploymentId && stored && stored !== deploymentId;
 }
 
 function pendingUsage(grant: EngineGrant) {
@@ -73,8 +73,22 @@ export interface EngineDeps {
 const eraseDigest = (call: EngineLinkCall) => createHash('sha256').update(JSON.stringify(call)).digest('hex');
 
 type Release = Extract<EngineLinkCall, { op: 'release' }>;
+function cleanupRoute(turn: EngineTurnRef, first: EngineGrant['first'], installationId?: string) {
+  if (!('ownerMembershipId' in turn)) return matchesRoute(turn, first, installationId);
+  return first.fundingId === turn.ownerMembershipId &&
+    matchesRoute(turn, { ...first, fundingId: specs[decodeEngine(turn)].provider }, installationId);
+}
+
+// Reconstructed Stop knows the exact first job, even after a disconnect.
+// Compare any supplied generation and installation, never infer a spend source.
+function cleanupTurn(grant: EngineGrant, turn: EngineTurnRef) {
+  return grant.version === 1 ? same(grant.turn, {
+    installation: grant.turn.installation!, connection: grant.turn.connection!, ...turn,
+  }) && !('ownerMembershipId' in turn) : same(grant.turn, turn);
+}
+
 function ownsGrant({ turn, first, opened }: Omit<Release, 'op'>, grant: EngineGrant) {
-  return matchesRoute(turn, first, grant.installationId) && opened[0] === first.submissionId && same(grant.turn, turn) &&
+  return cleanupRoute(turn, first, grant.installationId) && opened[0] === first.submissionId && cleanupTurn(grant, turn) &&
     same(grant.first, first) && opened.includes(grant.job.submissionId);
 }
 
@@ -85,7 +99,9 @@ function cleanupDigest({ job, consumer }: Pick<EngineGrant, 'job' | 'consumer'>)
 function observerDigest(turn: EngineTurnRef, first: EngineGrant['first'], last: string | undefined, consumer?: string) {
   // A reconstructed occurrence Stop knows the winning first job even after replacement.
   const job = isOccurrenceRef(turn.turnJobId) ? first.submissionId : last;
-  return createHash('sha256').update(JSON.stringify([turn, first, job, consumer])).digest('hex');
+  const identity = turn.installation ? [turn.turnJobId, turn.instanceId, turn.flueSubmissionId,
+    turn.agentId, turn.installation, turn.connection, decodeEngine(turn), turn.apiModel] : turn;
+  return createHash('sha256').update(JSON.stringify([identity, first, job, consumer])).digest('hex');
 }
 
 function observations({ report, listRejected }: Pick<EngineGrant, 'report' | 'listRejected'>) {
@@ -94,7 +110,9 @@ function observations({ report, listRejected }: Pick<EngineGrant, 'report' | 'li
 
 function observed(grant: EngineGrant) {
   const { spent, report, listRejected, turn, first, job, consumer } = grant;
-  return report || listRejected ? { spent, ...observations(grant), observer: observerDigest(turn, first, job.submissionId, consumer) } : { spent };
+  const scope = grant.version === 1 ? { deploymentId: turn.installation!, connection: turn.connection! } : {};
+  return report || listRejected ? { spent, ...scope, ...observations(grant),
+    observer: observerDigest(turn, first, job.submissionId, consumer) } : { spent, ...scope };
 }
 
 type Render = Extract<EngineLinkCall, { op: 'render' }>;
@@ -295,7 +313,7 @@ export class EngineState {
 
   private valid(slot: Live) {
     const { now, until, allowed } = this.deps;
-    if (now() >= Math.min(until, deadline(slot))) return false;
+    if ('grant' in slot && slot.grant.version !== 1 || now() >= Math.min(until, deadline(slot))) return false;
     if ('turn' in slot) return allowed(slot.turn);
     return allowed(slot.grant.turn) && matchesRoute(slot.grant.turn, slot.grant.job, this.deps.store.installationId);
   }
@@ -396,8 +414,6 @@ export class EngineState {
       const origin = engineTimingOrigin();
       const at = origin.anchorMs;
       const call = v.parse(engineLinkCall, raw);
-      if ('member' in call && call.member && (call.installationId || call.deploymentId) &&
-          call.member.scope.installationId !== (call.installationId ?? call.deploymentId)) return refuse('no_grant');
       if (call.op === 'release') return await this.release(call);
       if (call.op === 'render') {
         page = 'recover';
@@ -407,12 +423,11 @@ export class EngineState {
       }
       if (call.op === 'exchange' && call.release && call.request.command.kind !== 'erase') return refuse('no_grant');
       const { store, now, until, allowed } = this.deps;
-      if (call.op !== 'prepare' && call.member) {
-        const member = call.member;
-        if (member.authorizedAt > now() + 1_000 || member.scope.engine !== call.request.job.harness ||
-            member.scope.membershipId !== call.request.job.fundingId) return refuse('no_grant');
-        if ('expiresAt' in member && (!requiresPayer(call) || member.scope.installationId !== call.deploymentId ||
-            member.expiresAt <= now() || member.authorizedAt + 15_000 <= now())) return refuse('no_grant');
+      if (call.op !== 'prepare' && call.source) {
+        const { source } = call;
+        if (source.authorizedAt > now() + 1000 || source.authorizedAt + 15_000 <= now() ||
+            source.expiresAt !== null && source.expiresAt <= now() ||
+            engineSpec(call.request.job.harness)?.provider !== source.provider + '/') return refuse('no_grant');
       }
       const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
       if (Buffer.byteLength(JSON.stringify(call)) > (visual ? MAX_ENGINE_MEDIA_LINK_BYTES : MAX_ENGINE_LINK_BYTES)) return refuse('unavailable');
@@ -459,6 +474,7 @@ export class EngineState {
       }
       const slot = terminal ?? await store.read();
       if (foreignDeployment(slot, call.deploymentId)) return refuse('no_grant');
+      if ('grant' in slot && slot.grant.version !== 1 && !terminal) return refuse('no_grant');
       if (slot.phase === 'retired') {
         opening = undefined; // A replay must not emit a second trace for the completed turn.
         return refuse('no_grant');
@@ -481,6 +497,8 @@ export class EngineState {
       let joined = false;
       if (call.op === 'claim') {
         if ('turn' in slot && slot.turn.turnJobId !== call.turn.turnJobId) return refuse('busy');
+        if ((slot.phase === 'preparing' || slot.phase === 'parked') &&
+            (slot.turn.installation !== call.turn.installation || slot.turn.connection !== call.turn.connection)) return refuse('no_grant');
         if ('grant' in slot && now() < deadline(slot) &&
             (!same(slot.grant.turn, call.turn) || (!call.replaces && !same(slot.grant.job, job)))) return refuse('busy');
         // Record the winner before waiting on the boot queue. An alarm
@@ -503,8 +521,10 @@ export class EngineState {
         opening = undefined;
         return this.command(call, at, joined, timing, slot.phase === 'parked' ? slot.epoch : undefined);
       });
-      if (result.ok && !call.member && requiresPayer(call)) result.codexOperator = true;
-      if (result.ok && call.member) result.member = true;
+      if (result.ok && call.source) {
+        result.sourceVersion = 1;
+        result.bindingDigest = call.source.bindingDigest;
+      }
       if (call.op !== 'claim' || !result.ok) return result;
       if (call.occurrenceReport) result.occurrenceReport = 1;
       const pageBoot = this.pageBoot;
@@ -545,6 +565,9 @@ export class EngineState {
         const startup = slot.phase !== 'active' || (this.activating === slot.epoch && slot.grant.session === 'open');
         if (call.op === 'check' && startup && this.instance?.epoch === slot.epoch && container.running && this.valid(slot) &&
             constantTimeTextEqual('turn' in slot ? slot.placeholder : slot.grant.placeholder, call.placeholder)) return local;
+        if (slot.phase === 'active' && slot.grant.version !== 1 && call.op === 'report') {
+          return authorizeEgress(slot.grant, call, this.deps.now(), slot.epoch);
+        }
         if (slot.phase !== 'active' || !container.running || !this.valid(slot)) return deny;
         // A client may refresh the catalog during tools. Even after eviction the
         // durable grant can identify a local read, never authorize a forward.
@@ -555,11 +578,7 @@ export class EngineState {
         if (call.op !== 'report' && this.verified !== slot.epoch) return deny;
         const result = authorizeEgress(slot.grant, call, this.deps.now(), slot.epoch);
         if (!result.allow) return result;
-        if (engineSpec(slot.grant.member?.scope.engine)?.explicitPayer || engineSpec(slot.grant.turn.engine)?.explicitPayer && slot.grant.source) {
-          return { ...result, deploymentId: slot.grant.deploymentId!, ownerMembershipId: slot.grant.turn.ownerMembershipId };
-        }
-        if (call.installationId) return { ...result, installationId: call.installationId, ownerMembershipId: slot.grant.turn.ownerMembershipId };
-        return slot.grant.deploymentId ? { ...result, deploymentId: slot.grant.deploymentId } : result;
+        return result;
       };
       if (call.op === 'check') return decide(await store.read());
       const spend = call.op === 'spend' ? this.instance?.timing.start('provider', 'spend_commit') : undefined;
@@ -572,13 +591,15 @@ export class EngineState {
       if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
-      if (call.op === 'spend' && call.acceptsCodexMember && (slot.phase !== 'active' ||
+      if (call.op === 'spend' && (slot.phase !== 'active' ||
           slot.grant.spentSeq !== call.seq || slot.grant.permittedSeq !== call.seq ||
-          !slot.grant.member || !result.member || listSeal(slot.grant.member) !== listSeal(result.member))) return deny;
+          !slot.grant.source || !result.source || envelopeDigest(slot.grant.source) !== envelopeDigest(result.source))) return deny;
       if (call.op === 'models' && (slot.phase !== 'active' || !slot.grant.modelsRead || !hasModelPermit(slot.grant) ||
           slot.grant.permittedSeq !== call.seq || slot.grant.report?.refusal ||
-          slot.grant.listRejected || (result.member ? !slot.grant.member || slot.epoch !== result.listEpoch ||
-            listSeal(slot.grant.member) !== listSeal(result.member) : !!slot.grant.source))) return deny;
+          slot.grant.listRejected || (result.source ? !slot.grant.source || slot.epoch !== result.listEpoch ||
+            envelopeDigest(slot.grant.source) !== envelopeDigest(result.source) : !!slot.grant.source))) return deny;
+      if (slot.phase === 'active' && slot.grant.version !== 1 && call.op === 'report' &&
+          slot.grant.deploymentId === call.deploymentId && slot.grant.placeholder === call.placeholder) return result;
       return slot.phase === 'active' && (call.op === 'report' || slot.epoch === this.verified) && container.running && this.valid(slot) &&
         slot.grant.session === 'open' && constantTimeTextEqual(slot.grant.placeholder, call.placeholder) ? result : deny;
     } catch {
@@ -609,7 +630,7 @@ export class EngineState {
       Math.min(call.request.job.expiresAt, now() + ENGINE_TURN_MAX_MS));
     const grant = call.op === 'claim' ? launchGrant(call, key, expiresAt) : undefined;
     if (typeof grant === 'string') return refuse(grant);
-    const owner = engineOwnerId(call.turn.ownerMembershipId, call.installationId);
+    const owner = engineOwnerId(call.turn.installation!, call.installationId);
     const ref = engineSandboxId(call.turn.turnJobId, call.installationId);
 
     return timing.measure('boot', 'reserve', async () => {
@@ -857,23 +878,23 @@ export class EngineState {
         const next = launchGrant(call, slot.key, slot.grant.expiresAt, slot.grant);
         if (typeof next === 'string') return refuse(next);
         if (next === slot.grant) {
-          let memberRevision = next.member?.revision;
+          let sourceRevision = next.source?.revision;
           if (call.consumer) {
             const accepted = await store.change(({ slot: current }) => {
               if (current.phase !== 'active' || current.epoch !== epoch || !this.valid(current) ||
                   !same(current.grant.job, job) || current.grant.cancelAt || current.grant.session === 'erased' ||
                   current.grant.consumer && current.grant.consumer !== call.consumer) return false;
               // Only the first live attach can renew an unspent speculative permit.
-              if (!current.grant.consumer && call.member && current.grant.member && !current.grant.spentSeq &&
-                  !refreshMember(current.grant, { ...call.member, expectedRevision: next.member!.revision })) return false;
+              if (!current.grant.consumer && call.source && current.grant.source && !current.grant.spentSeq &&
+                  !refreshSource(current.grant, call.source, next.source!.revision)) return false;
               current.grant.consumer = call.consumer!;
-              memberRevision = current.grant.member?.revision;
+              sourceRevision = current.grant.source?.revision;
               return true;
             });
             if (!accepted) return refuse('no_grant');
           }
           // An exact retry is status only. Never send the projection twice.
-          return { ok: true, ...(memberRevision ? { memberRevision } : {}), spent: next.spent, ...(next.report ? { report: next.report } : {}), reply: { job, progress: { kind: 'running' } } };
+          return { ok: true, ...(sourceRevision ? { sourceRevision } : {}), spent: next.spent, ...(next.report ? { report: next.report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
         grant = next;
         boot = slot.boot;
@@ -952,6 +973,8 @@ export class EngineState {
       opening ??= new CompanionTiming(call.turn, job.submissionId);
       opening.start('boot', 'claim_fallback')('refused', undefined, opening.now(), { reason: fallback });
     }
+    if (call.op === 'claim' && 'turn' in slot && 'connection' in slot.turn &&
+        (slot.turn.connection !== call.turn.connection || slot.turn.installation !== call.turn.installation)) return refuse('no_grant');
     if (slot.phase === 'draining' || slot.phase === 'preparing' ||
         (slot.phase === 'parked' && (call.op !== 'claim' || !same(slot.turn, call.turn) ||
           !this.valid(slot) || this.instance?.epoch !== slot.epoch || typeof await this.probe(slot, slot) !== 'number'))) {
@@ -961,7 +984,7 @@ export class EngineState {
     if ('grant' in slot && !this.valid(slot)) {
       const expired = same(slot.grant.job, job);
       // A removed route cannot authorize a daemon restart. Prove cleanup by destruction.
-      if (store.installationId && call.op === 'exchange' && (command.kind === 'stop' || command.kind === 'erase')) {
+      if ((store.installationId || slot.grant.version !== 1) && call.op === 'exchange' && (command.kind === 'stop' || command.kind === 'erase')) {
         if (!expired || slot.grant.consumer && slot.grant.consumer !== call.consumer ||
             call.release && !ownsGrant(call.release, slot.grant)) return refuse('no_grant');
         return this.destroyForCleanup(slot.epoch, call);
@@ -1031,7 +1054,7 @@ export class EngineState {
       }
       if (slot.phase === 'binding' && call.op === 'exchange' && pending?.epoch === epoch &&
           command.kind === 'permit' && command.seq === 1 && same(slot.grant.job, job)) {
-        if (!refreshMember(slot.grant, call.member)) return refuse('no_grant');
+        if (!refreshSource(slot.grant, call.source, call.expectedRevision)) return refuse('no_grant');
         delete this.pending;
         if (!await this.activate(slot, slot.grant, pending.boot, timing)) throw new Error('Expired permit.');
         message = pending.message;
@@ -1046,12 +1069,12 @@ export class EngineState {
         if (slot.grant.cancelAt && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (slot.grant.attachBy && !slot.grant.consumer && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (call.release && (!ownsGrant(call.release, slot.grant) || slot.grant.session !== 'stopping')) return refuse('no_grant');
-        if (command.kind === 'permit' && engineSpec(job.harness)?.explicitPayer && !matchesMemberSource(slot.grant, call.member)) return refuse('no_grant');
+        if (command.kind === 'permit' && !matchesSource(slot.grant, call.source)) return refuse('no_grant');
         if (command.kind === 'permit' && command.seq === 1 && slot.grant.permittedSeq === 1 && slot.grant.session === 'open') {
           // Reconnection may replay the confirmation after a lost reply. It
           // can only read status, never change credit or send a second claim.
-          const { spent, report, member } = slot.grant;
-          return { ok: true, spent, ...(member ? { memberRevision: member.revision } : {}), ...(report ? { report } : {}), reply: { job, progress: { kind: 'running' } } };
+          const { spent, report, source } = slot.grant;
+          return { ok: true, spent, ...(source ? { sourceRevision: source.revision } : {}), ...(report ? { report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
         if ((command.kind === 'permit' || command.kind === 'result') && command.seq === 1) return refuse('no_grant');
         message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: command.kind === 'poll' ? POLL_HOLD_MS : 0, request: call.request };
@@ -1061,7 +1084,7 @@ export class EngineState {
             if (command.kind === 'permit' && (slot.grant.report?.refusal || slot.grant.listRejected)) throw new Error('Lost grant.');
             if (command.kind === 'permit' && slot.grant.session === 'open') {
               // Replays have no new credit and must not extend the original spend window.
-              if (command.seq > slot.grant.permittedSeq && !refreshMember(slot.grant, call.member)) throw new Error('Lost grant.');
+              if (command.seq > slot.grant.permittedSeq && !refreshSource(slot.grant, call.source, call.expectedRevision)) throw new Error('Lost grant.');
               slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
             }
             else if (slot.grant.session === 'open') stopGrant(slot.grant);
@@ -1138,7 +1161,7 @@ export class EngineState {
         await store.change(({ slot }) => {
           if (slot.phase !== 'active' || slot.epoch !== epoch || !same(slot.grant.job, job)) throw new Error('Lost session.');
           if (progress.kind === 'stopped') slot.grant.stopped = true;
-          delete slot.grant.member;
+          delete slot.grant.source;
           if (progress.kind === 'erased') slot.grant.session = 'erased';
           else if (slot.grant.session === 'open') stopGrant(slot.grant);
         });
@@ -1158,9 +1181,9 @@ export class EngineState {
         current = await this.current(epoch);
       }
       if (current.phase !== 'active' || !container.running || !same(current.grant.job, job)) throw new Error('Lost session.');
-      const { spent, member } = current.grant;
+      const { spent, source } = current.grant;
       // A retry can carry a newer rewrap than the revision accepted on first delivery.
-      const accepted = command.kind === 'permit' && member ? { memberRevision: member.revision } : {};
+      const accepted = command.kind === 'permit' && source ? { sourceRevision: source.revision } : {};
       if (progress.kind === 'read' && pendingUsage(current.grant)) {
         // The CLI can start a tool before the stream's final usage delta.
         // Keep the read pending at the daemon until accounting catches up.
@@ -1373,7 +1396,7 @@ export class EngineState {
       // negative platform inspection can promote this exact cleanup receipt.
       if (cleanup && slot.phase === 'active' && record.slot.phase === 'closing' &&
           same(slot.grant.job, cleanup.request.job) &&
-          (slot.grant.session === 'stopping' || this.deps.store.installationId && !cleanup.release) &&
+          (slot.grant.session === 'stopping' || (this.deps.store.installationId || slot.grant.version !== 1) && !cleanup.release) &&
           (!slot.grant.consumer || slot.grant.consumer === cleanup.consumer) &&
           (!cleanup.release || ownsGrant(cleanup.release, slot.grant))) {
         record.slot.pendingErase = { cleanup: cleanupDigest(slot.grant), ...observed(slot.grant),
@@ -1423,7 +1446,7 @@ export class EngineState {
 
   private async release({ deploymentId, first, opened, turn, unclaimedOnly, consumer, unattachedOnly, stop }: Release): Promise<EngineLinkResult> {
     const { store } = this.deps;
-    if (!matchesRoute(turn, first, store.installationId) || opened[0] !== first.submissionId) return refuse('no_grant');
+    if (!cleanupRoute(turn, first, store.installationId) || opened[0] !== first.submissionId) return refuse('no_grant');
     const timing = this.instance?.timing;
     const start = timing?.first === first.submissionId ? timing.now() : undefined;
     // Only orphaned requests lack a Flue recorder. Preserve the count through
@@ -1435,6 +1458,7 @@ export class EngineState {
       const { slot } = record;
       if (foreignDeployment(slot, deploymentId)) return undefined;
       if (slot.phase === 'absent') {
+        if ('ownerMembershipId' in turn) return undefined;
         const { allowed, now, until } = this.deps;
         if (!allowed(turn) || first.expiresAt > now() + ENGINE_GRANT_MAX_MS) return undefined;
         if (now() < Math.min(until, first.expiresAt)) {
@@ -1454,9 +1478,14 @@ export class EngineState {
       }
       if (slot.phase === 'closing' || slot.phase === 'retired') {
         if (slot.firstId !== first.submissionId) return undefined;
+        const receipt = slot.erased;
+        if (receipt?.deploymentId && ('ownerMembershipId' in turn ||
+            turn.installation && turn.installation !== receipt.deploymentId ||
+            turn.connection && turn.connection !== receipt.connection)) return undefined;
+        const observer = receipt?.deploymentId ? { ...turn, installation: receipt.deploymentId, connection: receipt.connection! } : turn;
         spent = slot.spent;
         if (slot.erased && (slot.erased.observer
-          ? slot.erased.observer === observerDigest(turn, first, opened.at(-1), consumer)
+          ? slot.erased.observer === observerDigest(observer, first, opened.at(-1), consumer)
           : isOccurrenceRef(turn.turnJobId))) {
           spent = slot.erased.spent;
           orphan = observations(slot.erased);
@@ -1480,7 +1509,7 @@ export class EngineState {
       // The runner knows only launch one. An exact Stop for that turn
       // covers its successor too. A plain predecessor release never does.
       if (!ownsGrant({ turn, first, opened }, slot.grant) &&
-          !(stop && !consumer && same(slot.grant.first, first) && same(slot.grant.turn, turn))) return undefined;
+          !(stop && !consumer && same(slot.grant.first, first) && cleanupTurn(slot.grant, turn))) return undefined;
       if ((stop || slot.grant.cancelAt) && slot.phase === 'active' && this.valid(slot) && slot.grant.session !== 'erased') {
         if (slot.grant.session === 'open') stopGrant(slot.grant);
         slot.grant.cancelAt ??= this.deps.now() + RETRY_MS;
@@ -1556,7 +1585,7 @@ export class EngineState {
       // Keep the seat through a same-owner cold fallback. The new epoch
       // replaces it atomically even when another turn is waiting at cap.
       const transferring = outcome === 'cold' && slot.phase === 'draining' && [...this.demands].some(turn =>
-        turn.turnJobId === slot.turn.turnJobId && engineOwnerId(turn.ownerMembershipId, store.installationId) === slot.claim.owner);
+        turn.turnJobId === slot.turn.turnJobId && engineOwnerId(turn.installation!, store.installationId) === slot.claim.owner);
       if (destroyed && !transferring && !slot.seatReturned) await this.returnClaim(slot.claim, epoch);
       return destroyed;
     } catch {

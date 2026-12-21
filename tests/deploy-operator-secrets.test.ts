@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 // @ts-expect-error Deployment tooling JavaScript helper.
-import { engineMode, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from '../scripts/lib/deploy-operator-secrets.mjs';
+import { engineTransport, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from '../scripts/lib/deploy-operator-secrets.mjs';
 
 // mkdtemp creates an owner-only (0700) directory, which readPrivateJson requires.
 function withSecretsFile(contents: string, mode = 0o600): { path: string; cleanup: () => void } {
@@ -83,23 +83,18 @@ test('wrapper-generated secrets win over operator secrets on a name clash', () =
   assert.deepEqual(mergeDeploymentSecrets(undefined, undefined), {});
 });
 
-test('only explicit engine provisioning accepts a complete ring and never overwrites existing slots', t => {
-  const slot = Buffer.alloc(32, 7).toString('base64url');
-  const data = { CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: slot };
+test('only explicit engine provisioning accepts a canonical transport secret and never a storage key', t => {
+  const key = Buffer.alloc(32, 7).toString('base64url');
+  const data = { CHICKPEA_ENGINE_TRANSPORT_KEY: key };
   const file = withSecretsFile(JSON.stringify(data));
   t.after(file.cleanup);
   assert.throws(() => readOperatorSecretsFile(file.path));
-  const fresh = readOperatorSecretsFile(file.path, { existingSlots: new Set() });
-  assert.ok(fresh.CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE === slot);
-  assert.ok(!('CHICKPEA_CREDENTIAL_KEY_CURRENT_ID' in fresh));
-  assert.deepEqual(Object.keys(readOperatorSecretsFile(file.path, { existingSlots: new Set(Object.keys(data)) })), []);
-});
-
-test('a dedicated member slot refuses the independent Codex switch', t => {
-  const file = withSecretsFile(JSON.stringify({ CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: Buffer.alloc(32, 7).toString('base64url') }));
-  t.after(file.cleanup);
-  const mode = { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on' };
-  assert.throws(() => engineMode({ ...mode, [OPERATOR_SECRETS_ENV]: file.path }), /mutually exclusive/);
-  assert.equal(engineMode(mode).codexPays, true);
-  assert.equal(engineMode(mode).pays, false);
+  const read = () => engineTransport({ [OPERATOR_SECRETS_ENV]: file.path });
+  assert.equal(read(), key);
+  for (const invalid of [{ ...data, CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: key },
+    { ...data, NATIVE_ENGINE_CODEX_AUTH: 'fixture' }, { CHICKPEA_ENGINE_TRANSPORT_KEY: key + '=' },
+    { CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'fixture' }, { OTHER: key }]) {
+    writeFileSync(file.path, JSON.stringify(invalid));
+    assert.throws(read);
+  }
 });

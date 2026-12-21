@@ -1,3 +1,4 @@
+import { transport } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -15,7 +16,7 @@ import { resolveActiveCatalogRoute } from '../src/model-catalog/catalog.ts';
 import { engineLinkCall, type EngineEgressCall, type EngineGrant } from '../src/sandbox/native/engine-contract.ts';
 import { authorizeEgress, launchGrant } from '../src/sandbox/native/engine-grant.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
-import { jobFor, startCommand, turn } from './fixtures/engine-container.ts';
+import { scopedCall, jobFor, startCommand, turn } from './fixtures/engine-container.ts';
 
 const lane = 'anthropic_api_key';
 const ids = new Set([...Object.keys(ANTHROPIC_MODELS), ...listBundledCatalogModels(lane).map(model => model.id)]);
@@ -25,7 +26,7 @@ function launch(apiModel: string, effort?: ModelEffort) {
   const job = { ...jobFor(), model: 'anthropic/' + apiModel };
   const settings = engineSettings({ model: job.model, ...(effort && { effort }) }, 'claude-code');
   const command = { ...startCommand, turn: { ...startCommand.turn, ...settings } };
-  const call = v.parse(engineLinkCall, { op: 'claim', turn: { ...turn, apiModel }, request: { job, command } });
+  const call = v.parse(engineLinkCall, scopedCall({ op: 'claim', turn: { ...turn, apiModel }, request: { job, command } }));
   assert.equal(call.op, 'claim');
   const grant = launchGrant(call, 'fixture', job.expiresAt);
   assert.ok(typeof grant === 'object');
@@ -44,7 +45,7 @@ async function check(original: EngineGrant, fields: object, allowed: boolean) {
       engineEgress: async (call: EngineEgressCall) => authorizeEgress(grant, call),
     }) },
     CHICKPEA_ENGINE_UNTIL: String(grant.expiresAt), CHICKPEA_TENANCY: 'standalone',
-    get NATIVE_ENGINE_CLAUDE_TOKEN() { reads++; return 'fixture'; },
+    get CHICKPEA_ENGINE_TRANSPORT_KEY() { reads++; return transport.CHICKPEA_ENGINE_TRANSPORT_KEY; },
   };
   const handler = engineOutbound({ now: Date.now, async fetch(_url, init) {
     assert.equal(grant.spent, 1);

@@ -1,3 +1,4 @@
+import { installation, claudeSource, workspaceSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
@@ -38,14 +39,18 @@ function lane(t: TestContext, cap = 2) {
     if (!owners.has(id)) owners.set(id, counter());
     return owners.get(id)!;
   }
-  function instance(id: string, agentId = turn.agentId, ownerMembershipId = turn.ownerMembershipId) {
+  function instance(id: string, agentId = turn.agentId, workspace = installation) {
     const fixture = setup(t);
-    const target = { ...turn, turnJobId: id, instanceId: 'thread-' + id, agentId, ownerMembershipId };
+    const target = { ...turn, turnJobId: id, instanceId: 'thread-' + id, agentId, installation: workspace };
     const ref = engineSandboxId(id);
-    const job = { ...jobFor(), hostId: ref, instanceId: target.instanceId, fundingId: ownerMembershipId };
+    const job = { ...jobFor(), hostId: ref, instanceId: target.instanceId };
     fixture.deps.owner = name => owner(name).rpc;
     fixture.deps.cap = () => cap;
-    const start = () => fixture.claimAndPermit({ op: 'claim', turn: target, request: { job, command: startCommand } });
+    const start = async () => {
+      if (!fixture.sources.has(workspace)) fixture.sources.set(workspace,
+        workspace === installation ? claudeSource : await workspaceSource('anthropic', workspace));
+      return fixture.claimAndPermit({ op: 'claim', turn: target, request: { job, command: startCommand } });
+    };
     const release = () => fixture.link({ op: 'release', first: job, turn: target, opened: [job.submissionId] });
     return { ...fixture, target, ref, job, start, release };
   }
@@ -93,12 +98,12 @@ test('the default admits a fifth simultaneous thread without reclaiming another 
   }
 });
 
-test('same Agent runs two independent threads, limits the payer across Agents and holds through destroy', async t => {
+test('same Agent runs two independent threads, limits one installation across Agents independently of another and holds through destroy', async t => {
   const { instance, owners } = lane(t);
   const a = instance('a');
   const b = instance('b');
   const c = instance('c', 'another-agent');
-  const d = instance('d', 'third-agent', 'other-payer');
+  const d = instance('d', 'third-agent', 'other-installation');
   const logs = t.mock.method(console, 'info', () => {});
   const accepted = await Promise.all([a.start(), b.start(), d.start()]);
   assert.ok(accepted.every(result => result.ok));
@@ -145,7 +150,7 @@ test('a lost claim reply retries the same ref and lost release frees capacity on
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { instance, owner } = lane(t, 1);
   const a = instance('a');
-  const { rpc, storage } = owner(engineOwnerId(turn.ownerMembershipId));
+  const { rpc, storage } = owner(engineOwnerId('synthetic_installation'));
   const attempts: string[] = [];
   a.deps.owner = (): OwnerRpc => ({
     async claim(...args) {
@@ -196,7 +201,7 @@ test('fresh main hosts recompute a stable turn address across retries, relaunch 
           const job = call.op === 'release' ? call.first : call.op === 'render' ? call.job : call.request.job;
           assert.equal(job.hostId, name);
           if (call.op === 'render') throw Object.assign(new Error('Lost reply'), { retryable: true });
-          return { ok: true, spent: 0, media: true, pageBoot: randomUUID() };
+          return { ok: true, sourceVersion: 1, sourceRevision: claudeSource.revision, bindingDigest: claudeSource.bindingDigest, spent: 0, media: true, pageBoot: randomUUID() };
         } };
       },
     },
@@ -204,17 +209,20 @@ test('fresh main hosts recompute a stable turn address across retries, relaunch 
   for (const command of [startCommand, { kind: 'permit', seq: 1 }, { kind: 'result', seq: 2, output: 'ok' },
     { kind: 'poll' }, { kind: 'erase' }, { kind: 'stop' }] as const) {
     const host = engineHost(env, turn.turnJobId);
+    host.authorizeSource!(claudeSource);
     const link = host.open(turn);
+    if (command.kind === 'permit') await link.exchange({ job: link.job, command: startCommand });
     await link.exchange({ job: link.job, command });
   }
   const fresh = engineHost(env, turn.turnJobId);
+  fresh.authorizeSource!(claudeSource);
   fresh.open(turn);
   const replacement = fresh.open(turn);
   await replacement.exchange({ job: replacement.job, command: startCommand });
   assert.ok(replacement.renderPage);
   assert.equal(await replacement.renderPage(2, new TextEncoder().encode('%PDF-1.7'), 1, 1), undefined);
   await fresh.release();
-  assert.deepEqual(calls, ['claim', 'permit', 'result', 'poll', 'erase', 'stop', 'claim', 'render', 'release']);
+  assert.deepEqual(calls, ['claim', 'claim', 'permit', 'result', 'poll', 'erase', 'stop', 'claim', 'render', 'release']);
   assert.ok(names.length >= 7);
   assert.deepEqual([...new Set(names)], [engineSandboxId(turn.turnJobId)]);
   assert.notEqual(engineOwnerId('payer', 'x'), engineOwnerId('payer', 'y'));
@@ -300,7 +308,7 @@ test('simultaneous claims cannot all observe the last free place', async t => {
 test('release while the owner reply is pending wins before boot and gives back the claim', async t => {
   const { instance, owner } = lane(t, 1);
   const a = instance('first');
-  const { rpc, storage } = owner(engineOwnerId(turn.ownerMembershipId));
+  const { rpc, storage } = owner(engineOwnerId('synthetic_installation'));
   const claimed = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   a.deps.owner = () => ({
@@ -342,7 +350,7 @@ test('clock tolerance does not extend the turn grant or its owner claim', async 
   a.job.expiresAt = a.clock.now + 9_605_000;
   assert.ok((await a.start()).ok);
   assert.equal(a.grant()!.expiresAt, a.clock.now + 9_600_000);
-  assert.equal(owner(engineOwnerId(turn.ownerMembershipId)).storage.alarm, a.clock.now + 9_660_000);
+  assert.equal(owner(engineOwnerId('synthetic_installation')).storage.alarm, a.clock.now + 9_660_000);
   a.clock.now += 9_600_000;
   await a.alarm();
   assert.equal(a.container.calls.killed, 1);
@@ -368,7 +376,7 @@ test('owner refuses far-future claims and a stale release cannot remove a succes
 test('prepare holds only 75 seconds and promotion covers the whole grant at capacity', async t => {
   const { instance, owner } = lane(t, 1);
   const a = instance('prepare');
-  const { storage } = owner(engineOwnerId(turn.ownerMembershipId));
+  const { storage } = owner(engineOwnerId('synthetic_installation'));
   const readyBy = a.clock.now + 15_000;
   assert.ok((await a.link({ op: 'prepare', turn: a.target, engine: 'claude-code', readyBy })).ok);
   assert.equal(storage.alarm, readyBy + 60_000);
@@ -382,7 +390,7 @@ test('a lost release cannot shorten delayed demand or lose the speculative launc
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { instance, owner } = lane(t, 1);
   const a = instance('delayed');
-  const { rpc } = owner(engineOwnerId(turn.ownerMembershipId));
+  const { rpc } = owner(engineOwnerId('synthetic_installation'));
   let attempts = 0;
   a.deps.owner = () => ({
     claim: (...args) => rpc.claim(...args),

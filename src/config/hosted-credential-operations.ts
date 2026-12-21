@@ -46,8 +46,6 @@ type SettingsRewrap = (input: {
 const SETTINGS_REWRAPS = {
   model_provider: rewrapHostedModelCredentials,
   website_login: rewrapWebsiteLoginSecrets,
-  engine_subscription: async (input) =>
-    (await import('./engine-credential-rotation.ts')).rewrapEngineCredentials(input),
 } satisfies Record<string, SettingsRewrap>;
 
 type SettingsRewrapResults = {
@@ -137,9 +135,7 @@ export async function rewrapInstallationCredentials(
     census,
     unrewrappable,
     done: !slack.recoveryOnly && !older(census.slackCredentials) &&
-      !Object.entries(census.encryptedSettings).some(([name, counts]) =>
-        name === 'engine_subscription' && env.CHICKPEA_ENGINE_MEMBER_KEY_ID !== undefined
-          ? Object.keys(counts).some(id => id !== env.CHICKPEA_ENGINE_MEMBER_KEY_ID) : older(counts)),
+      !Object.values(census.encryptedSettings).some(older),
   };
 }
 

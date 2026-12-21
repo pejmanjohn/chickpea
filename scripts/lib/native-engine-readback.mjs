@@ -1,9 +1,8 @@
-import { codexSwitch, memberSlot, ringPrefix, currentSlot, ringSlot } from './deploy-operator-secrets.mjs';
+import { ringPrefix, transportKey } from './deploy-operator-secrets.mjs';
 import { engineUntil } from '../../src/sandbox/native/engine-config.ts';
 import { engineRoutes } from './native-engine-profile.mjs';
 
-export const codexSecret = 'NATIVE_ENGINE_CODEX_AUTH';
-export const secret = 'NATIVE_ENGINE_CLAUDE_TOKEN';
+export const secret = transportKey;
 export class CompanionError extends Error {}
 
 export function requireState(ok, message) {
@@ -198,24 +197,13 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     expect('application.scheduling_policy', app.scheduling_policy, 'durable_object');
     expect('application.durable_objects.namespace_id', app.durable_objects?.namespace_id, engine.namespace_id);
   }
-  const ring = resources.bindings.filter(item => item?.name?.startsWith(ringPrefix));
-  const names = new Set(ring.map(item => item.name));
-  requireState(!ring.length || (names.size === ring.length && names.has(currentSlot) && names.size === 2 && ring.some(item => memberSlot.test(item.name)) &&
-    ring.every(item => ringSlot.test(item.name) && item.type === 'secret_text')), 'Invalid credential ring bindings.');
-  if (expected?.ring) requireState(names.size === expected.ring.length && expected.ring.every(name => names.has(name)),
-    'Credential ring binding mismatch.');
-  binding(resources.bindings, secret, 'secret_text');
-  const codex = resources.bindings.some(item => item.name === codexSecret);
-  if (codex || expected?.codex) binding(resources.bindings, codexSecret, 'secret_text');
-  const switches = resources.bindings.filter(item => item.name === codexSwitch);
-  const codexPays = switches.length === 1 && switches[0].type === 'plain_text' && switches[0].text === 'on';
-  requireState(!switches.length || codexPays, 'Invalid ' + codexSwitch + ' binding.');
+  binding(resources.bindings, transportKey, 'secret_text');
   const vars = {};
   for (const key of ['CHICKPEA_TENANCY', 'CHICKPEA_NATIVE_ENGINES', 'CHICKPEA_ENGINE_UNTIL']) {
     vars[key] = binding(resources.bindings, key, 'plain_text').text;
     if (expected) expect(key + '.text', vars[key], expected.vars[key]);
   }
-  expect('resources.bindings.length', resources.bindings.length, (legacy ? 5 : 6) + Number(codex) + switches.length + ring.length);
+  expect('resources.bindings.length', resources.bindings.length, legacy ? 5 : 6);
   expect('CHICKPEA_TENANCY.text', vars.CHICKPEA_TENANCY, 'standalone');
   const parked = vars.CHICKPEA_ENGINE_UNTIL === '0';
   if (parked) expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, '[]');
@@ -238,11 +226,7 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     matches(field + ' digest', image.slice(repository.length), /^@sha256:[a-f0-9]{64}$/);
     report.image = image.replace(repository, name + '-app');
   }
-  const routed = JSON.parse(vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex');
-  requireState(codex === codexPays && (!codexPays || (!parked && !ring.length)) && (!routed || codexPays || ring.length > 0) &&
-    (!expected || expected.codex === codexPays), 'Check ' + codexSwitch + ' and the Codex credential. Park before changing modes.');
   await checkExposure(api, name, environment);
-  onVersion?.(id, codex, ring.find(item => memberSlot.test(item.name))?.name);
-  return { ...report, publicRoute: false, vars, codexOperatorPaysIfUnconnected: codexPays,
-    ...(routed || parked ? { codexMember: routed && ring.length > 0 } : {}), credentialRing: ring.length > 0 };
+  onVersion?.(id, parked);
+  return { ...report, publicRoute: false, vars, transportBinding: true, parked };
 }

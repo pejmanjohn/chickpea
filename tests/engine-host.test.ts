@@ -1,3 +1,5 @@
+import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
+import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -12,23 +14,28 @@ import { MAX_ENGINE_RESULT_LENGTH, type LinkRequest } from '../src/sandbox/nativ
 const AGENT = 'agent_sprout';
 const turn = {
   turnJobId: 'msg:C1:100.000001', instanceId: 'instance', flueSubmissionId: 'sub_1', agentId: AGENT,
-  ownerMembershipId: 'member_owner', apiModel: 'claude-sonnet-4-6',
+  apiModel: 'claude-sonnet-4-6',
 };
+const claimed = { ...turn, installation: claudeSource.installationId, connection: sourceGeneration(claudeSource) };
 const startTurn = { instructions: 'Answer.', message: 'Order?', reads: [] };
 
 function report(seq: number, state: EngineReport['state'] = 'final'): EngineReport {
   return { seq, responseId: `msg_${seq}_${state}`, state, usage: { input: 10 * seq, output: seq, cacheRead: 3, cacheWrite: 4 } };
 }
 
-function stand(answer: (call: EngineLinkCall) => EngineLinkResult | Promise<EngineLinkResult>) {
+function stand(answer: (call: EngineLinkCall) => EngineLinkResult | Promise<EngineLinkResult>, source = claudeSource) {
   const calls: EngineLinkCall[] = [];
   const sandbox = {
     async engineLink(call: EngineLinkCall) {
       calls.push(call);
-      return answer(call);
+      const result = await answer(call);
+      return result.ok && 'source' in call && call.source ? { ...result, sourceVersion: 1 as const,
+        sourceRevision: call.source.revision, bindingDigest: call.source.bindingDigest } : result;
     },
   };
-  return { calls, host: engineHost(undefined, turn.turnJobId, { sandbox }) };
+  const host = engineHost(undefined, turn.turnJobId, { sandbox });
+  host.authorizeSource!(source);
+  return { calls, host };
 }
 
 const ops = (calls: EngineLinkCall[]) => calls.map((call) => call.op === 'exchange' ? call.request.command.kind : call.op);
@@ -45,15 +52,15 @@ async function quiet<T>(run: () => Promise<T>): Promise<{ result: T; warned: unk
 }
 
 // Defect caught: a job the daemon or the grant refuses (another harness, host
-// or model), one that spends another member's token, or a link that outlives
+// or model), one that spends another workspace subscription, or a link that outlives
 // the grant the companion gives it.
-test('a link names the turn\'s engine object, the owner whose token pays and the model the CLI must request', () => {
+test('a link names the turn\'s engine object, the workspace provider and the model the CLI must request', () => {
   const { host } = stand(() => ({ ok: true }));
   const before = Date.now();
   const { job } = host.open(turn);
   assert.deepEqual({ ...job, submissionId: 'x', expiresAt: 0 }, {
     hostId: engineSandboxId(turn.turnJobId), harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6',
-    fundingId: 'member_owner', instanceId: 'instance', submissionId: 'x', generation: 1, expiresAt: 0,
+    fundingId: 'anthropic/', instanceId: 'instance', submissionId: 'x', generation: 1, expiresAt: 0,
   });
   assert.match(job.submissionId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.ok(job.expiresAt >= before + ENGINE_TURN_MAX_MS && job.expiresAt <= Date.now() + ENGINE_TURN_MAX_MS);
@@ -65,7 +72,7 @@ test('opening a link does not wake the engine, and a disconnect replays the same
   const calls: EngineLinkCall[] = [];
   const names: string[] = [];
   const host = engineHost({
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: turn.ownerMembershipId }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: 'member_owner' }]),
     ENGINE: {
       idFromName(name: string) { names.push(name); return name; },
       get() {
@@ -73,18 +80,19 @@ test('opening a link does not wake the engine, and a disconnect replays the same
         return { async engineLink(call: EngineLinkCall) {
           calls.push(call);
           if (disconnected) throw Object.assign(new Error(), { retryable: true });
-          return { ok: true, spent: 0, reply: 'started' };
+          return { ok: true, sourceVersion: 1, bindingDigest: claudeSource.bindingDigest, sourceRevision: claudeSource.revision, spent: 0, reply: 'started' };
         } };
       },
     },
     get SANDBOX() { throw new Error('Unexpected workspace'); },
   }, turn.turnJobId);
+  host.authorizeSource!(claudeSource);
   const link = host.open(turn);
   assert.deepEqual(names, []);
   const request = { job: link.job, command: { kind: 'start' as const, turn: startTurn } };
   assert.equal(await link.exchange(request), 'started');
   assert.deepEqual(names, [engineSandboxId(turn.turnJobId), engineSandboxId(turn.turnJobId)]);
-  assert.deepEqual(calls, Array(2).fill({ op: 'claim', turn, request }));
+  assert.deepEqual(calls, Array(2).fill({ op: 'claim', turn: claimed, request, source: claudeSource, deploymentId: claudeSource.installationId }));
 });
 
 // Defect caught: a refusal read as progress, or one the host retries or waits
@@ -92,8 +100,9 @@ test('opening a link does not wake the engine, and a disconnect replays the same
 test('every refusal, and a companion that cannot be reached, fails the command that met it once', async () => {
   const reasons: EngineLinkRefusal[] = ['capacity', 'busy', 'launch_limit', 'lost', 'expired', 'unavailable', 'no_grant'];
   for (const reason of reasons) {
-    const { host, calls } = stand(() => ({ ok: false, reason }));
+    const { host, calls } = stand(call => call.op === 'claim' ? { ok: true, spent: 0 } : { ok: false, reason });
     const link = host.open(turn);
+    await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
     for (const command of [{ kind: 'poll' }, { kind: 'permit', seq: 1 }, { kind: 'stop' }] satisfies LinkRequest['command'][]) {
       const before = calls.length;
       await quiet(() => assert.rejects(
@@ -119,7 +128,7 @@ test('an accepted command carries the link\'s request to the companion and retur
   const { host, calls } = stand(() => ({ ok: true, spent: 0, reply }));
   const link = host.open(turn);
   assert.equal(await link.exchange({ job: link.job, command: { kind: 'poll' } }), reply);
-  assert.deepEqual(calls, [{ op: 'exchange', request: { job: link.job, command: { kind: 'poll' } } }]);
+  assert.deepEqual(calls, [{ op: 'exchange', deploymentId: claudeSource.installationId, request: { job: link.job, command: { kind: 'poll' } } }]);
 });
 
 // Defect caught: a step that fails before its own model request recording the
@@ -170,7 +179,7 @@ test('release ends the grant of every link it opened, makes no call without one,
   const second = failing.host.open(turn, first.job.expiresAt);
   assert.equal(await failing.host.release(), false, 'a release the companion did not take is not confirmed');
   assert.deepEqual(failing.calls, [
-    ...Array(2).fill({ op: 'release', turn, first: first.job, opened: [first.job.submissionId, second.job.submissionId] }),
+    ...Array(2).fill({ op: 'release', deploymentId: claudeSource.installationId, turn, first: first.job, opened: [first.job.submissionId, second.job.submissionId] }),
   ]);
   await failing.host.release();
   assert.equal(failing.calls.length, 2, 'callers share the bounded confirmation attempt');
@@ -214,11 +223,11 @@ test('a replacement start names the previous link and restores only its own call
   await second.exchange({ job: second.job, command });
   const third = host.open(turn, second.job.expiresAt);
   await third.exchange({ job: third.job, command });
-  const replacement = { op: 'claim', turn, request: { job: second.job, command }, replaces: first.job.submissionId, restore, restoredFileCheck };
+  const replacement = { op: 'claim', deploymentId: claudeSource.installationId, source: claudeSource, turn: claimed, request: { job: second.job, command }, replaces: first.job.submissionId, restore, restoredFileCheck };
   assert.deepEqual(calls, [
-    { op: 'claim', turn, request: { job: first.job, command } },
+    { op: 'claim', deploymentId: claudeSource.installationId, source: claudeSource, turn: claimed, request: { job: first.job, command } },
     replacement, replacement,
-    { op: 'claim', turn, request: { job: third.job, command }, replaces: second.job.submissionId, restore: [] },
+    { op: 'claim', deploymentId: claudeSource.installationId, source: claudeSource, turn: claimed, request: { job: third.job, command }, replaces: second.job.submissionId, restore: [] },
   ]);
 });
 
@@ -230,6 +239,7 @@ for (const nextRequest of [false, true]) {
     const link = host.open(turn);
     const send = (command: LinkRequest['command']) => link.exchange({ job: link.job, command });
 
+    await send({ kind: 'start', turn: startTurn });
     await send({ kind: 'permit', seq: 3 });
     await send({ kind: 'poll' });
     assert.equal(host.takeReport(), undefined, 'another call from the same response needs no request');
@@ -275,7 +285,7 @@ test('a link requires a fresh engine media capability before transmitting any by
   for (const peer of ['old', 'new', 'codex']) {
     const { host, calls } = stand(call => ({
       ok: true, spent: 0, ...(peer !== 'old' && call.op === 'claim' && !call.replaces ? { media: true } : {}),
-    }));
+    }), peer === 'codex' ? codexSource : claudeSource);
     const ref = peer === 'codex' ? { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' } : turn;
     const link = host.open(ref);
     const send = () => link.exchange({ job: link.job, command });

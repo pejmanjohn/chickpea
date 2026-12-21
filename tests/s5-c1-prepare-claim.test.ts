@@ -1,3 +1,4 @@
+import { claudeSource, transport } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
@@ -61,6 +62,7 @@ for (const warm of [false, true]) {
       assert.deepEqual(f.container.inputs, []);
       assert.doesNotMatch(JSON.stringify(f.container.calls.posted), /Order|Read only|lookup|member_owner|sonnet/);
     }
+    assert.ok(host.authorizeSource!(claudeSource));
     const link = host.open(turn);
     const sync = f.storage.sync.bind(f.storage);
     let fenced = false;
@@ -293,8 +295,8 @@ for (const warm of [false, true]) test('no early POST reaches the credential or 
     method: 'POST', headers: { ...request.headers, authorization: 'Bearer ' + placeholder }, body: JSON.stringify(request.body),
   }), {
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000), CHICKPEA_TENANCY: 'standalone',
-    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
-    get NATIVE_ENGINE_CLAUDE_TOKEN() { reads++; return 'fixture'; },
+    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
+    get CHICKPEA_ENGINE_TRANSPORT_KEY() { reads++; return transport.CHICKPEA_ENGINE_TRANSPORT_KEY; },
   }, { containerId: 'a'.repeat(64) });
   assert.equal((await post()).status, 520);
   assert.equal(reads + forwards, 0);

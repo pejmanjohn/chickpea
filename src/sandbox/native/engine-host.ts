@@ -1,3 +1,4 @@
+import { sourceGeneration, validSource, type ClaimSource } from './engine-source-contract.ts';
 import { requireInstallationScope } from '../../config/installation-scope.ts';
 import type { EarlyReference } from '../../agents/turn-input.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
@@ -11,7 +12,7 @@ import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-ha
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { ENGINE_TURN_MAX_MS, pagePdf, type RestoredFileCheck } from './daemon-protocol.ts';
 import {
-  type EngineJob, type EngineRpc, type EngineMember,
+  type EngineJob, type EngineRpc,
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-contract.ts';
 import { EngineTiming } from './engine-timing.ts';
@@ -27,7 +28,7 @@ import { engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, ty
 /** How long the host waits for durable revocation. The companion alarm retries unfinished cleanup. */
 const RELEASE_DEADLINE_MS = 6_000;
 
-export type EngineSandbox = Pick<EngineRpc, 'engineLink' | 'codexMemberReady'>;
+export type EngineSandbox = Pick<EngineRpc, 'engineLink'>;
 
 export class EngineLinkRefused extends Error {
   constructor(readonly reason: EngineLinkRefusal) {
@@ -53,7 +54,7 @@ export interface EngineHostLink extends SlackHarnessLink {
 }
 
 export interface EngineHost {
-  authorizeSource?(member?: EngineMember, installationId?: string): boolean;
+  authorizeSource?(source: ClaimSource): boolean;
   prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
   open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): EngineHostLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
@@ -99,7 +100,7 @@ export function occurrenceHost(
   const { engine, instanceId, agentId, firstJobId, expiresAt } = target;
   const turn: EngineTurnRef = {
     turnJobId: occurrenceRef(target.occurrenceId), instanceId, agentId, engine,
-    ownerMembershipId: target.runsAsMembershipId, flueSubmissionId: target.submissionId,
+    flueSubmissionId: target.submissionId,
     apiModel: target.model.slice(specs[engine].provider.length),
   };
   const host = createHost(env, turn.turnJobId, dependencies, firstJobId);
@@ -141,20 +142,13 @@ function createHost(
   let sealed = false;
   let permit: number | undefined;
   let report: EngineReport | undefined;
-  let source: EngineMember | null | undefined;
+  let source: ClaimSource | undefined;
   let revision: string | undefined;
 
-  function authorizeSource(member?: EngineMember, scope = member?.scope.installationId) {
-    if (member && (member.scope.installationId !== scope || installationId && engineSpec(member.scope.engine)?.hosted === false)) return false;
-    if (installationId ? installationId !== scope : deploymentId && deploymentId !== scope) return false;
-    if (source !== undefined && (source?.contextId !== member?.contextId ||
-        source?.scope.engine !== member?.scope.engine || source?.scope.installationId !== member?.scope.installationId || source?.scope.membershipId !== member?.scope.membershipId)) return false;
-    if (!installationId) deploymentId = scope;
-    // Rotation leaves an existing launch on the access it claimed.
-    // Only the fresh authority time changes. Reconnects failed the G check above.
-    if (revision && source && member && 'expiresAt' in source && member.revision !== source.revision) {
-      source = { ...source, authorizedAt: member.authorizedAt };
-    } else source = member ?? null;
+  function authorizeSource(next: ClaimSource) {
+    if (installationId || !validSource(next) || source && sourceGeneration(source) !== sourceGeneration(next)) return false;
+    source = next;
+    deploymentId = next.installationId;
     return true;
   }
 
@@ -194,23 +188,28 @@ function createHost(
     try {
       // Speculation gets one attempt, including on a dropped connection.
       const target = fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
-      const member = source && (call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit') ? source : undefined;
-      if (member && (call.op === 'claim' || call.op === 'exchange') &&
-          (call.request.job.harness !== member.scope.engine || call.request.job.fundingId !== member.scope.membershipId)) {
-        return { ok: false, reason: 'no_grant' };
-      }
-      if (member && call.op === 'claim') call.member = member;
-      if (member && call.op === 'exchange') {
-        if (!revision) return { ok: false, reason: 'no_grant' };
-        call.member = { ...member, expectedRevision: revision };
+      const paid = call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit';
+      if (paid && (call.op === 'claim' || call.op === 'exchange')) {
+        if (!source || engineSpec(call.request.job.harness)?.provider !== source.provider + '/') return { ok: false, reason: 'no_grant' };
+        call.source = source;
+        if (call.op === 'claim') {
+          const connection = sourceGeneration(source);
+          if (call.turn.installation !== undefined && call.turn.installation !== source.installationId ||
+              call.turn.connection !== undefined && call.turn.connection !== connection) return { ok: false, reason: 'no_grant' };
+          call.turn.installation = source.installationId;
+          call.turn.connection = connection;
+        } else {
+          if (!revision) return { ok: false, reason: 'no_grant' };
+          call.expectedRevision = revision;
+        }
       }
       if (installationId) call.installationId = installationId;
       else if (deploymentId) call.deploymentId = deploymentId;
       const result = await target.engineLink(call);
       if (result.ok && result.installationId !== installationId) return { ok: false, reason: 'unavailable' };
-      if (member && result.ok) {
-        if (result.member !== true) return { ok: false, reason: 'unavailable' };
-        revision = result.memberRevision ?? member.revision;
+      if (paid && result.ok && 'source' in call && call.source) {
+        if (result.sourceVersion !== 1 || result.bindingDigest !== call.source.bindingDigest) return { ok: false, reason: 'unavailable' };
+        revision = result.sourceRevision ?? call.source.revision;
       }
       if (call.op === 'claim' && !call.replaces && result.ok && result.found) {
         timing?.start('link', `claim_${result.found}`, start)('ok', undefined, start);
@@ -249,7 +248,7 @@ function createHost(
 
   function jobFor(turn: EngineTurnRef, expiresAt = Date.now() + ENGINE_TURN_MAX_MS, submissionId: string = randomUUID()) {
     return {
-      hostId: id, harness: decodeEngine(turn), model: specs[decodeEngine(turn)].provider + turn.apiModel, fundingId: turn.ownerMembershipId,
+      hostId: id, harness: decodeEngine(turn), model: specs[decodeEngine(turn)].provider + turn.apiModel, fundingId: specs[decodeEngine(turn)].provider,
       instanceId: turn.instanceId, submissionId, generation: 1, expiresAt,
     };
   }
@@ -264,6 +263,7 @@ function createHost(
       return link({ op: 'prepare', engine: decodeEngine(turn), turn, readyBy });
     },
     open(turn, expiresAt, trace, early) {
+      turn = { ...turn };
       timing ??= trace;
       if (releasing || turn.turnJobId !== turnJobId) throw new EngineLinkRefused('no_grant');
       const job = jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);

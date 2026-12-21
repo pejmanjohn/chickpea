@@ -1,3 +1,4 @@
+import { claudeSource, transport } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -566,6 +567,7 @@ test('a preview reaches the CLI and the ordinary spend without leaking to logs, 
     await sync();
   };
   const host = engineHost(undefined, engineTurn.turnJobId, { sandbox: { engineLink: f.link } });
+  assert.ok(host.authorizeSource!(claudeSource));
   const link = host.open(engineTurn);
   const send = async (command: EngineLinkRequest['command']) => readProgress(link.job, await link.exchange({ job: link.job, command }));
   const poll = async () => {
@@ -593,9 +595,9 @@ test('a preview reaches the CLI and the ordinary spend without leaking to logs, 
   await send({ kind: 'permit', seq: permit.seq });
   const handler = engineOutbound({ now: Date.now, fetch: async () => new Response('ok') });
   const env = {
-    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
+    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-    NATIVE_ENGINE_CLAUDE_TOKEN: 'fake',
+    ...transport,
   };
   const request = (data: string, media_type = 'image/png') => new Request('https://api.anthropic.com/v1/messages', {
     method: 'POST', headers: { authorization: 'Bearer ' + f.grant()!.placeholder },

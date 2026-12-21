@@ -1,3 +1,4 @@
+import { claudeSource, transport, accessToken, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -33,7 +34,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     type: 'object', properties: { word: { type: 'string', minLength: 1, maxLength: 64 } },
   } }] : binding.tools;
   const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: mounted } };
-  const job = (expiresAt?: number) => ({ ...jobFor(expiresAt), harness: engine,
+  const job = (expiresAt?: number) => ({ ...jobFor(expiresAt), harness: engine, fundingId: isCodex ? 'openai/' : 'anthropic/',
     model: (isCodex ? 'openai/' : 'anthropic/') + ref.apiModel });
 
   test(engine + ' parks, claims, calls a tool, accounts twice and revokes on terminal erase', async t => {
@@ -50,17 +51,17 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const sent: number[] = [];
     const reads: number[] = [];
     const env = {
-      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
-      CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-      get NATIVE_ENGINE_CODEX_AUTH() {
+      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
+      CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      get CHICKPEA_ENGINE_TRANSPORT_KEY() {
         reads.push(f.grant()!.spent);
-        return JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' });
+        return transport.CHICKPEA_ENGINE_TRANSPORT_KEY;
       },
-      NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture-token',
+
     };
     const handler = engineOutbound({ now: Date.now, async fetch(input, init) {
       const request = new Request(input, init);
-      assert.equal(request.headers.get('authorization'), 'Bearer fixture-token');
+      assert.equal(request.headers.get('authorization'), 'Bearer ' + (isCodex ? accessToken : 'fixture'));
       assert.equal(request.redirect, 'manual');
       assert.equal(request.headers.get('chatgpt-account-id'), isCodex ? 'fixture-account' : null);
       assert.equal(f.storage.synced, true);
@@ -105,6 +106,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' ${isCodex ? 'intercept' : 'observe'} '${log}' ${isCodex ? url : ''} "$@"\n`,
       { mode: 0o755 });
     const host = engineHost(undefined, ref.turnJobId, { sandbox: { engineLink: f.link } });
+    assert.ok(host.authorizeSource!(isCodex ? codexSource : claudeSource));
     assert.ok((await host.prepare(ref)).ok);
     const placeholder = f.container.launches[0]!.placeholder;
     if (isCodex) {
@@ -144,8 +146,9 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.ok(await host.release());
     assert.deepEqual(answer, { kind: 'answer', text: isCodex ? 'OK' : 'Order 43: OK' });
     assert.deepEqual(sent, [1, 2]);
-    assert.deepEqual(reads, isCodex ? [0, 1, 2] : []);
-    assert.doesNotMatch(readFileSync(log, 'utf8'), /fixture-token|fixture-account/);
+    assert.deepEqual(reads, isCodex ? [0, 1, 2] : [1, 2]);
+    assert.ok(!readFileSync(log, 'utf8').includes(accessToken));
+    assert.doesNotMatch(readFileSync(log, 'utf8'), /fixture-account|Bearer fixture/);
   });
 
   test(engine + ' binds the effective effort and refuses a mismatched request before spending', async t => {
@@ -155,17 +158,17 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const start = { ...command, turn: { ...command.turn, ...settings } };
     assert.ok((await f.claimAndPermit({ op: 'claim', turn: ref, request: { job: job(), command: start } })).ok);
     const placeholder = f.grant()!.placeholder;
-    const check = await f.egress({ op: 'check', ...(isCodex ? { acceptsCodexOperator: true } : {}), placeholder });
+    const check = await f.egress({ op: 'check', placeholder });
     assert.ok(check.allow);
     assert.equal((isCodex ? check.binding : check.claude)?.effort, isCodex ? 'medium' : 'xhigh');
     let sent = false;
     const send = engineOutbound({ now: Date.now, async fetch() { sent = true; return new Response(); } });
     const mismatch = isCodex ? new Request(responses(placeholder), { body: JSON.stringify(captured) }) : anthropic(placeholder);
     const response = await send(mismatch, {
-      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
-      CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-      NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' }),
-      NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture-token',
+      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
+      CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      ...transport,
+
     }, { containerId: owner, engine });
     assert.equal(response.status, 520);
     assert.equal(sent, false);
@@ -193,7 +196,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       for (let n = 0; n < (i === 3 ? 31 : 1); n++) {
         const seq = 2 * n + 1;
         if (n) await f.progress(current, { kind: 'permit', seq });
-        assert.equal((await f.egress({ op: 'spend', ...(isCodex ? { acceptsCodexOperator: true } : {}), placeholder, seq, model: ref.apiModel })).allow, true);
+        assert.equal((await f.egress({ op: 'spend', placeholder, seq, model: ref.apiModel })).allow, true);
       }
       previous = current;
     }
@@ -209,10 +212,10 @@ for (const engine of ['claude-code', 'codex'] as const) {
     for (const seq of [63, 65]) {
       await f.progress(previous, { kind: 'permit', seq });
       await send((isCodex ? responses : anthropic)(f.grant()!.placeholder), {
-        ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
-        CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-        NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' }),
-        NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture-token',
+        ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
+        CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+        ...transport,
+
       }, { containerId: owner, engine });
       assert.equal(forwarded, 1);
     }
@@ -227,7 +230,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
 test('Codex refuses a changed catalog, a stale upload, a cross-engine replacement and replay after a 401', async t => {
   const f = setup(t);
   f.container.state.holdTools = true;
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/' + binding.model };
   const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
   assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
   const placeholder = f.grant()!.placeholder;
@@ -236,11 +239,11 @@ test('Codex refuses a changed catalog, a stale upload, a cross-engine replacemen
   let posts = 0;
   const logs = t.mock.method(console, 'log', () => {});
   const env = {
-    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    get NATIVE_ENGINE_CODEX_AUTH() {
+    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    get CHICKPEA_ENGINE_TRANSPORT_KEY() {
       reads++;
-      return JSON.stringify({ accessToken: 'rejected-credential', accountId: 'rejected-account' });
+      return transport.CHICKPEA_ENGINE_TRANSPORT_KEY;
     },
   };
   const send = engineOutbound({ now: Date.now, async fetch() {
@@ -298,6 +301,7 @@ test('Codex replacement holds restored history until a fresh permit, then inject
     ...launch, ...fixtureLauncher, binary, home, sweep: () => true, uid: process.getuid!(), gid: process.getgid!(), caFile: '/fixture',
   }, entry));
   const host = engineHost(undefined, codex.turnJobId, { sandbox: { engineLink: f.link } });
+  assert.ok(host.authorizeSource!(codexSource));
   const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
   assert.ok((await host.prepare(codex)).ok);
   const first = host.open(codex);
@@ -330,7 +334,7 @@ for (const end of ['failed', 'stop', 'disconnect', 'incomplete'] as const) {
       async stop() { return true; },
       async erase() {},
     }));
-    const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+    const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/' + binding.model };
     const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
     assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
     const placeholder = f.grant()!.placeholder;
@@ -338,9 +342,9 @@ for (const end of ['failed', 'stop', 'disconnect', 'incomplete'] as const) {
     const writer = stream.writable.getWriter();
     const handler = engineOutbound({ now: Date.now, async fetch() { return new Response(stream.readable); } });
     const env = {
-      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
-      CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-      NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' }),
+      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
+      CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      ...transport,
     };
     const response = await handler(responses(placeholder), env, { containerId: owner, engine: 'codex' });
     const reader = response.body!.getReader();
@@ -376,7 +380,7 @@ test('off-route Codex traffic does not reach the grant', async () => {
   let lookups = 0;
   const env = {
     ENGINE: { idFromString() { lookups++; throw new Error(); } },
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     NATIVE_ENGINE_CODEX_AUTH: 'unused',
   };
   const send = engineOutbound({ now: Date.now, async fetch() { throw new Error(); } });
@@ -390,11 +394,11 @@ test('off-route Codex traffic does not reach the grant', async () => {
 test('Codex startup during activation stays local until the grant sync completes', async t => {
   const f = setup(t);
   f.container.state.holdTools = true;
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/' + binding.model };
   const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
   const env = {
-    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.rawEgress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('credential before verification'); },
   };
   const send = engineOutbound({ now: Date.now, async fetch() { return assert.fail('forwarded before verification'); } });
@@ -418,18 +422,18 @@ test('Codex startup during activation stays local until the grant sync completes
   assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
   assert.deepEqual(statuses, [404, 404, 404, 520, 520]);
   assert.equal(f.grant()!.spent, 0);
-  assert.equal((await f.egress({ op: 'check', acceptsCodexOperator: true, placeholder: f.grant()!.placeholder })).allow, true);
+  assert.equal((await f.egress({ op: 'check', placeholder: f.grant()!.placeholder })).allow, true);
 });
 
 test('Codex catalog refresh during a tool stays local across eviction without reopening the permit', async t => {
   const warnings = t.mock.method(console, 'warn', () => {});
   const logs = t.mock.method(console, 'log', () => {});
   const f = setup(t);
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/' + binding.model };
   const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
   assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
   const { placeholder } = f.grant()!;
-  assert.ok((await f.egress({ op: 'spend', acceptsCodexOperator: true, placeholder, model: binding.model, seq: 1 })).allow);
+  assert.ok((await f.egress({ op: 'spend', placeholder, model: binding.model, seq: 1 })).allow);
   const usage = { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 };
   assert.ok((await f.egress({ op: 'report', placeholder, report: { seq: 1, responseId: 'resp', state: 'final', usage } })).allow);
   const tool = await f.progress(job, { kind: 'poll' });
@@ -438,11 +442,11 @@ test('Codex catalog refresh during a tool stays local across eviction without re
   let reads = 0;
   let forwards = 0;
   const env = {
-    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    get NATIVE_ENGINE_CODEX_AUTH() {
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.rawEgress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    get CHICKPEA_ENGINE_TRANSPORT_KEY() {
       reads++;
-      return JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' });
+      return transport.CHICKPEA_ENGINE_TRANSPORT_KEY;
     },
   };
   const handler = engineOutbound({ now: Date.now, async fetch() {
@@ -469,18 +473,19 @@ test('Codex catalog refresh during a tool stays local across eviction without re
 });
 
 for (const [reason, mode] of Object.entries({
-  missing: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }, absent: {}, invalid: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'yes' },
+  missing: {}, absent: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on' }, invalid: { CHICKPEA_ENGINE_TRANSPORT_KEY: 'invalid' },
+  wrong: { CHICKPEA_ENGINE_TRANSPORT_KEY: Buffer.alloc(32, 13).toString('base64url') },
   ring: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'fixture' },
   selector: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_ENGINE_MEMBER_KEY_ID: 'fixture' },
   slot: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: 'fixture' },
 })) test('Codex refuses a mismatched companion after count, including list access: ' + reason, async t => {
   const f = setup(t);
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/' + binding.model };
   const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
   assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
   const { placeholder } = f.grant()!;
   let reads = 0, sends = 0;
-  const env = { ...mode, ENGINE: { idFromString: String, get: () => ({ engineEgress: f.egress }) },
+  const env = { ...mode, ENGINE: { idFromString: String, get: () => ({ engineEgress: f.rawEgress }) },
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
     get NATIVE_ENGINE_CODEX_AUTH() { reads++; return JSON.stringify({ accessToken: 'fixture', accountId: 'fixture' }); } };
   if (reason === 'missing') Reflect.deleteProperty(env, 'NATIVE_ENGINE_CODEX_AUTH');
@@ -498,12 +503,12 @@ for (const [reason, mode] of Object.entries({
 
 test('a stored Codex grant from before the operator switch cannot authorize a list or model request', async t => {
   const f = setup(t);
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/' + binding.model };
   const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
   assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
   const grant = f.grant()!;
-  Reflect.deleteProperty(grant, 'codexOperator');
-  assert.equal((await f.egress({ op: 'check', acceptsCodexOperator: true, placeholder: grant.placeholder })).allow, false);
-  assert.equal((await f.egress({ op: 'spend', acceptsCodexOperator: true, placeholder: grant.placeholder, model: binding.model, seq: 1 })).allow, false);
+  Reflect.deleteProperty(grant, 'version');
+  assert.equal((await f.egress({ op: 'check', placeholder: grant.placeholder })).allow, false);
+  assert.equal((await f.egress({ op: 'spend', placeholder: grant.placeholder, model: binding.model, seq: 1 })).allow, false);
   assert.equal(f.grant()?.spent, 0);
 });

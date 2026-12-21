@@ -456,7 +456,7 @@ for (const mode of ['init-error', 'unexpected']) {
     const ready = await engine.link({ op: 'prepare', turn: ref, engine: 'codex', readyBy: Date.now() + 15_000 });
     if (mode === 'init-error') assert.equal(ready.ok, false);
     else {
-      const job = { ...jobFor(), harness: 'codex', model: f.turn.model };
+      const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: f.turn.model };
       assert.ok((await engine.claimAndPermit({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
       let progress;
       do { progress = await engine.progress(job, { kind: 'poll' }); }
@@ -515,7 +515,7 @@ for (const missing of [false, true]) {
     const info = t.mock.method(console, 'info', () => {});
     const engine = setup(t, (launch, entry) => prepareExecution({ ...f.launch, ...launch, timing }, entry), missing ? undefined : timing);
     const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
-    const job = { ...jobFor(), harness: 'codex', model: f.turn.model };
+    const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: f.turn.model };
     const failures = () => warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.codex.failure');
     const traces = () => info.mock.calls.map(c => c.arguments[0]).filter(e => e.process === 'daemon');
     assert.ok((await engine.claimAndPermit({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
@@ -543,7 +543,7 @@ test('Codex distinguishes losing the daemon from asking it to stop', async t => 
     const engine = setup(t);
     engine.container.state.holdTools = true;
     const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
-    const job = { ...jobFor(), harness: 'codex', model: 'openai/gpt-5.5' };
+    const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/gpt-5.5' };
     assert.ok((await engine.claimAndPermit({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
     if (lost) {
       engine.container.state.running = false;

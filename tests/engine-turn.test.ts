@@ -1,3 +1,4 @@
+import { claudeSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
@@ -173,7 +174,7 @@ function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ 
     open(turn, expiresAt) {
       seen.opened.push(turn);
       const job = {
-        hostId: 'engine_host', harness: 'claude-code', model: MODEL, fundingId: turn.ownerMembershipId,
+        hostId: 'engine_host', harness: 'claude-code', model: MODEL, fundingId: 'member_owner',
         instanceId: turn.instanceId, submissionId: randomUUID(), generation: 1, expiresAt: expiresAt ?? Date.now() + 30_000,
       };
       return {
@@ -200,7 +201,10 @@ function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ 
 function open(given: { authority: EngineAuthority; host: EngineHost; plan?: RuntimePlanV2 }) {
   return openEngineTurn({
     env: undefined, plan: given.plan ?? plan(), turnJobId: TURN, instanceId: INSTANCE, submissionId: SUBMISSION,
-    host: given.host, authority: given.authority,
+    host: given.host, authority: { ...given.authority, async check(request) {
+      const decision = await given.authority.check(request);
+      return given.host.authorizeSource && decision === 'allowed' ? { kind: 'workspace', source: claudeSource } : decision;
+    } },
   });
 }
 
@@ -237,7 +241,7 @@ test('the owner\'s turn waits for the first authorized step, offers the mounted 
   assert.deepEqual(starts[0]!.turn.reads.map(({ name }) => name), [...names.slice(0, -1), 'cp_4_cp_test']);
   assert.deepEqual(seen.opened, [{
     turnJobId: TURN, instanceId: INSTANCE, flueSubmissionId: SUBMISSION, agentId: AGENT,
-    ownerMembershipId: OWNER, apiModel: 'claude-sonnet-4-6',
+    apiModel: 'claude-sonnet-4-6',
   }]);
   assert.deepEqual(seen.sent, ['start', 'poll', 'poll']);
 
@@ -274,7 +278,7 @@ test('close returns at the cleanup deadline when the Sandbox never answers the r
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const ref: EngineTurnRef = {
-    turnJobId: TURN, instanceId: INSTANCE, flueSubmissionId: SUBMISSION, agentId: AGENT, ownerMembershipId: OWNER, apiModel: 'claude-sonnet-4-6',
+    turnJobId: TURN, instanceId: INSTANCE, flueSubmissionId: SUBMISSION, agentId: AGENT, apiModel: 'claude-sonnet-4-6',
   };
   /** A turn over the real host whose one launch is still to be released. */
   function launched(release: () => Promise<EngineLinkResult>) {

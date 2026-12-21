@@ -1,3 +1,4 @@
+import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { getCurrentSystemPrompt, type Message, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
@@ -93,12 +94,11 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
         async execute(turn, permit) {
           await permit();
           const claim = state.grant()!;
-          const spend = { op: 'spend' as const, placeholder, model: id,
-            ...(engine === 'codex' ? { acceptsCodexOperator: true as const } : {}) };
+          const spend = { op: 'spend' as const, placeholder, model: id };
           assert.ok((await state.egress(spend)).allow);
           assert.ok(!(await state.egress(spend)).allow, 'automatic second request denied');
           deadlines.push(claim.job.expiresAt);
-          granted.push(claim.job.fundingId + '/' + claim.job.model);
+          granted.push(claim.job.fundingId + claim.job.model);
           const summary = !turn.reads.length;
           events.push(summary ? 'summary' : 'reply');
           sent.push(JSON.stringify([turn.instructions, turn.message, turn.history]));
@@ -161,7 +161,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
             if (sent.length && fail === 'stop') return 'stopped';
             if (sent.length && fail === 'cleared') return 'agent_changed';
             if (sent.length && fail === 'changed') return 'route_changed';
-            return 'allowed';
+            return { kind: 'workspace', source: engine === 'codex' ? codexSource : claudeSource };
           },
         },
       });
@@ -293,7 +293,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const requests = split ? ['summary', 'summary', 'reply'] : ['summary', 'reply'];
     assert.deepEqual(f.events, requests.flatMap(kind => [kind, 'erase']));
     assert.equal(new Set(f.deadlines).size, 1);
-    assert.deepEqual(f.granted, requests.map(() => owner + '/' + f.model));
+    assert.deepEqual(f.granted, requests.map(() => f.model.split('/')[0] + '/' + f.model));
     assert.deepEqual(f.records.slice(before).map(r => [r.purpose, r.provider, r.providerResponseId, r.inputTokens]),
       requests.map((kind, i) => [kind === 'summary' ? 'compaction' : 'reply', engine, 'response_' + (i + 1), 101 + i]));
     assert.match(f.sent[0]!, /orchard/);
@@ -367,7 +367,7 @@ for (const fault of ['blackout', 'lost_claim']) {
     const before = f.records.length;
     f.fail(fault);
     await assert.rejects(f.ask('Current question', true));
-    assert.deepEqual(f.granted, [owner + '/' + f.model]);
+    assert.deepEqual(f.granted, [f.model.split('/')[0] + '/' + f.model]);
     assert.deepEqual(f.events.filter(event => event !== 'erase'), ['summary']);
     assert.deepEqual(f.records.slice(before).map(row => [
       row.purpose, row.outcome, row.providerResponseId, row.inputTokens, row.outputTokens.total,
@@ -464,7 +464,7 @@ for (const [engine, fault] of [['claude-code', 'interrupted'], ['codex', 'interr
     await assert.rejects(f.ask('Short request', true));
     await f.fill(false);
     await assert.rejects(f.ask('Current question', true));
-    assert.deepEqual(f.granted, [owner + '/' + f.model, owner + '/' + f.model]);
+    assert.deepEqual(f.granted, [f.model.split('/')[0] + '/' + f.model, f.model.split('/')[0] + '/' + f.model]);
     assert.deepEqual(f.records.filter(row => row.provider === engine).map(row => [
       row.purpose, row.outcome, row.providerResponseId, row.inputTokens, row.outputTokens.total,
       row.cacheReadTokens, row.cacheWriteTokens.total, row.fundingSource,

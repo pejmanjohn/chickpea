@@ -6,7 +6,8 @@ import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
 import type { EngineLinkCall, EngineRpc } from '../src/sandbox/native/engine-contract.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
-import { codexOperatorMode } from './fixtures/engine-binding.ts';
+import { transport } from './fixtures/workspace-source.ts';
+import { scopedCall } from './fixtures/engine-container.ts';
 import { availableOwner } from './fixtures/engine-storage.ts';
 import { reachable } from './helpers/import-graph.ts';
 
@@ -22,7 +23,7 @@ const { NativeEngine, EngineOutbound, default: worker } = await import('../src/s
 hooks.deregister();
 
 test('the companion exposes only the engine and spare RPCs and alarm, no public service or Sandbox SDK', () => {
-  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'codexMemberReady', 'constructor', 'engineEgress', 'engineLink', 'spare']);
+  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'constructor', 'engineEgress', 'engineLink', 'spare']);
   assert.equal(worker.fetch().status, 404);
   const graph = reachable(['src/sandbox/native/engine-worker.ts'], true);
   for (const dependency of ['@cloudflare/sandbox', 'src/work/admission.ts', 'node:sqlite', 'node:child_process']) {
@@ -37,9 +38,9 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
   let tokenReads = 0;
   const opened: string[] = [];
   const env = {
-    CHICKPEA_TENANCY: 'standalone',
+    ...transport, CHICKPEA_TENANCY: 'standalone',
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'claude-code' }]),
     get NATIVE_ENGINE_CLAUDE_TOKEN() { tokenReads++; return 'sk-ant-oat01-cpe-' + 'b'.repeat(32); },
     ENGINE_OWNER: { getByName: () => availableOwner },
     ENGINE: {
@@ -57,7 +58,7 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
   };
   const rpc: EngineRpc = new NativeEngine(ctx as never, env as never);
   const job = jobFor();
-  const call = { op: 'claim' as const, turn, request: { job, command: startCommand } };
+  const call = scopedCall({ op: 'claim', turn, request: { job, command: startCommand } });
   env.CHICKPEA_TENANCY = 'installation';
   assert.equal((await rpc.engineLink(call)).ok, false);
   env.CHICKPEA_TENANCY = 'standalone';
@@ -92,21 +93,21 @@ test('a legacy companion sees a strict claim while a current companion persists 
   } };
   let target: Pick<EngineRpc, 'engineLink'> = legacy;
   const env = {
-    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' }]),
+    ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'claude-code' }]),
     ENGINE_OWNER: { getByName: () => availableOwner },
     ENGINE: { idFromName: () => owner, get: () => target },
   };
-  const send = () => connectEngine(env, engineSandboxId(turn.turnJobId)).engineLink(claim);
-  assert.ok((await send()).ok);
+  const send = () => connectEngine(env, engineSandboxId(turn.turnJobId)).engineLink(scopedCall(claim));
+  assert.equal((await send()).ok, false);
   target = new NativeEngine({ id: owner, container: f.container.api, storage: f.storage,
     exports: { EngineOutbound: () => ({}) } } as never, env as never);
   assert.ok((await send()).ok);
-  assert.ok((await target.engineLink({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok);
+  assert.ok((await target.engineLink(scopedCall({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } }))).ok);
   const slot = await f.deps.store.read();
   assert.equal(slot.phase, 'active');
   assert.deepEqual(slot.grant.claude, { effort: 'low', maxOutputTokens: 64_000, maxThinkingTokens: 2048 });
-  assert.equal((await target.engineLink({ ...claim, request: { job, command: { kind: 'start', turn: strict } } })).ok, false,
+  assert.equal((await target.engineLink(scopedCall({ ...claim, request: { job, command: { kind: 'start', turn: strict } } }))).ok, false,
     'the same launch cannot lose the budget on retry');
 });
 
@@ -139,7 +140,7 @@ test('the engine validates its instance before reserving and starts the selected
     const env = {
       CHICKPEA_ENGINE_INSTANCE: shape, CHICKPEA_TENANCY: 'standalone',
       CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' }]),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'claude-code' }]),
       ENGINE_OWNER: { getByName: () => availableOwner }, ENGINE: { idFromName: () => ctx.id },
     };
     const create = () => new NativeEngine(ctx as never, env as never);
@@ -149,11 +150,11 @@ test('the engine validates its instance before reserving and starts the selected
       continue;
     }
     const engine = create();
-    assert.ok((await engine.engineLink({ op: 'prepare', turn, readyBy: Date.now() + 15_000, engine: 'claude-code' })).ok);
+    assert.ok((await engine.engineLink(scopedCall({ op: 'prepare', turn, readyBy: Date.now() + 15_000, engine: 'claude-code' }))).ok);
     assert.deepEqual(container.calls.started[0]?.instance,
       shape === 'custom-4-2' ? { vcpu: 4, memoryMib: 2048, diskMb: 4000 } : shape ?? 'standard-1');
     const first = jobFor();
-    assert.ok((await engine.engineLink({ op: 'release', turn, first, opened: [first.submissionId] })).ok);
+    assert.ok((await engine.engineLink(scopedCall({ op: 'release', turn, first, opened: [first.submissionId] }))).ok);
     await Promise.all(tasks);
     const trace = logs.mock.calls.at(-1)!.arguments[0];
     assert.equal(trace.process, 'companion');
@@ -168,8 +169,8 @@ test('the companion requires a known matching route and Codex binding before boo
   for (const [engine, supplied] of [['unknown', true], ['claude-code', true], ['codex', false], ['codex', true]] as const) {
     const f = setup(t);
     const env = {
-      ...codexOperatorMode, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine }]),
+      ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: 'member_owner', engine }]),
       ENGINE_OWNER: { getByName: () => availableOwner },
       ENGINE: { idFromName: () => owner, idFromString: (id: string) => id, get: () => rpc },
     };
@@ -180,14 +181,20 @@ test('the companion requires a known matching route and Codex binding before boo
         return Reflect.construct(EngineOutbound, [{ props }, env]);
       } } };
     const rpc: EngineRpc = new NativeEngine(ctx as never, env as never);
-    const prepare = await rpc.engineLink({ op: 'prepare', engine: 'codex', turn: ref, readyBy: Date.now() + 15_000 });
-    const job = { ...jobFor(), harness: 'codex', model: 'openai/gpt-5.5' };
-    const claim = await connectEngine(env, engineSandboxId(ref.turnJobId)).engineLink({ op: 'claim', turn: ref, request: { job, command: startCommand } });
-    if (engine !== 'codex' || !supplied) {
+    if (!supplied) Reflect.deleteProperty(env, 'CHICKPEA_ENGINE_TRANSPORT_KEY');
+    const prepare = await rpc.engineLink(scopedCall({ op: 'prepare', engine: 'codex', turn: ref, readyBy: Date.now() + 15_000 }));
+    const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/gpt-5.5' };
+    const claim = await connectEngine(env, engineSandboxId(ref.turnJobId)).engineLink(scopedCall({ op: 'claim', turn: ref, request: { job, command: startCommand } }));
+    if (engine !== 'codex') {
       assert.deepEqual(prepare, { ok: false, reason: 'no_grant' });
       assert.deepEqual(claim, { ok: false, reason: 'no_grant' });
       assert.equal(f.container.calls.started.length, 0);
       assert.equal(f.storage.writes, 0);
+      continue;
+    }
+    if (!supplied) {
+      assert.ok(prepare.ok && !claim.ok);
+      assert.equal(f.grant(), undefined);
       continue;
     }
     assert.ok(prepare.ok && claim.ok);
@@ -206,9 +213,9 @@ test('a Codex refusal before lookup can be joined to the launch without trusting
   const info = t.mock.method(console, 'info', () => {});
   const owner = 'a'.repeat(64);
   const env = {
-    ...codexOperatorMode, CHICKPEA_TENANCY: 'standalone',
+    ...transport, CHICKPEA_TENANCY: 'standalone',
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'codex' }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'codex' }]),
     NATIVE_ENGINE_CODEX_AUTH: 'unused',
     ENGINE_OWNER: { getByName: () => availableOwner },
     ENGINE: { idFromName: () => owner, get: () => rpc },
@@ -218,9 +225,9 @@ test('a Codex refusal before lookup can be joined to the launch without trusting
     exports: { EngineOutbound: ({ props }: { props: unknown }) => Reflect.construct(EngineOutbound, [{ props }, env]) },
   };
   const rpc = new NativeEngine(ctx as never, env as never);
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/gpt-5.5' };
+  const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/gpt-5.5' };
   const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
-  assert.ok((await connectEngine(env, engineSandboxId(ref.turnJobId)).engineLink({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
+  assert.ok((await connectEngine(env, engineSandboxId(ref.turnJobId)).engineLink(scopedCall({ op: 'claim', turn: ref, request: { job, command: startCommand } }))).ok);
   const https = container.calls.https[0]! as unknown as InstanceType<typeof EngineOutbound>;
   assert.equal((await https.fetch(new Request('https://private.invalid/secret'))).status, 520);
   const launch = info.mock.calls.map(c => c.arguments[0]).find(e => e.event === 'chickpea.codex.launch');
@@ -235,15 +242,14 @@ test('a Codex refusal before lookup can be joined to the launch without trusting
 test('standalone Codex cannot grant an old main a claim or a permit, or accept an old companion reply', async t => {
   const f = setup(t);
   const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + ref.apiModel };
+  const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/' + ref.apiModel };
   const claim = { op: 'claim' as const, turn: ref, request: { job, command: startCommand } };
   const permit = { op: 'exchange' as const, request: { job, command: { kind: 'permit' as const, seq: 1 } } };
   const id = 'a'.repeat(64);
   let peer: Pick<EngineRpc, 'engineLink'>;
   const env = {
-    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    ...codexOperatorMode,
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine: ref.engine }]),
+    ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: 'member_owner', engine: ref.engine }]),
     ENGINE: { idFromName: () => id, get: () => peer }, ENGINE_OWNER: { getByName: () => availableOwner },
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('read before spend'); },
   };
@@ -251,112 +257,25 @@ test('standalone Codex cannot grant an old main a claim or a permit, or accept a
     exports: { EngineOutbound: () => ({}) } } as never, env as never);
   peer = current;
   const link = connectEngine(env, engineSandboxId(ref.turnJobId));
-  const disabled = Object.create(env);
-  disabled.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED = undefined;
-  const unconsented = connectEngine(disabled, engineSandboxId(ref.turnJobId));
-  assert.equal((await unconsented.engineLink(claim)).ok, false);
-  const log = t.mock.method(console, 'info', () => {});
-  assert.equal((await current.engineLink(claim)).ok, false);
-  assert.deepEqual(log.mock.calls.map(({ arguments: [line] }) => line), [
-    { event: 'chickpea.native_engine.page_offer', process: 'companion', outcome: 'withheld', reason: 'relay' },
-  ]);
+  assert.ok(!(await current.engineLink(claim)).ok);
+  assert.ok(!(await current.engineLink(permit)).ok);
+  assert.ok(!(await link.engineLink(claim)).ok);
   assert.equal(f.container.calls.started.length, 0);
-  assert.ok((await link.engineLink(claim)).ok);
-  assert.equal((await current.engineLink(permit)).ok, false);
-  assert.equal(f.grant()?.permittedSeq, 0);
-  assert.ok((await link.engineLink(permit)).ok);
-  let accepted = 0;
-  peer = { async engineLink(call) {
-    if (Object.keys(call).every(key => ['op', 'turn', 'request'].includes(key))) accepted++;
-    return { ok: true };
-  } };
-  const legacy = connectEngine(env, engineSandboxId(ref.turnJobId));
-  for (const call of [claim, permit]) assert.equal((await legacy.engineLink(call)).ok, false);
-  assert.equal(accepted, 0);
-});
-
-test('the companion refuses a Codex boot with a stale secret or a dedicated member ring', async t => {
-  for (const mode of [{}, { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'fixture' }]) {
-    const f = setup(t);
-    const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
-    const env = { ...mode, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine: ref.engine }]),
-      ENGINE_OWNER: { getByName: () => availableOwner }, ENGINE: { idFromName: () => 'test' },
-      get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('read before spend'); } };
-    const rpc = new NativeEngine({ id: 'test', container: f.container.api, storage: f.storage,
-      exports: { EngineOutbound: () => ({}) } } as never, env as never);
-    assert.equal((await rpc.engineLink({ op: 'prepare', engine: 'codex', turn: ref, readyBy: Date.now() + 15_000 })).ok, false);
-    assert.equal(f.container.calls.started.length, 0);
-  }
-});
-
-test('a pre-switch outbound peer cannot check or spend an active standalone Codex grant', async t => {
-  const f = setup(t);
-  const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + ref.apiModel };
-  const id = 'a'.repeat(64);
-  const env = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    ...codexOperatorMode,
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine: ref.engine }]),
-    ENGINE: { idFromName: () => id, get: () => rpc }, ENGINE_OWNER: { getByName: () => availableOwner },
-    get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('read before spend'); } };
-  const rpc: EngineRpc = new NativeEngine({ id, container: f.container.api, storage: f.storage,
-    exports: { EngineOutbound: () => ({}) } } as never, env as never);
-  const link = connectEngine(env, engineSandboxId(ref.turnJobId));
-  assert.ok((await link.engineLink({ op: 'claim', turn: ref, request: { job, command: startCommand } })).ok);
-  assert.ok((await link.engineLink({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok);
-  const { placeholder } = f.grant()!;
-  assert.equal((await rpc.engineEgress({ op: 'check', placeholder })).allow, false);
-  assert.equal((await rpc.engineEgress({ op: 'spend', placeholder, model: ref.apiModel, seq: 1 })).allow, false);
-  assert.equal(f.grant()?.spent, 0);
-});
-
-test('standalone member readiness and boot require the ring, live route, owner and mutually exclusive arrangement', async t => {
-  const { companion, memberMode, pair } = await import('./fixtures/codex/member.ts');
-  const f = setup(t);
-  const { member } = await pair(turn.ownerMembershipId);
-  const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
-  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + ref.apiModel };
-  const id = 'a'.repeat(64);
-  const env = { ...companion, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine: ref.engine }]),
-    ENGINE: { idFromName: () => id, get: () => rpc }, ENGINE_OWNER: { getByName: () => availableOwner } };
-  const rpc = new NativeEngine({ id, container: f.container.api, storage: f.storage,
-    exports: { EngineOutbound: () => ({}) } } as never, env as never);
-  const check = () => rpc.codexMemberReady(ref.ownerMembershipId, member.envelope.keyId);
-  assert.equal(await rpc.codexMemberReady(ref.ownerMembershipId, 'engine_other'), false);
-  assert.equal(await check(), true);
-  assert.equal(await rpc.codexMemberReady('other', member.envelope.keyId), false);
-  // Readiness loads a well-formed key but has only the key ID to compare with main.
-  const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
-  const alternate = generateCredentialKeyring(member.envelope.keyId);
-  const load = t.mock.fn(() => alternate.keys[member.envelope.keyId]!);
-  const slot = 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE';
-  const original = Object.getOwnPropertyDescriptor(env, slot)!;
-  Object.defineProperty(env, slot, { get: load });
-  assert.equal(await check(), true);
-  assert.equal(load.mock.callCount(), 1);
-  Object.defineProperty(env, slot, original);
-  for (const [key, value] of Object.entries({ CHICKPEA_TENANCY: 'installation', CHICKPEA_ENGINE_UNTIL: '0',
-    NATIVE_ENGINE_CODEX_AUTH: 'disabled', CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: 'bad',
-    CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED: 'on', CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED: 'on',
-    CHICKPEA_NATIVE_ENGINES: '[]' })) {
-    const saved = Object.getOwnPropertyDescriptor(env, key);
-    Object.assign(env, { [key]: value });
-    assert.equal(await check(), false, key);
-    if (saved) Object.defineProperty(env, key, saved);
-    else Reflect.deleteProperty(env, key);
-  }
-  const claim = { op: 'claim' as const, turn: ref, request: { job, command: startCommand } };
-  assert.equal((await rpc.engineLink(claim)).ok, false);
-  assert.equal((await connectEngine({ ...env, ...codexOperatorMode }, engineSandboxId(ref.turnJobId)).engineLink(claim)).ok, false);
+  const scoped = scopedCall(claim);
+  const key = env.CHICKPEA_ENGINE_TRANSPORT_KEY;
+  env.CHICKPEA_ENGINE_TRANSPORT_KEY = Buffer.alloc(32, 8).toString('base64url');
+  assert.ok(!(await link.engineLink(scoped)).ok);
   assert.equal(f.container.calls.started.length, 0);
-  const link = connectEngine({ ...memberMode, CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES, ENGINE: env.ENGINE }, engineSandboxId(ref.turnJobId));
-  assert.ok((await link.engineLink({ ...claim, member, deploymentId: member.scope.installationId })).ok);
-  assert.ok((await link.engineLink({ op: 'exchange', member: { ...member, expectedRevision: member.revision },
-    deploymentId: member.scope.installationId, request: { job, command: { kind: 'permit', seq: 1 } } })).ok);
+  env.CHICKPEA_ENGINE_TRANSPORT_KEY = key;
+  assert.ok((await link.engineLink(scoped)).ok);
+  assert.ok(!(await current.engineLink(permit)).ok);
+  assert.ok((await link.engineLink(scopedCall(permit))).ok);
+  const before = f.grant()!.spent;
   const placeholder = f.grant()!.placeholder;
-  for (const extra of [{}, { acceptsCodexOperator: true as const }]) {
-    assert.equal((await rpc.engineEgress({ op: 'check', placeholder, ...extra })).allow, false);
-  }
+  assert.ok(!(await current.engineEgress({ op: 'spend', placeholder, model: ref.apiModel, seq: 1 } as never)).allow);
+  assert.equal(f.grant()!.spent, before);
+  peer = { async engineLink() { return { ok: true }; } };
+  const old = connectEngine(env, engineSandboxId(ref.turnJobId));
+  assert.ok(!(await old.engineLink(scoped)).ok);
+  assert.ok(!(await old.engineLink(scopedCall(permit))).ok);
 });

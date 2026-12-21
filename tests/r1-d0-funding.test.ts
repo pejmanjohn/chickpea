@@ -57,6 +57,9 @@ test('only a same-origin creator session can compare and change funding on a sta
   assert.equal(await read(ordinary), first);
   other();
   const restore = routeForEnrollment(AGENT, CREATOR);
+  const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
+  await seedSubscription(db, 'anthropic');
+  await seedSubscription(db, 'openai');
   const second = await read(choice, write);
   assert.equal((await request(write)).status, 409);
   const replacement = { ...choice, modelPin: 'anthropic/claude-opus-4-6' };
