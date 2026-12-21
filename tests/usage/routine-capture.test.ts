@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { usageVendors } from '../helpers/usage-vendors.ts';
 import { createRoutineAdminApi } from '../../src/admin/routines-api.ts';
 import type { EffectiveSlackConfig } from '../../src/config/effective-config.ts';
 import type { RoutineDefinition, RoutineRun, RoutineStore } from '../../src/routines/types.ts';
@@ -399,5 +400,55 @@ test('Scheduled Work detail prefers linked ledger facts and labels historical ro
     assert.match(legacyBody.run.usage.limitation, /No provider or credential attribution/);
   } finally {
     usage.close();
+  }
+});
+
+test('schedule history and single runs show vendor models without ledger routing fields', async (t) => {
+  const usage = new SqliteUsageStore(':memory:');
+  t.after(() => usage.close());
+  const runs: RoutineRun[] = [];
+  for (const { engine, vendor, model } of usageVendors) {
+    for (const kind of ['ordinary', 'scheduled', 'stopped', 'legacy']) {
+      const id = `rrun_${vendor}_${kind}`;
+      const stopped = kind === 'stopped';
+      const provider = kind === 'ordinary' ? vendor : engine;
+      runs.push({
+        ...run, id, status: stopped ? 'cancelled' : 'succeeded', model: `${provider}/${model}`,
+        usageLedgerOperationId: kind === 'legacy' ? null : id,
+      });
+      if (kind === 'legacy') continue;
+      const recorder = new RoutineUsageRecorder({
+        operationId: id, executionId: `exec_${id}`, startedAt: 1_000,
+        workspaceId: routine.workspaceId, channelId: routine.channelId,
+        agentId: config.agentId, agentLabel: config.agent.name, routineId: routine.id, routineLabel: routine.name,
+        requestedModel: `${vendor}/${model}`, ...(kind === 'ordinary' ? {} : { engine }),
+        credentialRefId: null, credentialVersion: null, store: usage, now: () => 2_000,
+      });
+      await recorder.admit();
+      await recorder.recordTerminal(stopped ? { status: 'interrupted', unknownReason: 'stream_interrupted' } : {
+        status: 'completed', returnedModel: { provider, id: model }, usage: { input: 3, output: 2, totalTokens: 5 },
+      });
+    }
+  }
+  const routines = {
+    getRoutine: async () => routine, listRuns: async () => runs, listRevisions: async () => [], listAuditEvents: async () => [],
+    getRun: async (id: string) => runs.find((row) => row.id === id),
+  } as unknown as RoutineStore;
+  const api = createRoutineAdminApi({ store: () => routines, usage: () => usage });
+  const read = async (path: string) => {
+    const response = await api.request(`/audit/scheduled_work/${path}`);
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    assert.doesNotMatch(text, /claude-code|codex|requestedProvider|providerRoute|returnedProvider/i);
+    return JSON.parse(text);
+  };
+  const history = await read(`routines/${routine.id}`);
+  assert.equal(history.runs.length, runs.length);
+  for (const row of history.runs) {
+    const { vendor, model } = usageVendors.find(({ vendor }) => row.id.startsWith(`rrun_${vendor}_`))!;
+    assert.equal(row.model, `${vendor}/${model}`);
+    assert.deepEqual((await read(`runs/${row.id}`)).run, row);
+    if (row.id.endsWith('_legacy')) assert.equal(row.usage.source, 'legacy_routine');
+    else assert.equal(row.usage.measurements[0].totalTokens, row.status === 'cancelled' ? null : 5);
   }
 });

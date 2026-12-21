@@ -1751,7 +1751,9 @@ function runAdminPageHarness(
       if (path.startsWith('/admin/api/usage/overview')) {
         const currentGroups = path.includes('groupBy=agent')
           ? [{ key: 'agent_chickpea', label: null, ...usageTotals }, { key: 'agent_release', label: null, ...usageTotals }]
-          : [{ key: 'direct_message', label: null, ...usageTotals }, { key: 'C0EXR3L9T', label: null, ...usageTotals }];
+          : path.includes('groupBy=provider')
+            ? ['anthropic', 'openai'].map((key) => ({ key, label: key, ...usageTotals }))
+            : [{ key: 'direct_message', label: null, ...usageTotals }, { key: 'C0EXR3L9T', label: null, ...usageTotals }];
         return Promise.resolve(jsonResponse({
           current: { from: usageNow - 30 * 86400000, to: usageNow, groupBy: 'channel', currency: 'USD', mixedCurrency: false, availableCurrencies: ['USD'], totals: usageTotals, groups: currentGroups },
           previous: { from: usageNow - 60 * 86400000, to: usageNow - 30 * 86400000, groupBy: 'channel', currency: 'USD', mixedCurrency: false, availableCurrencies: ['USD'], totals: { ...usageTotals, operationCount: 2, estimateAmountMicros: 10000 }, groups: [] },
@@ -18816,6 +18818,16 @@ test('Usage shows concise spend, expanded token columns, and non-interactive act
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
   assert.match(html, /Release &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /authorization: Bearer|apiKey|clientSecret/i);
+});
+
+test('Usage shows vendor names on activity and spend rows and keeps vendor IDs for filters', async () => {
+  const harness = runAdminPageHarness({ usageAdminUi: true, initialPath: '/admin/usage', initialSearch: '?groupBy=provider' });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(html, /Spend by provider/);
+  assert.match(html, /data-value="anthropic" data-label="Anthropic">Anthropic<\/button>/);
+  assert.match(html, /data-value="openai" data-label="OpenAI">OpenAI<\/button>/);
+  assert.match(html, /<td>OpenAI<\/td><td>gpt-4.1-mini<\/td>/);
 });
 
 test('a Usage activity title opens its Slack message only through the Usage API', async () => {

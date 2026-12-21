@@ -1349,7 +1349,7 @@ export class UsageStoreLogic {
     activeCurrency: string | null,
     mixedCurrency: boolean,
   ) {
-    const expressions = usageGroupExpressions(query.groupBy!);
+    const expressions = usageGroupExpressions(query.groupBy!, query.providerView);
     const aggregate = aggregateSelect(mixedCurrency ? '__MIXED__' : activeCurrency);
     const rows = this.db.all(
       `SELECT ${expressions.key} AS group_key, ${expressions.label} AS group_label,

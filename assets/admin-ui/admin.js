@@ -2428,9 +2428,14 @@
     return rows.length ? rows : null;
   }
 
+  function usageProviderLabel(id) {
+    return id === "anthropic" || id === "openai" ? providerMeta(id).name : id;
+  }
+
   function usageOperationProvider(detail) {
     var measurement = (detail.measurements || []).at(-1);
-    return measurement && (measurement.returnedProvider || measurement.providerRoute || measurement.requestedProvider) || detail.operation.requestedProvider || "Unknown";
+    var provider = measurement && (measurement.returnedProvider || measurement.providerRoute || measurement.requestedProvider) || detail.operation.requestedProvider;
+    return usageProviderLabel(provider) || "Unknown";
   }
 
   function usageOperationModel(detail) {
@@ -2512,6 +2517,7 @@
       var channel = state.usageGroupBy === "channel" ? (state.channelIndex || []).find(function (candidate) { return candidate.channelId === group.key; }) : null;
       var agentName = state.usageGroupBy === "agent" && group.key !== "unknown" ? usageAgentName(group.key) : "";
       var label = group.label || agentName || (channel && normalizeChannelLabel(channel.channelName)) || (state.usageGroupBy === "channel" && group.key === "direct_message" ? "Direct message" : state.usageGroupBy === "channel" && group.key === "web_chat" ? "Web chat" : group.key) || "Unknown";
+      if (state.usageGroupBy === "provider") label = usageProviderLabel(label);
       label = state.usageGroupBy === "channel" && label !== "Direct message" && label !== "Web chat" && !String(label).startsWith("#") ? "#" + label : label;
       return '<tr><td><button type="button" class="usage-row-action" data-action="usage-group-filter" data-value="' + esc(group.key) + '" data-label="' + esc(label) + '">' + esc(label) + '</button></td>' +
         '<td class="number">' + usageInt(group.operationCount) + '</td><td class="number">' + usageInt(group.inputTokens) + '</td>' +
