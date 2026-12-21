@@ -1461,7 +1461,7 @@ async function runTurnAttempt(
     ? undefined
     : judgeGuaranteedInteraction(guaranteedInteractionContext(turn, assignment, requestText), {
         localOnly: !!localOnly,
-        modelRoute: assignment.modelRoute,
+        // A queued turn's admission route may predate a connection change. Use the runner's batch.
         env: platformEnv,
         ...(settingsStore ? { settings: settingsStore } : {}),
         ...(options.turnId ? { turnJobId: options.turnId } : {}),

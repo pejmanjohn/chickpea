@@ -728,3 +728,23 @@ test('a standard Slack handoff freezes in one owner round trip, with no extra fu
     }
   }
 });
+
+test("the first attempt's judge can check both providers without leaving the runner's batch", async () => {
+  const { requireStandardRoute } = await import('../src/config/model-routing.ts');
+  const { withCloudflareUserAgent } = await import('./helpers/cloudflare-target.ts');
+  await withRunPlanLane(async lane => {
+    const fixture = SLACK_FIXTURES[1]!;
+    const assignment = await lane.assignment(READY_AGENT, fixture.place);
+    const job = { id: 'turn_judge', turn: lane.turn(fixture), assignment } as unknown as PendingTurnJob;
+    const log: string[] = [];
+    const stub = loggingStub(laneAnswers(lane.stores, {} as PlatformEnv), log);
+    const env = { TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv;
+    await withCloudflareUserAgent(() => withTurnReads(prefetchTurnReads(env, job), async () => {
+      for (const model of ['anthropic/claude-sonnet-4-6', 'openai/gpt-6.1-terra']) {
+        const route = await requireStandardRoute(model, env, new CfSettingsStore(stub));
+        assert.equal(route?.payer, 'workspace-key');
+      }
+    }));
+    assert.deepEqual(log, ['stateReadBatch']);
+  });
+});

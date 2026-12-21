@@ -71,7 +71,7 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
-import { ANTHROPIC_COMPAT_PROVIDER_ID } from '../src/model-catalog/provider-alias.ts';
+import { ANTHROPIC_COMPAT_PROVIDER_ID, revisionedAlias } from '../src/model-catalog/provider-alias.ts';
 import {
   AgentPromptFailure,
   agentFailureText,
@@ -1563,10 +1563,16 @@ test('standard Slack attempts make no state-owner calls at start or between tool
               }
             });
           assert.equal(sentModels.length, tools + 1, provider + '/' + funding);
-          if (funding === 'platform') {
-            await withStatelessModelAccess(provider + '/' + id, {
-              env, settings, modelRoute, purpose: 'intent', runId: 'judge',
-            }, async () => { assert.deepEqual(log, []); });
+          if (funding === 'platform' || funding === 'standalone') {
+            const names: string[] = [provider];
+            if (provider === 'anthropic') names.push(revisionedAlias('anthropic', 5, 'a'.repeat(64)).providerId);
+            for (const name of names) {
+              await withEnv({ ANTHROPIC_API_KEY: funding === 'standalone' ? 'fixture' : undefined,
+                OPENROUTER_API_KEY: funding === 'standalone' ? 'fixture' : undefined }, () =>
+                withStatelessModelAccess(name + '/' + id, {
+                  env, settings, modelRoute, purpose: 'intent', runId: 'judge',
+                }, async () => { assert.deepEqual(log, [], name + '/' + funding); }));
+            }
           }
           assert.deepEqual(calls.funding, []);
         }

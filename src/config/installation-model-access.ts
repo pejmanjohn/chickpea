@@ -258,7 +258,7 @@ export async function withStatelessModelAccess<T>(
   const providerId = modelAccessProviderId(providerPrefix(runtimeModel));
   if (!providerId) return withDeploymentLane(input.env, input.runId, input.purpose, fn);
   const { requireStandardRoute } = await import('./model-routing.ts');
-  const route = await requireStandardRoute(runtimeModel, input.env, input.settings, input.modelRoute);
+  const route = await requireStandardRoute(providerId + '/', input.env, input.settings, input.modelRoute);
   const grant = await installationModelAccessGrant(providerId, input.env, input.runId, input.settings, route);
   if (!grant) throw providerSetupRequired(providerId);
   return withModelAccess(grant, input.env, input.purpose, fn, route);

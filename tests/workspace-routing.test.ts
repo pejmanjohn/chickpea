@@ -68,6 +68,50 @@ for (const [vendor, engine, model] of [
   ['anthropic', 'claude-code', 'anthropic/claude-sonnet-4-6'],
   ['openai', 'codex', 'openai/gpt-6.1-terra'],
 ] as const) {
+  test(vendor + ' a queued key follow-up after a subscription switch sends neither the judge nor the reply', async t => {
+    closeNodeStateStores();
+    t.after(closeNodeStateStores);
+    t.after(resetModelAccessForTests);
+    const { fixtureKeyring, workspaceIdentity } = await import('./fixtures/engine-binding.ts');
+    t.after(fixtureKeyring());
+    const env = { ...workspaceEnv, ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine }]) };
+    t.after(useOfflineEngineLaneForTests(env));
+    await withEnv({ SLACK_STATE_DB_PATH: ':memory:', TAG_DB_PATH: ':memory:',
+      [vendor.toUpperCase() + '_API_KEY']: 'environment_decoy' }, async () => {
+      const config = getConfigStore();
+      const { db } = config as unknown as ConfigStoreLogic;
+      const state = await workspaceIdentity(config, 'T_TEST');
+      const stores = localGatewayAppStores(state);
+      state.settings.setSetting('provider.' + vendor + '.apiKey', 'saved_decoy');
+      const { turnJob } = await import('./fixtures/state-db/maintenance.ts');
+      const { runTurn } = await import('../src/slack/run-turn.ts');
+      (await import('../src/runtime-bootstrap.ts')).bootstrapRuntimeProviders();
+      const job = turnJob('turn_queued');
+      job.turn.messageTs = '1800000000.000002';
+      job.turn.text = 'And what about the second one?';
+      job.assignment = await routeAssignment({ ...job.assignment, model }, config, env);
+      assert.equal(job.assignment.modelRoute?.payer, 'workspace-key');
+      assert.ok(state.turnJobs.enqueue(job));
+      await seedSubscription(db, vendor);
+      const queued = state.turnJobs.runnerView(job.id).job!;
+      assert.equal(queued.assignment.modelRoute?.payer, 'workspace-key');
+      const calls = { resolve: 0, fetch: 0, reply: 0 };
+      configureModelAccessResolver({ resolve: async () => { calls.resolve++; return { apiKey: 'decoy' }; } });
+      t.mock.method(globalThis, 'fetch', async () => { calls.fetch++; throw new Error('unexpected request'); });
+      const ok = async () => ({ ok: true, ts: '1800000000.000003', channel: job.turn.channelId, messages: [] });
+      const client = { apiCall: ok, reactions: { add: ok, remove: ok }, conversations: { replies: ok, history: ok },
+        assistant: { threads: { setStatus: ok } }, chat: { postMessage: ok, update: ok, startStream: ok, stopStream: ok } };
+      const outcomes: unknown[] = [];
+      await runTurn(queued.turn, queued.assignment, env, {
+        client: client as never, appStores: stores, turnId: job.id, publicUrl: 'https://example.invalid',
+        usageRecordingEnabled: false, onDelivered: outcome => { outcomes.push(outcome); },
+        agentPrompt: async () => { calls.reply++; throw new Error('unexpected dispatch'); },
+      });
+      assert.deepEqual(calls, { resolve: 0, fetch: 0, reply: 0 });
+      assert.deepEqual(outcomes, ['failed']);
+    });
+  });
+
   test(vendor + ' fences key transports before resolution across connection failures and replacement', async t => {
     closeNodeStateStores();
     t.after((await import('./fixtures/engine-binding.ts')).fixtureKeyring());

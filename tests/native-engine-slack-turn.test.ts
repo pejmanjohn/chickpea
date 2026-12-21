@@ -1275,20 +1275,54 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
       }
 
       async function members() {
+        const message = (thread_ts: string, text: string) => ({
+          type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER, ts: timestamp(), thread_ts, text,
+        });
+        async function twice(event: Record<string, unknown>) {
+          await deliver(event);
+          await deliver(event);
+          await deliver(event, 'again');
+        }
+        const seen = standIn.seen;
+
+        async function browserReplies(engine: 'standard' | 'codex' | 'claude-code') {
+          for (const text of ['approve', 'stop']) {
+            await t.test(engine + ' member browser ' + text + ' answers only their own step once, including after redelivery with a new pending step', async () => {
+              const { createBrowserAction, getBrowserAction } = await import('../src/browser/actions.ts');
+              if (engine === 'standard') {
+                pi.script.push(() => [{ type: 'text', text: 'Ready.' }], () => [{ type: 'text', text: 'Done.' }]);
+              }
+              const first = await say({ user: OWNER, text: 'Hello!', mode: 'plain-text' });
+              const hold = () => createBrowserAction(lane.stores.settings, {
+                workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: first.root, agentId: AGENT,
+                actorSlackUserId: MEMBER, actorMembershipId: lane.member.membership.id,
+                loginId: 'wl_' + 'a'.repeat(32), host: 'example.org', url: 'https://example.org/',
+                title: 'Plan', ref: 'e3', role: 'button', name: 'Confirm', occurrence: 0, action: 'click', description: 'Confirm',
+              });
+              const held = await hold();
+              const event = message(first.root, text);
+              const spends = () => engine === 'standard' ? pi.replies.length : seen.spends;
+              const start = spends();
+              await twice(event);
+              const answered = await getBrowserAction(lane.stores.settings, held.id);
+              assert.equal(answered?.status, text === 'approve' ? 'approved' : 'consumed');
+              if (text === 'approve') assert.equal(answered?.approvedMessageTs, event.ts);
+              const next = await hold();
+              await deliver(event);
+              assert.equal((await getBrowserAction(lane.stores.settings, next.id))?.status, 'pending');
+              assert.equal(spends(), start + 1);
+              assert.ok(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', 'msg:' + PUBLIC_CHANNEL + ':' + event.ts));
+            });
+          }
+        }
+
+        setVariable(true);
+        await browserReplies('standard');
         await enrollEngine('ready');
 
         async function memberControls(engine: 'codex' | 'claude-code') {
           const codex = engine === 'codex';
           const tool = codex ? 'tool' : 'answer';
-          const message = (thread_ts: string, text: string) => ({
-            type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER, ts: timestamp(), thread_ts, text,
-          });
-          async function twice(event: Record<string, unknown>) {
-            await deliver(event);
-            await deliver(event);
-            await deliver(event, 'again');
-          }
-          const seen = standIn.seen;
           await t.test(engine + ' answers the built-in Agent DM, a private Agent and a teammate in web chat', async () => {
             const { config } = lane.stores;
             const model = codex ? 'openai/gpt-6.1-terra' : AGENT_MODEL;
@@ -1401,30 +1435,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               assert.equal(seen.spends, start + Number(text !== 'approve'));
             });
           }
-          for (const text of ['approve', 'stop']) {
-            await t.test(engine + ' member browser ' + text + ' answers only their own step once, including after redelivery with a new pending step', async () => {
-              const { createBrowserAction, getBrowserAction } = await import('../src/browser/actions.ts');
-              const first = await say({ user: OWNER, text: 'Hello!', mode: 'plain-text' });
-              const hold = () => createBrowserAction(lane.stores.settings, {
-                workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: first.root, agentId: AGENT,
-                actorSlackUserId: MEMBER, actorMembershipId: lane.member.membership.id,
-                loginId: 'wl_' + 'a'.repeat(32), host: 'example.org', url: 'https://example.org/',
-                title: 'Plan', ref: 'e3', role: 'button', name: 'Confirm', occurrence: 0, action: 'click', description: 'Confirm',
-              });
-              const held = await hold();
-              const event = message(first.root, text);
-              const start = seen.spends;
-              await twice(event);
-              const answered = await getBrowserAction(lane.stores.settings, held.id);
-              assert.equal(answered?.status, text === 'approve' ? 'approved' : 'consumed');
-              if (text === 'approve') assert.equal(answered?.approvedMessageTs, event.ts);
-              const next = await hold();
-              await deliver(event);
-              assert.equal((await getBrowserAction(lane.stores.settings, next.id))?.status, 'pending');
-              assert.equal(seen.spends, start + 1);
-              assert.ok(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', 'msg:' + PUBLIC_CHANNEL + ':' + event.ts));
-            });
-          }
+          await browserReplies(engine);
           for (const kind of ['browser', 'change']) {
             await t.test(engine + ' member ' + kind + ' buttons settle only their own card once', async t => {
               const { uiSurfaceId, uiValue, uiBlockId, uiActionId } = await import('../src/slack/ui/surface.ts');
