@@ -6,7 +6,7 @@ import { engineOwnerCap, engineUntil } from './engine-config.ts';
 import { within } from './engine-container.ts';
 import type { OwnerRpc } from './engine-contract.ts';
 import { engineId, specs } from './engine-spec.ts';
-import type { EngineStorage } from './engine-store.ts';
+import { clearWork, companionInstallation, type EngineStorage } from './engine-store.ts';
 import {
   drop, FULL, payer, poolSchema, pop, RETRY, retryDelay, SLOW, slotName, supply, ticket, turnName as name,
   type PoolAction, type PoolEngine, type PoolOwner, type Ticket,
@@ -42,23 +42,25 @@ interface Env {
 
 export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwner {
   declare protected readonly ctx: DurableObjectState & { waitUntil(task: Promise<unknown>): void };
+  readonly #installationId?: string;
   readonly #storage: EngineStorage;
 
   constructor(ctx: DurableObjectState & { storage: EngineStorage }, env: unknown) {
     super(ctx, env as Env);
     this.#storage = ctx.storage;
+    if (this.env?.CHICKPEA_TENANCY === 'installation') {
+      this.#installationId = companionInstallation(ctx, this.env.ENGINE_OWNER, true);
+    } else if (installationScopeOfObjectName(ctx.id?.name)) throw new Error('Wrong owner.');
   }
-
-  get #installationId() { return installationScopeOfObjectName(this.ctx.id?.name)?.installationId; }
 
   #checkScope(ref: string) {
     const scope = this.#installationId;
     if (!!scope !== (this.env?.CHICKPEA_TENANCY === 'installation') ||
         installationScopeOfObjectName(ref)?.installationId !== scope) throw new Error('Wrong owner.');
-    if (scope) this.#checkOwner(this.ctx.id.name!);
   }
 
   #checkSpare(spare: string) {
+    if (this.#installationId) throw new Error('Wrong owner.');
     this.#checkScope(spare);
     const { name, scope } = splitInstallationObjectName(v.parse(spareAddress, spare));
     const owner = name.split('/')[2]!;
@@ -70,6 +72,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   }
 
   #validate({ held, pools }: State) {
+    if (this.#installationId && pools.size) throw new Error('Wrong owner.');
     for (const [ref, entry] of held) {
       this.#checkScope(ref);
       if (typeof entry === 'object' && entry.spare) this.#checkSpare(entry.spare);
@@ -111,7 +114,9 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
           // A new epoch can be a cold replacement in S or a local
           // launch from a legacy pending decision. Require both vacant.
           const target = entry.spare ?? (bound?.ticket.id === entry.epoch ? slotName(bound.ticket) : ref);
-          expired.push({ ref, epoch: entry.epoch, target,
+          // Hosted engines return their own seats after teardown. Never
+          // dispatch a spare vacancy probe or infer absence from expiry.
+          if (!this.#installationId) expired.push({ ref, epoch: entry.epoch, target,
             ...(bound && target === ref ? { alternate: slotName(bound.ticket) } : {}) });
           entry.checkingSince ??= now;
           entry.expiresAt = now + retryDelay(entry.checkingSince, now);
@@ -140,7 +145,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       const next = pools.size ? state : held.size ? held : undefined;
       // A consumed alarm needs rearming even on a read-only pass.
       if (!alarm && isDeepStrictEqual(value, next)) return { result, actions, expired };
-      if (!next) await storage.deleteAll();
+      if (!next) await clearWork(storage, KEY, this.#installationId);
       else await storage.transaction(async tx => {
         await tx.put(KEY, next);
         await tx.setAlarm(Math.min(...deadlines));
@@ -150,8 +155,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     });
     for (const { ref, epoch, target, alternate } of expired) {
       const targets = alternate ? [target, alternate] : [target];
-      const installationId = this.#installationId;
-      const vacant = { op: 'vacant' as const, ...(installationId ? { installationId } : {}) };
+      const vacant = { op: 'vacant' as const };
       const checks = targets.map(name => this.env.ENGINE.getByName(name).spare(vacant));
       this.ctx.waitUntil(Promise.all(checks).then(async results => {
         if (results.every(result => result.ok)) await this.release(ref, epoch);
@@ -245,6 +249,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   }
 
   inspectSlot(raw: Ticket, abandon = false) {
+    if (this.#installationId) throw new Error('Wrong owner.');
     const { owner, id, engine, provider } = v.parse(ticket, raw);
     if (provider !== specs[engine].provider) return Promise.resolve(null);
     this.#checkScope(owner);
@@ -275,7 +280,6 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     this.#checkScope(ref);
     v.parse(expiry, expiresAt);
     if (spare !== undefined) this.#checkSpare(spare);
-    if (!this.#enrolled()) throw new Error('Wrong owner.');
     v.parse(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(32)), cap);
     cap = Math.min(cap, engineOwnerCap(this.env?.CHICKPEA_ENGINE_OWNER_CAP));
     const full = { ok: false, reason: 'capacity' } as const;

@@ -1,5 +1,5 @@
 import { engineOwnerId } from './engine-config.ts';
-import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
+import { installationScopeOfObjectName, validInstallationIdentityId } from '../../config/installation-scope.ts';
 import { isDeepStrictEqual } from 'node:util';
 import * as v from 'valibot';
 import { engineRecord, legacyEngineRecord, type EngineRecord, type Slot } from './engine-contract.ts';
@@ -10,14 +10,47 @@ export const KEY = 'chickpea.native-engine.v2';
 interface Transaction {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  deleteAlarm(): Promise<void>;
   setAlarm(at: number): Promise<void>;
 }
 
 export interface EngineStorage {
+  kv: { get(key: string): unknown; put(key: string, value: string): void };
   get(key: string): Promise<unknown>;
   transaction<T>(callback: (tx: Transaction) => Promise<T>): Promise<T>;
   deleteAll(): Promise<void>;
   sync(): Promise<void>;
+}
+
+const SCOPE = 'chickpea.engine.installation.v1';
+
+// Both classes are SQLite-backed. Resolve scope synchronously before any
+// invocation, including alarms and outbound wakes addressed only by ID.
+export function companionInstallation(
+  { id, storage }: { id: { name?: string; toString(): string }; storage: EngineStorage },
+  namespace: { idFromName(name: string): { toString(): string } }, owner = false,
+) {
+  const wrong = () => new Error(owner ? 'Wrong owner.' : 'Wrong engine address.');
+  const named = installationScopeOfObjectName(id.name)?.installationId;
+  if (id.name !== undefined && (!named || namespace.idFromName(id.name).toString() !== id.toString())) throw wrong();
+  const stored = storage?.kv.get(SCOPE);
+  if (stored !== undefined && named && stored !== named) throw wrong();
+  const scope = named ?? stored;
+  if (!scope) throw wrong();
+  const installationId = validInstallationIdentityId(scope, 'installation');
+  if (owner && namespace.idFromName(engineOwnerId(installationId, installationId)).toString() !== id.toString()) throw wrong();
+  if (stored === undefined) storage.kv.put(SCOPE, installationId);
+  return installationId;
+}
+
+// deleteAll would forget ownership on the next wake by ID.
+export async function clearWork(storage: EngineStorage, key: string, installationId?: string) {
+  if (!installationId) return storage.deleteAll();
+  await storage.transaction(async tx => {
+    await tx.delete(key);
+    await tx.deleteAlarm();
+  });
 }
 
 export function deadline(slot: Slot): number {
@@ -77,7 +110,7 @@ export class EngineStore {
 
   async clear() {
     // The companion compatibility date includes the alarm in deleteAll.
-    await this.storage.deleteAll();
+    await clearWork(this.storage, KEY, this.installationId);
     await this.storage.sync();
   }
 

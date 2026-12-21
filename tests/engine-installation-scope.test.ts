@@ -62,7 +62,7 @@ function hosted(t: TestContext, engine: NativeEngineId) {
     return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
   } });
   const env = {
-    ...many, CHICKPEA_ENGINE_OWNER_CAP: '3', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 20_000_000),
+    ...many, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route(engine)]), CHICKPEA_ENGINE_OWNER_CAP: '3', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 20_000_000),
     ...transport,
     get NATIVE_ENGINE_CLAUDE_TOKEN(): never { throw new Error('operator'); },
     get NATIVE_ENGINE_CODEX_AUTH(): never { throw new Error('operator'); },
@@ -70,14 +70,14 @@ function hosted(t: TestContext, engine: NativeEngineId) {
     ENGINE: { idFromName: id, idFromString: String, getByName: object,
       get: (key: unknown) => object(names.get(String(key))!) },
   };
-  function owner(name: string): InstanceType<typeof EngineOwner> {
+  function owner(name: string, wake = false): InstanceType<typeof EngineOwner> {
     if (!seats.has(name)) seats.set(name, new EngineMemory());
     if (!owners.has(name)) owners.set(name, new EngineOwner({
-      id: id(name), storage: seats.get(name), waitUntil, blockConcurrencyWhile: (work: () => unknown) => work(),
+      id: wake ? { toString: id(name).toString } : id(name), storage: seats.get(name), waitUntil, blockConcurrencyWhile: (work: () => unknown) => work(),
     } as never, env));
     return owners.get(name)!;
   }
-  function object(name: string): InstanceType<typeof NativeEngine> {
+  function object(name: string, wake = false): InstanceType<typeof NativeEngine> {
     names.set(String(id(name)), name);
     if (!fixtures.has(name)) {
       const f = setup(t, async () => ({
@@ -94,7 +94,7 @@ function hosted(t: TestContext, engine: NativeEngineId) {
     }
     const f = fixtures.get(name)!;
     if (!engines.has(name)) engines.set(name, new NativeEngine({
-      id: id(name), storage: f.storage, container: f.container.api, waitUntil, blockConcurrencyWhile: (work: () => Promise<void>) => waitUntil(work()),
+      id: wake ? { toString: id(name).toString } : id(name), storage: f.storage, container: f.container.api, waitUntil, blockConcurrencyWhile: (work: () => Promise<void>) => waitUntil(work()),
       exports: { EngineOutbound: ({ props }: { props: unknown }) => ({ props, fetch: (r: Request) => outbound(r, env, props) }) },
     } as never, env as never));
     return engines.get(name)!;
@@ -115,7 +115,9 @@ function hosted(t: TestContext, engine: NativeEngineId) {
       input: defaultBody.input.map(entry => entry.type === 'function_call' ? { ...entry, name: 'read_slack_file' } : entry),
     } : messages.body),
   });
-  return { scoped, subject, command, payer, ref, object, fixtures, seats, owner, settle,
+  const wake = (name: string) => { engines.delete(name); return object(name, true); };
+  const wakeOwner = (name: string) => { owners.delete(name); return owner(name, true); };
+  return { scoped, subject, command, payer, ref, object, fixtures, seats, owner, settle, wake, wakeOwner,
     post, sends, renders, env, outbound };
 }
 
@@ -143,7 +145,7 @@ test('enrollment requires an environment even when tenancy is undeclared', () =>
 });
 
 for (const engine of ['codex', 'claude-code'] as const) {
-for (const enrolled of [false, true]) test(engine + ' hosted claim, permit, spend, report and spares stay shut with enrollment ' + enrolled, async t => {
+for (const enrolled of [false, true]) test(engine + ' refuses a standalone seal and spares on hosted with enrollment ' + enrolled, async t => {
   const l = hosted(t, engine);
   const env = l.scoped('a');
   const provider = engine === 'codex' ? 'openai' : 'anthropic';
@@ -160,7 +162,8 @@ for (const enrolled of [false, true]) test(engine + ' hosted claim, permit, spen
   assert.equal(enrollment.enginesConfigured(env), enrolled);
   assert.deepEqual(enrollment.engineEnrollment(env)?.routes, enrolled ? [route(engine)] : []);
   await assert.rejects(async () => l.owner(owner).pop(owner, l.ref('a'), engine, Date.now() + 5000));
-  await assert.rejects(async () => l.owner(owner).claim(l.ref('a'), Date.now() + 5000, 3, randomUUID()));
+  await assert.rejects(async () => l.owner(owner).claim(l.ref('a'), Date.now() + 5000, 3, randomUUID(),
+    slotName({ owner, engine, id: randomUUID() })));
   const host = engineHost(env, turn.turnJobId);
   assert.equal((await host.prepare(l.subject)).ok, false);
   const session = host.open(l.subject);
@@ -199,7 +202,7 @@ for (const enrolled of [false, true]) test(engine + ' hosted claim, permit, spen
   assert.equal(read.mock.callCount(), 0);
   assert.equal((await target.engineEgress({ op: 'check', installationId: 'a', placeholder: placeholder(l.subject) })).allow, false);
   assert.equal((await target.spare({ op: 'vacant', installationId: 'b' })).ok, false);
-  assert.equal((await target.spare({ op: 'vacant', installationId: 'a' })).ok, true);
+  assert.equal((await target.spare({ op: 'vacant', installationId: 'a' })).ok, false);
   assert.equal(l.fixtures.get(l.ref('a'))!.container.calls.started.length, 0);
   const intercept = createModelAccessInterceptor({
     lookup: async () => ({ env, engineModel: engine + '/' + l.subject.apiModel, agentId: turn.agentId, ownerMembershipId: 'member_owner' }),
@@ -434,4 +437,77 @@ test('transport derives from the object scope even when the message names anothe
   assert.equal(verifySource(transportEnv('a'), source), false);
   assert.equal(verifySource(transport, source), false);
   assert.equal(verifySource(transportEnv('b'), await workspaceSource('anthropic', 'b')), false);
+});
+
+test('unnamed engine and owner without stored scope refuse construction and write nothing', t => {
+  const l = hosted(t, 'claude-code');
+  assert.throws(() => l.wake(l.ref('a')), /Wrong engine address/);
+  assert.throws(() => l.wakeOwner(l.payer('a')), /Wrong owner/);
+  for (const storage of [l.fixtures.get(l.ref('a'))!.storage, l.seats.get(l.payer('a'))!]) {
+    assert.equal(storage.kv.size + storage.writes, 0);
+    assert.equal(storage.alarm, null);
+  }
+});
+
+test('named engines and owners persist scope once and refuse another name or damaged marker', t => {
+  const l = hosted(t, 'claude-code');
+  l.object(l.ref('a'));
+  l.owner(l.payer('a'));
+  for (const [storage, create, name, foreign] of [
+    [l.fixtures.get(l.ref('a'))!.storage, NativeEngine, l.ref('a'), l.ref('b')],
+    [l.seats.get(l.payer('a'))!, EngineOwner, l.payer('a'), l.payer('b')],
+  ] as const) {
+    const construct = (name: string) => new create({ id: id(name), storage } as never, l.env as never);
+    assert.equal(storage.kv.size, 1);
+    const write = t.mock.method(storage.kv, 'set');
+    construct(name);
+    assert.throws(() => construct(foreign));
+    storage.kv.set([...storage.kv.keys()][0]!, 'invalid~scope');
+    assert.throws(() => construct(name));
+    assert.equal(write.mock.callCount(), 1);
+  }
+});
+
+test('canonical owners enforce each installation cap across eviction and preserve scope when empty', async t => {
+  const l = hosted(t, 'claude-code');
+  l.env.CHICKPEA_ENGINE_OWNER_CAP = '1';
+  assert.throws(() => l.owner(engineOwnerId('other', 'a')));
+  const a = l.owner(l.payer('a'));
+  const b = l.owner(l.payer('b'));
+  const epoch = randomUUID();
+  const until = Date.now() + 30000;
+  await assert.rejects(a.claim(l.ref('b'), until, 32, epoch));
+  assert.ok((await a.claim(l.ref('a'), until, 32, epoch)).ok);
+  assert.ok((await b.claim(l.ref('b'), until, 32, epoch)).ok);
+  const restored = l.wakeOwner(l.payer('a'));
+  await assert.rejects(async () => restored.release(l.ref('b'), epoch));
+  assert.deepEqual(await restored.claim(l.ref('a', 'other'), until, 32, randomUUID()), { ok: false, reason: 'capacity' });
+  const storage = l.seats.get(l.payer('a'))!;
+  await restored.release(l.ref('a'), epoch);
+  assert.equal(storage.alarm, null);
+  assert.equal(storage.value, undefined);
+  assert.ok((await l.wakeOwner(l.payer('a')).claim(l.ref('a'), until, 32, epoch)).ok);
+  storage.value = structuredClone(l.seats.get(l.payer('b'))!.value);
+  await assert.rejects(restored.alarm(), /Wrong owner/);
+});
+
+test('hosted refuses spare admission, slot operations, relays and vacancy even within scope', async t => {
+  const l = hosted(t, 'claude-code');
+  const owner = l.payer('a');
+  const payer = l.owner(owner);
+  const ref = l.ref('a');
+  const ticket = { owner, id: randomUUID(), engine: 'claude-code' as const, provider: 'anthropic/' };
+  const name = slotName(ticket);
+  const spare = l.object(name);
+  const readyBy = Date.now() + 5000;
+  await assert.rejects(async () => payer.pop(owner, ref, ticket.engine, readyBy));
+  await assert.rejects(payer.claim(ref, readyBy, 1, ticket.id, name));
+  await assert.rejects(async () => payer.inspectSlot(ticket));
+  const prepare = { op: 'prepare' as const, turn: l.subject, installationId: 'a', engine: ticket.engine, readyBy };
+  const binding = { ref, ticket, readyBy, expiresAt: readyBy + 20000 };
+  for (const op of ['fill', 'probe', 'drop'] as const) assert.equal((await spare.spare({ op, ticket })).ok, false);
+  assert.equal((await spare.spare({ op: 'forward', binding, prepare, call: prepare })).ok, false);
+  assert.equal((await spare.spare({ op: 'vacant', installationId: 'a' })).ok, false);
+  assert.equal(l.seats.get(owner)!.writes, 0);
+  assert.equal(l.fixtures.get(name)!.storage.writes, 0);
 });

@@ -13,7 +13,7 @@ import { engineInstance, engineOwnerCap, engineSandboxId, engineUntil } from './
 import { EngineState, pageRefused, type EngineContainer, type EngineDeps } from './engine-container.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineTurnRef, EngineRpc, OwnerRpc } from './engine-contract.ts';
 import { engineModelOutbound } from './engine-outbound.ts';
-import { EngineStore, type EngineStorage } from './engine-store.ts';
+import { companionInstallation, EngineStore, type EngineStorage } from './engine-store.ts';
 
 export { EngineOwner } from './engine-owner.ts';
 
@@ -53,11 +53,11 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   constructor(ctx: EngineContext, env: CompanionEnv) {
     super(ctx, env);
     const containerId = ctx.id.toString();
-    const installationId = this.#installationId = installationScopeOfObjectName(ctx.id.name)?.installationId;
+    const installationId = this.#installationId = env.CHICKPEA_TENANCY === 'installation'
+      ? companionInstallation(ctx, env.ENGINE) : undefined;
     const standalone = env.CHICKPEA_TENANCY === 'standalone' && !installationId ? companionRoutes(env.CHICKPEA_NATIVE_ENGINES) : [];
     const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;
-    if ((env.CHICKPEA_TENANCY === 'installation') !== !!installationId ||
-        installationId && !here(ctx.id.name!)) throw new Error('Wrong engine address.');
+    if (!installationId && installationScopeOfObjectName(ctx.id.name)) throw new Error('Wrong engine address.');
     if (!ctx.id.name && env.CHICKPEA_TENANCY === 'standalone') this.#unnamedStorage = ctx.storage;
     if (ctx.id.name?.startsWith('picture/v1/')) {
       this.#pictures = { storage: ctx.storage, here };
@@ -111,6 +111,10 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     });
   }
   async spare(action: PoolAction | Forward | Vacancy) {
+    if (this.#installationId) {
+      if (action.op === 'forward' && action.call?.op === 'render') pageRefused('relay');
+      return { ok: false, reason: 'no_grant' } as const;
+    }
     if (action.op === 'forward' && ('member' in action || 'deploymentId' in action ||
         'source' in action.call && (this.env.CHICKPEA_TENANCY !== 'standalone' || !verifySource(this.env, action.call.source)))) {
       return { ok: false, reason: 'no_grant' } as const;
