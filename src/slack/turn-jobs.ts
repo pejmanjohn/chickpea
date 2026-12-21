@@ -641,7 +641,7 @@ export class TurnJobStoreLogic {
     const threadKey = stopThreadKeyOf(job.turn, job.assignment);
     if (!threadKey) return false;
     return this.db.all(
-      `SELECT stop_json, turn_json FROM turn_jobs
+      `SELECT stop_json FROM turn_jobs
        WHERE thread_key = ? AND delivered = 0 AND status = 'pending' AND attempts = 0
          AND dispatch_envelope_json IS NULL
          AND json_extract(assignment_json, '$.agentId') = ?
@@ -1351,7 +1351,7 @@ export class TurnJobStoreLogic {
       row.text.length + (row.edit && !readNow.has(row.messageTs) ? row.edit.previousText.length : 0);
     let chars = stamped.reduce((sum, row) => sum + cost(row), 0);
     for (const row of this.db.all(
-      `SELECT id, turn_json, json_extract(assignment_json, '$.agentId') AS agent, attempts, dispatch_started_at, stop_json, fold_json
+      `SELECT id, turn_json, attempts, dispatch_started_at, stop_json, fold_json
        FROM turn_jobs
        WHERE thread_key = ? AND ${PENDING_ROW} AND execution_authority = 'legacy'
          AND ${EDIT_TURN_JOB_ID_SQL} AND id != ?
