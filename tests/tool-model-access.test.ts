@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
 import { normalizeContext } from '@earendil-works/pi-ai';
 
@@ -276,9 +277,9 @@ async function reply(t: TestContext, env: PlatformEnv, plan: RuntimePlanV2, trac
   assert.equal(sent.length, 1);
 }
 
-// Each request must keep the pre-enrollment trace even if a different
+// Each request must keep the pre-enrollment trace even if a
 // subscription already warmed this isolate. Include the contents of the batch.
-for (const mode of ['absent', 'off', 'other provider', 'other installation'] as const)
+for (const mode of ['absent', 'off', 'other provider', 'other installation', 'this provider'] as const)
 for (const funding of ['customer', 'platform'] as const) {
   test('hosted ' + funding + ' request call order with enrollment ' + mode, async t => {
     await withRunPlanLane(lane => withEnv({
@@ -290,8 +291,10 @@ for (const funding of ['customer', 'platform'] as const) {
       if (mode !== 'absent') {
         configureWorkspaceSubscriptionEnrollment(async (id, provider) => {
           trace.push('enrollment.' + provider);
+          if (mode === 'this provider') return provider === 'openai';
           return mode === 'other provider' ? provider === 'anthropic' : mode === 'other installation' && id === 'other';
         });
+        if (mode === 'this provider') assert.ok(await workspaceSubscriptionEnabled(env, 'openai'));
         if (mode === 'other provider') assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
         if (mode === 'other installation') assert.ok(await workspaceSubscriptionEnabled(
           scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'other' }), 'openai'));
@@ -299,7 +302,17 @@ for (const funding of ['customer', 'platform'] as const) {
       trace.length = 0;
       const plan = await freeze('openai');
       assert.equal(plan.modelRoute?.payer, funding === 'customer' ? 'workspace-key' : 'platform-credit');
-      await reply(t, env, plan, trace);
+      const hooks = registerHooks({
+        resolve(specifier, context, next) {
+          if (specifier.endsWith('/native-engine-provider.ts')) trace.push('load.native-engine-provider');
+          return next(specifier, context);
+        },
+      });
+      try {
+        await reply(t, env, plan, trace);
+      } finally {
+        hooks.deregister();
+      }
       const key = funding === 'customer';
       const read = key ? ['state.modelCredentialRead'] : [];
       const settle = key ? ['record'] : ['record', 'charge'];

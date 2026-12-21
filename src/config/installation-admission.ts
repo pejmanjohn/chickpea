@@ -23,7 +23,6 @@ import {
   InstallationContextError,
   installationScopeOf,
   requireInstallationScope,
-  scopeInstallationEnv,
 } from './installation-scope.ts';
 
 export type InstallationAdmission = 'admitted' | 'refused';
@@ -188,6 +187,7 @@ const subscriptionEngines = { anthropic: 'claude-code', openai: 'codex' } as con
 export type WorkspaceSubscriptionReader = (installationId: string, provider: Provider) => Promise<boolean>;
 
 let reader: WorkspaceSubscriptionReader | undefined;
+const ENROLLMENT_TIMEOUT_MS = 3_000;
 const decisions = new Map<string, { enabled: boolean; at: number }>();
 const reads = new Map<string, Promise<boolean>>();
 
@@ -196,6 +196,27 @@ export function configureWorkspaceSubscriptionEnrollment(next: WorkspaceSubscrip
   reader = next;
   decisions.clear();
   reads.clear();
+}
+
+export function workspaceSubscriptionEnrollmentConfigured(): boolean {
+  return reader !== undefined;
+}
+
+async function readEnrollment(current: WorkspaceSubscriptionReader, installationId: string, provider: Provider) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), ENROLLMENT_TIMEOUT_MS);
+  });
+  try {
+    const answer = await Promise.race([Promise.resolve().then(() => current(installationId, provider)), timeout]);
+    if (typeof answer === 'boolean') return answer;
+  } catch {
+    // A failed, late or malformed answer is never authorization.
+  } finally {
+    clearTimeout(timer);
+  }
+  logAtMostEachMinute('workspace_subscription_enrollment_unavailable', 'warn');
+  return false;
 }
 
 function cachedDecision(key: string) {
@@ -216,20 +237,18 @@ export async function workspaceSubscriptionEnabled(env: PlatformEnv | undefined,
   if (cached !== undefined) return cached;
   const pendingRead = reads.get(key);
   if (pendingRead) return pendingRead;
-  const read = Promise.resolve().then(() => current(installationId, provider))
-    .then(answer => answer === true, () => false)
-    .then(enabled => {
-      // Replacing the reader invalidates even a pending read by the same function.
-      if (reads.get(key) !== read) return false;
-      reads.delete(key);
-      decisions.delete(key);
-      decisions.set(key, { enabled, at: clock() });
-      if (decisions.size > MAX_CACHED_INSTALLATIONS * subscriptionProviders.length) {
-        const oldest = decisions.keys().next();
-        if (!oldest.done) decisions.delete(oldest.value);
-      }
-      return enabled;
-    });
+  const read = readEnrollment(current, installationId, provider).then(enabled => {
+    // Replacing the reader invalidates even a pending read by the same function.
+    if (reads.get(key) !== read) return false;
+    reads.delete(key);
+    decisions.delete(key);
+    decisions.set(key, { enabled, at: clock() });
+    if (decisions.size > MAX_CACHED_INSTALLATIONS * subscriptionProviders.length) {
+      const oldest = decisions.keys().next();
+      if (!oldest.done) decisions.delete(oldest.value);
+    }
+    return enabled;
+  });
   reads.set(key, read);
   return read;
 }
@@ -250,14 +269,6 @@ export function engineEnrollment(env: PlatformEnv | undefined): EngineEnrollment
   } catch {
     return { routes: [] };
   }
-}
-
-// Companion bindings can contain secret getters. Only scope the tenancy declaration.
-export function companionEnrollment(tenancy: string | undefined, installationId?: string): EngineEnrollment | undefined {
-  if (tenancy === 'standalone' && installationId === undefined) return;
-  if (tenancy !== 'installation' || !installationId) return { routes: [] };
-  try { return engineEnrollment(scopeInstallationEnv({ CHICKPEA_TENANCY: tenancy }, { installationId })); }
-  catch { return { routes: [] }; }
 }
 
 export function engineEnrolled(env: PlatformEnv | undefined, subject: Partial<EngineRoute> = {}) {

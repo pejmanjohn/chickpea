@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
-  companionEnrollment, configureWorkspaceSubscriptionEnrollment as configure, engineEnrolled,
+  workspaceSubscriptionEnrollmentConfigured as configured, configureWorkspaceSubscriptionEnrollment as configure, engineEnrolled,
   engineEnrollment, enginesConfigured, resetInstallationAdmissionForTests, workspaceSubscriptionEnabled as enabled,
 } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
@@ -36,8 +36,7 @@ test('missing reader, unknown provider, unscoped or malformed tenancy and malfor
   }
   assert.equal(await enabled(a, 'other' as Vendor), false);
   assert.equal(read.mock.callCount(), 0);
-  assert.deepEqual(companionEnrollment('installation', 'bad/scope')?.routes, []);
-  assert.deepEqual(companionEnrollment('installation')?.routes, []);
+  assert.deepEqual(engineEnrollment(many)?.routes, []);
   for (const value of [null, undefined, 'true', { enabled: true }, 1, new Boolean(true)]) {
     configure(async () => value as boolean);
     assert.equal(await enabled(a, 'anthropic'), false);
@@ -48,6 +47,68 @@ test('missing reader, unknown provider, unscoped or malformed tenancy and malfor
   assert.equal(await enabled(a, 'openai'), false);
   assert.equal(await enabled(a, 'openai'), false);
   assert.equal(failure.mock.callCount(), 1);
+});
+
+test('the enrollment probe and rate-limited warning reveal no installation or reader details', async t => {
+  const time = clock(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  assert.equal(configured(), false);
+  configure(async () => false);
+  assert.equal(configured(), true);
+  assert.equal(await enabled(a, 'openai'), false);
+  assert.equal(warn.mock.callCount(), 0);
+  configure(() => { throw new Error('private'); });
+  assert.equal(await enabled(a, 'anthropic'), false);
+  time.now = 59_999;
+  configure(async () => { throw new Error('private'); });
+  assert.equal(await enabled(b, 'openai'), false);
+  const message = JSON.stringify({ component: 'installation_admission', event: 'workspace_subscription_enrollment_unavailable' });
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[message]]);
+  time.now++;
+  configure(async () => 'invalid' as unknown as boolean);
+  assert.equal(await enabled(a, 'openai'), false);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[message], [message]]);
+  configure(undefined);
+  assert.equal(configured(), false);
+});
+
+test('a hung enrollment read times out for all waiters and a late success cannot replace cached off', async t => {
+  const time = clock(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const gate = Promise.withResolvers<boolean>();
+  const read = t.mock.fn(() => gate.promise);
+  configure(read);
+  const pending = [enabled(a, 'anthropic'), enabled(a, 'anthropic')];
+  await Promise.resolve();
+  assert.equal(read.mock.callCount(), 1);
+  time.now = 3000;
+  t.mock.timers.tick(3000);
+  assert.deepEqual(await Promise.all(pending), [false, false]);
+  assert.equal(warn.mock.callCount(), 1);
+  gate.resolve(true);
+  time.now += 29_999;
+  assert.equal(await enabled(a, 'anthropic'), false);
+  assert.equal(engineEnrolled(a, claude), false);
+  assert.equal(read.mock.callCount(), 1);
+  time.now++;
+  assert.equal(await enabled(a, 'anthropic'), true);
+  assert.equal(read.mock.callCount(), 2);
+});
+
+test('the 2049th pair evicts only the oldest fresh enrollment decision', async t => {
+  clock(t);
+  configure(async () => true);
+  for (let index = 0; index < 1024; index++) {
+    const env = scoped(String(index));
+    assert.ok(await enabled(env, 'anthropic'));
+    assert.ok(await enabled(env, 'openai'));
+  }
+  assert.ok(engineEnrolled(scoped('0'), claude));
+  assert.ok(await enabled(a, 'anthropic'));
+  assert.equal(engineEnrolled(scoped('0'), claude), false);
+  assert.ok(engineEnrolled(scoped('0'), codex));
+  assert.ok(engineEnrolled(a, claude));
 });
 
 test('concurrent scoped decisions expire at 30 seconds on all four synchronous paths', async t => {
@@ -73,14 +134,14 @@ test('concurrent scoped decisions expire at 30 seconds on all four synchronous p
     assert.equal(enginesConfigured(scoped('c')), false);
     assert.equal(engineEnrolled(b, claude), false);
     assert.equal(engineEnrolled(a, claude), true);
-    assert.deepEqual(companionEnrollment('installation', 'a')?.routes, [claude]);
-    assert.deepEqual(companionEnrollment('installation', 'b')?.routes, [codex]);
-    assert.deepEqual(companionEnrollment('installation', 'c')?.routes, []);
+    assert.deepEqual(engineEnrollment(a)?.routes, [claude]);
+    assert.deepEqual(engineEnrollment(b)?.routes, [codex]);
+    assert.deepEqual(engineEnrollment(scoped('c'))?.routes, []);
     time.now++;
     assert.deepEqual(installedEngines(a), []);
     assert.equal(enginesConfigured(a), false);
     assert.equal(engineEnrolled(a, claude), false);
-    assert.deepEqual(companionEnrollment('installation', 'a')?.routes, []);
+    assert.deepEqual(engineEnrollment(a)?.routes, []);
     assert.deepEqual(calls, first);
     assert.equal(await enabled(a, 'anthropic'), false);
     assert.equal(await enabled(a, 'openai'), false);
