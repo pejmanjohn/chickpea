@@ -2018,6 +2018,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return { ok: true as const, value: await rejectEngineCredential(result.value, this.env as PlatformEnv, engine, id) };
   }
 
+  async pictureAuthority(request: Parameters<TagStateRpc['pictureAuthority']>[0]) {
+    const { authorizePicture } = await import('./config/engine-source.ts');
+    const result = this.call(stores => stores);
+    if (!result.ok) return result;
+    return { ok: true as const, value: await authorizePicture(result.value, this.env as PlatformEnv, request) };
+  }
+
   async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0], scoped?: true): ReturnType<TagStateRpc['engineAuthority']> {
     const { engineAuthorityReply } = await import('./config/engine-source.ts');
     return engineAuthorityReply(fn => this.call(fn), this.env as PlatformEnv, request, scoped, this.ctx);

@@ -18,7 +18,7 @@ import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import { findImageModel } from '../model-catalog/image-profiles.ts';
-import { imageModelProfileReady } from '../images/provider.ts';
+import { imageModelProfileReady, pictureCompanion, usablePictureSubscription } from '../images/provider.ts';
 import type {
   RuntimePlanCodingModelV1,
   RuntimePlanImageCapabilityV3,
@@ -228,10 +228,11 @@ function catalogRevisionForModel(
 export type ModelRoleUnsetReason = 'role_unset' | 'credential_missing' | 'funding_not_offered';
 
 export type ModelRoleResolution =
-  | { modelId: string; providerId: string; source: 'pinned' | 'workspace_default'; effort?: ModelEffort }
+  | { modelId: string; providerId: string; source: 'pinned' | 'workspace_default'; effort?: ModelEffort; workspacePicture?: true }
   | { unset: true; reason: ModelRoleUnsetReason };
 
 export interface ModelRoleReader {
+  getModelConnection?: import('./store.ts').ConfigStore['getModelConnection'];
   getWorkspaceModelRole(
     workspaceId: string,
     role: NonChatModelRole,
@@ -243,6 +244,8 @@ export interface ModelRoleReader {
 }
 
 export interface ResolveAgentModelForRoleInput {
+  frozenImageKey?: boolean;
+  imageSelection?: ModelRoleReader['getModelConnection'];
   role: NonChatModelRole;
   agent: Pick<CustomAgentConfig, 'id'> & Pick<CustomAgentConfig, 'kind'>;
   /** The Agent's own override row, when one exists. */
@@ -276,6 +279,15 @@ export async function resolveAgentModelForRole(
   if (!resolved) return { unset: true, reason: 'role_unset' };
   const providerId = providerPrefix(resolved.modelId);
   const unavailable = await roleProviderUnavailable(input, resolved.modelId);
+  if (unavailable === 'credential_missing' && input.role === 'image' &&
+      findImageModel(resolved.modelId)?.authMethod === 'api_key' &&
+      !input.frozenImageKey && !input.hasProviderCredential && pictureCompanion(input.env)) {
+    try {
+      const view = input.imageSelection ? await input.imageSelection('openai', input.env) :
+        await (await import('./model-routing.ts')).workerSelection('openai', input.env);
+      if (await usablePictureSubscription(view, input.env)) return { ...resolved, providerId, workspacePicture: true };
+    } catch { return { unset: true, reason: unavailable }; }
+  }
   if (unavailable) return { unset: true, reason: unavailable };
   return { ...resolved, providerId };
 }
@@ -303,6 +315,7 @@ async function roleProviderUnavailable(
 
 /** Read both role rows, then resolve. The store is the only role authority. */
 export async function resolveAgentModelRoleFromStore(input: {
+  frozenImageKey?: boolean;
   role: NonChatModelRole;
   workspaceId: string;
   agent: Pick<CustomAgentConfig, 'id' | 'kind'>;
@@ -316,6 +329,8 @@ export async function resolveAgentModelRoleFromStore(input: {
     input.reader.getWorkspaceModelRole(input.workspaceId, input.role),
   ]);
   return resolveAgentModelForRole({
+    frozenImageKey: !!input.frozenImageKey,
+    imageSelection: input.reader.getModelConnection?.bind(input.reader),
     role: input.role,
     agent: input.agent,
     ...(agentRole ? { agentRole } : {}),
@@ -339,6 +354,9 @@ export function imageCapabilityForResolution(
 ): RuntimePlanImageCapabilityV3 {
   if ('unset' in resolution) {
     return { role: 'image', filled: false, acceptsImageInput: false };
+  }
+  if (resolution.workspacePicture) {
+    return { role: 'image', filled: true, acceptsImageInput: true, maxOutputsPerCall: 1, supportsOutputControls: false };
   }
   const profile = findImageModel(resolution.modelId);
   return {

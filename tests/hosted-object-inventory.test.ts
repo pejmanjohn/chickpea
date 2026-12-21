@@ -541,6 +541,10 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     covered: "sandbox: the container's own, already recorded when its workspace was opened",
     sites: ['const stub = platformEnv.SANDBOX.get(platformEnv.SANDBOX.idFromString(ctx.containerId));'],
   },
+  'images/workspace-picture.ts': {
+    covered: 'standalone only, a permit issued by the state owner names one temporary companion object',
+    sites: ['const peer = env.ENGINE.get(env.ENGINE.idFromName(pictureAddress(source))) as Partial<PictureRpc>;'],
+  },
   'sandbox/native/engine-connection.ts': {
     covered: 'external engine namespace, scoped to the routed installation',
     sites: ['const stub = env.ENGINE.get(env.ENGINE.idFromName(id));'],

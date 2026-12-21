@@ -9,4 +9,5 @@ export const companion = registerHarnesses<EngineId, Record<EngineId, { policy: 
   codex: { policy: responsesPolicy },
 });
 
+export { collectPicture, deniedPicture, sendPicture } from './codex-picture.ts';
 export { decideEngineEgress, usageScanner, type EngineEgressDecision } from './claude-outbound.ts';

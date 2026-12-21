@@ -672,6 +672,8 @@ export interface TagStateRpc {
   engineScope(engine: import('../sandbox/native/engine-spec.ts').EngineId): Promise<StateRpcResult<{ installation: string; connection: string } | null>>;
   engineRenew(id: string): Promise<StateRpcResult<boolean>>;
   engineRejected(engine: import('../sandbox/native/engine-spec.ts').EngineId, id: string): Promise<StateRpcResult<boolean>>;
+  pictureAuthority(request: import('./engine-authority.ts').PictureAuthority):
+    Promise<StateRpcResult<import('../sandbox/native/engine-source-contract.ts').PictureSource | null>>;
   engineAuthority(request: EngineAuthorityRequest | OccurrenceAuthority, scoped?: true): Promise<StateRpcResult<EngineAuthorityReply>>;
   slackFlueObservationMatch(
     instanceId: string,

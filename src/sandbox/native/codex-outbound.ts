@@ -5,6 +5,7 @@ import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { engineImage, MAX_RESPONSES_BYTES, MAX_RESPONSES_TEXT_BYTES } from './practice-worker.ts';
 import type { EngineReport } from './engine-contract.ts';
 
+export const codexUserAgent = /^chickpea\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown \(chickpea; 1\)$/;
 const BASE = 'https://chatgpt.com/backend-api/';
 const RESPONSES = BASE + 'codex/responses';
 const MODELS = BASE + 'codex/models?client_version=0.179.0';
@@ -14,6 +15,12 @@ const STARTUP = new Map([
   [BASE + 'wham/accounts/check', 'accounts'],
   [BASE + 'wham/settings/user', 'settings'],
 ]);
+
+// Only the companion's picture operation may use these. Container egress
+// remains limited to the model and startup endpoints below.
+export function codexPictureUrl(edit: boolean) {
+  return BASE + (edit ? 'codex/images/edits' : 'codex/images/generations');
+}
 
 export function codexPathLabel(url: string) {
   return url === RESPONSES ? 'responses' : STARTUP.get(url) ?? 'other';
@@ -306,7 +313,7 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
     }
   }
   if (headers.get('originator') !== 'chickpea' || !agent ||
-      !/^chickpea\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown \(chickpea; 1\)$/.test(agent) ||
+      !codexUserAgent.test(agent) ||
       agent.includes(placeholder)) return { kind: 'deny', reason: 'headers' };
   if (method === 'GET') {
     return { kind: 'models', placeholder, rebuild({ accessToken, accountId }) {

@@ -3284,6 +3284,62 @@
             ]
           }
         },
+        "pictureAuthority": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#PictureAuthority"
+            }
+          ],
+          "returns": {
+            "union": [
+              {
+                "object": {
+                  "error": "#StateRpcError",
+                  "ok": "false"
+                }
+              },
+              {
+                "object": {
+                  "ok": "true",
+                  "value": {
+                    "union": [
+                      "null",
+                      {
+                        "object": {
+                          "accessEnvelope": {
+                            "object": {
+                              "algorithm": "\"AES-GCM-256\"",
+                              "ciphertext": "string",
+                              "keyId": "\"transport_v1\"",
+                              "nonce": "string",
+                              "version": "1"
+                            }
+                          },
+                          "authorizedAt": "number",
+                          "bindingDigest": "string",
+                          "expiresAt": "number",
+                          "generation": "string",
+                          "installationId": "string",
+                          "permit": "string",
+                          "proof": "string",
+                          "provider": "\"openai\"",
+                          "ref": "string",
+                          "requestDigest": "string",
+                          "revision": "string",
+                          "selectionRevision": "string",
+                          "source": "\"workspace-picture-v1\"",
+                          "version": "1",
+                          "workspaceId": "string"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
         "receiveGatewayHttp": {
           "params": [
             {
@@ -16823,6 +16879,25 @@
         "tokenHash": "string",
         "updatedAt": "number",
         "userId": "string"
+      }
+    },
+    "PictureAuthority": {
+      "object": {
+        "requestDigest": "string",
+        "selectionRevision": "string",
+        "subject": {
+          "union": [
+            "#EngineAuthorityRequest",
+            {
+              "object": {
+                "instanceId": "string",
+                "kind": "\"schedule\"",
+                "submissionId": "string"
+              }
+            }
+          ]
+        },
+        "v": "1"
       }
     },
     "PracticeFix": {

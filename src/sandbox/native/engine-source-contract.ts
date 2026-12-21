@@ -1,4 +1,4 @@
-import { subscriptionProviders, expiringSubscription } from './engine-spec.ts';
+import { subscriptionProviders, expiringSubscription, pictureProvider } from './engine-spec.ts';
 import * as v from 'valibot';
 import { sha256HexNode } from '../../security/digest.ts';
 
@@ -34,7 +34,15 @@ export const claimSource = v.pipe(shape, v.check(s => s.ref === 'workspace_subsc
 
 export function validSource(value: unknown): value is ClaimSource { return v.is(claimSource, value); }
 
-export function envelopeDigest(s: Omit<ClaimSource, 'proof'>) {
+export function envelopeDigest(s: Omit<ClaimSource | PictureSource, 'proof'>) {
   const { version, algorithm, keyId, nonce, ciphertext } = s.accessEnvelope;
   return sha256HexNode(JSON.stringify([s.bindingDigest, s.expiresAt, version, algorithm, keyId, nonce, ciphertext]));
 }
+
+// A picture permit is not a model claim, even on the same connection revision.
+export const pictureSource = v.pipe(v.strictObject({
+  ...shape.entries, source: v.literal('workspace-picture-v1'), provider: v.literal(pictureProvider),
+  expiresAt: time, permit: id, requestDigest: hash,
+}), v.check(s => s.ref === 'workspace_subscription.' + s.provider + '.access' &&
+  s.generation !== s.revision && bindingDigest(s) === s.bindingDigest));
+export type PictureSource = v.InferOutput<typeof pictureSource>;

@@ -6,6 +6,8 @@ import type { codecs } from './engine-telemetry.ts';
 const ROOT = '/opt/chickpea/engine';
 export const CLAUDE_VERSION = '2.1.345';
 export const CODEX_VERSION = '0.179.0';
+// The pinned app-server's offline default model and the engine's turn/start effort.
+export const CODEX_DEFAULT_TURN = { model: 'gpt-6.3-astra', reasoning_effort: 'medium' } as const;
 export const CODEX_BINARY = ROOT + '/codex/bin/codex';
 export const CLAUDE_BINARY = ROOT + '/claude/claude';
 
@@ -29,6 +31,7 @@ export interface EngineSpec {
 
 export const subscriptionProviders = ['anthropic', 'openai'] as const;
 export const expiringSubscription = 'openai';
+export const pictureProvider = 'openai';
 export const specs = {
   'claude-code': {
     pattern: /^anthropic\/claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/, lane: 'anthropic_api_key',

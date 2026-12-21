@@ -1,4 +1,7 @@
-import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
+import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { isCloudflareTarget } from '../config/runtime-target.ts';
+import type { ModelConnection } from '../config/model-routing.ts';
+import { engineBound, InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { installationModelAccessGrant, RuntimeModelReadinessError } from '../config/installation-model-access.ts';
 import { ModelAccessError, sendImageRequest, type ModelAccessGrant } from '../config/model-access.ts';
 import { ModelCredentialRevisionError } from '../config/model-credential-refs.ts';
@@ -29,10 +32,23 @@ export type ImageProviderResolution =
   | { ok: false; reason: 'unsupported' | 'unknown-model' | 'misconfigured'; detail: string };
 
 export interface ImageProviderOptions {
+  pictureSubject?: () => import('../config/engine-authority.ts').PictureAuthority['subject'] | undefined;
   toolSelections?: import('../config/model-route-record.ts').FrozenToolSelections | undefined;
   /** Test seam; production callers take the catalog endpoint and global fetch. */
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+}
+
+export function pictureCompanion(env?: PlatformEnv): env is PlatformEnv {
+  return isCloudflareTarget() && !deploymentServesManyInstallations(env) && engineBound(env);
+}
+
+export async function usablePictureSubscription(view: ModelConnection, env: PlatformEnv) {
+  return view.vendor === 'openai' && view.method === 'subscription' && view.usable && !!view.revision &&
+    !!view.installationId && !!view.workspaceId && !!view.generation && !!view.accessRevision &&
+    view.ref === 'workspace_subscription.openai.access' && view.endpointPolicyId === 'openai.subscription.v1' &&
+    !!view.expiresAt && view.expiresAt > Date.now() &&
+    (await import('../config/model-routing.ts')).routeFor('openai', 'workspace-subscription', env)?.harness === 'codex';
 }
 
 /** Read-only readiness for one concrete profile; it never decrypts a bearer. */
@@ -44,6 +60,12 @@ export async function imageModelProfileReady(
   if (profile.authMethod === 'subscription') {
     if (!openAiSubscriptionAvailable() || !store) return false;
     return (await getOpenAiSubscriptionAuthorizationStatus(store)).state === 'connected';
+  }
+  if (pictureCompanion(env)) {
+    try {
+      const view = await (await import('../config/model-routing.ts')).workerSelection('openai', env);
+      if (view.method !== 'api_key' || !view.usable) return usablePictureSubscription(view, env);
+    } catch { return false; }
   }
   const unavailable = await modelProviderUnavailable(
     pricedModelRoute(profile.id, 'image_tokens'),
@@ -75,11 +97,32 @@ export async function resolveImageProvider(
   if (profile.authMethod === 'subscription' && !openAiSubscriptionAvailable()) {
     return { ok: false, reason: 'misconfigured', detail: 'unsupported_runtime' };
   }
-  const { stateModelRoute, toolModelRoute } = await import('../config/model-routing.ts');
+  const { resolveModelRoute, stateModelRoute, toolModelRoute, workerSelection } = await import('../config/model-routing.ts');
   const selections = profile.authMethod === 'subscription' ? undefined : options.toolSelections;
-  const route = selections
-    ? await toolModelRoute(providerId, selections, env)
-    : await stateModelRoute(modelId, env);
+  const missing = { ok: false, reason: 'misconfigured', detail: 'missing_api_key' } as const;
+  let route;
+  if (profile.authMethod === 'api_key' && !selections?.openai && pictureCompanion(env)) {
+    // A null frozen choice denies keys. Only a fresh affirmative subscription
+    // read and the state owner's per-request grant can authorize a picture.
+    let view: ModelConnection;
+    try { view = await workerSelection('openai', env); }
+    catch (error) {
+      if (selections) return missing;
+      throw error;
+    }
+    if (view.method === 'subscription') {
+      if (!await usablePictureSubscription(view, env)) return missing;
+      const subject = options.pictureSubject?.();
+      if (!subject) return missing;
+      const { workspacePictureClient } = await import('./workspace-picture.ts');
+      const client = workspacePictureClient(profile, env, view, subject);
+      return { ok: true, profile: client.profile, client };
+    }
+    if (selections) return missing;
+    route = await resolveModelRoute(modelId, { getModelConnection: async () => view }, env);
+  } else {
+    route = selections ? await toolModelRoute(providerId, selections, env) : await stateModelRoute(modelId, env);
+  }
   if (route?.harness !== 'standard') return { ok: false, reason: 'misconfigured', detail: 'missing_api_key' };
   if (profile.authMethod === 'subscription') {
     if (!store) {

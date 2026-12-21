@@ -130,6 +130,7 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
         : undefined,
       input.resolvedModel ? undefined : resolveModel(assignment.agentId, input.model, { settings, ...(env ? { env } : {}) }),
       resolveAgentModelRoleFromStore({
+        frozenImageKey: !!input.toolSelections?.openai,
         role: 'image',
         workspaceId: input.workspaceId,
         agent: { id: assignment.agent.id, kind: assignment.agent.kind },

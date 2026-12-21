@@ -1,3 +1,5 @@
+import { collectPicture, deniedPicture, sendPicture } from './engine-policies.ts';
+import type { PictureCall, PictureReply, PictureRpc } from './picture-contract.ts';
 import { verifySource } from '../../config/engine-transport-keys.ts';
 import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
@@ -41,10 +43,12 @@ interface EngineContext extends DurableObjectState {
   exports: { EngineOutbound(options: { props: { containerId: string; engine: EngineId; installationId?: string } }): Fetcher };
 }
 
-export class NativeEngine extends DurableObject<CompanionEnv> implements EngineRpc {
+export class NativeEngine extends DurableObject<CompanionEnv> implements EngineRpc, PictureRpc {
   readonly #installationId: string | undefined;
   readonly #router?: SpareRouter;
-  readonly #state: EngineState;
+  readonly #state?: EngineState;
+  readonly #unnamedStorage?: EngineStorage;
+  readonly #pictures?: { storage: EngineStorage; here(name: string): boolean };
 
   constructor(ctx: EngineContext, env: CompanionEnv) {
     super(ctx, env);
@@ -54,6 +58,11 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;
     if ((env.CHICKPEA_TENANCY === 'installation') !== !!installationId ||
         installationId && !here(ctx.id.name!)) throw new Error('Wrong engine address.');
+    if (!ctx.id.name && env.CHICKPEA_TENANCY === 'standalone') this.#unnamedStorage = ctx.storage;
+    if (ctx.id.name?.startsWith('picture/v1/')) {
+      this.#pictures = { storage: ctx.storage, here };
+      return;
+    }
     const configured = ({ engine, provider }: { engine: EngineId; provider?: string; owner: string }) => {
       return provider === specs[engine].provider && standalone.some(route => route.engine === engine);
     };
@@ -80,12 +89,17 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       storage: ctx.storage, here, configured, eligible, engine: name => env.ENGINE.getByName(name),
       owner: name => env.ENGINE_OWNER.getByName(name),
     }, deps, this.#state);
-    if (ctx.container?.running) ctx.blockConcurrencyWhile(() => this.#router?.restore() ?? this.#state.restoreInactivity());
+    if (ctx.container?.running) ctx.blockConcurrencyWhile(() => this.#router?.restore() ?? this.#state!.restoreInactivity());
+  }
+
+  async picture(call: PictureCall): Promise<PictureReply> {
+    if (arguments.length !== 1 || !this.#pictures) return deniedPicture;
+    return sendPicture(this.env, this.#pictures.storage, this.#pictures.here, call);
   }
 
   engineLink(input: EngineLinkCall, maxThinkingTokens?: number) {
     const call = joinThinkingBudget(input, maxThinkingTokens);
-    if (arguments.length > 2 || !call || 'source' in call &&
+    if (!this.#state || arguments.length > 2 || !call || 'source' in call &&
         (this.env.CHICKPEA_TENANCY !== 'standalone' || !verifySource(this.env, call.source))) {
       if (call?.op === 'render') pageRefused('invalid');
       return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
@@ -105,7 +119,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   }
   async engineEgress(call: EngineEgressCall, local = false) {
     const installationId = this.#installationId;
-    if (call?.installationId !== installationId) return { allow: false } as const;
+    if (!this.#state || call?.installationId !== installationId) return { allow: false } as const;
     if (local && this.#router?.startup(call)) return { allow: true, seq: 0, ...(installationId ? { installationId } : {}) } as const;
     // Outbound runs in a different invocation. Return only opaque correlation
     // with an allowed check or spend, without another RPC or storage read.
@@ -113,7 +127,15 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const result = await this.#state.egress(call);
     return result.allow && timing && this.#state.timingRefs === timing && call.op !== 'report' ? { ...result, timing } : result;
   }
-  alarm() { return this.#router?.alarm() ?? this.#state.alarm(); }
+  async alarm() {
+    if (this.#pictures) {
+      await collectPicture(this.#pictures.storage);
+      return;
+    }
+    // A wake by ID can lose the name. Only a spent picture has this marker.
+    if (this.#unnamedStorage && await collectPicture(this.#unnamedStorage)) return;
+    return this.#router?.alarm() ?? this.#state!.alarm();
+  }
 }
 
 export class EngineOutbound extends WorkerEntrypoint<CompanionEnv> {

@@ -228,7 +228,7 @@ test('a change adds at most its allowance to Worker startup over its merge base'
 test('the main Worker cannot load the companion grant or provider token swap, even lazily', () => {
   const graph = reachable(workerEntries(), true);
   for (const module of ['engine-worker', 'engine-container', 'engine-grant', 'engine-outbound',
-    'engine-policies', 'claude-outbound', 'codex-policy']) {
+    'engine-policies', 'claude-outbound', 'codex-picture', 'codex-policy']) {
     assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
   }
   assert.equal(graph.get('src/config/engine-transport-outbound.ts'), undefined);
@@ -236,7 +236,7 @@ test('the main Worker cannot load the companion grant or provider token swap, ev
 
 test('the container daemon cannot load the grant, a vendor policy or the code that opens a credential', () => {
   const graph = reachable(['src/sandbox/native/daemon.ts'], true);
-  for (const module of ['engine-policies', 'claude-outbound', 'codex-policy', 'engine-grant', 'engine-outbound']) {
+  for (const module of ['engine-policies', 'claude-outbound', 'codex-picture', 'codex-policy', 'engine-grant', 'engine-outbound']) {
     assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
   }
   assert.equal(graph.get('src/config/engine-transport-outbound.ts'), undefined);
@@ -253,8 +253,9 @@ test('transport opening is companion-only and resealing is state-owner-only', ()
   const primitives = 'src/config/engine-transport-keys.ts';
   assert.deepEqual(directImporters(state), ['src/config/engine-source.ts']);
   assert.deepEqual(directImporters('src/config/engine-source.ts'), ['src/cloudflare.ts']);
-  assert.deepEqual(directImporters(outbound), ['src/sandbox/native/claude-outbound.ts', 'src/sandbox/native/codex-policy.ts']);
+  assert.deepEqual(directImporters(outbound), ['src/sandbox/native/claude-outbound.ts', 'src/sandbox/native/codex-picture.ts', 'src/sandbox/native/codex-policy.ts']);
   assert.deepEqual(directImporters(primitives), [state, outbound, 'src/sandbox/native/engine-worker.ts'].sort());
+  assert.deepEqual(directImporters('src/sandbox/native/codex-picture.ts'), ['src/sandbox/native/engine-policies.ts']);
   assert.equal(daemon.get(primitives), undefined);
   for (const entry of ['src/admin/routes.ts', 'src/slack/run-turn.ts', 'src/agents/slack-thread.ts']) {
     assert.equal(reachable([entry], true).get(state), undefined);

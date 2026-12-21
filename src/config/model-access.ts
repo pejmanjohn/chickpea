@@ -462,6 +462,11 @@ export function withModelRequestPurpose<T>(purpose: ModelRequestPurpose, fn: () 
   return cell ? cells.run(Object.freeze({ ...cell, purpose }), fn) : fn();
 }
 
+export function currentImageAttempt() {
+  const cell = cells.getStore();
+  if (cell?.instanceId && !cell.hosted) return { instanceId: cell.instanceId, attribution: cell.attribution };
+}
+
 export function currentModelAccessRunId(): string | undefined {
   return cells.getStore()?.attribution.runId;
 }

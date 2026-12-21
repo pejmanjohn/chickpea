@@ -52,7 +52,7 @@ import {
 } from '../config/api-oauth-policy.ts';
 import { resolveConnectorCredential } from '../config/connector-secrets.ts';
 import { boundApiCredentialRef } from '../config/connection-credential-binding.ts';
-import { setRunRepositoryShell } from '../config/model-access.ts';
+import { currentImageAttempt, setRunRepositoryShell } from '../config/model-access.ts';
 import { revalidateModelCredentialAttribution } from '../config/model-credential-refs.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { ConfigStore } from '../config/store.ts';
@@ -2599,6 +2599,20 @@ async function resolveRuntimePlanImageClient(
 ): Promise<ImageClientResolution> {
   const env = await resolveAgentPlatformEnv();
   const settings = getSettingsStore(env);
+  const options = {
+    toolSelections: plan.toolSelections,
+    pictureSubject() {
+      const attempt = currentImageAttempt();
+      if (!attempt || attempt.attribution.agentId !== plan.agentId) return;
+      const instanceId = attempt.instanceId, submissionId = attempt.attribution.runId;
+      if (!turn) return { kind: 'schedule' as const, instanceId, submissionId };
+      const staged = readStagedSlackTurnInput(turn.turnJobId);
+      if (!staged || staged.instanceId !== instanceId || staged.submissionId !== submissionId) return;
+      return { turnJobId: turn.turnJobId, instanceId, submissionId, agentId: plan.agentId,
+        workspaceId: plan.conversation.workspaceId, ...(plan.actorMembershipId && { actorMembershipId: plan.actorMembershipId }),
+        ...(staged.early && { early: staged.early }) };
+    },
+  };
   // The role as of this turn's dispatch. If its model no longer resolves
   // (the frozen role went stale mid-turn), re-resolve the role live once.
   const envelope = await turn?.envelope();
@@ -2607,7 +2621,7 @@ async function resolveRuntimePlanImageClient(
       envelope.imageModelId,
       env,
       new TurnSettingsView(settings, envelope),
-      { toolSelections: plan.toolSelections },
+      options,
     );
     if (frozen.ok) return { ok: true, client: frozen.client };
   }
@@ -2616,6 +2630,7 @@ async function resolveRuntimePlanImageClient(
   try {
     const agent = await config.getAgent(plan.agentId);
     const resolution = await resolveAgentModelRoleFromStore({
+      frozenImageKey: !!plan.toolSelections?.openai,
       role: 'image',
       workspaceId: plan.conversation.workspaceId,
       agent: { id: agent.id, kind: agent.kind },
@@ -2631,7 +2646,7 @@ async function resolveRuntimePlanImageClient(
   } catch {
     return { ok: false, reason: 'misconfigured' };
   }
-  const provider = await resolveImageProvider(modelId, env, settings, { toolSelections: plan.toolSelections });
+  const provider = await resolveImageProvider(modelId, env, settings, options);
   return provider.ok ? { ok: true, client: provider.client } : { ok: false, reason: 'misconfigured' };
 }
 

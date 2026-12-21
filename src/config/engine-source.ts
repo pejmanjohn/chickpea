@@ -3,7 +3,7 @@ import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { specs, type EngineId } from '../sandbox/native/engine-spec.ts';
 import { bindingDigest, sourceGeneration } from '../sandbox/native/engine-source-contract.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
-import { authorizeEngineStart, checkEngineAuthority, type EngineStart, type ScopedEngineDecision } from './engine-authority.ts';
+import { pictureWorkspace, type PictureAuthority, authorizeEngineStart, checkEngineAuthority, type EngineStart, type ScopedEngineDecision } from './engine-authority.ts';
 import type { DurableObjectState } from 'cloudflare:workers';
 import type { StateRpcResult, TagStateRpc } from './state-rpc.ts';
 import type { PlatformEnv } from './state-backend.ts';
@@ -165,4 +165,23 @@ export async function rejectEngineCredential(stores: TagStateStores, env: Platfo
   const current = subscription(store, engine);
   if (!current || current.vendor !== 'anthropic' || bindingDigest(identity(current)) !== id) return false;
   return connectionOutcome(store, current, { kind: 'rejected' });
+}
+
+export async function authorizePicture(stores: TagStateStores, env: PlatformEnv, request: PictureAuthority) {
+  if (deploymentServesManyInstallations(env) || request?.v !== 1 ||
+      typeof request.requestDigest !== 'string' || !/^[a-f0-9]{64}$/.test(request.requestDigest)) return null;
+  const store = storeFor(stores, env);
+  const decide = () => store.db.transaction(() => {
+    const workspace = pictureWorkspace(stores, request.subject);
+    if (!workspace) return;
+    const view = subscription(store, 'codex', readConnectionInTransaction);
+    if (view?.usable && view.workspaceId === workspace && view.revision === request.selectionRevision) return view;
+  });
+  try {
+    const initial = decide();
+    if (!initial) return null;
+    const source = await issueSource(store, initial, request.requestDigest);
+    const final = decide();
+    return final && sameConnectionGeneration(final, initial) && final.accessRevision === source.revision ? source : null;
+  } catch { return null; }
 }

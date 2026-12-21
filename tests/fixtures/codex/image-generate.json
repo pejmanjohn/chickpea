@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "url": "https://chatgpt.com/backend-api/codex/images/generations",
+  "headers": {
+    "version": "0.179.0",
+    "x-codex-image-turn-id": "<turn>",
+    "x-codex-turn-metadata": "{\"session_id\":\"<session>\",\"thread_id\":\"<session>\",\"reasoning_effort\":\"medium\",\"turn_id\":\"<turn>\",\"model\":\"gpt-6.3-astra\",\"sandbox\":\"seccomp\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":true,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":\"<time>\",\"codex_version\":\"0.179.0\"}",
+    "authorization": "Bearer <token>",
+    "chatgpt-account-id": "<account>",
+    "content-type": "application/json",
+    "originator": "chickpea",
+    "user-agent": "chickpea/0.179.0 (Debian 13.0.0; x86_64) unknown (chickpea; 1)",
+    "accept": "*/*",
+    "accept-encoding": "zstd,gzip",
+    "host": "chatgpt.com",
+    "content-length": "101"
+  },
+  "body": {
+    "prompt": "A blue circle",
+    "background": "opaque",
+    "model": "gpt-image-2",
+    "quality": "auto",
+    "size": "auto"
+  }
+}

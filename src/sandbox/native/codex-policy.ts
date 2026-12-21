@@ -1,7 +1,7 @@
 import { openTransport } from '../../config/engine-transport-outbound.ts';
 import type { ClaimSource } from './engine-source-contract.ts';
 import { containerRef, validRefs } from './engine-timing.ts';
-import { validPlaceholder } from './engine-spec.ts';
+import { CODEX_DEFAULT_TURN, validPlaceholder } from './engine-spec.ts';
 import {
   checkWindow, denied, json, localReply, modelRequest, readCapped, refusalClass, UPSTREAM_ERROR_BODY,
   type EngineOutboundDeps, type OutboundEnv, type OutboundPolicy, type Outcome,
@@ -51,7 +51,7 @@ async function codexModels(
 }
 
 export const responsesPolicy: OutboundPolicy = {
-  binding: ({ reads, effort }) => ({ catalog: { digest: catalogDigest(reads), effort: effort ?? 'medium' } }),
+  binding: ({ reads, effort }) => ({ catalog: { digest: catalogDigest(reads), effort: effort ?? CODEX_DEFAULT_TURN.reasoning_effort } }),
   path(url) {
     const label = codexPathLabel(url);
     return label === 'other' ? undefined : label;

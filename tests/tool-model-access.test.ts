@@ -23,6 +23,7 @@ import {
   configureModelAccessResolver, configureModelRequestRecorder, createModelAccessInterceptor, resetModelAccessForTests,
 } from '../src/config/model-access.ts';
 import { resolveModelCredentialAttribution, rotateInstallationModelCredential, storedCredentialMetadata } from '../src/config/model-credential-refs.ts';
+import { resolveAgentModelForRole } from '../src/config/model-policy.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
 import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
@@ -224,8 +225,39 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
         assert.equal(response.stopReason, 'stop', response.errorMessage ?? providerId);
       }));
   }
-  return { freeze, image, delegate, calls, resolved, references, sent, storage, env, rollout };
+  return { freeze, image, delegate, calls, resolved, references, sent, storage, env, rollout, rpc };
 }
+
+for (const live of [true, false]) test('a companion and no frozen choice preserve key reads with a ' +
+  (live ? 'working' : 'failed') + ' selection read', async t => {
+  await withRunPlanLane(lane => withEnv({
+    OPENAI_API_KEY: 'fixture', ANTHROPIC_API_KEY: undefined, OPENROUTER_API_KEY: undefined,
+    GEMINI_API_KEY: undefined, LOCAL_STUB_URL: undefined,
+  }, async () => {
+    const { env, calls, rollout, rpc } = await tools(t, lane, 'standalone', ['openai']);
+    rollout.live = live;
+    Object.assign(env, { OPENAI_API_KEY: 'fixture', CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'codex' }]),
+      ENGINE: { get() { assert.fail('unexpected picture'); }, idFromName() { assert.fail('unexpected address'); } } });
+    const settings = new CfSettingsStore(rpc);
+    const role = await withCloudflareUserAgent(() => resolveAgentModelForRole({
+      role: 'image', agent: { id: READY_AGENT, kind: 'user' }, workspaceRole: { modelId: imageId }, env, settings,
+    }));
+    assert.deepEqual(role, { modelId: imageId, providerId: 'openai', source: 'workspace_default' });
+    assert.deepEqual(calls.splice(0), Array(4).fill('settingGet'));
+    const resolve = () => withCloudflareUserAgent(() => resolveImageProvider(imageId, env, settings));
+    if (live) {
+      assert.ok((await resolve()).ok);
+      assert.deepEqual(calls.splice(0), ['configModelConnection']);
+      await withEnv({ OPENAI_API_KEY: undefined }, async () => {
+        assert.deepEqual(await resolve(), { ok: false, reason: 'misconfigured', detail: 'missing_api_key' });
+        assert.deepEqual(calls, ['configModelConnection', 'settingGet']);
+      });
+    } else {
+      await assert.rejects(resolve, ModelSelectionReadError);
+      assert.deepEqual(calls, ['configModelConnection']);
+    }
+  }), { sharedStore: true });
+});
 
 for (const funding of ['standalone', 'customer', 'platform'] as const) {
   for (const count of [1, 2]) {

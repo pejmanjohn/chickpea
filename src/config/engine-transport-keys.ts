@@ -1,6 +1,6 @@
 import { createHmac, hkdfSync } from 'node:crypto';
 import { constantTimeTextEqual } from '../security/constant-time.ts';
-import { envelopeDigest, validSource, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
+import { envelopeDigest, validSource, type ClaimSource, type PictureSource } from '../sandbox/native/engine-source-contract.ts';
 
 const keyId = 'transport_v1';
 type Identity = Pick<ClaimSource, 'installationId' | 'workspaceId' | 'provider' | 'ref' | 'generation' | 'revision'>;
@@ -15,14 +15,21 @@ export function transportRing(env: unknown) {
   return { currentKeyId: keyId, keys: { [keyId]: derive('seal').toString('base64url') }, proof: derive('proof') };
 }
 
-export function transportContext(s: Identity) {
+export function transportContext(s: Identity, picture?: Pick<PictureSource, 'permit' | 'requestDigest'>) {
   return { purpose: 'workspace_subscription', identityClass: 'workspace_installation', identityId: s.installationId,
-    teamId: s.workspaceId, appId: JSON.stringify([s.provider, 'subscription', s.ref]),
+    teamId: s.workspaceId, appId: picture
+      ? JSON.stringify([s.provider, 'workspace-picture-v1', s.ref, picture.permit, picture.requestDigest])
+      : JSON.stringify([s.provider, 'subscription', s.ref]),
     deploymentId: s.generation, revision: s.revision } as const;
 }
 
 // Confirm matching transport slots at claim without opening the access payload.
-export function transportProof(ring: ReturnType<typeof transportRing>, source: Omit<ClaimSource, 'proof'>) {
+export function transportProof(ring: ReturnType<typeof transportRing>, source: Omit<ClaimSource, 'proof'> | Omit<PictureSource, 'proof'>) {
+  if (source.source === 'workspace-picture-v1') {
+    return createHmac('sha256', ring.proof).update(JSON.stringify([
+      source.source, source.permit, source.requestDigest, envelopeDigest(source), source.authorizedAt,
+    ])).digest('hex');
+  }
   return createHmac('sha256', ring.proof)
     .update(JSON.stringify(['engine-transport-v1', envelopeDigest(source), source.authorizedAt])).digest('hex');
 }

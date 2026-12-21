@@ -1,4 +1,5 @@
-import { resolveOccurrence } from '../routines/engine-execution.ts';
+import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
+import { executionReply, resolveOccurrence } from '../routines/engine-execution.ts';
 import { isOccurrenceRef, occurrenceRef } from '../sandbox/native/engine-config.ts';
 import { engineBounds } from '../slack/turn-jobs.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -126,7 +127,7 @@ function resolveSubject(stores: TagStateStores, subject: EngineAuthoritySubject)
   }
 }
 
-function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest): Resolution {
+function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest, picture = false): Resolution {
   const { turnJobs } = stores;
   const { instanceId, submissionId, turnJobId } = request;
   if (!turnJobId || isOccurrenceRef(turnJobId)) return 'turn_ended';
@@ -135,7 +136,12 @@ function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest): 
   // A recorded stop can precede delivery, while the observation still matches.
   const view = turnJobs.runnerView(turnJobId);
   const { job } = view;
-  if (!job) return 'turn_ended';
+  if (!job || picture && (view.status !== 'pending' || job.flueSettlement || job.recoveryReason ||
+      job.stop?.role === 'held' || job.dispatchEnvelope?.instanceId !== instanceId)) return 'turn_ended';
+  if (picture && !job.dispatchReceipt) {
+    const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
+    if (submissionId !== 'sub_ik_' + digest.slice(0, 32)) return 'not_staged';
+  }
   if (job.stop?.role === 'stopped') return 'stopped';
 
   const plan = job.runtimePlan;
@@ -159,7 +165,7 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
   env?: PlatformEnv, onEngine?: ReadEngine,
 ): EngineAuthorityDecision {
   const { config, identity } = stores;
-  const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
+  const { workspaceId, actorMembershipId } = request;
   if (plan.installation?.installationId !== requireInstallationScope(env)?.installationId) return 'route_changed';
   const route = plan.modelRoute;
   if (!route || route.harness === 'standard' || !workspaceVendor(route.provider) ||
@@ -170,17 +176,7 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
     if (!matchesConnection(route, current)) return 'route_changed';
   } catch { return 'route_changed'; }
   if (deploymentServesManyInstallations(env)) return 'route_changed';
-  let agent: CustomAgentConfig;
-  try { agent = config.getAgent(agentId); }
-  catch { return 'agent_changed'; }
-  if ((isOccurrenceRef(request.turnJobId) ? route.incarnation : incarnation) !== agent.credentialIncarnation) return 'agent_changed';
-  const membership = actorMembershipId && activeConnectionMembership(workspaceId, identity.getOrganization(),
-    identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
-  const user = membership && identity.getUser(membership.userId);
-  const activeMember = actorMembershipId === undefined || Boolean(membership && user && user.slackTeamId === workspaceId &&
-    connectionActorMatches(actorMembershipId, membership,
-      identity.resolveSlackIdentity(workspaceId, user.slackUserId, membership.organizationId)));
-  const decision = decideEngineAuthority(request, { liveTurnJobId, agent, activeMember });
+  const decision = checkPrincipal(stores, request, isOccurrenceRef(request.turnJobId) ? route.incarnation : incarnation);
   if (decision !== 'allowed') return decision;
   try { engineAccess(env, plan, request.submissionId); }
   catch (error) {
@@ -188,6 +184,66 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
     throw error;
   }
   return onEngine?.(actorMembershipId, route.harness) === false ? 'route_changed' : 'allowed';
+}
+
+function checkPrincipal({ config, identity }: TagStateStores, request: EngineAuthorityRequest,
+  incarnation: string | undefined | null): EngineAuthorityDecision {
+  const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
+  let agent: CustomAgentConfig;
+  try { agent = config.getAgent(agentId); }
+  catch { return 'agent_changed'; }
+  // Ordinary schedules can lack an incarnation. Slack and model claims
+  // always compare their staged value, including an absent one.
+  if (incarnation !== null && incarnation !== agent.credentialIncarnation) return 'agent_changed';
+  const membership = actorMembershipId && activeConnectionMembership(workspaceId, identity.getOrganization(),
+    identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
+  const user = membership && identity.getUser(membership.userId);
+  const activeMember = actorMembershipId === undefined || Boolean(membership && user && user.slackTeamId === workspaceId &&
+    connectionActorMatches(actorMembershipId, membership,
+      identity.resolveSlackIdentity(workspaceId, user.slackUserId, membership.organizationId)));
+  return decideEngineAuthority(request, { liveTurnJobId, agent, activeMember });
+}
+
+export interface PictureAuthority {
+  v: 1;
+  subject: EngineAuthorityRequest | { kind: 'schedule'; instanceId: string; submissionId: string };
+  requestDigest: string;
+  selectionRevision: string;
+}
+
+function pictureRun(stores: TagStateStores, subject: PictureAuthority['subject']): Resolution {
+  if (subject.kind !== 'schedule') return resolveSlack(stores, subject, true);
+  const { instanceId, submissionId } = subject;
+  const envelope = stores.routines.findRunningAgentDispatch(instanceId);
+  if (!envelope) {
+    const current = executionReply(stores.routines, { kind: 'engine_execution', v: 1, instanceId, submissionId }).execution;
+    if (!current || current.expiresAt <= Date.now()) return 'turn_ended';
+    return resolveSubject(stores, { ...current, kind: 'occurrence', v: 1 });
+  }
+  if (envelope.schemaVersion !== 2) return 'not_staged';
+  const { occurrenceId } = envelope.message.attributes;
+  const run = stores.routines.getRun(occurrenceId);
+  const admission = stores.routines.listAdmissions(occurrenceId).find(a => a.attemptId === envelope.attemptId);
+  const { runtimePlan: plan } = parseRoutineExecutionInitialData(envelope.initialData);
+  if (run?.status !== 'running' || run.flueAgentEnvelope?.attemptId !== envelope.attemptId || run.flueAgentSettlement || run.deadlineAt <= Date.now() ||
+      admission?.status !== 'attached' || admission.flueAgentReceipt?.submissionId !== submissionId ||
+      !plan.actorMembershipId || run.resolvedRunsAsMembershipId !== plan.actorMembershipId ||
+      run.resolvedAgentId !== plan.agentId) return 'turn_ended';
+  const request = engineAuthorityRequest({ turnJobId: occurrenceId, instanceId, submissionId }, plan, plan.actorMembershipId);
+  return { request, plan };
+}
+
+// An image belongs to the live run, independently of which provider answers its chat steps.
+export function pictureWorkspace(stores: TagStateStores, subject: PictureAuthority['subject']) {
+  const facts = pictureRun(stores, subject);
+  if (typeof facts === 'string' || facts.plan.installation || facts.plan.toolSelections?.openai || !facts.plan.imageCapability?.filled) return;
+  const { request, plan, incarnation } = facts;
+  if (plan.conversation.surface === 'test') return;
+  if (subject.kind === 'schedule') {
+    if (!request.actorMembershipId) return;
+    if (checkPrincipal(stores, request, plan.modelRoute?.incarnation ?? null) !== 'allowed') return;
+  } else if (checkPrincipal(stores, request, incarnation) !== 'allowed') return;
+  return request.workspaceId;
 }
 
 export interface EngineStart {

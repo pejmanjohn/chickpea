@@ -470,7 +470,7 @@ function parseJsonRecord(text: string): Record<string, unknown> | undefined {
 
 
 /** Keep the documented numeric fields; drop everything else the provider sends. */
-function projectUsage(value: unknown): ImageCallUsage | undefined {
+export function projectUsage(value: unknown): ImageCallUsage | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
