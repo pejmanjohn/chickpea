@@ -326,7 +326,7 @@ export async function resolveAgentRun(reading: AgentRunReading): Promise<AgentRu
   const { routeAssignment } = await import('../../config/model-routing.ts');
   const routed = await routeAssignment(assignment, stores.config, stores.env);
   const credential = routed.modelRoute?.harness === 'standard' && await resolveModelCredentialAttribution(
-    assignment.model, stores.env, stores.settings, undefined, { registerUsage: false, selectedRef: routed.modelRoute.connection?.ref },
+    assignment.model, stores.env, stores.settings, undefined, { registerUsage: false, modelRoute: routed.modelRoute },
   ).catch(() => null);
   const admitted = credential ? { ...routed, modelCredential: credential } : routed;
   const harness = routed.modelRoute?.harness;

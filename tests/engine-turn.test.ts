@@ -87,7 +87,7 @@ function authority(change: Partial<TestAuthority> = {}, staged: RuntimePlanV2 = 
       return decideEngineAuthority(request, {
         liveTurnJobId: await merged.liveTurnJobId(request.instanceId, request.submissionId),
         agent: await merged.agent(agentId),
-        activeMember: await merged.activeMember(workspaceId, actorMembershipId),
+        activeMember: !actorMembershipId || await merged.activeMember(workspaceId, actorMembershipId),
       });
     },
   };
@@ -126,7 +126,6 @@ test('a step is authorized only while every row of the table holds, and each row
       { staged: () => ({ turnJobId: TURN, instanceId: 'instance_other', submissionId: SUBMISSION, runtimePlan: plan() }) }],
     ['the variable no longer names the Agent', 'route_changed', { route: () => undefined }],
     ['a plan that froze no engine', 'route_changed', {}, piPlan],
-    ['the requester has no membership', 'not_owner', {}, plan({}, null)],
     ['the turn ended', 'turn_ended', { liveTurnJobId: async () => undefined }],
     ['the submission answers another turn', 'turn_ended', { liveTurnJobId: async () => 'msg:C_ENGINE:200.000001' }],
     ['the Agent is disabled', 'agent_changed', { agent: async () => ({ enabled: false, lifecycle: 'active', revision: 7 }) }],
@@ -206,7 +205,7 @@ function open(given: { authority: EngineAuthority; host: EngineHost; plan?: Runt
 
 const signal = new AbortController().signal;
 
-test('missing membership or deployment wakes no container and launches nothing', async () => {
+test('a conversational Slack requester gets a step check, a missing deployment launches nothing', async () => {
   async function refused(label: string, staged: RuntimePlanV2, change: Partial<TestAuthority>, refusal: string) {
     const { host, seen } = fakeHost([]);
     const turn = open({ authority: authority(change, staged).authority, host, plan: staged });
@@ -216,7 +215,7 @@ test('missing membership or deployment wakes no container and launches nothing',
     await turn.close();
     assert.deepEqual({ ...seen, released: 0 }, { opened: [], sent: [], released: 0 }, label);
   }
-  await refused('no membership', plan({}, null), {}, 'not_owner');
+  assert.equal(await engineStepRefusal(context(authority({}, plan({}, null)).authority)), undefined);
   await refused('the variable no longer names the Agent', plan(), { route: () => undefined }, 'route_changed');
 });
 

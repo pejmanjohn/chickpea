@@ -300,7 +300,15 @@ for (const scenario of cases) {
     const { attempt } = await store.startAdmissionAttempt({
       occurrenceId, owner: 'heartbeat', invokeStartedAt: at, leaseUntil: at + 30_000,
     });
-    if (scenario === 'subscription disconnected') await (await import('./helpers/funded-schedule.ts')).clearFunding(config, AGENT);
+    if (scenario === 'subscription disconnected') {
+      // A disconnect saves a revision with no method. Deleting the row means legacy key mode.
+      const key = 'provider.anthropic.connection';
+      const selected = JSON.parse((await lane.stores.settings.getSetting(key))!);
+      await (await import('./helpers/funded-schedule.ts')).clearFunding(config, AGENT);
+      await lane.stores.settings.setSetting(key, JSON.stringify({
+        ...selected, subscription: undefined, method: null, revision: crypto.randomUUID(),
+      }));
+    }
     if (scenario === 'old claimer') lane.db.run('UPDATE routine_runs SET engine_run_json=? WHERE id=?', JSON.stringify({ v: 1, agentId: AGENT, runsAsMembershipId: payer }), occurrenceId);
     if (scenario === 'old executor') lane.db.run('UPDATE routine_runs SET engine_run_json=? WHERE id=?', JSON.stringify({ v: 2, agentId: AGENT, runsAsMembershipId: payer }), occurrenceId);
     if (scenario === 'old executor') t.mock.method(store, 'listAdmissions', async (id: string) => {

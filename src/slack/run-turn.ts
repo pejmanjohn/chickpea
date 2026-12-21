@@ -1385,7 +1385,7 @@ async function runTurnAttempt(
             }
             const modelRepairText = modelRepairReplyText(error, assignment);
             if (modelRepairText === undefined) {
-              if (error instanceof RuntimeModelReadinessError && !error.transient) {
+              if (error instanceof (await import('../config/installation-model-access.ts')).ModelRouteUnavailableError) {
                 return { modelRepairText: agentFailureTextIn(turn.channelId) };
               }
               throw error;
@@ -1398,7 +1398,6 @@ async function runTurnAttempt(
         : held && (held.modelRoute || /^(anthropic|openai)\//.test(held.model)) && !skipMemory && !options.flueDispatch?.flueSettlement
           ? (await import('../config/model-routing.ts')).resolveModelRoute(held.model,
               options.appStores?.config ?? getConfigStore(platformEnv), platformEnv, held.modelRoute)
-            .catch(() => undefined)
             .then(route => route && (held.modelRoute || route.harness === 'standard') ? undefined : { modelRepairText: agentFailureTextIn(turn.channelId) })
           : undefined,
     ]);
@@ -1462,6 +1461,7 @@ async function runTurnAttempt(
     ? undefined
     : judgeGuaranteedInteraction(guaranteedInteractionContext(turn, assignment, requestText), {
         localOnly: !!localOnly,
+        modelRoute: assignment.modelRoute,
         env: platformEnv,
         ...(settingsStore ? { settings: settingsStore } : {}),
         ...(options.turnId ? { turnJobId: options.turnId } : {}),
@@ -3424,7 +3424,7 @@ export async function freezeRuntimePlanForTurn(input: {
   const assignment = await routeAssignment({ ...input.assignment, model: canonicalModel }, configStore, input.platformEnv);
   const route = assignment.modelRoute;
   if (!route || assignment.modelUnavailable) {
-    throw (await import('../config/installation-model-access.ts')).providerSetupRequired(canonicalModel.split('/')[0]!);
+    throw (await import('../config/installation-model-access.ts')).providerSetupRequired(canonicalModel.split('/')[0]!, true);
   }
   const engine = route.harness !== 'standard' ? {
     resolvedModel: (await import('../agents/engine-route.ts')).engineRuntimeModel({ engine: route.harness }, canonicalModel),

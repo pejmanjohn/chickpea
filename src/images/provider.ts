@@ -108,7 +108,7 @@ export async function resolveImageProvider(
 
   let grant: ModelAccessGrant | undefined;
   try {
-    grant = await installationModelAccessGrant('openai', env, 'image-generation', store);
+    grant = await installationModelAccessGrant('openai', env, 'image-generation', store, route);
   } catch (err) {
     const refused = refusal(err);
     if (refused) return { ok: false, reason: 'misconfigured', detail: refused.detail };

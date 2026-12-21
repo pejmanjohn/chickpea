@@ -189,10 +189,6 @@ export async function executeSlackScheduleCommand(
           ...(dependencies.settings ? { settings: dependencies.settings } : {}),
         }));
       const authority = await resolveAuthority(routine, dependencies.env);
-      if (authority.engine && (!command.actorMembershipId || command.expectedVersion !== routine.version)) {
-        const { SCHEDULE_AGENT_NOT_AVAILABLE } = await import('../config/store.ts');
-        throw new RoutineStateError('routine_action_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
-      }
       const at = now();
       const run = await dependencies.routines.createOccurrence({
         runId: (dependencies.createRunId ?? createRoutineRunId)(),
@@ -202,7 +198,7 @@ export async function executeSlackScheduleCommand(
         scheduledFor: at,
         triggerSource: 'run_now',
         requestedBy: command.actorUserId,
-        ...(authority.engine ? { requesterMembershipId: command.actorMembershipId! } : {}),
+        ...(authority.engine && command.actorMembershipId ? { requesterMembershipId: command.actorMembershipId } : {}),
         queuedAt: at,
         deadlineAt: at + ROUTINE_LIMITS.occurrenceDeadlineMs,
       });

@@ -435,7 +435,7 @@ export async function resolveRoutineAgentAuthority(
     const assignment = await routeAssignment(policy, config, env);
     const route = assignment.modelRoute;
     if (assignment.modelUnavailable || !route) {
-      throw (await import('../config/installation-model-access.ts')).providerSetupRequired(policy.model.split('/')[0]!);
+      throw (await import('../config/installation-model-access.ts')).providerSetupRequired(policy.model.split('/')[0]!, true);
     }
     selection = { assignment: { ...assignment, model: policy.model },
       ...(route.harness === 'standard' ? {} : { engine: {

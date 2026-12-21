@@ -89,6 +89,7 @@ export function turnPlanReads(
   if (hosted) {
     for (const id of PROVIDER_KEY_IDS) reads.push({ method: 'modelCredentialRead', args: [id] });
   }
+  for (const vendor of ['anthropic', 'openai']) reads.push({ method: 'configModelConnection', args: [vendor] });
   return reads;
 }
 

@@ -251,7 +251,7 @@ async function addMember(f: ManagementAdapterFixture): Promise<ManagementActorCo
   };
 }
 
-test('inspect shows the Workspace models, what each Agent runs, and a catalog from the ChatGPT plan with its effort levels', async (t) => {
+test('inspect preserves pins and plan effort levels but omits unavailable legacy subscription models from ready chat models', async (t) => {
   await withEnv(NO_DEPLOYMENT_KEYS, async () => {
     const { f, settings, service, workspaceId } = await workspace(t);
     await storeKey(settings, 'anthropic');
@@ -291,8 +291,10 @@ test('inspect shows the Workspace models, what each Agent runs, and a catalog fr
     });
 
     const plan = snapshot.modelCatalog.chat.find(({ id }) => id === SOL);
-    assert.deepEqual(plan, { id: SOL, efforts: ['low', 'medium', 'high', 'xhigh'] },
-      'a ChatGPT plan model lists the levels the plan accepts, which stop at xhigh');
+    assert.equal(plan, undefined, 'a legacy selector cannot serve a chat turn');
+    const { resolveModelEfforts } = await import('../src/config/model-effort-capability.ts');
+    assert.deepEqual(await resolveModelEfforts(SOL, { settings, env: undefined }), ['low', 'medium', 'high', 'xhigh'],
+      'the plan still reports its effort levels');
     assert.ok(snapshot.modelCatalog.chat.some(({ id }) => id === OPUS), 'an API-key model is listed too');
     assert.deepEqual(snapshot.modelCatalog.image.map(({ id }) => id), [CHATGPT_IMAGE]);
 

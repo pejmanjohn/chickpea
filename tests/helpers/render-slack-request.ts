@@ -150,7 +150,6 @@ globalThis.fetch = (async (url: unknown) => {
 }) as typeof fetch;
 
 let current: SlackRequestVariant | undefined;
-(await import('./key-connection.ts')).useKeyConnection(() => current?.workspace);
 const userAgent = {
   id: USER_AGENT_ID, kind: 'user', revision: 1, name: 'Brief Writer',
   instructions: 'You write one-page briefs for the sales team.', enabled: true, lifecycle: 'active',

@@ -84,6 +84,37 @@ function decode(raw: string) {
   } catch { return; }
 }
 
+function validControl(control: Connection) {
+  const { subscription, pending, method, key, retired } = control;
+  if ((method === 'api_key') !== !!key || (!method && subscription) || (method && !control.revision) ||
+      (retired && (subscription || method !== 'subscription')) ||
+      (pending && (control.vendor !== 'openai' || pending.nextPollAt > pending.deadline)) ||
+      (subscription && (subscription.generation === subscription.revision ||
+        (control.vendor === 'openai') !== !!subscription.expiresAt || !!subscription.refreshProof !== !!subscription.expiresAt))) {
+    return false;
+  }
+  return true;
+}
+
+// Selecting a route never opens a key. Until the first committed choice,
+// including while sign-in is pending, the legacy selector is authoritative.
+export function modelSelection(vendor: Vendor, raw: string | undefined, legacy: string | undefined): ConnectionView {
+  const control = raw === undefined ? undefined : decode(raw);
+  const view: ConnectionView = { vendor, installationId: '', workspaceId: '', revision: null, method: null,
+    ref: null, generation: null, endpointPolicyId: null, accessRevision: null, usable: false, state: 'needs_reconnect' };
+  if (raw !== undefined && (!control || control.vendor !== vendor || !validControl(control))) return view;
+  if (!control?.revision) {
+    if (legacy === 'subscription') return { ...view, method: legacy, state: 'unavailable' };
+    if (legacy !== undefined && legacy !== 'api_key') return view;
+    return { ...view, method: 'api_key', usable: true, state: 'active' };
+  }
+  const { installationId, workspaceId, method, revision, key } = control;
+  if (method === 'api_key' && key) return { ...view, installationId, workspaceId, method, revision,
+    ...key, generation: revision, usable: true, state: 'active' };
+  return { ...view, installationId, workspaceId, method, revision,
+    state: control.retired ? 'retired' : method ? 'unavailable' : 'disconnected' };
+}
+
 export function emptyConnection(scope: ConnectionScope, revision: string | null): Connection {
   return { version: 2, ...scope, revision, method: null };
 }
@@ -99,14 +130,8 @@ export function loadConnection(store: ConnectionStore, scope: ConnectionScope, e
     method: control?.method ?? null, damaged: true,
   });
   if (!control || !sameScope(control, scope)) return damaged();
-  const { subscription, pending, method, key, retired } = control;
-  if ((method === 'api_key') !== !!key || (!method && subscription) || (method && !control.revision) ||
-      (retired && (subscription || method !== 'subscription')) ||
-      (pending && (scope.vendor !== 'openai' || pending.nextPollAt > pending.deadline)) ||
-      (subscription && (subscription.generation === subscription.revision ||
-        (scope.vendor === 'openai') !== !!subscription.expiresAt || !!subscription.refreshProof !== !!subscription.expiresAt))) {
-    return damaged();
-  }
+  if (!validControl(control)) return damaged();
+  const { subscription, pending } = control;
   if (pending && pending.deadline <= Date.now()) {
     removePart(store, scope.vendor, 'pending');
     delete control.pending;

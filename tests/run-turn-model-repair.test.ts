@@ -374,7 +374,10 @@ test('a pinned model whose key was removed is not called a Workspace default pro
     ...inheriting('openai/gpt-5.6-luna'),
     modelAttribution: { source: 'pinned', providerId: 'openai' },
   };
-  assert.deepEqual((await message(pinned)).posts.map(replyText), [AGENT_FAILURE_TEXT]);
+  await assert.rejects(
+    message(pinned),
+    (error: unknown) => error instanceof RuntimeModelReadinessError && error.status === 'provider_setup_required',
+  );
 });
 
 test('a hosted installation whose Workspace default is still a Workers AI model gets the repair reply', async () => {
@@ -386,8 +389,11 @@ test('a hosted installation whose Workspace default is still a Workers AI model 
   };
   const workersAi = inheriting('cloudflare/@cf/zai-org/glm-4.7-flash');
   // The cause: the deployment does not offer the provider.
-  const pinned = await message({ ...workersAi, modelAttribution: { source: 'pinned', providerId: 'cloudflare' } }, { env: hostedEnv });
-  assert.deepEqual(pinned.posts.map(replyText), [AGENT_FAILURE_TEXT]);
+  await assert.rejects(
+    message({ ...workersAi, modelAttribution: { source: 'pinned', providerId: 'cloudflare' } }, { env: hostedEnv }),
+    (error: unknown) => error instanceof RuntimeModelReadinessError &&
+      error.status === 'unsupported' && error.providerId === 'cloudflare',
+  );
   const { posts, outcomes, dispatched, statuses, presentation } = await message(
     workersAi,
     { env: hostedEnv, admitted: true },

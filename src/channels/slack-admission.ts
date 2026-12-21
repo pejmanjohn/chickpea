@@ -43,7 +43,6 @@ import { authorizeUiResponse } from '../slack/ui/authorize.ts';
 import { refreshLegacyAgentAvatar } from '../slack/agent-presence/avatar-assets.ts';
 import {
   NOT_ADMITTED,
-  SlackDurableEnqueueError,
   type SlackTurnAdmission,
   type SlackTurnAdmissionOutcome,
   askMessageKey,
@@ -212,7 +211,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           platformEnv,
           stores.settings,
           stores.usage,
-          { selectedRef: assignment.modelRoute?.connection?.ref },
+          { modelRoute: assignment.modelRoute },
         );
         if (modelCredential) assignment = { ...assignment, modelCredential };
       }
@@ -291,8 +290,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           return member.outcome === 'provisioned' || member.outcome === 'active';
         },
       );
-    } catch (error) {
-      if (native && isRetryableDependencyFailure(error)) throw error;
+    } catch {
       // Shadow truth is observational in U3. A transient resolver failure must
       // not change the established Slack execution path before authority cutover.
     }
@@ -308,17 +306,6 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   }
 
   if (timing) timing.principal = Date.now();
-  // Check the freshly resolved principal, never an identity copied by a host ask.
-  if (native && (admissionTruth.reason === 'slack_truth_unavailable' ||
-      (admissionTruth.eligible && !admittedActorMembershipId))) {
-    throw new SlackDurableEnqueueError('Engine requester could not be verified.');
-  }
-  if (native && !admissionTruth.eligible) {
-    if (ask?.kind === 'takeover') ask.outcome = 'silent';
-    if (turn.coAddressed?.position === 0) await input.admitCoAddressedTurns();
-    return NOT_ADMITTED;
-  }
-
   // A click is structured data: it never enters the typed approve/stop
   // matching below. Only a host-namespace click on a live host record can
   // stamp an approval, and only after the clicker passed the gate above.
@@ -352,6 +339,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         settings: stores.settings,
         actorMembershipId: admittedActorMembershipId,
         address: commandAddress,
+        // A redelivery must never apply an old answer to a newly opened step.
         ...(web ? {} : { once: () => state.claim('browser:' + msgKey) }),
         // In a web conversation the admission's own transaction answers the step.
         ...(web ? { peek: true } : {}),
@@ -441,6 +429,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           const judgment = await approve({ ...reply, requestedModel }, {
             env: platformEnv,
             settings: stores.settings,
+            modelRoute: assignment.modelRoute,
             // A web send's message is held for its one reader by the store.
             ...(web ? {} : { once: () => state.claim(`approval:${msgKey}`) }),
           });

@@ -37,6 +37,9 @@ export function createHarness() {
   mkdirSync(scriptsLibDir, { recursive: true });
   mkdirSync(authDir, { recursive: true });
   mkdirSync(path.join(root, 'src', 'config'), { recursive: true });
+  for (const file of ['model-route-record.ts', 'provider-key-ids.ts']) {
+    copyFileSync(path.join(PROJECT_ROOT, 'src/config', file), path.join(root, 'src/config', file));
+  }
   copyFileSync(path.join(PROJECT_ROOT, 'src/config/qa-targets.ts'), path.join(root, 'src/config/qa-targets.ts'));
   mkdirSync(path.join(root, 'src', 'secret-egress'), { recursive: true });
   copyFileSync(path.join(PROJECT_ROOT, 'src/secret-egress/contract.ts'), path.join(root, 'src/secret-egress/contract.ts'));

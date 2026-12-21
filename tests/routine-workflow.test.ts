@@ -762,7 +762,6 @@ function RoutineFeeProbe() {
 }
 
 test('a scheduled run\'s chat row and task row carry the one run ID its requests are recorded under', { timeout: 20_000 }, async (t) => {
-  (await import('./helpers/key-connection.ts')).keyConnection(t);
   const installationId = 'inst_fee_run_id';
   const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
   const store = new SqliteRoutineStore(':memory:', () => NOW);
@@ -3454,8 +3453,7 @@ test('scheduled envelopes freeze file delivery to the saved destination, never t
   }
 });
 
-test('a routine with a coding workspace freezes the coding model its role resolves', async t => {
-  (await import('./helpers/key-connection.ts')).keyConnection(t);
+test('a routine with a coding workspace freezes the coding model its role resolves', async () => {
   const roleReader = (modelId?: string) => ({
     async getWorkspaceModelRole(workspaceId: string, role: NonChatModelRole) {
       return role === 'coding' && modelId

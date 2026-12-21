@@ -63,12 +63,12 @@ test('Run now binds its requester and saved principal, even on a pause', async t
   await enroll(f.config, AGENT);
   const paused = await f.routines.control({ ...f.actor, routineId: f.routine.id, expectedVersion: 1,
     action: 'pause', idempotencyKey: 'pause:own' }, 'system');
-  const first = await f.run(CREATOR, paused.version);
+  const first = await f.run(CREATOR, 1); // A stale card still runs the saved version.
   assert.ok(first.effect === 'run_queued');
   assert.deepEqual(f.marker(first.runId), { v: 2, agentId: AGENT, runsAsMembershipId: CREATOR, requesterMembershipId: CREATOR });
   assert.deepEqual(await f.run(CREATOR, paused.version), first);
   await assert.rejects(f.run(ADMIN, paused.version), /not available/);
-  await assert.rejects(f.run(CREATOR, 1));
+  assert.deepEqual(await f.run(CREATOR, 1), first);
   assert.equal((await f.routines.listRuns()).length, 1);
 });
 

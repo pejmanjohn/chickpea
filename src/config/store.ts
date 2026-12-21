@@ -466,6 +466,7 @@ export interface ApiCredentialTarget {
  * the contract on both backends.
  */
 export interface ConfigStore {
+  getModelConnections(env?: import('./state-backend.ts').PlatformEnv): Promise<Partial<Record<Vendor, ModelConnection>>>;
   getModelConnection(vendor: Vendor, env?: import('./state-backend.ts').PlatformEnv): Promise<ModelConnection>;
   /** Internal inventory. User-facing callers must use listUserAgents. */
   listAgents(): Promise<CustomAgentConfig[]>;
@@ -724,21 +725,32 @@ export const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available
 export class UnboundScheduleError extends Error {}
 
 export class ConfigStoreLogic {
+  async getModelConnections(env?: import('./state-backend.ts').PlatformEnv) {
+    const answers: Partial<Record<Vendor, ModelConnection>> = {};
+    for (const vendor of ['anthropic', 'openai'] as const) {
+      try { answers[vendor] = await this.getModelConnection(vendor, env); }
+      catch { /* Only a turn needing this vendor should retry. */ }
+    }
+    return answers;
+  }
+
   async getModelConnection(vendor: Vendor, env?: import('./state-backend.ts').PlatformEnv): Promise<ModelConnection> {
-    const { readWorkspaceConnection } = await import('./workspace-connection-record.ts');
+    const { modelSelection, readConnectionInTransaction, setting } = await import('./workspace-connection-record.ts');
     const db = this.sharedTransactionDb();
     const settings = new SettingsStoreLogic(db);
-    const store = { db: this.db, env: engineEnv(this.db) ?? env ?? process.env, settings, identity: new IdentityStoreLogic(db) };
-    let view = readWorkspaceConnection(store, vendor);
-    if (view.usable && view.method === 'api_key' && view.ref === 'legacy_' + vendor) {
-      // Freeze the same durable reference that first use of a pre-metadata key would create.
-      const { resolveModelCredentialAttribution } = await import('./model-credential-refs.ts');
-      await resolveModelCredentialAttribution(vendor + '/', store.env, promisify(settings, { close() {} }), undefined,
-        { selectedRef: view.ref, registerUsage: false });
-      view = readWorkspaceConnection(store, vendor);
-    }
-    const { envelope: _, ...binding } = view;
-    return binding;
+    return this.db.transaction(() => {
+      const [raw, legacy] = settings.getSettings([setting(vendor), 'provider.' + vendor + '.authMethod']);
+      const choice = modelSelection(vendor, raw, legacy);
+      if (choice.method !== 'subscription' || !choice.revision || choice.state === 'retired') return choice;
+      const store = { db: this.db, env: engineEnv(this.db) ?? env ?? process.env, settings, identity: new IdentityStoreLogic(db) };
+      try {
+        const { envelope: _, ...binding } = readConnectionInTransaction(store, vendor);
+        return binding;
+      } catch (error) {
+        if (error instanceof Error && error.message === 'invalid_connection_scope') return choice;
+        throw error;
+      }
+    });
   }
 
   private readonly legacyChannelBehaviorColumns: boolean;
@@ -4330,6 +4342,8 @@ export class SqliteConfigStore {
   ) {
     const db = openStateDb(path);
     try {
+      // Selection is available even when this is the first store opened on a new Node database.
+      new SettingsStoreLogic(db);
       // The Proxy facade drops the `implements` compile check, so this typed
       // binding is the conformance assertion that keeps it: a logic method that
       // stops matching ConfigStore fails typecheck here.

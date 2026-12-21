@@ -590,15 +590,19 @@ test('a subscription Channel schedule checks ordinary membership and the stored 
     assert.equal((await f.routines.listRuns()).length, 1);
   }, { slackFacts: ROOMS }));
 
-test('a delayed Slack Run now keeps the original version and retry identity after a pause', async t =>
+for (const method of ['api_key', 'subscription']) test(method + ' delayed Slack Run now uses the saved version and keeps its retry identity', async t =>
   withFixture('run-delayed', async f => {
     const { enroll, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
     const { invokeSlackScheduleAction, retryDueSlackScheduleActions } = await import('../src/management/slack-schedule-actions.ts');
     const { slackManagementOrigin } = await import('../src/management/service.ts');
     const agent = await createAgent(f, f.owner, 'agent_delayed');
     await grant(f, agent.id, 'G_ROOM');
-    t.after(routeForEnrollment(agent.id, f.owner.membership.id));
-    await enroll(f.config, agent.id, 'anthropic/claude-sonnet-4-6');
+    if (method === 'subscription') {
+      t.after(routeForEnrollment(agent.id, f.owner.membership.id));
+      await enroll(f.config, agent.id, 'anthropic/claude-sonnet-4-6');
+    } else {
+      await f.config.updateAgent(agent.id, { model: 'anthropic/claude-sonnet-4-6' }, undefined, 'system');
+    }
     await apply(f, mcp(f.owner), 'save', [channelRoutine(f, agent.id, 'G_ROOM')]);
     const [routine] = await f.routines.listRoutines();
     assert.ok(routine);
@@ -623,8 +627,12 @@ test('a delayed Slack Run now keeps the original version and retry identity afte
     now += 600_000;
     const retry = await retryDueSlackScheduleActions({ dependencies, resolveContext: async () => context });
     assert.equal(retry.attempted, 1);
-    assert.equal((await invoke()).outcome, 'failed');
-    assert.deepEqual(await f.routines.listRuns(), []);
+    assert.equal((await invoke()).outcome, 'applied');
+    const [first] = await f.routines.listRuns();
+    assert.ok(first);
+    assert.equal(first.routineVersion, routine.version + 1);
+    assert.equal((await f.routines.listRuns()).length, 1);
+    await f.routines.transitionRun({ occurrenceId: first.id, from: ['queued'], to: 'cancelled', at: now });
     // An older reservation has no version, even if the exact same actor retries on the new build.
     const reserve = f.management.reserveRequest.bind(f.management);
     const legacy = t.mock.method(f.management, 'reserveRequest', (input: Parameters<typeof reserve>[0]) => {
@@ -632,9 +640,12 @@ test('a delayed Slack Run now keeps the original version and retry identity afte
       if (op?.kind === 'run_routine') delete op.runNow;
       return reserve(input);
     }, { times: 1 });
-    assert.equal((await invoke('turn_OLD')).outcome, 'failed');
+    assert.equal((await invoke('turn_OLD')).outcome, 'applied');
     legacy.mock.restore();
-    assert.deepEqual(await f.routines.listRuns(), []);
+    const runs = await f.routines.listRuns();
+    assert.equal(runs.length, 2);
+    const second = runs.find(run => run.id !== first.id)!;
+    await f.routines.transitionRun({ occurrenceId: second.id, from: ['queued'], to: 'cancelled', at: now });
     assert.equal((await invoke('turn_NEW')).outcome, 'applied');
-    assert.equal((await f.routines.listRuns()).length, 1);
+    assert.equal((await f.routines.listRuns()).length, 3);
   }, { slackFacts: ROOMS }));

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { useKeyConnection } from './helpers/key-connection.ts';
 
 import {
   createAssistantMessageEventStream,
@@ -45,8 +44,6 @@ import { WORKSPACE_CHANGE_TOOL_NAMES } from '../src/management/workspace-change-
 import type { ModelRequestPurpose } from '../src/usage/model-requests.ts';
 import { ModelStepMarks } from '../src/observability/runtime-latency.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
-
-useKeyConnection();
 
 type Provider = 'anthropic' | 'openai';
 

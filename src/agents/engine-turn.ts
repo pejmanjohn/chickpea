@@ -58,8 +58,7 @@ export async function engineStepRefusal(turn: EngineTurnContext): Promise<Engine
   if (staged?.submissionId !== turn.submissionId || staged.instanceId !== turn.instanceId) return 'not_staged';
   const plan = staged.runtimePlan;
   const refused = engineRouteRefusal(authority.route(plan.agentId, plan.model), plan);
-  // A step needs the same verified actor as its staged turn.
-  if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
+  if (refused) return refused;
   const request = engineAuthorityRequest(turn, plan, plan.actorMembershipId);
   if (staged.early) request.early = staged.early;
   else if (turn.starting && plan.runtimeModelRoute?.source === 'native_engine' && plan.runtimeModelRoute.engine === 'codex') {

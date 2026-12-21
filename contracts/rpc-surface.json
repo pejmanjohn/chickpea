@@ -9828,7 +9828,7 @@
     },
     "EngineAuthorityRequest": {
       "object": {
-        "actorMembershipId": "string",
+        "actorMembershipId?": "string",
         "agentId": "string",
         "claimBy?": "number",
         "early?": "#EarlyReference",

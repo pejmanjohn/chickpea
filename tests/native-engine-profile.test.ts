@@ -108,6 +108,19 @@ function mainDeployment(t: TestContext) {
   return { harness, args, env, enableOverlay };
 }
 
+test('the guarded deploy rejects malformed model routes even without a companion', t => {
+  const { harness } = mainDeployment(t);
+  for (const [args, env] of [
+    [['--skip-build'], { CHICKPEA_MODEL_ROUTES: '[null]' }],
+    [['--skip-build', '--var', 'CHICKPEA_MODEL_ROUTES:{'], {}],
+  ] as const) {
+    const result = runHarness(harness, [...args], env);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /CHICKPEA_MODEL_ROUTES/);
+    assert.ok(!existsSync(harness.logPath) || !commands(harness.logPath).some(line => line.startsWith('wrangler:["deploy"')));
+  }
+});
+
 test('an enabled main Worker rejects the companion token in its operator secrets before upload', t => {
   const { harness, args, env, enableOverlay } = mainDeployment(t);
   enableOverlay();

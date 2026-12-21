@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { useKeyConnection } from './helpers/key-connection.ts';
 
 import {
   createAssistantMessageEventStream,
@@ -28,6 +27,7 @@ import {
 import {
   frozenModelAccessGrant,
   installationModelAccessGrant,
+  withStatelessModelAccess,
   RuntimeModelReadinessError,
 } from '../src/config/installation-model-access.ts';
 import { installationOwnershipOf, scopeInstallationEnv } from '../src/config/installation-scope.ts';
@@ -90,7 +90,6 @@ import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { withEnv } from './helpers/env.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 
-useKeyConnection();
 
 const NOW = Date.UTC(2026, 9, 7, 12);
 const RESUMES_AT = Date.UTC(2026, 9, 8);
@@ -1525,5 +1524,53 @@ test('outage regression: a day past every price\'s review date, credits still se
       assert.equal(metadata.status, 200);
       assert.equal(((await metadata.json()) as { catalogs: unknown[] }).catalogs.length, RELEASE_PRICE_CATALOGS.length);
     });
+  });
+});
+
+test('standard Slack attempts make no state-owner calls at start or between tool results', async t => {
+  const { env: hosted } = hostedProxy(t);
+  const calls = fakePort();
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => settings.close());
+  const { routeFor } = await import('../src/config/model-routing.ts');
+  const { withCloudflareUserAgent } = await import('./helpers/cloudflare-target.ts');
+  await withCloudflareUserAgent(async () => {
+    for (const [provider, id, api] of [['anthropic', SONNET, 'anthropic-messages'],
+      ['openrouter', KIMI, 'openai-completions']] as const) {
+      for (const funding of ['standalone', 'customer', 'platform'] as const) {
+        for (const tools of [0, 2]) {
+          const log: string[] = [];
+          const env = { ...(funding === 'standalone' ? {} : hosted), TAG_STATE: {
+            getByName() { return new Proxy({}, { get(_, method) {
+              return () => { log.push(String(method)); throw new Error('unexpected state read'); };
+            } }); },
+          } } as unknown as PlatformEnv;
+          const { model, sentModels } = scriptedProvider(provider, id, api, Array.from({ length: tools + 1 }, () => completes()));
+          const access = grant(funding === 'standalone' ? 'installation_oss' : 'inst_credits',
+            funding === 'platform' ? 'platform' : 'customer', provider);
+          const modelRoute = routeFor(provider, funding === 'platform' ? 'platform-credit' : 'workspace-key');
+          assert.ok(modelRoute);
+          const run = createModelAccessInterceptor({
+            lookup: async () => ({ env, grant: access, modelRoute, agentId: 'agent_reply' }),
+            installationGrants: async () => [],
+          });
+          await run({ type: 'agent', operationId: 'op', operationKind: 'prompt' },
+            { instanceId: 'reply', submissionId: 'sub_reply', agentName: 'chickpea-slack-v2' }, async () => {
+              assert.deepEqual(log, []);
+              for (let i = 0; i <= tools; ++i) {
+                await modelCall(model);
+                assert.deepEqual(log, [], provider + '/' + funding + '/step ' + i);
+              }
+            });
+          assert.equal(sentModels.length, tools + 1, provider + '/' + funding);
+          if (funding === 'platform') {
+            await withStatelessModelAccess(provider + '/' + id, {
+              env, settings, modelRoute, purpose: 'intent', runId: 'judge',
+            }, async () => { assert.deepEqual(log, []); });
+          }
+          assert.deepEqual(calls.funding, []);
+        }
+      }
+    }
   });
 });

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { useKeyConnection } from './helpers/key-connection.ts';
 
 import { resolveModel } from '@flue/runtime/internal';
 import {
@@ -35,8 +34,6 @@ import {
 } from '../src/model-compat/provider.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import type { ProviderKeyId } from '../src/config/provider-key-ids.ts';
-
-useKeyConnection();
 
 function assistant(provider: string, model: string): AssistantMessage {
   return {

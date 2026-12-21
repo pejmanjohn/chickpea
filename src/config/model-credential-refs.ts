@@ -126,6 +126,7 @@ export interface HostedModelCredentialRead {
 }
 
 interface ResolveCredentialOptions {
+  modelRoute?: import('./model-route-record.ts').FrozenModelRoute | undefined;
   selectedRef?: string | undefined;
   processEnv?: NodeJS.ProcessEnv;
   now?: () => number;
@@ -141,6 +142,9 @@ export async function resolveModelCredentialAttribution(
   options: ResolveCredentialOptions = {},
 ): Promise<ModelCredentialAttribution | null> {
   const providerId = providerPrefix(modelSpecifier);
+  const route = options.modelRoute;
+  if (route && (route.provider !== providerId || route.harness !== 'standard')) return null;
+  const selectedRef = route?.connection?.ref ?? options.selectedRef;
   const processEnv = options.processEnv ?? process.env;
   const now = options.now ?? Date.now;
   const settings = settingsStore ?? getSettingsStore(platformEnv);
@@ -153,7 +157,7 @@ export async function resolveModelCredentialAttribution(
 
   if (isProviderKeyId(providerId)) {
     const id = providerId;
-    if (!hosted && (!options.selectedRef || options.selectedRef === environmentCredentialRefId(id)) &&
+    if (!hosted && (!selectedRef || selectedRef === environmentCredentialRefId(id)) &&
         trimmedNonEmpty(processEnv[ENV_KEY_NAMES[id]])) {
       const prefix = ENV_PREFIXES[id];
       return registerCredential({
@@ -171,7 +175,7 @@ export async function resolveModelCredentialAttribution(
       });
     }
     if (hosted) {
-      if (await installationFunding(platformEnv) === 'platform') {
+      if (route ? route.payer === 'platform-credit' : await installationFunding(platformEnv) === 'platform') {
         return platformFundsProvider(id) ? registerCredential(platformRegistration(id)) : null;
       }
       // Only a key saved encrypted and readable with the deployment keyring counts; nothing is decrypted.
@@ -634,12 +638,23 @@ export async function storedCredentialMetadata(
 export async function readStoredModelCredentials(
   ids: readonly ProviderKeyId[],
   settings: SettingsStore,
+  selections?: Map<'anthropic' | 'openai', import('./model-routing.ts').ModelConnection>,
 ): Promise<Map<ProviderKeyId, { apiKey: string; metadata: StoredCredentialMetadata }>> {
   const keysPerProvider = (id: ProviderKeyId) => {
     const keys = modelCredentialSettingKeys(id);
     return [keys.apiKey, keys.credentialRefId, keys.version, keys.active, keys.activeFrom];
   };
-  const values = await settings.getSettings(ids.flatMap(keysPerProvider));
+  const vendors = ['anthropic', 'openai'] as const;
+  const keys = ids.flatMap(keysPerProvider);
+  if (selections) for (const vendor of vendors) keys.push('provider.' + vendor + '.connection', 'provider.' + vendor + '.authMethod');
+  const values = await settings.getSettings(keys);
+  if (selections) {
+    const { modelSelection } = await import('./workspace-connection-record.ts');
+    vendors.forEach((vendor, i) => {
+      const offset = ids.length * 5 + i * 2;
+      selections.set(vendor, modelSelection(vendor, values[offset], values[offset + 1]));
+    });
+  }
   const credentials = new Map<ProviderKeyId, { apiKey: string; metadata: StoredCredentialMetadata }>();
   ids.forEach((id, index) => {
     const [apiKey, ref, versionRaw, activeRaw, activeFromRaw] = values.slice(index * 5, index * 5 + 5);

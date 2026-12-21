@@ -1,4 +1,3 @@
-import { keyConnection } from './helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
@@ -123,7 +122,6 @@ const SLACK_UNCHANGED = { rewrapped: 0, unreadableCandidates: 0, recoveryOnly: f
 test('a keyring that will not load is logged once and reads as unavailable, never as setup required; saving still refuses', async (t) => {
   await withEnv(NO_DEPLOYMENT_KEYS, async () => {
     const { a, b, usage } = await installations(t);
-    keyConnection(t, () => a.settings);
     const grantA = (await installationModelAccessGrant('anthropic', a.env, 'run', a.settings))!;
     await rotateInstallationModelCredential('anthropic', { kind: 'delete' }, { env: b.env, settings: b.settings, usage });
     writeFileSync(process.env.CHICKPEA_CREDENTIAL_KEYRING_PATH!, 'not a keyring', { mode: 0o600 });

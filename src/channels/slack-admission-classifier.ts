@@ -129,7 +129,7 @@ export async function classifyCandidateTurn(
     ...(turn.reactionTargetText
       ? { reactionTargetText: turn.reactionTargetText }
       : {}),
-  }, platformEnv);
+  }, platformEnv, undefined, undefined, { modelRoute: assignment.modelRoute });
   return { classification, requestedModel };
 }
 

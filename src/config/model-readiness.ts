@@ -51,19 +51,25 @@ export async function resolveModelReadiness(input: {
   const planModels = isCloudflareTarget() && 'models' in openAiSubscription
     ? openAiSubscription.models
     : undefined;
-  const { workspaceVendor, resolveModelRoute } = await import('./model-routing.ts');
-  const { getConfigStore } = await import('./state-backend.ts');
+  const { workspaceVendor, resolveModelRoute, workerSelection, readSelection } = await import('./model-routing.ts');
+  const selections = new Map<string, ReturnType<typeof workerSelection>>();
   return async (modelId) => {
     const vendor = modelId.split('/')[0]!;
-    if (workspaceVendor(vendor) && !deploymentServesManyInstallations(env)) {
-      const connection = await Promise.resolve().then(() => getConfigStore(env).getModelConnection(vendor, env)).catch(() => undefined);
-      if (!connection || connection.method === 'subscription' || connection.revision || connection.state === 'needs_reconnect' ||
-          ((connection.workspaceId || env?.TAG_STATE) && connection.state === 'unavailable')) {
-        if (!connection) return { unavailable: 'credential_missing' };
-        const route = await resolveModelRoute(modelId, { getModelConnection: async () => connection }, env);
-        if (!route) return { unavailable: 'credential_missing' };
-        if (route.harness !== 'standard') return undefined;
+    if (workspaceVendor(vendor)) {
+      let read = selections.get(vendor);
+      if (!read) {
+        read = workerSelection(vendor, env, settings).then(async view => {
+          if (view.method !== 'subscription' || !view.revision || env?.TAG_STATE) return view;
+          const { getConfigStore } = await import('./state-backend.ts');
+          const live = await readSelection(getConfigStore(env), vendor, env);
+          return live.method === 'subscription' && live.revision === view.revision ? live : view;
+        });
+        selections.set(vendor, read);
       }
+      const view = await read;
+      const route = await resolveModelRoute(modelId, { getModelConnection: async () => view }, env, undefined, funding);
+      if (!route) return { unavailable: 'credential_missing' };
+      if (route.harness !== 'standard') return undefined;
     }
     const message = await activeCatalogCompatibilityError(modelId, openAiAuthMethod, settings, env, planModels);
     if (message) return { unavailable: 'model_unsupported', message };

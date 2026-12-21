@@ -1,4 +1,3 @@
-import { keyConnection } from './helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -395,8 +394,7 @@ test('a completed image request does not release a concurrent chat binding', asy
   }
 });
 
-test('provider resolution keeps subscription images independent of API keys', async t => {
-  keyConnection(t);
+test('provider resolution keeps subscription images independent of API keys', async () => {
   await withEnv({ OPENAI_API_KEY: 'sk-must-not-select-this-lane' }, async () => {
     const resolved = await resolveImageProvider(
       OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,

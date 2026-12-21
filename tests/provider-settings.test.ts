@@ -1,4 +1,3 @@
-import { keyConnection } from './helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -513,8 +512,7 @@ test('cutover activation fails closed when the selected provider is unavailable'
   }
 });
 
-test('built-in provider requests honor explicit OpenAI-compatible base URLs', async t => {
-  keyConnection(t);
+test('built-in provider requests honor explicit OpenAI-compatible base URLs', async () => {
   await withEnv(
     {
       OPENAI_API_KEY: 'openai-fixture-key',

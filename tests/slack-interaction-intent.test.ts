@@ -194,22 +194,31 @@ test('classifier failures use quiet owned-thread and written guaranteed fallback
   );
 });
 
-async function subscriptionClassifier(t: TestContext) {
-  // This tests the legacy adapter directly with injected settings, outside workspace admission.
-  (await import('./helpers/key-connection.ts')).keyConnection(t);
+async function classifier(t: TestContext, legacy = false) {
   const settings = new SqliteSettingsStore(':memory:');
-  await saveOpenAiAuthMethod(settings, 'subscription');
-  await commitOpenAiSubscriptionCredentials({
-    accessToken: 'classifier-access',
-    refreshToken: 'classifier-refresh',
-    idToken: undefined,
-    expiresAt: Date.now() + 3_600_000,
-    accountId: 'classifier-account',
-  }, {
-    settings,
-    randomBytes: (length) => new Uint8Array(length).fill(7),
-  });
-
+  if (!legacy) {
+    const { saveProviderApiKey } = await import('../src/config/provider-keys.ts');
+    const { SqliteUsageStore } = await import('../src/usage/store.ts');
+    const usage = new SqliteUsageStore(':memory:');
+    t.after(() => usage.close());
+    await saveProviderApiKey('openai', 'classifier-key', undefined, settings, usage);
+    const { createInstallationModelAccessResolver } = await import('../src/config/installation-model-access.ts');
+    const { configureModelAccessResolver } = await import('../src/config/model-access.ts');
+    (await import('../src/runtime-bootstrap.ts')).bootstrapRuntimeProviders();
+    configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
+  } else {
+    await saveOpenAiAuthMethod(settings, 'subscription');
+    await commitOpenAiSubscriptionCredentials({
+      accessToken: 'classifier-access',
+      refreshToken: 'classifier-refresh',
+      idToken: undefined,
+      expiresAt: Date.now() + 3_600_000,
+      accountId: 'classifier-account',
+    }, {
+      settings,
+      randomBytes: (length) => new Uint8Array(length).fill(7),
+    });
+  }
   let requestBody: Record<string, unknown> | undefined;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -265,8 +274,24 @@ async function subscriptionClassifier(t: TestContext) {
   return { settings, requestBody: () => requestBody };
 }
 
-test('subscription interaction classification omits unsupported temperature', async (t) => {
-  const { settings, requestBody } = await subscriptionClassifier(t);
+test('legacy subscription selection makes interaction classification unavailable before transport', async (t) => {
+  const { settings, requestBody } = await classifier(t, true);
+
+  const classification = await classifySlackInteraction({
+    ...baseContext,
+    text: 'Is this result significant?',
+    requestedModel: 'openai/gpt-5.6-terra',
+  }, undefined, undefined, undefined, { settings });
+
+  assert.equal(classification.failed, true);
+  assert.equal(requestBody(), undefined);
+});
+
+test('the interaction intent check records its request as an intent, outside any run or Agent', async (t) => {
+  const { settings, requestBody } = await classifier(t);
+  const written: ModelRequestRecord[] = [];
+  configureModelRequestRecorder(async (record) => { written.push(record); });
+  t.after(resetModelAccessForTests);
 
   const classification = await classifySlackInteraction({
     ...baseContext,
@@ -281,21 +306,6 @@ test('subscription interaction classification omits unsupported temperature', as
   });
   assert.equal(requestBody()?.model, 'gpt-5.6-terra');
   assert.equal(Object.hasOwn(requestBody() ?? {}, 'temperature'), false);
-});
-
-test('the interaction intent check records its request as an intent, outside any run or Agent', async (t) => {
-  const { settings } = await subscriptionClassifier(t);
-  const written: ModelRequestRecord[] = [];
-  configureModelRequestRecorder(async (record) => { written.push(record); });
-  t.after(resetModelAccessForTests);
-
-  const classification = await classifySlackInteraction({
-    ...baseContext,
-    text: 'Is this result significant?',
-    requestedModel: 'openai/gpt-5.6-terra',
-  }, undefined, undefined, undefined, { settings });
-
-  assert.equal(classification.failed, false);
   assert.deepEqual(written.map(({ purpose, runId, agentId }) => ({ purpose, runId, agentId })), [
     { purpose: 'intent', runId: 'slack-interaction-intent', agentId: null },
   ]);

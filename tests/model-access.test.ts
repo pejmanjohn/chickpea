@@ -1,4 +1,3 @@
-import { keyConnection } from './helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -173,7 +172,6 @@ async function twoInstallations(t: TestContext) {
   });
   const settingsOf = (env: PlatformEnv | undefined) => settings.get(installationScopeOf(env)?.installationId ?? '')!;
   const keyring = useDeploymentKeyring(t);
-  keyConnection(t, settingsOf);
   configureModelAccessResolver(createInstallationModelAccessResolver({ settings: settingsOf, keyring: () => keyring }));
   const rotate = (env: PlatformEnv, provider: ProviderKeyId, action: ModelCredentialAction) =>
     rotateInstallationModelCredential(provider, action, { env, settings: settingsOf(env), usage, keyring });
@@ -273,7 +271,7 @@ test('interleaved attempts of two installations each send only their own key', a
   assert.equal(lookups, 2, 'one lookup per top-level attempt; the nested operation shares the cell');
 });
 
-test('rotation fences the next request of a running attempt and deletion fails closed', async (t) => {
+test('rotation mid-attempt keeps the running attempt on its version; the next attempt is refused, then deletion fails closed', async (t) => {
   const { envA, envB, settingsOf, grant, rotate } = await twoInstallations(t);
   const sent: SentRequest[] = [];
   const model = recordingProvider('anthropic', sent);
@@ -292,12 +290,13 @@ test('rotation fences the next request of a running attempt and deletion fails c
   await attempt('agent_a', async () => {
     await modelCall(model, 'A-before-rotation');
     await rotate(envA, 'anthropic', { kind: 'save', apiKey: KEY_A2 });
-    assert.equal((await modelCall(model, 'A-after-rotation')).stopReason, 'error');
+    // The running stream and the attempt's later steps keep the version they started with.
+    await modelCall(model, 'A-after-rotation');
     // Another instance's attempt started from inside A's cell binds its own.
     await attempt('agent_b', () => modelCall(model, 'B-during-rotation'));
   });
   assert.deepEqual(sent.map(({ step, apiKey }) => [step, apiKey]), [
-    ['A-before-rotation', KEY_A1], ['B-during-rotation', KEY_B],
+    ['A-before-rotation', KEY_A1], ['A-after-rotation', KEY_A1], ['B-during-rotation', KEY_B],
   ]);
 
   // The next attempt of the run frozen to the superseded version never gets the new key.
@@ -318,7 +317,7 @@ test('rotation fences the next request of a running attempt and deletion fails c
   // Deleting A's key fails A closed while B keeps working.
   sent.length = 0;
   await rotate(envA, 'anthropic', { kind: 'delete' });
-  await assert.rejects(attempt('agent_a', () => modelCall(model, 'A-after-delete')), RuntimeModelReadinessError);
+  await assert.rejects(attempt('agent_a', () => modelCall(model, 'A-after-delete')), ModelCredentialRevisionError);
   assert.equal(await installationModelAccessGrant('anthropic', envA, 'run', settingsOf(envA)), undefined);
   await attempt('agent_b', () => modelCall(model, 'B-after-delete'));
   assert.deepEqual(sent.map(({ step, apiKey }) => [step, apiKey]), [['B-after-delete', KEY_B]]);
@@ -462,7 +461,6 @@ test('standalone resolves the deployment environment key first, then the key sav
     const settings = new SqliteSettingsStore(':memory:');
     const usage = new SqliteUsageStore(':memory:');
     t.after(() => { settings.close(); usage.close(); resetModelAccessForTests(); });
-    keyConnection(t, () => settings);
     configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
     const sent: SentRequest[] = [];
     const model = recordingProvider('anthropic', sent);
@@ -499,14 +497,13 @@ test('standalone resolves the deployment environment key first, then the key sav
   });
 });
 
-test('standalone binds the coding worker to the installation\'s current keys', async (t) => {
+test('standalone binds the coding worker to the installation\'s current keys in one read', async (t) => {
   await withEnv({ ...NO_DEPLOYMENT_KEYS, OPENAI_API_KEY: 'sk-openai-worker-secret' }, async () => {
     resetModelAccessForTests();
     invalidateProviderKeyCache();
     const settings = new SqliteSettingsStore(':memory:');
     const usage = new SqliteUsageStore(':memory:');
     t.after(() => { settings.close(); usage.close(); resetModelAccessForTests(); });
-    keyConnection(t, () => settings);
     configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
     await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'sk-ant-stored-admin-key' }, { env: undefined, settings, usage });
     const reads: string[][] = [];
@@ -526,7 +523,7 @@ test('standalone binds the coding worker to the installation\'s current keys', a
         await modelCall(openai, 'openai');
         await modelCall(workersAi, 'workers-ai');
       });
-    assert.equal(reads.length, 2, 'one read for unselected vendors and one for saved key metadata');
+    assert.equal(reads.length, 1, 'the installation-wide grants come from one settings read');
     assert.deepEqual(sent.map(({ step, apiKey }) => [step, apiKey]), [
       ['anthropic', 'sk-ant-stored-admin-key'],
       ['openai', 'sk-openai-worker-secret'],
@@ -1031,7 +1028,6 @@ test('a provider error that echoes the injected key never records it', async (t)
     installationId: 'installation_oss', providerId: 'anthropic', credentialRefId: 'cred_anthropic',
     credentialVersion: 1, runId: 'run', fundingSource: 'customer',
   };
-  keyConnection(t);
   const events: string[] = [];
   const result = await withModelAccess(grant, undefined, 'reply', async () => {
     const stream = registeredPiProvider('anthropic')!.streamSimple(model, normalizeContext({ messages: [] }), {});
@@ -1080,5 +1076,37 @@ test('only the pinned engine model can serve any purpose, including attachment a
       },
     });
     assert.equal(result.successCount, 1);
+  });
+});
+
+test('switching to subscription between tool results preserves only the running key attempt', async t => {
+  resetModelAccessForTests();
+  closeNodeStateStores();
+  t.after(resetModelAccessForTests);
+  t.after(closeNodeStateStores);
+  await withEnv({ ...NO_DEPLOYMENT_KEYS, TAG_DB_PATH: ':memory:', SLACK_STATE_DB_PATH: ':memory:',
+    ANTHROPIC_API_KEY: 'environment' }, async () => {
+    const config = getConfigStore();
+    const { db } = config as unknown as import('../src/config/store.ts').ConfigStoreLogic;
+    const { SettingsStoreLogic } = await import('../src/config/settings-store.ts');
+    const settings = new SettingsStoreLogic(db);
+    const { resolveModelRoute } = await import('../src/config/model-routing.ts');
+    const route = await resolveModelRoute('anthropic/claude-sonnet-4-6', config);
+    const grant = await installationModelAccessGrant('anthropic', undefined, 'running');
+    assert.ok(grant && route);
+    configureModelAccessResolver(createInstallationModelAccessResolver());
+    const sent: SentRequest[] = [];
+    const model = recordingProvider('anthropic', sent);
+    const attempt = createModelAccessInterceptor({
+      lookup: async () => ({ grant, modelRoute: route, env: undefined }),
+      installationGrants: async () => [],
+    });
+    await attempt(AGENT_OPERATION, attemptContext('agent_active'), async () => {
+      await modelCall(model, 'first');
+      settings.setSetting('provider.anthropic.authMethod', 'subscription');
+      await modelCall(model, 'second');
+    });
+    assert.equal(await installationModelAccessGrant('anthropic', undefined, 'new'), undefined);
+    assert.deepEqual(sent.map(r => r.apiKey), ['environment', 'environment']);
   });
 });

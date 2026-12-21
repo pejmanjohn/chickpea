@@ -628,7 +628,7 @@ async function prepareExecution(
     input.env,
     settingsStore,
     usageStore,
-    { selectedRef: access.config.modelRoute?.connection?.ref },
+    { modelRoute: access.config.modelRoute },
   ).catch(() => null);
   const dayPost = await (await import('./day-post.ts')).prepareRoutineDayPost({
     ...input,

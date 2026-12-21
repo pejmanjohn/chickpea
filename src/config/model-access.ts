@@ -303,20 +303,21 @@ type FrozenRoute = import('./model-routing.ts').FrozenModelRoute;
 
 /** Every key-backed call crosses this gate, including custom host resolvers. */
 async function keyRoute(grant: ModelAccessGrant, env: PlatformEnv | undefined, frozen?: FrozenRoute) {
-  const { stateModelRoute, workspaceVendor } = await import('./model-routing.ts');
+  const { stateModelRoute, workspaceVendor, validateFrozenRoute } = await import('./model-routing.ts');
   const { providerId } = grant;
   if (!workspaceVendor(providerId)) return;
   const installation = installationScopeOf(env);
   if (installation && installation.installationId !== grant.installationId) {
     throw new ModelAccessError('installation_mismatch', 'This grant belongs to another installation.');
   }
-  // A trusted attempt may already have frozen its funding before the deployment changed.
-  // WS1 still takes precedence over every grant, including a platform credit grant.
-  const route = await stateModelRoute(providerId + '/', env, frozen, grant.fundingSource);
+  // An admitted turn has already selected its route. A new independent
+  // request must establish its own selection before the resolver runs.
+  const route = frozen ?? await stateModelRoute(providerId + '/', env, undefined, grant.fundingSource);
   if (route?.harness === 'standard' && (route.payer === 'platform-credit') !== (grant.fundingSource === 'platform')) {
     throw new ModelAccessError('funding_not_offered', 'This funding source is unavailable.');
   }
-  if (!route || route.harness !== 'standard' || (route.connection && route.connection.ref !== grant.credentialRefId)) {
+  if (!route || route.provider !== providerId || !validateFrozenRoute(route, env) || route.harness !== 'standard' ||
+      (route.connection && route.connection.ref !== grant.credentialRefId)) {
     throw (await import('./installation-model-access.ts')).providerSetupRequired(providerId);
   }
   return route;
@@ -456,9 +457,10 @@ export async function withModelAccess<T>(
   env: PlatformEnv | undefined,
   purpose: ModelRequestPurpose,
   fn: () => Promise<T>,
+  frozen?: FrozenRoute,
 ): Promise<T> {
   const hosted = deploymentServesManyInstallations(env);
-  return runInCell(await resolveCell([grant], env, hosted, undefined, grant.runId, null, purpose), fn);
+  return runInCell(await resolveCell([grant], env, hosted, undefined, grant.runId, null, purpose, undefined, undefined, undefined, frozen), fn);
 }
 
 /**
@@ -511,7 +513,7 @@ export async function sendImageRequest(
   const fetchImpl = request.fetchImpl ?? fetch;
   let sent = false;
   const result = await call(async (path, init) => {
-    if (route) await keyRoute(grant, env, route);
+    if (route) await keyRoute(grant, env);
     sent = true;
     return fetchImpl(`${endpoint}${path}`, {
       method: 'POST',
@@ -861,9 +863,7 @@ function sendRequest<TModel extends Model<Api>>(
 ): AssistantMessageEventStream {
   const { installationId } = cell;
   const settle = recorder || platformGrant ? settleRequest(cell, request, platformGrant, reader, payloadHook, probe) : undefined;
-  const provider = modelAccessProviderId(request.route);
-  const bound = provider && cell.bound.get(provider);
-  if (!installationId && !platformGrant && !bound?.route) {
+  if (!installationId && !platformGrant) {
     const source = start(model);
     if (!settle) return source;
     const target = createAssistantMessageEventStream();
@@ -877,7 +877,6 @@ function sendRequest<TModel extends Model<Api>>(
       await cell.fees?.beforeRequest();
       if (installationId) await requireInstallationAdmitted(installationId);
       const ready = platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model;
-      if (bound?.route) await keyRoute(bound.grant, cell.env, bound.route);
       source = start(ready);
     } catch (error) {
       failStream(target, model, error);

@@ -1402,7 +1402,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             });
           }
           for (const text of ['approve', 'stop']) {
-            await t.test(engine + ' member browser ' + text + ' only answers their own step once', async () => {
+            await t.test(engine + ' member browser ' + text + ' answers only their own step once, including after redelivery with a new pending step', async () => {
               const { createBrowserAction, getBrowserAction } = await import('../src/browser/actions.ts');
               const first = await say({ user: OWNER, text: 'Hello!', mode: 'plain-text' });
               const hold = () => createBrowserAction(lane.stores.settings, {

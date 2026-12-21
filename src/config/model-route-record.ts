@@ -22,6 +22,19 @@ export const defaults = Object.entries(registry).flatMap(([harness, entry]) =>
   Object.entries(entry.accepts).flatMap(([payer, providers]) => providers.map(provider => ({ provider, payer, harness }))));
 const text = v.pipe(v.string(), v.nonEmpty());
 export const row = v.strictObject({ provider: text, payer: v.picklist(payers), harness: v.picklist(['standard', 'claude-code', 'codex']) });
+
+/** Validate the whole overlay before using any row. Registry checks are per pair. */
+export function parseRouteOverlay(raw: unknown) {
+  try {
+    if (typeof raw === 'string') {
+      const rows = v.parse(v.array(v.strictObject({ provider: text, payer: v.picklist(payers), harness: text })), JSON.parse(raw));
+      const pairs = new Set(rows.map(r => r.provider + '/' + r.payer));
+      if (pairs.size === rows.length) return rows;
+    }
+  } catch { /* Never log the operator's input. */ }
+  throw new Error('Invalid CHICKPEA_MODEL_ROUTES. Expected a list of distinct provider and payer pairs with a harness.');
+}
+
 const binding = v.strictObject({
   installationId: text, workspaceId: text, ref: text, generation: text, selectionRevision: v.nullable(text), endpointPolicyId: text,
 });
@@ -39,8 +52,7 @@ export function parseModelRoute(value: unknown, model: string, engine?: EngineId
   if (!registered(route) || route.modelsPolicyId !== route.provider + '.catalog.v1' ||
       route.sendPolicyId !== route.harness + '.v1' || route.tableRevision !== '1/' + route.provider + '/' + route.payer + '/' + route.harness ||
       route.provider !== model.split('/')[0] || route.harness !== (engine ?? 'standard') ||
-      (route.payer === 'workspace-subscription' && !route.connection?.selectionRevision) ||
-      (route.payer === 'workspace-key' && workspaceVendor(route.provider) && !route.connection)) {
+      (route.payer === 'workspace-subscription' && !route.connection?.selectionRevision)) {
     throw new Error('Invalid model route.');
   }
   return route;

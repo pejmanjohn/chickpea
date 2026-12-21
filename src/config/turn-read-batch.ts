@@ -27,6 +27,7 @@ const BATCH_READS: Record<string, { kinds?: ReadonlySet<string> }> = {
   settingGet: {},
   settingGetMany: {},
   modelCredentialRead: {},
+  configModelConnection: {},
   configGetAgent: {},
   configListAgentChannelGrants: {},
   configListConnectionAccounts: {},
@@ -65,7 +66,7 @@ export async function answerStateReads(
 type Store = 'settings' | 'config' | 'memory' | 'work' | 'turn';
 
 function storeOf(method: string): Store | undefined {
-  if (/^(?:setting|modelCredential|encryptedCredential)/.test(method)) return 'settings';
+  if (method === 'configModelConnection' || /^(?:setting|modelCredential|encryptedCredential)/.test(method)) return 'settings';
   if (method.startsWith('config')) return 'config';
   if (method === 'memoryExecute') return 'memory';
   if (method === 'workExecute') return 'work';
@@ -117,8 +118,8 @@ export class TurnReads implements TurnReadScope {
       if (!this.open || !answered) return;
       for (const [read, answer] of answered) {
         if (!answer?.ok || this.written.has(storeOf(read.method)!)) continue;
-        if (read.method === 'modelCredentialRead') {
-          this.credentials.set(String(read.args[0]), Promise.resolve(answer));
+        if (read.method === 'modelCredentialRead' || read.method === 'configModelConnection') {
+          this.credentials.set(readKey(read), Promise.resolve(answer));
         } else if (read.method === 'settingGet' || read.method === 'settingGetMany') {
           this.keepSettings(read, answer.value);
         } else {
@@ -138,7 +139,9 @@ export class TurnReads implements TurnReadScope {
     if (this.now() - this.openedAt > TURN_READS_MAX_AGE_MS) this.close();
     if (!this.open) return send();
     if (method === 'settingGet' || method === 'settingGetMany') return this.readSettings({ method, args }, send);
-    if (method === 'modelCredentialRead') return this.readCredential(String(args[0]), send);
+    if (method === 'modelCredentialRead' || method === 'configModelConnection') {
+      return this.readCredential(readKey({ method, args }), send);
+    }
     const key = readKey({ method, args });
     const answer = this.once.get(key);
     if (!answer) return send();

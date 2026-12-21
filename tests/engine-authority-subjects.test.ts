@@ -127,6 +127,26 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.equal(checkEngineAuthority(stores, slack, env), 'agent_changed');
   });
 
+  test(engine + ' admits a conversational Slack requester only with the matching staged turn', async t => {
+    const { stores, env, slack } = await fixture(t, true, engine);
+    const view = stores.turnJobs.runnerView(slack.turnJobId);
+    const job = view.job!;
+    t.mock.method(stores.turnJobs, 'runnerView', () => view);
+    const { actorMembershipId: _actor, ...request } = slack;
+    const check = () => checkEngineAuthority(stores, request, env);
+    assert.equal(check(), 'not_staged');
+    delete job.turn.actorMembershipId;
+    assert.equal(check(), 'not_staged');
+    const plan = job.runtimePlan!;
+    delete plan.actorMembershipId;
+    plan.connectionAccountIds = [];
+    delete plan.managedConnections;
+    delete plan.connectionSelections;
+    assert.equal(check(), 'allowed');
+    job.turn.userId = '';
+    assert.equal(check(), 'not_staged');
+  });
+
   test(engine + ' the staged turn and plan must agree on the active requester', async t => {
     const { stores, env, slack, payer } = await fixture(t, true, engine);
     const { resolution } = stores.identity.provisionSlackMember({ slackTeamId: slack.workspaceId, slackUserId: 'U23456789' });

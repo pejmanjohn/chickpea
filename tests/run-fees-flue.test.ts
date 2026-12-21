@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { useKeyConnection } from './helpers/key-connection.ts';
 
 import { normalizeContext, type JsonObject } from '@earendil-works/pi-ai';
 import { init, instrument, useModel, useTool, type FlueExecutionInterceptor } from '@flue/runtime';
@@ -79,8 +78,6 @@ import { withEnv } from './helpers/env.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { answers, callsTools, SCRIPTED_MODEL, scriptedMessage, scriptedProvider } from './helpers/scripted-provider.ts';
 import { LIST_URL, StrictListsFake } from './helpers/slack-lists.ts';
-
-useKeyConnection();
 
 const INSTALLATION = 'inst_fees';
 

@@ -43,7 +43,7 @@ export interface EngineAuthorityRequest {
   submissionId: string;
   agentId: string;
   workspaceId: string;
-  actorMembershipId: string;
+  actorMembershipId?: string;
   early?: EarlyReference;
 }
 
@@ -70,11 +70,11 @@ export type EngineAuthorityDecision =
 export function engineAuthorityRequest(
   turn: Pick<EngineAuthorityRequest, 'turnJobId' | 'instanceId' | 'submissionId'>,
   plan: RuntimePlanV2,
-  actorMembershipId: string,
+  actorMembershipId: string | undefined,
 ): EngineAuthorityRequest {
   return {
     turnJobId: turn.turnJobId, instanceId: turn.instanceId, submissionId: turn.submissionId,
-    workspaceId: plan.conversation.workspaceId, actorMembershipId, agentId: plan.agentId,
+    workspaceId: plan.conversation.workspaceId, ...(actorMembershipId ? { actorMembershipId } : {}), agentId: plan.agentId,
   };
 }
 
@@ -90,7 +90,7 @@ export function decideEngineAuthority(request: EngineAuthorityRequest, snapshot:
   return snapshot.activeMember ? 'allowed' : 'member_inactive';
 }
 
-type ReadEngine = (actor: string, engine: 'claude-code' | 'codex') => boolean | void;
+type ReadEngine = (actor: string | undefined, engine: 'claude-code' | 'codex') => boolean | void;
 
 /** All reads run in one synchronous turn of the state owner, without a public port or self-RPC. */
 export function checkEngineAuthority(stores: TagStateStores, request: EngineAuthoritySubject,
@@ -142,6 +142,12 @@ function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest): 
   if (!plan || plan.agentId !== request.agentId || plan.conversation.workspaceId !== request.workspaceId ||
       job.assignment.agentId !== plan.agentId || job.turn.actorMembershipId !== request.actorMembershipId ||
       plan.actorMembershipId !== request.actorMembershipId) return 'not_staged';
+  // Conversational Slack turns have no product principal. Only a stored
+  // Slack message can authorize one, never a web, practice or scheduled job.
+  if (!request.actorMembershipId && (!job.turn.userId || isWebConversationId(job.turn.channelId) ||
+      plan.conversation.surface === 'test' || plan.conversation.channelId !== job.turn.channelId ||
+      job.turn.workspaceId !== request.workspaceId || plan.connectionAccountIds?.length ||
+      plan.managedConnections?.length || plan.connectionSelections?.length)) return 'not_staged';
   if (job.earlyEngine && !job.earlyEngine.ordinary || request.early) {
     const current = matchingEarlyStart(stores, request, view);
     if (!current) return 'route_changed';
@@ -168,10 +174,10 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
   try { agent = config.getAgent(agentId); }
   catch { return 'agent_changed'; }
   if ((isOccurrenceRef(request.turnJobId) ? route.incarnation : incarnation) !== agent.credentialIncarnation) return 'agent_changed';
-  const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),
+  const membership = actorMembershipId && activeConnectionMembership(workspaceId, identity.getOrganization(),
     identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
   const user = membership && identity.getUser(membership.userId);
-  const activeMember = Boolean(membership && user && user.slackTeamId === workspaceId &&
+  const activeMember = actorMembershipId === undefined || Boolean(membership && user && user.slackTeamId === workspaceId &&
     connectionActorMatches(actorMembershipId, membership,
       identity.resolveSlackIdentity(workspaceId, user.slackUserId, membership.organizationId)));
   const decision = decideEngineAuthority(request, { liveTurnJobId, agent, activeMember });
@@ -255,7 +261,7 @@ export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | 
     const request = engineAuthorityRequest(input, current.plan, current.actor);
     if (checkLiveEngineAuthority(stores, {
       request, plan: current.plan, incarnation: current.job.assignment.agent.credentialIncarnation,
-    }, env, onEngine && ((actor, engine) => onEngine(actor, engine, !!current.job.earlyEngine))) !== 'allowed') return null;
+    }, env, onEngine && ((_actor, engine) => onEngine(current.actor, engine, !!current.job.earlyEngine))) !== 'allowed') return null;
     const { turnJobId, instanceId, submissionId } = input;
     const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, version: 2, generation: current.generation };
     const prior = current.job.earlyEngine;

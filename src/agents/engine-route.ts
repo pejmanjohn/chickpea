@@ -49,9 +49,8 @@ export function liveEngineModel(
 
 export function engineRouteRefusal(
   route: EngineRoute | undefined,
-  plan: Pick<RuntimePlanV2, 'runtimeModelRoute' | 'actorMembershipId'>,
-): 'route_changed' | 'not_owner' | undefined {
-  if (!plan.actorMembershipId) return 'not_owner';
+  plan: Pick<RuntimePlanV2, 'runtimeModelRoute'>,
+): 'route_changed' | undefined {
   const frozen = plan.runtimeModelRoute;
   if (!route || frozen?.source !== 'native_engine' || route.engine !== frozen.engine) return 'route_changed';
 }
@@ -70,7 +69,7 @@ export function engineAccess(env: PlatformEnv | undefined, plan: RuntimePlanV2, 
   const frozen = plan.modelRoute;
   const route = installedEngines(env).find(r => r.engine === frozen?.harness && pins[r.engine].pattern.test(plan.model));
   if (!route || engineRouteRefusal(route, plan) || !frozen?.connection || frozen.harness !== route.engine ||
-      !validateFrozenRoute(frozen, env) || !plan.actorMembershipId || plan.modelCredential ||
+      !validateFrozenRoute(frozen, env) || plan.modelCredential ||
       plan.runtimeModel !== engineRuntimeModel(route, plan.model).runtimeModel) throw new EngineReplyRefused();
   return { env, engineModel: plan.runtimeModel, agentId: plan.agentId, runId, runKind: 'interactive' as const };
 }

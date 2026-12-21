@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { useKeyConnection } from './helpers/key-connection.ts';
 
 import { withStatelessModelAccess } from '../src/config/installation-model-access.ts';
 import { configureModelAccessResolver } from '../src/config/model-access.ts';
@@ -11,8 +10,6 @@ import { runStatelessVisionCall } from '../src/images/inspect-output.ts';
 import { BUNDLED_MODEL_CATALOG } from '../src/model-catalog/bundled.ts';
 import { bootstrapRuntimeProviders } from '../src/runtime-bootstrap.ts';
 import { classifySlackInteraction } from '../src/slack/interaction-intent.ts';
-
-useKeyConnection();
 
 // pi-ai reads an OpenAI key without the `sk-` prefix as a ChatGPT sign-in
 // and drops the fields that sign-in refuses, such as max_output_tokens.

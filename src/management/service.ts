@@ -1354,9 +1354,11 @@ export class WorkspaceManagementService {
     const model = pinned ?? workspaceDefault?.modelId;
     if (!model) return false;
     const { resolveModelRoute } = await import('../config/model-routing.ts');
-    if ((await resolveModelRoute(model, this.stores.config, this.stores.env))?.harness !== 'standard') return false;
+    const modelRoute = await resolveModelRoute(model, this.stores.config, this.stores.env);
+    if (modelRoute?.harness !== 'standard') return false;
     try {
       return await judgeSkillReplacement({
+        modelRoute,
         text,
         skillNames,
         model,

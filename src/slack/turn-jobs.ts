@@ -1170,7 +1170,7 @@ export class TurnJobStoreLogic {
       return none;
     }
     // A follow-up can come from another member. The head still belongs to its admitted requester.
-    if (head.runtime_source === 'native_engine' && head.frozen_actor !== headTurn.actorMembershipId) return none;
+    if (head.runtime_source === 'native_engine' && (head.frozen_actor ?? undefined) !== headTurn.actorMembershipId) return none;
     let confirmed = 0;
     let informed = 0;
     let toolBoundary = 0;

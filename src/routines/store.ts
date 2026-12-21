@@ -2247,8 +2247,7 @@ export class RoutineStoreLogic {
         const current = this.getRoutine(run.routineId);
         const ref = current && this.currentEngineBinding(current);
         if (!ref || ref.authorityReceiptId !== input.resolvedAuthorityReceiptId ||
-            ref.agentId !== input.resolvedAgentId || ref.runsAsMembershipId !== input.resolvedRunsAsMembershipId ||
-            (run.triggerSource === 'run_now' && !engine?.requesterMembershipId)) scheduleUnavailable();
+            ref.agentId !== input.resolvedAgentId || ref.runsAsMembershipId !== input.resolvedRunsAsMembershipId) scheduleUnavailable();
         engine ??= { v: 2, agentId: ref.agentId, runsAsMembershipId: ref.runsAsMembershipId };
       }
       if (engine && (engine.v !== 2 || engine.stopPending || engine.agentId !== input.resolvedAgentId ||

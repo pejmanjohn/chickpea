@@ -437,7 +437,9 @@ export async function resolveCodingModelForPlan(input: {
       ...roleEffort,
       attribution,
     };
-  } catch {
+  } catch (error) {
+    // An unanswered selection must not silently change the coding model.
+    if (error instanceof (await import('./installation-model-access.ts')).ModelSelectionReadError) throw error;
     // Missing key, removed provider, or a model the active catalog no longer
     // serves: fall back silently rather than disabling coding.
     return agentModel(true);

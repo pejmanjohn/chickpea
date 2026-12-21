@@ -30,6 +30,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { parseRouteOverlay } from '../src/config/model-route-record.ts';
 import { assertEngineInputs, validateNativeEngineOverlay } from './lib/native-engine-profile.mjs';
 import { exportsNativeEngine, hasScheduledComposition } from './worker-artifact.mjs';
 import { builtWorkerConfigPath } from './lib/built-worker-config.mjs';
@@ -183,6 +184,8 @@ const installationLane = process.env.CHICKPEA_INSTALLATION_LANE?.trim();
 let installationApi;
 try {
   assertEngineInputs(process.env);
+  const routes = cliVariable('CHICKPEA_MODEL_ROUTES') ?? process.env.CHICKPEA_MODEL_ROUTES;
+  if (routes !== undefined) parseRouteOverlay(routes);
   const engineEnabled = process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on';
   if (engineEnabled && (!isQaLane(requestedDeploymentTarget) || releaseTagOption || upgradeContextPath
     || deployArgs.includes('--dry-run') || process.env.CI || process.env.WORKERS_CI)) {
@@ -638,6 +641,7 @@ function validateArtifactIdentity(artifact, { requireDatabaseId = false } = {}) 
   }
   const failures = [];
   const targetTuple = readCloudflareDeploymentTargetTuple(config);
+  if (config.vars?.CHICKPEA_MODEL_ROUTES !== undefined) parseRouteOverlay(config.vars.CHICKPEA_MODEL_ROUTES);
   validateNativeEngineOverlay(config, targetTuple, process.env, initialEnvironmentPreflight);
   if (exportsNativeEngine(artifact.entry)) throw new Error('NativeEngine must be exported only by the companion.');
   const expectedName = expectedWorkerName(targetTuple);

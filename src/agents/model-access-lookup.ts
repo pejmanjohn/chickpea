@@ -181,6 +181,7 @@ async function planModelAccess(
       installation: plan.installation,
       runtimeModel: plan.runtimeModel ?? plan.model,
       credential: plan.modelCredential,
+      modelRoute: plan.modelRoute,
       agentId: plan.agentId,
     },
     runId,
@@ -226,6 +227,7 @@ async function runModelAccess(
     installation: InstallationOwnership | undefined;
     runtimeModel: string;
     credential: RuntimePlanModelCredentialV3 | undefined;
+    modelRoute?: RuntimePlanV2['modelRoute'];
     agentId: string;
   },
   runId: string,
@@ -243,7 +245,7 @@ async function runModelAccess(
   }
   const grant = credential
     ? frozenModelAccessGrant(credential, modelAccessInstallationId(env), runId)
-    : await installationModelAccessGrant(providerId, env, runId);
+    : await installationModelAccessGrant(providerId, env, runId, undefined, run.modelRoute);
   if (!grant) throw providerSetupRequired(providerId);
   return { env, grant, agentId: run.agentId, runId };
 }

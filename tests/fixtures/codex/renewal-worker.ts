@@ -76,7 +76,7 @@ export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
 
   async start(held: boolean, bound: number) {
     const subject = this.subject();
-    const env = bindings(subject.actorMembershipId);
+    const env = bindings(subject.actorMembershipId!);
     const state = this.ctx as DurableObjectState & { waitUntil(task: Promise<void>): void };
     const began = Date.now();
     this.starts++;

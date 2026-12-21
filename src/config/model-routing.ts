@@ -7,10 +7,10 @@ import type { ResolvedAssignment } from './types.ts';
 import type { ConnectionView, Vendor } from './workspace-connection-record.ts';
 import { parseEngineRoutes, specs } from '../sandbox/native/engine-spec.ts';
 import { PROVIDER_KEY_IDS } from './provider-key-ids.ts';
-import { installationFunding } from './platform-funding.ts';
+import { credentialFundingSource, installationFunding } from './platform-funding.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 
-import { defaults, payers, registered, row, workspaceVendor, type Payer, type FrozenModelRoute } from './model-route-record.ts';
+import { defaults, parseRouteOverlay, registered, row, workspaceVendor, type Payer, type FrozenModelRoute } from './model-route-record.ts';
 
 export type { Vendor };
 export type ModelConnection = Omit<ConnectionView, 'envelope'>;
@@ -37,18 +37,18 @@ export function validateFrozenRoute(route: FrozenModelRoute, env?: PlatformEnv) 
   return registered(route) && (route.harness === 'standard' || installedEngines(env).some(r => r.engine === route.harness));
 }
 
+let reportedMalformedOverlay = false;
+
 export function routeFor(provider: string, payer: Payer, env?: PlatformEnv): FrozenModelRoute | undefined {
   let selected = defaults.find(r => r.provider === provider && r.payer === payer);
-  const raw = routingEnv(env)?.CHICKPEA_MODEL_ROUTES;
+  const raw = routingEnv(env)?.CHICKPEA_MODEL_ROUTES ?? process.env.CHICKPEA_MODEL_ROUTES;
   if (raw !== undefined) {
-    if (typeof raw !== 'string') return;
     try {
-      const rows: unknown = JSON.parse(raw);
-      if (!Array.isArray(rows) || rows.some(r => typeof r?.provider !== 'string' || !payers.includes(r?.payer))) return;
-      const matches = rows.filter(r => r.provider === provider && r.payer === payer);
-      if (matches.length > 1) return;
-      if (matches.length) selected = matches[0];
-    } catch { return; }
+      selected = parseRouteOverlay(raw).find(r => r.provider === provider && r.payer === payer) ?? selected;
+    } catch {
+      if (!reportedMalformedOverlay) console.error('[chickpea] Invalid CHICKPEA_MODEL_ROUTES ignored. Using shipped routes.');
+      reportedMalformedOverlay = true;
+    }
   }
   const parsed = v.safeParse(row, selected);
   if (!parsed.success) return;
@@ -68,8 +68,9 @@ function connectionBinding(view: ModelConnection) {
 export function matchesConnection(route: FrozenModelRoute, view: ModelConnection) {
   const expected = route.connection;
   if (view.vendor !== route.provider) return false;
-  if (route.payer === 'platform-credit') return view.method !== 'subscription' && (view.usable ||
-    (view.method === null && view.state === 'disconnected' && !view.revision));
+  if (route.payer === 'platform-credit' || (route.payer === 'workspace-key' && !expected)) {
+    return view.method === 'api_key' && view.usable;
+  }
   const current = connectionBinding(view);
   if (!expected || !current || current.installationId !== expected.installationId ||
       current.workspaceId !== expected.workspaceId || current.generation !== expected.generation ||
@@ -80,13 +81,23 @@ export function matchesConnection(route: FrozenModelRoute, view: ModelConnection
     : view.method === 'api_key' && view.usable;
 }
 
+export async function selectionFailure(vendor: Vendor) {
+  const { ModelSelectionReadError } = await import('./installation-model-access.ts');
+  return new ModelSelectionReadError(vendor);
+}
+
+export async function readSelection(config: Reader, vendor: Vendor, env?: PlatformEnv) {
+  try {
+    const view = await config.getModelConnection(vendor, routingEnv(env));
+    if (view?.vendor === vendor && typeof view.usable === 'boolean') return view;
+  } catch { /* An unreadable selection, including an older owner, lets the job retry. */ }
+  throw await selectionFailure(vendor);
+}
+
 export async function resolveModelRoute(model: string, config: Reader, env?: PlatformEnv, frozen?: FrozenModelRoute,
   grantedFunding?: 'platform' | 'customer') {
   const provider = model.split('/')[0]!;
-  const view = workspaceVendor(provider)
-    ? await Promise.resolve().then(() => config.getModelConnection(provider, routingEnv(env))).catch(() => undefined)
-    : undefined;
-  if (workspaceVendor(provider) && !view) return;
+  const view = workspaceVendor(provider) ? await readSelection(config, provider, env) : undefined;
   const payer = frozen?.payer ?? (view?.method === 'subscription' ? 'workspace-subscription'
     : !PROVIDER_KEY_IDS.some(id => id === provider) ? 'deployment-binding'
     : (grantedFunding ?? await installationFunding(env)) === 'platform' ? 'platform-credit' : 'workspace-key');
@@ -107,8 +118,9 @@ export async function resolveModelRoute(model: string, config: Reader, env?: Pla
 export async function routeAssignment<T extends ResolvedAssignment>(assignment: T, config: Reader, env?: PlatformEnv): Promise<T & ResolvedAssignment> {
   if (!assignment.model || assignment.modelUnavailable) return assignment;
   const { modelCredential, modelRoute, ...rest } = assignment;
-  const route = await resolveModelRoute(assignment.model, config, env, modelRoute).catch(() => undefined);
-  if (!route || route.connection && route.connection.workspaceId !== assignment.workspaceId) return { ...rest, modelUnavailable: true } as T & ResolvedAssignment;
+  const route = await resolveModelRoute(assignment.model, config, env, modelRoute,
+    modelCredential ? credentialFundingSource(modelCredential) : undefined);
+  if (!route || route.harness !== 'standard' && route.connection && route.connection.workspaceId !== assignment.workspaceId) return { ...rest, modelUnavailable: true } as T & ResolvedAssignment;
   const incarnation = route.harness !== 'standard' && assignment.agent.credentialIncarnation;
   return { ...rest, modelRoute: { ...route, ...(incarnation ? { incarnation } : {}) },
     ...(modelCredential && route.harness === 'standard' ? { modelCredential } : {}) } as T & ResolvedAssignment;
@@ -117,15 +129,31 @@ export async function routeAssignment<T extends ResolvedAssignment>(assignment: 
 export async function stateModelRoute(model: string, env?: PlatformEnv, frozen?: FrozenModelRoute,
   grantedFunding?: 'platform' | 'customer') {
   return import('./state-backend.ts')
-    .then(({ getConfigStore }) => resolveModelRoute(model, getConfigStore(env), env, frozen, grantedFunding))
-    .catch(() => undefined);
+    .then(({ getConfigStore }) => resolveModelRoute(model, getConfigStore(env), env, frozen, grantedFunding));
 }
 
-/** Worker-only calls must stop before resolving a provider with its own sign-in path. */
-export async function requireStandardRoute(model: string, env?: PlatformEnv) {
+/** Worker-only calls only need the selection, never subscription material. */
+export async function workerSelection(vendor: Vendor, env: PlatformEnv | undefined,
+  settings?: import('./settings-store.ts').SettingsStore): Promise<ModelConnection> {
+  if (!settings || env?.TAG_STATE) {
+    const { getConfigStore } = await import('./state-backend.ts');
+    return readSelection(getConfigStore(env), vendor, env);
+  }
+  try {
+    const { setting, modelSelection } = await import('./workspace-connection-record.ts');
+    const [raw, legacy] = await settings.getSettings([setting(vendor), 'provider.' + vendor + '.authMethod']);
+    return modelSelection(vendor, raw, legacy);
+  } catch { throw await selectionFailure(vendor); }
+}
+
+export async function requireStandardRoute(model: string, env?: PlatformEnv,
+  settings?: import('./settings-store.ts').SettingsStore, frozen?: FrozenModelRoute) {
   const provider = model.split('/')[0]!;
+  if (frozen?.provider === provider && frozen.harness === 'standard' && validateFrozenRoute(frozen, env)) return frozen;
   if (!workspaceVendor(provider)) return;
-  const route = await stateModelRoute(model, env);
+  const view = await workerSelection(provider, env, settings);
+  if (view.method !== 'api_key' || !view.usable) throw (await import('./installation-model-access.ts')).providerSetupRequired(provider);
+  const route = await resolveModelRoute(model, { getModelConnection: async () => view }, env);
   if (route?.harness !== 'standard') throw (await import('./installation-model-access.ts')).providerSetupRequired(provider);
   return route;
 }

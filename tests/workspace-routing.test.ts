@@ -25,8 +25,7 @@ for (const [provider, engine] of [['anthropic', 'claude-code'], ['openai', 'code
       const frozen = routeFor(provider, payer, env)!;
       assert.equal(frozen.harness, engine);
       assert.equal(routeFor(provider, payer, {}), undefined);
-      for (const raw of ['[', '{}', JSON.stringify([row, row]), JSON.stringify([{ ...row, extra: true }]),
-        JSON.stringify([{ ...row, harness: 'standard' }])]) {
+      for (const raw of [JSON.stringify([{ ...row, harness: 'standard' }])]) {
         const changed = { ...env, CHICKPEA_MODEL_ROUTES: raw };
         assert.equal(routeFor(provider, payer, changed), undefined);
         assert.equal(validateFrozenRoute(frozen, changed), true);
@@ -48,6 +47,22 @@ import { RuntimeModelReadinessError } from '../src/config/installation-model-acc
 import { resolveModelRoute, useOfflineEngineLaneForTests } from '../src/config/model-routing.ts';
 import type { ConfigStoreLogic } from '../src/config/store.ts';
 import { removePart, setting } from '../src/config/workspace-connection-record.ts';
+
+test('a malformed overlay is ignored as a whole and logged once, a denied pair affects only itself', async t => {
+  const logs = t.mock.method(console, 'error', () => {});
+  const row = { provider: 'anthropic', payer: 'workspace-key', harness: 'codex' };
+  for (const raw of ['[', '{}', '[null]', JSON.stringify([row, row]), JSON.stringify([row, { ...row, extra: true }])]) {
+    const env = { CHICKPEA_MODEL_ROUTES: raw };
+    assert.equal(routeFor('anthropic', 'workspace-key', env)?.harness, 'standard');
+    assert.equal(routeFor('google', 'workspace-key', env)?.harness, 'standard');
+  }
+  assert.equal(logs.mock.callCount(), 1);
+  await withEnv({ CHICKPEA_MODEL_ROUTES: JSON.stringify([row]) }, () => {
+    assert.equal(routeFor('anthropic', 'workspace-key'), undefined);
+    assert.equal(routeFor('anthropic', 'platform-credit')?.harness, 'standard');
+    assert.equal(routeFor('openai', 'workspace-key')?.harness, 'standard');
+  });
+});
 
 for (const [vendor, engine, model] of [
   ['anthropic', 'claude-code', 'anthropic/claude-sonnet-4-6'],
@@ -75,7 +90,7 @@ for (const [vendor, engine, model] of [
       // A queued start from before the cutover cannot take the newly available key.
       const initial = await resolveModelRoute(model, config, env);
       assert.equal(initial?.harness, 'standard');
-      assert.ok(initial.connection);
+      assert.equal(initial.connection, undefined);
       const { turnJob } = await import('./fixtures/state-db/maintenance.ts');
       const { freezeRuntimePlanForTurn } = await import('../src/slack/run-turn.ts');
       const job = turnJob('turn_previous');
@@ -94,7 +109,7 @@ for (const [vendor, engine, model] of [
         let fetched = 0;
         configureModelAccessResolver({ resolve: async () => ({ apiKey: 'unused' }) });
         await assert.rejects(sendImageRequest({
-          grant: { credentialRefId: initial.connection.ref, providerId: vendor, fundingSource: 'customer',
+          grant: { credentialRefId: 'cred_openai_environment', providerId: vendor, fundingSource: 'customer',
             installationId: 'installation_oss', credentialVersion: 1, runId: 'fixture' },
           env, model: 'gpt-image-2.5-flare', defaultBaseUrl: 'https://example.invalid',
           fetchImpl: async () => { fetched++; throw new Error('unexpected fetch'); },
@@ -113,6 +128,10 @@ for (const [vendor, engine, model] of [
       const current = await config.getModelConnection(vendor, env);
       assert.equal(current.method, 'subscription');
       assert.equal('envelope' in current, false);
+      await withEnv({ CHICKPEA_CREDENTIAL_KEYRING_PATH: '/dev/null/unloadable' }, async () => {
+        await assert.rejects(resolveModelRoute(model, config, env), error =>
+          error instanceof RuntimeModelReadinessError && error.transient && isRetryableDependencyFailure(error));
+      });
       const frozen = await resolveModelRoute(model, config, env);
       assert.equal(frozen?.harness, engine);
       assert.equal(frozen?.connection?.selectionRevision, selected.revision);
@@ -133,7 +152,9 @@ for (const [vendor, engine, model] of [
       assert.equal(bindings, 0);
       assert.equal(coding.model, model);
       assert.equal(coding.modelUnavailable, true);
-      const disabled = { ...env, CHICKPEA_MODEL_ROUTES: '[null]' };
+      const disabled = { ...env, CHICKPEA_MODEL_ROUTES: JSON.stringify([
+        { provider: vendor, payer: 'workspace-subscription', harness: 'standard' },
+      ]) };
       assert.equal(await resolveModelRoute(model, config, disabled), undefined);
       assert.deepEqual(await resolveModelRoute(model, config, disabled, frozen), frozen);
       const counts = { customer: 0, platform: 0, stream: 0, image: 0 };
@@ -206,3 +227,91 @@ for (const [vendor, engine, model] of [
     });
   });
 }
+
+import { installationModelAccessGrant } from '../src/config/installation-model-access.ts';
+import { routeAssignment } from '../src/config/model-routing.ts';
+import { isRetryableDependencyFailure } from '../src/slack/transport/types.ts';
+import { getSettingsStore } from '../src/config/state-backend.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+
+test('a key selection needs only the two settings, even before installation or Owner setup', async t => {
+  closeNodeStateStores();
+  t.after(closeNodeStateStores);
+  await withEnv({ TAG_DB_PATH: ':memory:', SLACK_STATE_DB_PATH: ':memory:',
+    CHICKPEA_CREDENTIAL_KEYRING_PATH: '/dev/null/unloadable', ANTHROPIC_API_KEY: 'environment',
+    ANTHROPIC_BASE_URL: 'https://provider.invalid' }, async () => {
+    const config = getConfigStore();
+    const settings = getSettingsStore();
+    assert.equal((await config.getModelConnection('anthropic')).method, 'api_key');
+    const model = 'anthropic/claude-sonnet-4-6';
+    const grant = () => installationModelAccessGrant('anthropic', undefined, 'test', settings);
+    assert.equal((await grant())?.credentialRefId, 'cred_anthropic_environment');
+    await settings.setSetting('provider.anthropic.apiKey', 'saved');
+    assert.equal((await grant())?.credentialRefId, 'cred_anthropic_environment');
+    await settings.setSetting('provider.anthropic.authMethod', 'api_key');
+    await withEnv({ ANTHROPIC_API_KEY: undefined }, async () => {
+      const saved = await grant();
+      assert.ok(saved);
+      assert.notEqual(saved.credentialRefId, 'cred_anthropic_environment');
+    });
+    const { hostedInstallation } = await import('./helpers/installation-objects.ts');
+    const hosted = hostedInstallation('inst_gate');
+    t.after(() => hosted.storage.database.close());
+    const owner = localGatewayAppStores(hosted.stores).config;
+    for (const funding of ['customer', 'platform'] as const) {
+      assert.equal((await resolveModelRoute(model, owner, hosted.env, undefined, funding))?.payer,
+        funding === 'customer' ? 'workspace-key' : 'platform-credit');
+    }
+    await settings.setSetting('provider.anthropic.authMethod', 'subscription');
+    assert.equal(await grant(), undefined);
+    await settings.setSetting(setting('anthropic'), '{');
+    assert.equal(await grant(), undefined);
+    await settings.setSetting(setting('anthropic'), JSON.stringify({
+      version: 2, vendor: 'anthropic', installationId: 'inst_previous', workspaceId: 'T1',
+      method: 'api_key', revision: crypto.randomUUID(),
+      key: { source: 'env', ref: 'cred_anthropic_environment', endpointPolicyId: 'a'.repeat(64) },
+    }));
+    assert.equal((await grant())?.credentialRefId, 'cred_anthropic_environment');
+  });
+});
+
+test('a failed selection or an older owner defers admission without recording unavailability', async () => {
+  const { turnJob } = await import('./fixtures/state-db/maintenance.ts');
+  const { assignment } = turnJob('turn_deferred');
+  assignment.model = 'anthropic/claude-sonnet-4-6';
+  for (const reader of [{}, { getModelConnection: async () => undefined },
+    { getModelConnection: async () => { throw new Error('owner restarting'); } }]) {
+    await assert.rejects(routeAssignment(assignment, reader as never), error =>
+      error instanceof RuntimeModelReadinessError && error.transient && isRetryableDependencyFailure(error));
+    assert.equal(assignment.modelUnavailable, undefined);
+  }
+});
+
+test('a hosted encrypted key needs the keyring, a credit grant never opens it', async t => {
+  const { SqliteSettingsStore } = await import('../src/config/settings-store.ts');
+  const { SqliteUsageStore } = await import('../src/usage/store.ts');
+  const { configurePlatformFunding, resetPlatformFundingForTests } = await import('../src/config/platform-funding.ts');
+  const { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } = await import('./helpers/platform-funding.ts');
+  const { useDeploymentKeyring } = await import('./helpers/deployment-keyring.ts');
+  const { rotateInstallationModelCredential, ModelCredentialKeyringUnavailableError } = await import('../src/config/model-credential-refs.ts');
+  const settings = new SqliteSettingsStore(':memory:');
+  const usage = new SqliteUsageStore(':memory:');
+  const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_hosted' });
+  t.after(() => { settings.close(); usage.close(); resetPlatformFundingForTests(); });
+  useDeploymentKeyring(t);
+  await withEnv({ ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: undefined }, async () => {
+    await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'stored' }, { env, settings, usage });
+    const grant = () => installationModelAccessGrant('anthropic', env, 'current', settings);
+    assert.equal((await grant())?.fundingSource, 'customer');
+    await withEnv({ CHICKPEA_CREDENTIAL_KEYRING_PATH: '/dev/null/unloadable' }, async () => {
+      await assert.rejects(grant(), ModelCredentialKeyringUnavailableError);
+      configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
+        funding: async () => 'platform', admit: async () => 'admitted', charge: async () => {},
+      });
+      assert.equal((await grant())?.fundingSource, 'platform');
+      assert.equal((await installationModelAccessGrant('openai', env, 'empty', settings))?.fundingSource, 'platform');
+      await settings.setSetting('provider.anthropic.authMethod', 'subscription');
+      assert.equal(await grant(), undefined);
+    });
+  });
+});
