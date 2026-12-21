@@ -21416,6 +21416,22 @@
           ]
         },
         "nativeTurns?": "true",
+        "opening?": {
+          "ref": "lib:ReadableStream",
+          "args": [
+            {
+              "ref": "lib:Uint8Array",
+              "args": [
+                {
+                  "union": [
+                    "lib:ArrayBuffer",
+                    "lib:SharedArrayBuffer"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
         "readVersions?": {
           "array": "string"
         },
@@ -26688,6 +26704,7 @@
                 "checkReads?": "boolean",
                 "id": "string",
                 "nativeTurns?": "true",
+                "openingFence?": "true",
                 "webConversationLevel?": "number"
               }
             },

@@ -839,3 +839,77 @@ for (const mode of ['claimed', 'refused', 'agent_app'] as const) {
     } finally { h.db.close(); }
   });
 }
+
+test('an answer ready before the admission status lands waits to publish, settle and clear', async t => {
+  const turn = surfaceTurn('dm', '1790000091.000100');
+  const dm = { ...assignment, channelId: turn.channelId };
+  const work = new SqliteWorkStore(':memory:');
+  const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
+    turn, assignment: dm, sourceVisibility: 'private', admittedAt: Date.now(),
+  }));
+  const h = harness(turn, { runId: admitted.run.id });
+  const landing = Promise.withResolvers<void>();
+  const issued = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  let openingSettled: Promise<void> | undefined;
+  try {
+    const send = h.client.assistant.threads.setStatus;
+    t.mock.method(h.client.assistant.threads, 'setStatus', async (input: Parameters<typeof send>[0]) => {
+      if (input.status) {
+        issued.resolve();
+        await landing.promise;
+      }
+      return send(input);
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const handoff = showAdmissionStatus({
+      presentation: h.store.get(h.runId) as SlackRunPresentationV3, agentId: dm.agentId,
+      state: h.state, client: async () => h.client, pending: write => { openingSettled = write; },
+    });
+    await issued.promise;
+    t.mock.timers.tick(1500);
+    await handoff;
+    t.mock.timers.reset();
+    assert.ok(openingSettled);
+    const running = runTurn(turn, dm, undefined, {
+      client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
+      presentationState: { ...h.state, openingSettled },
+      statusRegistry: new SlackStatusRegistry(), workStore: work, usageRecordingEnabled: false, runAttempt: 1,
+      turnLatency: { lane: 'cloudflare', executor: 'runner' },
+      agentPrompt: async () => {
+        ready.resolve();
+        return { text: 'Done.', requestedModel: dm.model ?? null, returnedModel: null,
+          reportedUsage: null, usageCompleteness: 'not_reported' };
+      },
+    });
+    await Promise.race([ready.promise, running.then(() => assert.fail('no dispatch'))]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.effects, [], 'model completed while Slack was stalled');
+    landing.resolve();
+    await running;
+    assert.deepEqual(h.effects, ['custom:Preparing your request…', 'final', 'session:active', 'custom:clear']);
+    assert.equal(visibleEnd(h).statusLeftShowing, false);
+  } finally {
+    landing.resolve();
+    h.db.close();
+    work.close();
+  }
+});
+
+test('a client resolved after the cap can no longer send or claim the opening', async t => {
+  const h = harness(surfaceTurn('dm', '1790000092.000100'));
+  const client = Promise.withResolvers<WebClient>();
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const presentation = h.store.get(h.runId) as SlackRunPresentationV3;
+    const handoff = showAdmissionStatus({
+      presentation, agentId: assignment.agentId, state: h.state, client: () => client.promise,
+    });
+    t.mock.timers.tick(1500);
+    assert.equal((await handoff).sentAt, undefined);
+    client.resolve(h.client);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.effects, []);
+    assert.deepEqual(h.store.get(h.runId), presentation);
+  } finally { h.db.close(); }
+});

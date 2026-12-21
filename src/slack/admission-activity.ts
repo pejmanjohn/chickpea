@@ -16,7 +16,8 @@ import {
 import { WebClientPresenter } from './web-client-presenter.ts';
 
 interface AdmittedSlackActivityInput {
-  onSend?: () => void;
+  onSend?: (view: SlackAgentViewPresentation) => void;
+  handedOff?: () => boolean;
   onAck?: () => void;
   client: WebClient;
   state: SlackPresentationStatePort;
@@ -88,9 +89,10 @@ export async function presentAdmittedSlackActivity(
     presenter.preferredActivitySurface(),
   );
   // No write: a replay whose status is already resolved, or a fenced run.
-  if (!write) return false;
-  input.onSend?.();
+  if (!write || input.handedOff?.()) return false;
+  input.onSend?.(agentView);
   await presenter.setStatus(input.activity, write);
+  if (input.handedOff?.()) return false;
   const receipt = presenter.activityReceipt();
   if (receipt.certainty === 'acknowledged') input.onAck?.();
   await agentView.recordActivityReceipt(
@@ -122,23 +124,36 @@ export function admissionStatusPresentation(
   return handedOverTurnDispatches(job, botUserId) ? presentation : undefined;
 }
 
-// Select the surface in durable state before sending. Never race the write
-// against a timer: the runner must not replace or clear a still-pending send.
+// Journal before sending. At the cap, transfer cleanup to the runner and
+// retire this writer, including any fallback it has yet to issue.
 export async function showAdmissionStatus(input: {
   presentation: SlackRunPresentationV3;
   agentId: string;
   state: SlackPresentationStatePort;
   client(): Promise<WebClient>;
+  pending?(write: Promise<void>): void;
 }): Promise<AdmissionStatusMark> {
   const startedAt = Date.now();
   const { runId, root, owner, runFencingToken } = input.presentation;
   const admitted = input.presentation.currentActivity!;
   const marks: Partial<AdmissionStatusMark> = {};
-  const shown = await presentAdmittedSlackActivity({
-    onSend: () => { marks.sentAt = Date.now(); },
+  let handedOff = false;
+  let view: SlackAgentViewPresentation | undefined;
+  const write = input.client().then(client => !handedOff && presentAdmittedSlackActivity({
+    handedOff: () => handedOff,
+    onSend: writer => { view = writer; marks.sentAt = Date.now(); },
     onAck: () => { marks.ackAt = Date.now(); },
-    client: await input.client(),
-    state: input.state,
+    client,
+    state: {
+      ...input.state,
+      // A native fallback can already be in flight when the cap fires.
+      // Its receipt belongs to the retired owner, too.
+      transitionRunPresentation: transition =>
+        handedOff && transition.mutation.kind !== 'record_activity_receipt' &&
+          transition.mutation.kind !== 'mark_activity_unavailable'
+          ? { outcome: 'stale' }
+          : input.state.transitionRunPresentation(transition),
+    },
     runId,
     runFencingToken,
     workspaceId: root.workspaceId,
@@ -148,7 +163,21 @@ export async function showAdmissionStatus(input: {
     owner,
     agentId: input.agentId,
     activity: activityStatus(admitted.kind, admitted.action, admitted.object, admitted.family, admitted.phase),
-  }).catch(() => false);
+  })).catch(() => false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const shown = await Promise.race([write, new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), 1500);
+  })]);
+  clearTimeout(timer);
   const at = Date.now();
+  if (shown === undefined) {
+    handedOff = true;
+    if (view) {
+      input.pending?.(write.then(() => undefined));
+      // The runner must clear a possibly visible indicator even if the
+      // owner restarts and loses the in-flight response.
+      await view.recordActivityReceipt(admitted.operation.operationId, 'unknown', undefined, true);
+    }
+  }
   return { ...marks, waitedMs: at - startedAt, ...(shown ? { shownAt: at } : {}) };
 }

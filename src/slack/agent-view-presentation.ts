@@ -90,6 +90,8 @@ import {
 type MaybePromise<T> = T | Promise<T>;
 
 export interface SlackPresentationStatePort {
+  /** A timed-out admission write still owns the first visible effect. */
+  openingSettled?: Promise<void>;
   getRunPresentation(runId: string): MaybePromise<SlackRunPresentation | undefined>;
   getLatestThreadSessionGeneration(
     root: Pick<SlackPresentationRoot, 'workspaceId' | 'channelId' | 'threadTs'>,

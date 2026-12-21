@@ -950,6 +950,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   private lastRetentionSweepAt: number | undefined;
   /** First admissions in flight. Recovery must not race their hand-off. */
   private readonly firstHandoffs = new Set<string>();
+  private readonly pendingOpenings = new Map<string, Promise<void>>();
   /** Direct deliveries this instance admits, one conversation at a time (admitSlackDelivery). */
   private readonly directAdmissions = new ConversationOrder();
   /**
@@ -3087,6 +3088,21 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const db = this.stores.config.db;
       this.engineBackground(import('./slack/recent-runners.ts').then(m => m.settled(db, this.env as PlatformEnv, op.id)));
     }
+    if (op.kind === 'begin' && result.ok) {
+      const pending = this.pendingOpenings?.get(op.id);
+      if (pending) {
+        // A byte stream carries completion on the existing begin RPC. An
+        // older runner has no fence for its Slack writes, so join here.
+        if (op.openingFence) {
+          (result.value as RunnerTurnBegin).opening = new ReadableStream<Uint8Array>({
+            type: 'bytes',
+            async start(controller) { await pending; controller.close(); },
+          });
+        } else {
+          await pending;
+        }
+      }
+    }
     if (op.kind === 'begin' && result.ok && op.checkReads) {
       const start = result.value as RunnerTurnBegin;
       const job = start.view.job;
@@ -3662,6 +3678,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const resolveInstallation = this.createAlarmIdentityResolver(stores);
       return await showAdmissionStatus({
         presentation,
+        pending: write => {
+          this.pendingOpenings.set(job.id, write);
+          this.engineBackground(write.finally(() => this.pendingOpenings.delete(job.id)));
+        },
         agentId: job.assignment.agent.id,
         state: localSlackPresentationState(stores, this.env as PlatformEnv),
         client: async () => (await resolveInstallation(

@@ -606,7 +606,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         if (entry) entry.beganAt = Date.now();
       },
       execute: async (job, control, onRetry, threadKey, start) => {
-        const { nativeTurns, readVersions, ...installation } = start;
+        const { nativeTurns, readVersions, opening, ...installation } = start;
         installations.set(job.turn.workspaceId, installation);
         // What the turn reads before its first Slack status, answered from
         // the same `begin` round trip where it could be.
@@ -617,6 +617,16 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         ).then((value) => value ?? null, () => undefined);
         const { TurnTimeline } = await import('../observability/turn-timeline.ts');
         const attemptPorts = (await import('./legacy-turn-store.ts')).portsForBegin(ports, start);
+        if (opening) {
+          // On disconnect, retry against the next owner before issuing a
+          // visible write. Observe the rejection even if preparation exits.
+          const openingSettled = new Response(opening).arrayBuffer().then(() => undefined, async () => {
+            const { StateStoreUnavailable } = await import('./flue-dispatch.ts');
+            throw new StateStoreUnavailable();
+          });
+          void openingSettled.catch(() => undefined);
+          attemptPorts.presentationState = { ...presentation.state, openingSettled };
+        }
         const handoff = this.takeHandoff(job.id);
         handoff.latency.timeline = new TurnTimeline(handoff.clocks, this.alarmEntry);
         // Reuse only reads validated at begin. Fetch misses beside the fold.

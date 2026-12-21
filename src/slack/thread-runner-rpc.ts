@@ -52,6 +52,7 @@ export interface ThreadRunnerTurnOps {
    * one round trip.
    */
   begin: [{
+    openingFence?: true;
     nativeTurns?: true;
     checkReads?: boolean;
     id: string;
@@ -103,6 +104,8 @@ export interface ThreadRunnerTurnOps {
 }
 
 export interface RunnerTurnBegin {
+  /** Closes when the admission Slack call finishes. Never persisted. */
+  opening?: ReadableStream<Uint8Array>;
   /** Accepts native plans, funded batches and settlement tool state. */
   nativeTurns?: true;
   readVersions?: string[];

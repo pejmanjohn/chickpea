@@ -1029,12 +1029,13 @@ async function runTurnAttempt(
   const semanticStatusCarriesSession = () => semanticActivityEnabled &&
     presenter.preferredActivitySurface() === 'assistant_status' &&
     !presenter.activityReceipt().unavailable;
-  // When admission left the opening unclaimed, the runner journals it.
-  // A custom status carries processing itself.
-  const runnerOpening = options.turnLatency?.executor === 'runner' &&
+  const pendingOpening = options.presentationState?.openingSettled;
+  // Dispatch can overlap either opening. A pending admission send already
+  // owns the surface, so only an unclaimed opening needs a runner write.
+  const runnerOpening = !!pendingOpening || (options.turnLatency?.executor === 'runner' &&
     frozenPresentation?.schemaVersion === 3 && frozenPresentation.owner.kind !== 'agent_app' &&
     frozenPresentation.currentActivity?.operation.certainty === 'pending' &&
-    frozenPresentation.activityProjection.surface === 'unselected' && semanticStatusCarriesSession();
+    frozenPresentation.activityProjection.surface === 'unselected' && semanticStatusCarriesSession());
   const admissionCarriesSession = (runnerOpening || admittedVisibleStatus !== undefined) &&
     frozenPresentation?.schemaVersion === 3 && frozenPresentation.agentSession.operation === undefined;
   /** Native processing shows and has not yet been handed to the custom status. */
@@ -1102,6 +1103,7 @@ async function runTurnAttempt(
   const activityPresenter = {
     async setStatus(update: SlackStatusUpdate): Promise<boolean> {
       if (!semanticActivityEnabled) return false;
+      if (pendingOpening) await pendingOpening;
       let activityWrite: Awaited<ReturnType<SlackAgentViewPresentation['beginActivity']>>;
       try {
         activityWrite = await agentViewPresentation?.beginActivity(
@@ -1209,7 +1211,7 @@ async function runTurnAttempt(
       ? frozenPresentation?.createdAt : undefined);
   let admissionStatusAttempted = openingClaimed;
   /** Settles once the admitted activity's custom status landed or failed; none: settled. */
-  let admittedStatusShown: Promise<unknown> = Promise.resolve();
+  let admittedStatusShown: Promise<unknown> = pendingOpening ?? Promise.resolve();
   /**
    * The turn's first Slack writes, which need only the client and the frozen
    * presentation: the native indicator, then the admitted pending activity as
@@ -1223,7 +1225,10 @@ async function runTurnAttempt(
         ? {
             midRunReply: createMidRunReplyHandler({
               presentation: agentViewPresentation,
-              post: (text) => presenter.postMidRunReply(text),
+              post: async (text) => {
+                if (pendingOpening) await pendingOpening;
+                return presenter.postMidRunReply(text);
+              },
               onPosted: () => {
                 options.onSlackWrite?.('midrun_reply');
                 options.onMidRunReply?.();
@@ -2497,14 +2502,16 @@ async function runTurnAttempt(
           options.runId &&
           frozenProgressiveEligibility
         ) {
-          prepareProgressiveRelay = ({ instanceId, receipt }) =>
-            progressiveRelayFactory({
+          prepareProgressiveRelay = async ({ instanceId, receipt }) => {
+            if (pendingOpening) await pendingOpening;
+            return progressiveRelayFactory({
               runId: options.runId!,
               runFencingToken: options.runFencingToken ?? 0,
               instanceId,
               receipt,
               eligibility: frozenProgressiveEligibility,
             });
+          };
         }
         // A burst of milestone records (a reattached read replays them all)
         // publishes once, after it settles, for the state it left.

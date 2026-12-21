@@ -62,6 +62,7 @@ const moduleStatement = (name: string) => {
   return statement.getText(cloudflare);
 };
 type HandoffProbeClass = new () => {
+  threadRunnerTurn(op: { kind: 'begin'; id: string; openingFence?: true }): Promise<{ value: { opening?: ReadableStream<Uint8Array> } }>;
   admitSlackTurn(input: { turnJob: TurnJob }): Promise<{ ok: boolean }>;
   dispatchToRunners(stores: unknown, newTurns: boolean, readmitHandoffs?: boolean): Promise<number>;
   admitToRunner(job: PendingTurnJob, firstHandoff?: boolean): Promise<boolean>;
@@ -72,7 +73,7 @@ const handoffProbe = (collaborators: Record<string, unknown> = {}) => vm.runInNe
   ts.transpileModule(
     `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'localSlackPresentationState'].map(moduleStatement).join('\n')}
 class HandoffProbe { ${[
-      'admitSlackTurn', 'afterSlackAdmission', 'dispatchToRunners', 'admitToRunner', 'showStatusAtHandoff', 'wakeAgentAtHandoff',
+      'admitSlackTurn', 'afterSlackAdmission', 'dispatchToRunners', 'admitToRunner', 'showStatusAtHandoff', 'wakeAgentAtHandoff', 'engineBackground', 'threadRunnerTurn',
       'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold',
     ].map(stateMethod).join('\n')} }\nHandoffProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
@@ -80,6 +81,9 @@ class HandoffProbe { ${[
   {
     Date,
     Promise,
+    ReadableStream,
+    cloudflareWorkerVersionId: () => undefined,
+    applyThreadRunnerTurnOp: () => ({ view: {} }),
     ResidencyHold,
     storeResidencyHoldMs,
     emitResidencyHold: () => undefined,
@@ -188,6 +192,7 @@ function handoffStore(
     stores,
     env,
     firstHandoffs: new Set<string>(),
+    pendingOpenings: new Map<string, Promise<void>>(),
     call(run: (value: typeof stores) => unknown) {
       try {
         return { ok: true, value: run(stores) };
@@ -195,7 +200,7 @@ function handoffStore(
         return { ok: false, error: { code: 'internal', message: 'failed' } };
       }
     },
-    ctx: { storage: { getAlarm: async () => null, setAlarm: async () => undefined } },
+    ctx: { waitUntil() {}, storage: { getAlarm: async () => null, setAlarm: async () => undefined } },
     createAlarmIdentityResolver: () => async () => {
       clientsResolved += 1;
       return { client };
@@ -558,6 +563,21 @@ test('a pending Slack status releases the first hand-off at 1.5 seconds', async 
       assert.equal(h.payload().admissionStatus?.waitedMs, 1500);
       assert.equal(h.payload().admissionStatus?.shownAt, undefined);
       assert.equal((await first).ok, true);
+      const snapshot = h.payload().presentation as SlackRunPresentationV3;
+      assert.equal(snapshot.currentActivity?.operation.certainty, 'unknown');
+      assert.equal(snapshot.activityProjection.state, 'unavailable');
+      const { value } = await h.probe.threadRunnerTurn({ kind: 'begin', id: job.id, openingFence: true });
+      assert.ok(value.opening);
+      const finished: string[] = [];
+      const barrier = new Response(value.opening).arrayBuffer().then(() => finished.push('new'));
+      const old = h.probe.threadRunnerTurn({ kind: 'begin', id: job.id }).then(() => finished.push('old'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(finished, []);
+      late.resolve();
+      await Promise.all([barrier, old]);
+      assert.deepEqual(finished.sort(), ['new', 'old']);
+      assert.deepEqual(plain(h.presentations.get(presentation.runId)), snapshot, 'late receipt cannot republish over the runner');
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit']);
     } finally {
       late.resolve();
       await new Promise(resolve => setImmediate(resolve));
