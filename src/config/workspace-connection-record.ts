@@ -1,4 +1,3 @@
-import { hkdfSync } from 'node:crypto';
 import * as v from 'valibot';
 import type { IdentityStoreLogic } from '../identity/store.ts';
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
@@ -10,6 +9,7 @@ import { engineEnv } from './installation-admission.ts';
 import { requireInstallationScope } from './installation-scope.ts';
 import { workspaceKeyEvidence } from './model-credential-refs.ts';
 import type { EncryptedCredentialRevision, SettingsStoreLogic } from './settings-store.ts';
+import { workspaceKey } from './workspace-credential-keys.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
 export type Vendor = 'anthropic' | 'openai';
@@ -20,15 +20,15 @@ const id = v.pipe(v.string(), v.regex(uuid));
 const hash = v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/));
 const time = v.pipe(v.number(), v.check(positive));
 const schema = v.strictObject({
-  version: v.literal(1), installationId: v.string(), workspaceId: v.string(), vendor: v.picklist(['openai', 'anthropic']),
+  version: v.literal(2), installationId: v.string(), workspaceId: v.string(), vendor: v.picklist(['openai', 'anthropic']),
   revision: v.nullable(id), method: v.nullable(v.picklist(['subscription', 'api_key'])),
   key: v.optional(v.strictObject({
-    source: v.picklist(['env', 'stored']), ref: v.string(), generation: hash, revision: hash, endpointPolicyId: hash,
+    source: v.picklist(['env', 'stored']), ref: v.string(), endpointPolicyId: hash,
   })),
   retired: v.optional(v.literal(true)),
   subscription: v.optional(v.strictObject({
     generation: id, revision: id, expiresAt: v.nullable(time), accessProof: hash, refreshProof: v.optional(hash),
-    limitedUntil: v.optional(time), lastAttempt: v.optional(time), lease: v.optional(v.strictObject({
+    lastAttempt: v.optional(time), lease: v.optional(v.strictObject({
       id, deadline: time, generation: id, revision: id,
     })),
   })),
@@ -38,7 +38,7 @@ const schema = v.strictObject({
     seal: v.optional(hash), operation: id,
   })),
 });
-export type Connection = v.InferOutput<typeof schema>;
+export type Connection = v.InferOutput<typeof schema> & { damaged?: true };
 export type Subscription = NonNullable<Connection['subscription']>;
 export const setting = (vendor: Vendor) => 'provider.' + vendor + '.connection';
 export const credential = (vendor: Vendor, part: Part) => 'workspace_subscription.' + vendor + '.' + part;
@@ -57,7 +57,7 @@ export function workspaceScope(store: ConnectionStore, vendor: Vendor): Connecti
 // Preserve slot IDs for the existing credential inventory.
 export function workspaceRing(ring: CredentialKeyring, part: Part): CredentialKeyring {
   return { currentKeyId: ring.currentKeyId, keys: Object.fromEntries(Object.entries(ring.keys).map(([keyId, secret]) =>
-    [keyId, Buffer.from(hkdfSync('sha256', Buffer.from(secret, 'base64url'), 'workspace_subscription.v1', part, 32)).toString('base64url')])) };
+    [keyId, workspaceKey(secret, part).toString('base64url')])) };
 }
 
 export function workspaceSealContext(scope: ConnectionScope, part: Part, generation: string, revision: string) {
@@ -65,55 +65,106 @@ export function workspaceSealContext(scope: ConnectionScope, part: Part, generat
     teamId: scope.workspaceId, appId: credential(scope.vendor, part), deploymentId: generation, revision } as const;
 }
 
-export function keyCandidate(store: ConnectionStore, scope: ConnectionScope, selection: string | null = null): Connection['key'] {
+export function keyCandidate(store: ConnectionStore, scope: ConnectionScope): Connection['key'] {
   const key = workspaceKeyEvidence(store.settings, store.env, scope);
   if (!key) return;
-  return { ...key, generation: digest(key.source, key.revision, key.endpointPolicyId, selection) };
+  const { source, ref, endpointPolicyId } = key;
+  return { source, ref, endpointPolicyId };
 }
 
 export function sameScope(a: ConnectionScope, b: ConnectionScope) {
   return a.installationId === b.installationId && a.workspaceId === b.workspaceId && a.vendor === b.vendor;
 }
 
-// Once any control exists, even an explicit disconnect, the old selector is inert.
-export function loadConnection(store: ConnectionStore, scope: ConnectionScope): Connection {
-  const raw = store.settings.getSetting(setting(scope.vendor));
-  if (raw === undefined) {
-    const legacy = store.settings.getSetting('provider.' + scope.vendor + '.authMethod');
-    const key = legacy === undefined || legacy === 'api_key' ? keyCandidate(store, scope) : undefined;
-    const orphan = (['access', 'refresh', 'pending'] as const).some(part =>
-      store.settings.getEncryptedCredentialRevision(credential(scope.vendor, part)));
-    if (orphan) throw new Error('invalid_connection');
-    return { version: 1, ...scope, revision: null, method: key ? 'api_key' : legacy === 'subscription' ? 'subscription' : null,
-      ...(key && { key }) };
-  }
-  const control = v.parse(schema, JSON.parse(raw));
+// v1 stored a snapshot of key evidence, sometimes even before a selection.
+// Discard those projections on read. No migration rewrites stored controls.
+function decode(raw: string) {
+  try {
+    const data = JSON.parse(raw);
+    if (data?.version === 2 && data.revision === null && !data.pending) return;
+    if (data?.version === 1) {
+      data.version = 2;
+      if (data.key) {
+        delete data.key.generation;
+        delete data.key.revision;
+      }
+      if (data.subscription) delete data.subscription.limitedUntil;
+      if (data.revision === null && !data.subscription && !data.retired &&
+          (data.method === null || data.method === 'api_key')) {
+        delete data.key;
+        data.method = null;
+      }
+    }
+    return v.parse(schema, data);
+  } catch { return; }
+}
+
+export function emptyConnection(scope: ConnectionScope, revision: string | null): Connection {
+  return { version: 2, ...scope, revision, method: null };
+}
+
+// Always load inside a transaction. A damaged snapshot is usable only as a
+// repair fence, including orphaned rows even if the control itself is absent.
+export function loadConnection(store: ConnectionStore, scope: ConnectionScope, expired?: (id: string) => void): Connection {
+  let raw = store.settings.getSetting(setting(scope.vendor));
+  const row = (part: Part) => store.settings.getEncryptedCredentialRevision(credential(scope.vendor, part));
+  const control = raw === undefined ? emptyConnection(scope, null) : decode(raw);
+  const damaged = (): Connection => ({
+    ...emptyConnection(scope, digest(scope, raw, row('access'), row('refresh'), row('pending'))),
+    method: control?.method ?? null, damaged: true,
+  });
+  if (!control || !sameScope(control, scope)) return damaged();
   const { subscription, pending, method, key, retired } = control;
-  if (!sameScope(control, scope) || (method === 'api_key') !== !!key || (!method && subscription) ||
+  if ((method === 'api_key') !== !!key || (!method && subscription) || (method && !control.revision) ||
       (retired && (subscription || method !== 'subscription')) ||
-      (pending && (scope.vendor !== 'openai' || pending.baseG !== baseGeneration(control) || pending.nextPollAt > pending.deadline)) ||
+      (pending && (scope.vendor !== 'openai' || pending.nextPollAt > pending.deadline)) ||
       (subscription && (subscription.generation === subscription.revision ||
         (scope.vendor === 'openai') !== !!subscription.expiresAt || !!subscription.refreshProof !== !!subscription.expiresAt))) {
-    throw new Error('invalid_connection');
+    return damaged();
   }
+  if (pending && pending.deadline <= Date.now()) {
+    removePart(store, scope.vendor, 'pending');
+    delete control.pending;
+    saveConnection(store, control);
+    raw = store.settings.getSetting(setting(scope.vendor));
+    expired?.(pending.attemptId);
+  }
+  const attempt = control.pending;
+  const staged = row('pending');
+  if (!attempt || attempt.phase === 'starting') {
+    if (staged || attempt?.seal) return damaged();
+  } else if (!staged || staged.contextId !== attempt.attemptId || !validSeal(staged.envelope) ||
+      digest(staged.revision, staged.envelope) !== attempt.seal) return damaged();
+  if (subscription ? !subscriptionPair(store, control) : row('access') || row('refresh')) return damaged();
   return control;
 }
 
-export function baseGeneration(control: Connection) {
-  return control.key?.generation ?? (control.subscription ? digest(control.subscription.generation) : null);
+export function baseGeneration(store: ConnectionStore, control: Connection) {
+  if (control.key) return connectionView(store, control).generation;
+  return control.subscription ? digest(control.subscription.generation) : null;
 }
 
 // These helpers run only inside the synchronous transaction that read and compared the state.
 export function saveConnection(store: ConnectionStore, control: Connection) {
-  const raw = JSON.stringify(v.parse(schema, control));
-  store.settings.setSetting(setting(control.vendor), raw);
-  if (store.settings.getSetting(setting(control.vendor)) !== raw) throw new Error('connection_write_failed');
+  const key = setting(control.vendor);
+  const parsed = v.parse(schema, control);
+  if (parsed.revision === null && !parsed.pending) {
+    store.settings.deleteSetting(key);
+    if (store.settings.getSetting(key) !== undefined) throw new Error('connection_delete_failed');
+    return;
+  }
+  const raw = JSON.stringify(parsed);
+  store.settings.setSetting(key, raw);
+  if (store.settings.getSetting(key) !== raw) throw new Error('connection_write_failed');
 }
 
 export function removePart(store: ConnectionStore, vendor: Vendor, part: Part) {
   const key = credential(vendor, part);
   const row = store.settings.getEncryptedCredentialRevision(key);
-  if (row && !store.settings.deleteEncryptedCredentialRevision(key, row.revision)) throw new Error('connection_delete_failed');
+  if (!row) return;
+  // Repair also has to remove damaged revisions rejected by the normal writer.
+  if (store.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ? AND revision = ?',
+    key, row.revision).changes !== 1) throw new Error('connection_delete_failed');
 }
 
 export function putPart(store: ConnectionStore, vendor: Vendor, part: Part, generation: string, revision: string,
@@ -151,41 +202,54 @@ export type ConnectionBinding = ConnectionScope & {
   ref: string | null; endpointPolicyId: string | null;
 };
 export type ConnectionView = ConnectionBinding & {
-  state: 'active' | 'disconnected' | 'unavailable' | 'retired' | 'limited';
-  usable: boolean; source?: 'env' | 'stored'; limitedUntil?: number; expiresAt?: number; envelope?: SlackSecretEnvelope;
+  state: 'active' | 'disconnected' | 'unavailable' | 'retired' | 'needs_reconnect';
+  usable: boolean; source?: 'env' | 'stored'; expiresAt?: number; envelope?: SlackSecretEnvelope;
 };
 
-export function matchesBinding(view: ConnectionBinding, expected: ConnectionBinding) {
+export function sameConnectionGeneration(view: ConnectionBinding, expected: ConnectionBinding) {
   return sameScope(view, expected) && view.method === expected.method && view.revision === expected.revision &&
-    view.generation === expected.generation && view.accessRevision === expected.accessRevision &&
+    view.generation === expected.generation &&
     view.ref === expected.ref && view.endpointPolicyId === expected.endpointPolicyId;
 }
 
-// The state owner supplies an already authorized binding to obtain access.
-// Discovery and Admin use the metadata-only form. Never return renewal or device material.
+export function matchesBinding(view: ConnectionBinding, expected: ConnectionBinding) {
+  return sameConnectionGeneration(view, expected) && view.accessRevision === expected.accessRevision;
+}
+
+// An exact binding is a freshness check. The state owner must authorize access
+// independently before asking for the sealed envelope.
 export function connectionView(store: ConnectionStore, c: Connection, expected?: ConnectionBinding): ConnectionView {
   const { installationId, workspaceId, vendor, revision, method, subscription, key } = c;
   const view: ConnectionView = { installationId, workspaceId, vendor, revision, method, usable: false,
     state: c.retired ? 'retired' : method ? 'unavailable' : 'disconnected',
     ref: null, generation: null, accessRevision: null, endpointPolicyId: null };
-  if (method === 'api_key' && key) {
-    Object.assign(view, { source: key.source, ref: key.ref, generation: key.generation, accessRevision: key.revision, endpointPolicyId: key.endpointPolicyId });
-    const current = keyCandidate(store, c, revision);
-    if (!current || current.generation !== key.generation || current.source !== key.source ||
-        current.ref !== key.ref || current.revision !== key.revision || current.endpointPolicyId !== key.endpointPolicyId) return view;
+  if (c.damaged) return { ...view, state: 'needs_reconnect' };
+  // Pending work alone leaves the compatibility read in effect. Never save it.
+  if (!revision || (method === 'api_key' && key)) {
+    if (!revision) {
+      const legacy = store.settings.getSetting('provider.' + vendor + '.authMethod');
+      if (legacy === 'subscription') return { ...view, method: 'subscription', state: 'unavailable' };
+      if (legacy !== undefined && legacy !== 'api_key') return view;
+    }
+    if (key) Object.assign(view, key);
+    const current = workspaceKeyEvidence(store.settings, store.env, c, key?.source);
+    if (!current || (key && (current.source !== key.source || current.ref !== key.ref ||
+        current.endpointPolicyId !== key.endpointPolicyId))) return view;
+    const { source, ref, endpointPolicyId, revision: accessRevision } = current;
+    Object.assign(view, { method: 'api_key', state: 'unavailable', source, ref, endpointPolicyId, accessRevision,
+      generation: digest(source, accessRevision, endpointPolicyId, revision) });
   } else if (method === 'subscription' && subscription) {
-    const { generation, revision: accessRevision, expiresAt, limitedUntil } = subscription;
+    const { generation, revision: accessRevision, expiresAt } = subscription;
     Object.assign(view, { generation, accessRevision, ref: credential(vendor, 'access'), endpointPolicyId: vendor + '.subscription.v1' });
     if (expiresAt) view.expiresAt = expiresAt;
     const pair = subscriptionPair(store, c);
     if (!pair || (expiresAt && Date.now() >= expiresAt)) return view;
-    if (limitedUntil && Date.now() < limitedUntil) return { ...view, state: 'limited', limitedUntil };
     if (expected) {
       if (!matchesBinding(view, expected)) return view;
       view.envelope = pair.access.envelope;
     }
   } else return view;
-  if (method === 'api_key' && expected && !matchesBinding(view, expected)) return view;
+  if (view.method === 'api_key' && expected && !matchesBinding(view, expected)) return view;
   return { ...view, usable: true, state: 'active' };
 }
 
@@ -199,47 +263,23 @@ export function readWorkspaceConnection(store: ConnectionStore, vendor: Vendor, 
 }
 
 export function retireSubscription(store: ConnectionStore, c: Connection) {
-  for (const part of ['access', 'refresh', 'pending'] as const) removePart(store, c.vendor, part);
+  for (const part of ['access', 'refresh'] as const) removePart(store, c.vendor, part);
   delete c.subscription;
-  delete c.pending;
-  c.retired = true;
+  if (c.method === 'subscription') c.retired = true;
   saveConnection(store, c);
 }
 
-function vendorReset(vendor: Vendor, response: Response) {
-  if (response.status !== 429 || response.redirected) return;
-  const now = Date.now();
-  const retry = response.headers.get('retry-after');
-  const retryAt = retry && /^\d+$/.test(retry) ? now + Number(retry) * 1000 :
-    retry && retry.endsWith(' GMT') ? Date.parse(retry) : NaN;
-  if (positive(retryAt) && retryAt > now) return retryAt;
-  const names = vendor === 'anthropic' ? ['anthropic-ratelimit-unified-reset'] :
-    ['x-codex-primary-reset-at', 'x-codex-secondary-reset-at'];
-  for (const name of names) {
-    if (vendor === 'openai') {
-      const used = response.headers.get(name.replace('reset-at', 'used-percent'));
-      if (!used || !/^100(?:\.0+)?$/.test(used)) continue;
-    }
-    const raw = response.headers.get(name);
-    const time = raw && /^\d+$/.test(raw) ? Number(raw) * 1000 : NaN;
-    if (positive(time) && time > now) return time;
-  }
-}
-
-// Only the trusted sender classifies a direct vendor response. Transport
-// failures and unverified reset estimates never reach persistent state.
+// The vendor answers each request. Only a definitive rejection of the current,
+// unexpired pair changes state. A challenge at expiry calls for renewal.
 export function connectionOutcome(store: ConnectionStore, used: ConnectionBinding,
   outcome: { kind: 'plan_limit'; response: Response } | { kind: 'rejected' }) {
-  return store.db.transaction(() => {
-    const c = loadConnection(store, workspaceScope(store, used.vendor));
-    if (c.method !== 'subscription' || !c.subscription || !matchesBinding(connectionView(store, c), used)) return false;
-    if (outcome.kind === 'rejected') retireSubscription(store, c);
-    else {
-      const time = vendorReset(used.vendor, outcome.response);
-      if (!time) return false;
-      c.subscription.limitedUntil = Math.max(time, c.subscription.limitedUntil ?? 0);
-      saveConnection(store, c);
-    }
-    return true;
-  });
+  if (outcome.kind !== 'rejected') return false;
+  try {
+    return store.db.transaction(() => {
+      const c = loadConnection(store, workspaceScope(store, used.vendor));
+      if (c.method !== 'subscription' || !c.subscription || !connectionView(store, c, used).usable) return false;
+      retireSubscription(store, c);
+      return true;
+    });
+  } catch { return false; }
 }

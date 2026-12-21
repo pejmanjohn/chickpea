@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 import {
   deploymentServesManyInstallations,
   InstallationContextError,
   requireInstallationScope,
 } from './installation-scope.ts';
+import { workspaceStateKey } from './workspace-credential-keys.ts';
 import { providerPrefix } from './model-access.ts';
 import { modelCredentialRevision, modelCredentialSettingKeys } from './model-credential-settings.ts';
 import { installationFunding, platformCredentialRefId, platformFundsProvider } from './platform-funding.ts';
@@ -650,7 +651,8 @@ export async function readStoredModelCredentials(
 // Synchronous, inside the connection owner's comparison transaction. Never
 // create metadata on a compatibility read or expose the key to the caller.
 export function workspaceKeyEvidence(settings: SettingsStoreLogic, env: PlatformEnv,
-  { vendor, installationId, workspaceId }: { vendor: ProviderKeyId; installationId: string; workspaceId: string }) {
+  { vendor, installationId, workspaceId }: { vendor: ProviderKeyId; installationId: string; workspaceId: string },
+  selectedSource?: 'stored' | 'env') {
   const keys = modelCredentialSettingKeys(vendor);
   const hosted = requireInstallationScope(env);
   if (hosted && hosted.installationId !== installationId) return;
@@ -660,7 +662,8 @@ export function workspaceKeyEvidence(settings: SettingsStoreLogic, env: Platform
   };
   const fingerprint = (...data: unknown[]) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
   const endpointPolicyId = fingerprint(vendor, hosted ? '' : variable(ENV_PREFIXES[vendor] + '_BASE_URL'));
-  const environment = !hosted && variable(ENV_KEY_NAMES[vendor]);
+  const environment = selectedSource !== 'stored' && !hosted && variable(ENV_KEY_NAMES[vendor]);
+  if (selectedSource === 'env' && !environment) return;
   const source = environment ? 'env' as const : 'stored' as const;
   let ref: string;
   let version: string;
@@ -680,7 +683,7 @@ export function workspaceKeyEvidence(settings: SettingsStoreLogic, env: Platform
       const row = settings.getEncryptedCredentialRevision(keys.envelope);
       if (legacy || !row || row.revision !== modelCredentialRevision(Number(version)) || row.contextId !== ref ||
           row.envelope.version !== 1 || row.envelope.algorithm !== 'AES-GCM-256' ||
-          !/^[\w-]{16}$/.test(row.envelope.nonce) || !/^[\w-]{24,32768}$/.test(row.envelope.ciphertext) ||
+          !/^[\w-]{1,64}$/.test(row.envelope.keyId) || !/^[\w-]{16}$/.test(row.envelope.nonce) || !/^[\w-]{24,32768}$/.test(row.envelope.ciphertext) ||
           !Object.hasOwn(loadCredentialKeyring(env).keys, row.envelope.keyId)) return;
     } else {
       material = settings.getSetting(keys.apiKey)?.trim() ?? null;
@@ -688,7 +691,9 @@ export function workspaceKeyEvidence(settings: SettingsStoreLogic, env: Platform
     }
   }
   // Detect changes even on legacy installations without a rotation epoch.
-  const revision = fingerprint(installationId, workspaceId, vendor, ref, version, material);
+  // State-only evidence. Never expose this revision through the Admin API.
+  const revision = createHmac('sha256', workspaceStateKey(loadCredentialKeyring(env), 'key-revision'))
+    .update(JSON.stringify([installationId, workspaceId, vendor, ref, version, material])).digest('hex');
   return { source, ref, revision, endpointPolicyId };
 }
 

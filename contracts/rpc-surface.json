@@ -9044,7 +9044,7 @@
                   "union": [
                     "\"active\"",
                     "\"disconnected\"",
-                    "\"limited\"",
+                    "\"needs_reconnect\"",
                     "\"retired\"",
                     "\"unavailable\""
                   ]

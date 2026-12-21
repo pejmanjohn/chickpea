@@ -8,9 +8,10 @@ import { AuthorizationFailed, exchangeDevice, pollDevice, requestDevice, verific
 import { digest, uuid, validSeal } from './codex-record.ts';
 import { validClaudeToken } from './engine-credential.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import { requireInstallationScope } from './installation-scope.ts';
+import { workspaceStateKey } from './workspace-credential-keys.ts';
+import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import {
-  baseGeneration, connectionView, credential, keyCandidate, loadConnection, putPart, removePart, sameScope,
+  baseGeneration, connectionView, credential, emptyConnection, keyCandidate, loadConnection, putPart, removePart, sameScope,
   saveConnection, sealProof, workspaceRing, workspaceScope, workspaceSealContext,
   type Connection, type ConnectionScope, type ConnectionStore, type Vendor,
 } from './workspace-connection-record.ts';
@@ -31,7 +32,7 @@ export type ConnectionAction = { actor: Actor; vendor: Vendor } & (
 export type ConnectionRequest = { action: ConnectionAction; authenticatedAt: number; proof: string };
 export function attestConnectionAction(env: PlatformEnv, action: ConnectionAction, authenticatedAt = Date.now()): ConnectionRequest {
   const ring = loadCredentialKeyring(env);
-  const proof = createHmac('sha256', Buffer.from(ring.keys[ring.currentKeyId]!, 'base64url'))
+  const proof = createHmac('sha256', workspaceStateKey(ring, 'browser-assertion'))
     .update(JSON.stringify(['workspace-connection-request-v1', authenticatedAt, action])).digest('hex');
   return { action, authenticatedAt, proof };
 }
@@ -51,6 +52,7 @@ class Refused extends Error {
 }
 
 function authorize(store: ConnectionStore, { action, proof, authenticatedAt }: ConnectionRequest) {
+  if (deploymentServesManyInstallations(store.env)) throw new Refused('forbidden');
   const { actor, vendor } = action;
   const age = Date.now() - authenticatedAt;
   if (!Number.isSafeInteger(age) || age < -1000 || age >= 30_000 || !/^[a-f0-9]{64}$/.test(proof) ||
@@ -79,15 +81,35 @@ Promise<ConnectionResult> {
     const { vendor, actor, kind } = request;
     const scope = authorize(store, assertion);
     const session = digest(scope, actor.membershipId, actor.userId, actor.session);
-    const transaction = <T>(action: (c: Connection) => T) => store.db.transaction(() => {
-      if (!sameScope(scope, authorize(store, assertion))) throw new Refused('forbidden');
-      const c = loadConnection(store, scope);
-      if (request.kind !== 'status' && c.revision !== request.expectedRevision) throw new Refused('conflict');
-      return action(c);
-    });
+    let expected = request.kind === 'status' ? null : request.expectedRevision;
+    const transaction = <T>(action: (c: Connection) => T): T => {
+      const cleaned = Symbol('expired');
+      const result = store.db.transaction(() => {
+        if (!sameScope(scope, authorize(store, assertion))) throw new Refused('forbidden');
+        let expired: string | undefined;
+        const c = loadConnection(store, scope, id => { expired = id; });
+        // Commit expiry cleanup even when refusing the expired or stale action.
+        if (kind !== 'status' && c.revision !== expected) return new Refused('conflict');
+        if (expired && 'attemptId' in request && expired === request.attemptId) return new Refused('authorization_expired');
+        // A following action can still roll back. Commit cleanup first,
+        // then reauthorize and compare a fresh snapshot for that action.
+        if (expired && kind !== 'status') return cleaned;
+        if (!c.damaged || kind === 'status' || kind === 'prepare') return action(c);
+        if (kind !== 'disconnect' && kind !== 'start' && kind !== 'connect' &&
+            !(request.kind === 'select' && request.method === 'api_key')) return new Refused('conflict');
+        for (const part of ['access', 'refresh', 'pending'] as const) removePart(store, vendor, part);
+        // A repair never re-enables legacy projection, even if the device
+        // exchange later fails. Follow-up transitions compare this new fence.
+        expected = crypto.randomUUID();
+        return action(emptyConnection(scope, expected));
+      });
+      if (result === cleaned) return transaction(action);
+      if (result instanceof Refused) throw result;
+      return result;
+    };
     const status = (c: Connection): ConnectionResult => {
       const { method, revision, state } = connectionView(store, c);
-      return { status: { method, revision, state, pending: !!c.pending && c.pending.deadline > Date.now() } };
+      return { status: { method, revision, state, pending: !!c.pending, ...(c.pending && { attemptId: c.pending.attemptId }) } };
     };
     const save = (c: Connection) => {
       saveConnection(store, c);
@@ -103,11 +125,10 @@ Promise<ConnectionResult> {
       c.revision = crypto.randomUUID();
       delete c.retired;
       if (method === 'api_key') {
-        const key = keyCandidate(store, scope, c.revision);
+        const key = keyCandidate(store, scope);
         if (!key) throw new Refused('conflict');
         c.key = key;
       } else delete c.key;
-      if (c.subscription) delete c.subscription.lease;
       return save(c);
     };
     if (kind === 'status') return transaction(status);
@@ -119,9 +140,9 @@ Promise<ConnectionResult> {
     });
     if (kind === 'select') return transaction(c => {
       if (request.method === 'api_key') {
-        if (c.revision && c.key && connectionView(store, c).usable) return status(c);
+        if (c.key && isDeepStrictEqual(c.key, keyCandidate(store, scope))) return status(c);
       } else if (request.method === 'subscription') {
-        if (!connectionView(store, { ...c, method: 'subscription' }).usable) throw new Refused('conflict');
+        if (!c.subscription || !connectionView(store, { ...c, method: 'subscription' }).usable) throw new Refused('conflict');
         if (c.method === 'subscription') return status(c);
       } else throw new Refused('conflict');
       return select(c, request.method);
@@ -160,7 +181,8 @@ Promise<ConnectionResult> {
     }
 
     function compare(c: Connection, p: Pending) {
-      if (p.session !== session || !isDeepStrictEqual(c.pending, p)) throw new Refused('conflict');
+      if (p.session !== session || !isDeepStrictEqual(c.pending, p) ||
+          (!c.retired && p.baseG !== baseGeneration(store, c))) throw new Refused('conflict');
       if (p.deadline <= Date.now()) throw new Refused('authorization_expired');
       if (p.seal) {
         const row = store.settings.getEncryptedCredentialRevision(credential(vendor, 'pending'));
@@ -191,7 +213,7 @@ Promise<ConnectionResult> {
         if (c.pending && c.pending.deadline > now) throw new Refused('conflict');
         clearPending(c);
         const deadline = now + 900_000;
-        c.pending = { attemptId: crypto.randomUUID(), baseG: baseGeneration(c), session, deadline, interval: 5000,
+        c.pending = { attemptId: crypto.randomUUID(), baseG: baseGeneration(store, c), session, deadline, interval: 5000,
           nextPollAt: deadline, operation: crypto.randomUUID(), phase: 'starting' };
         saveConnection(store, c);
         return c.pending;
@@ -208,9 +230,9 @@ Promise<ConnectionResult> {
     const inspected = transaction(c => {
       const p = c.pending;
       if (!p || p.attemptId !== request.attemptId) throw new Refused('conflict');
+      if (kind === 'cancel') { clearPending(c); return { result: save(c) }; }
       if (p.session !== session) throw new Refused('forbidden');
       compare(c, p);
-      if (kind === 'cancel') { clearPending(c); return { result: save(c) }; }
       const row = store.settings.getEncryptedCredentialRevision(credential(vendor, 'pending'));
       if (!row || row.contextId !== p.attemptId) throw new Refused('conflict');
       if (kind === 'complete') {

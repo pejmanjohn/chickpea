@@ -1,5 +1,5 @@
 {
-  "scenario": "88a7839a716bbd9925ad20eff2a167988f0bbc8a7975233613416499a3bdf8d5",
+  "scenario": "4d5c037bf66acaf57ab07e6df025c7325fc2036872a656b940b45fbd4e94ae39",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -58,8 +58,8 @@
       "connector.*": 3,
       "engine_subscription_state.*": 4,
       "mcp.*": 4,
-      "provider.anthropic.connection": 1,
-      "provider.openai.connection": 1,
+      "provider.anthropic.connection": 2,
+      "provider.openai.connection": 2,
       "slack.agent_apps.v1": 1,
       "slack.gateway.binding.v1": 1,
       "slack.gateway.claim.v1": 1,
@@ -68,7 +68,7 @@
     },
     "credentialPurposes": {
       "engine_subscription": 7,
-      "workspace_subscription": 1
+      "workspace_subscription": 2
     }
   },
   "view": {
@@ -1486,10 +1486,10 @@
         "\"mcp.connection_scenario_docs.account.oauth.tokens\"": "{\"synthetic\":\"mcp.connection_scenario_docs.account.oauth.tokens\"}"
       },
       "provider.anthropic.connection": {
-        "\"provider.anthropic.connection\"": "{\"installationId\":\"synthetic_installation\",\"method\":\"subscription\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\",\"subscription\":{\"accessProof\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":null,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"revision\":\"6098f317-f2d2-4abb-9964-19b471ea391d\"},\"vendor\":\"anthropic\",\"version\":1,\"workspaceId\":\"synthetic_workspace\"}"
+        "\"provider.anthropic.connection\"": "{\"installationId\":\"synthetic_installation\",\"method\":\"subscription\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\",\"subscription\":{\"accessProof\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":null,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"revision\":\"6098f317-f2d2-4abb-9964-19b471ea391d\"},\"vendor\":\"anthropic\",\"version\":2,\"workspaceId\":\"synthetic_workspace\"}"
       },
       "provider.openai.connection": {
-        "\"provider.openai.connection\"": "{\"installationId\":\"synthetic_installation\",\"method\":\"subscription\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\",\"subscription\":{\"accessProof\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":1792170000000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"lastAttempt\":1792083600000,\"refreshProof\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"revision\":\"6098f317-f2d2-4abb-9964-19b471ea391d\"},\"vendor\":\"openai\",\"version\":1,\"workspaceId\":\"synthetic_workspace\"}"
+        "\"provider.openai.connection\"": "{\"installationId\":\"synthetic_installation\",\"method\":\"subscription\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\",\"subscription\":{\"accessProof\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":1792170000000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"lastAttempt\":1792083600000,\"refreshProof\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"revision\":\"6098f317-f2d2-4abb-9964-19b471ea391d\"},\"vendor\":\"openai\",\"version\":2,\"workspaceId\":\"synthetic_workspace\"}"
       },
       "slack.agent_apps.v1": {
         "\"slack.agent_apps.v1\"": "{\"changedAt\":1792083600000,\"changedBy\":\"U0SCENARIOOWN\",\"mode\":\"own_app\"}"

@@ -871,10 +871,11 @@ function exportedRow(
   mode: ObjectExportMode,
 ): Record<string, unknown> | undefined {
   if (table === 'app_encrypted_credential_revisions' &&
-      typeof row.credential_key === 'string' && row.credential_key.startsWith('engine_subscription.')) return undefined;
+      typeof row.credential_key === 'string' &&
+      (row.credential_key.startsWith('engine_subscription.') || row.credential_key.startsWith('workspace_subscription.'))) return undefined;
   if (table === 'app_settings' && typeof row.key === 'string') {
     const key = row.key;
-    if (key.startsWith('engine_subscription_state.')) return undefined;
+    if (key.startsWith('engine_subscription_state.') || /^provider\.(anthropic|openai)\.connection$/.test(key)) return undefined;
     if (OPERATIONAL_SETTINGS.some((pattern) => pattern.test(key))) return undefined;
     // A retired setting is not the installation's configuration any more.
     if (RETIRED_SETTING_KEYS.has(key)) return undefined;

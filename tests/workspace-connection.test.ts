@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
-import { workspaceConnection, type ConnectionRequest } from '../src/config/workspace-connection.ts';
+import { digest } from '../src/config/codex-record.ts';
+import { workspaceKeyEvidence } from '../src/config/model-credential-refs.ts';
+import * as record from '../src/config/workspace-connection-record.ts';
+import { objectHostFunctions } from '../src/state/object-host.ts';
+import { attestConnectionAction, workspaceConnection, type ConnectionRequest } from '../src/config/workspace-connection.ts';
 import {
   connectionOutcome, readWorkspaceConnection, workspaceSealContext, workspaceRing, type Vendor,
 } from '../src/config/workspace-connection-record.ts';
@@ -59,6 +64,7 @@ async function fixture(t: TestContext, tenancy = false) {
   const state = { db, env, identity: stores.identity, settings: stores.settings };
   const calls: string[] = [];
   const issuer = {
+    async start() { return Response.json({ device_auth_id: 'fabricated_device', user_code: 'DISPLAY-ONLY', interval: '2' }); },
     async exchange() { return Response.json(tokens()); },
     async poll() { return Response.json({ authorization_code: 'fabricated_code', code_verifier: 'fabricated_verifier',
       code_challenge: 'fabricated_challenge' }); },
@@ -68,9 +74,7 @@ async function fixture(t: TestContext, tenancy = false) {
     assert.equal(request.redirect, 'manual');
     assert.equal(new URL(request.url).origin, 'https://auth.openai.com');
     calls.push(request.url);
-    if (request.url.endsWith('/usercode')) return Response.json({
-      device_auth_id: 'fabricated_device', user_code: 'DISPLAY-ONLY', interval: '2',
-    });
+    if (request.url.endsWith('/usercode')) return issuer.start();
     return request.url.endsWith('/oauth/token') ? issuer.exchange() : issuer.poll();
   };
   const requests: ConnectionRequest[] = [];
@@ -88,7 +92,7 @@ async function fixture(t: TestContext, tenancy = false) {
     }, env);
     const text = await response.text();
     assert.equal(response.status, status, method + suffix + ' ' + text);
-    assert.doesNotMatch(text, /fabricated|private-session|ciphertext|accessToken|refreshToken|synthetic_/);
+    assert.doesNotMatch(text, /accessRevision|fabricated|private-session|ciphertext|accessToken|refreshToken|synthetic_/);
     return JSON.parse(text);
   };
   const claude = (expectedRevision: string | null = null, status = 200) =>
@@ -114,7 +118,7 @@ async function fixture(t: TestContext, tenancy = false) {
       state.settings.getSetting('provider.' + vendor + '.connection') ?? '', /private-session|fabricated|DISPLAY-ONLY/);
   });
   t.after(() => storage.database.close());
-  return { state, request, claude, start, device, connect, actor, admin, member: principal(member), change,
+  return { state, storage, request, claude, start, device, connect, actor, admin, member: principal(member), change,
     read, advance, row, saveKey, calls, issuer, requests, ring, send };
 }
 
@@ -222,7 +226,7 @@ test('pending device work is paced and bound to the same session, active role an
   assert.equal(f.row('access'), undefined);
   f.actor.credentialId = 'another-session';
   await f.device('complete', a, 403);
-  await f.device('cancel', a, 403);
+  await f.device('poll', a, 403);
   f.actor.credentialId = f.admin.credentialId;
   f.change({ role: 'member' });
   await f.device('complete', a, 403);
@@ -265,32 +269,53 @@ test('a failed replacement leaves the shared sign-in available after the connect
   assert.ok(readWorkspaceConnection(f.state, 'openai', before).envelope);
 });
 
-test('a hosted state owner refuses another installation even with the same directory and key slots', async t => {
+test('installation tenancy refuses every route before RPC and every owner action before vendor or settings access', async t => {
   const f = await fixture(t, true);
-  await f.claude();
-  const current = f.read('anthropic');
-  assert.equal(current.usable, true);
+  const attempt = { attemptId: crypto.randomUUID(), revision: null };
+  for (const method of ['GET', 'PUT', 'DELETE']) {
+    await f.request('openai', method, '', method === 'GET' ? undefined : { expectedRevision: null }, 404);
+  }
+  await f.claude(null, 404);
+  await f.start(null, 404);
+  for (const action of ['poll', 'complete', 'cancel']) await f.device(action, attempt, 404);
+  assert.equal(f.requests.length, 0);
+  const { membershipId, userId, organizationId } = f.actor;
+  const actor = { membershipId, userId, organizationId, installationId: 'synthetic_installation', session: digest('session') };
+  for (const kind of ['status', 'prepare', 'connect', 'start', 'select', 'disconnect', 'poll', 'cancel', 'complete'] as const) {
+    const action = { actor, kind, vendor: 'openai', expectedRevision: null, attemptId: attempt.attemptId,
+      method: 'api_key' } as ConnectionRequest['action'];
+    assert.deepEqual(await workspaceConnection(f.state, attestConnectionAction(f.state.env, action), f.send), { error: 'forbidden' });
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
   const foreign = { ...f.state, env: { ...f.state.env, ...hosted('other_installation') } };
-  assert.equal(readWorkspaceConnection(foreign, 'anthropic', current).usable, false);
-  assert.deepEqual(await workspaceConnection(foreign, f.requests[0]!), { error: 'forbidden' });
-  assert.equal(f.read('anthropic').usable, true);
+  assert.equal(readWorkspaceConnection(foreign, 'anthropic').state, 'unavailable');
 });
 
-test('plan limit uses verified vendor time only and exact rejection cannot retire a reconnect', async t => {
+test('plan limits never persist or suppress a request, even with extreme times', async t => {
+  const f = await fixture(t);
+  await f.claude();
+  await f.connect();
+  for (const vendor of ['anthropic', 'openai'] as const) {
+    const before = f.read(vendor);
+    const key = 'provider.' + vendor + '.connection';
+    const raw = f.state.settings.getSetting(key);
+    for (const time of ['30', '99999999999', String(Date.now()), String(Number.MAX_VALUE)]) {
+      const response = new Response(null, { status: 429, headers: {
+        'retry-after': time, 'anthropic-ratelimit-unified-reset': time, 'x-codex-primary-reset-at': time,
+        'x-codex-primary-used-percent': '100',
+      } });
+      assert.equal(connectionOutcome(f.state, before, { kind: 'plan_limit', response }), false);
+      assert.deepEqual(f.read(vendor), before);
+      assert.equal(f.state.settings.getSetting(key), raw);
+    }
+  }
+});
+
+test('only exact rejection retires, never a stale report after reconnect', async t => {
   const f = await fixture(t);
   await f.claude();
   const old = f.read('anthropic');
-  const limit = (headers: HeadersInit) => connectionOutcome(f.state, old, {
-    kind: 'plan_limit', response: new Response(null, { status: 429, headers }),
-  });
-  assert.equal(limit({}), false);
-  assert.equal(limit({ 'retry-after': 'bogus' }), false);
-  assert.deepEqual(f.read('anthropic'), old);
-  assert.equal(limit({ 'retry-after': '10' }), true);
-  assert.equal(f.read('anthropic').usable, false);
-  assert.equal(f.read('anthropic').limitedUntil, Date.now() + 10_000);
-  f.advance(10_000);
-  assert.equal(f.read('anthropic').usable, true);
   await f.claude(old.revision);
   const current = f.read('anthropic');
   assert.equal(connectionOutcome(f.state, old, { kind: 'rejected' }), false);
@@ -313,6 +338,11 @@ test('renewal advances only the access revision, paces retries and ignores stale
   assert.equal(current.generation, before.generation);
   assert.equal(current.revision, before.revision);
   assert.notEqual(current.accessRevision, before.accessRevision);
+  assert.equal(record.sameConnectionGeneration(current, before), true);
+  assert.equal(record.matchesBinding(current, before), false);
+  for (const field of ['method', 'generation', 'ref', 'vendor', 'endpointPolicyId', 'installationId', 'workspaceId', 'revision']) {
+    assert.equal(record.sameConnectionGeneration(current, { ...before, [field]: 'wrong' }), false, field);
+  }
   assert.equal(f.row('refresh')!.revision, current.accessRevision);
   assert.equal(connectionOutcome(f.state, before, { kind: 'rejected' }), false);
   assert.equal(await renewWorkspaceSubscription(f.state, current, f.send), 'paced');
@@ -349,10 +379,18 @@ test('key selection pins the exact source and endpoint until another explicit ac
   assert.equal(f.read().usable, false);
   delete f.state.env.OPENAI_BASE_URL;
   f.state.env.OPENAI_API_KEY = 'fabricated_other';
-  assert.equal(f.read().usable, false);
+  assert.deepEqual(f.read(), before);
   const next = await f.request('openai', 'PUT', '', { expectedRevision: key.revision, method: 'api_key' });
   assert.notEqual(next.revision, key.revision);
   assert.equal(f.read().usable, true);
+  const environment = f.read();
+  assert.equal(environment.source, 'env');
+  f.state.settings.deleteSetting('provider.openai.apiKey');
+  f.saveKey();
+  assert.deepEqual(f.read(), environment);
+  f.state.env.OPENAI_API_KEY = 'fabricated_replacement';
+  assert.equal(f.read().usable, true);
+  assert.notEqual(f.read().generation, environment.generation);
   delete f.state.env.OPENAI_API_KEY;
   assert.equal(f.read().usable, false);
   assert.equal(f.state.settings.getSetting('provider.openai.authMethod'), 'subscription');
@@ -501,29 +539,30 @@ test('hosted keys require an active scoped encrypted revision, ignoring environm
     expectedVersion: 0, version: 1, activeFrom: Date.now(), envelope }));
   assert.equal(f.read().usable, true);
   assert.equal(f.read().ref, credentialRefId);
+  assert.equal(workspaceKeyEvidence(f.state.settings, f.state.env, { vendor: 'openai',
+    workspaceId: f.read().workspaceId, installationId: 'other_installation' }), undefined);
+  for (const field of ['credentialVersion', 'credentialActiveFrom']) {
+    const key = 'provider.openai.' + field;
+    const original = f.state.settings.getSetting(key)!;
+    for (const invalid of ['1e0', '9007199254740992']) {
+      f.state.settings.setSetting(key, invalid);
+      assert.equal(f.read().usable, false, field);
+    }
+    f.state.settings.setSetting(key, original);
+  }
+  const corrupt = (value: string) => f.state.db.run(
+    "UPDATE app_encrypted_credential_revisions SET ciphertext = ? WHERE credential_key = 'model_provider.openai'", value);
+  corrupt('a'.repeat(32768));
+  assert.equal(f.read().usable, true);
+  corrupt('a'.repeat(32769));
+  assert.equal(f.read().usable, false);
+  corrupt(envelope.ciphertext);
+  f.state.db.run("UPDATE app_encrypted_credential_revisions SET key_id = 'unknown' WHERE credential_key = 'model_provider.openai'");
+  assert.equal(f.read().usable, false);
+  f.state.db.run("UPDATE app_encrypted_credential_revisions SET key_id = ? WHERE credential_key = 'model_provider.openai'", envelope.keyId);
+  assert.equal(f.read().usable, true);
   f.state.settings.setSetting('provider.openai.credentialActive', 'false');
   assert.equal(f.read().usable, false);
-});
-
-test('plan metadata defers the exhausted window through renewal, without affecting the other provider', async t => {
-  const f = await fixture(t);
-  await f.connect();
-  await f.claude();
-  const current = f.read();
-  const until = Math.ceil(Date.now() / 1000) + 30;
-  const limit = (percent: string) => connectionOutcome(f.state, current, {
-    kind: 'plan_limit', response: new Response(null, { status: 429,
-      headers: { 'x-codex-primary-reset-at': String(until), 'x-codex-primary-used-percent': percent } }),
-  });
-  assert.equal(limit('invalid'), false);
-  assert.equal(limit('55'), false);
-  assert.equal(limit('100'), true);
-  assert.equal(await renewWorkspaceSubscription(f.state, current, f.send), 'renewed');
-  assert.equal(f.read().limitedUntil, until * 1000);
-  assert.equal(f.read().usable, false);
-  assert.equal(f.read('anthropic').usable, true);
-  f.advance(until * 1000 - Date.now());
-  assert.equal(f.read().usable, true);
 });
 
 test('reconnecting the same saved key creates fresh authority without changing its stored revision', async t => {
@@ -538,4 +577,298 @@ test('reconnecting the same saved key creates fresh authority without changing i
   assert.notEqual(f.read().generation, first.generation);
   assert.equal(f.read().accessRevision, first.accessRevision);
   assert.equal(readWorkspaceConnection(f.state, 'openai', first).usable, false);
+});
+
+test('pending, cancelled and failed sign-ins never persist a compatibility selection', async t => {
+  const f = await fixture(t);
+  const raw = () => f.state.settings.getSetting('provider.openai.connection');
+  const a = await f.start();
+  f.saveKey();
+  assert.equal(f.read().usable, true);
+  assert.equal(JSON.parse(raw()!).key, undefined);
+  assert.equal(JSON.parse(raw()!).method, null);
+  await f.device('cancel', a);
+  assert.equal(raw(), undefined);
+  const b = await f.start();
+  assert.equal(JSON.parse(raw()!).key, undefined);
+  assert.equal(JSON.parse(raw()!).method, null);
+  f.state.settings.setSetting('provider.openai.apiKey', 'fabricated_rotated');
+  assert.equal(f.read().usable, true);
+  f.advance();
+  f.issuer.exchange = async () => Response.json({}, { status: 400 });
+  await f.device('poll', b, 502);
+  assert.equal(raw(), undefined);
+  assert.equal(f.read().usable, true);
+});
+
+test('selected saved keys follow ordinary same-reference rotation, never substitute a new source or reference', async t => {
+  const f = await fixture(t);
+  const save = (version: number, ref = 'synthetic_reference') => {
+    const values = { credentialRefId: ref, credentialVersion: String(version), credentialActive: 'true',
+      credentialActiveFrom: '0', apiKey: 'fabricated_' + version };
+    for (const [suffix, value] of Object.entries(values)) f.state.settings.setSetting('provider.openai.' + suffix, value);
+  };
+  save(1);
+  await f.request('openai', 'PUT', '', { method: 'api_key', expectedRevision: null });
+  const before = f.read();
+  assert.deepEqual(Object.keys(JSON.parse(f.state.settings.getSetting('provider.openai.connection')!).key).sort(),
+    ['endpointPolicyId', 'ref', 'source']);
+  save(2);
+  assert.equal(f.read().usable, true);
+  assert.equal(f.read().revision, before.revision);
+  assert.notEqual(f.read().generation, before.generation);
+  assert.equal(readWorkspaceConnection(f.state, 'openai', before).usable, false);
+  f.state.env.OPENAI_API_KEY = 'fabricated_env';
+  assert.equal(f.read().source, 'stored');
+  assert.equal(f.read().usable, true);
+  f.state.settings.deleteSetting('provider.openai.apiKey');
+  assert.equal(f.read().usable, false);
+  save(3, 'different_reference');
+  assert.equal(f.read().usable, false);
+});
+
+test('key access revision depends on a state secret and never appears in Admin status', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  const before = f.read();
+  assert.ok(before.accessRevision);
+  assert.notEqual(before.accessRevision, digest(before.installationId, before.workspaceId, 'openai', before.ref, 'legacy', 'fabricated_key'));
+  assert.ok(!JSON.stringify(await f.request('openai', 'GET')).includes(before.accessRevision));
+  const other = generateCredentialKeyring('fixture');
+  f.state.env[workerCredentialKeySlot(other.currentKeyId)] = other.keys[other.currentKeyId];
+  assert.notEqual(f.read().accessRevision, before.accessRevision);
+});
+
+test('a raw root or access-only signature cannot attest a browser action', async t => {
+  const f = await fixture(t);
+  await f.request('openai', 'GET');
+  const proof = f.requests[0]!;
+  for (const ring of [f.ring, workspaceRing(f.ring, 'access')]) {
+    const signature = createHmac('sha256', Buffer.from(ring.keys[ring.currentKeyId]!, 'base64url'))
+      .update(JSON.stringify(['workspace-connection-request-v1', proof.authenticatedAt, proof.action])).digest('hex');
+    assert.deepEqual(await workspaceConnection(f.state, { ...proof, proof: signature }), { error: 'forbidden' });
+  }
+});
+
+test('corrupt settings and orphaned seals support digest-fenced repair, including stale repair races', async t => {
+  const f = await fixture(t);
+  await f.claude();
+  const old = f.read('anthropic');
+  const key = 'provider.anthropic.connection';
+  for (const value of ['{', '{}', undefined]) {
+    if (value === undefined) f.state.settings.deleteSetting(key);
+    else f.state.settings.setSetting(key, value);
+    const broken = await f.request('anthropic', 'GET');
+    assert.equal(broken.state, 'needs_reconnect');
+    assert.match(broken.revision, /^[a-f0-9]{64}$/);
+    assert.equal(f.read('anthropic').usable, false);
+    assert.equal(connectionOutcome(f.state, old, { kind: 'rejected' }), false);
+    f.state.settings.setSetting(key, 'changed');
+    await f.claude(broken.revision, 409);
+    await f.request('anthropic', 'DELETE', '', { expectedRevision: broken.revision }, 409);
+    if (value === undefined) f.state.settings.deleteSetting(key);
+    else f.state.settings.setSetting(key, value);
+    await f.claude(broken.revision);
+    assert.equal(f.read('anthropic').usable, true);
+    assert.notEqual(f.read('anthropic').generation, old.generation);
+  }
+  f.state.settings.deleteSetting(key);
+  const orphan = await f.request('anthropic', 'GET');
+  f.state.db.run("UPDATE app_encrypted_credential_revisions SET revision = 'broken!' WHERE credential_key = 'workspace_subscription.anthropic.access'");
+  await f.request('anthropic', 'DELETE', '', { expectedRevision: orphan.revision }, 409);
+  const repaired = await f.request('anthropic', 'DELETE', '', { expectedRevision: f.read('anthropic').revision });
+  assert.equal(repaired.state, 'disconnected');
+  assert.equal(f.row('access', 'anthropic'), undefined);
+});
+
+test('changed installation scope allows fresh device sign-in or disconnect, without inheriting a saved key', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  f.saveKey();
+  const changeScope = (letter: string) => f.state.settings.setSetting('slack.gateway.deploymentIdentity.v1',
+    JSON.stringify({ version: 1, deploymentId: 'deployment_' + letter.repeat(32) }));
+  await f.start(f.read().revision);
+  changeScope('a');
+  const broken = await f.request('openai', 'GET');
+  assert.equal(broken.state, 'needs_reconnect');
+  const a = await f.start(broken.revision);
+  assert.equal(f.row('access'), undefined);
+  assert.equal(f.row('refresh'), undefined);
+  await f.device('cancel', a);
+  assert.equal(f.read().usable, false);
+  changeScope('b');
+  await f.connect(f.read().revision);
+  assert.equal(f.read().method, 'subscription');
+  assert.equal(f.read().usable, true);
+  changeScope('c');
+  const result = await f.request('openai', 'DELETE', '', { expectedRevision: f.read().revision });
+  assert.equal(result.state, 'disconnected');
+  for (const part of ['access', 'refresh', 'pending']) assert.equal(f.row(part), undefined);
+});
+
+test('full and portable exports exclude both controls, active seals and staged device credentials', async t => {
+  const f = await fixture(t);
+  await f.claude();
+  await f.connect();
+  const a = await f.start(f.read().revision);
+  f.advance();
+  assert.equal((await f.device('poll', a)).ready, true);
+  const host = objectHostFunctions({ env: hosted('synthetic_installation'), storage: f.storage });
+  for (const mode of ['portable', 'full'] as const) {
+    let cursor: string | null = null;
+    let lines = '';
+    do {
+      const page = await host.chickpeaHostExportPage({ installationId: 'synthetic_installation', mode, cursor, maxBytes: 4096 });
+      lines += page.lines;
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.ok(lines.length);
+    assert.doesNotMatch(lines, /workspace_subscription\.|provider\.(anthropic|openai)\.connection/);
+    for (const row of [f.row('access', 'anthropic'), f.row('access'), f.row('refresh'), f.row('pending')]) {
+      assert.ok(!lines.includes(row!.envelope.ciphertext));
+    }
+  }
+});
+
+test('switching to a key during refresh preserves rotation and retirement leaves the key selected', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  f.saveKey();
+  const old = f.read();
+  const switchKey = () => f.request('openai', 'PUT', '', { method: 'api_key', expectedRevision: f.read().revision });
+  assert.equal(await renewWorkspaceSubscription(f.state, old, async () => {
+    await switchKey();
+    return Response.json({ ...tokens(), refresh_token: 'fabricated_rotated' });
+  }), 'renewed');
+  assert.equal(f.read().method, 'api_key');
+  const next = f.row('refresh')!;
+  const fields = await decryptSlackSecretEnvelope(workspaceRing(f.ring, 'refresh'),
+    workspaceSealContext(old, 'refresh', next.contextId, next.revision), next.envelope);
+  assert.equal(fields.refreshToken, 'fabricated_rotated');
+  await f.request('openai', 'PUT', '', { method: 'subscription', expectedRevision: f.read().revision });
+  assert.equal(f.read().generation, old.generation);
+  assert.equal(f.read().accessRevision, next.revision);
+  assert.notEqual(f.read().accessRevision, old.accessRevision);
+  f.advance(60_000);
+  assert.equal(await renewWorkspaceSubscription(f.state, f.read(), async () => {
+    await switchKey();
+    return Response.json({ error: 'invalid_grant' }, { status: 400 });
+  }), 'retired');
+  assert.equal(f.read().method, 'api_key');
+  assert.equal(f.read().usable, true);
+  assert.equal(f.row('access'), undefined);
+});
+
+test('read, status and late poll each erase expired staged credentials', async t => {
+  const f = await fixture(t);
+  for (const action of ['read', 'status', 'poll', 'unavailable_selection']) {
+    const a = await f.start();
+    f.advance();
+    assert.equal((await f.device('poll', a)).ready, true);
+    assert.ok(f.row('pending'));
+    f.advance(900_000);
+    if (action === 'read') f.read();
+    if (action === 'status') assert.equal((await f.request('openai', 'GET')).pending, false);
+    if (action === 'poll') await f.device('poll', a, 410);
+    if (action === 'unavailable_selection') {
+      await f.request('openai', 'PUT', '', { method: 'subscription', expectedRevision: null }, 409);
+    }
+    assert.equal(f.row('pending'), undefined);
+    assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
+  }
+});
+
+test('rejection preserves pending replacement and an expired challenge requires renewal', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const old = f.read();
+  const a = await f.start(old.revision);
+  const pending = f.row('pending');
+  assert.equal(connectionOutcome(f.state, old, { kind: 'rejected' }), true);
+  assert.deepEqual(f.row('pending'), pending);
+  assert.equal(f.read().state, 'retired');
+  f.advance();
+  await f.device('poll', a);
+  await f.device('complete', a);
+  const next = f.read();
+  f.advance(600_000);
+  assert.equal(connectionOutcome(f.state, next, { kind: 'rejected' }), false);
+  assert.equal(await renewWorkspaceSubscription(f.state, next, f.send), 'renewed');
+});
+
+test('another administrator can discover and cancel the current attempt but cannot poll or complete it', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const current = f.read();
+  const a = await f.start(current.revision);
+  Object.assign(f.actor, f.admin);
+  const status = await f.request('openai', 'GET');
+  assert.equal(status.attemptId, a.attemptId);
+  await f.device('poll', status, 403);
+  await f.device('complete', status, 403);
+  await f.device('cancel', { ...status, revision: null }, 409);
+  await f.device('cancel', { ...status, attemptId: crypto.randomUUID() }, 409);
+  await f.device('cancel', status);
+  assert.equal(f.row('pending'), undefined);
+  assert.deepEqual(f.read(), current);
+});
+
+test('old explicit key controls still read through ordinary rotation without rewriting the control', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  const before = f.read();
+  const raw = JSON.stringify({ version: 1, vendor: 'openai', installationId: before.installationId,
+    workspaceId: before.workspaceId, revision: crypto.randomUUID(), method: 'api_key',
+    key: { source: before.source, ref: before.ref, generation: before.generation,
+      revision: before.accessRevision, endpointPolicyId: before.endpointPolicyId } });
+  f.state.settings.setSetting('provider.openai.connection', raw);
+  f.state.settings.setSetting('provider.openai.apiKey', 'fabricated_replacement');
+  assert.equal(f.read().usable, true);
+  assert.equal(f.state.settings.getSetting('provider.openai.connection'), raw);
+});
+
+test('a compatible key cannot stand in for a missing subscription on explicit selection', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  await f.request('openai', 'PUT', '', { method: 'subscription', expectedRevision: null }, 409);
+  assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
+  assert.equal(f.read().method, 'api_key');
+});
+
+test('a saved-key generation change fences completion without preventing administrator cancellation', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  const key = await f.request('openai', 'PUT', '', { expectedRevision: null, method: 'api_key' });
+  const attempt = await f.start(key.revision);
+  f.advance();
+  await f.device('poll', attempt);
+  f.state.settings.setSetting('provider.openai.apiKey', 'fabricated_change');
+  await f.device('complete', attempt, 409);
+  assert.equal(f.read().usable, true);
+  await f.device('cancel', attempt);
+  assert.equal(f.read().method, 'api_key');
+});
+
+test('an incomplete control cannot restore compatibility key selection', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  const scope = record.workspaceScope(f.state, 'openai');
+  f.state.settings.setSetting('provider.openai.connection', JSON.stringify({ version: 2, ...scope, method: null, revision: null }));
+  assert.equal(f.read().state, 'needs_reconnect');
+  assert.equal(f.read().usable, false);
+});
+
+test('an administrator can cancel while the starting browser is still waiting for a device code', async t => {
+  const f = await fixture(t);
+  const start = f.issuer.start;
+  f.issuer.start = async () => {
+    Object.assign(f.actor, f.admin);
+    const status = await f.request('openai', 'GET');
+    assert.ok(status.attemptId);
+    await f.device('cancel', status);
+    return start();
+  };
+  await f.start(null, 409);
+  assert.equal(f.row('pending'), undefined);
+  assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
 });

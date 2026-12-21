@@ -2184,7 +2184,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // surfaces are not found, before any store read. So are the website-login
   // routes the host's browser does not serve now (hostedWebsiteLoginRoute).
   app.use('*', async (c, next) => {
-    if (isEngineConnection(canonicalRoutePath(c.req.path))) {
+    const path = canonicalRoutePath(c.req.path);
+    if (isEngineConnection(path) || /^\/admin\/api\/providers\/[^/]+\/connection(?:\/|$)/.test(path)) {
       c.header('Cache-Control', 'no-store');
       if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation') return c.json({ error: 'not_found' }, 404);
     }

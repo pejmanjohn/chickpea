@@ -3,7 +3,7 @@ import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope } from '../slack
 import { refreshCodex } from './codex-protocol.ts';
 import { digest } from './codex-record.ts';
 import {
-  connectionView, loadConnection, matchesBinding, putPart, retireSubscription, saveConnection, sealProof, subscriptionPair,
+  connectionView, loadConnection, matchesBinding, putPart, retireSubscription, sameScope, saveConnection, sealProof, subscriptionPair,
   workspaceRing, workspaceScope, workspaceSealContext, type ConnectionBinding, type ConnectionStore,
 } from './workspace-connection-record.ts';
 
@@ -15,15 +15,19 @@ type Outcome = 'renewed' | 'retired' | 'stale' | 'paced' | 'transient' | 'lost' 
 export async function renewWorkspaceSubscription(store: ConnectionStore, expected: ConnectionBinding,
   send: typeof fetch = fetch): Promise<Outcome> {
   if (expected.vendor !== 'openai' || expected.method !== 'subscription') return 'stale';
-  const live = () => {
+  const live = (electing: boolean) => {
     const c = loadConnection(store, workspaceScope(store, 'openai'));
     const active = c.subscription;
-    if (!active || !matchesBinding(connectionView(store, c), expected)) return;
+    if (!active || !sameScope(c, expected) || active.generation !== expected.generation ||
+        active.revision !== expected.accessRevision) return;
+    // Election requires selected authority. Once elected, finish rotating
+    // this exact pair even if it has since become the inactive candidate.
+    if (electing && !matchesBinding(connectionView(store, c), expected)) return;
     const refresh = subscriptionPair(store, c)?.refresh;
     if (refresh) return { c, active, refresh };
   };
   const winner = store.db.transaction(() => {
-    const record = live();
+    const record = live(true);
     if (!record) return 'stale';
     const { c, active, refresh } = record;
     const { generation, revision, lease, lastAttempt, expiresAt } = active;
@@ -45,8 +49,9 @@ export async function renewWorkspaceSubscription(store: ConnectionStore, expecte
   const { operation, expiresAt, refresh } = winner;
   const { generation, revision, deadline } = operation;
   const owned = () => {
-    const record = live();
+    const record = live(false);
     if (record?.active.lease?.id === operation.id && record.active.lease.deadline === deadline &&
+        record.active.lease.generation === generation && record.active.lease.revision === revision &&
         digest(record.refresh.envelope) === digest(refresh.envelope)) return record;
   };
   const attempt = async () => {

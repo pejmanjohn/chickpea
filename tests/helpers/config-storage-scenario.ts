@@ -1461,7 +1461,7 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
   if (stores.workspaceConnections) {
     for (const vendor of ['anthropic', 'openai']) {
       settings.setSetting('provider.' + vendor + '.connection', JSON.stringify({
-        version: 1, installationId: 'synthetic_installation', workspaceId: 'synthetic_workspace', vendor,
+        version: 2, installationId: 'synthetic_installation', workspaceId: 'synthetic_workspace', vendor,
         revision: 'ebf8d654-d49f-4116-b289-036cc2f1ff25', method: 'subscription',
         subscription: {
           generation: '73398570-352a-42e5-bbf6-9d155254b28e', revision: '6098f317-f2d2-4abb-9964-19b471ea391d',

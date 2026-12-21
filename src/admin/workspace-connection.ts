@@ -4,7 +4,7 @@ import { permissionForRole } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { digest, uuid } from '../config/codex-record.ts';
 import { validClaudeToken } from '../config/engine-credential.ts';
-import { requireInstallationScope } from '../config/installation-scope.ts';
+import { deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { SettingsStoreLogic } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -32,10 +32,12 @@ async function execute(env: PlatformEnv, action: ConnectionAction): Promise<Conn
 }
 
 const id = v.pipe(v.string(), v.regex(uuid));
-const expected = { expectedRevision: v.nullable(id) };
+const repair = v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/));
+const expected = { expectedRevision: v.nullable(v.union([id, repair])) };
 const codes = { conflict: 409, unavailable: 503, forbidden: 403, authorization_expired: 410, authorization_failed: 502 } as const;
 export async function providerConnection(c: Context, principal: AuthPrincipal | undefined) {
   c.header('Cache-Control', 'no-store');
+  if (deploymentServesManyInstallations(c.env)) return c.json({ error: 'not_found' }, 404);
   if (!principal?.credentialId || principal.machine !== false || principal.authenticatorKind !== 'better_auth' ||
       !permissionForRole(principal.role).has('admin.configure') || c.req.raw.headers.has('authorization')) {
     return c.json({ error: 'forbidden' }, 403);
