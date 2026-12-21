@@ -2186,11 +2186,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const path = canonicalRoutePath(c.req.path);
     if (/^\/admin\/api\/providers\/[^/]+\/connection(?:\/|$)/.test(path)) {
       c.header('Cache-Control', 'no-store');
-      if (deploymentServesManyInstallations(c.env)) {
+      const env = c.env as PlatformEnv | undefined;
+      if (deploymentServesManyInstallations(env)) {
         const connection = '/admin/api/providers/anthropic/connection';
         const allowed = path === connection && ['GET', 'PUT', 'DELETE'].includes(c.req.method) ||
           path === connection + '/subscription' && c.req.method === 'PUT';
-        if (!allowed || !await workspaceSubscriptionEnabled(c.env, 'anthropic')) return c.json({ error: 'not_found' }, 404);
+        if (!allowed || !await workspaceSubscriptionEnabled(env, 'anthropic')) return c.json({ error: 'not_found' }, 404);
       }
     }
     if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation' &&

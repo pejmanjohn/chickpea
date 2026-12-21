@@ -374,6 +374,21 @@ test('a disabled switch hides the routes at 30 seconds and blocks a signed owner
   assert.deepEqual(await workspaceConnection(f.state, fresh), { error: 'forbidden' });
 });
 
+test('Admin checks enrollment again after browser authentication before calling the owner', async t => {
+  const f = await fixture(t, true);
+  let now = 0;
+  resetInstallationAdmissionForTests({ now: () => now });
+  configureWorkspaceSubscriptionEnrollment(async () => !now);
+  t.after(() => resetInstallationAdmissionForTests());
+  f.authenticate.mock.mockImplementation(async () => {
+    now = 30_000;
+    return { ...f.actor };
+  });
+  await f.request('anthropic', 'GET', '', undefined, 404);
+  assert.equal(f.authenticate.mock.callCount(), 1);
+  assert.equal(f.requests.length, 0);
+});
+
 for (const step of ['prepare', 'intake seal', 'funding', 'intake open', 'access seal']) {
   test('a switch expiring during ' + step + ' prevents the next hosted step', async t => {
     const f = await fixture(t, true);
@@ -488,8 +503,10 @@ test('unknown or missing hosted key versions and foreign intake scope refuse bef
   const submit = (edit: object) => workspaceConnection(f.state, attestConnectionAction(f.state.env,
     { ...action, expectedRevision: stored.revision, ...edit }));
   assert.equal(stored.subscription.keyVersion, 1);
+  for (const edit of [{ version: 99 }, { keyId: 'unknown' }]) {
+    assert.deepEqual(await submit({ envelope: { ...action.envelope, ...edit } }), { error: 'conflict' });
+  }
   for (const keyVersion of [undefined, 99]) {
-    assert.deepEqual(await submit({ keyVersion }), { error: 'conflict' });
     stored.subscription.keyVersion = keyVersion;
     f.state.settings.setSetting(key, JSON.stringify(stored));
     assert.equal(f.read('anthropic').usable, false);
@@ -1537,5 +1554,8 @@ test('each hosted purpose derives distinct keys from the verified installation a
     assert.throws(() => workspaceKey(root, purpose, { CHICKPEA_TENANCY: 'installation' }), /installation/i);
   }
   assert.equal(keys.size, 12);
+  // Web Crypto HKDF-SHA256 vector for the v1 domain and ["one","access"].
+  assert.equal(workspaceKey(root, 'access', hosted('one')).toString('hex'),
+    'd290050e1316e6d1ca32ecd3ce238c26bebf03d2d4779eb757142063e0ba34a4');
   assert.deepEqual(workspaceKey(root, 'key-revision', hosted('one')), workspaceKey(root, 'key-revision', {}));
 });

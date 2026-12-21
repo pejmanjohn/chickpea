@@ -4,7 +4,6 @@ import { permissionForRole } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { digest, uuid } from '../config/codex-record.ts';
 import { workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
-import { HOSTED_KEY_VERSION } from '../config/workspace-credential-keys.ts';
 import { validClaudeToken } from '../config/engine-credential.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -95,8 +94,7 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
       const envelope = await encryptSlackSecretEnvelope(workspaceRing(loadCredentialKeyring(env), 'pending', env),
         intakeContext(scope, actor.session, expectedRevision, revision), { token });
       if (hosted && !await enabled()) return unavailableRoute();
-      return respond(await run({ vendor, actor, kind: 'connect', expectedRevision, scope, revision, envelope,
-        ...(hosted && { keyVersion: HOSTED_KEY_VERSION }) }));
+      return respond(await run({ vendor, actor, kind: 'connect', expectedRevision, scope, revision, envelope }));
     }
     if (method === 'PUT') {
       const parsed = v.safeParse(v.strictObject({ ...expected, method: v.picklist(['api_key', 'subscription']) }), body);

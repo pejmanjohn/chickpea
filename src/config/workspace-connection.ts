@@ -24,7 +24,7 @@ export type ConnectionAction = { actor: Actor; vendor: Vendor } & (
   | { kind: 'status' }
   | ({ expectedRevision: string | null } & (
     | { kind: 'prepare' | 'disconnect' | 'start' }
-    | { kind: 'connect'; keyVersion?: typeof HOSTED_KEY_VERSION; scope: ConnectionScope; revision: string; envelope: SlackSecretEnvelope }
+    | { kind: 'connect'; scope: ConnectionScope; revision: string; envelope: SlackSecretEnvelope }
     | { kind: 'select'; method: 'api_key' | 'subscription' }
     | { kind: 'poll' | 'cancel' | 'complete'; attemptId: string }
   ))
@@ -197,8 +197,10 @@ Promise<ConnectionResult> {
     if (vendor === 'anthropic') {
       if (kind === 'prepare') return transaction(() => ({ scope }));
       if (kind !== 'connect' || !sameScope(scope, request.scope) || !uuid.test(request.revision) ||
-          request.keyVersion !== (hosted ? HOSTED_KEY_VERSION : undefined) ||
           !validSeal(request.envelope)) throw new Refused('conflict');
+      // The assertion key and pending key share the hosted derivation version.
+      // No incoming field may choose another version or an unknown slot.
+      if (hosted && !Object.hasOwn(pendingRing.keys, request.envelope.keyId)) throw new Refused('conflict');
       // Check the live scope, control version and revision before opening intake,
       // then compare them again at commit after both asynchronous operations.
       if (hosted) transaction(() => undefined);
