@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FlueError, type AgentInstanceHandle } from '@flue/runtime';
+import { FlueError, SubmissionConflictError, type AgentInstanceHandle } from '@flue/runtime';
 
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { parseRoutineExecutionInitialData } from '../src/agents/routine-execution-data.ts';
@@ -30,7 +30,11 @@ function fixture(route = key, choices: RuntimePlanV2['toolSelections'] = implici
   const agent = { id: 'agent_support', kind: 'user' as const, revision: 1, name: 'Support', instructions: 'Answer.',
     enabled: true, skills: [], mcpServers: [], apiConnections: [], repositories: [] };
   const assignment = { workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: agent.id, agent,
-    model: 'openai/gpt-5.5', modelRoute: route };
+    model: 'openai/gpt-5.5', modelRoute: route,
+    ...(route.payer === 'platform-credit' ? { modelCredential: {
+      credentialRefId: 'platform:openai', providerId: 'openai', version: 1, sourceKind: 'platform' as const,
+      label: 'Chickpea', scopeLabel: null, unknownRotation: false,
+    } } : {}) };
   const native = route.harness !== 'standard';
   const plan = compileRuntimePlanV2({
     turn, assignment, instructions: agent.instructions, memoryEpoch: 1,
@@ -70,10 +74,14 @@ for (const [peers, oldOwner, oldAgent] of [
       store.enqueueInTransaction(job);
       const { runtimePlan, instanceId } = await rows.freezeRuntimePlan(job.id, plan);
       assert.equal(runtimePlan.modelRoute?.payer, oldOwner ? undefined : plan.modelRoute!.payer);
+      let stageCalls = 0;
       const stage = async (json: string) => {
+        stageCalls++;
         if (oldAgent) releasedPlan(JSON.parse(json).runtimePlan);
         const staged = writeStagedTurnInput(sql, json, Date.now());
         events.push('stage');
+        assert.deepEqual(staged.runtimePlan.modelCredential, plan.modelCredential);
+        assert.equal(staged.runtimePlan.modelCredential?.fundingSource, kind === 'credit' ? 'platform' : undefined);
         assert.equal(staged.runtimePlan.modelRoute?.payer, oldOwner || oldAgent ? undefined : plan.modelRoute!.payer);
         assert.equal(staged.runtimePlan.toolSelections?.openai, oldOwner || oldAgent ? undefined : 'implicit');
       };
@@ -110,6 +118,7 @@ for (const [peers, oldOwner, oldAgent] of [
       assert.equal((await run()).text, 'Answered.');
       assert.equal((await run()).text, 'Answered.', 'settlement replay');
       assert.deepEqual(events, ['freeze', 'stage', 'dispatch', 'receipt', 'settle']);
+      assert.equal(stageCalls, oldAgent && !oldOwner ? 2 : 1);
     });
   }
 
@@ -171,4 +180,50 @@ test('a denied, committed or subscription choice cannot be projected onto the re
 test('deleting route fields without recompiling cannot pass the released revision check', () => {
   const { modelRoute, toolSelections, ...stripped } = fixture().plan;
   assert.throws(() => parseRuntimePlanV2(stripped), /harnessRevision/);
+});
+
+test('a lost receipt across Agent replacement adopts only the identical earlier creation request', async () => {
+  const { job, plan } = fixture(key, implicit, true);
+  const instanceId = deriveRuntimePlanInstanceId(plan);
+  const state: SlackFlueDispatchState = {
+    prepare: async () => ({
+      schemaVersion: 1, agentName: 'chickpea-slack-v2', instanceId, idempotencyKey: job.id, uid: null,
+      message: { kind: 'user', body: job.turn.text }, initialData: plan,
+    }),
+    recordReceipt: async receipt => receipt,
+    recordSettlement: async settlement => settlement,
+    reconcileExistingInstance: async () => assert.fail(),
+    markRecoveryRequired: async () => assert.fail(),
+  };
+  let accepted: unknown;
+  let current = false;
+  const handle: AgentInstanceHandle = {
+    id: instanceId,
+    async dispatch(request) {
+      assert.ok(typeof request !== 'string');
+      if (!accepted) {
+        releasedPlan(request.initialData);
+        accepted = structuredClone(request);
+        throw new Error('receipt lost');
+      }
+      if (request.initialData && 'modelRoute' in (request.initialData as object)) {
+        throw new SubmissionConflictError({ submissionId: 'submission' });
+      }
+      assert.deepEqual(request, accepted);
+      return { uid: 'existing', submissionId: 'submission', acceptedAt: new Date().toISOString(), deduplicated: true };
+    },
+    async read() { return { uid: 'existing', submissionId: 'submission', text: 'Answered.', data: {} }; },
+    async abort() {},
+  };
+  const run = () => promptSlackThreadAgent({
+    turnId: job.id, message: job.turn.text, requestedModel: plan.model, conversationKey: plan.conversation.continuityKey,
+    state, runtimePlan: plan, handle,
+    async stageTurnInput(input) { if (!current) releasedPlan(input.runtimePlan); },
+  });
+  await assert.rejects(run, error => error instanceof AgentPromptFailure && error.retryable);
+  assert.ok(accepted);
+  assert.deepEqual(state.dispatchEnvelope?.initialData, plan);
+  current = true;
+  assert.equal((await run()).text, 'Answered.');
+  assert.equal(state.dispatchReceipt?.deduplicated, true);
 });
