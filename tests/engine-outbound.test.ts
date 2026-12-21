@@ -1,4 +1,4 @@
-import { workspaceSource, scopeOf, transport } from './fixtures/workspace-source.ts';
+import { workspaceSource, sealSource, scopeOf, transport } from './fixtures/workspace-source.ts';
 const TOKEN = 'synthetic-workspace-credential-only';
 const claudeSource = await workspaceSource('anthropic', undefined, TOKEN);
 const scope = scopeOf(claudeSource);
@@ -578,6 +578,37 @@ test('the scope of every cache_control is deleted, as the flag that allows it is
   assert.deepEqual(JSON.parse(forwarded[0]!.body), body({}));
   assert.equal((await send(h0Request({ body: JSON.stringify(body({ scope: 'https://discarded.invalid' })) }))).response.status, 200);
   assert.deepEqual(JSON.parse(forwarded[1]!.body), body({}));
+});
+
+test('a later permit ignores a reseal hint even if the object offers one', async t => {
+  const { env, denied, forwarded, tokenReads } = setup(t);
+  let attempts = 0;
+  env.ENGINE.get = () => ({ async engineEgress(call) {
+    if (call.op === 'check') return { allow: true, seq: SEQ, ...scope };
+    attempts++;
+    return { allow: false, resealed: { v: 1, seal: '0'.repeat(64) } };
+  } });
+  await denied(h0Request());
+  assert.deepEqual([attempts, tokenReads(), forwarded.length], [1, 0, 0]);
+});
+
+test('a resealed spend cannot substitute another envelope of the same access revision', async t => {
+  const { env, denied, forwarded, tokenReads } = setup(t);
+  const renewed = await sealSource(claudeSource, TOKEN);
+  const next = scopeOf(renewed);
+  assert.equal(next.bindingDigest, scope.bindingDigest);
+  assert.notEqual(next.seal, scope.seal);
+  const seals: string[] = [];
+  env.ENGINE.get = () => ({ async engineEgress(call) {
+    if (call.op === 'check') return { allow: true, seq: 1, ...scope };
+    if (call.op !== 'spend') return { allow: false };
+    seals.push(call.seal);
+    if (seals.length === 1) return { allow: false, resealed: { v: 1, seal: next.seal } };
+    return { allow: true, seq: 1, ...next, source: claudeSource };
+  } });
+  await denied(h0Request());
+  assert.deepEqual(seals, [scope.seal, next.seal]);
+  assert.deepEqual([tokenReads(), forwarded.length], [0, 0]);
 });
 
 test('without a permit, or with a placeholder that is not the grant\'s, the request gets the denial and nothing goes upstream', async (t) => {

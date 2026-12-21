@@ -3,10 +3,61 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { EngineLinkCall, EngineLinkRefusal, EngineReport } from '../src/sandbox/native/engine-contract.ts';
-import { ENGINE_GRANT_MAX_MS } from '../src/sandbox/native/engine-grant.ts';
-import { setup, jobFor, turn, startCommand, type Job } from './fixtures/engine-container.ts';
+import { authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant } from '../src/sandbox/native/engine-grant.ts';
+import { scopeOf } from './fixtures/workspace-source.ts';
+import { setup, jobFor, scopedCall, turn, startCommand, type Job } from './fixtures/engine-container.ts';
 
 const usage = { input: 40, output: 1, cacheRead: 0, cacheWrite: 0 };
+
+function firstPermit() {
+  const now = Date.now();
+  const job = jobFor(now + 60_000);
+  const claim = scopedCall({ op: 'claim', turn, request: { job, command: startCommand },
+    attachBy: now + 10_000, consumer: randomUUID() }, now);
+  assert.ok(claim.op === 'claim' && claim.source);
+  const grant = launchGrant(claim, 'fixture', job.expiresAt);
+  assert.ok(typeof grant !== 'string');
+  grant.permittedSeq = 1;
+  const spend = { op: 'spend' as const, placeholder: grant.placeholder, model: turn.apiModel,
+    seq: 1, ...scopeOf(claim.source), seal: '0'.repeat(64) };
+  return { grant, spend, now };
+}
+
+for (const missing of ['consumer', 'attachBy'] as const) test('a stale seal gives no hint without ' + missing, () => {
+  const { grant, spend, now } = firstPermit();
+  delete grant[missing];
+  assert.deepEqual(authorizeEgress(grant, spend, now), { allow: false });
+});
+
+test('a stale seal gives no hint for an outstanding second permit', () => {
+  const { grant, spend, now } = firstPermit();
+  grant.spent = grant.spentSeq = 1;
+  grant.permittedSeq = 2;
+  assert.deepEqual(authorizeEgress(grant, { ...spend, seq: 2 }, now), { allow: false });
+});
+
+test('the source window ends at 15 seconds even when the grant outlives it', () => {
+  const { grant, spend, now } = firstPermit();
+  assert.ok(grant.expiresAt > now + 15_000);
+  const before = structuredClone(grant);
+  assert.deepEqual(authorizeEgress(grant, spend, now + 14_999),
+    { allow: false, resealed: { v: 1, seal: grant.seal } });
+  assert.deepEqual(authorizeEgress(grant, spend, now + 15_000), { allow: false });
+  const current = { ...spend, seal: grant.seal };
+  assert.deepEqual(authorizeEgress(grant, current, now + 15_000), { allow: false });
+  assert.deepEqual(grant, before);
+  assert.ok(authorizeEgress(grant, current, now + 14_999).allow);
+});
+
+test('a usage report must carry the seal that spent the permit', () => {
+  const { grant, spend, now } = firstPermit();
+  assert.ok(authorizeEgress(grant, { ...spend, seal: grant.seal }, now).allow);
+  const report = { op: 'report' as const, placeholder: grant.placeholder, ...scopeOf(grant.source!),
+    report: { seq: 1, responseId: 'msg', state: 'final' as const, usage } };
+  assert.deepEqual(authorizeEgress(grant, { ...report, seal: spend.seal }, now), { allow: false });
+  assert.equal(grant.report, undefined);
+  assert.ok(authorizeEgress(grant, report, now).allow);
+});
 
 test('a caller expiry shorter than the clamp is kept', async (t) => {
   const { egress, started, clock } = setup(t);
