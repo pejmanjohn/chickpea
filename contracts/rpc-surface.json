@@ -2161,7 +2161,8 @@
             "args": [
               "#ModelConnection"
             ]
-          }
+          },
+          "fallback": true
         },
         "configPreflightChickpeaCutover": {
           "params": [
