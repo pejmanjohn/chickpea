@@ -7,13 +7,13 @@ export const specs = {
   'claude-code': {
     ...pins['claude-code'], provider: 'anthropic/', reserved: /^cp_/, api: 'anthropic-messages',
     placeholder: 'claude-oauth', prefix: 'sk-ant-oat01-cpe-', fixedTools: false,
-    policy: 'messages', requiredBinding: undefined,
+    requiredBinding: undefined,
   },
   codex: {
     ...pins.codex, provider: 'openai/', api: 'openai-codex-responses',
     reserved: /^(mcp__|cp_|message_user$|exec_command$|shell_command$)/,
     placeholder: 'codex-chatgpt', prefix: 'cpe-codex-', fixedTools: true,
-    policy: 'responses', requiredBinding: 'NATIVE_ENGINE_CODEX_AUTH',
+    requiredBinding: 'NATIVE_ENGINE_CODEX_AUTH',
   },
 } as const satisfies Record<EngineId, object>;
 // Check names only. Credential getters may run only at the authorized send.
