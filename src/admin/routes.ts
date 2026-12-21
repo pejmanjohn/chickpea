@@ -5492,9 +5492,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   });
 
-  app.on(['GET', 'PUT'], '/admin/api/agents/:id/funding', async (c) =>
-    (await import('./agent-funding.ts')).agentFunding(c, principalByContext.get(c), store(c)));
-
   app.post('/admin/api/agents/:id/connections/managed/start', async (c) => {
     c.header('Cache-Control', 'no-store');
     const parsed = v.safeParse(managedAuthorizationStartSchema, await readJson(c.req));
@@ -10692,12 +10689,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
       if (routine.deletedAt !== null || reference.state === 'archived') {
         return c.json({ error: 'not_found' }, 404);
-      }
-      if (action === 'resume') {
-        const { scheduleRefusal } = await import('../routines/schedule-availability.ts');
-        if (await scheduleRefusal(config, { action, actorMembershipId: principal.membershipId }, reference)) {
-          return c.json({ error: 'routine_action_unavailable' }, 403);
-        }
       }
       const expectedVersion = parsed.output.expectedVersion;
       if (expectedVersion === routine.version) {

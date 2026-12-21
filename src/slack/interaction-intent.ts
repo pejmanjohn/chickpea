@@ -1141,6 +1141,7 @@ async function promptSideCall(
   const { env } = options;
   if (!requestedModel) throw new Error('Slack side-call model was unavailable.');
   const settings = options.settings ?? getSettingsStore(env);
+  await (await import('../config/model-routing.ts')).requireStandardRoute(requestedModel, env);
   const runtimeModel = await resolveRuntimeModel(runId, requestedModel, {
     settings,
     ...(env ? { env } : {}),

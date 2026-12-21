@@ -25,7 +25,7 @@ import { AgentExistsError, UnknownAgentError } from './errors.ts';
 import type { AgentEditor, AgentCreationFence, ConfigStoreLogic } from './store.ts';
 import type { AgentCreateInput } from './types.ts';
 
-type RecipeConfigStore = Pick<ConfigStoreLogic, 'db' | 'scheduleRoute' | 'getAgent' | 'listUserAgents' | 'insertRecipeAgent'>;
+type RecipeConfigStore = Pick<ConfigStoreLogic, 'db' | 'getAgent' | 'listUserAgents' | 'insertRecipeAgent'>;
 
 /** The workspace is the installation's, the member the one the host handoff named, the request ID the host's. */
 export interface AgentRecipeCreateKey {
@@ -218,7 +218,6 @@ export function updateAgentPendingSetup(
     // A start names only the routines derived for it here, so no record ever
     // names a routine of another Agent, another start or another schedule.
     const start = next.activation;
-    if (start && store.scheduleRoute(agentId, start.actorMembershipId) === 'unavailable') return refused('agent_unavailable');
     if (start && !(agent.credentialIncarnation && start.schedules.every(({ key, scheduleId }) =>
       scheduleId === recipeRoutineId(agentId, agent.credentialIncarnation!, start.id, key)))) {
       return refused('not_a_reduction');

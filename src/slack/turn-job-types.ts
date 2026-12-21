@@ -179,7 +179,6 @@ export interface FlueTurnObservationV1 {
 }
 
 export interface FlueObservationTarget extends FlueTurnObservationV1 {
-  agentFunding?: { agentId: string; value: import('../config/agent-funding.ts').AgentFunding };
   turnJobId: string;
   instanceId: string;
   submissionId?: string;

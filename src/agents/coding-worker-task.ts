@@ -1,3 +1,4 @@
+import { providerSetupRequired } from '../config/installation-model-access.ts';
 import { init, useAgentFinish, useDelivery, type AgentInstanceHandle, type AgentReply } from '@flue/runtime';
 
 import type { CodingWorkerClient, CodingWorkerReply } from '../sandbox/coding-worker-client.ts';
@@ -133,7 +134,11 @@ const WORKSPACE_TASK_RUNNING_SIGNAL_TAG = 'workspace_task_running';
 function runtimePlanWorkspaceTaskOptions(input: RuntimePlanWorkspaceTaskToolInput): WorkspaceTaskToolOptions {
   return {
     resolve: input.resolve,
-    binding: (workspaceId) => codingWorkerBindingForPlan(input.plan, workspaceId),
+    binding: (workspaceId) => {
+      const coding = input.plan.codingWorkspace?.codingModel;
+      if (coding?.modelUnavailable) throw providerSetupRequired(coding.attribution.providerId);
+      return codingWorkerBindingForPlan(input.plan, workspaceId);
+    },
     instanceId: codingWorkerInstanceId,
     prepareWorker: async (instanceId, binding, taskKey) => {
       const runId = currentModelAccessRunId();

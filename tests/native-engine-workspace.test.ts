@@ -90,8 +90,10 @@ for (const engine of ['claude-code', 'codex'] as const) {
       await withLane(async lane => {
         const { config, settings } = lane.stores;
         const ownerMembershipId = lane.owner.membership.id;
-        const route = { agentId: AGENT, ownerMembershipId, engine };
-        const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), SANDBOX: workspace.binding };
+        const route = { engine };
+        const { workspaceEnv, workspaceIdentity } = await import('./fixtures/engine-binding.ts');
+        await workspaceIdentity(config, TEAM);
+        const env = { ...workspaceEnv, ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), SANDBOX: workspace.binding };
         const model = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-5-5';
         await settings.setSetting(GITHUB_SETTING_KEYS.appId, '42');
         await settings.setSetting(GITHUB_SETTING_KEYS.privateKey, 'fixture');
@@ -99,7 +101,6 @@ for (const engine of ['claude-code', 'codex'] as const) {
         await enroll(config, AGENT, model, engine);
         useOfflineEngineLaneForTests(env);
         const agent = await config.getAgent(AGENT);
-        const funding = await config.getAgentFunding(AGENT);
         const { decision } = await withCloudflareUserAgent(() => freezeRuntimePlanForTurn({
           turn: { ...target, actorMembershipId: ownerMembershipId, messageTs: target.threadTs, eventId: 'Ev123',
             text: 'Test the change.', userId: OWNER, source: 'app_mention', contextMode: 'thread' },
@@ -116,7 +117,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
         configureModelRequestRecorder(async record => { sends.push(record.provider); });
         configureModelAccessResolver({ resolve: async () => unexpected('workspace key') });
         const access = createModelAccessInterceptor({
-          lookup: async () => engineAccess(env, plan, funding, turnJobId),
+          lookup: async () => engineAccess(env, plan, turnJobId),
           installationGrants: async () => unexpected('installation grants'),
         });
         const bridge: FlueExecutionInterceptor = async (op, ctx, next) => {

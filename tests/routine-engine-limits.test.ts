@@ -26,7 +26,7 @@ const workspace = { credentialRefId: 'cred_workspace', version: 2, providerId: '
 
 async function harness(t: TestContext) {
   const f = await fixture(t);
-  const { stores, db, subject, plan, agent, payer } = f;
+  const { stores, subject, plan, agent, payer } = f;
   const ports = localGatewayAppStores(stores);
   const { routines, usage } = ports;
   const posts: string[] = [];
@@ -72,9 +72,6 @@ async function harness(t: TestContext) {
     const { routineId, routineVersion } = initial;
     await routines.createOccurrence({ routineId, routineVersion, runId: occurrenceId, idempotencyKey: occurrenceId,
       triggerSource, scheduledFor: at, queuedAt: at, deadlineAt: at + 60_000 });
-    db.run('UPDATE routine_runs SET engine_run_json = ? WHERE id = ?', JSON.stringify({
-      v: 1, agentId: agent.id, runsAsMembershipId: payer,
-    }), occurrenceId);
     const { attempt, attemptId } = stores.routines.startAdmissionAttempt({
       occurrenceId, owner: 'test', invokeStartedAt: at, leaseUntil: at + 3000,
     });
@@ -86,7 +83,7 @@ async function harness(t: TestContext) {
       envelope: { ...envelope, attemptId: attemptId!, instanceId, idempotencyKey: attemptId!,
         message: { ...envelope.message, attributes: { ...envelope.message.attributes,
           occurrenceId, scheduledFor: String(at), triggerSource } } },
-    }), 'started');
+    }, true), 'started');
     stores.routines.recordAgentReceipt({ occurrenceId, attempt, at: at + 1,
       receipt: { submissionId, acceptedAt: new Date(at).toISOString() } });
   };
@@ -263,6 +260,9 @@ test('a subscription schedule refused at ordinary preparation neither dispatches
   const h = await harness(t);
   const routine = await h.add('routine_legacy');
   const { id: occurrenceId } = await h.manual(routine.id);
+  h.db.run('UPDATE routine_runs SET engine_run_json = ? WHERE id = ?', JSON.stringify({
+    v: 1, agentId: h.agent.id, runsAsMembershipId: h.payer,
+  }), occurrenceId);
   const { attempt } = await h.routines.startAdmissionAttempt({ occurrenceId, owner: 'legacy', invokeStartedAt: START, leaseUntil: START + 1 });
   const dispatch = t.mock.fn(async () => ({ submissionId: 'forbidden', uid: 'forbidden', acceptedAt: new Date(START).toISOString() }));
   await executeRoutineOccurrence({ env: {}, store: h.routines, occurrenceId, attempt }, {

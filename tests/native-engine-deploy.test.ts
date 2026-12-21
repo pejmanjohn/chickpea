@@ -37,7 +37,7 @@ const codexSecret = 'NATIVE_ENGINE_CODEX_AUTH';
 const secret = 'CHICKPEA_ENGINE_TRANSPORT_KEY';
 const vars = {
   CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(now + 86_400_000),
-  CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: 'agent_a', engine: 'claude-code', ownerMembershipId: 'member_owner' }]),
+  CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
 };
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const auth = ['auth', 'token', '--json'];

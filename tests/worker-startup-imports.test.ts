@@ -19,8 +19,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
  */
 const LAZY_MODULES: Record<string, string> = {
   'src/agents/model-access-lookup.ts': 'the model access interceptor on its first operation',
-  'src/config/agent-funding.ts': 'Admin funding and the state object funding RPC',
-  'src/slack/turn-funding.ts': 'Slack admission or job funding lookup',
+  'src/slack/turn-judges.ts': 'Slack admission judges',
   'just-bash': "a Flue agent's sandbox (agents/slack-thread.ts, config/egress.ts)",
   'src/agents/shared-prefix.ts': "the Anthropic platform-funded payload hook (config/model-access.ts)",
   'src/agents/shared-prefix-tools.json': "the Anthropic platform-funded payload hook (config/model-access.ts)",

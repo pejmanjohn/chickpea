@@ -1,6 +1,5 @@
-import { bindEngineEnv, engineEnrollment } from './installation-admission.ts';
 import type { AgentEditor } from './store.ts';
-import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
+import type { ModelConnection, Vendor } from './model-routing.ts';
 import {
   AgentConnectionCredentialConflictError,
   AgentRevisionConflictError,
@@ -431,7 +430,7 @@ export class FreshTagStateStubs {
 /** Direct RPC methods whose replay is harmless: reads, and writes shown idempotent. */
 const REPLAY_SAFE_STATE_METHODS = new Set([
   // Reads.
-  'configGetAgentFunding', 'configGetAgent', 'configGetAgentConnectionBindingForAccount', 'configGetAgentFirstAsk', 'configGetAgentModelRole',
+  'configGetAgent', 'configGetAgentConnectionBindingForAccount', 'configGetAgentFirstAsk', 'configGetAgentModelRole',
   'configGetAgentReferences', 'configGetAgentScheduleReference', 'configGetAgentThreadRoute',
   'configGetChannel', 'configGetWorkspaceInstallation', 'configGetWorkspaceModelDefault',
   'configGetWorkspaceModelRole', 'configListAgentChannelGrants', 'configListAgentConnectionBindings',
@@ -1590,7 +1589,7 @@ export class CfManagementStore implements ManagementStore {
 }
 
 export class CfConfigStore implements ConfigStore {
-  constructor(private readonly stub: TagStateStubSource, private readonly engineEnv?: Record<string, unknown>) {}
+  constructor(private readonly stub: TagStateStubSource, _engineEnv?: Record<string, unknown>) {}
 
   async listAgents(): Promise<CustomAgentConfig[]> {
     return rpcVia(this.stub,'configListAgents', (stub) => stub.configListAgents());
@@ -1609,24 +1608,8 @@ export class CfConfigStore implements ConfigStore {
     ));
   }
 
-  async getAgentFunding(id: string, creator?: string): Promise<AgentFunding> {
-    const funding = await readVia(this.stub, 'configGetAgentFunding', creator === undefined ? [id] : [id, creator],
-      stub => creator !== undefined ? stub.configGetAgentFunding(id, creator) : withStoreFallback<StateRpcResult<AgentFunding>>(
-        'configGetAgentFunding', () => stub.configGetAgentFunding(id), async (reason, error) => {
-          if (reason !== 'method_missing' || !(error instanceof TypeError) ||
-              !/^(The RPC receiver does not implement the method "?configGetAgentFunding"?\.?|stub\.configGetAgentFunding is not a function)$/
-                .test(error.message)) throw error;
-          const { deploymentRoute } = await import('../slack/turn-payer.ts');
-          return { ok: true, value: { kind: engineEnrollment(this.engineEnv)?.routes.length || deploymentRoute(this.engineEnv, id) ? 'unavailable' : 'ordinary', comparison: '' } };
-        }));
-    if (creator === undefined && funding.kind === 'engine') {
-      await (await import('../slack/turn-payer.ts')).loadEngineCatalog(id, new CfSettingsStore(this.stub), this.engineEnv);
-    }
-    return bindEngineEnv(funding, this.engineEnv);
-  }
-
-  async changeAgentFunding(change: AgentFundingChange): Promise<AgentFundingResult> {
-    return rpcVia(this.stub, 'configChangeAgentFunding', stub => stub.configChangeAgentFunding(change));
+  async getModelConnection(vendor: Vendor): Promise<ModelConnection> {
+    return rpcVia(this.stub, 'configModelConnection', stub => stub.configModelConnection(vendor));
   }
 
   async getAgent(agentId: string): Promise<CustomAgentConfig> {
@@ -2414,11 +2397,11 @@ export class CfSlackStateStore implements SlackStateStore {
     );
   }
 
-  async matchFlueObservation(instanceId: string, submissionId?: string, withFunding?: boolean) {
+  async matchFlueObservation(instanceId: string, submissionId?: string) {
     return orUndefined(
       await rpcVia(this.stub,
         'slackFlueObservationMatch',
-        (stub) => stub.slackFlueObservationMatch(instanceId, submissionId, withFunding),
+        (stub) => stub.slackFlueObservationMatch(instanceId, submissionId ),
       ),
     );
   }
@@ -2788,8 +2771,8 @@ export class CfTurnJobsForRunner implements RunnerTurnJobsPort {
     return this.once((store) => store.noteFrontDeskHandoff(note));
   }
 
-  matchFlueObservation(instanceId: string, submissionId?: string, withFunding?: boolean) {
-    return this.slack((store) => store.matchFlueObservation(instanceId, submissionId, withFunding));
+  matchFlueObservation(instanceId: string, submissionId?: string) {
+    return this.slack((store) => store.matchFlueObservation(instanceId, submissionId ));
   }
 
   getLatestThreadSessionGeneration(
@@ -3153,8 +3136,8 @@ export class CfRoutineStore implements RoutineStore {
   }
   async createOccurrence(input: CreateRoutineOccurrenceInput): Promise<RoutineRun> {
     if (input.requesterMembershipId === undefined) return this.requiredRun(await this.execute({ kind: 'create_occurrence', input }));
-    const result = await this.execute({ kind: 'engine_run_now', v: 1, input });
-    if (result?.kind !== 'engine_run_now' || result.v !== 1 || !result.run) {
+    const result = await this.execute({ kind: 'engine_run_now', v: 2, input });
+    if (result?.kind !== 'engine_run_now' || result.v !== 2 || !result.run) {
       const { SCHEDULE_AGENT_NOT_AVAILABLE } = await import('./store.ts');
       throw new RoutineStateError('routine_action_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
     }

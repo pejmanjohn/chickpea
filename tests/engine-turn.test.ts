@@ -34,7 +34,7 @@ const MODEL = 'anthropic/claude-sonnet-4-6';
 const TURN = 'msg:C_ENGINE:100.000001';
 const INSTANCE = 'instance_engine';
 const SUBMISSION = 'submission_engine';
-const ROUTE: EngineRoute = { agentId: AGENT, engine: 'claude-code', ownerMembershipId: OWNER };
+const ROUTE: EngineRoute = { engine: 'claude-code' };
 const READ = 'mcp__connection_orders__lookup_order';
 
 const orders: McpConnectionConfig = {
@@ -126,9 +126,7 @@ test('a step is authorized only while every row of the table holds, and each row
       { staged: () => ({ turnJobId: TURN, instanceId: 'instance_other', submissionId: SUBMISSION, runtimePlan: plan() }) }],
     ['the variable no longer names the Agent', 'route_changed', { route: () => undefined }],
     ['a plan that froze no engine', 'route_changed', {}, piPlan],
-    ['the requester is another member', 'not_owner', {}, plan({}, MEMBER)],
     ['the requester has no membership', 'not_owner', {}, plan({}, null)],
-    ['the variable names another owner', 'not_owner', { route: () => ({ ...ROUTE, ownerMembershipId: MEMBER }) }],
     ['the turn ended', 'turn_ended', { liveTurnJobId: async () => undefined }],
     ['the submission answers another turn', 'turn_ended', { liveTurnJobId: async () => 'msg:C_ENGINE:200.000001' }],
     ['the Agent is disabled', 'agent_changed', { agent: async () => ({ enabled: false, lifecycle: 'active', revision: 7 }) }],
@@ -144,12 +142,10 @@ test('a step is authorized only while every row of the table holds, and each row
   }
 });
 
-// Defect caught: a requester the variable already refuses costing the state
-// stores a round of reads on every command.
-test('a requester who is not the owner is refused before any store is read', async () => {
-  const { authority: refusing, reads } = authority({}, plan({}, MEMBER));
-  assert.equal(await engineStepRefusal(context(refusing)), 'not_owner');
-  assert.deepEqual(reads, ['staged', 'route']);
+test('a teammate must pass the same live authority check as the creator', async () => {
+  const { authority: allowed, reads } = authority({}, plan({}, MEMBER));
+  assert.equal(await engineStepRefusal(context(allowed)), undefined);
+  assert.deepEqual(reads, ['staged', 'route', 'check']);
 });
 
 const system: Extract<Message, { role: 'system' }> = {
@@ -210,9 +206,7 @@ function open(given: { authority: EngineAuthority; host: EngineHost; plan?: Runt
 
 const signal = new AbortController().signal;
 
-// Defect caught: a member who is not the owner waking the engine's container
-// or launching its CLI on the owner's subscription.
-test('a turn whose requester is not the owner wakes no container and launches nothing', async () => {
+test('missing membership or deployment wakes no container and launches nothing', async () => {
   async function refused(label: string, staged: RuntimePlanV2, change: Partial<TestAuthority>, refusal: string) {
     const { host, seen } = fakeHost([]);
     const turn = open({ authority: authority(change, staged).authority, host, plan: staged });
@@ -222,7 +216,6 @@ test('a turn whose requester is not the owner wakes no container and launches no
     await turn.close();
     assert.deepEqual({ ...seen, released: 0 }, { opened: [], sent: [], released: 0 }, label);
   }
-  await refused('another member', plan({}, MEMBER), {}, 'not_owner');
   await refused('no membership', plan({}, null), {}, 'not_owner');
   await refused('the variable no longer names the Agent', plan(), { route: () => undefined }, 'route_changed');
 });

@@ -132,7 +132,8 @@ export function createInstallationModelAccessResolver(options: {
         if (!saved) throw new ModelCredentialRevisionError(grant.credentialRefId, grant.credentialVersion);
         return Object.freeze({ apiKey: saved.apiKey });
       }
-      const current = (await currentInstallationCredentials([grant.providerId], env, settingsFor(env)))
+      const current = (await currentInstallationCredentials([grant.providerId], env, settingsFor(env),
+        grant.credentialRefId !== environmentCredentialRefId(grant.providerId as ProviderKeyId)))
         .get(grant.providerId);
       if (
         !current ||
@@ -178,12 +179,17 @@ export async function installationModelAccessGrant(
 ): Promise<ModelAccessGrant | undefined> {
   requireNoDeploymentModelKeys(env);
   if (providerId === 'local-stub' && !localStubBaseUrl(env)) return undefined;
+  const { stateModelRoute, workspaceVendor } = await import('./model-routing.ts');
+  const route = workspaceVendor(providerId)
+    ? await stateModelRoute(providerId + '/', env)
+    : undefined;
+  if (workspaceVendor(providerId) && route?.harness !== 'standard') return;
   const attribution = await resolveModelCredentialAttribution(
     `${providerId}/`,
     env,
     settings ?? getSettingsStore(env),
     undefined,
-    { registerUsage: false },
+    { registerUsage: false, selectedRef: route?.connection?.ref },
   );
   return attribution
     ? frozenModelAccessGrant(attribution, modelAccessInstallationId(env), runId)
@@ -203,15 +209,18 @@ export async function installationModelAccessGrants(
   requireNoDeploymentModelKeys(env);
   if (deploymentServesManyInstallations(env)) return [];
   const installationId = modelAccessInstallationId(env);
-  const credentials = await currentInstallationCredentials(MODEL_ACCESS_PROVIDER_IDS, env, settings);
-  return [...credentials].map(([providerId, credential]) => Object.freeze({
+  const { workspaceVendor } = await import('./model-routing.ts');
+  const credentials = await currentInstallationCredentials(MODEL_ACCESS_PROVIDER_IDS.filter(id => !workspaceVendor(id)), env, settings);
+  const selected = await Promise.all((['anthropic', 'openai'] as const).map(id =>
+    installationModelAccessGrant(id, env, runId, settings)));
+  return [...selected.filter((grant): grant is ModelAccessGrant => !!grant), ...[...credentials].map(([providerId, credential]) => Object.freeze({
     installationId,
     providerId,
     credentialRefId: credential.credentialRefId,
     credentialVersion: credential.version,
     runId,
     fundingSource: 'customer' as const,
-  }));
+  }))];
 }
 
 /**
@@ -241,6 +250,7 @@ async function currentInstallationCredentials(
   providerIds: readonly ModelAccessProviderId[],
   env: PlatformEnv | undefined,
   settings: SettingsStore,
+  storedOnly = false,
 ): Promise<Map<ModelAccessProviderId, InstallationCredential>> {
   const credentials = new Map<ModelAccessProviderId, InstallationCredential>();
   const localStub = providerIds.includes('local-stub') ? localStubBaseUrl(env) : undefined;
@@ -255,7 +265,7 @@ async function currentInstallationCredentials(
   const storedIds: ProviderKeyId[] = [];
   for (const providerId of providerIds.filter(isProviderKeyId)) {
     const environmentKey = process.env[PROVIDER_KEY_ENV_VARS[providerId]];
-    if (environmentKey && trimmedNonEmpty(environmentKey)) {
+    if (!storedOnly && environmentKey && trimmedNonEmpty(environmentKey)) {
       credentials.set(providerId, withBaseUrl(providerId, env, {
         credentialRefId: environmentCredentialRefId(providerId),
         version: environmentCredentialVersion(providerId),

@@ -2048,6 +2048,7 @@ async function prepareRuntimePlanModelOnce(
       env,
       settings,
       getUsageStore(env),
+      plan.modelRoute?.connection?.ref,
     );
   }
   // Keep the canonical model as the public/audit identity. Resolve its live

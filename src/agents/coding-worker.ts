@@ -172,6 +172,7 @@ export async function prepareCodingModel(
     ? envelope.agent?.enabled === true
     : (await getConfigStore(env).getAgent(binding.agentId)).enabled;
   if (!enabled) throw new Error('The Agent for this coding workspace is disabled.');
+  await (await import('../config/model-routing.ts')).requireStandardRoute(binding.codingModel.model, env);
   const live = getSettingsStore(env);
   const resolve = (settings: SettingsStore) =>
     resolveRuntimeModel(binding.agentId, binding.codingModel.model, { settings, env });

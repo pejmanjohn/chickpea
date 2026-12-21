@@ -106,6 +106,7 @@ function channelIdOf(place: LanePlace): string {
 }
 
 export async function withRunPlanLane<T>(scenario: (lane: RunPlanLane) => Promise<T>, { sharedStore = false } = {}): Promise<T> {
+  const restoreKeyring = (await import('../fixtures/engine-binding.ts')).fixtureKeyring();
   const saved = new Map([...SCRUBBED_ENV, ...STORE_ENV].map((key) => [key, process.env[key]]));
   for (const key of SCRUBBED_ENV) delete process.env[key];
   for (const key of STORE_ENV) process.env[key] = ':memory:';
@@ -139,6 +140,7 @@ export async function withRunPlanLane<T>(scenario: (lane: RunPlanLane) => Promis
     });
   } finally {
     closeNodeStateStores();
+    restoreKeyring();
     if (dir) rmSync(dir, { recursive: true, force: true });
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
@@ -149,6 +151,7 @@ export async function withRunPlanLane<T>(scenario: (lane: RunPlanLane) => Promis
 
 async function seed(stores: AppStores): Promise<void> {
   const { config, settings } = stores;
+  await (await import('../fixtures/engine-binding.ts')).workspaceIdentity(config, WORKSPACE);
   await config.ensureWorkspaceInstallation({
     workspaceId: WORKSPACE, transportMode: 'direct', botUserId: 'UBOT', runtimeContract: 'chickpea-v1',
   });

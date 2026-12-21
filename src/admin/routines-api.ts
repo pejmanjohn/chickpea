@@ -230,13 +230,6 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
         });
       }
       if (parsed.output.action === 'resume') {
-        if (options.config) {
-          const { scheduleRefusal } = await import('../routines/schedule-availability.ts');
-          const message = await scheduleRefusal(options.config(c), {
-            routineId, action: parsed.output.action, actorMembershipId: requestPrincipal(c.req.raw)?.membershipId,
-          });
-          if (message) return c.json({ error: 'routine_action_unavailable', message }, 403);
-        }
         requireRoutineScheduling(capabilityFor(c, options));
       }
       const updated = await service.control({

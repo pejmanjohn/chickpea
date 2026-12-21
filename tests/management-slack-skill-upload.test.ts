@@ -116,6 +116,9 @@ async function slackFixture(
     apiConnections: [],
     repositories: [],
   });
+  const { workspaceIdentity } = await import('./fixtures/engine-binding.ts');
+  const state = await workspaceIdentity(f.config, f.admin.user.slackTeamId);
+  state.settings.setSetting('provider.openai.apiKey', 'fixture_key');
   return { f, agent, slackFiles, judged };
 }
 
@@ -357,7 +360,7 @@ test('a same-name skill is replaced only when the person\'s message asks, and un
 test('a subscription keeps installed skills without reaching the replacement judge', async () => {
   const { f, agent, judged } = await slackFixture('funded-upload', undefined, async () => true);
   try {
-    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, agent.id);
+    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, agent.id, agent.model!, 'codex');
     const signal = personMessage(f, { attachmentFileIds: 'F0ALPHA,F0BETA', requesterText: 'Replace alpha.' });
     const result = receipt(await upload(f, signal!));
     assert.deepEqual(names(result.conflicts), ['alpha']);

@@ -58,7 +58,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       return provider === specs[engine].provider && standalone.some(route => route.engine === engine);
     };
     const eligible = (turn: EngineTurnRef) => !!turn.installation &&
-      standalone.some(r => r.engine === decodeEngine(turn) && r.agentId === turn.agentId);
+      standalone.some(({ engine }) => engine === decodeEngine(turn) &&
+        specs[engine].pattern.test(specs[engine].provider + turn.apiModel));
     const deps: EngineDeps = {
       instance: engineInstance(env.CHICKPEA_ENGINE_INSTANCE ??
         (typeof CHICKPEA_ENGINE_INSTANCE === 'undefined' ? undefined : CHICKPEA_ENGINE_INSTANCE)),

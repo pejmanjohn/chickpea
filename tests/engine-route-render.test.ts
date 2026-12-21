@@ -31,7 +31,7 @@ function plan(model: string, native: boolean): RuntimePlanV2 {
   };
   return compileRuntimePlanV2({
     turn, assignment, instructions: 'Answer.', memoryEpoch: 1,
-    ...(native ? engineRuntimeModel({ agentId: AGENT_ID, engine: 'claude-code', ownerMembershipId: OWNER }, model) : {}),
+    ...(native ? engineRuntimeModel({ engine: 'claude-code' }, model) : {}),
   });
 }
 
@@ -58,7 +58,7 @@ const engines = (agentId: string, owner = OWNER) =>
   JSON.stringify([{ agentId, engine: 'claude-code', ownerMembershipId: owner }]);
 
 const VARIABLES: ReadonlyArray<[string, Record<string, string>]> = [
-  ['present and the same', { CHICKPEA_NATIVE_ENGINES: engines(AGENT_ID) }],
+  ['present and the same', { CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]) }],
   ['absent', {}],
   ['changed to another Agent', { CHICKPEA_NATIVE_ENGINES: engines('agent_other') }],
   ['changed owner', {
@@ -94,8 +94,7 @@ test('the render accepts a native plan only while its Agent keeps the same engin
     'present and the same': { model: 'claude-code/claude-sonnet-4-6' },
     absent: { error: 'Runtime model route changed after this Slack turn was admitted.' },
     'changed to another Agent': { error: 'Runtime model route changed after this Slack turn was admitted.' },
-    // Who may spend the token is checked before each step (U6), not by the route.
-    'changed owner': { model: 'claude-code/claude-sonnet-4-6' },
+    'changed owner': { error: 'Runtime model route changed after this Slack turn was admitted.' },
   };
   for (const [label, variables] of VARIABLES) {
     const nativeResult = await render(native, variables);
@@ -118,7 +117,7 @@ test('native workspaces mount direct tools and export without inheriting the ord
       for (const frozen of [false, true]) {
         const current: RuntimePlanV2 = {
           ...ordinary,
-          ...(engine ? engineRuntimeModel({ agentId: AGENT_ID, engine, ownerMembershipId: OWNER },
+          ...(engine ? engineRuntimeModel({ engine },
             engine === 'codex' ? 'openai/gpt-5.5' : ANTHROPIC) : {}),
           codingWorkspace: { available: true, ...(frozen ? { codingModel } : {}) },
         };

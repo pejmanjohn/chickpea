@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
+import { useKeyConnection } from './helpers/key-connection.ts';
 
 import { normalizeContext, type Context, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 
@@ -13,6 +14,8 @@ import {
 } from '../src/config/model-access.ts';
 import { registerBuiltinPiProvider } from '../src/config/pi-provider.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
+
+useKeyConnection();
 
 type Provider = 'anthropic' | 'openai';
 

@@ -1,4 +1,3 @@
-import { permitsContributor, turnPayer } from '../slack/turn-payer.ts';
 import { admissionSpeaker, agentSlackAppsHost } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember } from '../auth/slack-admission.ts';
 import { resolveEffectiveSlackConfig } from '../config/effective-config.ts';
@@ -200,10 +199,12 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // Direct-message assignments are intentionally live rather than snapshotted,
   // so attach the same non-secret credential attribution at admission time.
   // A model-resolution error still follows the existing sanitized-failure path.
-  let { payer } = routed;
-  const { admissionJudges, approvalTurn, fundedAssignment } = await import('../slack/turn-funding.ts');
-  const { localOnly, classify, approve } = admissionJudges(payer);
-  if (!payer && !assignment.modelCredential) {
+  const { routeAssignment } = await import('../config/model-routing.ts');
+  if (!assignment.modelRoute && !assignment.modelUnavailable) assignment = await routeAssignment(assignment, stores.config, platformEnv);
+  const native = assignment.modelRoute?.payer === 'workspace-subscription';
+  const { admissionJudges, approvalTurn } = await import('../slack/turn-judges.ts');
+  const { localOnly, classify, approve } = admissionJudges(native || !!assignment.modelUnavailable);
+  if (!localOnly && !assignment.modelCredential) {
     try {
       if (assignment.model) {
         const modelCredential = await resolveModelCredentialAttribution(
@@ -211,6 +212,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           platformEnv,
           stores.settings,
           stores.usage,
+          { selectedRef: assignment.modelRoute?.connection?.ref },
         );
         if (modelCredential) assignment = { ...assignment, modelCredential };
       }
@@ -290,7 +292,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         },
       );
     } catch (error) {
-      if (payer && isRetryableDependencyFailure(error)) throw error;
+      if (native && isRetryableDependencyFailure(error)) throw error;
       // Shadow truth is observational in U3. A transient resolver failure must
       // not change the established Slack execution path before authority cutover.
     }
@@ -307,18 +309,12 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
 
   if (timing) timing.principal = Date.now();
   // Check the freshly resolved principal, never an identity copied by a host ask.
-  if (payer && (admissionTruth.reason === 'slack_truth_unavailable' ||
+  if (native && (admissionTruth.reason === 'slack_truth_unavailable' ||
       (admissionTruth.eligible && !admittedActorMembershipId))) {
     throw new SlackDurableEnqueueError('Engine requester could not be verified.');
   }
-  if (web && payer && !payer.route) return NOT_ADMITTED;
-  const hostOnly = payer && !permitsContributor(payer, assignment.agentId, {
-    userId: turn.userId, actorMembershipId: admittedActorMembershipId,
-  });
-  if (payer && (!admissionTruth.eligible || (hostOnly && (web || ask || candidateTurn || turn.setupWake ||
-      (ui && ui.surface.namespace !== 'host'))))) {
+  if (native && !admissionTruth.eligible) {
     if (ask?.kind === 'takeover') ask.outcome = 'silent';
-    // Each later mention still goes through its own admission.
     if (turn.coAddressed?.position === 0) await input.admitCoAddressedTurns();
     return NOT_ADMITTED;
   }
@@ -343,14 +339,6 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     }
     turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
     if (turn.managementApprovalProposalId) deterministicCommand = true;
-    else if (hostOnly) {
-      const claimed = await state.executeUiSurface?.({
-        kind: 'claim_surface', id: ui.surface.id, namespace: 'host',
-        resolution: { byUserId: turn.userId, at: Date.now(), choice: ui.choice },
-      });
-      ui.outcome = claimed?.kind === 'surface' && claimed.surface ? 'admitted' : 'answered';
-      return NOT_ADMITTED;
-    }
   }
 
   // An exact "approve" or "stop" answers a browser step this Agent is holding
@@ -364,8 +352,9 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         settings: stores.settings,
         actorMembershipId: admittedActorMembershipId,
         address: commandAddress,
+        ...(web ? {} : { once: () => state.claim('browser:' + msgKey) }),
         // In a web conversation the admission's own transaction answers the step.
-        ...(web || hostOnly ? { peek: true } : {}),
+        ...(web ? { peek: true } : {}),
       })
     : undefined;
   if (web && browserActionAnswered?.reply) web.browserReply = browserActionAnswered.reply;
@@ -414,13 +403,6 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         placementFacts: execution?.placementFacts ?? installationTransport!,
       })
     : Promise.resolve(false);
-  if (hostOnly && (steering || browserActionAnswered)) {
-    const { settleMemberControl } = await import('./slack-member-control.ts');
-    await settleMemberControl({
-      input, assignment, evtKey, msgKey, slackClient, steering, mayUseRunningAgent, browserActionAnswered,
-    });
-    return NOT_ADMITTED;
-  }
   // An eligible message posted while its thread's run is in progress gets
   // Chickpea's 👀 at once, before any model reads it (R12, KTD9). A stop or
   // check-in is answered instead, a reaction or surface click is not a
@@ -499,19 +481,6 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   }
   const declinedProposalId = typedApproval?.kind === 'decline' ? typedApproval.proposalId : undefined;
   if (web && declinedProposalId) web.declinedProposalId = declinedProposalId;
-
-  if (hostOnly && !(await import('../slack/turn-commands.ts')).isHostOnlySlackCommand(turn, commandAddress)) {
-    if (declinedProposalId) {
-      const { retireApprovalSurfacesForTypedAnswer, surfaceMessenger } = await import('../slack/ui/host-surfaces.ts');
-      await retireApprovalSurfacesForTypedAnswer({
-        state, messenger: surfaceMessenger(slackClient, turn.channelId),
-        scope: { workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: assignment.agentId },
-        match: { proposalId: declinedProposalId }, resolution: { byUserId: turn.userId, at: Date.now(), choice: 1 },
-      });
-    }
-    if (turn.coAddressed?.position === 0) await input.admitCoAddressedTurns();
-    return NOT_ADMITTED;
-  }
 
   // A person handed the thread to another Agent while the chain was out: the
   // answer is already in the thread for that Agent, and nobody is owed it.
@@ -609,10 +578,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       // Candidate classification may take long enough for configuration to
       // change. Re-resolve at promotion; the ensuing TurnJob is the freeze.
       if (surface === 'channel') {
-        const funding = await stores.config.getAgentFunding(assignment.agentId);
-        payer = turnPayer(platformEnv, assignment.agentId, funding);
-        assignment = funding.kind === 'engine' ? fundedAssignment(assignment, funding.modelPin)
-          : payer ? assignment : await withAdmittedModelCredential(liveChannelConfig
+        const refreshed = await routeAssignment(liveChannelConfig
           ? await resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
               agents: stores.config,
               grants: stores.config,
@@ -623,7 +589,9 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
                 agents: stores.config,
                 grants: stores.config,
                 settings: stores.settings,
-              }, process.env, assignment.agentId, platformEnv)), platformEnv, stores);
+              }, process.env, assignment.agentId, platformEnv)), stores.config, platformEnv);
+        assignment = refreshed.modelRoute?.harness === 'standard'
+          ? await withAdmittedModelCredential(refreshed, platformEnv, stores) : refreshed;
       }
     } finally {
       releaseClassifier();
@@ -674,7 +642,6 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
 
   if (timing) timing.decision = Date.now();
   return commitTurnAdmission({
-    payer,
     admission: input,
     assignment,
     admissionTruth,

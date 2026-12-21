@@ -216,29 +216,20 @@ test('a thread in a web conversation is not handed to a created Agent', async ()
   });
 });
 
-test('a web send from someone other than the engine payer is refused before any job, engine call or spend', async (t) => {
-  await withWorld(async (world) => {
-    await world.stores.config.updateAgent('agent_support', { model: 'anthropic/claude-sonnet-4-6' }, undefined, 'system');
-    await (await import('./fixtures/engine-binding.ts')).enroll(world.stores.config, 'agent_support');
-    const get = t.mock.fn(() => { throw new Error('Unexpected engine RPC'); });
-    const requests = t.mock.method(world.stores.usage, 'recordModelRequest');
-    const platformEnv = {
-      ENGINE: { idFromName: (name: string) => name, get },
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([
-        { agentId: 'agent_support', engine: 'claude-code', ownerMembershipId: 'another_member' },
-      ]),
-    };
-    assert.deepEqual(await world.send('foreign', 'Hello there.', { platformEnv }), { outcome: 'not_admitted' });
-    assert.equal(world.count('turn_jobs'), 0);
-    assert.deepEqual(world.enqueued, []);
-    assert.equal(get.mock.callCount(), 0);
-    assert.equal(requests.mock.callCount(), 0);
-    platformEnv.CHICKPEA_NATIVE_ENGINES = JSON.stringify([
-      { agentId: 'agent_support', engine: 'claude-code', ownerMembershipId: world.membershipId },
-    ]);
-    assert.equal((await world.send('owner', 'Hello there.', { platformEnv })).outcome, 'accepted');
+for (const [engine, model] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['codex', 'openai/gpt-6.1-terra']] as const) {
+  test(engine + ' admits a linked web sender independently of who created the Agent', async t => {
+    await withWorld(async world => {
+      const { enroll, workspaceEnv } = await import('./fixtures/engine-binding.ts');
+      await enroll(world.stores.config, 'agent_support', model, engine);
+      const get = t.mock.fn(() => { throw new Error('Unexpected prediction'); });
+      const platformEnv = { ...workspaceEnv, ENGINE: { idFromName: String, get },
+        CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine }]) };
+      assert.equal((await world.send('member', 'Hello there.', { platformEnv })).outcome, 'accepted');
+      assert.equal(world.count('turn_jobs'), 1);
+      assert.equal(get.mock.callCount(), 0);
+    });
   });
-});
+}
 
 test('a setup wake, an ask, and a takeover in a web conversation reach only the conversation\'s Agent', async () => {
   await withWebConversation(async (fixture) => {

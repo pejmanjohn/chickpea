@@ -10,7 +10,8 @@ import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
-import { readAgentFunding, type AgentFunding } from './agent-funding.ts';
+import { matchesConnection, routingEnv, workspaceVendor } from './model-routing.ts';
+import { readConnectionInTransaction } from './workspace-connection-record.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { activeConnectionMembership, connectionActorMatches } from '../connections/runtime.ts';
@@ -89,22 +90,21 @@ export function decideEngineAuthority(request: EngineAuthorityRequest, snapshot:
   return snapshot.activeMember ? 'allowed' : 'member_inactive';
 }
 
-type ReadPayer = (owner: string, engine: 'claude-code' | 'codex') => boolean | void;
+type ReadEngine = (actor: string, engine: 'claude-code' | 'codex') => boolean | void;
 
 /** All reads run in one synchronous turn of the state owner, without a public port or self-RPC. */
 export function checkEngineAuthority(stores: TagStateStores, request: EngineAuthoritySubject,
-  env?: PlatformEnv, onPayer?: ReadPayer,
+  env?: PlatformEnv, onEngine?: ReadEngine,
 ): EngineAuthorityDecision {
   const facts = resolveSubject(stores, request);
   if (typeof facts === 'string') return facts;
-  return checkLiveEngineAuthority(stores, facts, env, onPayer);
+  return checkLiveEngineAuthority(stores, facts, env, onEngine);
 }
 
 interface AuthorityFacts {
   request: EngineAuthorityRequest;
   plan: RuntimePlanV2;
   incarnation?: string | undefined;
-  earlyFunding?: AgentFunding;
 }
 type Resolution = AuthorityFacts | Exclude<EngineAuthorityDecision, 'allowed'>;
 
@@ -145,23 +145,29 @@ function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest): 
   if (job.earlyEngine && !job.earlyEngine.ordinary || request.early) {
     const current = matchingEarlyStart(stores, request, view);
     if (!current) return 'route_changed';
-    return { request, plan, earlyFunding: current.funding, incarnation: job.assignment.agent.credentialIncarnation };
   }
   return { request, plan, incarnation: job.assignment.agent.credentialIncarnation };
 }
 
-function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incarnation, earlyFunding }: AuthorityFacts,
-  env?: PlatformEnv, onPayer?: ReadPayer,
+function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incarnation }: AuthorityFacts,
+  env?: PlatformEnv, onEngine?: ReadEngine,
 ): EngineAuthorityDecision {
   const { config, identity } = stores;
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
   if (plan.installation?.installationId !== requireInstallationScope(env)?.installationId) return 'route_changed';
-  const funding = earlyFunding ?? config.turnFunding(agentId);
-  if (earlyFunding) config.loadEngineCatalog(agentId);
-  if (funding.kind !== 'engine' || funding.ownerMembershipId !== actorMembershipId) return 'agent_changed';
+  const route = plan.modelRoute;
+  if (!route || route.harness === 'standard' || !workspaceVendor(route.provider) ||
+      route.connection?.workspaceId !== workspaceId) return 'route_changed';
+  try {
+    const current = readConnectionInTransaction({ db: config.db, identity, settings: stores.settings,
+      env: routingEnv(env) ?? process.env }, route.provider);
+    if (!matchesConnection(route, current)) return 'route_changed';
+  } catch { return 'route_changed'; }
   if (deploymentServesManyInstallations(env)) return 'route_changed';
-  const agent = config.getAgent(agentId);
-  if (!isOccurrenceRef(request.turnJobId) && incarnation !== agent.credentialIncarnation) return 'agent_changed';
+  let agent: CustomAgentConfig;
+  try { agent = config.getAgent(agentId); }
+  catch { return 'agent_changed'; }
+  if ((isOccurrenceRef(request.turnJobId) ? route.incarnation : incarnation) !== agent.credentialIncarnation) return 'agent_changed';
   const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),
     identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
   const user = membership && identity.getUser(membership.userId);
@@ -170,12 +176,12 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
       identity.resolveSlackIdentity(workspaceId, user.slackUserId, membership.organizationId)));
   const decision = decideEngineAuthority(request, { liveTurnJobId, agent, activeMember });
   if (decision !== 'allowed') return decision;
-  try { engineAccess(env, plan, funding, request.submissionId); }
+  try { engineAccess(env, plan, request.submissionId); }
   catch (error) {
-    if (error instanceof EngineReplyRefused) return error.reason === 'not_owner' ? 'not_owner' : 'route_changed';
+    if (error instanceof EngineReplyRefused) return 'route_changed';
     throw error;
   }
-  return onPayer?.(actorMembershipId, funding.engine) === false ? 'route_changed' : 'allowed';
+  return onEngine?.(actorMembershipId, route.harness) === false ? 'route_changed' : 'allowed';
 }
 
 export interface EngineStart {
@@ -188,7 +194,8 @@ export interface EngineStart {
 }
 
 export interface StoredStart extends EngineStart {
-  funding: string;
+  version: 2;
+  generation: string;
 }
 
 /** Exact dispatch only. The sole receiptless observation fallback is not authority for a start. */
@@ -208,8 +215,8 @@ function live(stores: TagStateStores, input: EngineStart,
       job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId) return;
   const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
   if (submissionId !== 'sub_ik_' + digest.slice(0, 32)) return;
-  const funding = readAgentFunding(stores.config, plan.agentId, plan.actorMembershipId, plan.configurationRevision?.agent);
-  if (funding.kind === 'engine') return { job, plan, funding, actor: plan.actorMembershipId };
+  const generation = plan.modelRoute?.connection?.generation;
+  if (generation) return { job, plan, generation, actor: plan.actorMembershipId };
 }
 
 // This record binds identity, not time. The engine fences late attaches.
@@ -220,11 +227,11 @@ function matchingEarlyStart(stores: TagStateStores, request: EngineAuthorityRequ
   if (!record || record.ordinary || !isDeepStrictEqual(record.early, request.early) || request.instanceId !== record.instanceId ||
       request.submissionId !== record.submissionId) return;
   const current = live(stores, record, view);
-  if (current?.funding.comparison === record.funding) return current;
+  if (record.version === 2 && current?.generation === record.generation) return current;
 }
 
 export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart,
-  onPayer?: (owner: string, engine: 'claude-code' | 'codex', staged: boolean) => boolean | void,
+  onEngine?: (actor: string, engine: 'claude-code' | 'codex', staged: boolean) => boolean | void,
 ): EarlyReference | null {
   const { db } = stores.config;
   return db.transaction(() => {
@@ -247,10 +254,10 @@ export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | 
     if (bounds.attachBy <= now || early.attachBy !== bounds.attachBy || early.expiresAt !== bounds.expiresAt) return null;
     const request = engineAuthorityRequest(input, current.plan, current.actor);
     if (checkLiveEngineAuthority(stores, {
-      request, plan: current.plan, earlyFunding: current.funding, incarnation: current.job.assignment.agent.credentialIncarnation,
-    }, env, onPayer && ((owner, engine) => onPayer(owner, engine, !!current.job.earlyEngine))) !== 'allowed') return null;
+      request, plan: current.plan, incarnation: current.job.assignment.agent.credentialIncarnation,
+    }, env, onEngine && ((actor, engine) => onEngine(actor, engine, !!current.job.earlyEngine))) !== 'allowed') return null;
     const { turnJobId, instanceId, submissionId } = input;
-    const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, funding: current.funding.comparison };
+    const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, version: 2, generation: current.generation };
     const prior = current.job.earlyEngine;
     if (prior) return isDeepStrictEqual(prior, record) ? prior.early : null;
     const update = db.run('UPDATE turn_jobs SET early_engine_json = ? WHERE id = ? AND early_engine_json IS NULL',

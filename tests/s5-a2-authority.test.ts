@@ -1,3 +1,4 @@
+import { routeAssignment } from '../src/config/model-routing.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -17,6 +18,7 @@ import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
 async function fixture(t: TestContext, early = false, engine: 'codex' | 'claude-code' = 'claude-code', lifetime?: number) {
+  t.after((await import('./fixtures/engine-binding.ts')).fixtureKeyring());
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture' });
@@ -35,8 +37,7 @@ async function fixture(t: TestContext, early = false, engine: 'codex' | 'claude-
     creatorMembershipId: actorMembershipId, lifecycle: 'active', model,
     skills: [], mcpServers: [], apiConnections: [], repositories: [],
   });
-  if (lifetime !== undefined) await seedSubscription(db, 'openai', lifetime);
-  await (await import('./fixtures/engine-binding.ts')).enroll(ports.config, agentId, model, engine);
+  await seedSubscription(db, engine === 'codex' ? 'openai' : 'anthropic', lifetime);
   agent = config.getAgent(agentId);
   Object.assign(assignment, { agent, agentId, model });
   const account = config.putConnectionAccount({
@@ -54,12 +55,12 @@ async function fixture(t: TestContext, early = false, engine: 'codex' | 'claude-
   config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
   }, 'system');
-  const route = { agentId, ownerMembershipId: actorMembershipId, engine };
+  const route = { engine };
   const env = { ...workspaceEnv, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
   useOfflineEngineLaneForTests(env);
   t.after(() => { t.mock.restoreAll(); useOfflineEngineLaneForTests(undefined); });
   const runtimePlan = compileRuntimePlanV2({
-    turn, assignment, instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel(route, model),
+    turn, assignment: await routeAssignment(assignment, ports.config, env), instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel(route, model),
     effectiveConnections: await resolveEffectiveConnectionAccounts({ config: ports.config, workspaceId, actorMembershipId, agentId }),
   });
   assert.equal(early ? runtimePlan.apiConnections.length : runtimePlan.mcpConnections.length, 1);
@@ -156,7 +157,7 @@ test('missing jobs, failed calls, invalid envelopes, malformed decisions and tim
 
 for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop', 'edit', 'funding', 'api', 'retry', 'arrival', 'correction', 'teammate'] as const) {
   test('early authority binds the exact first dispatch and rechecks ' + change, async t => {
-    const { env, runtimePlan, ports, context, stores, queued, agent, account, actorMembershipId } = await fixture(t, true);
+    const { env, runtimePlan, context, stores, queued, agent, account, actorMembershipId } = await fixture(t, true);
     const { turnJobs, config } = stores;
     const { authorizeEngineStart } = await import('../src/config/engine-authority.ts');
     const { engineAuthorityRequest } = await import('../src/config/engine-authority.ts');
@@ -207,9 +208,7 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
         assert.deepEqual(start(), early);
         return;
       case 'funding': {
-        const old = await ports.config.getAgentFunding(agent.id, actorMembershipId);
-        assert.equal((await ports.config.changeAgentFunding({ agentId: agent.id, actorMembershipId,
-          expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
+        config.db.run("DELETE FROM app_settings WHERE key LIKE 'provider.%.connection'");
         break;
       }
       case 'clock': {
@@ -232,7 +231,7 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
         return;
       }
       case 'payer-version':
-        stores.config.db.run("UPDATE config_agent_funding SET updated_at = updated_at + 1 WHERE agent_id = ?", agent.id);
+        stores.config.db.run("UPDATE app_settings SET value=json_set(value,'$.revision',?) WHERE key='provider.anthropic.connection'", crypto.randomUUID());
         break;
       case 'mixed-build': {
         const retire = () => authorizeEngineStart(stores, env, { ...input, ordinary: true });
@@ -257,7 +256,7 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
         } });
         const claim = turnJobs.fold({ phase: 'turn', headId: turnJobId, instanceId, received: 0, take: true });
         if (change === 'correction') assert.equal(claim.messages[0]?.edit?.previousText, queued.turn.text);
-        assert.deepEqual(claim.messages.map(m => m.turnJobId), change === 'teammate' ? [] : [id]);
+        assert.deepEqual(claim.messages.map(m => m.turnJobId), [id]);
         assert.equal(attach(), 'allowed');
         assert.deepEqual(turnJobs.runnerView(turnJobId).job?.earlyEngine?.early, early);
         return;
@@ -270,7 +269,7 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
 
 for (const renewal of ['same', 'changed', 'missing', 'codex', 'due', 'crossing']) test('early claim receives the sealed connection outside the stored dispatch: ' + renewal, async t => {
   const engine = renewal === 'codex' || renewal === 'due' || renewal === 'crossing' ? 'codex' : 'claude-code';
-  const { env, runtimePlan, context, stores, queued } = await fixture(t, true, engine);
+  const { env, runtimePlan, context, stores, queued } = await fixture(t, true, engine, renewal === 'due' ? 86_400_000 : renewal === 'crossing' ? 86_401_000 : undefined);
   t.mock.getter(Object.getPrototypeOf(navigator), 'userAgent', () => 'Cloudflare-Workers');
   const { turnJobs } = stores;
   const { authorizeEngineStart } = await import('../src/config/engine-authority.ts');
@@ -293,20 +292,6 @@ for (const renewal of ['same', 'changed', 'missing', 'codex', 'due', 'crossing']
   const vendor = engine === 'codex' ? 'openai' : 'anthropic';
   const sealed = stores.settings.getEncryptedCredentialRevision(credential(vendor, 'access'))!;
   const p = vendor === 'openai' && JSON.parse(stores.settings.getSetting('provider.openai.connection')!).subscription;
-  if (renewal === 'due' || renewal === 'crossing') {
-    // The fixture issues two-day access. Move the binding, not the dispatch clock.
-    const { removePart, setting } = await import('../src/config/workspace-connection-record.ts');
-    const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
-    const store = { ...stores, db: stores.config.db, env };
-    store.db.transaction(() => {
-      removePart(store, vendor, 'access');
-      removePart(store, vendor, 'refresh');
-      stores.settings.deleteSetting(setting(vendor));
-    });
-    await seedSubscription(store.db, vendor, renewal === 'due' ? 86_400_000 : 86_401_000);
-    Object.assign(p, JSON.parse(stores.settings.getSetting(setting(vendor))!).subscription);
-    Object.assign(sealed, stores.settings.getEncryptedCredentialRevision(credential(vendor, 'access')));
-  }
   const { stageAndStart } = await import('../src/slack/early-engine.ts');
   const { authorizeEarlySource } = await import('../src/config/engine-source.ts');
   const body = { instructions: 'test', user: 'hi', tools: [],
@@ -344,7 +329,7 @@ for (const renewal of ['same', 'changed', 'missing', 'codex', 'due', 'crossing']
         },
       }) },
     },
-    state: {}, firstStart: { runner: true, creator: true, person: true, attempt: 1, stopped: () => false },
+    state: {}, firstStart: { runner: true, person: true, attempt: 1, stopped: () => false },
   } as unknown as Parameters<typeof stageAndStart>[0];
   const staged = { turnJobId, instanceId, submissionId: input.submissionId, runtimePlan,
     shadow: { reason: 'static_if_same_build', lastInputAt: now, renderMs: 1, digests: early.digests },
@@ -379,7 +364,8 @@ for (const renewal of ['same', 'changed', 'missing', 'codex', 'due', 'crossing']
   assert.equal((claims[0] as { revision: string }).revision, sealed.revision);
   assert.equal(reads, 0);
   const stored = JSON.stringify([staged, turnJobs.runnerView(turnJobId)]);
-  for (const value of [sealed.contextId, sealed.revision, sealed.envelope.ciphertext]) assert.ok(!stored.includes(value));
+  assert.equal(runtimePlan.modelRoute?.connection?.generation, sealed.contextId);
+  for (const value of [sealed.revision, sealed.envelope.ciphertext]) assert.ok(!stored.includes(value));
   if (p) {
     t.mock.method(Date, 'now', () => p.expiresAt);
     assert.equal(await authorizeEarlySource(stores, env, input), null);
@@ -424,7 +410,7 @@ test('standalone early dispatch uses the stored installation', async t => {
         },
       }) },
     },
-    state: {}, firstStart: { runner: true, creator: true, person: true, attempt: 1, stopped: () => false },
+    state: {}, firstStart: { runner: true, person: true, attempt: 1, stopped: () => false },
   } as unknown as Parameters<typeof stageAndStart>[0];
   const staged = { turnJobId, instanceId, submissionId, runtimePlan,
     shadow: { reason: 'static_if_same_build', lastInputAt: Date.now(), renderMs: 1, digests: submissionDigests(body) },

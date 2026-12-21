@@ -39,6 +39,7 @@ async function harness(
   suffix: string,
   options: {
     member?: boolean;
+    statePath?: string;
     overrides?: Partial<WorkspaceManagementServiceInput>;
     slackFacts?: WorkspaceManagementServiceInput['slackFacts'];
   } = {},
@@ -48,7 +49,7 @@ async function harness(
     now: () => clock.now,
     ...(options.slackFacts ? { slackFacts: options.slackFacts } : {}),
     ...options.overrides,
-  });
+  }, options.statePath ? { statePath: options.statePath } : {});
   t.after(() => f.close());
   if (options.member) {
     await f.identity.updateMembershipAuthority({
@@ -1251,23 +1252,31 @@ test('a skill edit changes one passage in place, keeps the skill on or off and w
   assertNoInternalIds(JSON.stringify({ edited, same, changelog, tips, several }), f);
 });
 
-test('MCP cannot promise a save, edit, resume or run on a funded Agent', async t => {
-  const { f, call, teamId } = await harness(t, 'blocked-schedules');
+test('MCP can save, edit, resume and run a schedule on a workspace subscription', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join((await import('node:os')).tmpdir(), 'schedule-state-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { f, call, teamId } = await harness(t, 'shared-schedules', { statePath: join(dir, 'state.db') });
   const agentId = 'agent_research';
   await createFixtureAgent(f, agentId);
   await grantChannel(f, teamId, agentId, 'C_ROUTINE');
+  const { workspaceIdentity, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+  await workspaceIdentity(f.config, teamId);
+  await f.config.ensureWorkspaceInstallation({ workspaceId: teamId, transportMode: 'direct', runtimeContract: 'chickpea-v1' });
+  t.after(routeForEnrollment(agentId, f.owner.membership.id));
+  await enroll(f.config, agentId, 'anthropic/claude-sonnet-4-6');
   const save = { agentId, channelId: 'C_ROUTINE', name: 'Morning digest', description: '', task: 'Summarize new papers.',
     when: { cron: '0 9 * * 1-5' }, timezone: 'UTC', post: 'always', requiredConnections: [] };
-  structured(await call('save_schedule', { ...save, idempotencyKey: 'before' }));
-  await enroll(f.config, agentId);
+  const run = async (name: string, args: Record<string, unknown>) =>
+    structured(await call(name, { ...args, idempotencyKey: name + ('scheduleId' in args ? '_existing' : '_new') }));
+  assert.equal((await run('save_schedule', save)).status, 'done');
   const [{ scheduleId, version }] = structured(await call('list_schedules', { agentId })).schedules;
-  for (const [name, args] of [
-    ['save_schedule', save], ['save_schedule', { ...save, scheduleId, version }],
-    ['resume_schedule', { scheduleId, version }], ['run_schedule_now', { scheduleId }],
-  ] as const) {
-    const result = await call(name, { ...args, idempotencyKey: name + ('scheduleId' in args ? '_existing' : '_new') });
-    assert.equal(errorOf(result, 'not_allowed').message, 'The schedule Agent is not available to this member.');
-  }
+  const edited = await run('save_schedule', { ...save, scheduleId, version, name: 'Weekday digest' });
+  const paused = await run('pause_schedule', { scheduleId, version: edited.version });
+  const resumed = await run('resume_schedule', { scheduleId, version: paused.version });
+  assert.equal(resumed.status, 'done');
+  assert.equal((await run('run_schedule_now', { scheduleId })).status, 'done');
   assert.equal((await f.config.listAgentScheduleReferences(agentId)).length, 1);
 });
 

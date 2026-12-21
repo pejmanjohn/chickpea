@@ -211,7 +211,7 @@ test('an editor takes over a Channel routine whose Runs as authority broke, and 
   }, { slackFacts: ROOMS }));
 
 for (const engine of ['claude-code', 'codex'] as const) {
-  test(engine + ' control_routine lets an Admin pause a member’s funded schedule but only its payer resume it', t =>
+  test(engine + ' control_routine lets an Admin pause and resume another member’s shared schedule', t =>
     withFixture('mcp-resume-' + engine, async f => {
       const pulse = await createAgent(f, f.member, 'agent_member_pulse');
       await grant(f, pulse.id, 'C_LOBBY');
@@ -229,11 +229,9 @@ for (const engine of ['claude-code', 'codex'] as const) {
       assert.equal(disposition(await control(f.owner, 'pause', routine.version)), 'applied');
       const paused = (await f.routines.getRoutine(routine.id))!;
       assert.equal(paused.state, 'paused');
-      const refused = await control(f.owner, 'resume', paused.version);
-      assert.equal(refused.outcomes[0]?.code, 'forbidden');
-      assert.match(refused.outcomes[0]?.instruction ?? '', /The schedule Agent is not available to this member/);
-      assert.deepEqual(await f.routines.getRoutine(routine.id), paused);
-      assert.equal(disposition(await control(f.member, 'resume', paused.version)), 'applied');
+      assert.equal(disposition(await control(f.owner, 'resume', paused.version)), 'applied');
+      const reference = await f.config.getAgentScheduleReference(routine.id);
+      assert.equal(reference?.runsAsMembershipId, f.member.membership.id);
       assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
     }, { slackFacts: ROOMS }));
 }

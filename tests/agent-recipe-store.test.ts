@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { startAgentPendingSetup } from '../src/management/agent-pending-setup.ts';
 import { enroll } from './fixtures/engine-binding.ts';
 /**
@@ -451,20 +452,18 @@ test('a start that names another Channel than the record, or a schedule the reco
   assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation }), 1, 'system')).outcome, 'written');
 });
 
-test('a funded recipe cannot start or reserve any schedule, even for its creator', async t => {
+test('a subscription leaves ordinary recipe starts and reservations available', async t => {
   const kit = recipeKit();
   t.after(() => kit.db.close());
   await kit.create();
   await kit.join();
   await enroll(kit.config, AGENT);
-  const before = kit.stored();
-  await assert.rejects(startAgentPendingSetup(kit.dependencies, AGENT, { membershipId: CREATOR }), /scheduling_unavailable/);
-  assert.equal(kit.stored(), before);
-  assert.deepEqual(kit.allRoutines(), []);
-  assert.deepEqual(kit.references(), []);
+  await startAgentPendingSetup(kit.dependencies, AGENT, { membershipId: CREATOR });
+  assert.ok(kit.allRoutines().length);
+  assert.equal(kit.references().length, kit.allRoutines().length);
 });
 
-test('an older recipe writer cannot record a funded start and suspend its creator', async t => {
+test('a recipe writer records activation without changing the workspace subscription', async t => {
   const kit = recipeKit();
   t.after(() => kit.db.close());
   await kit.create();
@@ -473,7 +472,6 @@ test('an older recipe writer cannot record a funded start and suspend its creato
     id: 'activation_old', channelId: CHANNEL, actorMembershipId: CREATOR,
     schedules: [{ key: 'changes', scheduleId: kit.startRoutineId('activation_old', 'changes'), requiredConnectionAccountIds: [] }],
   } });
-  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, start, 2, 'unverified'),
-    { outcome: 'refused', reason: 'agent_unavailable', agentRevision: 2 });
-  assert.equal((await kit.config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, start, 1, 'unverified')).outcome, 'written');
+  assert.ok(savedSubscription(kit.config));
 });

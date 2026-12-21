@@ -14,7 +14,7 @@ import { exportsNativeEngine } from '../scripts/worker-artifact.mjs';
 const workerName = 'chickpea-cobalt-live';
 const registration = { target: 'cobalt', role: 'branch', workerName, authDatabaseId: 'test-database-id' };
 const nativeEngineClaim = { registration, claim: { target: 'cobalt', leaseNonce: 'nonce' } };
-const route = { agentId: 'agent_example', engine: 'claude-code', ownerMembershipId: 'member_example' };
+const route = { engine: 'claude-code' };
 const routes = JSON.stringify([route]);
 const lane = {
   CHICKPEA_DEPLOY_TARGET: 'cobalt', CHICKPEA_DEPLOY_AUTH_DB_ID: registration.authDatabaseId,

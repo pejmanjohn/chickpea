@@ -1,8 +1,7 @@
 import type { AdmissionStatusMark } from './slack/admission-mark.ts';
-import { replyFunding } from './config/agent-funding-read.ts';
 import type { AdmissionTimes } from './observability/handoff-timing.ts';
 import type { AgentEditor } from './config/store.ts';
-import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './config/agent-funding.ts';
+import type { ModelConnection, Vendor } from './config/model-routing.ts';
 import { GatewayInboxConflictError } from './slack/gateway/inbox.ts';
 import { armUnfinishedAgentAppMoves, continueAgentAppSwitch, withAgentAppExecution } from './slack/agent-apps/index.ts';
 import { GATEWAY_HTTP_SETTING, parseHttpDeliveryState, verifyHttpDelivery, httpDeliveryReceipt, HttpDeliveryError } from './slack/gateway/http-delivery.ts';
@@ -1351,15 +1350,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.config.listAgentAppBots());
   }
 
-  async configGetAgentFunding(id: string, creator?: string): Promise<StateRpcResult<AgentFunding>> {
-    if (creator === undefined) return this.call(stores => replyFunding(stores.config, id));
-    const { readAgentFunding } = await import('./config/agent-funding.ts');
-    return this.call(stores => readAgentFunding(stores.config, id, creator));
-  }
-
-  async configChangeAgentFunding(change: AgentFundingChange): Promise<StateRpcResult<AgentFundingResult>> {
-    const { writeAgentFunding } = await import('./config/agent-funding.ts');
-    return this.call(stores => writeAgentFunding(stores.config, change));
+  async configModelConnection(vendor: Vendor): Promise<StateRpcResult<ModelConnection>> {
+    const result = this.call(({ config }) => config.getModelConnection(vendor, this.env as PlatformEnv));
+    if (!result.ok) return result;
+    try { return { ok: true, value: await result.value }; }
+    catch { return rpcError('internal', 'Model connection unavailable.'); }
   }
 
   async configGetAgent(agentId: string): Promise<StateRpcResult<CustomAgentConfig>> {
@@ -2028,8 +2023,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return engineAuthorityReply(fn => this.call(fn), this.env as PlatformEnv, request, scoped, this.ctx);
   }
 
-  async slackFlueObservationMatch(instanceId: string, submissionId?: string, withFunding?: boolean) {
-    return this.call(stores => stores.turnJobs.matchFlueObservation(instanceId, submissionId, withFunding) ?? null);
+  async slackFlueObservationMatch(instanceId: string, submissionId?: string) {
+    return this.call(stores => stores.turnJobs.matchFlueObservation(instanceId, submissionId) ?? null);
   }
 
   /** The model-access lookup's binding of a test run's attempt to its live row. */
@@ -3052,9 +3047,6 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return result;
   }
 
-  async configReadTurnBatch(id: string, reads: readonly StateRead[]): Promise<Array<StateRpcResult<unknown> | null>> {
-    return (await import('./config/turn-read-batch.ts')).fundedTurnReads(this, id, reads);
-  }
 
   /** A thread runner's turn reads, in one round trip (config/turn-read-batch.ts). */
   async stateReadBatch(reads: readonly StateRead[]): Promise<Array<StateRpcResult<unknown> | null>> {
@@ -3553,7 +3545,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       // Both assignment paths hold the row from before assignRunner. A
       // reconnect keeps its preflight failure on that snapshot until assignment.
       const fresh = firstHandoff && !job.recoveryReason;
-      this.engineBackground(prepareAtHandoff(env, job, fresh, web, agentWake?.instanceId, stores.turnJobs, stores.config));
+      this.engineBackground(prepareAtHandoff(env, job, fresh, web, agentWake?.instanceId, stores.turnJobs));
     }
     const payload: ThreadRunnerJobPayload = {
       ...(gatewayIdentity ? { gatewayIdentity } : {}),
@@ -4054,7 +4046,7 @@ function applyThreadRunnerTurnOp(
     case 'begin': {
       const view = runnerBeginView(turnJobs, op.id, op.webConversationLevel, Date.now());
       if (op.nativeTurns !== true && view.status === 'pending' && view.job &&
-          replyFunding(stores.config, view.job.assignment.agentId).kind !== 'ordinary') {
+          view.job.assignment.modelRoute?.payer === 'workspace-subscription') {
         throw new Error('This runner cannot run subscription turns.');
       }
       const installation = view.job

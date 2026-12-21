@@ -1,5 +1,3 @@
-import { isHostOnlySlackCommand } from './turn-commands.ts';
-import { permitsContributor, storedPayer } from './turn-payer.ts';
 import { openStateDb, type NodeStateDb } from '../state/node-state-db.ts';
 import type { StoreFallbackReason } from '../config/store-fallback.ts';
 import { addColumnIfMissing } from '../state/schema-links.ts';
@@ -437,7 +435,6 @@ export interface SlackStateStore extends SlackClaimStore, SlackThreadRegistry {
   matchFlueObservation?(
     instanceId: string,
     submissionId?: string,
-    withFunding?: boolean,
   ): Promise<FlueObservationTarget | undefined>;
   /** A live test run's plan, binding the run to its first submission; none for another. */
   bindTestRunModelAccess?(instanceId: string, submissionId: string): Promise<{ runtimePlan: unknown } | undefined>;
@@ -657,12 +654,6 @@ export class SlackStateLogic {
         return { claimed: false };
       }
       const { turnJob } = input;
-      const payer = turnJob && storedPayer(this.db, turnJob.assignment);
-      if (turnJob && payer && !turnJobs?.permitsPaidJob(turnJob, payer) &&
-          (permitsContributor(payer, turnJob.assignment.agentId, turnJob.turn) || !isHostOnlySlackCommand(turnJob.turn))) {
-        // Keep both claims. A refused exchange never reaches the pause notice.
-        return { claimed: false };
-      }
       if (input.uiSurfaceClaim) {
         const claim = uiSurfaces?.claim(input.uiSurfaceClaim, input.uiSurfaceClaim.namespace, input.turnJob?.turn.channelId);
         if (!claim?.claimed) {
@@ -765,7 +756,7 @@ export class SlackStateLogic {
           ? { outcome: 'already_admitted', job: view.job }
           : { outcome: 'refused', reason };
       };
-      const decision = decideEdit(turnJobs.editVersions(edit.channelId, edit.messageTs), edit, this.db);
+      const decision = decideEdit(turnJobs.editVersions(edit.channelId, edit.messageTs), edit);
       if (decision.kind === 'refuse') return refused(decision.reason);
       const { job } = decision;
       if (!this.claim(job.evtKey)) return refused('stale');

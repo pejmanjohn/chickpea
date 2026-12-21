@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 
-import { readAgentFunding, writeAgentFunding } from '../../src/config/agent-funding.ts';
 import { listWebsiteLogins } from '../../src/browser/logins.ts';
 import { readBrowserSessionUsage } from '../../src/browser/session-lease.ts';
 import {
@@ -1446,13 +1445,8 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
   writeRecipeAgent(config);
   // The release generator also runs this scenario against pre-funding stores.
   if (db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'config_agent_funding'")) {
-    const result = writeAgentFunding(config, {
-      agentId: RESEARCHER, actorMembershipId: OWNER,
-      expectedRevision: config.getAgent(RESEARCHER).revision,
-      expectedComparison: readAgentFunding(config, RESEARCHER).comparison,
-      choice: { kind: 'engine', engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-5' },
-    });
-    if (result.outcome !== 'written') throw new Error(result.reason);
+    db.run("INSERT INTO config_agent_funding SELECT id, credential_incarnation, 'claude-code', ?, ?, revision, 1, 1 FROM config_agents WHERE id = ?",
+      'anthropic/claude-sonnet-4-5', OWNER, RESEARCHER);
   }
   for (const key of [...LEGACY_SECRET_KEYS, ...CURRENT_SECRET_KEYS]) {
     settings.setSetting(key, JSON.stringify({ synthetic: key }));

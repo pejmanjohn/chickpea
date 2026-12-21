@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -3103,7 +3104,7 @@ test('each begin selects the settlement reader, including a retry across a deplo
 });
 
 // Compile the production alarm callback, including its choice of ports, without loading cloudflare:workers.
-test('the runner on an old store settles an unrouted turn and blocks a routed creator before any dispatch', async t => {
+test('the runner needs no private funding read to deliver a terminal settlement through an old store', async t => {
   const { readFileSync } = await import('node:fs');
   const { createRequire } = await import('node:module');
   const { runInNewContext } = await import('node:vm');
@@ -3118,7 +3119,7 @@ test('the runner on an old store settles an unrouted turn and blocks a routed cr
   t.after(routeForEnrollment(AGENT, CREATOR));
   await config.createAgent(recipeAgent());
   await enroll(config, AGENT);
-  assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.ok(savedSubscription(config));
 
   const rows = fakeRows(['paid', 'ordinary']);
   const h = runnerHarness(db, rows);
@@ -3135,9 +3136,9 @@ test('the runner on an old store settles an unrouted turn and blocks a routed cr
   };
   const reads: string[] = [];
   const old = new CfConfigStore({
-    async configGetAgentFunding(id: string) {
+    async configModelConnection(id: string) {
       reads.push(id);
-      throw missingMethodError('configGetAgentFunding');
+      throw missingMethodError('configModelConnection');
     },
   } as never);
   const requests: string[] = [];
@@ -3179,10 +3180,9 @@ test('the runner on an old store settles an unrouted turn and blocks a routed cr
   });
   for (const id of ['paid', 'ordinary']) h.jobs.admit({ id, threadKey: 'thread', payload: {} }, 1);
   await runThreadRunnerAlarm({ ...h.deps, budgetMs: 5000, hardCapMs: 10000 });
-  assert.deepEqual(reads, [AGENT, 'agent_default']);
-  assert.equal(rows.rows.get('paid')!.status, 'error');
-  assert.equal(rows.rows.get('paid')!.attempts, 0);
+  assert.deepEqual(reads, []);
+  assert.equal(rows.rows.get('paid')!.status, 'done');
   assert.equal(rows.rows.get('ordinary')!.status, 'done');
-  assert.deepEqual(requests, ['ordinary']);
-  assert.deepEqual(checkpoints, ['ordinary']);
+  assert.deepEqual(requests, ['paid', 'ordinary']);
+  assert.deepEqual(checkpoints, requests);
 });

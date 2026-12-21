@@ -74,15 +74,12 @@ import {
 import {
   ModelAccessError,
   createModelAccessInterceptor,
-  forbidsOrdinaryCredentials,
   modelAccessProviderId,
   providerPrefix,
   type AttemptModelAccess,
 } from '../config/model-access.ts';
 import {
-  getConfigStore,
   getRoutineStore,
-  getSettingsStore,
   getSlackStateStore,
   isCloudflareTarget,
   type PlatformEnv,
@@ -109,14 +106,12 @@ export async function lookupAttemptModelAccess(
   const env = await agentEnv();
   const { instanceId, submissionId } = context;
   let earlyRequestId: string | undefined;
-  let matchedFunding: import('../config/agent-funding.ts').AgentFunding | undefined;
   let plan: RuntimePlanV2 | undefined;
   switch (context.agentName) {
     case CHICKPEA_SLACK_AGENT_NAME:
       if (instanceId && submissionId) {
         const match = await slackTurnPlan(instanceId, submissionId, env);
         plan = match?.plan;
-        matchedFunding = match?.funding;
         earlyRequestId = match?.earlyRequestId;
       }
       break;
@@ -156,24 +151,18 @@ export async function lookupAttemptModelAccess(
   if (!plan || !instanceId) {
     throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
   }
-  if (context.agentName === CHICKPEA_SLACK_AGENT_NAME || context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME) {
-    const funding = matchedFunding ?? await getConfigStore(env).getAgentFunding(plan.agentId);
-    if (forbidsOrdinaryCredentials({ funding }, 'reply') || plan.runtimeModelRoute?.source === 'native_engine') {
-      if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) {
-        throw new ModelAccessError('scope_missing', 'Scheduled runs cannot use subscription funding.');
-      }
-      assertRuntimePlanInstallation(plan, instanceId);
-      assertInstallationOwnership(plan.installation, env);
-      // A matched job supplies funding without the config proxy's catalog read.
-      if (matchedFunding?.kind === 'engine') {
-        await (await import('../slack/turn-payer.ts')).loadEngineCatalog(plan.agentId, getSettingsStore(env), env);
-      }
-      const access = (await import('./engine-route.ts')).engineAccess(env, plan, funding, submissionId ?? instanceId);
-      return earlyRequestId ? { ...access, earlyRequestId } : access;
+  if (plan.runtimeModelRoute?.source === 'native_engine') {
+    if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) {
+      throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
     }
+    assertRuntimePlanInstallation(plan, instanceId);
+    assertInstallationOwnership(plan.installation, env);
+    const access = (await import('./engine-route.ts')).engineAccess(env, plan, submissionId ?? instanceId);
+    return earlyRequestId ? { ...access, earlyRequestId } : access;
   }
   return {
     ...await planModelAccess(plan, instanceId, submissionId ?? instanceId, env),
+    ...(plan.modelRoute ? { modelRoute: plan.modelRoute } : {}),
     runKind: context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME ? 'scheduled' : 'interactive',
   };
 }
@@ -269,7 +258,7 @@ async function slackTurnPlan(
   const observed = currentFlueObservationContext();
   const target = observed?.target && observed.instanceId === instanceId && observed.submissionId === submissionId
     ? observed.target
-    : await getSlackStateStore(env).matchFlueObservation?.(instanceId, submissionId, true);
+    : await getSlackStateStore(env).matchFlueObservation?.(instanceId, submissionId);
   if (!target) return undefined;
   const staged = readStagedSlackTurnInput(
     target.turnJobId,
@@ -279,9 +268,7 @@ async function slackTurnPlan(
   const plan = staged.runtimePlan;
   const live = observed?.target === target && observed.live ? await observed.live : target;
   if (!live || live.turnJobId !== target.turnJobId) return;
-  const funding = live.agentFunding?.agentId === plan.agentId
-    ? live.agentFunding.value : undefined;
-  return { plan, funding, earlyRequestId: staged.early?.executionId };
+  return { plan, earlyRequestId: staged.early?.executionId };
 }
 
 async function testRunPlan(

@@ -762,6 +762,7 @@ function RoutineFeeProbe() {
 }
 
 test('a scheduled run\'s chat row and task row carry the one run ID its requests are recorded under', { timeout: 20_000 }, async (t) => {
+  (await import('./helpers/key-connection.ts')).keyConnection(t);
   const installationId = 'inst_fee_run_id';
   const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
   const store = new SqliteRoutineStore(':memory:', () => NOW);
@@ -3506,12 +3507,12 @@ test('a routine with a coding workspace freezes the coding model its role resolv
   assert.notEqual(set.harnessRevision, unset.harnessRevision);
 });
 
-test('a funded schedule reaching the heartbeat creates no run, failure or notice', async t => {
+test('a subscription schedule reaches the ordinary heartbeat', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.legacyActive();
   await runRoutineHeartbeat({ store: f.routines, scheduledTime: routine.nextRunAt!, owner: 'test', env: {} });
-  assert.deepEqual(await f.routines.listRuns(), []);
+  assert.equal((await f.routines.listRuns()).length, 1);
   assert.equal((await f.routines.getRoutine(routine.id))?.consecutiveFailures, 0);
   assert.deepEqual(await f.routines.listPendingRecoveryDeliveries(), []);
 });

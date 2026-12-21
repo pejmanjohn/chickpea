@@ -305,7 +305,7 @@ test('a direct schedule retry activates the saved pending routine without report
 });
 
 for (const kind of ['run', 'control'] as const) {
-  test('the shared command refuses a funded ' + kind + ' before authority resolution or a write', async t => {
+  test('the shared command sends a subscription ' + kind + ' to its ordinary handler', async t => {
     const f = await scheduleKit();
     t.after(() => f.db.close());
     const routine = await f.add();
@@ -318,7 +318,7 @@ for (const kind of ['run', 'control'] as const) {
     await assert.rejects(executeSlackScheduleCommand(command, {
       routines: f.routines, config: f.config, identity: f.dependencies.identity, env: undefined,
       schedulingAvailable: true, resolveAuthority: unexpected,
-    }), /The schedule Agent is not available to this member/);
-    assert.deepEqual(reached, []);
+    }), /The schedule command could not be applied/);
+    assert.deepEqual(reached, [kind]);
   });
 }

@@ -323,10 +323,13 @@ export async function resolveAgentRun(reading: AgentRunReading): Promise<AgentRu
   const { stores, workspaceId } = reading;
   const { model, assignment } = await resolveAgentModel(reading);
   if (!assignment || !stores.settings) return { model };
-  const credential = await resolveModelCredentialAttribution(
-    assignment.model, stores.env, stores.settings, undefined, { registerUsage: false },
+  const { routeAssignment } = await import('../../config/model-routing.ts');
+  const routed = await routeAssignment(assignment, stores.config, stores.env);
+  const credential = routed.modelRoute?.harness === 'standard' && await resolveModelCredentialAttribution(
+    assignment.model, stores.env, stores.settings, undefined, { registerUsage: false, selectedRef: routed.modelRoute.connection?.ref },
   ).catch(() => null);
-  const admitted = credential ? { ...assignment, modelCredential: credential } : assignment;
+  const admitted = credential ? { ...routed, modelCredential: credential } : routed;
+  const harness = routed.modelRoute?.harness;
   const parts = await resolveAgentRunPlan({
     assignment: admitted,
     model: assignment.model,
@@ -335,6 +338,9 @@ export async function resolveAgentRun(reading: AgentRunReading): Promise<AgentRu
     env: stores.env,
     settings: stores.settings,
     roles: stores.config,
+    ...(harness && harness !== 'standard' ? {
+      resolvedModel: (await import('../../agents/engine-route.ts')).engineRuntimeModel({ engine: harness }, assignment.model),
+    } : {}),
     // The route is never bound or refreshed here; readiness says whether it can run.
     resolveModel: async (_agentId, canonicalModel) => ({ model: canonicalModel }),
   });

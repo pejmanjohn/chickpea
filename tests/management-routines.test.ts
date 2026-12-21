@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1142,7 +1143,7 @@ test('a DM proposal names the destination or refuses before approval', async () 
   }
 });
 
-test('a refused creator or teammate schedule save leaves no routine, binding or suspension', async t => {
+test('creator and teammate saves bind schedules without changing the subscription', async t => {
   const { enroll } = await import('./fixtures/engine-binding.ts');
   for (const creator of [true, false]) {
     const f = await saveSurfaceFixture(() => NOW);
@@ -1153,15 +1154,14 @@ test('a refused creator or teammate schedule save leaves no routine, binding or 
       context: { ...f.actor, origin: { kind: 'admin', sessionId: 'editor' } },
       idempotencyKey: 'subscription-schedule', operations: [f.operation('Post the summary.')],
     });
-    assert.equal(result.status, 'failed');
-    assert.equal(result.outcomes[0]?.instruction, 'The schedule Agent is not available to this member.');
-    assert.deepEqual(await f.routines.listRoutines(), []);
-    assert.deepEqual(await f.config.listAgentScheduleReferences(SURFACE_AGENT), []);
-    assert.equal((await f.config.getAgentFunding(SURFACE_AGENT)).kind, 'engine');
+    assert.equal(result.status, 'completed');
+    assert.equal((await f.routines.listRoutines()).length, 1);
+    assert.equal((await f.config.listAgentScheduleReferences(SURFACE_AGENT)).length, 1);
+    assert.ok(savedSubscription(f.config));
   }
 });
 
-test('a funded Slack request refuses before receipts or reactions on both attempts', async t => {
+test('a Slack schedule retry with a subscription applies once', async t => {
   const { enroll } = await import('./fixtures/engine-binding.ts');
   const f = await saveSurfaceFixture(() => NOW);
   t.after(() => f.close());
@@ -1174,11 +1174,11 @@ test('a funded Slack request refuses before receipts or reactions on both attemp
       context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
       dependencies: { management: f.management, routines: f.routines, service: f.service, now: () => NOW },
     });
-    assert.deepEqual(result, { outcome: 'failed', code: 'forbidden', message: 'The schedule Agent is not available to this member.' });
+    assert.equal(result.outcome, 'applied');
   }
-  assert.equal(actions.mock.callCount(), 0);
+  assert.ok(actions.mock.callCount());
   assert.equal(receipts.mock.callCount(), 0);
-  assert.deepEqual(await f.routines.listRoutines(), []);
+  assert.equal((await f.routines.listRoutines()).length, 1);
 });
 
 test('a Slack schedule request outside the Agent’s Channels cannot distinguish funding choices', async t => {
@@ -1198,15 +1198,13 @@ test('a Slack schedule request outside the Agent’s Channels cannot distinguish
   assert.deepEqual(await invoke(), before);
 });
 
-test('a Slack save checks schedule availability before reservation and at execution only', async t => {
+test('a Slack save applies under ordinary schedule permissions', async t => {
   const f = await saveSurfaceFixture(() => NOW);
   t.after(() => f.close());
-  const availability = t.mock.method(f.service, 'scheduleRefusal');
   const result = await invokeSlackScheduleAction({
     signal: f.signal, operation: f.operation('Post the summary.'),
     context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
     dependencies: { management: f.management, routines: f.routines, service: f.service, now: () => NOW },
   });
   assert.equal(result.outcome, 'applied');
-  assert.equal(availability.mock.callCount(), 2);
 });

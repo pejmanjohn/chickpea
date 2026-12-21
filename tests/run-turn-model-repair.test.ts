@@ -374,10 +374,7 @@ test('a pinned model whose key was removed is not called a Workspace default pro
     ...inheriting('openai/gpt-5.6-luna'),
     modelAttribution: { source: 'pinned', providerId: 'openai' },
   };
-  await assert.rejects(
-    message(pinned),
-    (error: unknown) => error instanceof RuntimeModelReadinessError && error.status === 'provider_setup_required',
-  );
+  assert.deepEqual((await message(pinned)).posts.map(replyText), [AGENT_FAILURE_TEXT]);
 });
 
 test('a hosted installation whose Workspace default is still a Workers AI model gets the repair reply', async () => {
@@ -389,11 +386,8 @@ test('a hosted installation whose Workspace default is still a Workers AI model 
   };
   const workersAi = inheriting('cloudflare/@cf/zai-org/glm-4.7-flash');
   // The cause: the deployment does not offer the provider.
-  await assert.rejects(
-    message({ ...workersAi, modelAttribution: { source: 'pinned', providerId: 'cloudflare' } }, { env: hostedEnv }),
-    (error: unknown) => error instanceof RuntimeModelReadinessError &&
-      error.status === 'unsupported' && error.providerId === 'cloudflare',
-  );
+  const pinned = await message({ ...workersAi, modelAttribution: { source: 'pinned', providerId: 'cloudflare' } }, { env: hostedEnv });
+  assert.deepEqual(pinned.posts.map(replyText), [AGENT_FAILURE_TEXT]);
   const { posts, outcomes, dispatched, statuses, presentation } = await message(
     workersAi,
     { env: hostedEnv, admitted: true },
@@ -425,15 +419,15 @@ test('a hosted installation whose Workspace default is still a Workers AI model 
 });
 
 
-test('only a funding refusal is terminal and a retry or replay of its delivery never posts again', async t => {
+test('a missing subscription is terminal for both members and a retry or replay of its delivery never posts again', async t => {
   const store = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
   t.after(() => store.close());
   const actor = agent.creatorMembershipId!;
   const model = 'anthropic/claude-sonnet-4-6';
   const freezeError = new Error('persist failed');
-  await assert.rejects(message(inheriting(model), { actor, freezeError }), error => error === freezeError);
+  await assert.rejects(message(inheriting('local-stub/fixture'), { actor, freezeError }), error => error === freezeError);
   await enroll(store, agent.id);
-  const assignment = inheriting(model, await store.getAgent(agent.id));
+  const assignment: ResolvedAssignment = { ...inheriting(model, await store.getAgent(agent.id)), modelAttribution: { source: 'pinned', providerId: 'anthropic' } };
   for (const frozen of [undefined, 'ordinary', 'engine'] as const) {
     const result = await message(assignment, { actor, retry: true, ...(frozen ? { frozen } : {}) });
     assert.equal(result.dispatched, 0);
@@ -441,6 +435,6 @@ test('only a funding refusal is terminal and a retry or replay of its delivery n
     assert.deepEqual(result.posts.map(replyText), [AGENT_FAILURE_TEXT]);
     assert.equal(result.outcomes[0], 'failed');
     const foreign = await message(assignment, { actor: 'someone_else', ...(frozen ? { frozen } : {}) });
-    assert.deepEqual([foreign.posts, foreign.dispatched, foreign.keyReads], [[], 0, 0]);
+    assert.deepEqual([foreign.posts.map(replyText), foreign.dispatched, foreign.keyReads], [[AGENT_FAILURE_TEXT], 0, 0]);
   }
 });

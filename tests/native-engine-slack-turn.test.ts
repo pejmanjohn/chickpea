@@ -1,3 +1,5 @@
+import { clearFunding } from './helpers/funded-schedule.ts';
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { authorizeEngineSource, rejectEngineCredential, requestEngineRenewal } from '../src/config/engine-source.ts';
 import { joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
@@ -77,7 +79,7 @@ import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
 import { workModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { installStubMcpServer } from './helpers/stub-mcp-server.ts';
 import { MCP_ACCOUNT, MCP_TOOLS, MCP_URL } from './helpers/test-run-lane.ts';
-import { AGENT, BOT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, everyRow, withLane, type Lane } from './helpers/web-chat-lane.ts';
+import { AGENT, BOT, MEMBER, OWNER, OWNER_DM, PRIVATE_AGENT, PUBLIC_CHANNEL, TEAM, everyRow, opened, texts, withLane, type Lane } from './helpers/web-chat-lane.ts';
 
 /**
  * One offline Slack lane on the Node target, with the Flue runtime and the
@@ -419,8 +421,11 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         if (forbidCredential) throw new Error('Unexpected workspace credential access.');
         return { apiKey: 'sk-ant-api03-offline-not-a-key' };
       } } as never);
-      const engines = JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: lane.owner.membership.id }]);
+      const engines = JSON.stringify([{ engine: 'claude-code' }]);
       const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
+      const { GATEWAY_DEPLOYMENT_IDENTITY_SETTING } = await import('../src/slack/gateway/identity.ts');
+      state.settings.setSetting(GATEWAY_DEPLOYMENT_IDENTITY_SETTING,
+        JSON.stringify({ version: 1, deploymentId: 'deployment_' + 'x'.repeat(32) }));
       let stateEntries = 0;
       let rotations = 0;
       const renewalTasks: Promise<void>[] = [];
@@ -431,6 +436,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           ...workspaceEnv,
           CF_VERSION_METADATA: { id: 'fixture-build' },
           TAG_STATE: { getByName: () => ({
+            async configModelConnection(vendor: 'anthropic' | 'openai') {
+              return { ok: true, value: await state.config.getModelConnection(vendor, laneEnv) };
+            },
             async engineStart(request: EngineStart) {
               standIn.seen.starts++;
               if (standIn.seen.lose === 'stop-authority') standIn.seen.pressStop!();
@@ -935,10 +943,21 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         };
       }
 
+      async function removeOpenAI() {
+        const { removePart, setting } = await import('../src/config/workspace-connection-record.ts');
+        const store = { db: state.config.db, settings: state.settings, identity: state.identity, env: laneEnv! };
+        store.db.transaction(() => {
+          removePart(store, 'openai', 'access');
+          removePart(store, 'openai', 'refresh');
+          state.settings.deleteSetting(setting('openai'));
+        });
+      }
+
       async function codexTurn(t: TestContext) {
         await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
         selectEngine('codex');
         t.after(async () => {
+          await removeOpenAI();
           selectEngine('claude-code');
           await enroll(lane.stores.config, AGENT, AGENT_MODEL);
         });
@@ -968,13 +987,13 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             () => [{ type: 'text', text: 'Order 42 is packed.' }],
           );
           const { ConfigStoreLogic } = await import('../src/config/store.ts');
-          const reads = t.mock.method(ConfigStoreLogic.prototype, 'getAgentFunding');
+          const reads = t.mock.method(ConfigStoreLogic.prototype, 'getModelConnection');
           mixed = 'old-reader';
           const turn = await say({ user: OWNER, text: 'Is order 42 packed?' });
           mixed = undefined;
           assert.equal(checkpoints, 1);
           reads.mock.restore();
-          assert.equal(reads.mock.callCount(), 2, 'one admission and one relay read. Flue shares the live observation match');
+          assert.ok(reads.mock.callCount() >= 2, 'admission and live rechecks');
           checkTiming(turn.timing, false);
           mixedThread = turn.root;
           piInstance = turn.instance;
@@ -1191,16 +1210,13 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
         });
 
-        await t.test('the requester is not the owner: no job, notice, grant or usage', async () => {
+        await t.test('a teammate asks the shared Agent under the same workspace connection', async () => {
+          orders.answers.push('packed');
           const turn = await say({ user: MEMBER, text: 'Where is order 43?' });
-          assert.deepEqual(turn.finals, []);
-          assert.deepEqual([turn.link, turn.launches, turn.reports, turn.reads], [[], [], [], []]);
-          assert.equal(standIn.grant(), undefined);
-          assert.deepEqual([turn.traces, turn.engineEvents, turn.replyRows], [[], [], []]);
-          assert.deepEqual(turn.turnRow, {});
-          assert.equal(turn.instance, undefined);
-          assert.equal(turn.footer, undefined);
-          assert.equal(pi.replies.length, 3, 'and the turn did not fall back to Pi');
+          assert.equal(turn.finals.length, 1);
+          assert.ok(turn.launches.length);
+          assert.ok(turn.reports.length);
+          assert.equal(pi.replies.length, 3);
         });
 
         await t.test('a failed owner lookup spends nothing and the redelivered event gets one answer', async () => {
@@ -1234,10 +1250,10 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           assert.equal(standIn.seen.launches.length, launches + 1);
         });
 
-        await t.test('an owner follows a silent teammate and the engine sees the teammate as history', async () => {
+        await t.test('the next speaker sees a teammate as history', async () => {
           const earlier = 'The shipping deadline is Friday.';
           const first = await say({ user: MEMBER, text: earlier });
-          assert.deepEqual(first.finals, []);
+          assert.equal(first.finals.length, 1);
           lane.slack.configure({ slack: { repliesPages: [{ messages: [
             { user: MEMBER, ts: first.root, thread_ts: first.root, text: earlier },
           ] }] } });
@@ -1273,6 +1289,38 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             await deliver(event, 'again');
           }
           const seen = standIn.seen;
+          await t.test(engine + ' answers the built-in Agent DM, a private Agent and a teammate in web chat', async () => {
+            const { config } = lane.stores;
+            const model = codex ? 'openai/gpt-6.1-terra' : AGENT_MODEL;
+            await config.putWorkspaceModelDefault({ workspaceId: TEAM, modelId: model, provenance: 'admin_selected',
+              lastChangedByMembershipId: lane.owner.membership.id }, (await config.getWorkspaceModelDefault(TEAM))?.revision ?? 0);
+            await config.updateAgent(PRIVATE_AGENT, { model }, undefined, 'system');
+            seen.mode = codex ? 'answer' : 'plain-text';
+            const before = seen.spends;
+            const keyCalls = resolutions;
+            const ts = timestamp();
+            await deliver({ type: 'message', channel: OWNER_DM, channel_type: 'im', user: OWNER, ts, text: 'Hello Chickpea.' });
+            assert.equal(seen.spends, before + 1, 'built-in DM');
+            assert.ok(lane.slack.finals().some(row => JSON.stringify(row).includes(ts) && JSON.stringify(row).includes('OK')));
+            for (const [as, agent] of [['member', AGENT], ['owner', PRIVATE_AGENT]] as const) {
+              const conversation = await opened(lane, as, agent);
+              const response = await lane.request(as, '/messages', { agent, key: 'send-' + engine + '-' + as,
+                body: { conversation, text: 'Hello from the panel.' } });
+              assert.equal(response.body.accepted, true, JSON.stringify(response.body));
+              const until = Date.now() + 8_000;
+              for (;;) {
+                const read = await lane.request(as, '', { agent, query: 'conversation=' + conversation });
+                assert.equal(read.status, 200);
+                if (!read.body.running) {
+                  assert.ok(texts(read.body).some(text => text.includes('OK')), JSON.stringify(texts(read.body)));
+                  break;
+                }
+                assert.ok(Date.now() < until, 'web reply completed');
+                await new Promise(resolve => setTimeout(resolve, 20));
+              }
+            }
+            assert.deepEqual([seen.spends - before, resolutions], [3, keyCalls]);
+          });
           for (const button of [false, true]) {
             await t.test(engine + ' member check-in and ' + (button ? 'button' : 'typed') + ' Stop during a tool', async () => {
               const start = seen.spends;
@@ -1349,8 +1397,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 assert.ok(row);
                 assert.equal(JSON.parse(String(row.turn_json)).managementApprovalProposalId, proposalId);
               } else assert.equal(retire.mock.calls.length, 1);
-              assert.equal(state.turnJobs.getFrozenRuntimePlan(id), undefined);
-              assert.equal(seen.spends, start);
+              assert.equal(!!state.turnJobs.getFrozenRuntimePlan(id), text !== 'approve');
+              assert.equal(seen.spends, start + Number(text !== 'approve'));
             });
           }
           for (const text of ['approve', 'stop']) {
@@ -1373,12 +1421,12 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               const next = await hold();
               await deliver(event);
               assert.equal((await getBrowserAction(lane.stores.settings, next.id))?.status, 'pending');
-              assert.equal(seen.spends, start);
-              assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${event.ts}`), undefined);
+              assert.equal(seen.spends, start + 1);
+              assert.ok(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', 'msg:' + PUBLIC_CHANNEL + ':' + event.ts));
             });
           }
           for (const kind of ['browser', 'change']) {
-            await t.test(engine + ' member ' + kind + ' buttons settle only their own card without a model', async t => {
+            await t.test(engine + ' member ' + kind + ' buttons settle only their own card once', async t => {
               const { uiSurfaceId, uiValue, uiBlockId, uiActionId } = await import('../src/slack/ui/surface.ts');
               const { createBrowserAction, getBrowserAction } = await import('../src/browser/actions.ts');
               const { root, turnJobId } = await say({ user: OWNER, text: 'Hello!', mode: 'plain-text' });
@@ -1434,18 +1482,18 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                   assert.ok(row);
                   assert.equal(JSON.parse(String(row.turn_json)).managementApprovalProposalId, proposalId);
                 }
-                assert.deepEqual([seen.spends, pi.requests.length], [start, piStart]);
+                assert.equal(pi.requests.length, piStart);
+                assert.equal(seen.spends - start, held ? choice + 1 : choice);
               }
             });
           }
-          await t.test(engine + ' answers the creator from attributed teammate history without spending for the teammate', async () => {
+          await t.test(engine + ' answers two members with attributed history', async () => {
             const earlier = 'The shipping deadline is Friday.';
             const start = seen.spends;
-            const first = await say({ user: MEMBER, text: earlier });
-            assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', first.turnJobId), undefined);
-            assert.deepEqual([first.finals, first.launches, first.replyRows], [[], [], []]);
-            assert.equal(lane.wire(first.mark).some(row => row.method.startsWith('chat.')), false);
-            assert.equal(seen.spends, start);
+            const first = await say({ user: MEMBER, text: earlier, mode: codex ? 'answer' : 'plain-text' });
+            assert.equal(first.launches.length, 1);
+            assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'OK']]);
+            assert.equal(seen.spends, start + 1);
             lane.slack.configure({ slack: { repliesPages: [{ messages: [
               { user: MEMBER, ts: first.root, thread_ts: first.root, text: earlier },
             ] }] } });
@@ -1456,12 +1504,13 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               const launch = reply.launches[0]!;
               const prompt: string = codex ? launch.frames().find(f => f.method === 'turn/start')!.params.input[0]!.text
                 : launch.report().stdin;
-              const [history, request] = prompt.split('Current Slack request (this is the only current user intent');
+              const [context, request] = prompt.split('Current Slack request (this is the only current user intent');
+              const history = codex ? JSON.stringify(launch.frames().filter(f => f.method === 'thread/inject_items')) + context : context;
               const row = history!.split('\n').find(line => line.includes(earlier));
-              assert.ok(row?.includes(MEMBER) && row.includes('role=human') && row.includes(first.root));
+              assert.ok(row && history!.includes(MEMBER) && history!.includes(first.root));
               assert.ok(request?.includes(question) && !request.includes(earlier));
               assert.deepEqual(reply.finals, [[PUBLIC_CHANNEL, first.root, 'Friday']]);
-              assert.equal(seen.spends - start, 1);
+              assert.equal(seen.spends - start, 2);
             } finally {
               lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
             }
@@ -1470,7 +1519,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         async function creatorFold(engine: 'codex' | 'claude-code') {
           const codex = engine === 'codex';
           const seen = standIn.seen;
-          await t.test(engine + ' joins only the creator at the tool boundary and leaves undelivered input queued', async () => {
+          await t.test(engine + ' joins a teammate at the tool boundary and leaves undelivered input queued', async () => {
             const receipts = codex ? ['pinned'] : ['pinned', 'stream', 'assistant', 'answer', 'result', 'unnamed'];
             for (const path of ['accepted', 'history', 'old daemon', 'refused', 'stop', ...receipts]) {
               const twoRounds = receipts.includes(path);
@@ -1482,11 +1531,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 const prior = await say({ user: OWNER, text: previous, mode: 'page' });
                 thread = prior.root;
                 const ts = timestamp();
-                const spend = seen.spends;
-                await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER,
-                  ts, thread_ts: thread, text: detail });
-                assert.equal(seen.spends, spend);
-                assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${ts}`), undefined);
+                // Earlier channel history that predates this turn.
                 lane.slack.configure({ slack: { repliesPages: [{ messages: [
                   { user: OWNER, ts: thread, thread_ts: thread, text: previous },
                   { user: MEMBER, ts, thread_ts: thread, text: detail },
@@ -1517,11 +1562,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                         type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER, ts: timestamp(),
                         thread_ts: root, text: memberText,
                       };
-                      await deliver(member);
-                      await deliver(member, 'again');
-                      assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${member.ts}`), undefined);
                       const ts = timestamp();
-                      event = { ...member, ts, user: OWNER, text: creatorText };
+                      event = { ...member, ts, user: MEMBER, text: creatorText };
                       seen.mode = 'plain-text';
                       late.push(deliver(event));
                       const until = Date.now() + 5_000;
@@ -1610,7 +1652,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         await memberControls('claude-code');
         await creatorFold('claude-code');
 
-        await t.test('a teammate\'s message during the owner\'s native turn stays silent and starts no engine', async () => {
+        await t.test('a teammate folds into the current turn without starting a second engine', async () => {
           orders.answers.push('out for delivery');
           let late: Record<string, unknown> | undefined;
           const turn = await say({
@@ -1642,11 +1684,11 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           }
           const finals = lane.slack.finals().filter((entry) => entry.index >= turn.mark).map((entry) => [entry.threadTs, entry.text]);
           assert.deepEqual(finals, [[turn.root, 'Order 43: out for delivery']]);
-          assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${late.ts}`), undefined);
+          assert.ok(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', 'msg:' + PUBLIC_CHANNEL + ':' + late.ts));
           assert.deepEqual(standIn.seen.link.slice(-5), ['claim', 'permit', 'result', 'permit', 'erase']);
           assert.equal(turn.launches.length, 1);
           assert.equal(standIn.seen.launches.at(-1), turn.launches[0], 'no engine started for the teammate');
-          assert.ok(!turn.launches[0]!.report().stdin.includes('Also check order 44'), 'whose words never reached the owner\'s engine');
+          assert.match(JSON.stringify(turn.launches[0]!.report()), /Also check order 44/);
           assert.deepEqual(turn.engineEvents, []);
         });
 
@@ -1770,9 +1812,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         }
         await memberControls('codex');
         await creatorFold('codex');
-        await t.test('Codex teammate is silent', async () => {
-          const turn = await say({ user: MEMBER, text: 'Check order 43.' });
-          assert.deepEqual([turn.launches, turn.finals], [[], []]);
+        await t.test('Codex answers a teammate', async () => {
+          const turn = await say({ user: MEMBER, text: 'Check order 43.', mode: 'answer' });
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
         });
         await t.test('a Codex catalog challenge stops the launch and paces renewal without signing out', async t => {
           const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
@@ -1780,7 +1822,6 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           const { transport: companion } = await import('./fixtures/workspace-source.ts');
           const { base, headers } = await import('./fixtures/codex/request.ts');
           const { engineOutbound } = await import('../src/sandbox/native/engine-outbound.ts');
-          const { bindTurnPayerEnv } = await import('../src/config/agent-funding-read.ts');
           const store = { db: state.config.db, settings: state.settings, identity: state.identity, env: laneEnv! };
           store.db.transaction(() => {
             removePart(store, 'openai', 'access');
@@ -1788,7 +1829,6 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             state.settings.deleteSetting(setting('openai'));
           });
           await seedSubscription(store.db, 'openai', 600_000);
-          t.after(bindTurnPayerEnv(() => laneEnv));
           t.after(() => { standIn.seen.refuseCatalog = undefined; });
           const requests: string[] = [];
           const statuses: number[] = [];
@@ -1807,10 +1847,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               statuses.push(result.status);
             }
           };
-          const other = await say({ user: MEMBER, text: 'Check order 43.' });
-          assert.deepEqual([other.launches, other.finals, requests], [[], [], []]);
           for (const attempt of [1, 2]) {
-            const turn = await say({ user: OWNER, text: 'Check order 43.' });
+            const turn = await say({ user: attempt === 1 ? MEMBER : OWNER, text: 'Check order 43.' });
             assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
             assert.equal(turn.launches.length, 1);
             // The failed Agent step still records an error, without vendor usage.
@@ -1825,7 +1863,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.deepEqual(requests, Array(attempt).fill('GET'));
             assert.deepEqual(statuses, Array(attempt).fill([401, 404]).flat());
             assert.equal(standIn.seen.spends, before);
-            assert.equal(state.config.turnFunding(AGENT).kind, 'engine');
+            assert.equal((await state.config.getModelConnection('openai', laneEnv)).usable, true);
             assert.ok(state.settings.getEncryptedCredentialRevision(credential('openai', 'access')));
             memberChecks.length = 0;
           }
@@ -1882,16 +1920,16 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         });
 
         await t.test('open and blocked subscriptions judge candidates, approvals and replacements without the decoy', async () => {
-          const { admissionJudges, mayJudgeReplacement } = await import('../src/slack/turn-funding.ts');
-          const { turnPayer } = await import('../src/slack/turn-payer.ts');
+          const { admissionJudges } = await import('../src/slack/turn-judges.ts');
+          const { resolveModelRoute } = await import('../src/config/model-routing.ts');
           const { classifySkillReplacement } = await import('../src/slack/interaction-intent.ts');
           const config = lane.stores.config;
           pi.requests.length = resolutions = 0;
           for (const enabled of [false, true]) {
             setVariable(enabled);
-            const payer = turnPayer(laneEnv, AGENT, await config.getAgentFunding(AGENT));
-            assert.equal(Boolean(payer?.route), enabled);
-            const { classify, approve } = admissionJudges(payer);
+            const route = await resolveModelRoute(AGENT_MODEL, config, laneEnv);
+            assert.equal(Boolean(route), enabled);
+            const { classify, approve } = admissionJudges(route?.harness !== 'standard');
             const text = 'Maybe take another look at this?';
             const requestedModel = AGENT_MODEL;
             assert.equal((await classify({
@@ -1899,7 +1937,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               guaranteed: false, text, requestedModel, profileInstructions: 'Read orders.',
             }, laneEnv)).intent.disposition, 'ignore');
             assert.equal((await approve({ text, change: 'Archive Sprout', requestedModel }, { env: laneEnv })).approval, 'other');
-            const replace = await mayJudgeReplacement(config, AGENT) &&
+            const replace = route?.harness === 'standard' &&
               (await classifySkillReplacement({ text, skillNames: ['orders'], requestedModel }, { env: laneEnv })).replace;
             assert.equal(replace, false);
             assert.deepEqual([resolutions, pi.requests], [0, []]);
@@ -2254,17 +2292,14 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 selectEngine('codex');
               } else await enroll(config, AGENT, AGENT_MODEL);
             };
-            const actorMembershipId = lane.owner.membership.id;
             const reference = randomUUID();
             const secondReference = randomUUID();
             try {
               await fund();
               orders.answers.push('reference=' + reference);
               const first = await say({ user: OWNER, text: 'Summarize this page.', mode: 'page' });
-              const agent = await config.getAgent(AGENT);
-              const old = await config.getAgentFunding(AGENT, actorMembershipId);
-              assert.equal((await config.changeAgentFunding({ agentId: AGENT, actorMembershipId,
-                expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
+              await clearFunding(config, AGENT);
+              await config.updateAgent(AGENT, { model: AGENT_MODEL }, undefined, 'system');
               const thread = first.root;
               pi.script.push(() => [{ type: 'text', text: /reference=([a-f0-9-]+)/.exec(JSON.stringify(pi.replies.at(-1)))?.[1] ?? 'UNKNOWN' }]);
               const ordinary = await say({ user: OWNER, thread, text: 'Which reference?' });
@@ -2285,6 +2320,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               const input = engine === 'codex' ? JSON.stringify(launch.frames()) : launch.report().stdin;
               for (const token of [reference, secondReference, MEMBER, OWNER, 'personal connected accounts']) assert.ok(input.includes(token), token);
             } finally {
+              await removeOpenAI();
               setVariable(true);
               resolutions = pi.requests.length = pi.script.length = 0;
               await enroll(config, AGENT, AGENT_MODEL);
@@ -2386,11 +2422,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'I can propose workspace changes.']]);
             assert.equal(resolutions, 0);
             seen.early = '';
-            const agent = await config.getAgent(AGENT);
-            const actorMembershipId = lane.owner.membership.id;
-            const old = await config.getAgentFunding(AGENT, actorMembershipId);
-            assert.equal((await config.changeAgentFunding({ agentId: AGENT, actorMembershipId,
-              expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
+            await clearFunding(config, AGENT);
             pi.script.push(() => [{ type: 'text', text: 'I remember.' }]);
             const next = await say({ user: OWNER, thread: first.root, text: 'What did you say?' });
             assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, first.root, 'I remember.']]);
@@ -2811,6 +2843,13 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             }
             return { saved, root: turn.root };
           };
+          if (engine === 'Codex') {
+            seen.script = { calls: [{ name: 'generate_image', args: { prompt: 'Draw an apple.' } }], reply: '' };
+            await say({ user: OWNER, text: 'Draw an apple.', mode: 'picture-script' });
+            assert.deepEqual([imageGrants, requests, uploads], [0, [], []]);
+            assert.doesNotMatch(seen.viewed.at(-1)![0]!.text!, /"attached":true/);
+            return;
+          }
           const first = await generate('Draw two variations and check their colors.', 2);
           seen.script = { calls: [{ name: 'read_slack_file', args: { file: first.saved[1]!, view: true } }], reply: '' };
           await say({ user: OWNER, text: 'Look at the second one.', thread: first.root, mode: 'picture-script' });
@@ -2884,7 +2923,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               const threadKey = slackAgentThreadKey(job.turn, job.assignment);
               assert.ok(turns.assignRunner(job.id));
               if (early || coding || ts !== root) await prepareAtHandoff(laneEnv!, job, true, false,
-                deriveSlackTurnInstanceId(job.turn, job.assignment, undefined), turns, lane.stores.config);
+                deriveSlackTurnInstanceId(job.turn, job.assignment, undefined), turns);
               assert.ok(jobs.admit({ id: job.id, threadKey, payload: {} }, Date.now()).admitted);
               turns.confirmRunner(job.id);
             }
@@ -3500,12 +3539,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             const original = await currentAgent();
             try {
               for (const engine of [false, true]) {
-                const old = await config.getAgentFunding(AGENT, owner.membershipId);
-                assert.equal((await config.changeAgentFunding({
-                  agentId: AGENT, actorMembershipId: owner.membershipId, expectedRevision: (await currentAgent()).revision,
-                  expectedComparison: old.comparison,
-                  choice: engine ? { kind: 'engine', engine: 'claude-code', modelPin: AGENT_MODEL } : { kind: 'ordinary' },
-                })).outcome, 'written');
+                if (engine) await enroll(config, AGENT, AGENT_MODEL);
+                else await clearFunding(config, AGENT);
                 try {
                   await run(engine);
                 } finally {
@@ -3640,7 +3675,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             seen.script = { calls: [authoring, apply(before.revision, { instructions })], reply: 'Updated.' };
             const turn = await say({ user: OWNER, text: 'Prefer metric units in your instructions.', mode: 'script' });
             assert.ok(edited);
-            assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+            assert.ok(savedSubscription(config));
             assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Updated.']]);
             assert.deepEqual(turn.engineEvents, []);
             assert.equal(turn.reports.length, 3);
@@ -3652,7 +3687,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         });
 
         for (const [engine, pin] of fundedEngines) {
-          await t.test(engine + ' answers only its creator after each teammate edit without rewriting funding', async () => {
+          await t.test(engine + ' answers both members after each teammate edit', async () => {
             selectEngine(engine);
             await enroll(config, AGENT, pin, engine);
             const before = await currentAgent();
@@ -3660,17 +3695,13 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             const memory = await lane.stores.memory.getAgentMemory(AGENT);
             const funding = () => lane.db.get('SELECT * FROM config_agent_funding WHERE agent_id = ?', AGENT);
             const original = funding();
-            const silent = async () => {
-              const other = await say({ user: MEMBER, text: 'Check the latest instructions.' });
-              assert.deepEqual([other.launches, other.replyRows, other.finals], [[], [], []]);
-              const launches = standIn.seen.launches.length;
-              await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: MEMBER,
-                ts: other.root, text: '<!subteam^SSPROUT|@sprout> Check the latest instructions.' });
-              assert.equal(lane.slack.finals().filter(entry => entry.index >= other.mark).length, 0);
-              assert.equal(standIn.seen.launches.length, launches);
+            const memberReply = async () => {
+              const other = await say({ user: MEMBER, text: 'Check the latest instructions.', mode: engine === 'codex' ? 'answer' : 'plain-text' });
+              assert.deepEqual(other.finals, [[PUBLIC_CHANNEL, other.root, 'OK']]);
+              assert.deepEqual(other.replyRows.map(row => row.provider), [engine]);
             };
             const check = async (name: string) => {
-              await silent();
+              await memberReply();
               const result = await say({ user: OWNER, text: 'Say OK.', mode: engine === 'codex' ? 'answer' : 'plain-text' });
               assert.deepEqual(result.finals, [[PUBLIC_CHANNEL, result.root, 'OK']], name);
               assert.deepEqual(result.replyRows.map(row => row.provider), [engine], name);
@@ -3681,7 +3712,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             pi.requests.length = resolutions = 0;
             forbidCredential = true;
             try {
-              await silent();
+              await memberReply();
               await remember('Stale', true);
               await check('failed memory edit');
               await config.updateAgent(AGENT, { instructions }, undefined, teammate);
@@ -3709,7 +3740,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               assert.ok(create && create.agent.id);
               const copy = await config.createAgent({ ...create.agent, id: create.agent.id,
                 creatorMembershipId: teammate.membershipId, apiConnections: [], mcpServers: [], repositories: [] });
-              assert.equal((await config.getAgentFunding(copy.id)).kind, 'ordinary');
+              assert.ok(savedSubscription(config, engine));
               await check('duplicate');
               await config.deleteAgent(copy.id);
             } finally {
@@ -3739,7 +3770,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.equal(turn.turnRow.credential, null);
             assert.equal(turn.replyRows[0]?.model, 'claude-zeta-9');
             activateBundledModelCatalog();
-            assert.equal(state.config.scheduleRoute(AGENT, lane.owner.membership.id), 'engine');
+            assert.equal((await state.config.getModelConnection('anthropic', laneEnv)).method, 'subscription');
           } finally {
             await settings.deleteSetting(MODEL_CATALOG_SETTING_KEYS.lkg);
             activateBundledModelCatalog();
@@ -3760,36 +3791,34 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           assert.deepEqual([resolutions, pi.requests], [0, []]);
         });
 
-        for (const [condition, reason] of [
-          ['binding', 'deployment'], ['variable', 'deployment'], ['owner', 'allow_list'],
-          ['engine', 'deployment'], ['model', 'model'],
-        ] as const) {
+        for (const condition of ['binding', 'variable', 'legacy', 'engine', 'model'] as const) {
           await t.test('decoy key is never resolved on refusal: ' + condition, async () => {
             const config = lane.stores.config;
             setVariable(condition !== 'variable');
             if (condition === 'binding') delete laneEnv!.ENGINE;
-            if (condition === 'owner') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace(lane.owner.membership.id, 'someone-else');
+            if (condition === 'legacy') laneEnv!.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: 'other' }]);
             if (condition === 'engine') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'unknown');
             if (condition === 'model') await enroll(config, AGENT, 'anthropic/claude-unknown-123');
             const replies = pi.replies.length;
             resolutions = 0;
             const text = 'Check the parcel.';
             const turn = await say({ user: OWNER, text });
-            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-            assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.reply_refused', reason }]);
+            assert.equal(turn.finals.length, 1);
+            if (condition === 'model') assert.match(turn.finals[0]![2]!, /model needs attention/);
+            else assert.equal(turn.finals[0]![2], AGENT_FAILURE_TEXT);
             assert.deepEqual([turn.replyRows, turn.launches], [[], []]);
             await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: OWNER,
               ts: turn.root, text: '<!subteam^SSPROUT|@sprout> ' + text });
             const other = await say({ user: MEMBER, text });
-            assert.deepEqual(other.finals, []);
-            assert.equal(lane.slack.finals().filter(entry => entry.index >= turn.mark).length, 1);
+            assert.deepEqual(other.finals, [[PUBLIC_CHANNEL, other.root, turn.finals[0]![2]]]);
+            assert.equal(lane.slack.finals().filter(entry => entry.index >= turn.mark).length, 2);
             assert.deepEqual([resolutions, pi.requests], [0, []]);
             assert.equal(pi.replies.length, replies);
             assert.deepEqual(await pendingTurns(), []);
           });
         }
         for (const [engine, pin] of fundedEngines) {
-          await t.test(engine + ' applies a teammate’s connection approval but refuses the setup wake', async () => {
+          await t.test(engine + ' applies a teammate’s connection approval and admits the setup wake', async () => {
             const { invokeSlackWorkspaceManagementTool } = await import('../src/management/slack-tools.ts');
             const { createLiveWorkspaceManagementService } = await import('../src/management/live-service.ts');
             const { identity, management } = lane.stores;
@@ -3834,13 +3863,15 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               assert.equal(applied?.result?.outcomes[0]?.disposition, 'applied', JSON.stringify(reply.finals));
               const account = (await config.listConnectionAccounts(TEAM)).find(a => a.providerId === id);
               assert.ok(account && (await config.listAgentConnectionBindings(AGENT)).some(b => b.connectionAccountId === account.id));
-              assert.deepEqual(wakes, [[proposalId + '.approved', MEMBER, 'refused']]);
-              assert.equal(reply.finals.length, 2);
+              assert.deepEqual(wakes, [[proposalId + '.approved', MEMBER, 'queued']]);
+              assert.equal(reply.finals.length, 3);
               assert.match(reply.finals[0]![2]!, /^Applied the approved changes/);
               assert.ok(lane.wire(reply.mark).some(row => JSON.stringify(row.body.blocks ?? []).includes('"Add key"')));
-              assert.deepEqual(lane.db.all('SELECT id FROM turn_jobs WHERE rowid > ?', mark).map(row => row.id), [reply.turnJobId]);
+              const jobs = lane.db.all('SELECT id FROM turn_jobs WHERE rowid > ?', mark);
+              assert.equal(jobs[0]?.id, reply.turnJobId);
+              assert.equal(jobs.length, 2);
               assert.deepEqual(await pendingTurns(), []);
-              assert.deepEqual([reply.launches, reply.replyRows, standIn.seen.spends - start, resolutions, pi.requests], [[], [], 0, 0, []]);
+              assert.deepEqual([reply.launches.length, standIn.seen.spends - start, resolutions, pi.requests], [1, 1, 0, []]);
             } finally {
               registerNodeSetupWakeAdmitter(admitSetupWake);
             }

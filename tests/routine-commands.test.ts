@@ -1,6 +1,7 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { scheduleKit } from './helpers/funded-schedule.ts';
 import { ADMIN, AGENT, CREATOR } from './helpers/agent-recipe-setup.ts';
-import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
+import { enroll, routeForEnrollment, fixtureKeyring, workspaceIdentity } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -691,26 +692,30 @@ for (const action of ['clone', 'run', 'resume']) {
     }, f.routines, {
       config: f.config, identity: f.dependencies.identity,
       assignment: { ...assignment, agentId: AGENT, agent, workspaceId: routine.workspaceId, channelId: routine.channelId },
+      canManageChannel: async () => false,
       checkAuthority: async () => { throw new Error('unexpected clone'); },
       resolveAuthority: async () => { throw new Error('unexpected resolution'); },
     });
     assert.equal(control.mock.callCount(), 0);
-    assert.equal(text, 'The schedule Agent is not available to this member.');
+    assert.equal(text, 'That routine or channel was not found or is unavailable.');
     assert.equal(f.allRoutines().length, 1);
     assert.deepEqual(await f.routines.listRuns(), []);
   });
 }
 
 for (const runsAs of [CREATOR, ADMIN]) test(runsAs === CREATOR
-  ? 'exact commands clone and run a Channel schedule as its paying creator'
-  : 'a creator can clone a held teammate schedule and only the copy runs', async t => {
+  ? 'exact commands clone and run a Channel schedule as its creator'
+  : 'a creator can clone a teammate schedule without pausing the original', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   t.after(routeForEnrollment(AGENT, f.actor.actorId));
   t.mock.method(Date, 'now', () => NOW);
   await f.join();
   const { id, workspaceId, channelId } = await f.add('routine_source', runsAs);
-  await enroll(f.config, AGENT);
+  t.after(fixtureKeyring());
+  await workspaceIdentity(f.config, workspaceId);
+  await f.config.ensureWorkspaceInstallation({ workspaceId, transportMode: 'direct', botUserId: 'UBOT', runtimeContract: 'chickpea-v1' });
+  await enroll(f.config, AGENT, 'anthropic/claude-sonnet-4-6');
   const agent = await f.config.getAgent(AGENT);
   const command = (action: string) => handleRoutineSlackRequestImpl({
     ...turn('!routines ' + action + ' ' + id), workspaceId, channelId, userId: 'U0CREATOR',
@@ -730,26 +735,27 @@ for (const runsAs of [CREATOR, ADMIN]) test(runsAs === CREATOR
     const { runs } = await f.routines.claimDueSchedules({ now: copy.nextRunAt!, limit: 2, owner: 'timer' });
     assert.deepEqual(runs.map(r => r.routineId), [copy.id]);
     assert.equal(runs[0]!.status, 'queued');
-    const marker = f.db.get('SELECT engine_run_json FROM routine_runs WHERE id = ?', runs[0]!.id);
-    assert.equal(JSON.parse(String(marker?.engine_run_json)).runsAsMembershipId, CREATOR);
-    assert.equal((await f.routines.getRoutine(id))?.pausedReason, 'schedule_unavailable');
+    assert.equal((await f.routines.getRoutine(id))?.state, 'active');
     assert.equal((await f.config.getAgentScheduleReference(id))?.runsAsMembershipId, ADMIN);
     return;
   }
   const manual = await command('run');
   assert.equal((await f.routines.listRuns({ routineId: id })).length, 1, manual ?? 'Missing run reply');
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.ok(savedSubscription(f.config));
 });
 
-for (const engine of ['claude-code', 'codex'] as const) test(engine + ' refuses nonpayer run, clone and resume before a write', async t => {
+for (const engine of ['claude-code', 'codex'] as const) test(engine + ' lets a teammate run, clone and resume under ordinary Channel permissions', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   t.after(routeForEnrollment(AGENT, CREATOR, engine));
   await f.join();
   const { id, workspaceId, channelId } = await f.add();
+  t.after(fixtureKeyring());
+  t.mock.method(Date, 'now', () => NOW);
+  await workspaceIdentity(f.config, workspaceId);
+  await f.config.ensureWorkspaceInstallation({ workspaceId, transportMode: 'direct', botUserId: 'UBOT', runtimeContract: 'chickpea-v1' });
   await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
   const agent = await f.config.getAgent(AGENT);
-  const unexpected = t.mock.fn(async () => { throw new Error('unexpected authority lookup'); });
   const control = t.mock.method(f.routines, 'control');
   for (const action of ['run', 'clone', 'resume']) {
     if (action === 'resume') {
@@ -762,11 +768,22 @@ for (const engine of ['claude-code', 'codex'] as const) test(engine + ' refuses 
     }, undefined, {
       store: f.routines, config: f.config, identity: f.dependencies.identity, capability: enabled,
       assignment: { ...assignment, agent, agentId: AGENT, workspaceId, channelId },
-      now: () => NOW, canManageChannel: async () => true, resolveAuthority: unexpected, checkAuthority: unexpected,
+      now: () => NOW, canManageChannel: async () => true,
+      installationContext: { client: { conversations: { info: async () => ({ ok: true,
+        channel: { id: channelId, team_id: workspaceId, is_member: true } }) } } } as never,
     });
-    assert.equal(reply, 'The schedule Agent is not available to this member.');
-    assert.equal(unexpected.mock.callCount(), 0);
-    assert.equal(control.mock.callCount(), 0);
-    assert.equal(f.allRoutines().length, 1);
+    if (action === 'run') {
+      const job = f.db.get('SELECT engine_run_json FROM routine_runs WHERE routine_id = ?', id);
+      assert.ok(job, reply ?? 'Run was not queued');
+      const marker = JSON.parse(String(job.engine_run_json));
+      assert.deepEqual([marker.requesterMembershipId, marker.runsAsMembershipId], [ADMIN, CREATOR]);
+    } else if (action === 'clone') {
+      const copy = (await f.routines.listRoutines()).find(r => r.id !== id);
+      assert.ok(copy, reply ?? 'Clone was not saved');
+      assert.equal((await f.config.getAgentScheduleReference(copy.id))?.runsAsMembershipId, ADMIN);
+    } else {
+      assert.equal(control.mock.callCount(), 1);
+      assert.equal((await f.routines.getRoutine(id))?.state, 'active');
+    }
   }
 });

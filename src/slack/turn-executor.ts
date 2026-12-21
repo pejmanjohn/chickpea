@@ -1,4 +1,3 @@
-import { queuedTurnFunding } from './turn-payer.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type {
@@ -267,14 +266,6 @@ export async function executeTurnJob(
     options.onRetry(TURN_STOP_HOLD_RETRY_MS);
     return false;
   }
-  const turnFunding = await queuedTurnFunding(ports.env, job, ports.appStores?.config);
-  if (!turnFunding) {
-    await ports.turnJobs.markError(job.id);
-    if (job.turn.interactionIntent?.disposition === 'work') {
-      await ports.slack.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
-    }
-    return true;
-  }
   const webSupport = webTurnSupport(job, Date.now(), options.webConversationLevel);
   if (webSupport === 'awaited') {
     options.onRetry(WEB_CONVERSATION_SUPPORT_RETRY_MS);
@@ -413,7 +404,6 @@ export async function executeTurnJob(
     const recoveryText = await givenUpRecoveryText(ports.env, flueDispatch, frozenPlan, job.turn.channelId);
     try {
       await ports.runTurn(job.turn, job.assignment, ports.env, {
-        turnFunding,
         client,
         installationContext,
         turnId: job.id,
@@ -575,7 +565,6 @@ export async function executeTurnJob(
       !stoppedBeforeDispatch;
     if (!claimsFollowUps) await attemptRecorded;
     await ports.runTurn(job.turn, job.assignment, ports.env, {
-      turnFunding,
       ...(options.observationRoute?.executor === 'runner' ? { engineRunnerAttempt: attempt } : {}),
       client,
       installationContext,
@@ -615,7 +604,7 @@ export async function executeTurnJob(
         ? {
             claimFold: async (request) => {
               const [claim] = await Promise.all([ports.turnJobs.fold!(request), attemptRecorded]);
-              if (turnFunding.kind === 'engine') startMembers = claim.messages.map(m => m.turnJobId);
+              startMembers = claim.messages.map(m => m.turnJobId);
               return claim;
             },
             recordFollowUpProgress: async (id, patch) => {

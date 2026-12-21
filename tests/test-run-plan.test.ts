@@ -53,7 +53,8 @@ async function routedParts(lane: TestRunLane): Promise<AgentRunPlanParts> {
   const parts = await lane.parts();
   return {
     ...parts,
-    assignment: { ...parts.assignment, model: OVERLAY_MODEL },
+    assignment: { ...parts.assignment, model: OVERLAY_MODEL,
+      modelRoute: (await import('../src/config/model-routing.ts')).routeFor('openrouter', 'workspace-key')! },
     runtimeModel: OVERLAY_MODEL,
     runtimeModelRoute: OVERLAY_ROUTE,
   };

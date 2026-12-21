@@ -1439,20 +1439,6 @@
             ]
           }
         },
-        "configChangeAgentFunding": {
-          "params": [
-            {
-              "name": "change",
-              "type": "#AgentFundingChange"
-            }
-          ],
-          "returns": {
-            "ref": "#StateRpcResult",
-            "args": [
-              "#AgentFundingResult"
-            ]
-          }
-        },
         "configCreateAgent": {
           "params": [
             {
@@ -1740,26 +1726,6 @@
               }
             ]
           }
-        },
-        "configGetAgentFunding": {
-          "params": [
-            {
-              "name": "id",
-              "type": "string"
-            },
-            {
-              "name": "creator",
-              "optional": true,
-              "type": "string"
-            }
-          ],
-          "returns": {
-            "ref": "#StateRpcResult",
-            "args": [
-              "#AgentFunding"
-            ]
-          },
-          "fallback": true
         },
         "configGetAgentModelRole": {
           "params": [
@@ -2178,6 +2144,20 @@
             ]
           }
         },
+        "configModelConnection": {
+          "params": [
+            {
+              "name": "vendor",
+              "type": "#Vendor"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#ModelConnection"
+            ]
+          }
+        },
         "configPreflightChickpeaCutover": {
           "params": [
             {
@@ -2533,39 +2513,6 @@
             "args": [
               "#WorkspaceModelRole"
             ]
-          }
-        },
-        "configReadTurnBatch": {
-          "params": [
-            {
-              "name": "id",
-              "type": "string"
-            },
-            {
-              "name": "reads",
-              "type": {
-                "array": "#StateRead"
-              }
-            }
-          ],
-          "returns": {
-            "array": {
-              "union": [
-                "null",
-                {
-                  "object": {
-                    "error": "#StateRpcError",
-                    "ok": "false"
-                  }
-                },
-                {
-                  "object": {
-                    "ok": "true",
-                    "value": "unknown"
-                  }
-                }
-              ]
-            }
           }
         },
         "configRecipe": {
@@ -3720,11 +3667,6 @@
               "name": "submissionId",
               "optional": true,
               "type": "string"
-            },
-            {
-              "name": "withFunding",
-              "optional": true,
-              "type": "boolean"
             }
           ],
           "returns": {
@@ -5310,6 +5252,46 @@
         "model": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#RuntimePlanModelCredentialV3",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
         "ownerIncarnation?": "number",
         "personalReconnects?": {
           "array": "#RuntimePlanTeamReconnectV1"
@@ -5858,72 +5840,6 @@
         }
       ]
     },
-    "AgentFunding": {
-      "union": [
-        {
-          "object": {
-            "agentRevision": "number",
-            "comparison": "string",
-            "createdAt": "number",
-            "engine": {
-              "union": [
-                "\"claude-code\"",
-                "\"codex\""
-              ]
-            },
-            "kind": "\"engine\"",
-            "modelPin": "string",
-            "ownerMembershipId": "string",
-            "updatedAt": "number"
-          }
-        },
-        {
-          "object": {
-            "comparison": "string",
-            "creator?": "string",
-            "kind": "\"unavailable\""
-          }
-        },
-        {
-          "object": {
-            "comparison": "string",
-            "kind": "\"ordinary\""
-          }
-        }
-      ]
-    },
-    "AgentFundingChange": {
-      "object": {
-        "actorMembershipId": "string",
-        "agentId": "string",
-        "choice": "#Choice",
-        "expectedComparison": "string",
-        "expectedRevision": "number"
-      }
-    },
-    "AgentFundingResult": {
-      "union": [
-        {
-          "object": {
-            "funding": "#AgentFunding",
-            "outcome": "\"written\"",
-            "revision": "number"
-          }
-        },
-        {
-          "object": {
-            "outcome": "\"refused\"",
-            "reason": {
-              "union": [
-                "\"conflict\"",
-                "\"forbidden\"",
-                "\"invalid\""
-              ]
-            }
-          }
-        }
-      ]
-    },
     "AgentKind": {
       "union": [
         "\"system\"",
@@ -6269,6 +6185,47 @@
         "model": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
+        "modelUnavailable?": "true",
         "ownerIncarnation?": "number",
         "providerId": "string",
         "repositories": {
@@ -6323,6 +6280,47 @@
         "model": "string",
         "modelAttribution": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
+        "modelUnavailable?": "true",
         "ownerIncarnation?": "number",
         "providerId": "string",
         "repositories": {
@@ -7894,27 +7892,6 @@
           }
         }
       }
-    },
-    "Choice": {
-      "union": [
-        {
-          "object": {
-            "engine": {
-              "union": [
-                "\"claude-code\"",
-                "\"codex\""
-              ]
-            },
-            "kind": "\"engine\"",
-            "modelPin": "string"
-          }
-        },
-        {
-          "object": {
-            "kind": "\"ordinary\""
-          }
-        }
-      ]
     },
     "ClaimAgentCreationWelcomeInput": {
       "object": {
@@ -10201,12 +10178,6 @@
     },
     "FlueObservationTarget": {
       "object": {
-        "agentFunding?": {
-          "object": {
-            "agentId": "string",
-            "value": "#AgentFunding"
-          }
-        },
         "configurationRevision?": {
           "object": {
             "agent": "number",
@@ -15690,6 +15661,67 @@
         "\"openai_subscription\""
       ]
     },
+    "ModelConnection": {
+      "object": {
+        "accessRevision": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "endpointPolicyId": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "expiresAt?": "number",
+        "generation": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "installationId": "string",
+        "method": {
+          "union": [
+            "\"api_key\"",
+            "\"subscription\"",
+            "null"
+          ]
+        },
+        "ref": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "revision": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "source?": {
+          "union": [
+            "\"env\"",
+            "\"stored\""
+          ]
+        },
+        "state": {
+          "union": [
+            "\"active\"",
+            "\"disconnected\"",
+            "\"needs_reconnect\"",
+            "\"retired\"",
+            "\"unavailable\""
+          ]
+        },
+        "usable": "boolean",
+        "vendor": "#Vendor",
+        "workspaceId": "string"
+      }
+    },
     "ModelCredentialAttribution": {
       "object": {
         "credentialRefId": "string",
@@ -18212,6 +18244,47 @@
         "model?": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
+        "modelUnavailable?": "true",
         "ownerIncarnation?": "number",
         "runtimeContract?": {
           "union": [
@@ -19615,14 +19688,14 @@
           "object": {
             "input": "#CreateRoutineOccurrenceInput",
             "kind": "\"engine_run_now\"",
-            "v": "1"
+            "v": "2"
           }
         },
         {
           "object": {
             "input": "#PrepareRoutineAgentDispatchInput",
             "kind": "\"engine_prepare\"",
-            "v": "1"
+            "v": "2"
           }
         },
         {
@@ -20031,14 +20104,14 @@
                 "\"superseded\""
               ]
             },
-            "v": "1"
+            "v": "2"
           }
         },
         {
           "object": {
             "kind": "\"engine_run_now\"",
             "run": "#RoutineRun",
-            "v": "1"
+            "v": "2"
           }
         },
         {
@@ -21354,6 +21427,7 @@
         },
         "model": "string",
         "modelCredential?": "#RuntimePlanModelCredentialV3",
+        "modelUnavailable?": "true",
         "runtimeModel": "string",
         "runtimeModelRoute?": {
           "union": [
@@ -21620,6 +21694,46 @@
         "model": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#RuntimePlanModelCredentialV3",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
         "ownerIncarnation?": "number",
         "personalReconnects?": {
           "array": "#RuntimePlanTeamReconnectV1"
@@ -25877,11 +25991,12 @@
     "StoredStart": {
       "object": {
         "early": "#EarlyReference",
-        "funding": "string",
+        "generation": "string",
         "instanceId": "string",
         "ordinary?": "true",
         "submissionId": "string",
-        "turnJobId": "string"
+        "turnJobId": "string",
+        "version": "2"
       }
     },
     "TestRunQuery": {

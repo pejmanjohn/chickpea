@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { useKeyConnection } from '../helpers/key-connection.ts';
 
 import {
   createAssistantMessageEventStream,
@@ -45,6 +46,8 @@ import { priceCatalogFor } from '../../src/usage/pricing/catalog.ts';
 import { USAGE_RAW_RETENTION_DAYS } from '../../src/usage/retention.ts';
 import { openStateDb } from '../../src/state/node-state-db.ts';
 import { SqliteUsageStore, UsageStateError, UsageStoreLogic } from '../../src/usage/store.ts';
+
+useKeyConnection();
 
 const DAY = 24 * 60 * 60 * 1_000;
 const NOW = Date.UTC(2026, 9, 7, 12);

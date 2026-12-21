@@ -316,10 +316,6 @@ async function executeRoutineCommand(
     return `${icon} **Routine ${verb}**\n**Name:** ${updated.name}\n**ID:** \`${updated.id}\``;
   }
   if (command.kind === 'run') {
-    const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, {
-      routineId: routine.id, actorMembershipId: turn.actorMembershipId, kind: command.kind,
-    });
-    if (refusal) return refusal;
     const authority = await resolveAuthority(routine, env);
     if (assignment && !isChickpeaAssignment(assignment) &&
         authority.reference.agentId !== assignment.agentId) return notFoundText();
@@ -338,7 +334,6 @@ async function executeRoutineCommand(
       env,
       schedulingAvailable: capability.available,
       now,
-      availabilityChecked: true,
       resolveAuthority: async () => authority,
     });
     return `▶️ **Routine queued**\n**Name:** ${routine.name}`;
@@ -346,11 +341,6 @@ async function executeRoutineCommand(
   if (command.kind === 'clone') {
     const sourceReference = await config.getAgentScheduleReference(routine.id);
     if (!sourceReference) throw new RoutineStateError('routine_access_denied', 'The source schedule account requirements are unavailable.');
-    const agentId = routine.destination.kind === 'channel' && assignment ? assignment.agentId : sourceReference.agentId;
-    const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, {
-      agentId, actorMembershipId: turn.actorMembershipId,
-    });
-    if (refusal) return refusal;
     requireRoutineScheduling(capability);
     if (routine.triggerKind === 'once') {
       throw new RoutineStateError(
@@ -376,12 +366,6 @@ async function executeRoutineCommand(
         'routine_access_denied',
         'The schedule was not created because its Agent or Runs as member was unavailable.',
       );
-    }
-    if (agentId !== owningAssignment.agentId) {
-      const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, {
-        agentId: owningAssignment.agentId, actorMembershipId,
-      });
-      if (refusal) return refusal;
     }
     // Refuse before writing: the binding after the save repeats these checks.
     const cloneId = createRoutineId();

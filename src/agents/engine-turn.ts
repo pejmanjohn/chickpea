@@ -58,7 +58,7 @@ export async function engineStepRefusal(turn: EngineTurnContext): Promise<Engine
   if (staged?.submissionId !== turn.submissionId || staged.instanceId !== turn.instanceId) return 'not_staged';
   const plan = staged.runtimePlan;
   const refused = engineRouteRefusal(authority.route(plan.agentId, plan.model), plan);
-  // The requester is the route's owner from here on, so the plan names one.
+  // A step needs the same verified actor as its staged turn.
   if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
   const request = engineAuthorityRequest(turn, plan, plan.actorMembershipId);
   if (staged.early) request.early = staged.early;
@@ -134,9 +134,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   });
   const release = () => {
     if (releasing) return releasing;
-    const current = launches === 0 ? route() : undefined;
-    releasing = launches === 0 && plan.actorMembershipId && plan.model.startsWith(spec.provider) &&
-        (!current || current.ownerMembershipId === plan.actorMembershipId)
+    releasing = launches === 0 && plan.actorMembershipId && plan.model.startsWith(spec.provider)
       ? host.release({ unclaimedOnly: true, turn: reference() })
       : host.release();
     return releasing;

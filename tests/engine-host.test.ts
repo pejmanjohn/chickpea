@@ -72,7 +72,7 @@ test('opening a link does not wake the engine, and a disconnect replays the same
   const calls: EngineLinkCall[] = [];
   const names: string[] = [];
   const host = engineHost({
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: 'member_owner' }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
     ENGINE: {
       idFromName(name: string) { names.push(name); return name; },
       get() {

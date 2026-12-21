@@ -19,7 +19,7 @@ import { describeProviderKeySources, invalidateProviderKeyCache, PROVIDER_KEY_SE
 import type { ModelCredentialStore } from '../src/config/settings-store.ts';
 import type { AppStores, PlatformEnv } from '../src/config/state-backend.ts';
 import type { StateRpcResult, TagStateRpc } from '../src/config/state-rpc.ts';
-import { answerStateReads, fundedTurnReads, STATE_READ_BATCH_MAX, TURN_READS_MAX_AGE_MS, TurnReads } from '../src/config/turn-read-batch.ts';
+import { answerStateReads, STATE_READ_BATCH_MAX, TURN_READS_MAX_AGE_MS, TurnReads } from '../src/config/turn-read-batch.ts';
 import { endTurnReads, withTurnReads, type StateRead } from '../src/config/turn-reads.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { prepareMemoryTurn } from '../src/memory/runtime.ts';
@@ -136,17 +136,16 @@ test("a turn reads each model credential once, and a failed read answers only it
   assert.equal(failures, 2);
 });
 
-/** A stub whose RPCs answer from `answers`, logging each one sent; `configReadTurnBatch` as the state store answers it. */
+/** A stub whose RPCs answer from `answers`, logging each one sent; `stateReadBatch` as the state store answers it. */
 function loggingStub(answers: Record<string, (...args: never[]) => Promise<Answer>>, log: string[], batch = true): TagStateRpc {
   return new Proxy({}, {
     get: (_target, name) => typeof name !== 'string' || name === 'then' ? undefined : (...args: never[]) => {
       const kind = (args[0] as { kind?: unknown } | undefined)?.kind;
       log.push(typeof kind === 'string' ? `${name}:${kind}` : name);
-      if (name === 'configReadTurnBatch') {
+      if (name === 'stateReadBatch') {
         return batch
-          ? answerStateReads((args as unknown[])[1] as readonly StateRead[], answers).then(rows =>
-            [okAnswer({ kind: 'ordinary', comparison: '' }), ...rows])
-          : Promise.reject(missingMethodError('configReadTurnBatch'));
+          ? answerStateReads((args as unknown[])[0] as readonly StateRead[], answers)
+          : Promise.reject(missingMethodError('stateReadBatch'));
       }
       const answer = answers[name];
       return answer ? answer(...args) : Promise.resolve({ ok: false, error: { code: 'internal', message: `no ${name}` } });
@@ -305,7 +304,7 @@ function laneAnswers(stores: AppStores): Record<string, (...args: never[]) => Pr
     slackAgentBindingGet: () => answer(() => null),
     threadRunnerTurn: () => answer(() => null),
   };
-  for (const method of ['getAgentFunding', 'getAgent', 'listAgentChannelGrants', 'listConnectionAccounts', 'listAgentConnectionBindings',
+  for (const method of ['getAgent', 'listAgentChannelGrants', 'listConnectionAccounts', 'listAgentConnectionBindings',
     'getAgentModelRole', 'getWorkspaceModelRole', 'getWorkspaceInstallation', 'listSlackPublicContext',
     'getWorkspaceModelDefault', 'listAgents']) {
     answers[`config${method[0]!.toUpperCase()}${method.slice(1)}`] =
@@ -332,7 +331,16 @@ async function prepareThroughProxies(
   batched: boolean,
   log: string[],
 ): Promise<Prepared> {
-  const stub = loggingStub(laneAnswers(lane.stores), log);
+  const stub = loggingStub({ ...laneAnswers(lane.stores),
+    configModelConnection: async (vendor: 'openai' | 'anthropic') => {
+      if (!env.CHICKPEA_TENANCY) return okAnswer(await lane.stores.config.getModelConnection(vendor, env));
+      const { storedCredentialMetadata } = await import('../src/config/model-credential-refs.ts');
+      const key = await storedCredentialMetadata(vendor, lane.stores.settings);
+      return okAnswer({ installationId: HOSTED_INSTALLATION, workspaceId: lane.turn(fixture).workspaceId, vendor,
+        method: 'api_key', state: 'active', usable: true, revision: null, ref: key?.credentialRefId,
+        generation: String(key?.version), endpointPolicyId: 'fixture' });
+    },
+  }, log);
   const scopedEnv = { ...env, TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv;
   const turn: NormalizedSlackTurn = lane.turn(fixture);
   const assignment: ResolvedAssignment = await lane.assignment(fixture.agentId, fixture.place);
@@ -379,7 +387,7 @@ function hostedEnv(): PlatformEnv {
 }
 
 /** Calls the batch did not answer, apart from the batch itself. */
-const separateReads = (log: readonly string[]) => log.filter((entry) => entry !== 'configReadTurnBatch');
+const separateReads = (log: readonly string[]) => log.filter((entry) => entry !== 'stateReadBatch' && entry !== 'configModelConnection');
 
 async function assertSamePreparation(lane: RunPlanLane, fixture: SlackFixture, env: PlatformEnv, label: string) {
   const separate: string[] = [];
@@ -387,7 +395,7 @@ async function assertSamePreparation(lane: RunPlanLane, fixture: SlackFixture, e
   const before = await prepareThroughProxies(lane, fixture, env, false, separate);
   const after = await prepareThroughProxies(lane, fixture, env, true, batchedLog);
   assert.deepEqual(after, before, `${label}: the batch prepares what the separate reads prepare`);
-  assert.ok(batchedLog.includes('configReadTurnBatch'), `${label}: the batch was sent`);
+  assert.ok(batchedLog.includes('stateReadBatch'), `${label}: the batch was sent`);
   return { separate, batched: separateReads(batchedLog), prepared: after };
 }
 
@@ -429,7 +437,7 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
       env, settings: lane.stores.settings, usage: lane.stores.usage,
     });
     const byok = await assertSamePreparation(lane, fixture, env, 'BYOK');
-    assert.ok(byok.prepared.plan, 'the BYOK plan froze');
+    assert.ok(byok.prepared.plan, byok.prepared.failure ?? 'the BYOK plan froze');
     assert.deepEqual(byok.batched, [], 'batched, nothing is read again');
 
     // Defect caught: a hosted turn's batch reading the installation's stored
@@ -481,7 +489,16 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
     // The turn's other credential readers: readiness, usage attribution, and the classifier's key.
     const readCredentials = async (batched: boolean) => {
       const log: string[] = [];
-      const stub = loggingStub(laneAnswers(lane.stores), log);
+      const stub = loggingStub({ ...laneAnswers(lane.stores),
+    configModelConnection: async (vendor: 'openai' | 'anthropic') => {
+      if (!env.CHICKPEA_TENANCY) return okAnswer(await lane.stores.config.getModelConnection(vendor, env));
+      const { storedCredentialMetadata } = await import('../src/config/model-credential-refs.ts');
+      const key = await storedCredentialMetadata(vendor, lane.stores.settings);
+      return okAnswer({ installationId: HOSTED_INSTALLATION, workspaceId: lane.turn(fixture).workspaceId, vendor,
+        method: 'api_key', state: 'active', usable: true, revision: null, ref: key?.credentialRefId,
+        generation: String(key?.version), endpointPolicyId: 'fixture' });
+    },
+  }, log);
       const scopedEnv = { ...env, TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv;
       const settings = new CfSettingsStore(stub);
       const read = async () => [
@@ -501,7 +518,7 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
     assert.deepEqual(batched.answers, separate.answers, 'the same sources, attribution and key');
     assert.equal(separate.answers[2], 'sk-ant-test-not-a-key');
     assert.ok(separate.reads > PROVIDER_KEY_IDS.length, `separately, each reader reads the records: ${separate.reads}`);
-    assert.deepEqual(batched.log, ['configReadTurnBatch'], 'batched, each record is read once, in the batch');
+    assert.deepEqual(batched.log, ['stateReadBatch'], 'batched, each record is read once, in the batch');
     t.diagnostic(`credential records read separately: ${separate.reads}; batched: once each, in one batch`);
 
     configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, funding: async () => 'platform', admit: async () => 'admitted', charge: async () => undefined, ...NO_RUN_FEES });
@@ -526,7 +543,7 @@ test('against a state store without the batch, the turn reads as it did', async 
     const config = new CfConfigStore(stub);
     const agent = await withTurnReads(reads, () => config.getAgent(READY_AGENT));
     assert.equal(agent.id, READY_AGENT);
-    assert.deepEqual(log, ['configReadTurnBatch', 'configGetAgent'], 'the batch failed; the read made its own RPC');
+    assert.deepEqual(log, ['stateReadBatch', 'configGetAgent'], 'the batch failed; the read made its own RPC');
     assert.ok(before.plan);
   });
 });
@@ -556,7 +573,7 @@ test('an attempt that prepares no dispatch gets no batch: one past its preparati
   } as unknown as PendingTurnJob), undefined, 'a management approval');
   assert.deepEqual(await sent(), [], 'and neither sends a batch');
   assert.ok(prefetchTurnReads(env, job) instanceof TurnReads, 'a first attempt of any other turn has its batch');
-  assert.deepEqual(await sent(), ['configReadTurnBatch']);
+  assert.deepEqual(await sent(), ['stateReadBatch']);
 });
 
 // Defect caught: the Work run and binding a turn's lifecycle opens with left
@@ -578,7 +595,7 @@ test("a runner's batch answers the turn's Work run and the binding its presentat
   const reads = prefetchTurnReads({ TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv, job, binding.id);
   const read = await withTurnReads(reads, async () => [await work.getRun(run.id as never), await work.getBinding(binding.id as never)]);
   assert.deepEqual(read, [run, binding]);
-  assert.deepEqual(log, ['configReadTurnBatch'], 'neither read left the batch');
+  assert.deepEqual(log, ['stateReadBatch'], 'neither read left the batch');
 });
 
 // Defect caught: a lease check answered from the batch, so an installation
@@ -587,7 +604,16 @@ test("a turn's lease check reads the state store, not the batch", async () => {
   await withRunPlanLane(async (lane) => {
     const fixture = SLACK_FIXTURES[0]!;
     const log: string[] = [];
-    const stub = loggingStub(laneAnswers(lane.stores), log);
+    const stub = loggingStub({ ...laneAnswers(lane.stores),
+    configModelConnection: async (vendor: 'openai' | 'anthropic') => {
+      if (!env.CHICKPEA_TENANCY) return okAnswer(await lane.stores.config.getModelConnection(vendor, env));
+      const { storedCredentialMetadata } = await import('../src/config/model-credential-refs.ts');
+      const key = await storedCredentialMetadata(vendor, lane.stores.settings);
+      return okAnswer({ installationId: HOSTED_INSTALLATION, workspaceId: lane.turn(fixture).workspaceId, vendor,
+        method: 'api_key', state: 'active', usable: true, revision: null, ref: key?.credentialRefId,
+        generation: String(key?.version), endpointPolicyId: 'fixture' });
+    },
+  }, log);
     const env = { TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv;
     const turn = lane.turn(fixture);
     const assignment = await lane.assignment(fixture.agentId, fixture.place);
@@ -618,15 +644,15 @@ test('a runner validates every carried read against begin and refreshes only sta
     let allowed = true;
     const calls: string[][] = [];
     const store = {
-      async configReadTurnBatch(_id: string, reads: readonly StateRead[]) {
+      async stateReadBatch(reads: readonly StateRead[]) {
         calls.push(reads.map(r => r.method));
-        return [okAnswer({ kind: 'ordinary' }), ...reads.map(({ method }) => {
+        return reads.map(({ method }) => {
           if (change === 'binary' && method === 'memoryExecute') return okAnswer({ nested: [new ArrayBuffer(2)] });
           if (method === 'configGetAgent') return okAnswer({ revision });
           if (method === 'configListAgentChannelGrants') return okAnswer([{ allowed }]);
           if (method === 'settingGetMany') return okAnswer(change === 'oversize' ? ['x'.repeat(140000)] : []);
           return okAnswer(null);
-        })];
+        });
       },
     };
     const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
@@ -636,7 +662,7 @@ test('a runner validates every carried read against begin and refreshes only sta
     if (change === 'oversize') assert.equal(bundle, undefined);
     if (change === 'agent') revision++;
     if (change === 'grant') allowed = false;
-    if (change === 'missing') bundle!.answers[2] = null;
+    if (change === 'missing') bundle!.answers[turnPlanReads(job, env).findIndex(r => r.method === 'configGetAgent')] = null;
     if (change === 'future') bundle!.at += 5_000;
     if (change === 'expired') bundle!.at -= TURN_READS_MAX_AGE_MS + 1;
     const live = { ...job, attempts: change === 'retry' ? 1 : 0, ...(change === 'fold' ? { fold: { headId: 'other' } } : {}),
@@ -658,62 +684,14 @@ test('a runner validates every carried read against begin and refreshes only sta
   }
 });
 
-test('an engine hand-off reuses funding alone and leaves the binding to dispatch', async () => {
-  const job = {
-    id: 'turn_engine_bundle', attempts: 0,
-    turn: { workspaceId: 'T1', channelId: 'C1', threadTs: '1.0', messageTs: '1.0', actorMembershipId: 'member' },
-    assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
+test('a subscription hand-off never carries key reads or a cached route', async () => {
+  const job = { id: 'turn_engine_bundle', attempts: 0,
+    assignment: { modelRoute: { payer: 'workspace-subscription' } },
   } as unknown as PendingTurnJob;
-  const calls: string[][] = [];
-  const store = {
-    async configReadTurnBatch(id: string, reads: readonly StateRead[]) {
-      calls.push(reads.map(read => read.method));
-      return fundedTurnReads({
-        configGetAgentFunding: async () => okAnswer({ kind: 'engine' }),
-        stateReadBatch: async () => assert.fail('engine funding must skip the batch'),
-      } as unknown as TagStateRpc, id, reads);
-    },
-  };
-  const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
-  const bundle = await bundleTurnReads(store, env, job);
-  assert.deepEqual(bundle?.answers, [okAnswer({ kind: 'engine' })]);
-  const current = await beginReadVersions(store, env, job);
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every(batch => !batch.includes('slackAgentBindingGet')));
-  const reads = prefetchTurnReads(env, job, undefined, undefined, bundle, current)!;
-  const unexpected = async (): Promise<never> => { throw new Error('unbatched funding read'); };
-  assert.deepEqual(await reads.read('configGetAgentFunding', [READY_AGENT], unexpected), okAnswer({ kind: 'engine' }));
-  assert.equal(calls.length, 2, 'no refresh of the validated funding decision');
-});
-
-test('a funding change discards every carried answer, including a matching binding', async () => {
-  const job = {
-    id: 'turn_funding', attempts: 0,
-    turn: { workspaceId: 'T1', channelId: 'D1', threadTs: '1.0', messageTs: '1.0', actorMembershipId: 'member' },
-    assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
-  } as unknown as PendingTurnJob;
-  for (const [from, to] of [['ordinary', 'engine'], ['engine', 'ordinary'], ['engine', 'engine']] as const) {
-    let funding = { kind: from, ownerMembershipId: 'before' };
-    const calls: StateRead[][] = [];
-    const store = {
-      async configReadTurnBatch(id: string, reads: readonly StateRead[]) {
-        calls.push([...reads]);
-        return fundedTurnReads({
-          configGetAgentFunding: async () => okAnswer(funding),
-          stateReadBatch: async (batch: readonly StateRead[]) => batch.map(read => okAnswer(read.method === 'settingGetMany' ? [] : null)),
-        } as unknown as TagStateRpc, id, reads);
-      },
-    };
-    const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
-    const bundle = await bundleTurnReads(store, env, job);
-    funding = { kind: to, ownerMembershipId: 'after' };
-    const current = await beginReadVersions(store, env, job);
-    calls.length = 0;
-    const reads = prefetchTurnReads(env, job, undefined, undefined, bundle, current)!;
-    const actual = await reads.read('configGetAgentFunding', [READY_AGENT], async () => assert.fail('missing funding'));
-    assert.deepEqual(actual, okAnswer(funding));
-    assert.deepEqual(calls, [turnPlanReads(job, env)], from + ' to ' + to);
-  }
+  const store = { stateReadBatch: async () => assert.fail('unexpected key batch') };
+  assert.equal(await bundleTurnReads(store, {}, job), undefined);
+  assert.equal(await beginReadVersions(store, {}, job), undefined);
+  assert.equal(prefetchTurnReads({}, job), undefined);
 });
 
 test('carried settings expire ten seconds from admission even after a slow begin', async t => {

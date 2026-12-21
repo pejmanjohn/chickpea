@@ -206,8 +206,6 @@ export function engineEnrolled(env: PlatformEnv | undefined, subject: Partial<En
   if (!env) return false;
   const enrollment = engineEnrollment(env);
   return !enrollment || enrollment.routes.some(route =>
-    (subject.agentId === undefined || subject.agentId === route.agentId) &&
-    (subject.ownerMembershipId === undefined || subject.ownerMembershipId === route.ownerMembershipId) &&
     (subject.engine === undefined || subject.engine === route.engine));
 }
 

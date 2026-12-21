@@ -15,6 +15,6 @@ test('an ordinary run still finishes with NULL engine state and enrollment leave
   const { AGENT } = await import('./helpers/agent-recipe-setup.ts');
   await enroll(config, AGENT);
   assert.equal((await routines.getRoutine(routine.id))?.state, 'active');
-  await assert.rejects(manual);
+  assert.equal((await manual()).id, occurrenceId);
   assert.equal(db.get('SELECT engine_run_json FROM routine_runs')!.engine_run_json, null);
 });

@@ -1,6 +1,6 @@
 import type { ConnectionRequest, ConnectionResult } from './workspace-connection.ts';
 import type { AgentEditor } from './store.ts';
-import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
+import type { ModelConnection, Vendor } from './model-routing.ts';
 import type { EngineAuthorityReply, EngineAuthorityRequest, OccurrenceAuthority } from './engine-authority.ts';
 import type {
   PracticeRunListing,
@@ -367,8 +367,7 @@ export interface TagStateRpc {
   configListUserAgents(): Promise<StateRpcResult<CustomAgentConfig[]>>;
   /** Added after configListAgents: a store on older code lacks it (CfConfigStore.listAgentAppBots). */
   configListAgentAppBots(): Promise<StateRpcResult<AgentAppBot[]>>;
-  configGetAgentFunding(id: string, creator?: string): Promise<StateRpcResult<AgentFunding>>;
-  configChangeAgentFunding(change: AgentFundingChange): Promise<StateRpcResult<AgentFundingResult>>;
+  configModelConnection(vendor: Vendor): Promise<StateRpcResult<ModelConnection>>;
   configGetAgent(agentId: string): Promise<StateRpcResult<CustomAgentConfig>>;
   configGetAgentFirstAsk(agentId: string): Promise<StateRpcResult<string | null>>;
   configMaterializeChickpeaAgent(): Promise<StateRpcResult<CustomAgentConfig>>;
@@ -677,7 +676,6 @@ export interface TagStateRpc {
   slackFlueObservationMatch(
     instanceId: string,
     submissionId?: string,
-    withFunding?: boolean,
   ): Promise<StateRpcResult<FlueObservationTarget | null>>;
   /** A live test run's plan for its instance, binding its first submission (TestRunStoreLogic.bindModelAccess). */
   testRunModelAccessBind(
@@ -915,7 +913,6 @@ export interface TagStateRpc {
     op: ThreadRunnerTurnOp<K>,
   ): Promise<StateRpcResult<ThreadRunnerTurnResult<K>>>;
   /** Reads in one round trip, each answered as its own RPC would (null: not batched). */
-  configReadTurnBatch(id: string, reads: readonly StateRead[]): Promise<Array<StateRpcResult<unknown> | null>>;
   stateReadBatch(reads: readonly StateRead[]): Promise<Array<StateRpcResult<unknown> | null>>;
   /** Provisioning on a multi-installation host (installation-binding.ts). */
   bindInstallation(identity: InstallationIdentity): Promise<StateRpcResult<InstallationIdentity>>;

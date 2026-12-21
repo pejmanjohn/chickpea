@@ -647,7 +647,7 @@ test('on Cloudflare, asking about more ChatGPT plan models reads the plan no mor
     const readsToResolve = counter.reads;
 
     for (const id of ['openai/plan-a', 'openai/plan-b', 'openai/plan-c', 'openai/plan-d']) {
-      assert.match((await unavailable(id))?.unavailable ?? '', /model_unsupported/, id);
+      assert.equal((await unavailable(id))?.unavailable, 'credential_missing', id);
     }
 
     assert.ok(readsToResolve >= 1, 'resolving the check read the plan');

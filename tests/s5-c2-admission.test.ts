@@ -42,16 +42,12 @@ import { turnJob } from './fixtures/state-db/maintenance.ts';
 
 const { agentId, turnJobId } = turn;
 const ownerMembershipId = 'member_owner';
-const route = { agentId, ownerMembershipId, engine: 'claude-code' as const };
+const route = { engine: 'claude-code' as const };
 const model = 'anthropic/' + turn.apiModel;
-const funded = { async getAgentFunding() {
-  return { kind: 'engine', comparison: '', engine: 'claude-code', ownerMembershipId, modelPin: model,
-    agentRevision: 1, createdAt: 1, updatedAt: 1 } as const;
-} };
 const facts: EngineAdmissionFacts = {
   firstHandoff: true, web: false, pending: true, runnable: true, queuedBehind: false, dispatched: false,
   enabled: true, lifecycle: 'active', binding: true, turnJobId, instanceId: turn.instanceId,
-  flueSubmissionId: turn.flueSubmissionId, agentId, actor: ownerMembershipId, creator: ownerMembershipId, model, route,
+  flueSubmissionId: turn.flueSubmissionId, agentId, actor: ownerMembershipId, model, route,
 };
 
 test('eligibility fails closed on every missing fact and projects only the engine reference', () => {
@@ -70,7 +66,12 @@ function pending(): PendingTurnJob {
     ...job, attempts: 0, progress: {}, executionAuthority: 'legacy',
     turn: { ...job.turn, actorMembershipId: ownerMembershipId },
     assignment: {
-      ...job.assignment, model, agentId, runtimeContract: 'chickpea-v1',
+      ...job.assignment, model, agentId, modelRoute: {
+        version: 1, tableRevision: '1/anthropic/workspace-subscription/claude-code', harness: route.engine, provider: 'anthropic', payer: 'workspace-subscription',
+        modelsPolicyId: 'anthropic.catalog.v1', sendPolicyId: 'claude-code.v1',
+        connection: { installationId: 'deployment', workspaceId: job.turn.workspaceId, generation: 'fixture',
+          selectionRevision: 'selection', ref: 'access', endpointPolicyId: 'test' },
+      }, runtimeContract: 'chickpea-v1',
       agent: { ...job.assignment.agent, id: agentId, enabled: true, lifecycle: 'active', creatorMembershipId: ownerMembershipId },
     },
   };
@@ -95,7 +96,7 @@ function fixture(t: TestContext) {
   };
   useOfflineEngineLaneForTests(env);
   t.after(() => useOfflineEngineLaneForTests(undefined));
-  const prepare = () => prepareAtHandoff(env, job, true, false, instanceId, { queuedBehind: () => false }, funded);
+  const prepare = () => prepareAtHandoff(env, job, true, false, instanceId, { queuedBehind: () => false });
   const ref = async (): Promise<EngineTurnRef> => ({
     ...turn, instanceId, flueSubmissionId: await slackTurnSubmissionId(instanceId, job.id),
   });
@@ -155,7 +156,7 @@ function handoff(t: TestContext, f: Fixture) {
   new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
   const turnJobs = new TurnJobStoreLogic(db);
   const stores = {
-    turnJobs, config: { ...funded, getWorkspaceInstallation() {} }, objectInventory: { recordAgentInstance() {} },
+    turnJobs, config: { getWorkspaceInstallation() {} }, objectInventory: { recordAgentInstance() {} },
     slack: { admitCanonical() {
       if (turnJobs.runnerView(f.job.id).status !== 'missing') return { claimed: false };
       turnJobs.enqueue(f.job);
@@ -211,7 +212,7 @@ for (const engine of [false, true]) {
     } });
     const sync = Promise.withResolvers<void>();
     Object.assign(h.probe.ctx, { storage: { sync: () => sync.promise } });
-    Object.assign(h.probe, { async configReadTurnBatch() {
+    Object.assign(h.probe, { async stateReadBatch() {
       return [{ ok: true, value: { kind: engine ? 'engine' : 'ordinary' } }];
     } });
     const stages = new Map<string, timing.AdmissionTimes>();
@@ -255,8 +256,8 @@ for (const engine of [false, true]) {
       }
     }
     const admit = f.marks.find(x => x.method === 'runner_admit')!;
-    assert.equal(admit.bundled, true);
-    assert.equal(admit.bundleOversize, false);
+    assert.equal(admit.bundled, !engine);
+    assert.equal(admit.bundleOversize, engine ? undefined : false);
     assert.equal(admit.alarmAt, alarmAt);
     for (const stage of ['ready', 'claim', 'claimed', 'delivery', 'binding', 'normalized', 'conversation', 'routed',
       'principal', 'decision', 'transaction', 'committed', 'enqueue', 'enqueued', 'completed', 'dispatch', 'assigned', 'reads', 'bundled']) {
@@ -265,11 +266,11 @@ for (const engine of [false, true]) {
   });
 }
 
-test('an allow-listed Agent without stored funding never prepares', async t => {
+test('an ordinary key turn never prepares even when a companion is installed', async t => {
   const f = fixture(t);
   const h = handoff(t, f);
-  const config = new ConfigStoreLogic(h.db, agentRoutineDeletion, { agents: [] });
-  await prepareAtHandoff(f.env, f.job, true, false, f.instanceId, h.turnJobs, config);
+  delete f.job.assignment.modelRoute;
+  await prepareAtHandoff(f.env, f.job, true, false, f.instanceId, h.turnJobs);
   assert.deepEqual(f.calls, []);
 });
 
@@ -313,19 +314,25 @@ test('an unconfirmed hand-off discards speculation and the alarm re-admits after
   assert.equal(f.grant()?.launches, 2);
 });
 
+test('a teammate and an Agent without a creator are eligible for prepare', async t => {
+  const f = fixture(t);
+  f.job.turn.actorMembershipId = 'other';
+  delete f.job.assignment.agent.creatorMembershipId;
+  await f.prepare();
+  assert.equal(f.calls.filter(call => call.op === 'prepare').length, 1);
+});
+
 const cases: Array<[string, string | undefined, (f: Fixture) => void]> = [
   ['web', 'web', f => { f.job.turn.channelId = 'Dweb_aaaaaaaaaaaaaaaa'; }],
   ['already dispatched', 'dispatched', f => { f.job.dispatchStartedAt = 0; }],
   ['prior attempt', 'not_head', f => { f.job.attempts = 1; }],
   ['disabled', 'inactive', f => { f.job.assignment.agent.enabled = false; }],
   ['archived', 'inactive', f => { f.job.assignment.agent.lifecycle = 'archived'; }],
-  ['ordinary', undefined, f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, agentId: 'other' }]); }],
-  ['teammate', 'owner', f => { f.job.turn.actorMembershipId = 'other'; }],
-  ['different payer', 'owner', f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, ownerMembershipId: 'other' }]); }],
-  ['unsupported model', undefined, f => { f.job.assignment.model = 'openai/gpt'; }],
-  ['missing creator', undefined, f => { delete f.job.assignment.agent.creatorMembershipId; }],
+  ['ordinary', undefined, f => { delete f.job.assignment.modelRoute; }],
+  ['old declaration', 'route', f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, ownerMembershipId: 'other' }]); }],
+  ['unsupported model', 'route', f => { f.job.assignment.model = 'openai/gpt'; }],
   ['missing binding', 'binding', f => { Reflect.deleteProperty(f.env, 'ENGINE'); }],
-  ['missing effective model', undefined, f => { delete f.job.assignment.model; }],
+  ['missing effective model', 'route', f => { delete f.job.assignment.model; }],
   ['missing lifecycle', 'inactive', f => { delete f.job.assignment.agent.lifecycle; }],
 ];
 for (const [name, reason, change] of cases) {
@@ -335,7 +342,7 @@ for (const [name, reason, change] of cases) {
     let reads = 0;
     await prepareAtHandoff(f.env, f.job, true, isWebConversationId(f.job.turn.channelId), f.instanceId, {
       queuedBehind() { reads++; return false; },
-    }, funded);
+    });
     assert.deepEqual(f.decisions, reason ? [decision(reason)] : []);
     if (name === 'ordinary') assert.equal(reads, 0);
     assert.deepEqual(f.calls, []);
@@ -345,7 +352,7 @@ for (const [name, reason, change] of cases) {
 test('queued jobs, alarm retries, missing wakes and recovery after dispatch never prepare', async t => {
   const f = fixture(t);
   for (const [first, queued, wake] of [[true, true, true], [false, false, true], [true, false, false]] as const) {
-    await prepareAtHandoff(f.env, f.job, first, false, wake ? f.instanceId : undefined, { queuedBehind: () => queued }, funded);
+    await prepareAtHandoff(f.env, f.job, first, false, wake ? f.instanceId : undefined, { queuedBehind: () => queued });
   }
   const h = handoff(t, f);
   h.turnJobs.enqueue(f.job);

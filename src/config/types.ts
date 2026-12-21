@@ -1299,6 +1299,8 @@ export interface ResolvedAssignment {
   effort?: ModelEffort;
   modelAttribution?: AgentModelAttribution;
   modelCredential?: ModelCredentialAttribution;
+  modelRoute?: import('./model-routing.ts').FrozenModelRoute;
+  modelUnavailable?: true;
 }
 
 /** How Slack writes a live mention of an Agent: its user group, or its own app's bot user. */

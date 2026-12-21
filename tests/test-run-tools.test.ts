@@ -1993,3 +1993,18 @@ test('a practice line is cut before a character, never through one', () => {
   assert.equal(line, `${'ab '.repeat(66)}…`);
   assert.doesNotMatch(line, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
 });
+
+for (const [engine, model] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['codex', 'openai/gpt-6.1-terra']] as const) {
+  test(engine + ' practice refuses a subscription before dispatch', async t => {
+    const { f, teamId, call, instances } = await harness(t, 'subscription');
+    const agentId = 'agent_practice';
+    await seedAgent(f, { id: agentId, model });
+    const { workspaceIdentity, routeForEnrollment, enroll } = await import('./fixtures/engine-binding.ts');
+    await workspaceIdentity(f.config, teamId);
+    t.after(routeForEnrollment(agentId, f.owner.membership.id, engine));
+    await enroll(f.config, agentId, model, engine);
+    const result = await call('practice_agent', { agentId, idempotencyKey: 'practice' });
+    assert.equal(errorOf(result).code, 'model_unavailable');
+    assert.equal(instances.dispatched.length, 0);
+  });
+}

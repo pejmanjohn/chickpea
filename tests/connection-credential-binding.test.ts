@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -538,18 +539,11 @@ test('a stored key marks only its own pending credential incarnation ready', asy
     assert.deepEqual(store.getAgent(created.id), repointed);
 
     const current = boundApiCredentialRef(created.id, repointed.apiConnections[0]!);
-    const restore = (await import('./fixtures/engine-binding.ts')).routeForEnrollment(created.id, 'owner');
     await seedSubscription(db, 'anthropic');
-    const enrolled = await store.changeAgentFunding({
-      agentId: created.id, actorMembershipId: 'owner', expectedRevision: repointed.revision,
-      expectedComparison: (await store.getAgentFunding(created.id, 'owner')).comparison,
-      choice: { kind: 'engine', engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-6' },
-    }).finally(restore);
-    assert.equal(enrolled.outcome, 'written');
     assert.equal(store.markApiCredentialReady(current, { kind: 'member', membershipId: 'editor' }), true);
     const ready = store.getAgent(created.id);
-    assert.equal(ready.revision, enrolled.revision + 1);
-    assert.equal((await store.getAgentFunding(created.id)).kind, 'engine');
+    assert.equal(ready.revision, repointed.revision + 1);
+    assert.ok(savedSubscription(store));
     assert.deepEqual(
       [ready.apiConnections[0]?.lifecycleStatus, ready.apiConnections[0]?.statusText, ready.apiConnections[0]?.readyRevision],
       ['ready', 'Connected', ready.revision],

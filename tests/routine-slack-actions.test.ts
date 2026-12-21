@@ -44,7 +44,7 @@ test('first-class DM actions create once, queue reactions, and run now without a
       editPolicy: 'creator_and_admins',
       lifecycle: 'active',
       configurationGeneration: 1,
-      model: 'openai/gpt-5.6-sol',
+      model: 'local-stub/schedules',
       skills: [], mcpServers: [], apiConnections: [], repositories: [],
     });
     const installation = await config.ensureWorkspaceInstallation({

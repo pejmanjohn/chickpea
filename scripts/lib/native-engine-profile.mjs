@@ -6,8 +6,8 @@ import { companionRoutes as parseEngineRoutes } from '../../src/sandbox/native/e
 
 export function engineRoutes(raw) {
   const routes = parseEngineRoutes(raw);
-  if (!routes.length || routes.length > 16 || new Set(routes.map(route => route.ownerMembershipId)).size !== 1) {
-    throw new Error('CHICKPEA_NATIVE_ENGINES must select 1 to 16 distinct Agents for one owner.');
+  if (!routes.length) {
+    throw new Error('CHICKPEA_NATIVE_ENGINES must list distinct installed engines.');
   }
   return JSON.stringify(routes);
 }

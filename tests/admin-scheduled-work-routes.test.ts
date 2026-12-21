@@ -1385,7 +1385,7 @@ test('Agent schedule delete succeeds when the Worker clock reads ahead of the st
   }
 });
 
-test('Agent Admin refuses resume on a funded Agent before changing the schedule', async t => {
+test('Agent Admin resumes a schedule with a workspace subscription', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.add();
@@ -1400,39 +1400,35 @@ test('Agent Admin refuses resume on a funded Agent before changing the schedule'
     method: 'POST', headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json', 'idempotency-key': 'resume-test' }),
     body: JSON.stringify({ action: 'resume', expectedVersion: paused.version }),
   });
-  assert.equal(response.status, 403, await response.clone().text());
-  assert.deepEqual(await response.json(), { error: 'routine_action_unavailable' });
-  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
 });
 
-test('the audit route refuses funded resume before asking the routine store to write', async t => {
+test('the audit route resumes a schedule on a workspace subscription once', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.add();
   await enroll(f.config, AGENT);
-  let writes = 0;
+  const paused = await f.routines.control({ ...f.actor, action: 'pause', routineId: routine.id,
+    expectedVersion: routine.version, idempotencyKey: 'control:pause' }, 'system');
+  const writes = t.mock.method(f.routines, 'control');
   const app = createAdminRoutes({
     store: f.config, work: promisify(new WorkStoreLogic(f.db), { close() {} }), ...testAdminAuthority(TOKEN),
-    routines: new Proxy(f.routines, { get(target, key) {
-      if (key === 'control') return async () => { writes++; throw new Error('unexpected control'); };
-      return Reflect.get(target, key);
-    } }),
+    routines: f.routines,
     routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }),
   });
   const response = await app.request(`http://localhost/admin/api/audit/scheduled_work/routines/${routine.id}/control`, {
     method: 'POST', headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json', 'idempotency-key': 'audit-resume' }),
-    body: JSON.stringify({ action: 'resume', expectedVersion: routine.version }),
+    body: JSON.stringify({ action: 'resume', expectedVersion: paused.version }),
   });
-  assert.equal(writes, 0);
-  assert.equal(response.status, 403);
-  assert.deepEqual(await response.json(), {
-    error: 'routine_action_unavailable', message: 'The schedule Agent is not available to this member.',
-  });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
 });
 
 for (const engine of ['claude-code', 'codex'] as const) {
   for (const page of ['agent', 'audit']) {
-    test(engine + ' Admin ' + page + ' schedule control checks the paying creator on Resume only', async t => {
+    test(engine + ' Admin ' + page + ' schedule control lets another Admin resume without taking over', async t => {
       t.mock.method(Date, 'now', () => START);
       t.after(routeForEnrollment(AGENT, CREATOR, engine));
       const f = await scheduleKit();
@@ -1461,12 +1457,9 @@ for (const engine of ['claude-code', 'codex'] as const) {
       assert.equal(pause.status, 200, await pause.clone().text());
       const paused = (await f.routines.getRoutine(routine.id))!;
       const writes = t.mock.method(f.routines, 'control');
-      const refused = await control(ADMIN, 'resume', paused.version);
-      assert.equal(refused.status, 403, await refused.clone().text());
-      assert.equal((await refused.json() as { error: string }).error, 'routine_action_unavailable');
-      assert.equal(writes.mock.callCount(), 0);
-      assert.deepEqual(await f.routines.getRoutine(routine.id), paused);
-      const resumed = await control(CREATOR, 'resume', paused.version);
+      const resumed = await control(ADMIN, 'resume', paused.version);
+      assert.equal(writes.mock.callCount(), 1);
+      assert.equal((await f.config.getAgentScheduleReference(routine.id))?.runsAsMembershipId, CREATOR);
       assert.equal(resumed.status, 200, await resumed.clone().text());
       assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
     });

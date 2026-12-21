@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -143,7 +144,7 @@ test('a routine the member cannot read, or a disable, needs Admin authority', ()
     assert.equal((await routineIn('G_OTHER')).state, 'disabled');
   }, { slackFacts: ROOMS }));
 
-test('a member edits, runs or creates a Channel routine only in a private Channel they are in', () =>
+test('a member edits, runs or creates a Channel routine only in a private Channel they are in', t =>
   withFixture('member-routine-edit-run-create', async (f) => {
     const agent = await createAgent(f, f.member, 'agent_member_digest');
     await grant(f, agent.id, 'G_ROOM');
@@ -186,15 +187,17 @@ test('a member edits, runs or creates a Channel routine only in a private Channe
     const inRoom = await apply(f, mcp(f.member), 'member-create-room', [channelRoutine(f, agent.id, 'G_ROOM')]);
     assert.equal(disposition(inRoom), 'applied', JSON.stringify(inRoom.outcomes));
 
-    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, agent.id);
+    const { enroll, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+    t.after(routeForEnrollment(agent.id, f.member.membership.id));
+    await enroll(f.config, agent.id, 'anthropic/claude-sonnet-4-6');
     const funded = await memberRun('member-run-funded');
     refused(funded, 'funded run outside the Channel');
     assert.equal(funded.outcomes[0]?.instruction, outside.outcomes[0]?.instruction);
-    refused(await apply(f, mcp(f.owner), 'owner-funded-run', [{
+    assert.equal(disposition(await apply(f, mcp(f.owner), 'owner-funded-run', [{
       itemId: 'run', kind: 'run_routine', workspaceId: f.workspaceId, channelId: 'G_OTHER', routineId: routine.id,
-    }]), 'funded run');
-    assert.equal((await f.config.getAgentFunding(agent.id)).kind, 'engine', 'running a schedule is not an edit');
-    assert.deepEqual(await f.routines.listRuns({ routineId: routine.id }), []);
+    }])), 'applied');
+    assert.ok(savedSubscription(f.config), 'running a schedule is not an edit');
+    assert.equal((await f.routines.listRuns({ routineId: routine.id })).length, 1);
   }, { slackFacts: ROOMS }));
 
 test('a Slack outage reads as unconfirmed access, not a refusal', () =>
@@ -549,13 +552,13 @@ test('a skill key the model reuses in a later turn applies again instead of repl
     }),
   }));
 
-test('a subscription Channel schedule admits its creator and gives another member the same refusal with or without edit rights', async t =>
+test('a subscription Channel schedule checks ordinary membership and the stored requester', async t =>
   withFixture('run-creator', async f => {
     const { enroll, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
     const agent = await createAgent(f, f.owner, 'agent_channel');
     await grant(f, agent.id, 'G_ROOM');
     t.after(routeForEnrollment(agent.id, f.owner.membership.id));
-    await enroll(f.config, agent.id);
+    await enroll(f.config, agent.id, 'anthropic/claude-sonnet-4-6');
     const save = channelRoutine(f, agent.id, 'G_ROOM');
     const creator = mcp(f.owner);
     const result = await apply(f, creator, 'save', [save]);
@@ -568,21 +571,22 @@ test('a subscription Channel schedule admits its creator and gives another membe
         membershipId: f.member.membership.id, role, actorMembershipId: f.owner.membership.id,
         correlationId: 'promote', authenticationSurface: 'better_auth', reasonCode: 'authority_gaps_test',
       });
-      const denied = await apply(f, mcp(f.member), role, [run]);
-      assert.equal(denied.outcomes[0]?.instruction, 'The schedule Agent is not available to this member.', JSON.stringify(denied));
+      const result = await apply(f, mcp(f.member), role, [run]);
+      if (role === 'member') assert.equal(result.outcomes[0]?.code, 'forbidden');
+      else assert.equal(disposition(result), 'applied', JSON.stringify(result));
     }
-    assert.deepEqual(await f.routines.listRuns(), []);
+    assert.equal((await f.routines.listRuns()).length, 1);
     const mark = f.management.markRequestApplying.bind(f.management);
     const mismatch = t.mock.method(f.management, 'markRequestApplying', async (...args: Parameters<typeof mark>) =>
       ({ ...await mark(...args), actorMembershipId: f.member.membership.id }));
     const wrongActor = await apply(f, creator, 'stored-member', [run]);
     mismatch.mock.restore();
     assert.equal(wrongActor.outcomes[0]?.instruction, 'The schedule Agent is not available to this member.');
-    assert.deepEqual(await f.routines.listRuns(), []);
+    assert.equal((await f.routines.listRuns()).length, 1);
     const edit = await apply(f, creator, 'edit', [{ ...save, routineId: routine.id, expectedVersion: routine.version, name: 'New pulse' }]);
     assert.equal(disposition(edit), 'applied', JSON.stringify(edit));
     const queued = await apply(f, creator, 'run', [run]);
-    assert.equal(disposition(queued), 'applied', JSON.stringify(queued));
+    assert.equal(queued.outcomes[0]?.instruction, 'Routine already has an active occurrence.');
     assert.equal((await f.routines.listRuns()).length, 1);
   }, { slackFacts: ROOMS }));
 
@@ -594,7 +598,7 @@ test('a delayed Slack Run now keeps the original version and retry identity afte
     const agent = await createAgent(f, f.owner, 'agent_delayed');
     await grant(f, agent.id, 'G_ROOM');
     t.after(routeForEnrollment(agent.id, f.owner.membership.id));
-    await enroll(f.config, agent.id);
+    await enroll(f.config, agent.id, 'anthropic/claude-sonnet-4-6');
     await apply(f, mcp(f.owner), 'save', [channelRoutine(f, agent.id, 'G_ROOM')]);
     const [routine] = await f.routines.listRoutines();
     assert.ok(routine);

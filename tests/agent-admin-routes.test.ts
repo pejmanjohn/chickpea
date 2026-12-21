@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
@@ -2282,7 +2283,7 @@ test("an Agent that shared its handle with an app Agent before Chickpea kept han
       body: JSON.stringify({ expectedRevision: (await fixture.store.getAgent(support.id)).revision, handle: 'support', instructions: 'Answer support questions kindly.' }),
     });
     assert.equal(saved.status, 200);
-    assert.equal((await fixture.store.getAgentFunding(support.id)).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     assert.equal((await fixture.store.getAgent(support.id)).instructions, 'Answer support questions kindly.');
   } finally {
     fixture.store.close();
@@ -2772,7 +2773,7 @@ test('Agent PATCH preserves MCP credential policy across header casing changes',
       'newer-same-ref-value',
       'a stale case-only removal cannot delete the current same-ref write',
     );
-    assert.equal((await fixture.store.getAgentFunding(created.id)).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     await enroll(fixture.store, created.id);
     const removed = await fixture.app.request(
       `http://localhost/admin/api/agents/${created.id}/mcp/secrets/${stored.id}`, {
@@ -2782,7 +2783,7 @@ test('Agent PATCH preserves MCP credential policy across header casing changes',
         }),
       });
     assert.equal(removed.status, 200, await removed.clone().text());
-    assert.equal((await fixture.store.getAgentFunding(created.id)).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
   } finally {
     fixture.store.close();
     fixture.settings.close();
@@ -3264,7 +3265,7 @@ test('an admin pasting or rotating a key preserves the creator subscription', as
       const { revision } = await fixture.store.getAgent(id);
       const saved = await putApiKey(fixture.app, id, connection!, revision, key);
       assert.equal(saved.status, 200, await saved.clone().text());
-      assert.equal((await fixture.store.getAgentFunding(id)).kind, 'engine');
+      assert.ok(savedSubscription(fixture.store));
     }
     await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, id);
     const [connection] = (await servedAgent(fixture.app, id)).apiConnections;
@@ -3276,7 +3277,7 @@ test('an admin pasting or rotating a key preserves the creator subscription', as
         }),
       });
     assert.equal(removed.status, 200, await removed.clone().text());
-    assert.equal((await fixture.store.getAgentFunding(id)).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
   } finally {
     fixture.store.close();
     fixture.settings.close();
@@ -3458,7 +3459,7 @@ test('an API OAuth callback in flight cannot republish into a reset credential g
       },
     );
     assert.equal(client.status, 200, await client.clone().text());
-    assert.equal((await fixture.store.getAgentFunding(created.id)).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     const started = await fixture.app.request(
       `http://localhost/admin/api/agents/${created.id}/api-connections/oauth/google-workspace/start`,
       { method: 'POST', headers: auth(), body: '{}' },
@@ -6207,7 +6208,7 @@ test('Agent-owned API OAuth accounts return to the initiating Agent and become r
       },
     );
     assert.equal(client.status, 200, await client.clone().text());
-    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     const started = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/api/start`,
       { method: 'POST', headers: auth(), body: '{}' },
@@ -8170,7 +8171,7 @@ test('Archive disables the same Slack handle and restore re-enables it', async (
       },
     );
     assert.equal(archived.status, 200);
-    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     const archivedBody = await archived.json() as Record<string, any>;
     assert.equal(archivedBody.agent.lifecycle, 'archived');
     assert.equal(fixture.transport.groups.find(({ id }) => id === groupId)?.disabled, true);
@@ -8183,7 +8184,7 @@ test('Archive disables the same Slack handle and restore re-enables it', async (
       },
     );
     assert.equal(restored.status, 200);
-    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     const restoredBody = await restored.json() as Record<string, any>;
     assert.equal(restoredBody.agent.lifecycle, 'active');
     assert.equal(restoredBody.agent.slackPresence.userGroupId, groupId);
@@ -8576,7 +8577,7 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
         }),
       },
     );
-    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     assert.equal(created.status, 201, await created.clone().text());
     const createdBody = await created.json() as Record<string, any>;
     accountId = createdBody.account.id;
@@ -8588,7 +8589,7 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
       { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: createdBody.account.revision, authMode: 'oauth' }) },
     );
     assert.equal(converted.status, 200, await converted.clone().text());
-    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     const conversion = await converted.json() as Record<string, any>;
     assert.equal(conversion.account.id, accountId);
     assert.equal(conversion.account.ownerKind, 'team');
@@ -8700,7 +8701,7 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
       { method: 'POST', headers: auth(), body: '{}' },
     );
     assert.equal(revoked.status, 200, await revoked.clone().text());
-    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
+    assert.ok(savedSubscription(fixture.store));
     assert.deepEqual(await fixture.settings.getSettings(oauthKeys), oauthKeys.map(() => undefined));
     assert.equal(
       (await fixture.store.listConnectionAccounts('T_TEST')).find((candidate) => candidate.id === accountId)?.lifecycle,
@@ -8786,7 +8787,7 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
         putAccountKey(fixture.app, pending.id, pending.revision, '  sk-live  '));
       const text = await keyed.text();
       assert.equal(keyed.status, 200, text);
-      assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
+      assert.ok(savedSubscription(fixture.store));
       assert.equal(text.includes('sk-live'), false, 'the key is never echoed');
       assert.equal(text.includes(pending.secretRefId), false);
       const { account } = JSON.parse(text) as { account: Record<string, unknown> };

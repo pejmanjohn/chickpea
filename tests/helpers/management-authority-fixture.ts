@@ -53,7 +53,7 @@ export async function authorityFixture(
 ) {
   const dir = mkdtempSync(join(tmpdir(), `chickpea-authority-${suffix}-`));
   const statePath = join(dir, 'state.db');
-  const identity = new SqliteIdentityStore(':memory:', { now: () => NOW });
+  const identity = new SqliteIdentityStore(statePath, { now: () => NOW });
   const owner = await createSlackOwner(identity, { now: NOW, suffix });
   const locatorHash = createHash('sha256').update(`locator:${suffix}`).digest('hex');
   const invitation = await identity.createInvitation({
@@ -82,7 +82,7 @@ export async function authorityFixture(
     authenticationSurface: 'better_auth',
     reasonCode: 'authority_gaps_test',
   });
-  // Install the credential inventory that funded schedules consult.
+  // Keep workspace identity and credential state in the same database.
   new SqliteSettingsStore(statePath).close();
   const config = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
   const routines = new SqliteRoutineStore(statePath, () => NOW);

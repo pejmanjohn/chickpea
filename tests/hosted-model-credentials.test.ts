@@ -1,3 +1,4 @@
+import { keyConnection } from './helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -92,6 +93,7 @@ function hostedInstallations(t: TestContext) {
     resetInstallationAdmissionForTests();
   });
   const settingsOf = (env: PlatformEnv | undefined) => settings.get(installationScopeOf(env)?.installationId ?? '')!;
+  keyConnection(t, settingsOf);
   // Every reader and writer loads the deployment keyring, as in production.
   configureModelAccessResolver(createInstallationModelAccessResolver({ settings: settingsOf }));
   const rotate = (env: PlatformEnv, action: ModelCredentialAction, extra: { expectedVersion?: number } = {}) =>
@@ -256,7 +258,7 @@ async function withModelCall(grant: NonNullable<Awaited<ReturnType<typeof instal
   assert.deepEqual(sent, [{ step: 'check', apiKey: expected }]);
 }
 
-test('deletion fails the next attempt closed while the running attempt keeps its frozen version', async (t) => {
+test('deletion stops both the running attempt and the next attempt before the next send', async (t) => {
   await withEnv(NO_DEPLOYMENT_KEYS, async () => {
     const { envA, envB, settingsOf, rotate } = hostedInstallations(t);
     await rotate(envA, { kind: 'save', apiKey: KEY_1 });
@@ -276,15 +278,14 @@ test('deletion fails the next attempt closed while the running attempt keeps its
     await attempt('agent_a', async () => {
       await modelCall(model, 'A-before-delete');
       await rotate(envA, { kind: 'delete' });
-      await modelCall(model, 'A-after-delete-same-attempt');
+      assert.equal((await modelCall(model, 'A-after-delete-same-attempt')).stopReason, 'error');
     });
     assert.deepEqual(sent, [
       { step: 'A-before-delete', apiKey: KEY_1 },
-      { step: 'A-after-delete-same-attempt', apiKey: KEY_1 },
     ]);
 
     sent.length = 0;
-    await assert.rejects(attempt('agent_a', () => modelCall(model, 'A-next-attempt')), ModelCredentialRevisionError);
+    await assert.rejects(attempt('agent_a', () => modelCall(model, 'A-next-attempt')), RuntimeModelReadinessError);
     assert.equal(await installationModelAccessGrant('anthropic', envA, 'run', settingsOf(envA)), undefined);
     assert.deepEqual(await resolveProviderApiKey('anthropic', envA, settingsOf(envA)), { apiKey: undefined, source: 'missing' });
     await assert.rejects(

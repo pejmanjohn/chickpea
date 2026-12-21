@@ -31,7 +31,6 @@ export interface EngineAdmissionFacts {
   flueSubmissionId: string | undefined;
   agentId: string;
   actor: string | undefined;
-  creator: string | undefined;
   model: string | undefined;
   route: EngineRoute | undefined;
 }
@@ -47,10 +46,10 @@ export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
   if (f.enabled !== true || f.lifecycle !== 'active') return 'inactive';
   if (f.binding !== true) return 'binding';
   const { route, model, agentId, instanceId, turnJobId, flueSubmissionId } = f;
-  if (!agentId || route?.agentId !== agentId || !Object.hasOwn(specs, route.engine)) return 'route';
+  if (!agentId || !route || !Object.hasOwn(specs, route.engine)) return 'route';
   const { provider, pattern } = specs[route.engine];
   if (!model || !pattern.test(model)) return 'model';
-  if (!f.actor || f.actor !== f.creator || f.actor !== route.ownerMembershipId) return 'owner';
+  if (!f.actor) return 'owner';
   if (!turnJobId || isOccurrenceRef(turnJobId) || !instanceId || !flueSubmissionId) return 'reference';
   return { turnJobId, instanceId, flueSubmissionId, agentId,
     ...encodeEngine(route.engine), apiModel: model.slice(provider.length) };
@@ -80,7 +79,7 @@ export async function preparePrediction(
     enabled: agent.enabled, lifecycle: agent.lifecycle, binding: enginesConfigured(env),
     turnJobId: job.id, flueSubmissionId: route && instanceId && facts.firstHandoff && !facts.web
       ? await slackTurnSubmissionId(instanceId, job.id) : undefined,
-    agentId, actor: job.turn.actorMembershipId, creator: agent.creatorMembershipId, model, route,
+    agentId, actor: job.turn.actorMembershipId, model, route,
   });
   if (typeof predicted === 'string') return record(predicted);
   if (Date.now() >= cutoff) return record('expired');
@@ -111,10 +110,10 @@ export async function preparePrediction(
 export async function releasePrediction(
   env: PlatformEnv, job: Pick<PendingTurnJob, 'id' | 'turn' | 'assignment'>, model: string | undefined, stop: boolean,
 ) {
-  const { agentId, agent } = job.assignment;
+  const { agentId } = job.assignment;
   const ownerMembershipId = job.turn.actorMembershipId;
   const engine = engineIds.find(id => model?.startsWith(specs[id].provider));
-  if (!ownerMembershipId || ownerMembershipId !== agent.creatorMembershipId || !engine || !model) return;
+  if (!ownerMembershipId || !engine || !model) return;
   // Even if a new deployment has removed this route, the original assignment
   // still identifies its spare. A release cannot create a container.
   const instanceId = deriveSlackTurnInstanceId(job.turn, job.assignment, installationOwnershipOf(env));

@@ -1,3 +1,8 @@
+import { readConnectionInTransaction } from '../config/workspace-connection-record.ts';
+import { matchesConnection, routingEnv, workspaceVendor } from '../config/model-routing.ts';
+import { engineEnv } from '../config/installation-admission.ts';
+import { IdentityStoreLogic } from '../identity/store.ts';
+import { SettingsStoreLogic } from '../config/settings-store.ts';
 import type { RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import type { AgentEditor } from '../config/store.ts';
 import { AuditStoreLogic } from '../audit/store.ts';
@@ -253,7 +258,7 @@ interface RevisionRow {
 }
 
 export type EngineRun = {
-  v: 1;
+  v: 1 | 2;
   agentId: string;
   runsAsMembershipId: string;
   requesterMembershipId?: string;
@@ -364,9 +369,6 @@ const ACCESS_FAILURES = new Set<RoutineRun['failureClass']>([
   'access_denied',
 ]);
 
-const BOUND_FUNDING = `SELECT 1 FROM config_agent_schedule_references s
-  JOIN config_agent_funding f ON f.agent_id = s.agent_id WHERE s.schedule_id =`;
-
 function scheduleUnavailable(): never {
   throw routineError('routine_action_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
 }
@@ -460,8 +462,8 @@ export class RoutineStoreLogic {
       case 'control':
         return { kind: 'routine', routine: this.control(request.input, request.editor ?? 'unverified') };
       case 'engine_run_now':
-        if (!engines || request.v !== 1 || !request.input.requesterMembershipId) scheduleUnavailable();
-        return { kind: 'engine_run_now', v: 1, run: this.createOccurrence(request.input) };
+        if (!engines || request.v !== 2 || !request.input.requesterMembershipId) scheduleUnavailable();
+        return { kind: 'engine_run_now', v: 2, run: this.createOccurrence(request.input) };
       case 'create_occurrence':
         if (request.input.requesterMembershipId !== undefined) scheduleUnavailable();
         return { kind: 'run', run: this.createOccurrence(request.input) };
@@ -488,8 +490,8 @@ export class RoutineStoreLogic {
       case 'begin_occurrence':
         return { kind: 'begin', outcome: this.beginOccurrence(request.input) };
       case 'engine_prepare':
-        if (request.v !== 1) scheduleUnavailable();
-        return { kind: 'engine_prepare', v: 1, outcome: this.prepareAgentDispatch(request.input, true) };
+        if (request.v !== 2) scheduleUnavailable();
+        return { kind: 'engine_prepare', v: 2, outcome: this.prepareAgentDispatch(request.input, true) };
       case 'prepare_agent_dispatch':
         return { kind: 'begin', outcome: this.prepareAgentDispatch(request.input) };
       case 'find_running_agent_dispatch':
@@ -816,24 +818,6 @@ export class RoutineStoreLogic {
     });
   }
 
-  /** Null is ordinary, including a Channel save awaiting its first binding. */
-  private scheduleEngine(id: string, requireBinding = false): EngineRun | null | false {
-    const row = this.db.get(`SELECT f.agent_id, s.runs_as_membership_id FROM config_agent_schedule_references s
-      LEFT JOIN config_agent_funding f ON f.agent_id = s.agent_id WHERE s.schedule_id = ?`, id);
-    if (!row) return requireBinding ? false : null;
-    if (row.agent_id === null) return null;
-    const agentId = String(row.agent_id);
-    const runsAsMembershipId = String(row.runs_as_membership_id);
-    const route = this.config.scheduleRoute(agentId, runsAsMembershipId);
-    if (route === 'ordinary') return null;
-    if (route === 'unavailable') return false;
-    return { v: 1, agentId, runsAsMembershipId };
-  }
-
-  private requireScheduleAvailable(id: string) {
-    if (this.scheduleEngine(id) === false) scheduleUnavailable();
-  }
-
   private currentEngineBinding(routine: RoutineDefinition) {
     const ref = this.config.getAgentScheduleReference(routine.id);
     if (ref?.state !== 'active') return;
@@ -843,12 +827,6 @@ export class RoutineStoreLogic {
     return ref;
   }
 
-  private matchesEngine(id: string, trigger: string, marker: EngineRun | null) {
-    const route = this.scheduleEngine(id);
-    return marker?.v === 1 && route && marker.agentId === route.agentId &&
-      marker.runsAsMembershipId === route.runsAsMembershipId &&
-      marker.requesterMembershipId === (trigger === 'run_now' ? route.runsAsMembershipId : undefined);
-  }
 
   save(input: SaveRoutineInput, _editor: AgentEditor): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
@@ -874,7 +852,6 @@ export class RoutineStoreLogic {
       if (replay?.subjectId) {
         return required(this.getRoutine(replay.subjectId), 'Saved routine replay was unavailable.');
       }
-      this.requireScheduleAvailable(draft.routineId);
       return this.applySavedDraft(draft, input, null, this.now());
     });
   }
@@ -919,7 +896,6 @@ export class RoutineStoreLogic {
         routine.id,
       ) as unknown as PendingAuthorityRow | undefined;
       if (routine.state === 'active' && !pending) return routine;
-      this.requireScheduleAvailable(routine.id);
       if (
         routine.state !== 'pending_authority' ||
         !pending ||
@@ -996,7 +972,6 @@ export class RoutineStoreLogic {
       const draft = confirmation.draft;
       let routine: RoutineDefinition;
       if (draft.action !== 'delete') {
-        this.requireScheduleAvailable(draft.routineId);
         routine = this.applySavedDraft(
           draft,
           {
@@ -1557,19 +1532,13 @@ export class RoutineStoreLogic {
         return required(this.getRoutine(replay.subjectId), 'Routine control replay was unavailable.');
       }
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
-      if (input.action === 'resume') {
-        const engine = this.scheduleEngine(routine.id, routine.pausedReason === SCHEDULE_UNAVAILABLE);
-        if (engine === false || (engine && (typeof editor !== 'object' || editor.membershipId !== engine.runsAsMembershipId))) {
-          scheduleUnavailable();
-        }
-      }
       const target = targetState(input.action);
       const at = this.now();
       if (input.action !== 'resume') {
         // A manual run can start on a paused schedule. Resume cannot undo this run's Stop.
         stopped = this.db.run(
           `UPDATE routine_runs SET engine_run_json = json_set(engine_run_json, '$.stopPending', json('true'))
-           WHERE routine_id = ? AND status = 'running' AND json_extract(engine_run_json, '$.v') = 1`,
+           WHERE routine_id = ? AND status = 'running' AND json_extract(engine_run_json, '$.v') IN (1, 2)`,
           routine.id,
         ).changes > 0;
         if (routine.state === target) this.cancelQueuedOccurrences(routine.id, input.action, at, 'engine');
@@ -1685,13 +1654,13 @@ export class RoutineStoreLogic {
   createOccurrence(input: CreateRoutineOccurrenceInput): RoutineRun {
     validateOccurrenceInput(input);
     return this.db.transaction(() => {
-      const engine = this.scheduleEngine(input.routineId);
-      if (engine === false || (!engine && input.requesterMembershipId !== undefined)) scheduleUnavailable();
-      if (engine) {
-        if (input.triggerSource !== 'run_now' || input.requesterMembershipId !== engine.runsAsMembershipId) scheduleUnavailable();
+      let engine: EngineRun | null = null;
+      if (input.requesterMembershipId !== undefined) {
         const routine = this.requiredMutableRoutine(input.routineId, input.routineVersion);
-        if (routine.pausedReason === SCHEDULE_UNAVAILABLE || !this.currentEngineBinding(routine)) scheduleUnavailable();
-        engine.requesterMembershipId = input.requesterMembershipId;
+        const ref = this.currentEngineBinding(routine);
+        if (input.triggerSource !== 'run_now' || !ref || !input.requesterMembershipId) scheduleUnavailable();
+        engine = { v: 2, agentId: ref.agentId, runsAsMembershipId: ref.runsAsMembershipId,
+          requesterMembershipId: input.requesterMembershipId };
       }
       return this.insertOccurrence(input, engine);
     });
@@ -1703,11 +1672,10 @@ export class RoutineStoreLogic {
         if (engine && input.triggerSource === 'run_now' &&
             (replay.routineId !== input.routineId || replay.routineVersion !== input.routineVersion ||
             replay.requestedBy !== input.requestedBy || replay.triggerSource !== 'run_now' ||
-            !this.matchesEngine(replay.routineId, replay.triggerSource, this.dispatchRun(replay.id).engine))) scheduleUnavailable();
+            this.dispatchRun(replay.id).engine?.requesterMembershipId !== input.requesterMembershipId)) scheduleUnavailable();
         return replay;
       }
       const routine = this.requiredMutableRoutine(input.routineId, input.routineVersion);
-      if (routine.pausedReason === SCHEDULE_UNAVAILABLE) scheduleUnavailable();
       if (
         ((input.triggerSource === 'schedule' || input.triggerSource === 'once') && routine.state !== 'active') ||
         (input.triggerSource === 'schedule' && routine.triggerKind !== 'schedule') ||
@@ -1792,7 +1760,7 @@ export class RoutineStoreLogic {
   private dispatchRun(id: string) {
     const row = required(this.runRow(id), 'Routine occurrence was not found.');
     const engine = row.engine_run_json === null ? null : JSON.parse(row.engine_run_json) as EngineRun;
-    if (row.engine_run_json !== null && engine?.v !== 1) {
+    if (row.engine_run_json !== null && engine?.v !== 1 && engine?.v !== 2) {
       throw routineError('routine_admission_conflict', 'Routine agent envelope conflicts.');
     }
     return { run: rowToRun(row), engine };
@@ -1886,40 +1854,18 @@ export class RoutineStoreLogic {
     );
   }
 
-  claimDueSchedules(input: ClaimDueRoutinesInput, engines = true): RoutineDueClaimBatch {
+  claimDueSchedules(input: ClaimDueRoutinesInput, _engines = true): RoutineDueClaimBatch {
     validateDueClaimInput(input);
     return this.db.transaction(() => {
-      // A previous build may have queued manual work before the funding change.
-      for (const row of this.db.all(`SELECT id, routine_id, trigger_source,
-          CASE WHEN json_valid(engine_run_json) THEN engine_run_json END AS marker
-          FROM routine_runs WHERE status = 'queued'
-          AND (engine_run_json IS NOT NULL OR EXISTS (${BOUND_FUNDING} routine_runs.routine_id))`)) {
-        const marker = row.marker ? JSON.parse(String(row.marker)) as EngineRun : null;
-        if (marker && this.matchesEngine(String(row.routine_id), String(row.trigger_source), marker)) continue;
-        this.db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
-          admission_owner = NULL, admission_lease_until = NULL WHERE id = ?`, input.now, String(row.id));
-      }
-      // Page before advancing any cursor. Only a filtered page needs another read.
+      // The previous format bound the execution to a personal credential.
+      this.db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
+          admission_owner = NULL, admission_lease_until = NULL WHERE status = 'queued' AND engine_run_json IS NOT NULL
+          AND CASE WHEN json_valid(engine_run_json) THEN json_extract(engine_run_json, '$.v') IS NOT 2 ELSE 1 END`, input.now);
       const limit = Math.min(input.limit, ROUTINE_LIMITS.dueClaimsPerHeartbeat);
-      const candidates: { routine: RoutineDefinition; engine: EngineRun | null }[] = [];
-      for (let offset = 0; candidates.length < limit;) {
-        const size = offset ? ROUTINE_LIMITS.dueClaimsPerHeartbeat : limit;
-        const page = this.db.all(
-          `SELECT *, EXISTS (${BOUND_FUNDING} routines.id) AS funded FROM routines
-           WHERE state = 'active' AND deleted_at IS NULL AND next_run_at <= ?
-           ORDER BY next_run_at, id LIMIT ? OFFSET ?`, input.now, size, offset);
-        for (const row of page) {
-          if (row.funded && !engines) continue;
-          const engine = row.funded ? this.scheduleEngine(String(row.id), true) : null;
-          if (engine === false) continue;
-          const routine = rowToRoutine(row as unknown as RoutineRow);
-          // A stale binding reaches the same authority pause as an ordinary occurrence.
-          candidates.push({ routine, engine });
-          if (candidates.length === limit) break;
-        }
-        if (page.length < size) break;
-        offset += size;
-      }
+      const candidates = this.db.all(
+        `SELECT * FROM routines
+         WHERE state = 'active' AND deleted_at IS NULL AND next_run_at <= ?
+         ORDER BY next_run_at, id LIMIT ?`, input.now, limit);
       const runs: RoutineRun[] = [];
       let deferredCount = 0;
       let activeCount = Number(
@@ -1928,7 +1874,8 @@ export class RoutineStoreLogic {
            WHERE status IN ('queued', 'admitting', 'running')`,
         )?.count ?? 0,
       );
-      for (const { routine, engine } of candidates) {
+      for (const candidate of candidates) {
+        const routine = rowToRoutine(candidate as unknown as RoutineRow);
         const due = this.dueSlots(routine, input.now);
         if (!due) continue;
         const activeForRoutine = Number(
@@ -1971,7 +1918,7 @@ export class RoutineStoreLogic {
                   lastMissedAt: due.latest,
                 }
               : {}),
-          }, engine);
+          }, null);
         } catch (error) {
           if (isOccurrenceCapacityError(error)) {
             deferredCount += 1;
@@ -2288,7 +2235,7 @@ export class RoutineStoreLogic {
   prepareAgentDispatch(input: PrepareRoutineAgentDispatchInput, requireEngine = false): 'started' | 'superseded' {
     validateAgentDispatchInput(input);
     return this.db.transaction(() => {
-      const { run, engine } = this.dispatchRun(input.occurrenceId);
+      let { run, engine } = this.dispatchRun(input.occurrenceId);
       const admission = required(
         this.getAdmission(input.occurrenceId, input.attempt),
         'Routine admission attempt was not found.',
@@ -2298,18 +2245,21 @@ export class RoutineStoreLogic {
       }
       if (requireEngine) {
         const current = this.getRoutine(run.routineId);
-        if (!engine || !current || !this.matchesEngine(run.routineId, run.triggerSource, engine) ||
-            this.currentEngineBinding(current)?.authorityReceiptId !== input.resolvedAuthorityReceiptId) scheduleUnavailable();
+        const ref = current && this.currentEngineBinding(current);
+        if (!ref || ref.authorityReceiptId !== input.resolvedAuthorityReceiptId ||
+            ref.agentId !== input.resolvedAgentId || ref.runsAsMembershipId !== input.resolvedRunsAsMembershipId ||
+            (run.triggerSource === 'run_now' && !engine?.requesterMembershipId)) scheduleUnavailable();
+        engine ??= { v: 2, agentId: ref.agentId, runsAsMembershipId: ref.runsAsMembershipId };
       }
-      if (engine && (engine.stopPending || engine.agentId !== input.resolvedAgentId ||
+      if (engine && (engine.v !== 2 || engine.stopPending || engine.agentId !== input.resolvedAgentId ||
           engine.runsAsMembershipId !== input.resolvedRunsAsMembershipId || input.envelope.schemaVersion !== 2 ||
           (input.envelope.initialData as RoutineExecutionInitialData | null)
             ?.runtimePlan?.runtimeModelRoute?.source !== 'native_engine')) return 'superseded';
       if (run.status === 'running') {
         // Two observers may have built a fresh envelope with different start times.
         // Only a reattachment reads the persisted winner and reuses its dispatch.
-        if (requireEngine) return 'superseded';
         if (sameJson(run.flueAgentEnvelope, input.envelope)) return 'started';
+        if (requireEngine) return 'superseded';
         throw routineError('routine_admission_conflict', 'Routine agent envelope conflicts.');
       }
       if (engine && (engine.firstJobId || admission.status !== 'attempting')) return 'superseded';
@@ -2359,10 +2309,15 @@ export class RoutineStoreLogic {
         );
         return 'superseded';
       }
-      // A legacy unmarked dispatch would attribute a workspace key before Flue refuses it.
-      if (!engine && ((input.envelope.initialData as RoutineExecutionInitialData | null)?.runtimePlan?.runtimeModelRoute?.source === 'native_engine' ||
-          this.db.get('SELECT 1 FROM config_agent_funding WHERE agent_id = ?', input.resolvedAgentId))) {
-        scheduleUnavailable();
+      const plan = (input.envelope.initialData as RoutineExecutionInitialData | null)?.runtimePlan;
+      if (!!engine !== (plan?.runtimeModelRoute?.source === 'native_engine') ||
+          (engine && (!requireEngine || plan?.modelRoute?.payer !== 'workspace-subscription'))) scheduleUnavailable();
+      if (engine) {
+        const route = plan?.modelRoute;
+        if (!route || !workspaceVendor(route.provider) || !matchesConnection(route, readConnectionInTransaction({
+          db: this.db, env: routingEnv(engineEnv(this.db)) ?? process.env,
+          settings: new SettingsStoreLogic(this.db), identity: new IdentityStoreLogic(this.db),
+        }, route.provider))) scheduleUnavailable();
       }
       // Before the envelope: once it is saved, the attempt's instance may be addressed.
       this.objects?.recordAgentInstance('routine_agent', input.envelope.instanceId);
@@ -3422,41 +3377,6 @@ export class RoutineStoreLogic {
         agentId, agentId);
   }
 
-  changeScheduleFunding(id: string, at: number): void {
-    this.cancelQueuedOccurrences(id, SCHEDULE_UNAVAILABLE, at);
-    const routine = this.getRoutine(id);
-    if (!routine || routine.state !== 'active' || routine.deletedAt !== null ||
-        (routine.nextRunAt !== null && routine.nextRunAt > at)) return;
-    // The new payer never inherits an elapsed slot, even within admission grace.
-    if (routine.triggerKind === 'once') {
-      this.completeOneTimeRoutine(id, `switch:${id}:${routine.version}`, at, 'skipped');
-      return;
-    }
-    const next = nextRoutineOccurrence(routine.scheduleJson, routine.timezone, at);
-    const windows = projectRoutineReservationWindows(routine.scheduleJson, routine.timezone, at);
-    this.db.run('UPDATE routines SET next_run_at = ?, reservation_windows_json = ? WHERE id = ?',
-      next, JSON.stringify(windows), id);
-    this.replaceReservations(id, windows);
-  }
-
-  holdSchedule(id: string, at: number): void {
-    const routine = this.getRoutine(id);
-    if (!routine) return;
-    this.cancelQueuedOccurrences(id, SCHEDULE_UNAVAILABLE, at);
-    if (routine.state !== 'active' || routine.deletedAt !== null) return;
-    const version = routine.version + 1;
-    this.db.run(`UPDATE routines SET state = 'paused', version = ?, paused_at = ?, paused_by = NULL,
-        paused_reason = ?, next_run_at = NULL, projected_daily_starts = 0,
-        reservation_windows_json = '[]', updated_at = ?, updated_by = NULL WHERE id = ?`,
-      version, at, SCHEDULE_UNAVAILABLE, at, id);
-    this.db.run('DELETE FROM routine_schedule_reservations WHERE routine_id = ?', id);
-    const definition = definitionContent(routine);
-    this.insertRevision(id, version, definition, null, 'system', null, at);
-    this.copyRequestProvenance(id, routine.version, version, definition);
-    const paused = required(this.getRoutine(id), 'Paused routine was not readable.');
-    this.appendRoutineAudit(`routine:hold:${id}:${version}`, 'routine.auto_paused',
-      paused, null, 'system', definitionHash(routine), definitionHash(paused), at, SCHEDULE_UNAVAILABLE);
-  }
 
   /**
    * Deletes the live routines of an Agent that is itself being deleted. It runs

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { useKeyConnection } from './helpers/key-connection.ts';
 
 import {
   createAssistantMessageEventStream,
@@ -88,6 +89,8 @@ import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { withEnv } from './helpers/env.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
+
+useKeyConnection();
 
 const NOW = Date.UTC(2026, 9, 7, 12);
 const RESUMES_AT = Date.UTC(2026, 9, 8);
@@ -483,7 +486,7 @@ test('a refusal answered while an earlier admission is in flight is not overwrit
 });
 
 test('a daily limit is refused before any provider call with its own reason, scope and time, and is not reused', async (t) => {
-  const { env, recorded } = hostedProxy(t);
+  const { env, recorded } = hostedProxy(t, 'inst_daily');
   let answer: PlatformFundingAdmission = DAILY_LIMIT;
   const calls = fakePort({ admit: async () => answer });
   const { model, sentModels } = scriptedProvider(ANTHROPIC_COMPAT_PROVIDER_ID, SONNET, 'anthropic-messages', [completes()]);
@@ -504,7 +507,7 @@ test('a daily limit is refused before any provider call with its own reason, sco
 });
 
 test('a malformed daily limit fails closed as unavailable', async (t) => {
-  const { env } = hostedProxy(t);
+  const { env } = hostedProxy(t, 'inst_daily');
   let answer: unknown;
   fakePort({ admit: async () => answer as PlatformFundingAdmission });
   const { model, sentModels } = scriptedProvider(ANTHROPIC_COMPAT_PROVIDER_ID, SONNET, 'anthropic-messages', [completes()]);
@@ -615,7 +618,7 @@ test('a cause\'s text is read back only whole, and only with a port', () => {
 });
 
 test('a top-up in flight is asked again each second, and refused as out of usage after 10 seconds', async (t) => {
-  const { env } = hostedProxy(t);
+  const { env } = hostedProxy(t, 'inst_topup');
   let now = NOW;
   resetPlatformFundingForTests({ now: () => now, sleep: async (ms) => { now += ms; } });
   let answers: PlatformFundingAdmission[] = ['pending', 'pending', 'admitted'];

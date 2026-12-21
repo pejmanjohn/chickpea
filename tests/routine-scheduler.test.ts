@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { enroll } from './fixtures/engine-binding.ts';
 import { scheduleKit } from './helpers/funded-schedule.ts';
 import { AGENT } from './helpers/agent-recipe-setup.ts';
@@ -390,18 +391,16 @@ test('a QA due-now mark fires a routine through the next heartbeat at its real s
   }
 });
 
-test('a funded legacy row cannot take the last due scan slot from ordinary work', async t => {
+test('all due schedules share the same ordered scan', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.legacyActive();
   await createRoutine(f.routines, 'routine_z', routine.nextRunAt!);
   await f.config.updateAgent(AGENT, {}, undefined, { kind: 'member', membershipId: 'other_member' });
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
-  for (const invalid of [false, true]) {
-    if (invalid) f.db.run("UPDATE config_agent_funding SET owner_membership_id = 'other_member'");
+  assert.ok(savedSubscription(f.config));
+  for (const expected of [routine.id, 'routine_z']) {
     const batch = await f.routines.claimDueSchedules({ now: routine.nextRunAt!, owner: 'test', limit: 1 });
-    assert.deepEqual(batch.runs.map(run => run.routineId), invalid ? [] : ['routine_z']);
-    assert.equal((await f.routines.getRoutine(routine.id))?.nextRunAt, routine.nextRunAt);
+    assert.deepEqual(batch.runs.map(run => run.routineId), [expected]);
   }
 });
 
@@ -411,7 +410,7 @@ test('a queued manual run from an older build cannot be admitted by a funded hea
   await f.add();
   const queued = await f.manual();
   await enroll(f.config, AGENT);
-  f.db.run("UPDATE routine_runs SET status = 'queued', finished_at = NULL WHERE id = ?", queued.id);
+  f.db.run('UPDATE routine_runs SET engine_run_json = ? WHERE id = ?', JSON.stringify({ v: 1, agentId: AGENT }), queued.id);
   await f.routines.claimDueSchedules({ now: queued.queuedAt, owner: 'test', limit: 25 });
   assert.equal((await f.routines.getRun(queued.id))?.status, 'cancelled');
 });

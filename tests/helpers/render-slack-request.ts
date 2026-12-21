@@ -150,6 +150,7 @@ globalThis.fetch = (async (url: unknown) => {
 }) as typeof fetch;
 
 let current: SlackRequestVariant | undefined;
+(await import('./key-connection.ts')).useKeyConnection(() => current?.workspace);
 const userAgent = {
   id: USER_AGENT_ID, kind: 'user', revision: 1, name: 'Brief Writer',
   instructions: 'You write one-page briefs for the sales team.', enabled: true, lifecycle: 'active',
@@ -346,7 +347,7 @@ async function renderSlackTurn(
     variant.codingWorkspace ? renderedOnWorker(ChickpeaSlack) : ChickpeaSlack, signal as any, plan);
   const grant = {
     installationId: `inst_${variant.workspace}`, providerId: provider, runId: `run_${variant.thread}_${index}`,
-    fundingSource: variant.funding ?? 'platform', credentialRefId: `platform:${provider}`, credentialVersion: 1,
+    fundingSource: variant.funding ?? 'platform', credentialRefId: variant.funding === 'customer' ? 'cred_' + provider : `platform:${provider}`, credentialVersion: 1,
   } as any;
   const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: grant.installationId }) as any;
   try {
@@ -385,7 +386,7 @@ export async function renderToolPayloads(
   const harness: any = await context.initializeRootHarness(ToolsOnly as any, { kind: 'user', body: 'Render tools.' }, {});
   const grant = {
     installationId: 'inst_render_tools', providerId: 'anthropic', runId: 'run_render_tools',
-    fundingSource: 'customer', credentialRefId: 'platform:anthropic', credentialVersion: 1,
+    fundingSource: 'customer', credentialRefId: 'cred_anthropic', credentialVersion: 1,
   } as any;
   const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: grant.installationId }) as any;
   try {

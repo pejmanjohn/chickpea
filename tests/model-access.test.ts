@@ -1,3 +1,4 @@
+import { keyConnection } from './helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -172,6 +173,7 @@ async function twoInstallations(t: TestContext) {
   });
   const settingsOf = (env: PlatformEnv | undefined) => settings.get(installationScopeOf(env)?.installationId ?? '')!;
   const keyring = useDeploymentKeyring(t);
+  keyConnection(t, settingsOf);
   configureModelAccessResolver(createInstallationModelAccessResolver({ settings: settingsOf, keyring: () => keyring }));
   const rotate = (env: PlatformEnv, provider: ProviderKeyId, action: ModelCredentialAction) =>
     rotateInstallationModelCredential(provider, action, { env, settings: settingsOf(env), usage, keyring });
@@ -206,12 +208,13 @@ function assistantAssignment(): ResolvedAssignment {
   };
 }
 
-function compiledPlan(env?: PlatformEnv, engineRevision?: number): RuntimePlanV2 {
+function compiledPlan(env?: PlatformEnv, engineRevision?: number, route?: RuntimePlanV2['modelRoute']): RuntimePlanV2 {
   const installation = installationOwnershipOf(env);
   const assignment = assistantAssignment();
   if (engineRevision) {
     delete assignment.modelCredential;
     assignment.agent.revision = engineRevision;
+    if (route) assignment.modelRoute = route;
   }
   return compileRuntimePlanV2({
     ...(engineRevision ? {
@@ -270,7 +273,7 @@ test('interleaved attempts of two installations each send only their own key', a
   assert.equal(lookups, 2, 'one lookup per top-level attempt; the nested operation shares the cell');
 });
 
-test('rotation mid-attempt keeps the running attempt on its version; the next attempt is refused, then deletion fails closed', async (t) => {
+test('rotation fences the next request of a running attempt and deletion fails closed', async (t) => {
   const { envA, envB, settingsOf, grant, rotate } = await twoInstallations(t);
   const sent: SentRequest[] = [];
   const model = recordingProvider('anthropic', sent);
@@ -289,13 +292,12 @@ test('rotation mid-attempt keeps the running attempt on its version; the next at
   await attempt('agent_a', async () => {
     await modelCall(model, 'A-before-rotation');
     await rotate(envA, 'anthropic', { kind: 'save', apiKey: KEY_A2 });
-    // The running stream and the attempt's later steps keep the version they started with.
-    await modelCall(model, 'A-after-rotation');
+    assert.equal((await modelCall(model, 'A-after-rotation')).stopReason, 'error');
     // Another instance's attempt started from inside A's cell binds its own.
     await attempt('agent_b', () => modelCall(model, 'B-during-rotation'));
   });
   assert.deepEqual(sent.map(({ step, apiKey }) => [step, apiKey]), [
-    ['A-before-rotation', KEY_A1], ['A-after-rotation', KEY_A1], ['B-during-rotation', KEY_B],
+    ['A-before-rotation', KEY_A1], ['B-during-rotation', KEY_B],
   ]);
 
   // The next attempt of the run frozen to the superseded version never gets the new key.
@@ -316,7 +318,7 @@ test('rotation mid-attempt keeps the running attempt on its version; the next at
   // Deleting A's key fails A closed while B keeps working.
   sent.length = 0;
   await rotate(envA, 'anthropic', { kind: 'delete' });
-  await assert.rejects(attempt('agent_a', () => modelCall(model, 'A-after-delete')), ModelCredentialRevisionError);
+  await assert.rejects(attempt('agent_a', () => modelCall(model, 'A-after-delete')), RuntimeModelReadinessError);
   assert.equal(await installationModelAccessGrant('anthropic', envA, 'run', settingsOf(envA)), undefined);
   await attempt('agent_b', () => modelCall(model, 'B-after-delete'));
   assert.deepEqual(sent.map(({ step, apiKey }) => [step, apiKey]), [['B-after-delete', KEY_B]]);
@@ -460,6 +462,7 @@ test('standalone resolves the deployment environment key first, then the key sav
     const settings = new SqliteSettingsStore(':memory:');
     const usage = new SqliteUsageStore(':memory:');
     t.after(() => { settings.close(); usage.close(); resetModelAccessForTests(); });
+    keyConnection(t, () => settings);
     configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
     const sent: SentRequest[] = [];
     const model = recordingProvider('anthropic', sent);
@@ -496,13 +499,14 @@ test('standalone resolves the deployment environment key first, then the key sav
   });
 });
 
-test('standalone binds the coding worker to the installation\'s current keys in one read', async (t) => {
+test('standalone binds the coding worker to the installation\'s current keys', async (t) => {
   await withEnv({ ...NO_DEPLOYMENT_KEYS, OPENAI_API_KEY: 'sk-openai-worker-secret' }, async () => {
     resetModelAccessForTests();
     invalidateProviderKeyCache();
     const settings = new SqliteSettingsStore(':memory:');
     const usage = new SqliteUsageStore(':memory:');
     t.after(() => { settings.close(); usage.close(); resetModelAccessForTests(); });
+    keyConnection(t, () => settings);
     configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
     await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'sk-ant-stored-admin-key' }, { env: undefined, settings, usage });
     const reads: string[][] = [];
@@ -522,7 +526,7 @@ test('standalone binds the coding worker to the installation\'s current keys in 
         await modelCall(openai, 'openai');
         await modelCall(workersAi, 'workers-ai');
       });
-    assert.equal(reads.length, 1, 'the installation-wide grants come from one settings read');
+    assert.equal(reads.length, 2, 'one read for unselected vendors and one for saved key metadata');
     assert.deepEqual(sent.map(({ step, apiKey }) => [step, apiKey]), [
       ['anthropic', 'sk-ant-stored-admin-key'],
       ['openai', 'sk-openai-worker-secret'],
@@ -732,20 +736,25 @@ test('routine intent is refused on a deployment serving many installations, with
   });
 });
 
-test('a frozen Flue lookup survives edits and refuses a change away and back to the same pin', async t => {
+test('a frozen Flue lookup survives edits and does not replace its frozen connection after reconnection', async t => {
   t.after(closeNodeStateStores);
   await withEnv({ ...NO_DEPLOYMENT_KEYS, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
     const config = getConfigStore();
-    const { enroll, useOfflineEngineLaneForTests, unusedEngineBinding } = await import('./fixtures/engine-binding.ts');
+    const { enroll, useOfflineEngineLaneForTests, unusedEngineBinding, workspaceIdentity, workspaceEnv } = await import('./fixtures/engine-binding.ts');
     const ownerMembershipId = 'membership_1';
     const { id: agentId } = await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: ownerMembershipId });
     const engine = 'claude-code' as const;
-    const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId, engine, ownerMembershipId }]) };
+    const env = { ...workspaceEnv, ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine }]) };
+    await workspaceIdentity(config, 'T1');
+  t.after((await import('./fixtures/engine-binding.ts')).fixtureKeyring());
     useOfflineEngineLaneForTests(env);
     t.after(() => useOfflineEngineLaneForTests(undefined));
     await enroll(config, agentId, assistantAssignment().model!);
     const { revision } = await config.getAgent(agentId);
-    const plan = compiledPlan(undefined, revision);
+    const { resolveModelRoute } = await import('../src/config/model-routing.ts');
+    const route = await resolveModelRoute(assistantAssignment().model!, config, env);
+    assert.ok(route);
+    const plan = compiledPlan(undefined, revision, route);
     const instanceId = deriveRuntimePlanInstanceId(plan);
     const turnJobId = 'turn_frozen_engine';
     rememberInProcessTurnInput(createSlackTurnInput({ turnJobId, instanceId, runtimePlan: plan }));
@@ -756,17 +765,15 @@ test('a frozen Flue lookup survives edits and refuses a change away and back to 
     const lookup = () => work(AGENT_OPERATION, context, () => lookupAttemptModelAccess(context, async () => env));
     assert.ok('engineModel' in await lookup());
     const { engineAccess } = await import('../src/agents/engine-route.ts');
-    const current = await config.getAgentFunding(agentId);
     assert.doesNotThrow(() => engineAccess(env, {
       ...plan, imageCapability: { role: 'image', filled: true, acceptsImageInput: true },
-    }, current, turnJobId));
+    }, turnJobId));
     await config.updateAgent(agentId, {}, revision, { kind: 'creator', membershipId: ownerMembershipId });
-    assert.equal((await config.getAgentFunding(agentId)).kind, 'engine');
     assert.ok('engineModel' in await lookup());
-    await enroll(config, agentId, 'anthropic/claude-opus-4-6');
-    await assert.rejects(lookup(), { reason: 'route_changed' });
+    await (await import('./helpers/funded-schedule.ts')).clearFunding(config, agentId);
+    assert.equal(await resolveModelRoute(plan.model, config, env, route), undefined);
     await enroll(config, agentId, assistantAssignment().model!);
-    await assert.rejects(lookup(), { reason: 'route_changed' });
+    assert.equal(await resolveModelRoute(plan.model, config, env, route), undefined);
   });
 });
 
@@ -795,10 +802,14 @@ test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and nev
     const config = getConfigStore();
     await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: 'membership_1' });
     await (await import('./fixtures/engine-binding.ts')).enroll(config, plan.agentId);
-    const { EngineReplyRefused } = await import('../src/agents/engine-route.ts');
-    await assert.rejects(lookupWithin('turn_lookup', 'sub_lookup'), EngineReplyRefused);
+    const denied = async () => {
+      const attempt = await lookupWithin('turn_lookup', 'sub_lookup');
+      assert.ok('grant' in attempt);
+      await assert.rejects(withModelAccess(attempt.grant, undefined, 'reply', async () => assert.fail('sent')), RuntimeModelReadinessError);
+    };
+    await denied();
     await config.updateAgent(plan.agentId, {}, undefined, { kind: 'member', membershipId: 'member_other' });
-    await assert.rejects(lookupWithin('turn_lookup', 'sub_lookup'), EngineReplyRefused);
+    await denied();
 
     // A thread instance's TurnJob with no staged plan: the lookup broke, so the attempt fails closed.
     await assert.rejects(lookupWithin('turn_never_staged', 'sub_other'),
@@ -875,10 +886,14 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
     const config = getConfigStore();
     await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: 'membership_1' });
     await (await import('./fixtures/engine-binding.ts')).enroll(config, 'agent_lookup');
-    const scheduled = () => lookupAttemptModelAccess(routineContext('routineagent_standalone'), async () => undefined);
-    await assert.rejects(scheduled(), /Scheduled runs/);
+    const scheduled = async () => {
+      const attempt = await lookupAttemptModelAccess(routineContext('routineagent_standalone'), async () => undefined);
+      assert.ok('grant' in attempt);
+      return withModelAccess(attempt.grant, undefined, 'reply', async () => assert.fail('sent'));
+    };
+    await assert.rejects(scheduled(), RuntimeModelReadinessError);
     await config.updateAgent('agent_lookup', {}, undefined, { kind: 'member', membershipId: 'another' });
-    await assert.rejects(scheduled(), /Scheduled runs/);
+    await assert.rejects(scheduled(), RuntimeModelReadinessError);
 
     // No running occurrence names the instance: the attempt fails closed, never falls back.
     await assert.rejects(lookupAttemptModelAccess(routineContext('routineagent_unknown'), async () => undefined),
@@ -1013,9 +1028,10 @@ test('a provider error that echoes the injected key never records it', async (t)
     assistant('anthropic', 'error', `401 invalid x-api-key: ${options?.apiKey}`));
   configureModelAccessResolver({ resolve: async () => ({ apiKey: KEY_A1 }) });
   const grant: ModelAccessGrant = {
-    installationId: 'installation_oss', providerId: 'anthropic', credentialRefId: 'cred_x',
+    installationId: 'installation_oss', providerId: 'anthropic', credentialRefId: 'cred_anthropic',
     credentialVersion: 1, runId: 'run', fundingSource: 'customer',
   };
+  keyConnection(t);
   const events: string[] = [];
   const result = await withModelAccess(grant, undefined, 'reply', async () => {
     const stream = registeredPiProvider('anthropic')!.streamSimple(model, normalizeContext({ messages: [] }), {});

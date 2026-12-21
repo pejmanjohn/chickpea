@@ -695,18 +695,22 @@ test('a preview with ask_user returns the question as a component under the post
   assert.deepEqual(posted.posts?.map(({ text }) => text), [POST, 'Second finding.']);
 });
 
-test('a preview checks Runs as before funding and refuses before replay, Slack or a test run', async t => {
-  const h = await harness(t, 'preview-block');
-  const routine = await h.schedule();
-  h.settles({ outcome: 'succeeded', message: POST });
-  await h.preview(routine.id, 'same_key');
-  const request = { scheduleId: routine.id, idempotencyKey: 'same_key' };
-  const before = errorOf(await h.member('preview_schedule', request), 'not_allowed');
-  await enroll(h.f.config, AGENT);
-  const reads = h.slack.calls.length;
-  const result = await h.owner('preview_schedule', request);
-  assert.equal(errorOf(result, 'not_allowed').message, 'The schedule Agent is not available to this member.');
-  assert.deepEqual(errorOf(await h.member('preview_schedule', request), 'not_allowed'), before);
-  assert.equal(h.slack.calls.length, reads);
-  assert.equal(h.instances.dispatched.length, 1);
-});
+for (const [engine, model] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['codex', 'openai/gpt-6.1-terra']] as const) {
+  test(engine + ' preview preserves Runs as and replay, but refuses a new subscription run', async t => {
+    const h = await harness(t, 'preview-block');
+    const routine = await h.schedule();
+    h.settles({ outcome: 'succeeded', message: POST });
+    const previous = await h.preview(routine.id, 'same_key');
+    const request = { scheduleId: routine.id, idempotencyKey: 'same_key' };
+    const before = errorOf(await h.member('preview_schedule', request), 'not_allowed');
+    const { routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+    t.after(routeForEnrollment(AGENT, h.f.member.membership.id, engine));
+    await enroll(h.f.config, AGENT, model, engine);
+    const reads = h.slack.calls.length;
+    assert.deepEqual(await h.preview(routine.id, 'same_key'), previous);
+    assert.deepEqual(errorOf(await h.member('preview_schedule', request), 'not_allowed'), before);
+    assert.equal(h.slack.calls.length, reads);
+    await assert.rejects(h.preview(routine.id, 'new_key'), (e: any) => e.error?.code === 'model_unavailable');
+    assert.equal(h.instances.dispatched.length, 1);
+  });
+}

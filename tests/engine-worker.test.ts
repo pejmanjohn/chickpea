@@ -40,7 +40,7 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
   const env = {
     ...transport, CHICKPEA_TENANCY: 'standalone',
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'claude-code' }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
     get NATIVE_ENGINE_CLAUDE_TOKEN() { tokenReads++; return 'sk-ant-oat01-cpe-' + 'b'.repeat(32); },
     ENGINE_OWNER: { getByName: () => availableOwner },
     ENGINE: {
@@ -94,7 +94,7 @@ test('a legacy companion sees a strict claim while a current companion persists 
   let target: Pick<EngineRpc, 'engineLink'> = legacy;
   const env = {
     ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'claude-code' }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
     ENGINE_OWNER: { getByName: () => availableOwner },
     ENGINE: { idFromName: () => owner, get: () => target },
   };
@@ -140,7 +140,7 @@ test('the engine validates its instance before reserving and starts the selected
     const env = {
       CHICKPEA_ENGINE_INSTANCE: shape, CHICKPEA_TENANCY: 'standalone',
       CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'claude-code' }]),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
       ENGINE_OWNER: { getByName: () => availableOwner }, ENGINE: { idFromName: () => ctx.id },
     };
     const create = () => new NativeEngine(ctx as never, env as never);
@@ -170,7 +170,7 @@ test('the companion requires a known matching route and Codex binding before boo
     const f = setup(t);
     const env = {
       ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: 'member_owner', engine }]),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine }]),
       ENGINE_OWNER: { getByName: () => availableOwner },
       ENGINE: { idFromName: () => owner, idFromString: (id: string) => id, get: () => rpc },
     };
@@ -215,7 +215,7 @@ test('a Codex refusal before lookup can be joined to the launch without trusting
   const env = {
     ...transport, CHICKPEA_TENANCY: 'standalone',
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine: 'codex' }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'codex' }]),
     NATIVE_ENGINE_CODEX_AUTH: 'unused',
     ENGINE_OWNER: { getByName: () => availableOwner },
     ENGINE: { idFromName: () => owner, get: () => rpc },
@@ -249,7 +249,7 @@ test('standalone Codex cannot grant an old main a claim or a permit, or accept a
   let peer: Pick<EngineRpc, 'engineLink'>;
   const env = {
     ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: 'member_owner', engine: ref.engine }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: ref.engine }]),
     ENGINE: { idFromName: () => id, get: () => peer }, ENGINE_OWNER: { getByName: () => availableOwner },
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('read before spend'); },
   };

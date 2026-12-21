@@ -6,7 +6,7 @@ import ts from 'typescript';
 
 for (const [file, method, prime, ordinary, engine] of [
   ['slack/thread-runner', 'wake', 'primeRunner',
-    'runner-read-bundles turn-plan-reads turn-funding answer-release turn-envelope-builder stage-turn submission-tool-calls progressive-relay turn-timeline side-effects',
+    'runner-read-bundles turn-plan-reads turn-judges answer-release turn-envelope-builder stage-turn submission-tool-calls progressive-relay turn-timeline side-effects',
     'engine-route submission-shadow early-engine engine-host engine-prediction'],
   ['agents/turn-input', 'chickpeaWake', 'primeAgent',
     'model-access-lookup shared-prefix openai-prompt-cache answer-batch',

@@ -265,7 +265,6 @@ export interface FirstStartFacts {
   person: boolean;
   command: boolean;
   recovery: boolean;
-  creator: boolean;
   register?(id: string, cancel: () => Promise<void>): void;
   stopped(): boolean;
 }
@@ -277,7 +276,7 @@ export async function chooseFirstStart(facts: FirstStartFacts | undefined, plan:
   if (!facts?.runner || !eligibleDeployment) return 'deployment';
   if (!fresh || facts.recovery || facts.attempt !== 1) return 'recovery';
   if (!facts.person || facts.command || plan.conversation.surface === 'test') return 'surface';
-  if (!facts.creator || !plan.actorMembershipId) return 'owner';
+  if (!plan.actorMembershipId) return 'owner';
   if (reason !== 'static' && reason !== 'static_if_same_build') return reason;
   // Only the conditional verdict carries the Worker classifier’s freshness checks.
   if (reason === 'static' && isCloudflareTarget()) return 'unverified_version';

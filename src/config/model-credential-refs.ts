@@ -126,6 +126,7 @@ export interface HostedModelCredentialRead {
 }
 
 interface ResolveCredentialOptions {
+  selectedRef?: string | undefined;
   processEnv?: NodeJS.ProcessEnv;
   now?: () => number;
   /** False when only the attribution is needed, not a usage-registry row. */
@@ -152,7 +153,8 @@ export async function resolveModelCredentialAttribution(
 
   if (isProviderKeyId(providerId)) {
     const id = providerId;
-    if (!hosted && trimmedNonEmpty(processEnv[ENV_KEY_NAMES[id]])) {
+    if (!hosted && (!options.selectedRef || options.selectedRef === environmentCredentialRefId(id)) &&
+        trimmedNonEmpty(processEnv[ENV_KEY_NAMES[id]])) {
       const prefix = ENV_PREFIXES[id];
       return registerCredential({
         credentialRefId: environmentCredentialRefId(id),
@@ -249,12 +251,14 @@ export async function revalidateModelCredentialAttribution(
   platformEnv?: PlatformEnv,
   settingsStore?: SettingsStore,
   usageStore?: UsageStore,
+  selectedRef?: string,
 ): Promise<void> {
   const current = await resolveModelCredentialAttribution(
     modelSpecifier,
     platformEnv,
     settingsStore,
     usageStore,
+    { selectedRef },
   );
   if (
     !current ||

@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -386,7 +387,7 @@ for (const [engine, pin] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['c
       const payer = h.owner.membership.id;
       t.after(routeForEnrollment(h.agent.id, payer, engine));
       await enroll(h.config, h.agent.id, pin, engine);
-      const funding = await h.config.getAgentFunding(h.agent.id);
+      const funding = savedSubscription(h.config, engine);
       const prepared = await h.service.prepareConnectorSetup({
         userId: h.owner.user.id, membershipId: h.owner.membership.id, organizationId: h.owner.membership.organizationId,
         origin: { kind: 'slack', workspaceId: h.owner.user.slackTeamId, channelId: 'C_TEAM', threadTs: '1800200000.000100', agentId: h.agent.id },
@@ -403,10 +404,10 @@ for (const [engine, pin] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['c
         assert.deepEqual(await response.json(), { completed: true });
         assert.equal((await h.management.getSetup(id))?.status, 'completed');
       }
-      const current = await h.config.getAgentFunding(h.agent.id);
+      const current = savedSubscription(h.config, engine);
       assert.deepEqual(current, funding);
-      const { engineRunPlanOptions } = await import('../src/agents/engine-route.ts');
-      const { resolvedModel } = engineRunPlanOptions(undefined, h.agent.id, current, payer);
+      const { engineRuntimeModel } = await import('../src/agents/engine-route.ts');
+      const resolvedModel = engineRuntimeModel({ engine }, pin);
       assert.deepEqual(resolvedModel, {
         runtimeModel: engine + '/' + pin.split('/')[1], runtimeModelRoute: { source: 'native_engine', engine },
       });

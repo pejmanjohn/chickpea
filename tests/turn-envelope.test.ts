@@ -1,3 +1,4 @@
+import { keyConnection } from './helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -173,6 +174,7 @@ test('on a deployment serving many, an image turn reads and saves the installati
       { env, settings: live, usage },
     );
     // The image tool resolves the frozen image role on this turn's view.
+    keyConnection(t, () => live);
     const view = new TurnSettingsView(live, envelopeFor({}));
     const resolved = await resolveImageProvider('openai/gpt-image-2.5-flare', env, view);
     assert.equal(resolved.ok, true, JSON.stringify(resolved));

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { getConfigStore, getIdentityStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
 import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
-import { SCHEDULE_AGENT_NOT_AVAILABLE, type ConfigStore } from '../config/store.ts';
+import { type ConfigStore } from '../config/store.ts';
 import type {
   AgentChannelGrant,
   AgentScheduleReference,
@@ -38,7 +38,7 @@ export class RoutineAuthorityError extends Error {
 }
 
 export interface ResolvedRoutineAuthority {
-  engine?: Awaited<ReturnType<typeof import('./engine-dispatch.ts').scheduledAssignment>>['engine'];
+  engine?: { resolvedModel: ReturnType<typeof import('../agents/engine-route.ts').engineRuntimeModel> };
   reference: AgentScheduleReference;
   agent: CustomAgentConfig;
   /** The Agent's Channel grants in the schedule's workspace, which decide who may DM it. */
@@ -292,8 +292,6 @@ export async function reassignRoutineAgentAuthority(input: {
     connectionPausePreservesState: _connectionPausePreservesState,
     ...currentWithoutPause
   } = current;
-  const { scheduleRoute } = await import('../slack/turn-payer.ts');
-  const route = scheduleRoute(current.agentId, input.runsAsMembershipId, await input.config.getAgentFunding(current.agentId));
   return input.config.putAgentScheduleReference({
     ...currentWithoutPause,
     runsAsMembershipId: input.runsAsMembershipId,
@@ -303,7 +301,6 @@ export async function reassignRoutineAgentAuthority(input: {
     ...(connectionPausePreservesState ? { connectionPausePreservesState: true } : {}),
     state: current.state === 'archived'
       ? 'archived'
-      : route === 'unavailable' || (route === 'engine' && input.actorMembershipId !== input.runsAsMembershipId) ? 'paused'
       : connectionPauseAccountIds.length > 0 ? 'needs_attention' : 'active',
   }, current.revision, { kind: 'member', membershipId: input.actorMembershipId });
 }
@@ -333,10 +330,6 @@ export async function reassignDirectRoutineAgent(input: {
     input.config.listConnectionAccounts(current.workspaceId),
     input.config.listAgentConnectionBindings(agent.id),
   ]);
-  const { scheduleRoute } = await import('../slack/turn-payer.ts');
-  if (scheduleRoute(agent.id, input.ownerMembershipId, await input.config.getAgentFunding(agent.id)) === 'unavailable') {
-    throw new RoutineAuthorityError('agent_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
-  }
   const recoverable = projectRecoverableConnectionAccounts(
     accounts,
     bindings,
@@ -434,13 +427,20 @@ export async function resolveRoutineAgentAuthority(
   const base = { workspaceId: reference.workspaceId, channelId: reference.channelId, agentId: agent.id, agent };
   const frozen = dependencies.initialData as import('../agents/routine-execution-data.ts').RoutineExecutionInitialData | undefined;
   let selection: Pick<ResolvedRoutineAuthority, 'assignment' | 'engine'>;
-  if (frozen?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') {
+  if (frozen?.runtimePlan?.modelRoute || frozen?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') {
     selection = { assignment: (await import('./engine-dispatch.ts')).frozenAssignment(base, frozen) };
   } else {
-    const funding = await config.getAgentFunding(agent.id);
-    selection = funding.kind === 'ordinary'
-      ? { assignment: await resolveModelPolicyForAssignment(base, config, settings, process.env, undefined, env) }
-      : await (await import('./engine-dispatch.ts')).scheduledAssignment(env, base, reference.runsAsMembershipId, funding, config);
+    const policy = await resolveModelPolicyForAssignment(base, config, settings, process.env, undefined, env);
+    const { routeAssignment } = await import('../config/model-routing.ts');
+    const assignment = await routeAssignment(policy, config, env);
+    const route = assignment.modelRoute;
+    if (assignment.modelUnavailable || !route) {
+      throw (await import('../config/installation-model-access.ts')).providerSetupRequired(policy.model.split('/')[0]!);
+    }
+    selection = { assignment: { ...assignment, model: policy.model },
+      ...(route.harness === 'standard' ? {} : { engine: {
+        resolvedModel: (await import('../agents/engine-route.ts')).engineRuntimeModel({ engine: route.harness }, policy.model),
+      } }) };
   }
   return { reference, agent, agentGrants, ...selection, actorSlackUserId, actorRole, actorUserId,
     effectiveConnections: effectiveConnections.filter(({ account }) => reference.requiredConnectionAccountIds.includes(account.id)) };

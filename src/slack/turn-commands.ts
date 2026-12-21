@@ -2,8 +2,7 @@ import { parseMemoryCommand } from '../memory/commands.ts';
 import { parseRoutineCommand } from '../routines/command-routing.ts';
 import { isRoutineSlackTurn } from '../routines/slack-context.ts';
 import { isLaterCoAddressedTurn } from './agent-asks.ts';
-import { isWebConversationId } from './web-conversation-id.ts';
-import { stripUnresolvedSlackCommandAddress, type SlackCommandAddress } from './command-address.ts';
+import { type SlackCommandAddress } from './command-address.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 
 /**
@@ -26,15 +25,4 @@ export function isDeterministicSlackCommand(turn: NormalizedSlackTurn, address: 
   return Boolean(turn.managementApprovalProposalId) ||
     (typedByPerson && Boolean(parseMemoryCommand(turn.text))) ||
     (typedByPerson && isRoutineSlackTurn(turn) && Boolean(parseRoutineCommand(turn.text, address)));
-}
-
-/** Only a queue candidate until the handler verifies the actual bot and Agent addresses. */
-export function isHostOnlySlackCommand(turn: NormalizedSlackTurn, address?: SlackCommandAddress): boolean {
-  if (!turn.actorMembershipId || isWebConversationId(turn.channelId) || !slackTurnTypedByPerson(turn) ||
-      turn.source === 'reaction_added' || turn.edit || turn.frontDesk) return false;
-  if (turn.managementApprovalProposalId) return true;
-  if (turn.uiResponse) return false;
-  const text = address ? turn.text : stripUnresolvedSlackCommandAddress(turn.text);
-  return Boolean(parseMemoryCommand(text, address?.botUserId ?? '', address?.agentUserGroupId ?? '', address?.agentBotUserId)) ||
-    (isRoutineSlackTurn(turn) && Boolean(parseRoutineCommand(text, address)));
 }

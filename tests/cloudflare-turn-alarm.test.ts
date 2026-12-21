@@ -20,7 +20,6 @@ import {
   turnJobRunSpeaker,
 } from '../src/slack/installation-execution.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
-import { queuedTurnFunding } from '../src/slack/turn-payer.ts';
 import { removeEndedReceipts } from '../src/slack/turn-executor.ts';
 import {
   startRelayAlarmMetrics,
@@ -68,7 +67,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 
 // What the transplanted turn executor imports for stop records.
 const stopGlobals = {
-  isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts, queuedTurnFunding,
+  isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
   webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable, webWaitOpen, WebTurnUnstaged,
   isWebTurnRefusal, logWebTurnRefused, isWebConversationId,
 };
@@ -88,7 +87,7 @@ assert.ok(stateClass && ts.isClassDeclaration(stateClass));
 const methodNames = [
   'enqueueTurn', 'admitSlackTurn', 'afterSlackAdmission', 'resumeTurnAfterOAuth', 'slackInstallationRecoveryRetry',
   'maintainWork', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt',
-  'testRunModelAccessBind', 'hold', 'configReadTurnBatch',
+  'testRunModelAccessBind', 'hold',
 ];
 const methods = methodNames.map((name) => {
   const method = stateClass.members.find((member) =>
@@ -132,9 +131,7 @@ const compiled = ts.transpileModule(
 
 type Result = { ok: true; value: unknown } | { ok: false; error: { code: string } };
 type Probe = {
-  configGetAgentFunding(id: string): Promise<Result>;
   stateReadBatch(reads: object[]): Promise<Result[]>;
-  configReadTurnBatch(id: string, reads: object[]): Promise<Result[]>;
   env: object;
   ctx: { storage: { getAlarm(): Promise<number | null>; setAlarm(at: number): Promise<void> } };
   call: (callback: (stores: unknown) => unknown) => Result;
@@ -331,7 +328,7 @@ for (const { withPendingTurn, testRun } of [
       emitRelayAlarm: (metrics: object) => relayAlarmRecords.push(metrics),
       createPlatformProductTelemetry: () => ({}),
       localSettingsStore: () => ({}),
-      localGatewayAppStores: () => ({ config: { getAgentFunding: () => ({ kind: 'ordinary' }) } }),
+      localGatewayAppStores: () => ({ config: {} }),
       armUnfinishedAgentAppMoves: async () => undefined,
       localUsageStore: () => ({}),
       localAgentAskDispatcher: () => undefined,
@@ -554,7 +551,7 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     console: { warn() {}, error() {}, info() {} },
     createPlatformProductTelemetry: () => ({ capture() {} }),
     localSettingsStore: () => ({}),
-    localGatewayAppStores: () => ({ config: { getAgentFunding: () => ({ kind: 'ordinary' }) } }),
+    localGatewayAppStores: () => ({ config: {} }),
     armUnfinishedAgentAppMoves: async () => undefined,
     localUsageStore: () => ({}),
     localSlackPresentationState: () => ({}),
@@ -1224,7 +1221,7 @@ test("the default runner executor keeps a store warm whose newest person's turn 
 
 test('gateway inbox admission prepares the engine once during the alarm hand-off', async t => {
   const job = maintenanceTurnJob('inbox');
-  const { agentId, agent } = job.assignment;
+  const { agent } = job.assignment;
   const ownerMembershipId = 'member_creator';
   const calls: string[] = [];
   const tasks: Promise<void>[] = [];
@@ -1235,7 +1232,9 @@ test('gateway inbox admission prepares the engine once during the alarm hand-off
         id: job.id, attempts: 0, progress: {},
         turn: { ...job.turn, thread: 'thread', actorMembershipId: ownerMembershipId },
         assignment: {
-          ...job.assignment, model: 'anthropic/claude-sonnet', runtimeContract: 'chickpea-v1',
+          ...job.assignment, model: 'anthropic/claude-sonnet-4-6', runtimeContract: 'chickpea-v1',
+          modelRoute: { version: 1, provider: 'anthropic', payer: 'workspace-subscription', harness: 'claude-code',
+            tableRevision: '1', modelsPolicyId: 'test', sendPolicyId: 'test' },
           agent: { ...agent, lifecycle: 'active', creatorMembershipId: ownerMembershipId },
         },
       });
@@ -1245,7 +1244,7 @@ test('gateway inbox admission prepares the engine once during the alarm hand-off
   });
   const scope = { installation: 'synthetic_installation', connection: 'a'.repeat(64) };
   const env = Object.assign(probe.env, {
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId, ownerMembershipId, engine: 'claude-code' }]),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
     TAG_STATE: { getByName: () => ({ async engineScope(engine: string) {
       assert.equal(engine, 'claude-code');
       return { ok: true, value: scope };
@@ -1265,9 +1264,6 @@ test('gateway inbox admission prepares the engine once during the alarm hand-off
   t.after(() => useOfflineEngineLaneForTests(undefined));
   Object.assign(probe.ctx, { waitUntil: (task: Promise<void>) => tasks.push(task) });
   Object.assign(probe.stores, { objectInventory: { recordAgentInstance() {} } });
-  Object.assign((probe.stores as { config: object }).config, {
-    getAgentFunding: async () => ({ kind: 'engine', ownerMembershipId, modelPin: 'anthropic/claude-sonnet' }),
-  });
   Object.assign((probe.stores as { turnJobs: object }).turnJobs, { queuedBehind: () => false });
   await probe.alarm();
   await Promise.all(tasks);
@@ -1491,9 +1487,7 @@ test("the state store's begin hands a web turn to no runner below the level it n
   turns.enqueueInTransaction(webJob('turn_web'));
   turns.enqueue(threadJob('turn_slack'));
   type Apply = (stores: object, op: object, env: object) => { view: { status: string; job?: { id: string } } };
-  let funding = 'ordinary';
   const storeAt = (level?: number) => storeFunction<Apply>('applyThreadRunnerTurnOp', {
-    replyFunding: () => ({ kind: funding }),
     runnerBeginView: (...args: Parameters<typeof runnerBeginView>) => runnerBeginView(args[0], args[1], args[2], args[3], level),
     Date: { now: () => clock }, runnerPrefetchedSettings: () => [], Object,
   });
@@ -1515,12 +1509,6 @@ test("the state store's begin hands a web turn to no runner below the level it n
     );
     assert.equal(begin('turn_web', BUILD_WEB_CONVERSATION_LEVEL).view.job?.id, 'turn_web', "this build's own runner");
     assert.equal(begin('turn_slack').view.job?.id, 'turn_slack', 'a Slack turn is handed to any runner');
-    for (funding of ['engine', 'unavailable']) {
-      assert.throws(() => begin('turn_slack'), /cannot run subscription/);
-      const modern = apply(stores, { kind: 'begin', id: 'turn_slack', nativeTurns: true }, {});
-      assert.equal(modern.view.job?.id, 'turn_slack');
-      assert.equal(Reflect.get(modern, 'nativeTurns'), true);
-    }
     clock += WEB_CONVERSATION_SUPPORT_WAIT_MS;
     assert.deepEqual([begin('turn_web').view.status, begin('turn_web').view.job], ['error', undefined],
       'once the wait is over the store ends the row, and the runner settles from it');
@@ -1868,7 +1856,7 @@ function inboxDrainProbe(context: Record<string, unknown>) {
   return vm.runInNewContext(code, {
     Promise, Map, Array, Math,
     GATEWAY_INBOX_MAX_DRAIN_BATCH: 8,
-    localGatewayAppStores: () => ({ settings: {}, config: { getAgentFunding: () => ({ kind: 'ordinary' }) } }),
+    localGatewayAppStores: () => ({ settings: {}, config: {} }),
     localGatewayDeploymentClient: () => ({}),
     createPlatformProductTelemetry: () => ({}),
     localTurnEnqueue: () => undefined,
@@ -1950,39 +1938,6 @@ test('a runner-mode inbox drain verifies the bot identity beside the admissions 
   assert.equal(verified, 0);
 });
 
-
-test('the actual turn batch reads no credential or key setting before ordinary funding is confirmed', async () => {
-  const probe = new ProbeClass();
-  const reads = [{ method: 'settingGetMany', args: [['anthropic']] }, { method: 'modelCredentialRead', args: ['anthropic'] }];
-  for (const kind of ['ordinary', 'engine', 'unavailable', 'failed']) {
-    let lookups = 0;
-    let keyReads = 0;
-    probe.configGetAgentFunding = async id => {
-      assert.equal(id, 'agent');
-      lookups++;
-      return kind === 'failed' ? { ok: false, error: { code: 'internal' } } : { ok: true, value: { kind } };
-    };
-    probe.stateReadBatch = async batch => {
-      assert.deepEqual(batch, reads);
-      keyReads++;
-      return [];
-    };
-    await probe.configReadTurnBatch('agent', reads);
-    assert.equal(lookups, 1);
-    assert.equal(keyReads, kind === 'ordinary' ? 1 : 0);
-  }
-});
-
-test('engine funding skips even a legacy request for a binding', async () => {
-  const probe = new ProbeClass();
-  const funding = { ok: true, value: { kind: 'engine' } } as const;
-  const binding = { method: 'slackAgentBindingGet', args: ['key'] };
-  probe.configGetAgentFunding = async () => funding;
-  probe.stateReadBatch = async () => assert.fail('unexpected admission read');
-  assert.deepEqual([...await probe.configReadTurnBatch('agent', [
-    { method: 'settingGetMany', args: [['anthropic']] }, binding, { method: 'modelCredentialRead', args: ['anthropic'] },
-  ])], [funding]);
-});
 
 test('a released caller can edit a definition without carrying funding to the next revision', async () => {
   const names = ['configUpdateAgent', 'configArchiveAgent', 'configRestoreAgent', 'configUpdateAgentWithModelRoles'];

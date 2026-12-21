@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { useKeyConnection } from './helpers/key-connection.ts';
 
 import { normalizeContext } from '@earendil-works/pi-ai';
 import type { AssistantMessage, Context, Model, Provider } from '@earendil-works/pi-ai';
@@ -19,6 +20,8 @@ import {
   withModelAccess,
 } from '../src/config/model-access.ts';
 import { joinContinuation } from '../src/slack/flue-dispatch.ts';
+
+useKeyConnection();
 
 const model = {
   id: 'gpt-test', name: 'gpt-test', api: 'openai-responses', provider: 'openai',
@@ -236,7 +239,7 @@ async function sentPayload(
   // A key-backed provider sends only inside its run's model access.
   configureModelAccessResolver({ resolve: async () => ({ apiKey: 'test-key', baseUrl: 'http://127.0.0.1:9' }) });
   const grant = {
-    installationId: 'installation_oss', providerId: modelAccessProviderId(providerId)!, credentialRefId: 'cred_test',
+    installationId: 'installation_oss', providerId: modelAccessProviderId(providerId)!, credentialRefId: 'cred_' + modelAccessProviderId(providerId)!,
     credentialVersion: 1, runId: 'run_test', fundingSource: 'customer' as const,
   };
   try {

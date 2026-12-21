@@ -31,14 +31,13 @@ export function runningEngine(store: RoutineStoreLogic, id: string) {
   const raw = store.db.get('SELECT engine_run_json FROM routine_runs WHERE id = ?', id)?.engine_run_json;
   if (typeof raw !== 'string') return;
   const marker = JSON.parse(raw) as EngineRun;
-  if (marker?.v !== 1 || !marker.firstJobId || marker.agentId !== run.resolvedAgentId ||
+  if ((marker?.v !== 1 && marker?.v !== 2) || !marker.firstJobId || marker.agentId !== run.resolvedAgentId ||
       marker.runsAsMembershipId !== run.resolvedRunsAsMembershipId) return;
   const { runtimePlan: plan } = parseRoutineExecutionInitialData(envelope.initialData);
   assertInstallationOwnership(plan.installation, engineEnv(store.db));
   if (plan.runtimeModelRoute?.source !== 'native_engine' || plan.agentId !== marker.agentId ||
       plan.actorMembershipId !== marker.runsAsMembershipId) return;
-  if (plan.runtimeModelRoute.engine === 'codex' &&
-      marker.requesterMembershipId !== (run.triggerSource === 'run_now' ? marker.runsAsMembershipId : undefined)) return;
+  const legacy = marker.v !== 2 || plan.modelRoute?.payer !== 'workspace-subscription';
   const { instanceId, attemptId } = envelope;
   const admission = store.listAdmissions(id).find(item => item.attemptId === attemptId);
   if (!admission || envelope.idempotencyKey !== attemptId) return;
@@ -50,7 +49,7 @@ export function runningEngine(store: RoutineStoreLogic, id: string) {
     expiresAt: Math.min(run.deadlineAt, run.startedAt + ENGINE_TURN_MAX_MS),
   };
   const limited = marker.refusal?.v === 1 && marker.refusal.kind === 'plan_limit';
-  return { run, admission, plan, target, stopPending: marker.stopPending, limited };
+  return { run, admission, plan, target, legacy, stopPending: marker.stopPending, limited };
 }
 
 export function resolveOccurrence(store: RoutineStoreLogic, subject: OccurrenceAuthority) {
@@ -59,7 +58,7 @@ export function resolveOccurrence(store: RoutineStoreLogic, subject: OccurrenceA
   if (!current || current.admission.attemptId !== subject.attemptId ||
       current.target.instanceId !== subject.instanceId || current.target.submissionId !== subject.submissionId) return;
   if (current.stopPending) return 'stopped';
-  if (current.limited) return;
+  if (current.legacy || current.limited) return;
   if (current.run.flueAgentSettlement || current.admission.status !== 'attached' ||
       current.admission.flueAgentReceipt?.submissionId !== subject.submissionId) return;
   return current;

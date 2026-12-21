@@ -180,7 +180,7 @@ function plan(model: string, native: boolean): RuntimePlanV2 {
   };
   return compileRuntimePlanV2({
     turn, assignment, instructions: 'Answer.', memoryEpoch: 1,
-    ...(native ? engineRuntimeModel({ agentId: AGENT, engine: ENGINE, ownerMembershipId: OWNER }, model) : {}),
+    ...(native ? engineRuntimeModel({ engine: ENGINE }, model) : {}),
   });
 }
 
@@ -192,7 +192,7 @@ const target = {
 const slack = { instanceId: target.instanceId, submissionId: target.submissionId, agentName: 'chickpea-slack-v2' };
 const agentOperation = { type: 'agent', operationId: 'operation', operationKind: 'prompt' } as const;
 const LANE = {
-  ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: ENGINE, ownerMembershipId: OWNER }]),
+  ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: ENGINE }]),
 };
 
 test('compaction in a callback inherited from a closed operation cannot spend or even write an omission', async () => {

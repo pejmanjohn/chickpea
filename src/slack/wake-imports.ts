@@ -3,7 +3,7 @@ export function primeRunner(engine: boolean) {
   return Promise.allSettled([
     import('./runner-read-bundles.ts'),
     import('./turn-plan-reads.ts'),
-    import('./turn-funding.ts'),
+    import('./turn-judges.ts'),
     import('./answer-release.ts'),
     import('./turn-envelope-builder.ts'),
     import('./stage-turn.ts'),

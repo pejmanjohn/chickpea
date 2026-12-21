@@ -59,7 +59,7 @@ export interface AgentPendingSetupActor {
 export interface AgentPendingSetupDependencies {
   config: Pick<
     ConfigStore,
-    | 'getAgent' | 'getAgentFunding' | 'getAgentPendingSetup' | 'updateAgentPendingSetup' | 'getChannel'
+    | 'getAgent' | 'getAgentPendingSetup' | 'updateAgentPendingSetup' | 'getChannel'
     | 'listAgentChannelGrants' | 'listConnectionAccounts' | 'listAgentConnectionBindings'
   >;
   routines: Pick<RoutineStore, 'saveRecipeRoutineInactive' | 'activateRecipeRoutine' | 'releaseRecipeRoutines'>;
@@ -204,8 +204,6 @@ async function startRefusal(
 ): Promise<AgentPendingSetupRefusal | undefined> {
   if (!isCreatorWhoMayEdit(member, agent)) return 'forbidden';
   if (!agent.enabled || agent.lifecycle === 'archived') return 'agent_unavailable';
-  const { scheduleRoute } = await import('../slack/turn-payer.ts');
-  if (scheduleRoute(agent.id, member.membershipId, await deps.config.getAgentFunding(agent.id)) === 'unavailable') return 'scheduling_unavailable';
   if (!channelId || (await deps.config.getChannel(workspaceId, channelId))?.lifecycle === 'archived') return 'channel_unavailable';
   if (!await agentAnswersIn(deps, agent, workspaceId, channelId)) return 'agent_not_in_channel';
   const view = await deps.channelView({

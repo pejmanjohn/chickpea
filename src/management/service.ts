@@ -487,7 +487,7 @@ export interface WorkspaceManagementServiceInput {
     | 'listAgents'
     | 'listUserAgents'
     | 'getAgent'
-    | 'getAgentFunding'
+    | 'getModelConnection'
     | 'createAgent'
     | 'updateAgent'
     | 'deleteAgent'
@@ -1348,13 +1348,13 @@ export class WorkspaceManagementService {
     const text = requestAddressedHere(actor);
     const { judgeSkillReplacement } = this.stores;
     if (!text || !judgeSkillReplacement || !origin.agentId || !origin.eventId) return false;
-    const { mayJudgeReplacement } = await import('../slack/turn-funding.ts');
-    if (!await mayJudgeReplacement(this.stores.config, origin.agentId)) return false;
     const routed = await optionalAgent(this.stores.config, origin.agentId);
     const pinned = routed?.kind === 'user' ? routed.model : undefined;
     const workspaceDefault = pinned ? undefined : await this.stores.config.getWorkspaceModelDefault(origin.workspaceId);
     const model = pinned ?? workspaceDefault?.modelId;
     if (!model) return false;
+    const { resolveModelRoute } = await import('../config/model-routing.ts');
+    if ((await resolveModelRoute(model, this.stores.config, this.stores.env))?.harness !== 'standard') return false;
     try {
       return await judgeSkillReplacement({
         text,
@@ -6815,10 +6815,6 @@ export class WorkspaceManagementService {
     }
   }
 
-  async scheduleRefusal(operation: { agentId?: string; routineId?: string; actorMembershipId?: string; kind?: string; action?: string }) {
-    return (await import('../routines/schedule-availability.ts')).scheduleRefusal(this.stores.config, operation);
-  }
-
   async preflightScheduleAction(context: ManagementActorContext, operation: ManagementRoutineOperation) {
     const actor = await this.requireLiveActor(context, { cleanupRetention: false });
     if (await this.actingAgentOperationHandoff(actor, operation)) return;
@@ -6831,11 +6827,6 @@ export class WorkspaceManagementService {
     options: { allowIdempotentSaveReplay?: boolean } = {},
   ) {
     const destination = await this.authorizeRoutineMutation(actor, operation, options);
-    if (operation.kind === 'save_routine' || operation.kind === 'run_routine' ||
-        (operation.kind === 'control_routine' && operation.action === 'resume')) {
-      const refusal = await this.scheduleRefusal({ ...operation, actorMembershipId: actor.membershipId });
-      if (refusal) throw new ManagementError('forbidden', refusal);
-    }
     return destination;
   }
 
@@ -7437,7 +7428,6 @@ export class WorkspaceManagementService {
       if (initiatorDm) thread = await this.startInitiatorScheduleThread(actor, mutationId, initiatorDm, channelId);
       const command = this.scheduleCommand(actor, mutationId, operation, channelId, thread?.threadTs);
       const result = await executeSlackScheduleCommand(command, {
-        availabilityChecked: true,
         routines: this.stores.routines!,
         config: this.stores.config as ConfigStore,
         identity: this.stores.identity as IdentityStore,

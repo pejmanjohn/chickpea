@@ -109,15 +109,15 @@ function bounded(bundle: TurnReadBundle): boolean {
 
 /** Local methods only. Never put this payload (which can include credentials) in runner_jobs. */
 export async function bundleTurnReads(
-  store: Pick<TagStateRpc, 'configReadTurnBatch'>,
+  store: Pick<TagStateRpc, 'stateReadBatch'>,
   env: PlatformEnv,
   job: PendingTurnJob,
   bindingId?: string,
   times?: import('../observability/handoff-timing.ts').AdmissionTimes,
 ): Promise<TurnReadBundle | undefined> {
-  if (job.attempts !== 0 || job.stop || job.fold || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return;
+  if (job.assignment.modelRoute?.payer === 'workspace-subscription' || job.attempts !== 0 || job.stop || job.fold || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return;
   const at = Date.now();
-  const answers = await store.configReadTurnBatch(job.assignment.agentId, turnPlanReads(job, env, bindingId));
+  const answers = await store.stateReadBatch(turnPlanReads(job, env, bindingId));
   const bundle = { version: 1 as const, jobId: job.id, at, answers };
   const fits = bounded(bundle);
   if (times) times.bundleOversize = !fits;
@@ -142,11 +142,11 @@ function versions(reads: StateRead[], answers: Answer[]): string[] {
 }
 
 function queries(job: PendingTurnJob, env: PlatformEnv, bindingId?: string): StateRead[] {
-  return [{ method: 'configGetAgentFunding', args: [job.assignment.agentId] }, ...turnPlanReads(job, env, bindingId)];
+  return turnPlanReads(job, env, bindingId);
 }
 
 export async function beginReadVersions(
-  store: Pick<TagStateRpc, 'configReadTurnBatch'>,
+  store: Pick<TagStateRpc, 'stateReadBatch'>,
   env: PlatformEnv,
   job: PendingTurnJob,
   bindingId?: string,
@@ -164,8 +164,6 @@ function validated(
       bundle.at > now || now - bundle.at > TURN_READS_MAX_AGE_MS ||
       !Array.isArray(bundle.answers) || bundle.answers.length !== current.length || !bounded(bundle)) return;
   const prior = versions(reads, bundle.answers);
-  // A funding change invalidates the whole batch. Engine bundles carry funding alone.
-  if (!current[0] || current[0] !== prior[0]) return;
   return reads.map((_, i) => current[i] && current[i] === prior[i] ? bundle.answers[i]! : null);
 }
 
@@ -189,7 +187,7 @@ export function prefetchTurnReads(
   bundle?: TurnReadBundle,
   current?: string[],
 ): TurnReads | undefined {
-  if (job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
+  if (job.assignment.modelRoute?.payer === 'workspace-subscription' || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
   const reads = queries(job, env, bindingId);
   let held: Answer[] | undefined;
   try {
@@ -198,29 +196,19 @@ export function prefetchTurnReads(
     // An unserializable hand-off is a cache miss.
   }
   const answered = Promise.resolve().then(async () => {
-    const id = job.assignment.agentId;
     if (timeline) {
       timeline.bundleVersions = !!current?.length;
       timeline.bundleValidated = !!held;
       if (held) timeline.bundleHits = held.filter(Boolean).length;
     }
-    const funding = held?.[0];
-    const engine = funding?.ok && (funding.value as { kind?: string })?.kind === 'engine';
-    const missing = engine ? [] : reads.slice(1).filter((_, i) => !held?.[i + 1]);
-    if (held && (current?.length === 1 || !missing.length)) {
+    const missing = reads.filter((_, i) => !held?.[i]);
+    if (held && !missing.length) {
       return reads.map((read, index) => [read, held[index] ?? null] as const);
     }
-    const fresh = await timedStateRpc('stateReadBatch', tagStateStub(env).configReadTurnBatch(id, missing));
+    const fresh = await timedStateRpc('stateReadBatch', tagStateStub(env).stateReadBatch(missing));
     if (!Array.isArray(fresh)) return;
-    // Never combine an old ordinary grant with a different funding decision.
-    const same = held && versions(reads, [fresh[0] ?? null])[0] === current?.[0];
-    if (timeline && !same) timeline.bundleHits = 0;
-    let next = 1;
-    return reads.map((read, i) => {
-      if (i === 0) return [read, fresh[0] ?? null] as const;
-      if (held?.[i]) return [read, same ? held[i] : null] as const;
-      return [read, fresh[next++] ?? null] as const;
-    });
+    let next = 0;
+    return reads.map((read, i) => [read, held?.[i] ?? fresh[next++] ?? null] as const);
   }).catch(() => undefined);
   void answered.then(() => timeline?.mark('stateReadBatch'));
   return new TurnReads(answered, Date.now, held ? bundle?.at : undefined);

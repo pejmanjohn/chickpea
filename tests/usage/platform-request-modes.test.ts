@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
+import { useKeyConnection } from '../helpers/key-connection.ts';
 
 import { normalizeContext } from '@earendil-works/pi-ai';
 import type { AssistantMessage, Context, StreamOptions } from '@earendil-works/pi-ai';
@@ -25,6 +26,8 @@ import { registerModelCompatibilityApis } from '../../src/model-compat/provider.
 import type { ModelRequestRecord } from '../../src/usage/model-requests.ts';
 import { priceCatalogFor } from '../../src/usage/pricing/catalog.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from '../helpers/platform-funding.ts';
+
+useKeyConnection();
 
 const NOW = Date.UTC(2026, 9, 7, 12);
 const API_KEY = 'sk-provider-modes-test-key';

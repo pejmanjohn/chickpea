@@ -170,7 +170,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   // An older state has no transient bounds, even when its RPC proxy
   // synthesizes callable properties for methods that do not exist.
   const reason = await chooseFirstStart(firstStart, plan, shadow.reason,
-    !!env && engineEnrolled(env, { agentId: plan.agentId, engine }), fresh, probe, bounds ? build : undefined, candidate);
+    !!env && engineEnrolled(env, { engine }), fresh, probe, bounds ? build : undefined, candidate);
   const early = staged.early;
   if (!early || !input.pendingStart || !body) {
     console.info({ ...mark, reason });

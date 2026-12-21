@@ -12,7 +12,7 @@ import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { slotName } from '../src/sandbox/native/engine-pool.ts';
-import { deploymentRoute } from '../src/slack/turn-payer.ts';
+import { installedEngines } from '../src/config/model-routing.ts';
 import { workspaceSource, transport } from './fixtures/workspace-source.ts';
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
@@ -33,7 +33,7 @@ const messages = JSON.parse(readFileSync(new URL('./fixtures/claude-code/h0-mess
 const many = { CHICKPEA_TENANCY: 'installation' };
 const jpeg = new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
 const id = (name: string) => ({ name, toString: () => createHash('sha256').update(name).digest('hex') });
-const route = (engine: NativeEngineId) => ({ agentId: turn.agentId, ownerMembershipId: 'member_owner', engine });
+const route = (engine: NativeEngineId) => ({ engine });
 function hosted(t: TestContext, engine: NativeEngineId) {
   const codex = engine === 'codex';
   const tasks: Promise<unknown>[] = [];
@@ -122,13 +122,13 @@ test('no hosted scope inherits the deployment list', async t => {
   const b = l.scoped('b');
   const poison = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([route('claude-code')]) };
   for (const env of [b, many, { ...b, ...poison }]) {
-    assert.equal(deploymentRoute(env, turn.agentId), undefined);
+    assert.equal(installedEngines(env)[0], undefined);
     if (env === many) assert.throws(() => connectEngine(env, l.ref('b')));
     else assert.equal((await engineHost(env, turn.turnJobId).prepare(turn)).ok, false);
   }
   assert.throws(() => connectEngine({ ...many, ENGINE: a.ENGINE }, l.ref('a')));
   assert.throws(() => connectEngine(a, l.ref('b')));
-  assert.equal(deploymentRoute(a, turn.agentId), undefined);
+  assert.equal(installedEngines(a)[0], undefined);
   assert.equal((await engineHost(a, turn.turnJobId).prepare(turn)).ok, false);
 });
 
@@ -149,7 +149,7 @@ test(engine + ' on a shared deployment cannot enroll, start, spend or select a s
   const { createModelAccessInterceptor, modelAccessRequest } = await import('../src/config/model-access.ts');
   assert.equal(enrollment.engineEnrolled(env, route(engine)), false);
   assert.equal(enrollment.enginesConfigured(env), false);
-  assert.equal(deploymentRoute(env, turn.agentId), undefined);
+  assert.equal(installedEngines(env)[0], undefined);
   assert.deepEqual(enrollment.companionEnrollment('installation', 'a')?.routes, []);
   await assert.rejects(async () => l.owner(owner).pop(owner, l.ref('a'), engine, Date.now() + 5000));
   await assert.rejects(async () => l.owner(owner).claim(l.ref('a'), Date.now() + 5000, 3, randomUUID()));
@@ -200,7 +200,7 @@ test(engine + ' refuses hosted summaries, early probes, scheduled claims and rep
   const l = hosted(t, engine);
   const env = l.scoped('a');
   assert.equal(enrollment.engineEnrolled(env, { engine }), false);
-  assert.equal(deploymentRoute(env, turn.agentId), undefined);
+  assert.equal(installedEngines(env)[0], undefined);
   const host = engineHost(env, turn.turnJobId);
   const occurrence = occurrenceHost(env, { occurrenceId: occurrenceId('same'), instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
     agentId: turn.agentId, engine, model: engine === 'codex' ? 'openai/' + binding.model : 'anthropic/' + turn.apiModel, firstJobId: randomUUID(),
@@ -278,7 +278,7 @@ test('a crossed persisted Slack plan is refused before the state owner reads fun
   assert.ok(view.job?.runtimePlan);
   view.job.runtimePlan = { ...view.job.runtimePlan, installation: { version: 1, installationId: 'b' } };
   t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
-  const funding = t.mock.method(f.stores.config, 'turnFunding');
+  const funding = t.mock.method(f.stores.config, 'getModelConnection');
   const env = scopeInstallationEnv(many, { installationId: 'a' });
   assert.equal(checkEngineAuthority(f.stores, f.slack, env), 'route_changed');
   assert.equal(funding.mock.callCount(), 0);

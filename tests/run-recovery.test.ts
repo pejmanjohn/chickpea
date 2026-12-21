@@ -2443,7 +2443,7 @@ test('a fresh state store finds an interrupted alarm dispatch to resume', () => 
   } finally { db.close(); }
 });
 
-test('the ledger settles a foreign requester before execution or retry', async () => {
+test('the ledger executes and retries an interrupted teammate request', async () => {
   const { enroll, unusedEngineBinding, useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
   const { getConfigStore, closeNodeStateStores } = await import('../src/config/state-backend.ts');
   const { mkdtempSync, rmSync } = await import('node:fs');
@@ -2466,15 +2466,20 @@ test('the ledger settles a foreign requester before execution or retry', async (
     })!;
     useOfflineEngineLaneForTests({
       ENGINE: unusedEngineBinding,
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: job.assignment.agentId, engine: 'claude-code', ownerMembershipId: 'owner' }]),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
     });
+    const actors: unknown[] = [];
     const handler = createLedgerSlackRunHandler({
       work: work as unknown as WorkStore, turns, client: {} as WebClient,
-      executeTurn: (async () => assert.fail('ran a foreign job')) as LedgerSlackTurnExecutor,
+      executeTurn: (async turn => {
+        actors.push(turn.actorMembershipId);
+        throw new Error('interrupted before submit');
+      }) as LedgerSlackTurnExecutor,
     });
     assert.deepEqual(await handler(claim), {
-      kind: 'settled', reasonCode: 'payer_refused', terminalDisposition: 'skipped',
+      kind: 'requeue', reasonCode: 'ledger_turn_failed_before_submit',
     });
+    assert.deepEqual(actors, ['other']);
   } finally {
     useOfflineEngineLaneForTests(undefined);
     db.close();

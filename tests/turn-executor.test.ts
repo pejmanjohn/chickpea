@@ -29,8 +29,6 @@ import { SlackTransportError } from '../src/slack/transport/types.ts';
 import { AGENT_FAILURE_TEXT, DURABLE_RECOVERY_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
 import type { SlackPresentationOwner } from '../src/slack/run-presentations.ts';
 import type { UsageMicros } from '../src/usage/usage-display.ts';
-import { unusedEngineBinding } from './fixtures/engine-binding.ts';
-import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 
 type RunTurnScript = (options: RunTurnOptions) => Promise<void>;
@@ -968,23 +966,16 @@ test("the installation is resolved for the turn's Agent and the speaker its admi
   ], 'a row stored before its speaker resolves by its Agent alone');
 });
 
-test('a non-owner already in the queue is silent before judgment, retry or delivery', async () => {
-  await withCloudflareUserAgent(async () => {
-    const h = fakePorts(async () => assert.fail('ran a foreign job'), async () => assert.fail('resolved installation'));
-    Object.assign(h.ports, {
-      env: {
-        ENGINE: unusedEngineBinding,
-        CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: 'analyst', engine: 'claude-code', ownerMembershipId: 'owner' }]),
-      },
-      appStores: { config: { getAgentFunding: async () => ({ kind: 'engine', engine: 'claude-code',
-        modelPin: 'anthropic/claude-sonnet-4-6', ownerMembershipId: 'owner' }) } },
-      startJudgment: () => assert.fail('started judgment'),
-    });
-    const job = pendingJob({ attempts: 1 });
-    job.turn.actorMembershipId = 'other';
-    job.assignment.model = 'anthropic/claude-sonnet-4-6';
-    assert.equal(await executeTurnJob(job, h.ports, h.options), true);
-    assert.deepEqual(h.calls, ['markError("turn_1")']);
-    assert.deepEqual(h.retries, []);
+test('a queued teammate reaches the ordinary turn executor', async () => {
+  const actors: unknown[] = [];
+  const h = fakePorts(async options => {
+    actors.push('run');
+    await options.onDelivered?.('completed' as never);
   });
+  const job = pendingJob({ attempts: 1 });
+  job.turn.actorMembershipId = 'other';
+  job.assignment.model = 'anthropic/claude-sonnet-4-6';
+  assert.equal(await executeTurnJob(job, h.ports, h.options), true);
+  assert.deepEqual(actors, ['run']);
+  assert.deepEqual(h.retries, []);
 });

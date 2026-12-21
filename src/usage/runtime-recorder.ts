@@ -1,4 +1,4 @@
-import { knownEngine } from '../config/agent-funding-read.ts';
+import { engineSpec as knownEngine } from '../sandbox/native/engine-spec.ts';
 import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
 import type { AgentDispatchResult } from '../slack/flue-dispatch.ts';
 import type { CodingWorkerUsageRecord } from '../slack/coding-worker-run.ts';

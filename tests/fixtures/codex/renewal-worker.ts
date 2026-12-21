@@ -1,7 +1,7 @@
+import { routeAssignment } from '../../../src/config/model-routing.ts';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import { engineRuntimeModel } from '../../../src/agents/engine-route.ts';
 import { compileRuntimePlanV2 } from '../../../src/agents/runtime-plan.ts';
-import { bindTurnPayerEnv } from '../../../src/config/agent-funding-read.ts';
 import { seedSubscription, workspaceEnv } from '../workspace-subscription.ts';
 import { credential, setting, type Connection } from '../../../src/config/workspace-connection-record.ts';
 import { digest } from '../../../src/config/codex-record.ts';
@@ -15,7 +15,7 @@ import { turnJob } from '../state-db/maintenance.ts';
 
 const agentId = 'agent_fixture';
 const model = 'openai/gpt-6.1-terra';
-const route = (ownerMembershipId: string) => ({ ownerMembershipId, agentId, engine: 'codex' as const });
+const route = (_ownerMembershipId: string) => ({ engine: 'codex' as const });
 function bindings(owner: string) {
   return {
     ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route(owner)]),
@@ -35,14 +35,13 @@ export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
     const { membership } = await createSlackOwner(ports.identity, { teamId: turn.workspaceId, userId: turn.userId });
     const owner = membership.id;
     await seedSubscription(config.db, 'openai', 600_000);
-    bindTurnPayerEnv(() => bindings(owner));
     config.createAgent({ id: agentId, name: 'Fixture', instructions: 'Read.', enabled: true,
       creatorMembershipId: owner, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
     await enroll(ports.config, agentId, model, 'codex');
     const agent = config.getAgent(agentId);
     Object.assign(turn, { actorMembershipId: owner });
     Object.assign(assignment, { agent, agentId, model });
-    const plan = compileRuntimePlanV2({ turn, assignment, instructions: agent.instructions, memoryEpoch: 1,
+    const plan = compileRuntimePlanV2({ turn, assignment: await routeAssignment(assignment, ports.config, bindings(owner)), instructions: agent.instructions, memoryEpoch: 1,
       ...engineRuntimeModel(route(owner), model) });
     turnJobs.enqueue(job);
     const { instanceId } = turnJobs.freezeRuntimePlan(job.id, plan);
@@ -78,7 +77,6 @@ export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
   async start(held: boolean, bound: number) {
     const subject = this.subject();
     const env = bindings(subject.actorMembershipId);
-    bindTurnPayerEnv(() => env);
     const state = this.ctx as DurableObjectState & { waitUntil(task: Promise<void>): void };
     const began = Date.now();
     this.starts++;

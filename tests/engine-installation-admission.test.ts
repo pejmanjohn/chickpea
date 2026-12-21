@@ -45,7 +45,7 @@ const installationId = 'inst_a';
 
 function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
   const route = { agentId, ownerMembershipId, engine };
-  const lane = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
+  const lane = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: route.engine }]), ENGINE: unusedEngineBinding };
   const env = standalone ? lane : scopeInstallationEnv({ ...lane, CHICKPEA_TENANCY: 'installation' }, { installationId });
   const model = engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6';
   const apiModel = model.split('/')[1]!;
@@ -275,7 +275,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       state: { prepare: unexpected, recordReceipt: unexpected, recordSettlement: unexpected,
         reconcileExistingInstance: unexpected, markRecoveryRequired: unexpected },
       firstStart: { runner: true, person: true, command: false, attempt: 1,
-        creator: true, recovery: false, stopped: () => false },
+        recovery: false, stopped: () => false },
     };
     let stages = 0;
     await assert.rejects(stageAndStart(input, staged, f.staged.runtimePlan, body, true, async () => { stages++; },

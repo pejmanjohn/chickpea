@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
@@ -538,24 +539,24 @@ test('on Chickpea Cloud, an installation with no bot token refuses a DM schedule
     line.includes('"reasonCode":"credentials_missing"')), warnings.join('\n'));
 });
 
-test('a funded DM save and its retry open no DM, start no thread and write nothing', async t => {
+test('a DM save and retry on a subscription start one thread and write one schedule', async t => {
   const { f, slack, member } = await harness(t, 'dm-refusal');
-  await enroll(f.config, DM_SCHEDULE.agentId);
+  await enroll(f.config, DM_SCHEDULE.agentId, 'anthropic/claude-sonnet-4-6');
   for (let retry = 0; retry < 2; retry++) {
     const result = await member('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'dm-refusal' });
-    assert.equal(errorOf(result, 'not_allowed').message, 'The schedule Agent is not available to this member.');
+    assert.equal(structured(result).status, 'done');
   }
-  assert.deepEqual(slack.calls, { opened: [], started: [], withdrawn: [] });
-  assert.deepEqual(await f.config.listAgentScheduleReferences(DM_SCHEDULE.agentId), []);
-  assert.deepEqual(await f.routines.listRoutines(f.workspaceId, 'D_' + f.member.user.slackUserId), []);
-  assert.equal((await f.config.getAgentFunding(DM_SCHEDULE.agentId)).kind, 'engine');
+  assert.equal(slack.calls.started.length, 1);
+  assert.equal((await f.config.listAgentScheduleReferences(DM_SCHEDULE.agentId)).length, 1);
+  assert.equal((await f.routines.listRoutines(f.workspaceId, 'D_' + f.member.user.slackUserId)).length, 1);
+  assert.ok(savedSubscription(f.config));
 });
 
 test('a funded DM creator can save, run once per nonce, pause and resume without revealing the schedule', async t => {
   const { f, member, owner, slack } = await harness(t, 'engine-dm');
   const { routeForEnrollment } = await import('./fixtures/engine-binding.ts');
   t.after(routeForEnrollment(DM_SCHEDULE.agentId, f.member.membership.id));
-  await enroll(f.config, DM_SCHEDULE.agentId);
+  await enroll(f.config, DM_SCHEDULE.agentId, 'anthropic/claude-sonnet-4-6');
   assert.equal(structured(await member('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'save' })).status, 'done');
   const [{ scheduleId, version }] = structured(await member('list_schedules')).schedules;
   const paused = structured(await member('pause_schedule', { scheduleId, version, idempotencyKey: 'pause' }));
@@ -567,5 +568,5 @@ test('a funded DM creator can save, run once per nonce, pause and resume without
   assert.equal(slack.calls.started.length, 1);
   assert.deepEqual(structured(await owner('list_schedules')).schedules, []);
   assert.equal((await f.routines.listRuns()).length, 1);
-  assert.equal((await f.config.getAgentFunding(DM_SCHEDULE.agentId)).kind, 'engine');
+  assert.ok(savedSubscription(f.config));
 });

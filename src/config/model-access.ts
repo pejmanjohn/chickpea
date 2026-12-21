@@ -135,6 +135,7 @@ export class ModelAccessError extends Error {
 }
 
 interface BoundAccess {
+  readonly route?: FrozenRoute | undefined;
   readonly grant: ModelAccessGrant;
   readonly access: ResolvedModelAccess;
 }
@@ -151,7 +152,6 @@ interface ModelAccessCell {
   readonly occurrence?: ScheduledTurn;
   readonly earlyRequest?: { id?: string };
   readonly engineModel?: string | undefined;
-  readonly engineOwner?: string | undefined;
   readonly instanceId: string | undefined;
   readonly hosted: boolean;
   readonly installationId: string | undefined;
@@ -245,8 +245,8 @@ export function engineCatalogAttempt() {
 function enrolledEngine(cell: ModelAccessCell) {
   const engine = cell.engineModel?.split('/')[0];
   const agentId = cell.attribution.agentId;
-  return (engine === 'codex' || engine === 'claude-code') && !!agentId && !!cell.engineOwner &&
-    engineEnrolled(cell.env, { agentId, ownerMembershipId: cell.engineOwner, engine });
+  return (engine === 'codex' || engine === 'claude-code') && !!agentId &&
+    engineEnrolled(cell.env, { engine });
 }
 
 export const scheduledEngineTurn = () => cells.getStore()?.occurrence;
@@ -299,23 +299,38 @@ export function providerPrefix(model: string): string {
   return separator > 0 ? model.slice(0, separator) : model;
 }
 
-/** A subscription reserves the turn's own inference, including judges, summaries,
- * compaction and attachments, even if blocked or cleared mid-turn. Separate tools
- * (image, search, browser and connections) use their configured accounts. A
- * teammate answers on its own turn under its own funding. */
-export function forbidsOrdinaryCredentials(
-  reservation: { funding: import('./agent-funding.ts').AgentFunding } |
-    { payer: import('../slack/turn-payer.ts').TurnPayer | undefined },
-  purpose: ModelRequestPurpose,
-  frozenSource?: string,
-) {
-  return Boolean(('payer' in reservation ? reservation.payer : reservation.funding.kind !== 'ordinary') ||
-    frozenSource === 'native_engine' || (purpose === 'intent' && cells.getStore()?.engineModel));
+type FrozenRoute = import('./model-routing.ts').FrozenModelRoute;
+
+/** Every key-backed call crosses this gate, including custom host resolvers. */
+async function keyRoute(grant: ModelAccessGrant, env: PlatformEnv | undefined, frozen?: FrozenRoute) {
+  const { stateModelRoute, workspaceVendor } = await import('./model-routing.ts');
+  const { providerId } = grant;
+  if (!workspaceVendor(providerId)) return;
+  const installation = installationScopeOf(env);
+  if (installation && installation.installationId !== grant.installationId) {
+    throw new ModelAccessError('installation_mismatch', 'This grant belongs to another installation.');
+  }
+  // A trusted attempt may already have frozen its funding before the deployment changed.
+  // WS1 still takes precedence over every grant, including a platform credit grant.
+  const route = await stateModelRoute(providerId + '/', env, frozen, grant.fundingSource);
+  if (route?.harness === 'standard' && (route.payer === 'platform-credit') !== (grant.fundingSource === 'platform')) {
+    throw new ModelAccessError('funding_not_offered', 'This funding source is unavailable.');
+  }
+  if (!route || route.harness !== 'standard' || (route.connection && route.connection.ref !== grant.credentialRefId)) {
+    throw (await import('./installation-model-access.ts')).providerSetupRequired(providerId);
+  }
+  return route;
+}
+
+async function resolveAccess(grant: ModelAccessGrant, env: PlatformEnv | undefined, frozen?: FrozenRoute) {
+  const route = await keyRoute(grant, env, frozen);
+  const access = await requireResolver().resolve(grant, env);
+  return { grant, access, route };
 }
 
 /** What the trusted host knows about one attempt before its first model call. */
-export type AttemptModelAccess = { readonly runId?: string; readonly runKind?: RunKind } & (
-  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly ownerMembershipId?: string | undefined; readonly occurrence?: ScheduledTurn; readonly earlyRequestId?: string; readonly agentId: string }
+export type AttemptModelAccess = { readonly modelRoute?: FrozenRoute; readonly runId?: string; readonly runKind?: RunKind } & (
+  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly occurrence?: ScheduledTurn; readonly earlyRequestId?: string; readonly agentId: string }
   /** The grant persisted with the attempt's run. */
   | { readonly env: PlatformEnv | undefined; readonly grant: ModelAccessGrant; readonly agentId?: string }
   /** The run's model brings its own deployment credential (standalone lanes only). */
@@ -371,7 +386,7 @@ export function createModelAccessInterceptor(
       grants, attempt.env, hosted, context.instanceId, runId, attempt.agentId ?? null, 'reply', attempt.runKind,
       'engineModel' in attempt ? attempt.engineModel : undefined,
       'earlyRequestId' in attempt ? attempt.earlyRequestId : undefined,
-      'engineModel' in attempt ? attempt.ownerMembershipId : undefined,
+      attempt.modelRoute,
     );
     const chatFee = cell.fees?.postChatFee();
     try {
@@ -490,12 +505,13 @@ export async function sendImageRequest(
     if (!imagePrice(grant.providerId, model, Date.now())) throw unpricedModel();
     await admitPlatformRequest(cells.getStore(), platformGrant, { provider: grant.providerId, model });
   }
-  const access = await requireResolver().resolve(grant, env);
+  const { access, route } = await resolveAccess(grant, env);
   const endpoint = (access.baseUrl ?? request.defaultBaseUrl).replace(/\/+$/, '');
   if (!keySafeEndpoint(endpoint)) return { ok: false, reason: 'misconfigured', detail: 'invalid_base_url' };
   const fetchImpl = request.fetchImpl ?? fetch;
   let sent = false;
-  const result = await call((path, init) => {
+  const result = await call(async (path, init) => {
+    if (route) await keyRoute(grant, env, route);
     sent = true;
     return fetchImpl(`${endpoint}${path}`, {
       method: 'POST',
@@ -543,12 +559,12 @@ async function resolveCell(
   runKind?: RunKind,
   engineModel?: string,
   earlyRequestId?: string,
-  engineOwner?: string,
+  frozen?: FrozenRoute,
 ): Promise<ModelAccessCell> {
   const bound = new Map<ModelAccessProviderId, BoundAccess>();
   for (const grant of grants) {
-    const access = await requireResolver().resolve(grant, env);
-    bound.set(grant.providerId, Object.freeze({ grant, access }));
+    const current = await resolveAccess(grant, env, frozen);
+    bound.set(grant.providerId, Object.freeze(current));
   }
   const installationId = hosted ? installationScopeOf(env)?.installationId : undefined;
   const attribution = Object.freeze({
@@ -562,7 +578,7 @@ async function resolveCell(
     : undefined;
   return Object.freeze({
     ...(earlyRequestId ? { earlyRequest: { id: earlyRequestId } } : {}),
-    engineModel, engineOwner, instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
+    engineModel, instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
     records: new Set<Promise<void>>(), runAdmission: { by: 'none' as ModelAccessCell['runAdmission']['by'] },
   });
 }
@@ -845,7 +861,9 @@ function sendRequest<TModel extends Model<Api>>(
 ): AssistantMessageEventStream {
   const { installationId } = cell;
   const settle = recorder || platformGrant ? settleRequest(cell, request, platformGrant, reader, payloadHook, probe) : undefined;
-  if (!installationId && !platformGrant) {
+  const provider = modelAccessProviderId(request.route);
+  const bound = provider && cell.bound.get(provider);
+  if (!installationId && !platformGrant && !bound?.route) {
     const source = start(model);
     if (!settle) return source;
     const target = createAssistantMessageEventStream();
@@ -858,7 +876,9 @@ function sendRequest<TModel extends Model<Api>>(
     try {
       await cell.fees?.beforeRequest();
       if (installationId) await requireInstallationAdmitted(installationId);
-      source = start(platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model);
+      const ready = platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model;
+      if (bound?.route) await keyRoute(bound.grant, cell.env, bound.route);
+      source = start(ready);
     } catch (error) {
       failStream(target, model, error);
       return;

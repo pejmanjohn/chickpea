@@ -1879,32 +1879,25 @@ test('rows written before the fold column existed decode with no fold record', (
   }
 });
 
-test('personal connections never turn a foreign request into information for an engine', async () => {
+test('a teammate contributes information only when a subscription turn uses personal access', async () => {
   const s = store();
   const model = 'anthropic/claude-sonnet-4-6';
   const route = { agentId: 'agent_fold', engine: 'claude-code', ownerMembershipId: 'mem_person' } as const;
   const { ConfigStoreLogic } = await import('../src/config/store.ts');
   const config = new ConfigStoreLogic(s.db, (await import('../src/routines/store.ts')).agentRoutineDeletion, { agents: [] });
   config.createAgent({ ...job('head', '101').assignment.agent, creatorMembershipId: route.ownerMembershipId });
-  const { writeAgentFunding, readAgentFunding } = await import('../src/config/agent-funding.ts');
-  useOfflineEngineLaneForTests({ ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
+  useOfflineEngineLaneForTests({ ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: route.engine }]) });
   await seedSubscription(s.db, 'anthropic');
-  assert.equal(writeAgentFunding(config, {
-    agentId: route.agentId, expectedRevision: 1, actorMembershipId: route.ownerMembershipId,
-    expectedComparison: readAgentFunding(config, route.agentId).comparison,
-    choice: { kind: 'engine', engine: route.engine, modelPin: model },
-  }).outcome, 'written');
   try {
     const head = job('head', '101', { actorMembershipId: 'mem_person' }, { model });
     const teammate = job('teammate', '102', { userId: 'U_TEAMMATE', actorMembershipId: 'mem_other' }, { model });
     enqueueAll(s, [head, teammate]);
-    assert.deepEqual(claimed(s.turns, head.id), []);
     s.turns.freezeRuntimePlan(head.id, compileRuntimePlanV2({
       turn: head.turn, assignment: head.assignment, instructions: 'Help.', memoryEpoch: 1,
       effectiveConnections: [PERSONAL_CONNECTION], ...engineRuntimeModel(route, model),
     }));
-    assert.deepEqual(claimed(s.turns, head.id), []);
-    assert.equal(view(s.turns, teammate.id).job!.fold, undefined);
+    const claim = s.turns.fold({ phase: 'start', headId: head.id });
+    assert.deepEqual(claim.messages.map(m => [m.turnJobId, m.informationOnly]), [[teammate.id, true]]);
   } finally {
     useOfflineEngineLaneForTests(undefined);
     s.db.close();

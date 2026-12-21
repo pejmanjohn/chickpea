@@ -5,7 +5,6 @@ import { SettingsStoreLogic } from '../src/config/settings-store.ts';
 import { SnapshotStoreLogic } from '../src/config/snapshot-store.ts';
 import { AGENT_ASK_TURN_LIMIT } from '../src/slack/agent-asks.ts';
 import { SlackStateLogic } from '../src/slack/claim-store.ts';
-import { bindTurnPayerEnv } from '../src/slack/turn-payer.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
@@ -21,28 +20,19 @@ const active = 20 * 60_000;
 const prefixes = ['slack_lists.writes.v1:', 'slack_group_dm.v1:', 'slack_channel_create.v1:'];
 
 // Frozen before the indexes. Exercise the original scans on the original schema.
-function originalTurns(db: StateDb, paid: boolean) {
+function originalTurns(db: StateDb) {
   db.run(`UPDATE turn_jobs SET status = 'recovery_required', recovery_reason = 'nonterminal_retention_backstop'
     WHERE delivered = 0 AND enqueued_at < ? AND status != 'recovery_required'`, inactive);
   db.run('DELETE FROM slack_agent_bindings WHERE updated_at < ?', inactive);
   db.run('DELETE FROM slack_turn_inputs WHERE staged_at < ?', old);
   const cutoff = old;
-  const ages = paid ? [cutoff, cutoff] : [cutoff];
+  const ages = [cutoff];
   const expiredTerminalPredicate = `WHERE enqueued_at < ?
        AND (
          (delivered = 1 AND progress_json NOT LIKE '%"cleanup":"pending"%')
          OR (delivered = 0 AND status = 'recovery_required' AND recovery_reason = 'operator_cancelled'
            AND (flue_settlement_json IS NOT NULL OR dispatch_receipt_json IS NULL))
        )
-       ${paid ? `AND (turn_json NOT LIKE '%"threadOwnerAgentId"%' OR
-         (COALESCE(json_extract(flue_settlement_json, '$.settledAt'), 0) < ? AND NOT EXISTS (
-         SELECT 1 FROM turn_jobs answer
-         WHERE answer.thread_key = turn_jobs.thread_key AND answer.delivered = 0
-           AND answer.status = 'pending'
-           AND json_extract(answer.turn_json, '$.agentAsk.handedBack') = 1
-           AND json_extract(answer.turn_json, '$.agentAsk.originMessageTs') =
-               json_extract(turn_jobs.turn_json, '$.agentAsk.originMessageTs')
-       )))` : ''}
        AND id NOT IN (
          SELECT retained_id FROM (
            SELECT prior.id AS retained_id, ROW_NUMBER() OVER (
@@ -98,7 +88,7 @@ function populate(db: StateDb, seed: number) {
     const id = 'job' + i;
     const delta = i % 3 - 1;
     // Mix ordinary and cleanup-owing deliveries, three cancellation states,
-    // stale work, pending answers, paid guests and dispatched context.
+    // stale work, pending answers, guests and dispatched context.
     const kind = i % 11;
     const cancelled = kind >= 2 && kind <= 4;
     const pending = kind === 5 || kind === 6;
@@ -157,11 +147,9 @@ function database(previous: boolean, upgrade: boolean, seed: number) {
 for (const upgrade of [false, true]) {
   test(`indexed retention matches all original rows after each pass, upgrade=${upgrade}`, () => {
     for (let seed = 1; seed <= 32; seed++) {
-      const paid = seed % 2 === 0;
       const before = database(true, upgrade, seed);
       const after = database(false, upgrade, seed);
       try {
-        bindTurnPayerEnv(() => paid ? { CHICKPEA_NATIVE_ENGINES: '[]', ENGINE: { get() {}, idFromName() {} } } : undefined);
         const check = (phase: string) => assert.deepEqual(rows(after), rows(before), `${phase}, seed ${seed}`);
         check('before install');
         const stores = install(after);
@@ -172,11 +160,10 @@ for (const upgrade of [false, true]) {
         before.run('DELETE FROM agent_snapshots WHERE last_activity_at IS NULL OR last_activity_at < ?', inactive);
         stores.snapshots.listLiveRootsByAgent('a');
         check('snapshots');
-        originalTurns(before, paid);
+        originalTurns(before);
         stores.turns.getAgentBinding(key);
         check('turns');
       } finally {
-        bindTurnPayerEnv(() => undefined);
         before.close();
         after.close();
       }
@@ -189,7 +176,6 @@ test('every retention write seeks its candidates, including all three claim form
   try {
     const trace = recordingDb(db);
     const stores = install(trace.db);
-    bindTurnPayerEnv(() => ({ CHICKPEA_NATIVE_ENGINES: '[]', ENGINE: { get() {}, idFromName() {} } }));
     trace.statements.length = 0;
     stores.claims.claim('new');
     stores.snapshots.listLiveRootsByAgent('a');
@@ -202,7 +188,7 @@ test('every retention write seeks its candidates, including all three claim form
       slack_agent_bindings: ['slack_bindings_age_idx'],
       slack_turn_inputs: ['slack_inputs_age_idx'],
       recovery: ['turn_jobs_age_idx'],
-      turn_jobs: ['turn_jobs_age_idx', 'turn_jobs_actor_context_idx', 'turn_jobs_thread_key_idx'],
+      turn_jobs: ['turn_jobs_age_idx', 'turn_jobs_actor_context_idx'],
       app_settings: ['sqlite_autoindex_app_settings_1', 'turn_jobs_age_idx', 'turn_jobs_actor_context_idx'],
     };
     for (const { sql, params } of trace.statements) {
@@ -215,7 +201,6 @@ test('every retention write seeks its candidates, including all three claim form
     }
     assert.deepEqual(indexes, {});
   } finally {
-    bindTurnPayerEnv(() => undefined);
     db.close();
   }
 });

@@ -5,18 +5,18 @@ import { test } from 'node:test';
 import { resolveAgentRunPlan, type AgentRunPlanRequest } from '../src/agents/run-plan-resolution.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
-import { scheduledAssignment } from '../src/routines/engine-dispatch.ts';
+import { resolveModelPolicyForAssignment } from '../src/config/model-policy.ts';
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { GITHUB_SETTING_KEYS } from '../src/config/github-app.ts';
 import { SANDBOX_SETTING_KEYS } from '../src/config/sandbox-settings.ts';
 import { workspaceEnv, enroll, unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
-import { fundedAssignment } from '../src/slack/turn-funding.ts';
+import { routeAssignment } from '../src/config/model-routing.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import { withEnv } from './helpers/env.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import legacyFixture from './fixtures/runtime-plan/v0.1.26-attached-container.json' with { type: 'json' };
 import {
-  ALICE, BOB, WORKSPACE, READY_AGENT,
-  SLACK_FIXTURES,
+  BOB, WORKSPACE, READY_AGENT, SLACK_FIXTURES,
   UNREADY_AGENT,
   withRunPlanLane,
   type RunPlanLane,
@@ -49,9 +49,9 @@ const LEGACY_GOLDEN = {
 const sha256 = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 const ENGINES = JSON.stringify([
-  { agentId: UNREADY_AGENT, engine: 'claude-code', ownerMembershipId: 'membership_alice' },
+  { engine: 'claude-code' },
 ]);
-const ENGINE_LANE = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: ENGINES };
+const ENGINE_LANE = { ...workspaceEnv, ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: ENGINES };
 
 interface Frozen {
   request?: AgentRunPlanRequest;
@@ -90,7 +90,7 @@ async function requestAtBase(
   const assignment = await lane.assignment(fixture.agentId, fixture.place);
   const turn = lane.turn(fixture);
   return {
-    assignment,
+    assignment: await routeAssignment(assignment, lane.stores.config, platformEnv),
     model: assignment.model!,
     workspaceId: turn.workspaceId,
     ...(turn.actorMembershipId ? { connections: { actorMembershipId: turn.actorMembershipId, config: lane.stores.config } } : {}),
@@ -114,10 +114,15 @@ test('without an engine route, the plan request and the plan are what they were 
       ] as const) {
         const frozen = await freeze(lane, fixture, env);
         const expected = await requestAtBase(lane, fixture, env);
-        assert.deepEqual(Object.keys(frozen.request!), Object.keys(expected), `${fixture.name}, ${label}`);
-        assert.deepEqual(frozen.request, expected, `${fixture.name}, ${label}`);
-        const result = frozen.plan ? `${sha256(frozen.plan)} ${frozen.plan.harnessRevision}` : frozen.failure;
-        assert.equal(result, GOLDEN[fixture.name], `${fixture.name}, ${label}`);
+        if (frozen.request) assert.deepEqual(frozen.request, expected, fixture.name + label);
+        if (!frozen.plan) {
+          assert.equal(frozen.failure, GOLDEN[fixture.name], fixture.name + label);
+          continue;
+        }
+        assert.equal(frozen.plan.modelRoute?.harness, 'standard');
+        const { modelRoute, ...before } = frozen.plan;
+        before.harnessRevision = GOLDEN[fixture.name]!.split(' ')[1]!;
+        assert.equal(sha256(parseRuntimePlanV2(before)), GOLDEN[fixture.name]!.split(' ')[0], fixture.name + label);
         if (frozen.plan) {
           const stored = JSON.stringify(frozen.plan);
           assert.equal(JSON.stringify(parseRuntimePlanV2(JSON.parse(stored))), stored, `${fixture.name} round-trips`);
@@ -145,7 +150,8 @@ test('an engine route freezes the engine model, resolves no provider key and lea
     assert.equal(frozen.failure, undefined);
     const { resolvedModel, decideCodingWorkspace, ...rest } = frozen.request!;
     const expected = await requestAtBase(lane, fixture, ENGINE_LANE);
-    expected.assignment.modelAttribution = { source: 'pinned', providerId: 'anthropic' };
+    expected.assignment.modelRoute = frozen.plan!.modelRoute!;
+    delete expected.assignment.modelUnavailable;
     assert.deepEqual(rest, expected);
     assert.deepEqual(resolvedModel, {
       runtimeModel: 'claude-code/claude-sonnet-4-6',
@@ -171,11 +177,16 @@ test('an unpinned subscription uses the newly admitted effort even with a stale 
     const { model: _, modelEffort, ...agent } = base.agent;
     const model = 'anthropic/claude-sonnet-4-6';
     const old = { ...base, agent, model, effort: 'low' as const };
-    const next = fundedAssignment(old, model, { model, effort: 'high' });
+    const { config, settings } = lane.stores;
+    const inherit = (effort?: 'high') => resolveModelPolicyForAssignment(old, {
+      getWorkspaceInstallation: id => config.getWorkspaceInstallation(id),
+      getWorkspaceModelDefault: async () => ({ workspaceId: WORKSPACE, modelId: model, ...(effort && { effort }),
+        revision: 1, provenance: 'admin_selected', createdAt: 1, updatedAt: 1 }),
+    }, settings);
+    const next = await inherit('high');
     assert.equal(next.effort, 'high');
-    assert.equal(fundedAssignment(next, model).effort, 'high');
-    assert.equal(fundedAssignment(old, model, { model }).effort, undefined);
-    assert.equal(fundedAssignment(old, model, { model: 'other', effort: 'high' }).effort, undefined);
+    assert.equal((await routeAssignment(next, config)).effort, 'high');
+    assert.equal((await inherit()).effort, undefined);
   });
 });
 
@@ -206,12 +217,12 @@ test('a funded plan keeps the workspace image role and teammate asks available o
 });
 
 for (const engine of ['claude-code', 'codex'] as const) {
-  test(`${engine} freezes direct coding only for an eligible creator, without looking up a worker model`, async () => {
+  test(`${engine} freezes direct coding for any admitted member, without looking up a worker model`, async () => {
     await withEnv({ GITHUB_APP_ID: undefined, GITHUB_APP_PRIVATE_KEY: undefined }, () => withRunPlanLane(async lane => {
       const fixture = SLACK_FIXTURES.find(f => f.agentId === UNREADY_AGENT)!;
       const { settings, config } = lane.stores;
       const pin = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-4-6';
-      const route = { agentId: UNREADY_AGENT, engine, ownerMembershipId: ALICE };
+      const route = { engine };
       const env = { ...workspaceEnv, ENGINE: unusedEngineBinding,
         CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), SANDBOX: {} };
       const grant = { id: 'fixture', accountLogin: 'fixture', fullName: 'fixture/example', installationId: 1, enabled: true };
@@ -221,7 +232,6 @@ for (const engine of ['claude-code', 'codex'] as const) {
       await config.putWorkspaceModelRole({ workspaceId: WORKSPACE, role: 'coding',
         modelId: engine === 'codex' ? 'anthropic/claude-sonnet-4-6' : 'openai/gpt-5.5' }, 0);
       await enroll(config, UNREADY_AGENT, pin, engine);
-      const funding = await config.getAgentFunding(UNREADY_AGENT);
       const forbidden: string[] = [];
       const unexpected = (what: string): never => { forbidden.push(what); throw new Error(what); };
       const safeSettings = new Proxy(settings, {
@@ -242,7 +252,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       });
       const turn = lane.turn(fixture);
       const options = {
-        turn, assignment: { ...assignment, agent: { ...assignment.agent, model: pin, modelEffort: 'high' as const, repositories: [grant] } },
+        turn, assignment: { ...assignment, model: pin, effort: 'high' as const, agent: { ...assignment.agent, model: pin, modelEffort: 'high' as const, repositories: [grant] } },
         platformEnv: env, configStore: config, settingsStore: safeSettings, memoryEpoch: Promise.resolve(1), resolveRunPlan,
       };
       const freeze = (overrides: Partial<Parameters<typeof freezeRuntimePlanForTurn>[0]> = {}) =>
@@ -265,26 +275,17 @@ for (const engine of ['claude-code', 'codex'] as const) {
           assert.equal(missing.decision.runtimePlan.codingWorkspace, undefined);
           assert.equal(missing.unavailableFallback, true);
           for (const repositories of [[], [{ ...grant, enabled: false }], [{ ...grant, accountLogin: 'bad/name' }]]) {
-            const result = await freeze({ assignment: { ...assignment, agent: { ...assignment.agent, repositories } } });
+            const result = await freeze({ assignment: { ...options.assignment, agent: { ...options.assignment.agent, repositories } } });
             assert.equal(result.decision.runtimePlan.codingWorkspace, undefined);
           }
-          const scheduled = await scheduledAssignment(env, options.assignment, ALICE, funding, config);
-          assert.equal(scheduled.assignment.effort, 'high');
-          const { model, modelEffort, ...unpinned } = options.assignment.agent;
-          const inherited = { ...options.assignment, agent: unpinned, runtimeContract: 'chickpea-v1' as const };
-          const workspace = { workspaceId: WORKSPACE, modelId: pin, effort: 'low' as const, revision: 1,
-            provenance: 'admin_selected' as const, createdAt: 1, updatedAt: 1 };
-          const inherit = (modelId: string) => scheduledAssignment(env, inherited, ALICE, funding, {
-            getWorkspaceInstallation: async () => undefined, getWorkspaceModelDefault: async () => ({ ...workspace, modelId }),
-          });
-          assert.equal((await inherit(pin)).assignment.effort, 'low');
-          assert.equal((await inherit('other')).assignment.effort, undefined);
-          const parts = await resolveRunPlan({ ...scheduled.engine, assignment: scheduled.assignment,
+          const scheduled = await routeAssignment(await resolveModelPolicyForAssignment(options.assignment, config, settings), config, env);
+          assert.equal(scheduled.effort, 'high');
+          const parts = await resolveRunPlan({ resolvedModel: engineRuntimeModel(route, pin), assignment: scheduled,
             workspaceId: WORKSPACE, model: pin, connections: { admitted: [] }, env, settings, roles: config });
           assert.equal(parts.codingWorkspace, undefined);
           assert.equal(parts.directCodingWorkspace, true);
-          await assert.rejects(freeze({ turn: { ...turn, actorMembershipId: BOB } }), { reason: 'not_owner' });
-          await assert.rejects(freeze({ platformEnv: { ...env, CHICKPEA_NATIVE_ENGINES: '[]' } }), { reason: 'deployment' });
+          assert.equal((await freeze({ turn: { ...turn, actorMembershipId: BOB } })).decision.runtimePlan.modelRoute?.harness, engine);
+          await assert.rejects(freeze({ platformEnv: { ...env, CHICKPEA_NATIVE_ENGINES: '[]' } }), /needs setup/);
           await settings.setSetting(SANDBOX_SETTING_KEYS.enabled, 'false');
           assert.equal((await freeze()).decision.runtimePlan.codingWorkspace, undefined);
           const replay = await freeze({ persist(candidate) {

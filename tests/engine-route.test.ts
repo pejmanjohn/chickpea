@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { activateModelCatalog, resetModelCatalogActivationForTests } from '../src/model-catalog/catalog.ts';
-import { turnPayer } from '../src/slack/turn-payer.ts';
 import { engineRouteFor, engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { engineSandboxId, parseEngineRoutes, type EngineRoute } from '../src/sandbox/native/engine-config.ts';
 import { compileRuntimePlanV2, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
@@ -18,7 +17,7 @@ const OWNER = 'membership_owner';
 const MODEL = 'anthropic/claude-sonnet-4-6';
 const funding = { kind: 'engine', comparison: '', ownerMembershipId: OWNER, engine: 'claude-code',
   modelPin: MODEL, agentRevision: 1, createdAt: 1, updatedAt: 1 } as const;
-const ROUTE: EngineRoute = { agentId: AGENT, engine: 'claude-code', ownerMembershipId: OWNER };
+const ROUTE: EngineRoute = { engine: 'claude-code' };
 
 function laneEnv(overrides: Record<string, unknown> = {}): PlatformEnv {
   return {
@@ -54,10 +53,10 @@ test('an engine that cannot run logs one content-free line per isolate, and a wo
 });
 
 // Defect caught: a typo or a hand-edited variable naming a wrong shape, an
-// unknown engine, or one Agent twice, and an engine being chosen anyway.
-test('the variable parses only as an array of exact routes, each Agent once', () => {
+// unknown engine, or one harness twice, and an engine being chosen anyway.
+test('the variable parses only as an array of exact routes, each harness once', () => {
   assert.deepEqual(parseEngineRoutes(JSON.stringify([ROUTE])), [ROUTE]);
-  const other = { agentId: 'agent_other', engine: 'claude-code', ownerMembershipId: 'membership_other' };
+  const other = { engine: 'codex' };
   assert.deepEqual(parseEngineRoutes(JSON.stringify([ROUTE, other])), [ROUTE, other]);
   for (const invalid of [
     '', 'not json', '{', 'null', '{}', JSON.stringify(ROUTE),
@@ -67,7 +66,7 @@ test('the variable parses only as an array of exact routes, each Agent once', ()
     JSON.stringify([{ agentId: AGENT, engine: 'claude-code' }]),
     JSON.stringify([{ ...ROUTE, engine: 'unknown' }]),
     JSON.stringify([{ ...ROUTE, extra: true }]),
-    // Two entries for one Agent refuse the whole variable, even when they agree.
+    // Two entries for one harness refuse the whole variable, even when they agree.
     JSON.stringify([ROUTE, { ...ROUTE, ownerMembershipId: 'membership_other' }]),
     JSON.stringify([ROUTE, ROUTE]),
   ]) {
@@ -79,13 +78,11 @@ test('the variable parses only as an array of exact routes, each Agent once', ()
 
 // Defect caught: an engine route on Node, on a deployment serving many
 // installations, without the engine binding, for an Agent the variable
-// does not name, or for a model only Pi can run.
 test('a route needs every precondition; any one missing gives none', async () => {
-  assert.equal(turnPayer(laneEnv(), AGENT, funding)?.route, undefined);
   assert.equal(engineRouteFor(laneEnv(), AGENT, MODEL), undefined, 'not the Cloudflare target');
   await withCloudflareUserAgent(async () => {
     assert.deepEqual(engineRouteFor(laneEnv(), AGENT, MODEL), ROUTE);
-    assert.equal(turnPayer(laneEnv(), AGENT, funding)?.route?.ownerMembershipId, OWNER);
+    assert.deepEqual(engineRouteFor(laneEnv(), 'agent_other', MODEL), ROUTE);
     const missing: Array<[string, PlatformEnv | undefined, string, string]> = [
       ['no env', undefined, AGENT, MODEL],
       ['no variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: undefined }), AGENT, MODEL],
@@ -96,14 +93,12 @@ test('a route needs every precondition; any one missing gives none', async () =>
       ['no engine binding', laneEnv({ ENGINE: undefined }), AGENT, MODEL],
       ['serving many installations', laneEnv({ CHICKPEA_TENANCY: 'installation' }), AGENT, MODEL],
       ['malformed tenancy', laneEnv({ CHICKPEA_TENANCY: 'many' }), AGENT, MODEL],
-      ['another Agent', laneEnv(), 'agent_other', MODEL],
       ['an OpenAI model', laneEnv(), AGENT, 'openai/gpt-5.4'],
       ['a provider named like Anthropic', laneEnv(), AGENT, 'anthropic-compatible/claude'],
       ['an Anthropic prefix with no model id', laneEnv(), AGENT, 'anthropic/'],
     ];
     for (const [label, env, agentId, model] of missing) {
       assert.equal(engineRouteFor(env, agentId, model), undefined, label);
-      assert.equal(turnPayer(env, agentId, { ...funding, modelPin: model })?.route, undefined, label);
     }
   });
 });
@@ -148,7 +143,7 @@ test('a native plan round-trips byte for byte', () => {
 
 // Defect caught: a plan that names the engine route but runs another model,
 // another engine, or carries fields this release does not know.
-test('Codex freezes the selected subscription model and keeps the creator and deployment checks', async () => {
+test('Codex freezes the selected subscription model and keeps the catalog and deployment checks', async () => {
   const route = { ...ROUTE, engine: 'codex' as const };
   const choice = { ...funding, engine: route.engine, modelPin: 'openai/gpt-6.1-terra' };
   const runtime = engineRuntimeModel(route, choice.modelPin);
@@ -159,16 +154,11 @@ test('Codex freezes the selected subscription model and keeps the creator and de
     assert.throws(() => plan(other, engineRuntimeModel(route, other)), /Engine model route does not match/);
   }
   await withCloudflareUserAgent(async () => {
-    const env = laneEnv({ CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
     for (const slug of ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna',
       'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
       const modelPin = 'openai/' + slug;
-      assert.deepEqual(turnPayer(env, AGENT, { ...choice, modelPin })?.route, route);
       assert.equal(plan(modelPin, engineRuntimeModel(route, modelPin)).runtimeModel, 'codex/' + slug);
     }
-    assert.equal(turnPayer(env, AGENT, { ...choice, ownerMembershipId: 'different' })?.reason, 'allow_list');
-    assert.equal(turnPayer({ ...env, CHICKPEA_TENANCY: 'installation' }, AGENT, choice)?.reason, 'deployment');
-    assert.equal(turnPayer(env, AGENT, { ...choice, modelPin: 'openai/gpt-5.4' })?.reason, 'model');
   });
 });
 
@@ -182,9 +172,9 @@ test('Codex accepts newer CLI models only where the installation catalog offers 
     entries: models.map(canonical => ({ canonical, lanes: { subscription: 'openai-codex-responses-standard@1' } })),
   } });
   await withCloudflareUserAgent(async () => {
-    const payer = (modelPin: string) => turnPayer(env, AGENT, { ...funding, engine: route.engine, modelPin });
-    for (const model of models) assert.deepEqual(payer(model)?.route, route);
-    assert.equal(payer('openai/gpt-6.1-terra')?.reason, 'model');
+    const accepts = (model: string) => engineRouteFor(env, AGENT, model);
+    for (const model of models) assert.deepEqual(accepts(model), route);
+    assert.equal(accepts('openai/gpt-6.1-terra'), undefined);
   });
 });
 

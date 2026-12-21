@@ -32,6 +32,7 @@ const commands = ['deploy', 'park', 'delete', 'remove-main-secret'];
 const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret [--secret NAME]
 Deploy with npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine
 Let running turns finish before deploying either Worker.
+Set CHICKPEA_NATIVE_ENGINES to the installed clients, for example [{"engine":"claude-code"},{"engine":"codex"}].
 Supply CHICKPEA_ENGINE_TRANSPORT_KEY in CHICKPEA_DEPLOY_SECRETS_FILE on both deployments.
 Teardown in order. Park, deploy main without CHICKPEA_DEPLOY_NATIVE_ENGINE or CHICKPEA_NATIVE_ENGINES,
 remove the transport secret from unbound main, then delete from this branch. Only then switch to a named branch at origin/main, restamp and restore the lane.

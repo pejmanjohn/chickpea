@@ -299,7 +299,8 @@ async function withHostedCodingCredential(
 }
 
 async function resolveCodingModelRoute(input: Parameters<typeof freezeCodingModelForTurn>[0]) {
-  return resolveCodingModelForPlan({
+  let modelUnavailable = false;
+  const coding = await resolveCodingModelForPlan({
     workspaceId: input.workspaceId,
     agent: { id: input.agent.id, kind: input.agent.kind },
     reader: {
@@ -309,6 +310,22 @@ async function resolveCodingModelRoute(input: Parameters<typeof freezeCodingMode
     },
     agentRoute: input.agentRoute,
     resolveRoute: async (canonicalModel) => {
+      // A role on a subscription cannot be delegated. Keep its identity so the
+      // worker refuses it, even if a key becomes available after this turn starts.
+      if (!deploymentServesManyInstallations(input.env)) {
+        const { workspaceVendor } = await import('../config/model-routing.ts');
+        const vendor = canonicalModel.split('/')[0]!;
+        if (workspaceVendor(vendor)) {
+          const view = await import('../config/state-backend.ts')
+            .then(({ getConfigStore }) => getConfigStore(input.env).getModelConnection(vendor, input.env))
+            .catch(() => undefined);
+          if (!view || view.method === 'subscription' || view.state === 'needs_reconnect' ||
+              view.state === 'unavailable' || (view.revision && !view.usable)) {
+            modelUnavailable = true;
+            return { runtimeModel: canonicalModel };
+          }
+        }
+      }
       const resolved = await (input.resolveModel ?? resolveRuntimeModel)(
         input.agent.id,
         canonicalModel,
@@ -325,4 +342,5 @@ async function resolveCodingModelRoute(input: Parameters<typeof freezeCodingMode
       };
     },
   });
+  return modelUnavailable ? { ...coding, modelUnavailable: true as const } : coding;
 }

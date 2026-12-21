@@ -604,7 +604,7 @@ async function prepareExecution(
     ? executionInitialData(input.run.flueAgentEnvelope)
     : undefined;
   const native = access.engine?.resolvedModel;
-  if (!frozenInitialData && !!input.admission.engine !== !!native) throw new Error('Engine funding unavailable.');
+  if (!frozenInitialData && input.admission.engine && !native) throw new Error('Engine funding unavailable.');
   const runtimeModel = frozenInitialData
     ? {
         model: frozenInitialData.runtimePlan.runtimeModel ?? frozenInitialData.runtimePlan.model,
@@ -628,6 +628,7 @@ async function prepareExecution(
     input.env,
     settingsStore,
     usageStore,
+    { selectedRef: access.config.modelRoute?.connection?.ref },
   ).catch(() => null);
   const dayPost = await (await import('./day-post.ts')).prepareRoutineDayPost({
     ...input,
@@ -821,6 +822,7 @@ function routineAssignment(
     model: access.config.model,
     ...(access.config.effort ? { effort: access.config.effort } : {}),
     modelAttribution: access.config.modelAttribution,
+    ...(access.config.modelRoute ? { modelRoute: access.config.modelRoute } : {}),
     ...(access.config.ownerIncarnation ? { ownerIncarnation: access.config.ownerIncarnation } : {}),
     ...(modelCredential ? { modelCredential } : {}),
   };

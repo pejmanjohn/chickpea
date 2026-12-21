@@ -11,7 +11,7 @@ import { readMonthlySandboxSessions } from '../src/sandbox/session-cap.ts';
 import { SANDBOX_SETTING_KEYS } from '../src/config/sandbox-settings.ts';
 import { PROVIDER_KEY_SETTING_KEYS } from '../src/config/provider-keys.ts';
 import { ChickpeaRoutineExecution } from '../src/agents/routine-execution.ts';
-import { engineRunPlanOptions } from '../src/agents/engine-route.ts';
+import { resolveModelRoute } from '../src/config/model-routing.ts';
 import { activateBundledModelCatalog, resetModelCatalogActivationForTests, resolveActiveCatalogRoute } from '../src/model-catalog/catalog.ts';
 import { loadModelCatalog } from '../src/model-catalog/refresh.ts';
 import { lookupAttemptModelAccess } from '../src/agents/model-access-lookup.ts';
@@ -56,8 +56,8 @@ const cases = [
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'long Claude', 'long Codex', 'deadline',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
   'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
-  'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor', 'edited at prepare',
-  'payer lost at prepare', 'payer lost at prepare Codex', 'member appeared before permit',
+  'no op erase', 'edited during close', 'subscription disconnected', 'old claimer', 'old executor', 'edited at prepare',
+  'subscription disconnected at prepare', 'subscription disconnected at prepare Codex', 'member appeared before permit',
 ] as const;
 
 for (const scenario of cases) {
@@ -125,7 +125,7 @@ for (const scenario of cases) {
         BROWSERBASE_API_KEY: 'bb_test_not_a_key', BROWSERBASE_PROJECT_ID: 'project_test', EXA_API_KEY: 'exa_test_not_a_key',
       } : {}),
       ...(workspaceEnv),
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, ownerMembershipId: payer, engine }]),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine }]),
       ENGINE: { idFromName: String, get: (name: string) => ({
         async engineLink(call: EngineLinkCall) {
           assert.ok(occurrenceId !== 'run_ordinary', 'ordinary reached engine');
@@ -161,8 +161,8 @@ for (const scenario of cases) {
           if (scenario === 'edited at prepare' && request.kind === 'engine_prepare') {
             change();
           }
-          if (scenario.startsWith('payer lost at prepare') && request.kind === 'engine_prepare') {
-            lane.db.run('UPDATE config_agent_funding SET owner_membership_id = ? WHERE agent_id = ?', lane.member.membership.id, AGENT);
+          if (scenario.startsWith('subscription disconnected at prepare') && request.kind === 'engine_prepare') {
+            await (await import('./helpers/funded-schedule.ts')).clearFunding(config, AGENT);
           }
           if (scenario === 'old state') return { ok: true, value: undefined };
           if (request.kind === 'engine_execution') return { ok: true, value: executionReply(state.routines, scenario === 'old lookup'
@@ -216,7 +216,8 @@ for (const scenario of cases) {
         await executeRoutineOccurrence({ env, store, occurrenceId: id, attempt: admission.attempt }, {
           resolveAccess: async (...args) => {
             const access = await resolveRoutineRuntimeAccess(...args);
-            return { ...access, config: { ...access.config, model: 'faux/ordinary' } };
+            const { modelRoute: _, ...config } = access.config;
+            return { ...access, config: { ...config, model: 'faux/ordinary' } };
           },
           resolveModel: async () => ({ model: 'faux/ordinary' }), resolveCredential: async () => null,
           handle: { id, async dispatch(req) {
@@ -244,8 +245,8 @@ for (const scenario of cases) {
     if (!scenario.startsWith('archived') || !scenario.endsWith('ordinary')) await enroll(config, AGENT, model, engine);
     if (hosted) {
       await loadModelCatalog(lane.stores.settings, env);
-      const chat = engineRunPlanOptions(env, AGENT, await config.getAgentFunding(AGENT), payer);
-      assert.equal(chat.resolvedModel?.runtimeModel, 'claude-code/claude-zeta-9');
+      const chat = await resolveModelRoute(model, config, env);
+      assert.equal(chat?.harness, 'claude-code');
       activateBundledModelCatalog();
     }
     if (scenario.startsWith('archived') || scenario === 'needs attention') {
@@ -299,8 +300,9 @@ for (const scenario of cases) {
     const { attempt } = await store.startAdmissionAttempt({
       occurrenceId, owner: 'heartbeat', invokeStartedAt: at, leaseUntil: at + 30_000,
     });
-    if (scenario === 'missing funding') lane.db.run('DELETE FROM config_agent_funding WHERE agent_id=?', AGENT);
-    if (scenario === 'old claimer') lane.db.run('UPDATE routine_runs SET engine_run_json=NULL WHERE id=?', occurrenceId);
+    if (scenario === 'subscription disconnected') await (await import('./helpers/funded-schedule.ts')).clearFunding(config, AGENT);
+    if (scenario === 'old claimer') lane.db.run('UPDATE routine_runs SET engine_run_json=? WHERE id=?', JSON.stringify({ v: 1, agentId: AGENT, runsAsMembershipId: payer }), occurrenceId);
+    if (scenario === 'old executor') lane.db.run('UPDATE routine_runs SET engine_run_json=? WHERE id=?', JSON.stringify({ v: 2, agentId: AGENT, runsAsMembershipId: payer }), occurrenceId);
     if (scenario === 'old executor') t.mock.method(store, 'listAdmissions', async (id: string) => {
       const reply = state.routines.execute({ kind: 'list_admissions', occurrenceId: id });
       assert.ok(reply.kind === 'admissions');
@@ -497,7 +499,7 @@ for (const scenario of cases) {
           lane.db.run('UPDATE config_agent_schedule_references SET runs_as_membership_id=? WHERE schedule_id=?',
             lane.member.membership.id, routineId);
           const next = (await store.getRoutine(routineId))!.nextRunAt!;
-          assert.deepEqual((await store.claimDueSchedules({ now: next, owner: 'heartbeat', limit: 25 })).runs, []);
+          assert.equal((await store.claimDueSchedules({ now: next, owner: 'heartbeat', limit: 25 })).runs.length, 1);
           assert.equal(seen.launches.length, 2);
           return;
         }
@@ -512,6 +514,12 @@ for (const scenario of cases) {
         return;
       }
       if (images && files) {
+        if (engine === 'codex') {
+          assert.equal(imageGrants, 0);
+          assert.deepEqual(files.uploads, []);
+          assert.ok(seen.spends > 0);
+          return;
+        }
         const picture = (index: number) => ({ type: 'image', mimeType: 'image/png', data: files.outputs[index]!.toString('base64') });
         assert.equal(run().status, 'succeeded', JSON.stringify(run().flueAgentSettlement));
         const { reads, instructions } = catalogs[0]!;
@@ -554,16 +562,16 @@ for (const scenario of cases) {
       }
       if (scenario === 'old claimer' || scenario === 'old executor') {
         assert.equal(seen.spends, 0);
-        assert.equal(run().status, scenario === 'old claimer' ? 'failed' : 'admitting');
-        assert.ok(!events.includes('engine_prepare') && !events.includes('dispatch'));
+        assert.equal(run().status, 'admitting');
+        assert.ok(!events.includes('dispatch'));
         return;
       }
-      if (scenario === 'missing funding') {
+      if (scenario === 'subscription disconnected') {
         assert.equal(run().status, 'failed');
         assert.ok(!events.includes('dispatch'));
         return;
       }
-      if (scenario === 'old Agent' || scenario === 'old state' || scenario.startsWith('payer lost at prepare')) {
+      if (scenario === 'old Agent' || scenario === 'old state' || scenario.startsWith('subscription disconnected at prepare')) {
         assert.ok(events.includes(scenario === 'old Agent' ? 'capability' : 'engine_prepare'));
         assert.ok(!events.includes('dispatch'));
         assert.equal(seen.spends, 0);

@@ -109,7 +109,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
     }
     switch (mode) {
       case 'slack-deadline':
-        return finish(params.input[0].text.match(/The shipping deadline is (\w+)\./)?.[1] ?? 'Unknown');
+        return finish((JSON.stringify(injected) + params.input[0].text).match(/The shipping deadline is (\w+)\./)?.[1] ?? 'Unknown');
       case 'slack-picture-script':
         calls = JSON.parse(readFileSync(log + '.script', 'utf8')).calls;
         return nextPictureCall();

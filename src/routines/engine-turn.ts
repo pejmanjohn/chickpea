@@ -11,7 +11,7 @@ import { SlackHarnessTurn } from '../agents/slack-harness.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
 import { assertInstallationOwnership } from '../config/installation-scope.ts';
 import { ModelAccessError } from '../config/model-access.ts';
-import { getConfigStore, type PlatformEnv } from '../config/state-backend.ts';
+import { type PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import { currentRequestEnvelopeText, isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import { currentWorkspaceRegistry } from '../sandbox/workspace-registry.ts';
@@ -86,7 +86,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   const request = currentRequestEnvelopeText(message.body);
   if (!request || message.kind !== 'signal' || message.type !== 'schedule') return refuse();
   const repair = fileCheckSignal(plan, message, request);
-  const access = engineAccess(env, plan, await getConfigStore(env).getAgentFunding(plan.agentId), submissionId);
+  const access = engineAccess(env, plan, submissionId);
   const reports = await prepareOccurrenceReports(stub, target);
   if (!reports) return refuse();
   const host = occurrenceHost(env, target, reports);

@@ -55,11 +55,6 @@ test('a Slack save after repeated funding changes only projects the near five-mi
     await clearFunding(config, agentId);
   }
   await enroll(config, agentId);
-  assert.equal((await save('first')).outcome, 'failed');
-  assert.deepEqual(await routines.listRoutines(), []);
-  await clearFunding(config, agentId);
-  assert.ok((await config.getAgent(agentId)).revision > 120);
-
   const statements = t.mock.method(storage.sql, 'exec');
   const nextRun = Cron.prototype.nextRun;
   let slots = 0;

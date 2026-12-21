@@ -84,8 +84,8 @@ export function localSlackStateStore(input: {
     recordFlueReceipt: async (id, receipt) => turnJobs.recordFlueReceipt(id, receipt),
     recordFlueSettlement: async (id, settlement) =>
       turnJobs.recordFlueSettlement(id, settlement),
-    matchFlueObservation: async (instanceId, submissionId, withFunding) =>
-      turnJobs.matchFlueObservation(instanceId, submissionId, withFunding),
+    matchFlueObservation: async (instanceId, submissionId ) =>
+      turnJobs.matchFlueObservation(instanceId, submissionId ),
     recordTurnAttempt: async (id, attempts) => turnJobs.recordAttempt(id, attempts),
     recordInteractionIntent: async (id, intent) => {
       turnJobs.recordInteractionIntent(id, intent);

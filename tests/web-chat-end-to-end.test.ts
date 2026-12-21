@@ -488,16 +488,14 @@ test('a Slack DM turn runs and answers in Slack as before, and touches no web co
 });
 
 
-test('a blocked owner subscription refuses a web approval before any browser reply or commit', async t => {
-  const info = t.mock.method(console, 'info');
+test('a subscription for another provider leaves web approvals on the ordinary path', async () => {
   await withLane(async lane => {
     const conversation = await opened(lane);
     await (await import('./fixtures/engine-binding.ts')).enroll(lane.stores.config, AGENT);
-    const send = await lane.request('owner', '/messages', { key: 'blocked-1', body: { conversation, text: 'approve' } });
-    assert.deepEqual(send, { status: 503, body: { error: 'unavailable' } });
-    assert.ok(!info.mock.calls.some(call => call.arguments[0] === '[chickpea] browser_action.reply'));
-    assert.deepEqual(lane.ran, []);
+    lane.models.push(() => 'No changes pending.');
+    const send = await lane.request('owner', '/messages', { key: 'shared-1', body: { conversation, text: 'approve' } });
+    assert.equal(send.status, 200);
     assert.deepEqual(slackWrites(lane), []);
-    assert.deepEqual(texts(await lane.settled('owner', conversation)), []);
+    assert.ok(texts(await lane.settled('owner', conversation)).includes('No changes pending.'));
   });
 });

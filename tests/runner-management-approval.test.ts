@@ -193,7 +193,7 @@ test('a thread runner approval turn applies the proposal in the state store over
     // management runtime. Before the fix this threw "Cloudflare Slack
     // approvals require the local management runtime".
     await withCloudflareTarget(() => runTurn(turn, assignment, {
-      TAG_STATE: { getByName: () => ({ configGetAgentFunding: async () => ({ ok: true, value: { kind: 'ordinary', comparison: '' } }) }) },
+      TAG_STATE: { getByName: () => ({  }) },
     }, {
       client,
       turnId: 'turn_RUNNER_APPROVAL',
@@ -265,7 +265,7 @@ test('an approval that changed connections queues the Agent\'s next turn before 
       },
     } as unknown as WebClient;
     await withCloudflareTarget(() => runTurn(structuredClone(turn), assignment, {
-      TAG_STATE: { getByName: () => ({ configGetAgentFunding: async () => ({ ok: true, value: { kind: 'ordinary', comparison: '' } }) }) },
+      TAG_STATE: { getByName: () => ({  }) },
     }, {
       client,
       turnId: 'turn_CONTINUE',

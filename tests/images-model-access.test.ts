@@ -1,3 +1,4 @@
+import { keyConnection } from './helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -82,6 +83,7 @@ function imagesResponse(status = 200, body: unknown = { data: [{ b64_json: PIXEL
 const generation = { prompt: 'a lighthouse at dusk', format: { format: 'png' as const }, deadlineMs: 5_000 };
 
 function useModelAccess(t: TestContext, apiKey: string) {
+  keyConnection(t);
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
   resetModelAccessForTests();
   resetPlatformFundingForTests();

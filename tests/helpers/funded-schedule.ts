@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict';
 import { RoutineService } from '../../src/routines/service.ts';
 import { enroll } from '../fixtures/engine-binding.ts';
 import { AGENT, CHANNEL, CREATOR, HOUR, START, WORKSPACE, recipeAgent, recipeKit } from './agent-recipe-setup.ts';
@@ -46,12 +45,14 @@ export async function scheduleKit() {
   };
 }
 
-export async function clearFunding(config: import('../../src/config/store.ts').ConfigStore, agentId: string) {
-  const agent = await config.getAgent(agentId);
-  const actorMembershipId = agent.creatorMembershipId!;
-  const result = await config.changeAgentFunding({
-    agentId, actorMembershipId, expectedRevision: agent.revision,
-    expectedComparison: (await config.getAgentFunding(agentId, actorMembershipId)).comparison, choice: { kind: 'ordinary' },
-  });
-  assert.equal(result.outcome, 'written');
+export async function clearFunding(config: import('../../src/config/store.ts').ConfigStore, _agentId: string) {
+  const db = (config as unknown as import('../../src/config/store.ts').ConfigStoreLogic).db;
+  const { removePart } = await import('../../src/config/workspace-connection-record.ts');
+  const { SettingsStoreLogic } = await import('../../src/config/settings-store.ts');
+  const store = { db, settings: new SettingsStoreLogic(db) } as import('../../src/config/workspace-connection-record.ts').ConnectionStore;
+  for (const vendor of ['openai', 'anthropic'] as const) {
+    removePart(store, vendor, 'access');
+    removePart(store, vendor, 'refresh');
+  }
+  db.run("DELETE FROM app_settings WHERE key LIKE 'provider.%.connection'");
 }

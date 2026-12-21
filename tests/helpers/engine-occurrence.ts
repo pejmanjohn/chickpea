@@ -1,3 +1,4 @@
+import { routeAssignment } from '../../src/config/model-routing.ts';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import { engineRuntimeModel } from '../../src/agents/engine-route.ts';
@@ -21,6 +22,7 @@ const failure: RoutineAgentSettlementV1 = {
 
 export async function fixture(t: TestContext, receipt = true, engine: 'claude-code' | 'codex' = 'claude-code') {
   const kit = await scheduleKit();
+  t.after((await import('../fixtures/engine-binding.ts')).fixtureKeyring());
   const { db, actor } = kit;
   t.after(() => db.close());
   const routine = await kit.add();
@@ -38,7 +40,7 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
   const model = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-4-6';
   config.createAgent({ id: agentId, name: 'Reader', instructions: 'Read.', enabled: true,
     creatorMembershipId: payer, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
-  const route = { agentId, ownerMembershipId: payer, engine };
+  const route = { engine };
   const env = { ...workspaceEnv, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
   useOfflineEngineLaneForTests(env);
   t.after(() => useOfflineEngineLaneForTests(undefined));
@@ -53,7 +55,7 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
     allowedCapabilities: [], enabled: true }, 'system');
   const agent = config.getAgent(agentId);
   Object.assign(assignment, { workspaceId: WORKSPACE, channelId: CHANNEL, agent, agentId, model });
-  const plan = compileRuntimePlanV2({ turn, assignment, instructions: agent.instructions, memoryEpoch: 1,
+  const plan = compileRuntimePlanV2({ turn, assignment: await routeAssignment(assignment, ports.config, env), instructions: agent.instructions, memoryEpoch: 1,
     ...engineRuntimeModel(route, model), effectiveConnections: await resolveEffectiveConnectionAccounts({
       config: ports.config, workspaceId: WORKSPACE, actorMembershipId: payer, agentId,
     }) });
@@ -63,7 +65,9 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
   const slack = engineAuthorityRequest({ instanceId: slackInstance, submissionId: 'submission', turnJobId: job.id }, plan, payer);
 
   // Simulate a future writer on the ordinary fixture without enabling funded admission.
-  const marker = { v: 1, agentId, runsAsMembershipId: payer, requesterMembershipId: payer };
+  db.run("UPDATE config_agent_schedule_references SET agent_id = ?, runs_as_membership_id = ?, authority_receipt_id = 'receipt' WHERE schedule_id = ?",
+    agentId, payer, routine.id);
+  const marker = { v: 2, agentId, runsAsMembershipId: payer, requesterMembershipId: payer };
   db.run('UPDATE routine_runs SET engine_run_json = ? WHERE id = ?', JSON.stringify(marker), run.id);
   const state = () => JSON.parse(String(db.get('SELECT engine_run_json FROM routine_runs WHERE id = ?', run.id)!.engine_run_json));
   const occurrenceId = run.id;
@@ -82,7 +86,7 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
         routineId: routine.id, occurrenceId, workspaceId: WORKSPACE, conversationId: CHANNEL, destinationKind: 'channel',
         ownerAgentId: agentId, ownerMembershipId: payer, threadTs: '', triggerSource: 'run_now', scheduledFor: String(START),
       } } },
-  });
+  }, true);
   assert.equal(prepare(), 'started');
   const attach = () => routines.recordAgentReceipt({ occurrenceId, attempt, at: START + 1,
     receipt: { submissionId, acceptedAt: new Date(START).toISOString() } });

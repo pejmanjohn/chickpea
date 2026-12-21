@@ -71,10 +71,13 @@ export async function resolveImageProvider(
   if (!profile) {
     return { ok: false, reason: 'unknown-model', detail: 'unknown_image_model' };
   }
+  if (profile.authMethod === 'subscription' && !openAiSubscriptionAvailable()) {
+    return { ok: false, reason: 'misconfigured', detail: 'unsupported_runtime' };
+  }
+  const { stateModelRoute } = await import('../config/model-routing.ts');
+  const route = await stateModelRoute(modelId, env);
+  if (route?.harness !== 'standard') return { ok: false, reason: 'misconfigured', detail: 'missing_api_key' };
   if (profile.authMethod === 'subscription') {
-    if (!openAiSubscriptionAvailable()) {
-      return { ok: false, reason: 'misconfigured', detail: 'unsupported_runtime' };
-    }
     if (!store) {
       return { ok: false, reason: 'misconfigured', detail: 'subscription_not_connected' };
     }

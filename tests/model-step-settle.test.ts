@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { useKeyConnection } from './helpers/key-connection.ts';
 
 import { createAssistantMessageEventStream, type AssistantMessage, type StreamOptions } from '@earendil-works/pi-ai';
 import type { FlueObservation } from '@flue/runtime';
@@ -25,6 +26,8 @@ import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/c
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { ModelStepMarks } from '../src/observability/runtime-latency.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
+
+useKeyConnection();
 
 const MODEL = 'claude-opus-5-5';
 const INSTALLATION = 'inst_model_step';

@@ -121,7 +121,6 @@ export class SlackScheduleCommandError extends Error {
 }
 
 interface SlackScheduleCommandDependencies {
-  availabilityChecked?: boolean;
   routines: RoutineStore;
   config: ConfigStore;
   identity: IdentityStore;
@@ -152,10 +151,6 @@ export async function executeSlackScheduleCommand(
   });
 
   try {
-    if (!dependencies.availabilityChecked && (command.kind !== 'control' || command.action === 'resume')) {
-      const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(dependencies.config, command);
-      if (refusal) throw new RoutineStateError('routine_action_unavailable', refusal);
-    }
     if (command.kind === 'save' && command.routineId &&
         (!Number.isSafeInteger(command.expectedVersion) || command.expectedVersion! < 1)) {
       throw new RoutineStateError('routine_version_required',
@@ -194,8 +189,7 @@ export async function executeSlackScheduleCommand(
           ...(dependencies.settings ? { settings: dependencies.settings } : {}),
         }));
       const authority = await resolveAuthority(routine, dependencies.env);
-      if (authority.engine && (!command.actorMembershipId || command.expectedVersion !== routine.version ||
-          command.actorMembershipId !== authority.reference.runsAsMembershipId)) {
+      if (authority.engine && (!command.actorMembershipId || command.expectedVersion !== routine.version)) {
         const { SCHEDULE_AGENT_NOT_AVAILABLE } = await import('../config/store.ts');
         throw new RoutineStateError('routine_action_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
       }

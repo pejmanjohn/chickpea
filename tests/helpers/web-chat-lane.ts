@@ -167,6 +167,10 @@ export async function withLane(run: (lane: Lane) => Promise<void>, timestamp?: (
     LOCAL_STUB_URL: `${listener.url}/v1`,
   };
   const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
+  const { workspaceEnv } = await import('../fixtures/workspace-subscription.ts');
+  (await import('node:fs')).writeFileSync(env.CHICKPEA_CREDENTIAL_KEYRING_PATH!, JSON.stringify({
+    version: 1, currentKeyId: 'fixture', keys: { fixture: workspaceEnv.CHICKPEA_CREDENTIAL_KEY_FIXTURE },
+  }), { mode: 0o600 });
   Object.assign(process.env, env);
   // The side calls a turn's admission makes (a typed approval's judge) reach the fake backend's model.
   setLocalStubPiProvider({ baseUrl: env.LOCAL_STUB_URL!, modelIds: ['web-chat-e2e'] });

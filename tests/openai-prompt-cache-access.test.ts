@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
+import { useKeyConnection } from './helpers/key-connection.ts';
 
 import { normalizeContext } from '@earendil-works/pi-ai';
 import type { Api, Context, Model, StreamOptions } from '@earendil-works/pi-ai';
@@ -29,6 +30,8 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { getBuiltinModel } from '../src/model-catalog/pi-builtin-models.ts';
 import { withEnv } from './helpers/env.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
+
+useKeyConnection();
 
 const NOW = Date.UTC(2026, 9, 7, 12);
 const LUNA_DEFAULT = readFileSync(new URL('./fixtures/usage/provider-modes/openai-gpt-5.6-luna-default.sse', import.meta.url), 'utf8');

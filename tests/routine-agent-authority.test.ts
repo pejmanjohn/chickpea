@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { scheduleKit } from './helpers/funded-schedule.ts';
 import { AGENT, ADMIN, CREATOR } from './helpers/agent-recipe-setup.ts';
 import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
@@ -927,7 +928,7 @@ for (const legacy of [false, true]) {
   });
 }
 
-test('assigning Runs as to the payer records the acting Admin and cannot reactivate a held schedule', async t => {
+test('assigning Runs as records the acting Admin without a subscription hold', async t => {
   t.after(routeForEnrollment(AGENT, CREATOR));
   const f = await scheduleKit();
   t.after(() => f.db.close());
@@ -936,28 +937,27 @@ test('assigning Runs as to the payer records the acting Admin and cannot reactiv
   const input = { scheduleId: routine.id, actorMembershipId: ADMIN, runsAsMembershipId: CREATOR,
     config: f.config, identity: f.dependencies.identity };
   const reference = await reassignRoutineAgentAuthority(input);
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.ok(savedSubscription(f.config));
   assert.equal(reference.runsAsMembershipId, CREATOR);
-  assert.equal(reference.state, 'paused');
-  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
+  assert.equal(reference.state, 'active');
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
 });
 
-test('restore cannot reactivate a funded reference and clearing still requires resume', async t => {
+test('restore reactivates a subscription schedule', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.add('routine_hold', ADMIN);
   await enroll(f.config, AGENT);
   const archived = await f.config.archiveAgent(AGENT, {}, 'system');
   await f.config.restoreAgent(AGENT, archived.revision, undefined, 'system');
-  assert.equal((await f.config.getAgentScheduleReference(routine.id))?.state, 'paused');
+  assert.equal((await f.config.getAgentScheduleReference(routine.id))?.state, 'active');
   await f.clear();
   const held = (await f.routines.getRoutine(routine.id))!;
-  assert.equal(held.state, 'paused');
-  assert.equal((await f.resume(held.version)).state, 'active');
+  assert.equal(held.state, 'active');
   assert.equal((await f.config.getAgentScheduleReference(routine.id))?.state, 'active');
 });
 
-test('connection repair leaves a funded schedule inactive until ordinary funding and resume', async t => {
+test('connection repair restores a subscription schedule', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.add('routine_hold', ADMIN);
@@ -967,11 +967,10 @@ test('connection repair leaves a funded schedule inactive until ordinary funding
   }, original.revision, 'system');
   await enroll(f.config, AGENT);
   const repaired = await f.config.putAgentScheduleReference(original, paused.revision, 'system');
-  assert.equal(repaired.state, 'paused');
+  assert.equal(repaired.state, 'active');
   await f.clear();
   const held = (await f.routines.getRoutine(routine.id))!;
-  assert.equal(held.state, 'paused');
-  assert.equal((await f.resume(held.version)).state, 'active');
+  assert.equal(held.state, 'active');
 });
 
 test('a takeover followed by disable and clearing funding runs at the next slot only after resume', async t => {
@@ -986,13 +985,13 @@ test('a takeover followed by disable and clearing funding runs at the next slot 
     scheduleId: routine.id, actorMembershipId: CREATOR, runsAsMembershipId: CREATOR,
     config: f.config, identity: f.dependencies.identity,
   });
-  assert.equal(reference.state, 'paused');
+  assert.equal(reference.state, 'active');
   const held = (await f.routines.getRoutine(routine.id))!;
   const disabled = await f.routines.control({
     ...f.actor, actorId: ADMIN, routineId: routine.id, action: 'disable', expectedVersion: held.version,
     idempotencyKey: 'disable:held',
   }, { kind: 'member', membershipId: ADMIN });
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.ok(savedSubscription(f.config));
   await f.clear();
   assert.equal((await f.routines.getRoutine(routine.id))?.state, 'disabled');
   const resumed = await f.resume(disabled.version);

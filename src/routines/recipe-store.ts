@@ -20,7 +20,6 @@
  * serves the same rows.
  */
 import { withoutPendingSchedules, type AgentPendingSetupSchedule } from '../config/agent-pending-setup.ts';
-import { UnboundScheduleError } from '../config/store.ts';
 import { readActivation, writeActivationStep } from '../config/agent-recipe-store.ts';
 import { hashRoutineValue, isOpaqueRoutineId, recipeRoutineActivationDigest, recipeRoutineId } from './ids.ts';
 import type {
@@ -81,7 +80,6 @@ function orRefused<T>(step: () => T): T | { outcome: 'refused'; reason: string }
   try {
     return step();
   } catch (error) {
-    if (error instanceof UnboundScheduleError) return { outcome: 'refused', reason: 'scheduling_unavailable' };
     if (error instanceof RoutineStateError) return { outcome: 'refused', reason: error.code };
     throw error;
   }
@@ -181,7 +179,6 @@ export function saveRecipeRoutineInactive(store: RecipeRoutineStore, input: Save
   return orRefused(() => store.db.transaction((): RecipeRoutineSave => {
     const start = fenced(store, input);
     if (!start) return { outcome: 'fenced' };
-    if (store.config.scheduleRoute(input.agentId, start.activation.actorMembershipId) === 'unavailable') refuse('scheduling_unavailable');
     // One schedule in one start is one routine at most, however often this runs.
     const present = store.getRoutine(start.routineId);
     if (present) return { outcome: 'present', routine: present };

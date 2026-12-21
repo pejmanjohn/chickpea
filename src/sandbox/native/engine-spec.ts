@@ -82,10 +82,9 @@ export function validPlaceholder(engine: EngineId, value: string) {
   return value.startsWith(prefix) && /^[a-f0-9]{32}$/.test(value.slice(prefix.length));
 }
 
-const text = v.pipe(v.string(), v.nonEmpty());
-const route = v.strictObject({ agentId: text, engine: engineId, ownerMembershipId: text });
+const route = v.strictObject({ engine: engineId });
 export type EngineRoute = Readonly<v.InferOutput<typeof route>>;
-const routes = v.pipe(v.array(route), v.check(list => new Set(list.map(r => r.agentId)).size === list.length));
+const routes = v.pipe(v.array(route), v.check(list => new Set(list.map(r => r.engine)).size === list.length));
 
 export function parseEngineRoutes(raw: unknown): readonly EngineRoute[] {
   try { return v.parse(routes, typeof raw === 'string' ? JSON.parse(raw) : raw); }

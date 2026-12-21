@@ -405,7 +405,7 @@ test('on Node a late member whose removal fails at the reply is removed by the s
   } finally { h.close(); }
 });
 
-test('Node refuses a queued foreign row when its Agent switches to an owner subscription', async () => {
+test('Node dispatches a queued teammate request after a workspace subscription switch', async () => {
   const { unusedEngineBinding, useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
   const h = relayHarness(statePath);
   const thread = slackThread('1800000800.000100');
@@ -418,11 +418,11 @@ test('Node refuses a queued foreign row when its Agent switches to an owner subs
       (await import('../src/config/state-backend.ts')).getConfigStore(), queued.assignment.agentId);
     useOfflineEngineLaneForTests({
       ENGINE: unusedEngineBinding,
-      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: queued.assignment.agentId, engine: 'claude-code', ownerMembershipId: 'owner' }]),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
     });
     await h.wake();
-    assert.deepEqual(h.runs, []);
-    assert.equal(await statusOf(h.state, queued.id), 'error');
+    assert.deepEqual(h.runs, [queued.id]);
+    assert.equal(await statusOf(h.state, queued.id), 'done');
     assert.deepEqual(h.reactions, []);
   } finally {
     useOfflineEngineLaneForTests(undefined);

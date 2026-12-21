@@ -1,5 +1,5 @@
 {
-  "scenario": "4d5c037bf66acaf57ab07e6df025c7325fc2036872a656b940b45fbd4e94ae39",
+  "scenario": "d478977cbea3b07e9e3bb3d39d3a3879a8da5ff06e4a8e9d2a8a6b5cd385e28c",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -16,10 +16,10 @@
       "config_agent_channel_grants": 1,
       "config_agent_connection_bindings": 2,
       "config_agent_deletion_receipts": 1,
-      "config_agent_funding": 12,
+      "config_agent_funding": 13,
       "config_agent_model_roles": 1,
       "config_agent_recipe_creates": 1,
-      "config_agent_schedule_references": 5,
+      "config_agent_schedule_references": 6,
       "config_agent_thread_routes": 1,
       "config_agents": 7,
       "config_channels": 1,
@@ -33,7 +33,7 @@
     },
     "columns": {
       "config_agent_archive_snapshots.channel_grants_json": 1,
-      "config_agent_archive_snapshots.paused_schedule_ids_json": 3,
+      "config_agent_archive_snapshots.paused_schedule_ids_json": 4,
       "config_agent_connection_bindings.allowed_capabilities_json": 1,
       "config_agent_connection_bindings.resource_constraints_json": 3,
       "config_agent_connection_bindings.resource_labels_json": 1,
@@ -228,7 +228,7 @@
           "[\"\\\"agent_scenario_researcher\\\"\"]": {
             "id": "\"agent_scenario_researcher\"",
             "agent_kind": "\"user\"",
-            "revision": "4",
+            "revision": "3",
             "credential_incarnation": "\"agent_<generated>\"",
             "name": "\"Scenario Researcher\"",
             "description": "\"Collects synthetic research notes.\"",
@@ -1225,9 +1225,9 @@
             "engine_id": "\"claude-code\"",
             "model_pin": "\"anthropic/claude-sonnet-4-5\"",
             "owner_membership_id": "\"membership_scenario_owner\"",
-            "agent_revision": "4",
-            "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "agent_revision": "3",
+            "created_at": "1",
+            "updated_at": "1"
           }
         }
       },

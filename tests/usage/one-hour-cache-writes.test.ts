@@ -1,3 +1,4 @@
+import { keyConnection } from '../helpers/key-connection.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -144,6 +145,7 @@ test('the interaction classifier reports one-hour cache writes, so its estimate 
       usage.close();
       resetModelAccessForTests();
     });
+    keyConnection(t, () => settings);
     configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
     await rotateInstallationModelCredential(
       'anthropic',

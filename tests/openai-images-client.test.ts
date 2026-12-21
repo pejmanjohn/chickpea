@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { useKeyConnection } from './helpers/key-connection.ts';
 
 import type { SettingsStore } from '../src/config/settings-store.ts';
 import { findImageModel, type ImageModelProfile } from '../src/model-catalog/image-profiles.ts';
@@ -17,8 +18,10 @@ import {
   type ModelAccessGrant,
 } from '../src/config/model-access.ts';
 
+useKeyConnection();
+
 const TEST_GRANT: ModelAccessGrant = {
-  installationId: 'chickpea', providerId: 'openai', credentialRefId: 'cred_images_test', credentialVersion: 1,
+  installationId: 'chickpea', providerId: 'openai', credentialRefId: 'cred_openai', credentialVersion: 1,
   runId: 'image-generation', fundingSource: 'customer',
 };
 

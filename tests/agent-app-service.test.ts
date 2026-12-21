@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
@@ -788,6 +789,6 @@ test('starting an app uses the pressing Owner as editor before the system reconc
     await f.config.updateAgent('agent_support', { creatorMembershipId: creatorMembershipId ?? OWNER }, undefined, 'system');
     await (await import('./fixtures/engine-binding.ts')).enroll(f.config, 'agent_support');
     assert.equal((await f.service.start('agent_support', OWNER)).kind, 'started');
-    assert.equal((await f.config.getAgentFunding('agent_support')).kind, 'engine');
+    assert.ok(savedSubscription(f.config));
   }
 });

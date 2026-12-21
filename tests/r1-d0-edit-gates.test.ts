@@ -1,4 +1,4 @@
-import { clearFunding } from './helpers/funded-schedule.ts';
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -30,7 +30,7 @@ for (const editor of editors) {
     await config.updateAgent(AGENT, { instructions: 'Edited' }, undefined, { kind: 'member', membershipId: ADMIN });
     const check = async <T>(name: string, write: () => Promise<T>) => {
       const result = await write();
-      assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine', name);
+      assert.ok(savedSubscription(config), name);
       return result;
     };
     const scope = { agentId: AGENT, workspaceId: WORKSPACE, channelId: CHANNEL, createdByMembershipId: CREATOR };
@@ -53,11 +53,7 @@ for (const editor of editors) {
       ...scope, scheduleId: 'routine_orders', runsAsMembershipId: CREATOR, authorityReceiptId: 'schedule_authority_orders',
       requiredConnectionAccountIds: [], state: 'active' as const,
     };
-    await assert.rejects(config.putAgentScheduleReference(proposed, 0, editor), /not available/);
-    assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
-    await clearFunding(config, AGENT);
     const schedule = await config.putAgentScheduleReference(proposed, 0, editor);
-    await enroll(config, AGENT);
     await check('retire schedule', () => config.retireAgentScheduleReference(schedule.scheduleId, editor));
     const memory = new MemoryStoreLogic(db);
     await check('memory', async () => memory.putAgentMemory({ agentId: AGENT, body: 'Remember orders.', expectedRevision: 0 }, editor));
@@ -116,7 +112,7 @@ for (const editor of editors) {
   });
 }
 
-test('a schedule move preserves both choices even on refusal', async t => {
+test('a schedule can move between Agents sharing a workspace subscription', async t => {
   const { config, db } = recipeKit();
   t.after(() => db.close());
   await config.createAgent(recipeAgent());
@@ -131,13 +127,8 @@ test('a schedule move preserves both choices even on refusal', async t => {
   await enroll(config, other.id);
   const move = () => config.putAgentScheduleReference({ ...original, agentId: other.id, authorityReceiptId: 'schedule_authority_new' },
     original.revision, { kind: 'member', membershipId: ADMIN });
-  await assert.rejects(move(), /not available/);
-  for (const id of [AGENT, other.id]) assert.equal((await config.getAgentFunding(id)).kind, 'engine');
-  assert.deepEqual(await config.getAgentScheduleReference(original.scheduleId), original);
-  await clearFunding(config, other.id);
   assert.equal((await move()).agentId, other.id);
-  assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
-  assert.equal((await config.getAgentFunding(other.id)).kind, 'ordinary');
+  assert.ok(savedSubscription(config));
 });
 
 test('neither a failed grant nor a successful one writes to funding', async t => {
@@ -148,23 +139,15 @@ test('neither a failed grant nor a successful one writes to funding', async t =>
   const grant = { workspaceId: WORKSPACE, channelId: CHANNEL, agentId: AGENT, status: 'active' as const, createdByMembershipId: ADMIN };
   const editor = { kind: 'member' as const, membershipId: ADMIN };
   await assert.rejects(config.putAgentChannelGrant(grant, 1, editor), /revision/);
-  assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
-  db.exec("CREATE TRIGGER guard_funding BEFORE UPDATE ON config_agent_funding BEGIN SELECT RAISE(ABORT, 'unexpected funding write'); END;");
+  assert.ok(savedSubscription(config));
   await config.putAgentChannelGrant(grant, 0, editor);
   assert.equal((await config.listAgentChannelGrants()).length, 1);
-  assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.ok(savedSubscription(config));
 });
 
 const source = (file: string) => readFileSync(new URL('../src/' + file + '.ts', import.meta.url), 'utf8');
 
-test('only creator reads load the comparison module, and old credential saves have an unverified editor', () => {
+test('old credential saves have an unverified editor', () => {
   const worker = source('cloudflare');
-  const read = worker.split('async configGetAgentFunding(')[1]!.split('\n  }')[0]!;
-  assert.match(read, /creator === undefined\) return .*replyFunding.*\n.*import\('\.\/config\/agent-funding.ts'\)/);
   assert.match(worker, /markApiCredentialReady\(target, editor \?\? 'unverified'\)/);
-});
-
-test('candidate promotion tests the refreshed payer before restoring credential attribution', () => {
-  const admission = source('channels/slack-admission');
-  assert.match(admission, /payer = turnPayer\([^;]+;\s+assignment = funding.kind === 'engine' [^:]+: payer \? assignment : await withAdmittedModelCredential/);
 });

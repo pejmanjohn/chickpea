@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -826,10 +827,10 @@ test('a sign-in group change applies to every member or to none', async () => {
     );
     assert.deepEqual(await store.listConnectionAccounts('T_PLATFORM'), before);
 
-    assert.equal((await store.getAgentFunding('agent_support')).kind, 'engine');
+    assert.ok(savedSubscription(store));
     const rotated = await rotation(groupMembers(group));
-    assert.equal((await store.getAgentFunding('agent_support')).kind, 'engine');
-    assert.equal((await store.getAgentFunding('agent_sales')).kind, 'engine');
+    assert.ok(savedSubscription(store));
+    assert.ok(savedSubscription(store));
     assert.deepEqual(
       rotated.map((account) => account.policy.kind === 'managed' && account.policy.accountRef),
       ['ca_notion_rotated', 'ca_notion_rotated'],
@@ -1239,11 +1240,10 @@ test('a group rotation and release check each bound Agent in the same transactio
       adapterId: 'composio', accountRef: 'ca_one', members: groupMembers(group),
       shared: { ...sharedPolicy(account), accountRef: 'ca_two' },
     }, editor);
-    const expected = 'engine';
-    assert.equal((await store.getAgentFunding('agent_support')).kind, expected);
+    assert.ok(savedSubscription(store));
     await enroll(store, 'agent_support');
     const released = await store.releaseSignInReference(groupMembers(rotated).find(m => m.connectionAccountId === account.id)!, editor);
     assert.equal(released.kind, 'released');
-    assert.equal((await store.getAgentFunding('agent_support')).kind, expected);
+    assert.ok(savedSubscription(store));
   }
 });

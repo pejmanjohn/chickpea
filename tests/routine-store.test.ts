@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import { clearFunding, scheduleKit } from './helpers/funded-schedule.ts';
 import { AGENT, CREATOR, recipeAgent } from './helpers/agent-recipe-setup.ts';
 import { reassignDirectRoutineAgent } from '../src/routines/agent-authority.ts';
@@ -531,14 +532,8 @@ test('direct routines require the exact Agent reference and respect the editor o
     assert.equal(reference.destinationKind, 'direct_thread');
     assert.equal(reference.destinationBindingDigest, digest);
     const owner = 'agent_direct_owner';
-    const verify = async () => assert.equal((await config.getAgentFunding(owner)).kind, 'engine');
+    const verify = async () => assert.ok(savedSubscription(config));
     await enroll(config, owner);
-    await assert.rejects(store.activateDirectRoutine({
-      routineId: pending.id, expectedVersion: pending.version, expectedReferenceRevision: reference.revision,
-      destinationBindingDigest: digest,
-    }, editor), /not available/);
-    assert.equal((await config.getAgentFunding(owner)).kind, 'engine');
-    await clearFunding(config, owner);
     const active = await store.activateDirectRoutine({
       routineId: pending.id,
       expectedVersion: pending.version,
@@ -569,9 +564,6 @@ test('direct routines require the exact Agent reference and respect the editor o
     }, 0, 'system');
     await enroll(config, owner);
     const save = () => store.save({ ...actor, draft, idempotencyKey: 'routine:funding:save' }, editor);
-    await assert.rejects(save(), /not available/);
-    assert.equal((await config.getAgentFunding(owner)).kind, 'engine');
-    await clearFunding(config, owner);
     const saved = await save();
     await enroll(config, owner);
     const funded = (await store.getRoutine(saved.id))!;
@@ -2010,17 +2002,13 @@ test('a running occurrence\'s persisted dispatch is found by its agent instance,
   }
 });
 
-test('a legacy active schedule cannot insert a manual occurrence on engine or unavailable funding', async t => {
+test('a subscription schedule can queue an occurrence before it resolves the model', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   await f.legacyActive();
   await f.config.updateAgent(AGENT, {}, undefined, { kind: 'member', membershipId: 'other_member' });
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
-  for (const invalid of [false, true]) {
-    if (invalid) f.db.run("UPDATE config_agent_funding SET owner_membership_id = 'other_member'");
-    await assert.rejects(f.manual(), /not available/);
-    assert.deepEqual(await f.routines.listRuns(), []);
-  }
+  assert.ok(savedSubscription(f.config));
+  assert.equal((await f.manual()).status, 'queued');
 });
 
 test('a stored hold falls outside the released authority and due predicates', async t => {
@@ -2028,6 +2016,7 @@ test('a stored hold falls outside the released authority and due predicates', as
   t.after(() => f.db.close());
   const routine = await f.add('routine_hold', 'other');
   await enroll(f.config, AGENT);
+  f.db.run("UPDATE routines SET state = 'paused', paused_reason = 'schedule_unavailable' WHERE id = ?", routine.id);
   const row = f.db.get('SELECT state, paused_reason FROM routines WHERE id = ?', routine.id)!;
   // 803d7fb1 reads paused_reason as nullable text. Only this set resumes on reassignment.
   const repairs = new Set(['schedule_authority_missing', 'assignment_missing', 'creator_ineligible', 'credential_unavailable']);
@@ -2038,7 +2027,7 @@ test('a stored hold falls outside the released authority and due predicates', as
     AND next_run_at <= ? ORDER BY next_run_at, id LIMIT 25`, routine.nextRunAt!), []);
 });
 
-test('a legacy Channel save followed by a refused bind leaves no live work, even without compensation', async t => {
+test('a Channel save can bind a teammate under the workspace subscription', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   await enroll(f.config, AGENT);
@@ -2052,31 +2041,25 @@ test('a legacy Channel save followed by a refused bind leaves no live work, even
     createdByMembershipId: 'other', runsAsMembershipId: 'other', authorityReceiptId: 'receipt_old',
     requiredConnectionAccountIds: [], state: 'active',
   }, 0, 'unverified');
-  for (let retry = 0; retry < 2; retry++) await assert.rejects(bind, /not available/);
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
-  assert.equal(await f.config.getAgentScheduleReference(draft.routineId), undefined);
-  const held = (await f.routines.getRoutine(draft.routineId))!;
-  assert.equal(held.state, 'paused');
-  assert.equal(held.version, 2);
-  assert.equal((await f.routines.listAuditEvents({ eventType: 'routine.auto_paused' })).length, 1);
-  await assert.rejects(f.routines.control({
-    ...f.actor, routineId: draft.routineId, action: 'resume', expectedVersion: held.version, idempotencyKey: 'legacy:resume',
-  }, 'unverified'), /not available/);
-  assert.deepEqual((await f.routines.claimDueSchedules({ now: NEXT_RUN, owner: 'test', limit: 1 })).runs, []);
+  assert.equal((await bind()).state, 'active');
+  assert.ok(savedSubscription(f.config));
+  assert.equal((await f.routines.getRoutine(draft.routineId))!.state, 'active');
+  assert.equal((await f.routines.claimDueSchedules({ now: NEXT_RUN, owner: 'test', limit: 1 })).runs.length, 1);
+
 });
 
-test('an old editor cannot change a held task or suspend the payer before the bind', async t => {
+test('a task edit leaves the subscription in place', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.add();
   await enroll(f.config, AGENT);
   const before = (await f.routines.getRoutine(routine.id))!;
-  await assert.rejects(f.routines.save({
+  await f.routines.save({
     ...f.actor, draft: { ...createDraft(routine.id), action: 'edit', expectedVersion: before.version },
     idempotencyKey: 'routine:old:edit',
-  }, 'unverified'), /not available/);
-  assert.deepEqual(await f.routines.getRoutine(routine.id), before);
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  }, 'unverified');
+  assert.equal((await f.routines.getRoutine(routine.id))!.version, before.version + 1);
+  assert.ok(savedSubscription(f.config));
 });
 
 test('moving a running DM schedule cannot release the Agent it was dispatched on', async t => {
@@ -2113,8 +2096,8 @@ test('moving a running DM schedule cannot release the Agent it was dispatched on
     scheduleId: active.id, agentId: other.id, ownerMembershipId: CREATOR, config: f.config, identity: f.dependencies.identity,
   });
   assert.equal((await f.config.getAgentScheduleReference(active.id))?.agentId, other.id);
-  await assert.rejects(enroll(f.config, AGENT), /conflict/);
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'ordinary');
+  await enroll(f.config, AGENT);
+  assert.equal((await f.routines.getRun(run.id))?.resolvedAgentId, AGENT);
   assert.equal((await f.routines.getRun(run.id))?.status, 'running');
   await f.routines.transitionRun({ occurrenceId: run.id, from: ['running'], to: 'succeeded', at: run.queuedAt + 2 });
   await enroll(f.config, AGENT);

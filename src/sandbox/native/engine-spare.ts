@@ -350,6 +350,9 @@ export class SpareRouter {
     const bound = v.parse(binding, action.binding);
     const { ticket, ref, readyBy, expiresAt } = bound;
     const route = await this.read();
+    // Eligibility now names the installed client only. The forwarded subject must still be the prepared Agent.
+    if ((action.call.op === 'prepare' || action.call.op === 'claim') &&
+        action.call.turn.agentId !== action.prepare.turn.agentId) return false;
     if (action.call.op === 'claim' && (action.call.turn.connection !== action.prepare.turn.connection ||
         action.call.turn.installation !== action.prepare.turn.installation || ticket.provider !== specs[ticket.engine].provider)) return false;
     if (route?.kind === 'bound') {

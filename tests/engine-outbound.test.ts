@@ -130,7 +130,7 @@ function setup(t: TestContext, options: {
     },
   };
   const env = {
-    CHICKPEA_NATIVE_ENGINES: '[{"agentId":"agent_a","engine":"claude-code","ownerMembershipId":"member_owner"}]',
+    CHICKPEA_NATIVE_ENGINES: '[{"engine":"claude-code"}]',
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000), CHICKPEA_TENANCY: 'standalone',
     ENGINE: {
       idFromString: (id: string) => ({ id, toString: () => id }),

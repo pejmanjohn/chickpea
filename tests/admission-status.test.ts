@@ -470,7 +470,7 @@ test('begin validates reads only for one pending, unstopped runner job', async (
         let batches = 0;
         const probe = Object.assign(new Probe(), {
           env: {}, stores: h.stores, call: h.probe.call,
-          configReadTurnBatch: async () => { batches++; return [{ ok: true, value: { kind: 'ordinary' } }]; },
+          stateReadBatch: async () => { batches++; return [{ ok: true, value: { kind: 'ordinary' } }]; },
         });
         const { value } = await probe.threadRunnerTurn({ kind: 'begin', id: job.id, checkReads: mode !== 'unchecked' });
         assert.equal(!!value.readVersions?.length, mode === 'clean', mode);

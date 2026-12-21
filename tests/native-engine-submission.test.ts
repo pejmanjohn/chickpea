@@ -68,7 +68,7 @@ test('first native submission against independent Flue messages and the harness 
         const canonical = specs[engine].provider + modelId;
         const mixedUid = mixedUids.get(engine) ?? null;
         useOfflineEngineLaneForTests({
-          CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT.id, engine, ownerMembershipId: lane.actorMembershipId }]),
+          CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine }]),
           ENGINE: unusedEngineBinding,
         });
         await t.test(name, () => withEnv({ CHICKPEA_BOARD_ENABLED: mixed ? '1' : '0' }, async () => {
@@ -296,14 +296,14 @@ test('old staged dynamic reasons remain readable', () => {
   }
 });
 
-test('only the first static, standalone Slack message of the creator probes for a verified spare', async () => {
+test('only the first static, standalone Slack message of a member probes for a verified spare', async () => {
   const { chooseFirstStart } = await import('../src/agents/early-submission.ts');
-  const facts = { runner: true, person: true, attempt: 1, command: false, recovery: false, creator: true, stopped: () => false };
+  const facts = { runner: true, person: true, attempt: 1, command: false, recovery: false, stopped: () => false };
   const plan = { actorMembershipId: 'owner', conversation: { surface: 'channel_thread' } } as ReturnType<typeof compileRuntimePlanV2>;
   const skip = () => assert.fail('ineligible turn probed a spare');
   for (const [override, reason] of [
     [{ runner: false }, 'deployment'], [{ attempt: 2 }, 'recovery'], [{ recovery: true }, 'recovery'],
-    [{ command: true }, 'surface'], [{ person: false }, 'surface'], [{ creator: false }, 'owner'],
+    [{ command: true }, 'surface'], [{ person: false }, 'surface'],
     [{ stopped: () => true }, 'stopped'],
   ] as const) {
     assert.equal(await chooseFirstStart({ ...facts, ...override }, plan, 'static', true, true, skip, 'runner', skip), reason);

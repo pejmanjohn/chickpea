@@ -260,7 +260,7 @@ test('the exact approval words approve without a model call', async () => {
     const proposalId = await proposeArchive();
     const { judge, calls } = model('{"approval":"other"}');
     assert.deepEqual(await typed(turn('<@U123> Approve.'), judge), { kind: 'approve', proposalId });
-    const { approvalTurn } = await import('../src/slack/turn-funding.ts');
+    const { approvalTurn } = await import('../src/slack/turn-judges.ts');
     const address = { agentUserGroupId: 'SCREW' };
     const message = turn('<!subteam^SCREW|@crew>: approve');
     assert.deepEqual(await typed(approvalTurn(message, address), judge), { kind: 'approve', proposalId });
@@ -556,8 +556,8 @@ test('a message from before the turn that proposed a change set never answers it
 });
 
 test('the subscription judge recognizes the ordinary immediate replies without a workspace key', async () => {
-  const { admissionJudges, approvalTurn } = await import('../src/slack/turn-funding.ts');
-  const { approve, localOnly } = admissionJudges({ agentId: 'agent_desk', ownerMembershipId: 'owner' });
+  const { admissionJudges, approvalTurn } = await import('../src/slack/turn-judges.ts');
+  const { approve, localOnly } = admissionJudges(true);
   assert.equal(localOnly, true);
   const corpus = JSON.parse(readFileSync(new URL('../evals/slack-approval-intent/cases.json', import.meta.url), 'utf8'));
   const { f, turn } = await setup('typed-local');

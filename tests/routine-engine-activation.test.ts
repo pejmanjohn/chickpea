@@ -7,15 +7,19 @@ import { reassignRoutineAgentAuthority } from '../src/routines/agent-authority.t
 import { executeRecoveryRequest } from '../src/routines/recovery-store.ts';
 import { executeSlackScheduleCommand } from '../src/routines/slack-command.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
-import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
-import { ADMIN, AGENT, CREATOR, HOUR, START, recipeKit } from './helpers/agent-recipe-setup.ts';
+import { enroll, routeForEnrollment, savedSubscription, workspaceIdentity } from './fixtures/engine-binding.ts';
+import { ADMIN, AGENT, CREATOR, HOUR, START, WORKSPACE, recipeKit } from './helpers/agent-recipe-setup.ts';
 import { scheduleKit } from './helpers/funded-schedule.ts';
 
 async function setup(t: TestContext) {
+  t.after((await import('./fixtures/engine-binding.ts')).fixtureKeyring());
   t.mock.method(Date, 'now', () => START);
   t.after(routeForEnrollment(AGENT, CREATOR));
   const f = await scheduleKit();
   t.after(() => f.db.close());
+  await workspaceIdentity(f.config, WORKSPACE);
+  await f.config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', botUserId: 'UBOT', runtimeContract: 'chickpea-v1' });
+  await f.config.updateAgent(AGENT, { model: 'anthropic/claude-sonnet-4-6' }, undefined, 'system');
   await f.join();
   const routine = await f.add();
   const due = { now: routine.nextRunAt!, owner: 'timer', limit: 1 };
@@ -28,7 +32,7 @@ async function setup(t: TestContext) {
   return { ...f, routine, due, marker, run };
 }
 
-test('funding keeps the creator cadence and personal pause both ways, and holds only other members', async t => {
+test('switching the connection preserves cadence, earlier work and pauses for both members', async t => {
   const f = await setup(t);
   const other = await f.add('routine_other', ADMIN);
   const paused = await f.routines.control({ ...f.actor, routineId: (await f.add('routine_paused')).id,
@@ -37,40 +41,34 @@ test('funding keeps the creator cadence and personal pause both ways, and holds 
   const reservations = () => f.db.all('SELECT * FROM routine_schedule_reservations WHERE routine_id = ?', f.routine.id);
   const before = reservations();
   await enroll(f.config, AGENT);
-  assert.equal((await f.routines.getRun(previous.id))?.status, 'cancelled');
+  assert.equal((await f.routines.getRun(previous.id))?.status, 'queued');
   const unchanged = async () => {
     assert.deepEqual(await f.routines.getRoutine(f.routine.id), f.routine);
     assert.deepEqual(reservations(), before);
     assert.deepEqual(await f.routines.getRoutine(paused.id), paused);
-    assert.equal((await f.routines.getRoutine(other.id))?.pausedReason, 'schedule_unavailable');
+    assert.deepEqual(await f.routines.getRoutine(other.id), other);
   };
   await unchanged();
-  const resume = () => f.routines.control({ ...f.actor, routineId: other.id, action: 'resume',
-    expectedVersion: 2, idempotencyKey: 'resume:other' }, 'system');
-  await assert.rejects(resume, /not available/);
-  const manual = await f.run();
-  assert.ok(manual.effect === 'run_queued');
   await f.clear();
-  assert.equal((await f.routines.getRun(manual.runId))?.status, 'cancelled');
+  assert.equal((await f.routines.getRun(previous.id))?.status, 'queued');
   await unchanged();
+  await f.routines.transitionRun({ occurrenceId: previous.id, from: ['queued'], to: 'cancelled', at: START });
   const [ordinary] = (await f.routines.claimDueSchedules(f.due)).runs;
   assert.equal(ordinary?.routineId, f.routine.id);
   assert.equal(f.marker(ordinary.id), null);
-  assert.equal((await resume()).state, 'active');
 });
 
-test('only a current authenticated Run now from the payer queues or replays, including on a personal pause', async t => {
+test('Run now binds its requester and saved principal, even on a pause', async t => {
   const f = await setup(t);
   await enroll(f.config, AGENT);
   const paused = await f.routines.control({ ...f.actor, routineId: f.routine.id, expectedVersion: 1,
     action: 'pause', idempotencyKey: 'pause:own' }, 'system');
   const first = await f.run(CREATOR, paused.version);
   assert.ok(first.effect === 'run_queued');
-  assert.deepEqual(f.marker(first.runId), { v: 1, agentId: AGENT, runsAsMembershipId: CREATOR, requesterMembershipId: CREATOR });
+  assert.deepEqual(f.marker(first.runId), { v: 2, agentId: AGENT, runsAsMembershipId: CREATOR, requesterMembershipId: CREATOR });
   assert.deepEqual(await f.run(CREATOR, paused.version), first);
   await assert.rejects(f.run(ADMIN, paused.version), /not available/);
   await assert.rejects(f.run(CREATOR, 1));
-  await assert.rejects(f.manual(), /not available/);
   assert.equal((await f.routines.listRuns()).length, 1);
 });
 
@@ -84,14 +82,14 @@ test('legacy holds wait for explicit Resume and takeover uses the current Runs a
   await f.config.putAgentScheduleReference({ ...ref, boundRoutineVersion: edited.version }, ref.revision,
     { kind: 'member', membershipId: ADMIN });
   await assign(CREATOR);
-  f.routineLogic.holdSchedule(edited.id, START);
+  f.db.run("UPDATE routines SET state='paused', paused_reason='schedule_unavailable', next_run_at=NULL WHERE id=?", edited.id);
   await enroll(f.config, AGENT);
   const held = (await f.routines.getRoutine(edited.id))!;
   assert.equal(held.pausedReason, 'schedule_unavailable');
   const resumed = await f.resume(held.version);
   assert.equal(resumed.taskText, 'Revised task.');
   const [run] = (await f.routines.claimDueSchedules({ ...f.due, now: resumed.nextRunAt! })).runs;
-  assert.equal(f.marker(run!.id).runsAsMembershipId, CREATOR);
+  assert.equal((await f.config.getAgentScheduleReference(run!.routineId))?.runsAsMembershipId, CREATOR);
 });
 
 async function edit(f: Awaited<ReturnType<typeof setup>>) {
@@ -110,7 +108,7 @@ test('a teammate edit preserves sibling claims but cannot dispatch on the old bi
   assert.ok(first.effect === 'run_queued');
   await f.routines.transitionRun({ occurrenceId: first.runId, from: ['queued'], to: 'cancelled', at: START });
   await edit(f);
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.ok(savedSubscription(f.config));
   const due = (await f.routines.claimDueSchedules({ ...f.due, limit: 2 })).runs;
   assert.ok(due.some(run => run.routineId === 'routine_sibling'));
   const edited = due.find(run => run.routineId === f.routine.id);
@@ -133,14 +131,14 @@ test('a teammate edit preserves sibling claims but cannot dispatch on the old bi
       } } },
   }, true), { code: 'routine_action_unavailable' });
   assert.equal((await f.routines.getRun(occurrenceId))?.status, 'admitting');
-  await assert.rejects(f.run(ADMIN), /not available/);
+  await assert.rejects(f.run(ADMIN), /active Runs as assignment/);
   await edit(f);
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine', 'the replay is not an edit');
+  assert.ok(savedSubscription(f.config), 'the replay is not an edit');
 });
 
 for (const engine of ['claude-code', 'codex'] as const) {
   for (const reason of ['personal pause', 'schedule_unavailable']) {
-    test(engine + ' only the payer can Resume after a ' + reason, async t => {
+    test(engine + ' Admin can Resume after a ' + reason, async t => {
       const f = await setup(t);
       t.after(routeForEnrollment(AGENT, CREATOR, engine));
       const control = (action: 'pause' | 'resume', actorMembershipId: string, expectedVersion: number) =>
@@ -148,22 +146,16 @@ for (const engine of ['claude-code', 'codex'] as const) {
           kind: 'control', action, actionKey: action + expectedVersion, itemId: 'control',
           actorUserId: actorMembershipId, actorMembershipId, routineId: f.routine.id, expectedVersion,
         }, { config: f.config, routines: f.routines, identity: f.dependencies.identity, schedulingAvailable: true, env: undefined });
-      if (reason === 'schedule_unavailable') f.routineLogic.holdSchedule(f.routine.id, START);
       await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
+      if (reason === 'schedule_unavailable') f.db.run("UPDATE routines SET state='paused', paused_reason='schedule_unavailable', next_run_at=NULL WHERE id=?", f.routine.id);
       if (reason === 'personal pause') await control('pause', CREATOR, 1);
       const paused = (await f.routines.getRoutine(f.routine.id))!;
       assert.equal(paused.state, 'paused');
       if (reason === 'schedule_unavailable') assert.equal(paused.pausedReason, reason);
-      const refusal = { code: 'routine_action_unavailable', message: 'The schedule Agent is not available to this member.' };
-      await assert.rejects(control('resume', ADMIN, paused.version), refusal);
-      await assert.rejects(f.routines.control({ ...f.actor, routineId: paused.id, expectedVersion: paused.version,
-        action: 'resume', idempotencyKey: 'resume:direct' }, { kind: 'member', membershipId: ADMIN }), refusal);
-      assert.deepEqual(await f.routines.getRoutine(paused.id), paused);
       assert.deepEqual((await f.routines.claimDueSchedules(f.due)).runs, []);
-      const resumed = (await control('resume', CREATOR, paused.version)).routine;
-      assert.equal(resumed.state, 'active');
+      const resumed = (await control('resume', ADMIN, paused.version)).routine;
       const [run] = (await f.routines.claimDueSchedules({ ...f.due, now: resumed.nextRunAt! })).runs;
-      assert.equal(f.marker(run!.id).runsAsMembershipId, CREATOR);
+      assert.equal((await f.config.getAgentScheduleReference(run!.routineId))?.runsAsMembershipId, CREATOR);
       const stopped = (await control('pause', ADMIN, resumed.version)).routine;
       assert.equal(stopped.state, 'paused');
       await f.clear();
@@ -171,27 +163,17 @@ for (const engine of ['claude-code', 'codex'] as const) {
     });
   }
 
-  test(engine + ' still refuses Admin Run now, replay and transfer after the Admin edits the Agent', async t => {
+  test(engine + ' Admin Run now runs as the saved member and replays after an ordinary Agent edit', async t => {
     const f = await setup(t);
     t.after(routeForEnrollment(AGENT, CREATOR, engine));
     await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
-    const assign = (actorMembershipId: string) => reassignRoutineAgentAuthority({
-      scheduleId: f.routine.id, actorMembershipId, runsAsMembershipId: CREATOR, config: f.config, identity: f.dependencies.identity,
-    });
-    assert.equal((await assign(ADMIN)).state, 'paused');
-    await assert.rejects(f.run(ADMIN), /not available/);
-    assert.equal((await assign(CREATOR)).state, 'active');
-    const first = await f.run();
+    const first = await f.run(ADMIN);
     assert.ok(first.effect === 'run_queued');
-    await assert.rejects(f.run(ADMIN), /not available/);
+    assert.deepEqual(f.marker(first.runId), { v: 2, agentId: AGENT, requesterMembershipId: ADMIN, runsAsMembershipId: CREATOR });
     await f.config.updateAgent(AGENT, { instructions: 'Updated' }, undefined, { kind: 'member', membershipId: ADMIN });
-    assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
-    await assert.rejects(f.run(ADMIN), /not available/);
-    assert.deepEqual(await f.run(), first);
-    assert.equal((await assign(ADMIN)).state, 'paused');
-    assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
-    await assert.rejects(f.run(ADMIN), /not available/);
-    await assert.rejects(f.run(CREATOR), /active Runs as assignment/);
+    assert.ok(savedSubscription(f.config, engine));
+    assert.deepEqual(await f.run(ADMIN), first);
+    await assert.rejects(f.run(CREATOR), /not available/);
   });
 }
 
@@ -201,12 +183,11 @@ test('new claims exclude legacy executors, old sweeps leave the marker alone and
   const proxy = new CfRoutineStore({ routinesExecute: async (request: RoutineRpcRequest, engines?: 1) =>
     ({ ok: true, value: store.execute(request as never, engines) }) } as unknown as TagStateRpc);
   await enroll(f.config, AGENT);
-  const oldClaim = () => store.execute({ kind: 'claim_due_schedules', input: f.due });
-  assert.deepEqual(oldClaim(), { kind: 'due_claims', batch: { runs: [], scannedCount: 0, deferredCount: 0 } });
-  const [run] = (await proxy.claimDueSchedules(f.due)).runs;
-  assert.ok(run);
-  assert.deepEqual(f.marker(run.id), { v: 1, agentId: AGENT, runsAsMembershipId: CREATOR });
-  oldClaim();
+  const result = await f.run();
+  assert.ok(result.effect === 'run_queued');
+  const run = (await proxy.getRun(result.runId))!;
+  assert.equal(f.marker(run.id).v, 2);
+  store.execute({ kind: 'claim_due_schedules', input: { ...f.due, now: START } });
   const filter = { statuses: ['queued', 'admitting', 'running'] as const };
   assert.deepEqual(store.execute({ kind: 'list_runs', filter: { statuses: [...filter.statuses] } }), { kind: 'runs', runs: [] });
   assert.equal((await proxy.listRuns({ statuses: [...filter.statuses] }))[0]?.id, run.id);
@@ -219,31 +200,26 @@ test('new claims exclude legacy executors, old sweeps leave the marker alone and
   } }), /not available/);
   assert.throws(() => executeRecoveryRequest(store, { kind: 'claim_running_observation',
     input: { occurrenceId: run.id, owner: 'old', at: f.due.now, leaseUntil: f.due.now + 100 } }), /not available/);
-  await assert.rejects(enroll(f.config, AGENT, 'anthropic/claude-sonnet-5-5'), /conflict/);
 });
 
-test('legacy unmarked work cannot be promoted and a missing route cannot take a due slot', async t => {
+test('a due occurrence carrying an old funding marker closes without dispatch', async t => {
   const f = await setup(t);
   const old = await f.manual();
+  const marker = { v: 1, agentId: AGENT, runsAsMembershipId: CREATOR, requesterMembershipId: CREATOR };
+  f.db.run('UPDATE routine_runs SET engine_run_json=? WHERE id=?', JSON.stringify(marker), old.id);
   await enroll(f.config, AGENT);
-  f.db.run("UPDATE routine_runs SET status='queued', finished_at=NULL WHERE id=?", old.id);
-  assert.equal((await f.routines.getRoutine(f.routine.id))?.state, 'active');
-  const remove = routeForEnrollment(AGENT, ADMIN);
-  try {
-    assert.deepEqual((await f.routines.claimDueSchedules(f.due)).runs, []);
-    assert.equal((await f.routines.getRun(old.id))?.status, 'cancelled');
-    assert.equal(f.marker(old.id), null);
-  } finally { remove(); }
-  const [run] = (await f.routines.claimDueSchedules(f.due)).runs;
-  assert.equal(f.marker(run!.id).runsAsMembershipId, CREATOR);
+  assert.deepEqual((await f.routines.claimDueSchedules({ ...f.due, now: START })).runs, []);
+  assert.equal((await f.routines.getRun(old.id))?.status, 'cancelled');
+  assert.deepEqual(f.marker(old.id), marker);
+  assert.deepEqual(await f.routines.listAdmissions(old.id), []);
 });
 
-test('a funding switch skips an elapsed slot even within admission grace', async t => {
+test('a connection change preserves the due slot inside admission grace', async t => {
   const f = await setup(t);
   t.mock.method(Date, 'now', () => f.due.now + 1);
   await enroll(f.config, AGENT);
-  assert.equal((await f.routines.getRoutine(f.routine.id))?.nextRunAt, f.due.now + HOUR);
-  assert.deepEqual((await f.routines.claimDueSchedules({ ...f.due, now: f.due.now + 2 })).runs, []);
+  assert.equal((await f.routines.getRoutine(f.routine.id))?.nextRunAt, f.due.now);
+  assert.equal((await f.routines.claimDueSchedules({ ...f.due, now: f.due.now + 2 })).runs.length, 1);
 });
 
 test('a creator starts a recipe and repairs a connection and archive reference on current funding', async t => {
@@ -263,7 +239,7 @@ test('a creator starts a recipe and repairs a connection and archive reference o
   const archived = await f.config.archiveAgent(AGENT, {}, 'system');
   await f.config.restoreAgent(AGENT, archived.revision, undefined, 'system');
   assert.equal((await f.config.getAgentScheduleReference(ref.scheduleId))?.state, 'active');
-  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.ok(savedSubscription(f.config));
 });
 
 test('an old state response to manual admission is never retried as an ordinary write', async t => {
@@ -289,7 +265,7 @@ test('an old state response to manual admission is never retried as an ordinary 
   await assert.rejects(current.createOccurrence({ ...input, requesterMembershipId: ADMIN }), /not available/);
 });
 
-test('an elapsed one-shot completes without an inherited occurrence when the payer changes', async t => {
+test('a one-shot keeps its due slot on a connection change', async t => {
   const f = await setup(t);
   const definition = (await f.routines.listRevisions(f.routine.id))[0]!.definition!;
   const at = START + 60_000;
@@ -302,12 +278,12 @@ test('an elapsed one-shot completes without an inherited occurrence when the pay
   await f.config.putAgentScheduleReference({ ...ref, scheduleId: once.id, authorityReceiptId: 'receipt_once' }, 0, 'system');
   t.mock.method(Date, 'now', () => at + 1);
   await enroll(f.config, AGENT);
-  assert.equal((await f.routines.getRoutine(once.id))?.state, 'completed');
-  assert.deepEqual((await f.routines.claimDueSchedules({ ...f.due, now: at + 2 })).runs, []);
-  assert.deepEqual(await f.routines.listRuns(), []);
+  assert.equal((await f.routines.getRoutine(once.id))?.state, 'active');
+  assert.equal((await f.routines.claimDueSchedules({ ...f.due, now: at + 2 })).runs[0]?.routineId, once.id);
+  assert.equal((await f.routines.getRoutine(once.id))?.nextRunAt, null);
 });
 
-test('a broken queue or ineligible Runs as cannot displace a valid due schedule even on a legacy heartbeat', async t => {
+test('a broken queue is cancelled and another member can still run a schedule', async t => {
   const f = await setup(t);
   const stale = await f.add('routine_a');
   await enroll(f.config, AGENT);
@@ -316,7 +292,7 @@ test('a broken queue or ineligible Runs as cannot displace a valid due schedule 
   f.db.run("UPDATE routine_runs SET engine_run_json='{}' WHERE id=?", manual.runId);
   f.db.run("UPDATE config_agent_schedule_references SET runs_as_membership_id=? WHERE schedule_id=?", ADMIN, stale.id);
   const old = f.routineLogic.execute({ kind: 'claim_due_schedules', input: f.due });
-  assert.ok(old.kind === 'due_claims' && !old.batch.runs.length);
+  assert.ok(old.kind === 'due_claims' && old.batch.runs[0]?.routineId === stale.id);
   assert.equal((await f.routines.getRun(manual.runId))?.status, 'cancelled');
   const [run] = (await f.routines.claimDueSchedules(f.due)).runs;
   assert.equal(run?.routineId, f.routine.id);
@@ -352,7 +328,7 @@ test('ordinary edits, resumes and Run now stay within their statement budgets an
   all.mock.resetCalls();
   await f.routines.claimDueSchedules({ ...f.due, now: f.due.now + 2 * HOUR });
   const rows = all.mock.calls.filter(call => /FROM routines\b/.test(call.arguments[0])).map(call => call.result?.length);
-  assert.deepEqual({ save, pause, resume, manual, rows }, { save: 14, pause: 11, resume: 16, manual: 19, rows: [1] });
+  assert.deepEqual({ save, pause, resume, manual, rows }, { save: 13, pause: 11, resume: 15, manual: 30, rows: [1] });
 });
 
 test('cold state and Worker preflight see a hosted withdrawal and a switch back to bundled mode', async t => {
@@ -361,14 +337,15 @@ test('cold state and Worker preflight see a hosted withdrawal and a switch back 
   const { promisify } = await import('../src/state/async-facade.ts');
   const { acceptModelCatalogCandidate, MODEL_CATALOG_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
   const { activateBundledModelCatalog, resetModelCatalogActivationForTests } = await import('../src/model-catalog/catalog.ts');
-  const { scheduleRefusal } = await import('../src/routines/schedule-availability.ts');
+  const { resolveModelRoute } = await import('../src/config/model-routing.ts');
+  const { loadModelCatalog } = await import('../src/model-catalog/index.ts');
   const f = await setup(t);
   t.after(resetModelCatalogActivationForTests);
   t.after(routeForEnrollment(AGENT, CREATOR, 'codex'));
   const settings = promisify(new SettingsStoreLogic(f.db), { close() {} });
   await enroll(f.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
   const proxy = new CfConfigStore({
-    configGetAgentFunding: async () => ({ ok: true, value: await f.config.getAgentFunding(AGENT) }),
+    configModelConnection: async () => ({ ok: true, value: await f.config.getModelConnection('openai', (await import('./fixtures/engine-binding.ts')).workspaceEnv) }),
     settingGetMany: async (keys: string[]) => ({ ok: true, value: (await settings.getSettings(keys)).map(v => v ?? null) }),
   } as unknown as TagStateRpc);
   await acceptModelCatalogCandidate(settings, {
@@ -378,11 +355,11 @@ test('cold state and Worker preflight see a hosted withdrawal and a switch back 
     })), checkedAt: START, nextRefreshAt: START + HOUR,
   });
   activateBundledModelCatalog();
-  const refusal = await scheduleRefusal(proxy, { agentId: AGENT, actorMembershipId: CREATOR });
-  activateBundledModelCatalog();
-  const held = await f.routines.claimDueSchedules(f.due);
-  assert.deepEqual([refusal, held.runs.length], ['The schedule Agent is not available to this member.', 0]);
+  const selected = async () => {
+    await loadModelCatalog(settings, undefined);
+    return resolveModelRoute('openai/gpt-6.1-terra', proxy);
+  };
+  assert.equal(await selected(), undefined);
   await settings.setSetting(MODEL_CATALOG_SETTING_KEYS.mode, 'bundled');
-  assert.equal((await f.routines.claimDueSchedules(f.due)).runs.length, 1);
-  assert.equal(await scheduleRefusal(proxy, { agentId: AGENT, actorMembershipId: CREATOR }), undefined);
+  assert.equal((await selected())?.harness, 'codex');
 });

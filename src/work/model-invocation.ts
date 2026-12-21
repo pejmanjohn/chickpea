@@ -136,7 +136,7 @@ async function resolvePersistedObservationTarget(
 ): Promise<FlueObservationTarget | undefined> {
   const store = getSlackStateStore(await currentPlatformEnv());
   if (!store.matchFlueObservation) return undefined;
-  return store.matchFlueObservation(instanceId, submissionId, true);
+  return store.matchFlueObservation(instanceId, submissionId);
 }
 
 async function markPersistedInvocation(correlation: WorkTraceCorrelation): Promise<void> {

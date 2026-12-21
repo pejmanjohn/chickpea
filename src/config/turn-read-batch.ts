@@ -78,6 +78,7 @@ function storeOf(method: string): Store | undefined {
  * turn row's operations only the plan's freeze does (the bound plan).
  */
 function writtenStore(method: string, op: string | undefined): Store | undefined {
+  if (method === 'configModelConnection') return undefined;
   if (/^slack(?:AgentBindingPin|Flue(?:DispatchPrepare|ReceiptRecord|SettlementRecord))$/.test(method)) return 'turn';
   const store = storeOf(method);
   if (store === 'turn') return op === 'freezeRuntimePlan' ? store : undefined;
@@ -201,12 +202,4 @@ export class TurnReads implements TurnReadScope {
     sent.then((answer) => { if (!answer.ok) drop(); }, drop);
     return sent;
   }
-}
-
-export async function fundedTurnReads(store: Pick<import('./state-rpc.ts').TagStateRpc, 'configGetAgentFunding' | 'stateReadBatch'>,
-  id: string, reads: readonly StateRead[]) {
-  const funding = await store.configGetAgentFunding(id);
-  // Only ordinary funding returns batch answers. Engine turns read the
-  // binding inside dispatch preparation, never from admission's cache.
-  return funding.ok && funding.value.kind === 'ordinary' ? [funding, ...await store.stateReadBatch(reads)] : [funding];
 }

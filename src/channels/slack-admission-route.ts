@@ -2,7 +2,6 @@ import { agentAppAnswersIn, agentAppPostingBot, chickpeaBotIsMember } from '../s
 import { provisionSlackInteractionMember, slackInteractionMayUseGrantedChannel } from '../auth/slack-admission.ts';
 import { effectiveSlackConfigFromAssignment } from '../config/effective-config.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
-import { permitsContributor, turnPayer, type TurnPayer } from '../slack/turn-payer.ts';
 import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
 import { ModelResolutionError } from '../config/errors.ts';
 import type { AssignmentSurface } from '../config/resolver.ts';
@@ -214,7 +213,6 @@ async function replyToRefusedMessageOnce(
 
 /** What routing and the Agent's configuration settled for a turn before anything is claimed. */
 interface RoutedAdmission {
-  payer: TurnPayer | undefined;
   assignment: ResolvedAssignment;
   routedBaseAssignment: ResolvedAssignment | undefined;
   /** A mention of a different Agent hands the thread over: no mid-run 👀 (R12). */
@@ -256,7 +254,6 @@ export async function resolveAdmissionAssignment(input: {
     state, evtKey, msgKey, threadKey,
   } = input;
   let assignment: ResolvedAssignment;
-  let payer: TurnPayer | undefined;
   let routedBaseAssignment: ResolvedAssignment | undefined;
   // A mention of a different Agent hands the thread over: no mid-run 👀 (R12).
   let routedHandoff = false;
@@ -310,12 +307,6 @@ export async function resolveAdmissionAssignment(input: {
         turn,
         surface,
         actor: agentRoutingActor.routing,
-        async mayTransfer(agent) {
-          const payer = turnPayer(platformEnv, agent.id, await store.getAgentFunding(agent.id));
-          return permitsContributor(payer, agent.id, {
-            userId: turn.userId, actorMembershipId: agentRoutingActor?.principal?.membershipId,
-          });
-        },
         ...(execution?.agentApp ? { agentApp: execution.agentApp } : {}),
         config: store,
         installation,
@@ -351,10 +342,6 @@ export async function resolveAdmissionAssignment(input: {
       });
       if (routed.kind === 'ignore') {
         if (ask?.kind === 'takeover') ask.outcome = 'silent';
-        if (routed.coAddressed) {
-          turn.coAddressed = routed.coAddressed;
-          await input.admission.admitCoAddressedTurns();
-        }
         return;
       }
       if (routed.kind !== 'routed' && ui) return;
@@ -469,20 +456,9 @@ export async function resolveAdmissionAssignment(input: {
       const snapshotKey = guestAgent ? slackGuestThreadKey(threadKey, guestAgent.id) : threadKey;
       const existingSnapshot = stores.snapshots.get(snapshotKey);
       void existingSnapshot.catch(() => undefined);
-      const { fundedAssignment, resolveFundedAssignment } = await import('../slack/turn-funding.ts');
-      const funding = await store.getAgentFunding(routedAssignment.agentId);
-      payer = turnPayer(platformEnv, routedAssignment.agentId, funding);
-      const policyAssignment = funding.kind === 'engine'
-        ? await resolveFundedAssignment(routedAssignment, funding.modelPin, store, installation.runtimeContract)
-        : await resolveModelPolicyForAssignment(
+      const policyAssignment = await resolveModelPolicyForAssignment(
         routedAssignment, store, stores.settings, process.env, installation, platformEnv,
       );
-      const admittedCredential = {
-        model: policyAssignment.model,
-        credential: payer ? Promise.resolve(null) : resolveModelCredentialAttribution(
-          policyAssignment.model, platformEnv, stores.settings, stores.usage,
-        ),
-      };
       const proposalMembershipId = !ui && !ask && turn.source !== 'reaction_added'
         ? agentRoutingActor.principal?.membershipId
         : undefined;
@@ -504,7 +480,7 @@ export async function resolveAdmissionAssignment(input: {
           ? { publicUrl: resolveSlackPublicUrl(platformEnv, stores.settings, stores.identity) }
           : {}),
       };
-      for (const read of [admittedCredential.credential, ...Object.values(routedReads)]) {
+      for (const read of Object.values(routedReads)) {
         void read.catch(() => undefined);
       }
       if (channelFacts) {
@@ -541,8 +517,10 @@ export async function resolveAdmissionAssignment(input: {
         Date.now,
         existingSnapshot,
       );
-      const frozenAssignment = payer ? fundedAssignment({ ...snapshot, agent: routedAssignment.agent }, policyAssignment.model, policyAssignment)
-        : await withAdmittedModelCredential(snapshot, platformEnv, stores, admittedCredential);
+      const { routeAssignment } = await import('../config/model-routing.ts');
+      const routedModel = await routeAssignment(snapshot, store, platformEnv);
+      const frozenAssignment = routedModel.modelRoute?.harness === 'standard'
+        ? await withAdmittedModelCredential(routedModel, platformEnv, stores) : routedModel;
       assignment = {
         ...frozenAssignment,
         ...(routedAssignment.runtimeContract
@@ -590,7 +568,7 @@ export async function resolveAdmissionAssignment(input: {
     }
   }
   return {
-    assignment, payer,
+    assignment,
     routedBaseAssignment,
     routedHandoff,
     agentRoutingActor,
@@ -643,7 +621,7 @@ export async function mayUseRunningSlackAgent(input: {
  * turn takes the credential current when it is admitted, and its TurnJob keeps
  * that one for retries. An older snapshot's first-turn credential is dropped.
  */
-export async function withAdmittedModelCredential<T extends Pick<ResolvedAssignment, 'modelCredential'> & { model: string }>(
+export async function withAdmittedModelCredential<T extends Pick<ResolvedAssignment, 'modelCredential' | 'modelRoute'> & { model: string }>(
   config: T,
   platformEnv: PlatformEnv | undefined,
   stores: Pick<AppStores, 'settings' | 'usage'>,
@@ -652,7 +630,7 @@ export async function withAdmittedModelCredential<T extends Pick<ResolvedAssignm
   const { modelCredential: _snapshotCredential, ...current } = config;
   const modelCredential = await (admitted?.model === config.model
     ? admitted.credential
-    : resolveModelCredentialAttribution(config.model, platformEnv, stores.settings, stores.usage));
+    : resolveModelCredentialAttribution(config.model, platformEnv, stores.settings, stores.usage, { selectedRef: config.modelRoute?.connection?.ref }));
   return modelCredential ? { ...current, modelCredential } : current;
 }
 

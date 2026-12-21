@@ -33,7 +33,7 @@ test('a web turn creates, lists, edits, pauses, resumes, runs and disables the p
     const agent = await config.createAgent({
       id: 'agent_web_schedule', name: 'Sprout', instructions: 'Check connected inboxes.', enabled: true,
       creatorMembershipId: owner.membership.id, editPolicy: 'creator_and_admins', lifecycle: 'active',
-      configurationGeneration: 1, model: 'openai/gpt-5.6-sol',
+      configurationGeneration: 1, model: 'local-stub/schedules',
       skills: [], mcpServers: [], apiConnections: [], repositories: [],
     });
     const installation = await config.ensureWorkspaceInstallation({

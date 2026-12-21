@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -887,7 +888,7 @@ test('a Slack-approved self-edit keeps the verified creator subscription on the 
     const approved = await hostApproves(current, turn('approve'), heldProposalId(result));
     assert.equal(approved.kind, 'message');
     assert.equal((await f.config.getAgent(desk.id)).instructions, 'Greet every visitor by name.');
-    assert.equal((await f.config.getAgentFunding(desk.id)).kind, 'engine');
+    assert.ok(savedSubscription(f.config));
   } finally {
     f.close();
   }

@@ -1,35 +1,8 @@
-import { forbidsOrdinaryCredentials } from '../config/model-access.ts';
 import { stripResolvedSlackCommandAddress, type SlackCommandAddress } from './command-address.ts';
 import type { NormalizedSlackTurn } from './types.ts';
-import type { TurnPayer } from './turn-payer.ts';
 import {
   classifySlackInteraction, classifySlackManagementApproval, resolveImmediateSlackInteractionIntent, type SlackManagementApproval,
 } from './interaction-intent.ts';
-import type { ConfigStore } from '../config/store.ts';
-import type { PlatformEnv } from '../config/state-backend.ts';
-import type { ResolvedAssignment } from '../config/types.ts';
-
-export async function jobFunding(env: PlatformEnv | undefined, { agentId }: ResolvedAssignment, config?: ConfigStore) {
-  const store = config ?? (await import('../config/state-backend.ts')).getConfigStore(env);
-  return store.getAgentFunding(agentId);
-}
-
-export async function resolveFundedAssignment(assignment: ResolvedAssignment, model: string,
-  store: Pick<ConfigStore, 'getWorkspaceInstallation' | 'getWorkspaceModelDefault'>, contract = assignment.runtimeContract) {
-  if (assignment.agent.model) return fundedAssignment(assignment, model);
-  const runtime = contract ?? (await store.getWorkspaceInstallation(assignment.workspaceId))?.runtimeContract;
-  const workspace = runtime === 'chickpea-v1' ? await store.getWorkspaceModelDefault(assignment.workspaceId) : undefined;
-  return fundedAssignment(assignment, model, workspace?.modelId ? { ...workspace, model: workspace.modelId } : {});
-}
-
-export function fundedAssignment(assignment: ResolvedAssignment, model: string,
-  inherited: Pick<ResolvedAssignment, 'model' | 'effort'> = assignment) {
-  const { modelCredential, effort: previous, ...rest } = assignment;
-  const pair = assignment.agent.model ? { model: assignment.agent.model, effort: assignment.agent.modelEffort } : inherited;
-  const effort = pair.model === model ? pair.effort : undefined;
-  return { ...rest, model, ...(effort ? { effort } : {}), modelAttribution: { source: 'pinned' as const, providerId: model.split('/')[0]! } };
-}
-
 // The routed group can address an approval just as it can a stop command.
 // Keep the original message for storage and for an ordinary conversation turn.
 export function approvalTurn(turn: NormalizedSlackTurn, address: SlackCommandAddress) {
@@ -54,12 +27,12 @@ function latestProposalReply(text: string): SlackManagementApproval {
 }
 
 /** Approval keywords are handled before this judge. An ambiguous answer grants nothing. */
-export function admissionJudges(payer: TurnPayer | undefined): {
+export function admissionJudges(localOnly: boolean): {
   localOnly: boolean;
   classify: typeof classifySlackInteraction;
   approve: typeof classifySlackManagementApproval;
 } {
-  if (!forbidsOrdinaryCredentials({ payer }, 'intent')) {
+  if (!localOnly) {
     return { localOnly: false, classify: classifySlackInteraction, approve: classifySlackManagementApproval };
   }
   return {
@@ -70,8 +43,4 @@ export function admissionJudges(payer: TurnPayer | undefined): {
     }),
     approve: async ({ text }) => ({ approval: latestProposalReply(text), failed: false }),
   };
-}
-
-export async function mayJudgeReplacement(config: Pick<ConfigStore, 'getAgentFunding'>, agentId: string) {
-  return !forbidsOrdinaryCredentials({ funding: await config.getAgentFunding(agentId) }, 'intent');
 }

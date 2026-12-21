@@ -62,6 +62,7 @@ before(async () => {
   previousStatePath = process.env.SLACK_STATE_DB_PATH;
   process.env.SLACK_STATE_DB_PATH = statePath;
   const store = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
+  await (await import('./fixtures/engine-binding.ts')).workspaceIdentity(store, assignment.workspaceId);
   await store.createAgent(assignment.agent);
   const installation = await store.ensureWorkspaceInstallation({
     workspaceId: assignment.workspaceId,
@@ -393,10 +394,10 @@ async function firstStatusTimeline(
  * round trip.
  */
 for (const surface of ['channel_mention', 'dm', 'thread_follow_up'] as const) {
-  test(`${surface}: native first after funding and public URL, then the custom status`, async () => {
+  test(`${surface}: native first after public URL, then the custom status`, async () => {
     const { beforeFirstWrite, firstSlackCall, slackWrites, timeline } = await firstStatusTimeline(surface);
-    assert.deepEqual(beforeFirstWrite, ['config.getAgentFunding', 'settings.getSetting'],
-      'only the payer guard and public URL precede the native start');
+    assert.deepEqual(beforeFirstWrite, ['settings.getSetting'],
+      'only the public URL precede the native start');
     assert.equal(firstSlackCall, 'slack:session:processing', 'no Slack read goes before the native start');
     assert.deepEqual(slackWrites.slice(0, 3), [
       'slack:session:processing', // the fast first write
@@ -418,10 +419,10 @@ for (const surface of ['channel_mention', 'dm', 'thread_follow_up'] as const) {
       'one native start');
   });
 
-  test(`${surface}: a runner that read the public URL at begin writes to Slack after the payer guard`, async () => {
+  test(`${surface}: a runner that read the public URL at begin writes to Slack without further reads`, async () => {
     const { beforeFirstWrite, timeline } =
       await firstStatusTimeline(surface, 'https://chickpea.example');
-    assert.deepEqual(beforeFirstWrite, ['config.getAgentFunding'], 'only the payer guard precedes the native start');
+    assert.deepEqual(beforeFirstWrite, [], 'no read precedes the native start');
     // The generation fence before the custom write: the runner seeds it from
     // the same `begin` round trip (see slack-thread-runner-execution tests).
     const custom = timeline.indexOf('slack:assistant.threads.setStatus');
@@ -430,7 +431,7 @@ for (const surface of ['channel_mention', 'dm', 'thread_follow_up'] as const) {
       'presentations.getLatestThreadSessionGeneration',
     ]);
     const none = await firstStatusTimeline(surface, null);
-    assert.deepEqual(none.beforeFirstWrite, ['config.getAgentFunding'], 'a resolved absent URL is not read again');
+    assert.deepEqual(none.beforeFirstWrite, [], 'a resolved absent URL is not read again');
   });
 }
 

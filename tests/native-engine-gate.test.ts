@@ -36,7 +36,7 @@ const plan = compileRuntimePlanV2({
 });
 const instanceId = deriveRuntimePlanInstanceId(plan);
 const LANE = {
-  ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]),
+  ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: route.engine }]),
 };
 
 /** The gate as app.ts mounts it, in an agent object whose storage holds the turn's staged native plan. */

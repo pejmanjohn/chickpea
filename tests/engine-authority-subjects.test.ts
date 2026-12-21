@@ -123,14 +123,11 @@ for (const engine of ['claude-code', 'codex'] as const) {
     stores.config.createAgent({ id: agent.id, name: 'Replacement', instructions: 'Read.', enabled: true,
       creatorMembershipId: payer, lifecycle: 'active', model: plan.model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
     await enroll(config, agent.id, plan.model, engine);
-    const funding = stores.config.turnFunding(agent.id);
-    assert.ok(funding.kind === 'engine');
-    assert.equal(funding.agentRevision, plan.configurationRevision?.agent);
     assert.notEqual(stores.config.getAgent(agent.id).credentialIncarnation, agent.credentialIncarnation);
     assert.equal(checkEngineAuthority(stores, slack, env), 'agent_changed');
   });
 
-  test(engine + ' the staged turn, plan and payer each reject substitution of another active requester', async t => {
+  test(engine + ' the staged turn and plan must agree on the active requester', async t => {
     const { stores, env, slack, payer } = await fixture(t, true, engine);
     const { resolution } = stores.identity.provisionSlackMember({ slackTeamId: slack.workspaceId, slackUserId: 'U23456789' });
     const other = resolution.membership.id;
@@ -148,11 +145,11 @@ for (const engine of ['claude-code', 'codex'] as const) {
     job.runtimePlan!.actorMembershipId = other;
     assert.equal(check(), 'not_staged');
     job.turn.actorMembershipId = other;
-    assert.equal(check(), 'agent_changed');
+    assert.equal(check(), 'allowed');
   });
 
-  for (const change of ['clear', 'repin', 'owner', 'incarnation', 'route', 'inactive', 'delete'] as const) {
-    test(engine + ' — a teammate edit preserves both frozen plans until the payer changes — ' + change, async t => {
+  for (const change of ['clear', 'replace', 'incarnation', 'route', 'inactive', 'delete'] as const) {
+    test(engine + ' — a teammate edit preserves both frozen plans until authority changes — ' + change, async t => {
       const { agent, db, stores, subject, env, slack, payer, account } = await fixture(t, true, engine);
       stores.config.updateAgent(agent.id, {}, agent.revision, { kind: 'member', membershipId: 'other' });
       const decide = () => [slack, subject].map(input => checkEngineAuthority(stores, input, env));
@@ -161,12 +158,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
         assert.notEqual(checkEngineAuthority(stores, { ...slack, ...wrong }, env), 'allowed');
       }
       switch (change) {
-        case 'clear': db.run('DELETE FROM config_agent_funding WHERE agent_id = ?', agent.id); break;
-        case 'repin':
-          db.run("UPDATE config_agent_funding SET model_pin = ? WHERE agent_id = ?",
-            engine === 'codex' ? 'openai/gpt-6.1-sol' : 'anthropic/claude-opus-4-6', agent.id);
-          break;
-        case 'owner': db.run("UPDATE config_agent_funding SET owner_membership_id = 'other'"); break;
+        case 'clear': db.run("DELETE FROM app_settings WHERE key LIKE 'provider.%.connection'"); break;
+        case 'replace': db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key LIKE 'provider.%.connection'", crypto.randomUUID()); break;
         case 'incarnation': db.run("UPDATE config_agents SET credential_incarnation = ? WHERE id = ?",
           'agent_' + '0'.repeat(32), agent.id); break;
         case 'route': env.CHICKPEA_NATIVE_ENGINES = '[]'; break;

@@ -1,4 +1,3 @@
-import { queuedTurnFunding } from './turn-payer.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
@@ -199,12 +198,6 @@ export function createLedgerSlackRunHandler(
       await clearActiveWork(options, job);
       return { kind: 'recovery_required', reasonCode: 'ledger_adapter_unsupported' };
     }
-    const turnFunding = await queuedTurnFunding(options.platformEnv, job);
-    if (!turnFunding) {
-      await options.turns.markError(job.id);
-      await clearActiveWork(options, job);
-      return { kind: 'settled', reasonCode: 'payer_refused', terminalDisposition: 'skipped' };
-    }
     const webSupport = webTurnSupport(job, now(), options.webConversationLevel);
     const webAwaited: RunDriverHandlerResult = {
       kind: 'requeue',
@@ -295,7 +288,6 @@ export function createLedgerSlackRunHandler(
     };
     try {
       await executeTurn(job.turn, job.assignment, options.platformEnv, {
-        turnFunding,
         client,
         ...(installationContext ? { installationContext } : {}),
         turnId: job.id,

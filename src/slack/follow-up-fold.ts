@@ -194,7 +194,7 @@ export function useSlackFollowUpFold(input: {
     if (input.native) {
       // The CLI still owes this exact tool result. Dispatching a second Flue signal
       // here would start another submission and leave the tool unanswered.
-      if (!boundary || claimed.messages.some(m => m.userId !== framing.requesterId || m.informationOnly)) return;
+      if (!boundary) return;
       boundary.pending = {
         ids: claimed.messages.map(m => m.turnJobId),
         headId: validTurnJobId(attributes.turnJobId),

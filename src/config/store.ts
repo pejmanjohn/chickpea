@@ -1,8 +1,5 @@
 import { bindEngineEnv, engineEnv } from './installation-admission.ts';
-import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
-import { deploymentRoute, scheduleRoute } from '../slack/turn-payer.ts';
-import { replyFunding } from './agent-funding-read.ts';
-import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
+import type { ModelConnection, Vendor } from './model-routing.ts';
 import { IdentityStoreLogic } from '../identity/store.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { retireWebConversationsOf, webConversationIsRetired } from '../web-chat/retire.ts';
@@ -469,8 +466,7 @@ export interface ApiCredentialTarget {
  * the contract on both backends.
  */
 export interface ConfigStore {
-  getAgentFunding(id: string, creator?: string): Promise<AgentFunding>;
-  changeAgentFunding(change: AgentFundingChange): Promise<AgentFundingResult>;
+  getModelConnection(vendor: Vendor, env?: import('./state-backend.ts').PlatformEnv): Promise<ModelConnection>;
   /** Internal inventory. User-facing callers must use listUserAgents. */
   listAgents(): Promise<CustomAgentConfig[]>;
   listUserAgents(): Promise<CustomAgentConfig[]>;
@@ -712,8 +708,6 @@ export interface RefreshGatewayClaimSetupInput {
 /** Routine changes made inside the Agent transaction. */
 export interface AgentRoutineDeletion {
   agentSchedulesBusy(agentId: string): boolean;
-  changeScheduleFunding(id: string, at: number): void;
-  holdSchedule(id: string, at: number): void;
   deleteAgentRoutines(agentId: string): void;
   /** Removes the routines the Agent's unresolved recipe start staged and never activated; returns their IDs. */
   deleteAgentWaitingRoutines(agentId: string): string[];
@@ -730,30 +724,21 @@ export const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available
 export class UnboundScheduleError extends Error {}
 
 export class ConfigStoreLogic {
-  turnFunding(id: string) {
-    const funding = bindEngineEnv(replyFunding(this, id), engineEnv(this.db));
-    if (funding.kind === 'engine') this.loadEngineCatalog(id);
-    return funding;
-  }
-
-  loadEngineCatalog(id: string) {
-    const env = engineEnv(this.db);
-    if (!deploymentRoute(env, id)) return;
-    const installed = !schemaInstallRequired(this.db) || tableExists(this.db, 'app_settings');
-    activateStoredModelCatalog(installed ? new SettingsStoreLogic(this.sharedTransactionDb()).getSettings(catalogSettings) : [], env);
-  }
-
-  scheduleRoute(agentId: string, runsAs: string) {
-    return scheduleRoute(agentId, runsAs, this.turnFunding(agentId));
-  }
-
-  async getAgentFunding(id: string, creator?: string) {
-    return creator === undefined ? this.turnFunding(id)
-      : (await import('./agent-funding.ts')).readAgentFunding(this, id, creator);
-  }
-
-  async changeAgentFunding(change: AgentFundingChange) {
-    return (await import('./agent-funding.ts')).writeAgentFunding(this, change);
+  async getModelConnection(vendor: Vendor, env?: import('./state-backend.ts').PlatformEnv): Promise<ModelConnection> {
+    const { readWorkspaceConnection } = await import('./workspace-connection-record.ts');
+    const db = this.sharedTransactionDb();
+    const settings = new SettingsStoreLogic(db);
+    const store = { db: this.db, env: engineEnv(this.db) ?? env ?? process.env, settings, identity: new IdentityStoreLogic(db) };
+    let view = readWorkspaceConnection(store, vendor);
+    if (view.usable && view.method === 'api_key' && view.ref === 'legacy_' + vendor) {
+      // Freeze the same durable reference that first use of a pre-metadata key would create.
+      const { resolveModelCredentialAttribution } = await import('./model-credential-refs.ts');
+      await resolveModelCredentialAttribution(vendor + '/', store.env, promisify(settings, { close() {} }), undefined,
+        { selectedRef: view.ref, registerUsage: false });
+      view = readWorkspaceConnection(store, vendor);
+    }
+    const { envelope: _, ...binding } = view;
+    return binding;
   }
 
   private readonly legacyChannelBehaviorColumns: boolean;
@@ -1696,8 +1681,7 @@ export class ConfigStoreLogic {
       }
       const now = Date.now();
       for (const scheduleId of pausedScheduleIds) {
-        const reference = this.getAgentScheduleReference(scheduleId);
-        if (!reference || this.scheduleRoute(agentId, reference.runsAsMembershipId) === 'unavailable') continue;
+        if (!this.getAgentScheduleReference(scheduleId)) continue;
         this.db.run(
           `UPDATE config_agent_schedule_references
            SET state = CASE
@@ -2524,24 +2508,13 @@ export class ConfigStoreLogic {
     expectedRevision: number | undefined,
     editor: AgentEditor,
   ): AgentScheduleReference {
-    const result = this.db.transaction(() => {
-      try {
-        return this.putAgentScheduleReferenceInTransaction(input, expectedRevision, editor);
-      } catch (error) {
-        if (!(error instanceof UnboundScheduleError)) throw error;
-        // Older Channel writers save before binding. Commit the hold even if the caller never compensates.
-        this.routinesInTransaction()?.holdSchedule(input.scheduleId, Date.now());
-        return error;
-      }
-    });
-    if (result instanceof UnboundScheduleError) throw result;
-    return result;
+    return this.db.transaction(() => this.putAgentScheduleReferenceInTransaction(input, expectedRevision, editor));
   }
 
   putAgentScheduleReferenceInTransaction(
     input: AgentScheduleReferenceInput,
     expectedRevision: number | undefined,
-    editor: AgentEditor,
+    _editor: AgentEditor,
   ): AgentScheduleReference {
     const destination = normalizeScheduleReferenceDestination(input);
     const current = this.db.get(
@@ -2556,18 +2529,6 @@ export class ConfigStoreLogic {
       this.requireMutableUserAgent(this.getAgent(input.agentId));
     } else {
       this.requireActiveUserAgent(input.agentId);
-    }
-    if (this.scheduleRoute(input.agentId, input.runsAsMembershipId) === 'unavailable') {
-      if (!current) throw new UnboundScheduleError(SCHEDULE_AGENT_NOT_AVAILABLE);
-      if (current.agent_id !== input.agentId || input.boundRoutineVersion !== (current.bound_routine_version ?? undefined)) {
-        throw new Error(SCHEDULE_AGENT_NOT_AVAILABLE);
-      }
-      if (input.state === 'active') {
-        if (editor !== 'system' || current.connection_pause_account_ids_json === '[]') {
-          throw new Error(SCHEDULE_AGENT_NOT_AVAILABLE);
-        }
-        input = { ...input, state: 'paused' };
-      }
     }
     const now = Date.now();
     if (!current) {

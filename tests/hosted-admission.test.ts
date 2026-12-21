@@ -28,6 +28,8 @@ import {
   resetInstallationAdmissionForTests,
   type InstallationAdmission,
 } from '../src/config/installation-admission.ts';
+import { ConfigStoreLogic } from '../src/config/store.ts';
+import { installationScopeOf } from '../src/config/installation-scope.ts';
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
 import {
   InstallationContextError,
@@ -147,6 +149,11 @@ function modelCall(model: Model<string>, step: string): Promise<AssistantMessage
 function interceptorFor(t: TestContext, attempts: Map<string, AttemptModelAccess>) {
   resetModelAccessForTests();
   const resolved: string[] = [];
+  t.mock.method(ConfigStoreLogic.prototype, 'getModelConnection', async (vendor: string, env: Record<string, unknown>) => {
+    const installationId = installationScopeOf(env)?.installationId ?? 'standalone';
+    return { vendor, installationId, workspaceId: 'T1', generation: '1', revision: null, endpointPolicyId: 'fixture',
+      method: 'api_key', usable: true, state: 'active', ref: grant(installationId, 'fixture').credentialRefId };
+  });
   configureModelAccessResolver({
     async resolve(access) {
       resolved.push(access.installationId);
