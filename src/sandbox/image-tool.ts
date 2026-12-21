@@ -291,8 +291,9 @@ function outputRequirements(data: ImageToolData, client: OpenAiImagesClient): Ou
   return {
     ...(automatic && { path: 'subscription' as const }),
     size: automatic ? 'auto' : data.size ?? 'auto',
-    // The workspace companion sends opaque unless explicitly asked for alpha.
-    background: automatic && client.profile.authMethod === 'api_key' && background === 'auto' ? 'opaque' : background,
+    // Only a background the Agent asked for is a requirement. The companion's
+    // default of opaque is a transport choice, never a reason to refuse.
+    background,
   };
 }
 
@@ -429,7 +430,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
 
       // Pre-upgrade checkpoints identify the companion by its fixed applied model.
       const original: OutputRequirements = generated.requirements ?? (generated.appliedModel === LEGACY_WORKSPACE_PICTURE_MODEL
-        ? { path: 'subscription', size: 'auto', background: background === 'auto' ? 'opaque' : background }
+        ? { path: 'subscription', size: 'auto', background }
         : { size: data.size ?? 'auto', background });
       const outputs = generated.outputs ?? [{ byteLength: generated.byteLength }];
       const filenames = imageFilenames(data.filename, generated.appliedFormat, outputs.length);
@@ -791,7 +792,7 @@ export function createRecoverImageTool(options: Pick<ImageArtifactToolOptions,
         catch { return { attached: false, reason: 'invalid_image', ...source }; }
         const { path, model, size, background } = saved.metadata;
         const subscription = path === 'subscription' || (path === undefined && model === LEGACY_WORKSPACE_PICTURE_MODEL);
-        const expected = subscription && model === LEGACY_WORKSPACE_PICTURE_MODEL && background === 'auto' ? 'opaque' : background;
+        const expected = background;
         const mismatch = outputMismatch(data.allowResize || subscription ? 'auto' : size, expected, image);
         if (mismatch) {
           logOutputRefusal(mismatch, subscription ? 'subscription' : 'key', size, expected, image);

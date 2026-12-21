@@ -295,6 +295,23 @@ test('subscription replays and recovery ignore stale dimensions even when a corr
   assert.deepEqual(state.stages, [bytes, bytes]);
 });
 
+test('a subscription picture with transparency and no stated background attaches without a correction', async t => {
+  const bytes = await fixture('png', true);
+  const { options, state, settings } = await setup(bytes);
+  t.after(() => settings.close());
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const resolved = await options.resolveClient();
+  assert.ok(resolved.ok);
+  const client = { ...resolved.client, profile: { ...resolved.client.profile, supportsOutputControls: false } };
+  options.resolveClient = async () => ({ ok: true, client });
+  const result = await invoke(createImageArtifactTool(options), { prompt: 'A badge' }, steps());
+  assert.equal(result.output.detail, undefined);
+  assert.equal(result.output.files.length, 1);
+  assert.equal(state.edits, 0);
+  assert.equal(state.stages.length, 1);
+  assert.equal(warnings.mock.callCount(), 0);
+});
+
 test('a pre-upgrade subscription checkpoint and saved image with a stale size can still attach', async t => {
   const bytes = await fixture();
   const { options, state, settings } = await setup(bytes);
