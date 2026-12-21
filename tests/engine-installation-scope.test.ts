@@ -17,6 +17,7 @@ import { workspaceSource, transport, scopeOf } from './fixtures/workspace-source
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
+import { frozenSubscription } from './fixtures/engine-binding.ts';
 import { EngineMemory } from './fixtures/engine-storage.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 
@@ -154,7 +155,7 @@ for (const enrolled of [false, true]) test(engine + ' hosted claim, permit, spen
   const { createModelAccessInterceptor, engineCatalogAttempt, modelAccessRequest } = await import('../src/config/model-access.ts');
   assert.equal(enrollment.engineEnrolled(env, route(engine)), enrolled);
   assert.equal(enrollment.enginesConfigured(env), enrolled);
-  assert.deepEqual(enrollment.companionEnrollment('installation', 'a')?.routes, enrolled ? [route(engine)] : []);
+  assert.deepEqual(enrollment.engineEnrollment(env)?.routes, enrolled ? [route(engine)] : []);
   await assert.rejects(async () => l.owner(owner).pop(owner, l.ref('a'), engine, Date.now() + 5000));
   await assert.rejects(async () => l.owner(owner).claim(l.ref('a'), Date.now() + 5000, 3, randomUUID()));
   const host = engineHost(env, turn.turnJobId);
@@ -232,7 +233,7 @@ test(engine + ' refuses hosted summaries, early probes, scheduled claims and rep
 
 }
 
-test('folded and stored Slack admissions release with only the binding and scope', async t => {
+test('hosted Slack admissions retain cleanup for subscription and early start markers', async t => {
   const l = hosted(t, 'claude-code');
   const { releaseAdmission, discardFolded } = await import('../src/slack/engine-admission.ts');
   const { turnJob } = await import('./fixtures/state-db/maintenance.ts');
@@ -242,13 +243,18 @@ test('folded and stored Slack admissions release with only the binding and scope
   Object.assign(job.assignment.agent, { id: turn.agentId, creatorMembershipId: 'member_owner' });
   const target = l.object(l.ref('a', job.id));
   const link = t.mock.method(target, 'engineLink');
+  job.assignment.modelRoute = frozenSubscription(job.turn.workspaceId, 'claude-code');
   await releaseAdmission(l.scoped('a'), job, true);
+  delete job.assignment.modelRoute;
+  job.assignment.modelUnavailable = true;
+  await releaseAdmission(l.scoped('a'), { ...job, earlyEngine: true }, true);
+  job.assignment.modelRoute = frozenSubscription(job.turn.workspaceId, 'claude-code');
   const tasks: Promise<void>[] = [];
   discardFolded(l.scoped('a'), { runnerView: () => ({ job }) } as never, 'head',
     { messages: [{ turnJobId: job.id }] } as never, task => tasks.push(task));
   await Promise.all(tasks);
   assert.deepEqual(link.mock.calls.map(({ arguments: [call] }) => [call.op, call.installationId,
-    call.op === 'release' && !!call.unclaimedOnly]), [['release', 'a', false], ['release', 'a', true]]);
+    call.op === 'release' && !!call.unclaimedOnly]), [['release', 'a', false], ['release', 'a', false], ['release', 'a', true]]);
 });
 
 test('state and relay independently reject crossed calls before storage or spare selection', async t => {

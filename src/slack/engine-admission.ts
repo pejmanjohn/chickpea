@@ -28,14 +28,17 @@ export async function prepareAtHandoff(
 
 // The assignment stored at enqueue is also the prediction record: only its
 // subscription route can prepare at handoff. Never consult today's selection.
-function workerOnly(job: AdmissionJob) {
+function workerOnly(env: PlatformEnv, job: AdmissionJob) {
   const { assignment, runtimePlan, dispatchEnvelope } = job;
   if (job.earlyEngine || (dispatchEnvelope?.schemaVersion === 2 && dispatchEnvelope.engineBounds)) return false;
   for (const plan of [runtimePlan, dispatchEnvelope?.initialData]) {
     if (plan?.runtimeModelRoute?.source === 'native_engine' || plan?.modelRoute?.payer === 'workspace-subscription') return false;
   }
+  if (assignment.modelRoute?.payer === 'workspace-subscription') return false;
+  // Without an engine marker, only legacy standalone jobs could have parked a launch.
+  if (assignment.modelUnavailable || !standaloneEngineDeployment(env)) return true;
   const model = effectiveModel(job);
-  if (!model || !assignment.modelRoute || assignment.modelRoute.payer === 'workspace-subscription') return false;
+  if (!model || !assignment.modelRoute) return false;
   try {
     return parseModelRoute(assignment.modelRoute, model).harness === 'standard';
   } catch {
@@ -46,7 +49,7 @@ function workerOnly(job: AdmissionJob) {
 
 /** Rebuild the admission reference even after eviction. Never reuse a demand host's submission id. */
 export async function releaseAdmission(env: PlatformEnv | undefined, job: AdmissionJob, stop = false): Promise<void> {
-  if (!engineBound(env) || workerOnly(job)) return;
+  if (!engineBound(env) || workerOnly(env, job)) return;
   const { releasePrediction } = await import('../sandbox/native/engine-prediction.ts');
   await releasePrediction(env, job, effectiveModel(job), stop);
 }

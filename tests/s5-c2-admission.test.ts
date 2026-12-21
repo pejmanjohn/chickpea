@@ -316,31 +316,38 @@ test('a native plan, early start or ambiguous assignment still needs cleanup', a
   assert.deepEqual(linkLog(f), Array(4).fill('release-unclaimed'));
 });
 
-function standardTurn(t: TestContext, payer: 'standalone' | 'workspace-key' | 'platform-credit') {
+const standardTurns = [
+  ['standalone', 'stored'], ['standalone', 'unavailable'],
+  ['workspace-key', 'stored'], ['workspace-key', 'missing'], ['workspace-key', 'unavailable'],
+  ['platform-credit', 'stored'], ['platform-credit', 'missing'], ['platform-credit', 'unavailable'],
+] as const;
+
+function standardTurn(t: TestContext, payer: typeof standardTurns[number][0], state: typeof standardTurns[number][1]) {
   const f = fixture(t);
   if (payer === 'standalone') {
     keyAssignment(f);
-    return f;
+  } else {
+    const route = routeFor('anthropic', payer);
+    assert.ok(route);
+    f.job.assignment.modelRoute = route;
+    f.env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, { installationId: 'tenant' });
+    const reader = t.mock.fn(async () => false);
+    configureWorkspaceSubscriptionEnrollment(reader);
+    t.after(() => {
+      configureWorkspaceSubscriptionEnrollment(undefined);
+      assert.equal(reader.mock.callCount(), 0);
+    });
   }
-  const route = routeFor('anthropic', payer);
-  assert.ok(route);
-  f.job.assignment.modelRoute = route;
-  f.env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, { installationId: 'tenant' });
-  const reader = t.mock.fn(async () => false);
-  configureWorkspaceSubscriptionEnrollment(reader);
-  t.after(() => {
-    configureWorkspaceSubscriptionEnrollment(undefined);
-    assert.equal(reader.mock.callCount(), 0);
-  });
+  if (state !== 'stored') delete f.job.assignment.modelRoute;
+  if (state === 'unavailable') f.job.assignment.modelUnavailable = true;
   const get = t.mock.method(f.env.ENGINE, 'get');
   t.after(() => assert.equal(get.mock.callCount(), 0));
   return f;
 }
 
-const standardPayers = ['standalone', 'workspace-key', 'platform-credit'] as const;
-for (const payer of standardPayers) for (const ending of ['Stop', 'fold', 'failed handoff'] as const) {
-  test(payer + ' with a companion makes no calls on ' + ending, async t => {
-    const f = standardTurn(t, payer);
+for (const [payer, state] of standardTurns) for (const ending of ['Stop', 'fold', 'failed handoff'] as const) {
+  test(payer + ' ' + state + ' with a companion makes no calls on ' + ending, async t => {
+    const f = standardTurn(t, payer, state);
     const h = handoff(t, f);
     if (ending === 'failed handoff') h.runner.admit = async () => ({ refused: true });
     await h.admit();
@@ -497,10 +504,11 @@ for (const informationOnly of [false, true]) {
   });
 }
 
-for (const payer of ['subscription', ...standardPayers] as const) for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as const) {
-  test(payer + ' runner cleanup on ' + outcome, async t => {
+const cleanupTurns = [['subscription', 'stored'], ...standardTurns] as const;
+for (const [payer, state] of cleanupTurns) for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as const) {
+  test(payer + ' ' + state + ' runner cleanup on ' + outcome, async t => {
     const key = payer !== 'subscription';
-    const f = key ? standardTurn(t, payer) : fixture(t);
+    const f = key ? standardTurn(t, payer, state) : fixture(t);
     await f.prepare();
     const db = openStateDb(':memory:');
     t.after(() => db.close());
@@ -723,10 +731,10 @@ test('discard racing an owner reservation cannot prevent a valid cold claim', as
   assert.equal(f.grant()?.permittedSeq, 1);
 });
 
-for (const key of [false, true]) for (const shortcut of ['approval', 'reaction'] as const) {
-  test((key ? 'key' : 'subscription') + ' cleanup before dispatch on ' + shortcut, async t => {
-    const f = fixture(t);
-    if (key) keyAssignment(f);
+for (const [payer, state] of cleanupTurns) for (const shortcut of ['approval', 'reaction'] as const) {
+  test(payer + ' ' + state + ' cleanup before dispatch on ' + shortcut, async t => {
+    const key = payer !== 'subscription';
+    const f = key ? standardTurn(t, payer, state) : fixture(t);
     await f.prepare();
     const ok = async () => ({ ok: true, ts: '1800000000.000002', messages: [] });
     let answered = false;

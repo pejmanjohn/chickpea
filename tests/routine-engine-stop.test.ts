@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { checkEngineAuthority } from '../src/config/engine-authority.ts';
 import { runRoutineHeartbeat } from '../src/routines/heartbeat.ts';
 import { claimRunningObservation, settleExpiredRuns } from '../src/routines/recovery-store.ts';
@@ -125,7 +126,7 @@ test('a repeated Pause also cancels manual work on a paused schedule, leaving or
   }
 });
 
-test('a heartbeat requests a versioned Stop drain before admission and tolerates a legacy receiver', async t => {
+test('only standalone heartbeats request a Stop drain before admission with a companion bound', async t => {
   const { routines, db } = await scheduleKit();
   t.after(() => db.close());
   const events: string[] = [];
@@ -140,6 +141,13 @@ test('a heartbeat requests a versioned Stop drain before admission and tolerates
   store.listRuns = (filter: Parameters<typeof list>[0]) => { events.push('admission'); return list(filter); };
   await runRoutineHeartbeat({ scheduledTime: START, owner: 'test', store, env });
   assert.deepEqual(events.slice(0, 2), ['drain_engine_stops', 'admission']);
+  for (const installationId of ['first', 'second']) {
+    events.length = 0;
+    const hosted = scopeInstallationEnv({ ...env, CHICKPEA_TENANCY: 'installation' }, { installationId });
+    await runRoutineHeartbeat({ scheduledTime: START, owner: 'test', store, env: hosted });
+    assert.ok(events.includes('admission'));
+    assert.ok(!events.includes('drain_engine_stops'));
+  }
 });
 
 test('Disable cancels queued and admitting timed engine occurrences of both kinds', async t => {

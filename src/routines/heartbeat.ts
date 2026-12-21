@@ -1,3 +1,4 @@
+import { standaloneEngineDeployment } from '../config/installation-admission.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { getRoutineStore } from '../config/state-backend.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
@@ -14,7 +15,7 @@ export async function runRoutineHeartbeat(input: {
   store?: RoutineStore;
 }): Promise<void> {
   const store = input.store ?? getRoutineStore(input.env);
-  if (input.env?.ENGINE) {
+  if (input.env?.ENGINE && standaloneEngineDeployment(input.env)) {
     try {
       await tagStateStub(input.env).routinesExecute({ kind: 'drain_engine_stops', v: 1 });
     } catch { /* Older stores have no drain. The next heartbeat retries. */ }
