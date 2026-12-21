@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { createAdminRoutes } from '../src/admin/routes.ts';
+import { AuthDeniedError } from '../src/auth/service.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
@@ -23,6 +24,7 @@ import { decryptSlackSecretEnvelope, encryptModelProviderKeyEnvelope } from '../
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { testAdminAuthority } from './helpers/admin-auth.ts';
+import { withEnv } from './helpers/env.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
@@ -314,12 +316,34 @@ for (const mode of ['absent', 'off', 'throwing', 'other installation', 'other pr
           { error: 'forbidden' });
       }
     }
-    assert.equal(f.authenticate.mock.callCount(), 0);
+    assert.equal(f.authenticate.mock.callCount(), mode === 'enabled' ? 0 : 4);
     assert.equal(f.requests.length, 0);
     assert.equal(f.calls.length, 0);
     assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
     const foreign = { ...f.state, env: { ...f.state.env, ...hosted('other_installation') } };
     assert.equal(readWorkspaceConnection(foreign, 'anthropic').state, 'unavailable');
+  });
+}
+
+for (const enabled of [true, false]) {
+  test('hosted connection routes hide enrollment without a browser session, enabled=' + enabled, async t => {
+    const f = await fixture(t, true);
+    const reader = t.mock.fn(async () => enabled);
+    configureWorkspaceSubscriptionEnrollment(reader);
+    t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+    f.authenticate.mock.mockImplementation(async () => { throw new AuthDeniedError(); });
+    for (const method of ['GET', 'PUT', 'DELETE']) {
+      assert.deepEqual(await f.request('anthropic', method, '', method === 'GET' ? undefined : { expectedRevision: null }, 404),
+        { error: 'not_found' });
+    }
+    assert.deepEqual(await f.claude(null, 404), { error: 'not_found' });
+    f.authenticate.mock.mockImplementation(async () => ({ ...f.actor, machine: true }));
+    await f.request('anthropic', 'GET', '', undefined, 404);
+    f.authenticate.mock.mockImplementation(async () => ({ ...f.actor, credentialId: '' }));
+    await f.request('anthropic', 'GET', '', undefined, 404);
+    assert.equal(f.authenticate.mock.callCount(), 6);
+    assert.equal(reader.mock.callCount(), 0);
+    assert.equal(f.requests.length, 0);
   });
 }
 
@@ -446,7 +470,7 @@ test('a disabled switch hides the routes at 30 seconds and blocks a signed owner
   assert.deepEqual(await workspaceConnection(f.state, fresh), { error: 'forbidden' });
 });
 
-test('Admin checks enrollment again after browser authentication before calling the owner', async t => {
+test('Admin checks enrollment after browser authentication before calling the owner', async t => {
   const f = await fixture(t, true);
   let now = 0;
   resetInstallationAdmissionForTests({ now: () => now });
@@ -516,12 +540,40 @@ test('platform funding refuses both subscription actions with one read each and 
   await f.request('anthropic', 'DELETE', '', { expectedRevision: revision });
 });
 
+test('hosted subscription funding times out at two seconds and a late answer cannot connect', async t => {
+  const f = await fixture(t, true);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  const started = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<'customer'>();
+  const read = funding(t);
+  read.mock.mockImplementation(async () => {
+    started.resolve();
+    return answer.promise;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const request = f.claude(null, 503);
+  await started.promise;
+  t.mock.timers.tick(1999);
+  assert.equal(await Promise.race([request, new Promise(resolve => setImmediate(() => resolve('waiting')))]), 'waiting');
+  t.mock.timers.tick(1);
+  assert.deepEqual(await request, { error: 'unavailable' });
+  answer.resolve('customer');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(f.state.settings.getSetting(record.setting('anthropic')), undefined);
+  assert.equal(f.row('access', 'anthropic'), undefined);
+});
+
 test('the owner compares the persistent installation binding even when the scoped env and actor agree', async t => {
   const f = await fixture(t, true);
   configureWorkspaceSubscriptionEnrollment(async () => true);
   t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
   await f.request('anthropic', 'GET');
   f.state.db.run("UPDATE installation_binding SET installation_id = 'other_installation'");
+  assert.deepEqual(await workspaceConnection(f.state, f.requests[0]!), { error: 'forbidden' });
+  f.state.db.run("UPDATE installation_binding SET installation_id = ?, organization_id = 'other_org'",
+    f.requests[0]!.action.actor.installationId);
   assert.deepEqual(await workspaceConnection(f.state, f.requests[0]!), { error: 'forbidden' });
 });
 
@@ -947,6 +999,9 @@ test('a raw root or access-only signature cannot attest a browser action', async
   const f = await fixture(t);
   await f.request('openai', 'GET');
   const proof = f.requests[0]!;
+  const foreign = attestConnectionAction(f.state.env, { ...proof.action,
+    actor: { ...proof.action.actor, installationId: 'other_installation' } });
+  assert.deepEqual(await workspaceConnection(f.state, foreign), { error: 'forbidden' });
   for (const ring of [f.ring, workspaceRing(f.ring, 'access', f.state.env)]) {
     const signature = createHmac('sha256', Buffer.from(ring.keys[ring.currentKeyId]!, 'base64url'))
       .update(JSON.stringify(['workspace-connection-request-v1', proof.authenticatedAt, proof.action])).digest('hex');
@@ -1633,6 +1688,9 @@ test('each hosted purpose derives distinct keys from the verified installation a
     for (const env of [hosted('one'), hosted('two'), {}]) keys.add(workspaceKey(root, purpose, env).toString('hex'));
     assert.throws(() => workspaceKey(root, purpose, { CHICKPEA_TENANCY: 'installation' }), /installation/i);
   }
+  await withEnv({ CHICKPEA_TENANCY: 'installation' }, () => {
+    assert.throws(() => workspaceKey(root, 'access', {}), /invalid_connection_scope/);
+  });
   assert.equal(keys.size, 12);
   // Web Crypto HKDF-SHA256 vector for the v1 domain and ["one","access"].
   assert.equal(workspaceKey(root, 'access', hosted('one')).toString('hex'),

@@ -1927,6 +1927,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   const app = new Hono();
   app.route('/', createPublicAssetRoutes());
   const principalByContext = new WeakMap<object, AuthPrincipal>();
+  const hostedConnection = new WeakSet<Context>();
   const chatAuditByContext = new WeakMap<object, (outcome: 'success' | 'denied') => Promise<void>>();
   const betterAuthByContext = new WeakMap<object, Promise<BetterAuthContext | undefined>>();
   const managedProvidersByContext = new WeakMap<object, ManagedConnectionProviderRegistry>();
@@ -2191,7 +2192,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const connection = '/admin/api/providers/anthropic/connection';
         const allowed = path === connection && ['GET', 'PUT', 'DELETE'].includes(c.req.method) ||
           path === connection + '/subscription' && c.req.method === 'PUT';
-        if (!allowed || !await workspaceSubscriptionEnabled(env, 'anthropic')) return c.json({ error: 'not_found' }, 404);
+        if (!allowed) return c.json({ error: 'not_found' }, 404);
+        hostedConnection.add(c);
       }
     }
     if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation' &&
@@ -3595,6 +3597,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const chat = isWebChatRequest(c.req.method, c.req.path);
         const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw, { deferSuccessAudit: chat }));
         copyAuthResponseCookies(c, authService.takeResponseHeaders?.(c.req.raw));
+        // Only a browser session may discover installation enrollment.
+        if (hostedConnection.has(c) && (!principal.credentialId || principal.machine !== false ||
+            principal.authenticatorKind !== 'better_auth' || c.req.raw.headers.has('authorization') ||
+            !await workspaceSubscriptionEnabled(c.env, 'anthropic'))) return c.json({ error: 'not_found' }, 404);
         principalByContext.set(c, principal);
         setRequestPrincipal(c.req.raw, principal);
         const permission = permissionForAdminRequest(c, principal);
@@ -3694,6 +3700,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (error instanceof AuthUnavailableError) {
           return c.json({ error: 'authentication_unavailable' }, 503);
         }
+        if (hostedConnection.has(c) && !principalByContext.has(c)) return c.json({ error: 'not_found' }, 404);
         // A page, or Sign out from a tab whose session already ended, goes
         // to sign-in rather than to a JSON error.
         if (isAdminPageGet(c) || isHumanAuthFormMutation(c)) {

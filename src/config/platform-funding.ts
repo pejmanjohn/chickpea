@@ -295,7 +295,9 @@ export function credentialFundingSource(
 // customer fallback on a failed funding read is intentionally separate.
 export async function subscriptionFunding(env: PlatformEnv) {
   const id = requireInstallationScope(env)?.installationId;
-  return id ? port?.funding(id) : undefined;
+  if (!id || !port) return;
+  return askWithinBudget(current => current.funding(id),
+    { event: 'subscription_funding_failed' }, 'subscription_funding_settled_late');
 }
 
 /**
