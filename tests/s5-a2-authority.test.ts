@@ -51,10 +51,10 @@ async function fixture(t: TestContext, early = false, engine: 'codex' | 'claude-
       headerNames: [], discoveredTools: [{ name: 'lookup' }], allowedTools: ['lookup'],
       toolPolicies: { lookup: { effect: 'read' } },
     },
-  }, 0, 'system');
+  }, 0);
   config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-  }, 'system');
+  });
   const route = { engine };
   const env = { ...workspaceEnv, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
   useOfflineEngineLaneForTests(env);
@@ -112,8 +112,8 @@ for (const [change, expected] of [
       case 'remove Slack binding':
         t.mock.method(stores.identity, 'resolveSlackIdentity', () => undefined);
         break;
-      case 'edit agent': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system'); break;
-      case 'revoke connection': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system'); break;
+      case 'edit agent': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision); break;
+      case 'revoke connection': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision); break;
       case 'stop':
         assert.equal(turnJobs.steer({
           kind: 'stop', threadKey: turnStopThreadKey(queued.turn, queued.assignment), source: 'typed',
@@ -121,7 +121,7 @@ for (const [change, expected] of [
         }).outcome, 'stopped');
         break;
       case 'deliver': turnJobs.markDelivered(queued.id); break;
-      case 'replace memory': stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'New' }, 'system'); break;
+      case 'replace memory': stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'New' }); break;
     }
     assert.equal(await engineStepRefusal(context), expected);
     assert.equal(requests.length, 3);
@@ -202,8 +202,8 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
         break;
       case 'edit':
       case 'api':
-        if (change === 'edit') config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system');
-        else config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
+        if (change === 'edit') config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision);
+        else config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
         assert.equal(attach(), 'allowed');
         assert.deepEqual(start(), early);
         return;

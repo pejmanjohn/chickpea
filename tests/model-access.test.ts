@@ -765,7 +765,7 @@ test('a frozen Flue lookup survives edits and does not replace its frozen connec
     assert.doesNotThrow(() => engineAccess(env, {
       ...plan, imageCapability: { role: 'image', filled: true, acceptsImageInput: true },
     }, turnJobId));
-    await config.updateAgent(agentId, {}, revision, { kind: 'creator', membershipId: ownerMembershipId });
+    await config.updateAgent(agentId, {}, revision);
     assert.ok('engineModel' in await lookup());
     await (await import('./helpers/funded-schedule.ts')).clearFunding(config, agentId);
     assert.equal(await resolveModelRoute(plan.model, config, env, route), undefined);
@@ -805,7 +805,7 @@ test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and nev
       await assert.rejects(withModelAccess(attempt.grant, undefined, 'reply', async () => assert.fail('sent')), RuntimeModelReadinessError);
     };
     await denied();
-    await config.updateAgent(plan.agentId, {}, undefined, { kind: 'member', membershipId: 'member_other' });
+    await config.updateAgent(plan.agentId, {}, undefined);
     await denied();
 
     // A thread instance's TurnJob with no staged plan: the lookup broke, so the attempt fails closed.
@@ -834,7 +834,7 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
             timezone: 'America/Los_Angeles', outputPolicy: 'post', authorityMode: 'live_channel_v1',
           },
         },
-      }, 'system');
+      });
       const run = await store.createOccurrence({
         runId: `rrun_lookup_${suffix}`, idempotencyKey: `routine:lookup:${suffix}`, routineId: routine.id,
         routineVersion: routine.version, scheduledFor: now, triggerSource: 'run_now',
@@ -889,7 +889,7 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
       return withModelAccess(attempt.grant, undefined, 'reply', async () => assert.fail('sent'));
     };
     await assert.rejects(scheduled(), RuntimeModelReadinessError);
-    await config.updateAgent('agent_lookup', {}, undefined, { kind: 'member', membershipId: 'another' });
+    await config.updateAgent('agent_lookup', {}, undefined);
     await assert.rejects(scheduled(), RuntimeModelReadinessError);
 
     // No running occurrence names the instance: the attempt fails closed, never falls back.

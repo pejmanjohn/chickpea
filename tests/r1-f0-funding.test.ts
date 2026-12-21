@@ -62,7 +62,7 @@ test('portable export omits funding and creating from the clone preview starts o
   const update = await previewWorkspaceRecipe(source, async () => undefined, { recipe, agentStrategy: 'update' });
   const operation = update.operations.find((op) => op.kind === 'update_agent');
   assert.ok(operation && operation.agentId === AGENT);
-  store.updateAgent(AGENT, { instructions: operation.patch.instructions! }, operation.expectedRevision, { kind: 'creator', membershipId: CREATOR });
+  store.updateAgent(AGENT, { instructions: operation.patch.instructions! }, operation.expectedRevision);
   assert.deepEqual(store.db.get('SELECT * FROM config_agent_funding'), saved);
 });
 
@@ -83,7 +83,7 @@ test('a second Agent created from a recipe starts ordinary even with the same cr
 test('archive and restore leave the old row inert under every creator', async t => {
   const store = await setup(t);
   const saved = legacy(store);
-  store.archiveAgent(AGENT, undefined, 'system');
+  store.archiveAgent(AGENT, undefined);
   const snapshot = snapshotStorage(store.db, contract);
   // The config snapshot omits encrypted material. A full database restore preserves it too.
   const table = 'app_encrypted_credential_revisions';
@@ -94,7 +94,7 @@ test('archive and restore leave the old row inert under every creator', async t 
     restoreStorage(db, snapshot);
     db.run('UPDATE config_agents SET creator_membership_id = ? WHERE id = ?', creator, AGENT);
     const restored = install(db);
-    restored.restoreAgent(AGENT, undefined, undefined, 'system');
+    restored.restoreAgent(AGENT, undefined, undefined);
     assert.deepEqual(restored.db.get('SELECT * FROM config_agent_funding'), saved);
     assert.equal(restored.getAgent(AGENT).lifecycle, 'active');
     db.close();

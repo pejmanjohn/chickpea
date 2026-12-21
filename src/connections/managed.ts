@@ -635,7 +635,7 @@ export async function invokeManagedConnectionCapability(input: {
             providerGeneration: activeConfiguration!.generation,
             providerLineage: activeConfiguration!.lineage,
           },
-        }, selected.account.revision, 'system');
+        }, selected.account.revision);
       } catch {
         let adoptedByConcurrentInvocation = false;
         try {

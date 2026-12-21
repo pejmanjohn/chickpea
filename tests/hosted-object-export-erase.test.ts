@@ -334,7 +334,7 @@ test('a portable export nulls every envelope a setting keeps inside its JSON val
   });
   await saveStoredComposioProjectKey(`ak_${'c'.repeat(32)}`, { settings, credentials: { store: settings, keyring } });
   await saveConnectionAccountSecret('secret_export', 'connection-secret-T_A', undefined,
-    withConnectionSecretCustody(settings, connectionSecretCustody(a.env, keyring)), 'system');
+    withConnectionSecretCustody(settings, connectionSecretCustody(a.env, keyring)));
   // A Flue instance's key-value entry holding the same shape.
   const agent = inventory(a).find((object) => object.kind === 'slack_agent')!;
   await deployment.object(SLACK_AGENT, agent.name).storage.put('chickpea:delivery', { key: delivery.active });

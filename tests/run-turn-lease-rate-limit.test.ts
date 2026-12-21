@@ -70,7 +70,7 @@ before(async () => {
     workspaceId: assignment.workspaceId, channelId: assignment.channelId, agentId: assignment.agentId,
     status: 'active', createdByMembershipId: 'membership_owner',
     channelLabel: 'lease-limit', channelIsPrivate: false,
-  }, undefined, 'system');
+  });
   store.close();
 });
 

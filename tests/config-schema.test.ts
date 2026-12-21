@@ -701,7 +701,7 @@ test('Stage 2 materializes one immutable Chickpea principal outside user-Agent l
     );
     assert.deepEqual(store.listUserAgents().map(({ id }) => id), ['agent_default']);
     assert.throws(
-      () => store.updateAgent('agent_chickpea', { name: 'Changed' }, created.revision, 'system'),
+      () => store.updateAgent('agent_chickpea', { name: 'Changed' }, created.revision),
       /system Agent is product-owned/,
     );
     assert.throws(
@@ -711,7 +711,7 @@ test('Stage 2 materializes one immutable Chickpea principal outside user-Agent l
         agentId: 'agent_chickpea',
         status: 'active',
         createdByMembershipId: 'membership_owner',
-      }, undefined, 'system'),
+      }),
       /cannot receive user-configured capabilities/,
     );
   } finally {
@@ -1107,19 +1107,19 @@ test('a private draft may hold only a pending publication grant until activation
       agentId: draft.id,
       status: 'pending',
       createdByMembershipId: 'membership_1',
-    }, 0, 'system');
+    }, 0);
     assert.throws(
-      () => store.putAgentChannelGrant({ ...pending, status: 'active' }, pending.revision, 'system'),
+      () => store.putAgentChannelGrant({ ...pending, status: 'active' }, pending.revision),
       /not active/,
     );
     const active = store.updateAgent(
       draft.id,
       { enabled: true, lifecycle: 'active' },
-      draft.revision, 'system',
+      draft.revision,
     );
     assert.equal(active.enabled, true);
     assert.equal(
-      store.putAgentChannelGrant({ ...pending, status: 'active' }, pending.revision, 'system').status,
+      store.putAgentChannelGrant({ ...pending, status: 'active' }, pending.revision).status,
       'active',
     );
   } finally {
@@ -1291,7 +1291,7 @@ test('an Agent PATCH that fails on its role row leaves config_agents unchanged',
         // 'chat' is not a role-table role: the role write throws after the
         // Agent row was already written inside the same transaction.
         [{ role: 'chat' as never, modelId: 'openai/gpt-image-2.5-flare' }],
-        agent.revision, 'system',
+        agent.revision,
       ),
       /Unsupported model role chat/,
     );
@@ -1304,7 +1304,7 @@ test('an Agent PATCH that fails on its role row leaves config_agents unchanged',
       agent.id,
       { name: 'Renamed' },
       [{ role: 'image', modelId: 'openai/gpt-image-2.5-sunburst' }],
-      agent.revision, 'system',
+      agent.revision,
     );
     assert.equal(updated.name, 'Renamed');
     assert.equal(
@@ -1317,7 +1317,7 @@ test('an Agent PATCH that fails on its role row leaves config_agents unchanged',
       agent.id,
       {},
       [{ role: 'image', modelId: null }],
-      updated.revision, 'system',
+      updated.revision,
     );
     const cleared = store.getAgentModelRole(agent.id, 'image');
     assert.equal(cleared?.modelId, undefined);
@@ -1342,18 +1342,18 @@ test('effort columns install additively and an effort lives and dies with its mo
     const legacy = store.getAgent('agent_default');
     assert.equal(legacy.modelEffort, undefined, 'pre-column Agents read as unset');
 
-    const pinned = store.updateAgent(legacy.id, { model: 'anthropic/claude-opus-5-5', modelEffort: 'max' }, legacy.revision, 'system');
+    const pinned = store.updateAgent(legacy.id, { model: 'anthropic/claude-opus-5-5', modelEffort: 'max' }, legacy.revision);
     assert.equal(pinned.modelEffort, 'max');
-    const renamed = store.updateAgent(legacy.id, { name: 'Renamed' }, pinned.revision, 'system');
+    const renamed = store.updateAgent(legacy.id, { name: 'Renamed' }, pinned.revision);
     assert.equal(renamed.modelEffort, 'max', 'an unrelated edit keeps the effort');
-    const sameModel = store.updateAgent(legacy.id, { model: 'anthropic/claude-opus-5-5' }, renamed.revision, 'system');
+    const sameModel = store.updateAgent(legacy.id, { model: 'anthropic/claude-opus-5-5' }, renamed.revision);
     assert.equal(sameModel.modelEffort, 'max', 'resending the same model keeps the effort');
-    const switched = store.updateAgent(legacy.id, { model: 'anthropic/claude-haiku-4-5' }, sameModel.revision, 'system');
+    const switched = store.updateAgent(legacy.id, { model: 'anthropic/claude-haiku-4-5' }, sameModel.revision);
     assert.equal(switched.model, 'anthropic/claude-haiku-4-5');
     assert.equal(switched.modelEffort, undefined, 'a new model without an effort clears it');
-    const medium = store.updateAgent(legacy.id, { modelEffort: 'medium' }, switched.revision, 'system');
+    const medium = store.updateAgent(legacy.id, { modelEffort: 'medium' }, switched.revision);
     assert.equal(medium.modelEffort, 'medium', 'medium is stored, not folded into unset');
-    const unpinned = store.updateAgent(legacy.id, { model: null }, medium.revision, 'system');
+    const unpinned = store.updateAgent(legacy.id, { model: null }, medium.revision);
     assert.equal(unpinned.modelEffort, undefined, 'an Agent without a model has no effort');
     db.run(
       "UPDATE config_agents SET model = 'anthropic/claude-opus-5-5', model_effort = 'ultra' WHERE id = ?",
@@ -1400,10 +1400,10 @@ test('website login grants install additively and pre-column Agents read as no g
     assert.deepEqual(legacy.websiteLogins, []);
 
     const grants = [{ loginId: `wl_${'a'.repeat(32)}`, level: 'act' as const, enabled: true }];
-    const updated = store.updateAgent('agent_default', { websiteLogins: grants }, legacy.revision, 'system');
+    const updated = store.updateAgent('agent_default', { websiteLogins: grants }, legacy.revision);
     assert.deepEqual(updated.websiteLogins, grants);
     // Other edits leave the grants untouched.
-    const renamed = store.updateAgent('agent_default', { instructions: 'Still help.' }, updated.revision, 'system');
+    const renamed = store.updateAgent('agent_default', { instructions: 'Still help.' }, updated.revision);
     assert.deepEqual(renamed.websiteLogins, grants);
 
     // Reopening an already-migrated store is a no-op.
@@ -1424,9 +1424,9 @@ test('unplaced DM access installs additively on schema 12 and survives edits tha
     const legacy = store.getAgent('agent_default');
     assert.equal(unplacedDmAccessOf(legacy), 'creator_only');
 
-    const opened = store.updateAgent('agent_default', { unplacedDmAccess: 'creator_and_admins' }, legacy.revision, 'system');
+    const opened = store.updateAgent('agent_default', { unplacedDmAccess: 'creator_and_admins' }, legacy.revision);
     assert.equal(opened.unplacedDmAccess, 'creator_and_admins');
-    const renamed = store.updateAgent('agent_default', { name: 'Sprout Two', instructions: 'Still help.' }, opened.revision, 'system');
+    const renamed = store.updateAgent('agent_default', { name: 'Sprout Two', instructions: 'Still help.' }, opened.revision);
     assert.equal(renamed.unplacedDmAccess, 'creator_and_admins');
     const reopened = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
     assert.equal(reopened.getAgent('agent_default').unplacedDmAccess, 'creator_and_admins');
@@ -1453,11 +1453,11 @@ test('unplaced DM access is kept through archive and restore, and an unknown sto
       repositories: [],
     });
     assert.equal(created.unplacedDmAccess, 'creator_and_admins');
-    const archived = store.archiveAgent('agent_open', { expectedRevision: created.revision }, 'system');
+    const archived = store.archiveAgent('agent_open', { expectedRevision: created.revision });
     assert.equal(archived.unplacedDmAccess, 'creator_and_admins');
-    assert.equal(store.restoreAgent('agent_open', archived.revision, undefined, 'system').unplacedDmAccess, 'creator_and_admins');
+    assert.equal(store.restoreAgent('agent_open', archived.revision).unplacedDmAccess, 'creator_and_admins');
 
-    const limited = store.updateAgent('agent_open', { unplacedDmAccess: 'creator_only' }, undefined, 'system');
+    const limited = store.updateAgent('agent_open', { unplacedDmAccess: 'creator_only' });
     assert.equal(unplacedDmAccessOf(limited), 'creator_only');
 
     db.run("UPDATE config_agents SET unplaced_dm_access = 'everyone' WHERE id = 'agent_open'");

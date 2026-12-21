@@ -40,12 +40,12 @@ test('an Agent keeps the first ask its creation carried through edits, archive a
   assert.equal(created.revision, 1);
   assert.doesNotMatch(JSON.stringify(created), /deals closed/, 'the ask is not part of the Agent\'s config');
 
-  const edited = config.updateAgent('agent_asked', { instructions: 'Answer from the CRM, briefly.' }, created.revision, 'system');
+  const edited = config.updateAgent('agent_asked', { instructions: 'Answer from the CRM, briefly.' }, created.revision);
   const archived = config.archiveAgent('agent_asked', {
     expectedRevision: edited.revision,
     expectedCredentialIncarnation: edited.credentialIncarnation!,
-  }, 'system');
-  config.restoreAgent('agent_asked', archived.revision, archived.credentialIncarnation, 'system');
+  });
+  config.restoreAgent('agent_asked', archived.revision, archived.credentialIncarnation);
 
   assert.equal(config.getAgentFirstAsk('agent_asked'), ASK);
   assert.equal(config.getAgentFirstAsk('agent_unasked'), null, 'a creation without an ask stores none');

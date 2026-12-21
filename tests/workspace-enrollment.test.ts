@@ -317,7 +317,7 @@ test('live schedule authority refuses a warm hosted subscription before building
   await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', runtimeContract: 'chickpea-v1' });
   const routine = await add();
   await join();
-  await config.updateAgent(AGENT, { model }, (await config.getAgent(AGENT)).revision, 'system');
+  await config.updateAgent(AGENT, { model }, (await config.getAgent(AGENT)).revision);
   const { env, getModelConnection } = await warmSelection(t, WORKSPACE);
   const { settings } = await readiness(t, env);
   await setupRequired(() => resolveRoutineAgentAuthority(routine, env, {

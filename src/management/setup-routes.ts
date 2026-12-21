@@ -1,4 +1,3 @@
-import { agentEditor } from '../config/store.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { Hono, type Context } from 'hono';
@@ -637,7 +636,7 @@ export function createManagementSetupRoutes(
           allowedTools: compiled.allowedTools,
           toolPolicies: compiled.toolPolicies,
         },
-      }, account.revision, { kind: 'member', membershipId: principal.membershipId });
+      }, account.revision);
       dependencies.productTelemetry?.capture({
         event: 'connection_ready',
         workspaceId: updated.workspaceId,
@@ -802,7 +801,6 @@ export function createManagementSetupRoutes(
           ref,
           { provider: 'google', clientId, clientSecret },
           dependencies.settings,
-          { agentId: activeSetup.target.agentId!, editor: { kind: 'member', membershipId: principal.membershipId } },
         );
         const started = await startApiOAuthAuthorization({
           ref,
@@ -855,7 +853,7 @@ export function createManagementSetupRoutes(
           ...withoutIdentity,
           lifecycle: 'pending',
           policy: { ...account.policy, oauthAttemptId: randomUUID() },
-        }, account.revision, { kind: 'member', membershipId: principal.membershipId });
+        }, account.revision);
         const oauthAttemptId = pending.policy.kind === 'mcp' ? pending.policy.oauthAttemptId : undefined;
         let started: Awaited<ReturnType<typeof startMcpOAuthAuthorization>>;
         const scope = mcpSignInScope(account.policy.oauthScope, activeSetup);
@@ -1171,7 +1169,8 @@ export function createManagementSetupRoutes(
         dependencies,
         entry,
         accountName ? { identity: { accountName } } : {},
-        setup.origin.kind, { kind: 'member', membershipId: setup.actorMembershipId });
+        setup.origin.kind,
+      );
       if (!await apiOAuthClientBindingMatches(
         completed.ref,
         completed.clientBinding,
@@ -1292,7 +1291,7 @@ export function createManagementSetupRoutes(
         accountLogin: installation.accountLogin,
         enabled: true,
       };
-      await dependencies.config.updateAgent(agent.id, { repositories }, agent.revision, agentEditor(agent, principal.membershipId));
+      await dependencies.config.updateAgent(agent.id, { repositories }, agent.revision);
       await finishSetup(
         c,
         setup,
@@ -2101,7 +2100,6 @@ async function beginCatalogConnectionSetup(
   }
   if (replaced) {
     account = await replaceCatalogConnection({
-      editor: { kind: 'member', membershipId: principal.membershipId },
       config: dependencies.config,
       settings: dependencies.settings,
       ...(dependencies.platformEnv ? { platformEnv: dependencies.platformEnv } : {}),
@@ -2135,7 +2133,7 @@ async function beginCatalogConnectionSetup(
     ...withoutIdentity,
     lifecycle: 'pending',
     policy: { ...withoutIdentity.policy, oauthAttemptId: randomUUID() },
-  }, account.revision, { kind: 'member', membershipId: principal.membershipId });
+  }, account.revision);
   if (pending.policy.kind !== 'mcp' || pending.policy.authMode !== 'oauth') {
     throw new Error('target_changed');
   }
@@ -2339,7 +2337,6 @@ const UNREADABLE_RESOURCE_CONSTRAINTS = 'Connection binding resource constraints
  * by the Slack setup handoff and the QA-lane environment seed.
  */
 export async function replaceCatalogConnection(input: {
-  editor: import('../config/store.ts').AgentEditor;
   config: ConfigStore;
   settings: SettingsStore;
   platformEnv?: PlatformEnv;
@@ -2397,7 +2394,7 @@ export async function replaceCatalogConnection(input: {
           prepared.policy.kind === 'mcp' && prepared.policy.authMode === 'none'
         ? 'ready'
         : account.lifecycle,
-    }, account.revision, input.editor);
+    }, account.revision);
     // Only the tools change, on the binding as it is now, so a file or page limit changed since the caller read it stays.
     for (let attempt = 1; !bindingWrite; attempt += 1) {
       if (attempt > 3) throw new Error('Connection binding kept changing during the replacement');
@@ -2407,12 +2404,12 @@ export async function replaceCatalogConnection(input: {
       const after = await input.config.putAgentConnectionBindingIfUnchanged(before, {
         ...before,
         ...(preserveReviewedAccess ? {} : { allowedCapabilities: prepared.allowedCapabilities }),
-      }, input.editor);
+      });
       if (after) bindingWrite = { before, after };
     }
     if (prepared.credential) {
       const { saveReplacedCatalogKey } = await import('./checked-key-write.ts');
-      await saveReplacedCatalogKey(input, updatedAccount, bindingWrite.after, prepared.credential, input.editor);
+      await saveReplacedCatalogKey(input, updatedAccount, bindingWrite.after, prepared.credential);
     }
   } catch (error) {
     const rollbackErrors: unknown[] = [];
@@ -2420,7 +2417,7 @@ export async function replaceCatalogConnection(input: {
     let accountRestored = false;
     if (updatedAccount) {
       try {
-        await input.config.putConnectionAccount(previousAccount, updatedAccount.revision, 'system');
+        await input.config.putConnectionAccount(previousAccount, updatedAccount.revision);
         accountRestored = true;
       } catch (rollbackError) {
         rollbackErrors.push(rollbackError);
@@ -2429,7 +2426,7 @@ export async function replaceCatalogConnection(input: {
     if (bindingWrite) {
       try {
         // Only the binding this replacement wrote is restored, to what it replaced; a change made since then stays.
-        if (!await input.config.putAgentConnectionBindingIfUnchanged(bindingWrite.after, bindingWrite.before, 'system')) {
+        if (!await input.config.putAgentConnectionBindingIfUnchanged(bindingWrite.after, bindingWrite.before)) {
           throw new Error('Connection binding changed before it could be restored');
         }
       } catch (rollbackError) {
@@ -3214,7 +3211,7 @@ async function verifyMcpConnection(
   const ready = await markConnectionAccountReady(dependencies, { account, binding }, {
     policy: { ...withListing(account.policy, discovery, (options.now ?? Date.now)()), allowedTools },
     ...(identity ? { identity } : {}),
-  }, setup.origin.kind, { kind: 'member', membershipId: setup.actorMembershipId });
+  }, setup.origin.kind);
   return {
     connector: setup.target.targetLabel,
     connectionAccountId: ready.id,
@@ -3328,7 +3325,6 @@ async function saveSetupKey(
   const { saveTypedKey } = await import('./typed-key.ts');
   try {
     return await saveTypedKey(dependencies, entry, credential, check, {
-      editor: { kind: 'member', membershipId: setup.actorMembershipId },
       surface: setup.origin.kind,
       retired: () => setupCredentialWasRetired(setup, dependencies),
       taken: dependencies.keyFence?.taken,
@@ -4108,7 +4104,6 @@ async function completeClientCredentialsSetup(
     account: await dependencies.config.putConnectionAccount(
       { ...account, policy: { ...policy, oauthAttemptId: randomUUID() } },
       account.revision,
-      { kind: 'member', membershipId: setup.actorMembershipId },
     ),
   };
   const retiredAt = (revision: number) => async () => {
@@ -4126,7 +4121,6 @@ async function completeClientCredentialsSetup(
   }, revision = working.account.revision) => {
     try {
       await custom.storeClientCredentialsApp({
-        agentEdit: { agentId: setup.target.agentId!, editor: { kind: 'member', membershipId: setup.actorMembershipId } },
         settings: dependencies.settings,
         accountId: account.id,
         expectedClientRaw,
@@ -4147,7 +4141,7 @@ async function completeClientCredentialsSetup(
     await dependencies.config.putConnectionAccount({
       ...working.account,
       policy: { ...policy, oauthAttemptId: (working.account.policy as ConnectionAccountApiPolicy).oauthAttemptId!, pendingKey: (await import('./typed-key.ts')).pendingConnectionKey(reason, Date.now()) },
-    }, working.account.revision, { kind: 'member', membershipId: setup.actorMembershipId });
+    }, working.account.revision);
     throw new SetupAppPendingError(reason, appFailureText(reason, label, token ? 'api' : 'token', false));
   };
 
@@ -4198,13 +4192,13 @@ async function completeClientCredentialsSetup(
     // turns the connection off, this save loses its compare-and-set, and the same link works on the next try.
     const swapped = await markConnectionAccountReady(dependencies, entry, {
       policy: { ...policy, oauthAttemptId: attempt, ...checkRequest },
-    }, setup.origin.kind, { kind: 'member', membershipId: setup.actorMembershipId });
+    }, setup.origin.kind);
     await save(app(true, minted.method), token, swapped.revision);
   } else {
     await save(app(true, minted.method), token);
     await markConnectionAccountReady(dependencies, working, {
       policy: { ...working.account.policy as ConnectionAccountApiPolicy, ...checkRequest },
-    }, setup.origin.kind, { kind: 'member', membershipId: setup.actorMembershipId });
+    }, setup.origin.kind);
   }
   return { connector: label, check: 'ok' };
 }
@@ -4388,10 +4382,9 @@ async function startAuthorizationCodeSignIn(
     ...withoutIdentity,
     lifecycle: 'pending',
     policy: { ...policy, oauthAttemptId: randomUUID() },
-  }, account.revision, { kind: 'member', membershipId: setup.actorMembershipId });
+  }, account.revision);
   try {
     return providerDeparture(c, setup, await custom.startCustomApiOAuthAuthorization({
-      agentEdit: { agentId: setup.target.agentId!, editor: { kind: 'member', membershipId: setup.actorMembershipId } },
       settings: dependencies.settings,
       account: pending,
       expectedClientRaw,
@@ -4471,7 +4464,6 @@ async function completeAuthorizationCodeCallback(
       return c.redirect(`/setup/${encodeURIComponent(setup.setupOperationId)}?status=cancelled`, 303);
     }
     const completed = await custom.completeCustomApiOAuthAuthorization({
-      agentEdit: { agentId: setup.target.agentId!, editor: { kind: 'member', membershipId: setup.actorMembershipId } },
       state,
       code,
       iss: iss ?? null,
@@ -4499,12 +4491,12 @@ async function completeAuthorizationCodeCallback(
       await dependencies.config.putConnectionAccount({
         ...entry.account,
         policy: { ...policy, pendingKey: (await import('./typed-key.ts')).pendingConnectionKey(check.reason, Date.now()) },
-      }, entry.account.revision, { kind: 'member', membershipId: principal.membershipId });
+      }, entry.account.revision);
       throw new SetupAppCheckFailedError(check.reason, false, signInCheckFailureText(check.reason.code, label, check.reason.evidence.retryAfterSeconds));
     }
     await markConnectionAccountReady(dependencies, entry, {
       policy: { ...policy, ...(path === undefined ? {} : { checkRequest: { method: 'GET' as const, path } }) },
-    }, setup.origin.kind, { kind: 'member', membershipId: setup.actorMembershipId });
+    }, setup.origin.kind);
     await finishSetup(c, setup, { connector: label, check: 'ok' }, dependencies, options, at);
     clearSetupCookie(c, setup.setupOperationId);
     return c.redirect(`/setup/${encodeURIComponent(setup.setupOperationId)}`, 303);
@@ -4527,7 +4519,7 @@ async function completeAuthorizationCodeCallback(
         // The app keeps its client ID, so the page asks only for the secret. A bare 401, such as a gateway's, keeps the
         // secret too, as a turn does.
         if (custom.secretRefused(error)) {
-          await custom.forgetCustomApiOAuthClientSecret(dependencies.settings, live.accountId, live.pending.clientBinding, { agentId: setup.target.agentId!, editor: { kind: 'member', membershipId: setup.actorMembershipId } })
+          await custom.forgetCustomApiOAuthClientSecret(dependencies.settings, live.accountId, live.pending.clientBinding)
             .catch(() => undefined);
         }
         failure = 'oauth_client_rejected';

@@ -113,12 +113,12 @@ export async function seedTestRunLane(actorMembershipId: string, env?: PlatformE
     await config.putConnectionAccount({
       ...account, workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: actorMembershipId,
       secretRefId: `secret_${account.id}`, lifecycle: 'ready',
-    } as never, 0, 'system');
+    } as never, 0);
     await config.putAgentConnectionBinding({
       agentId: AGENT.id, connectionAccountId: account.id, providerId: account.providerId,
       // A managed binding names its own ceiling.
       allowedCapabilities: account.policy.kind === 'managed' ? account.policy.allowedCapabilities : [], enabled: true,
-    }, 'system');
+    });
   }
   return () => maxParts(actorMembershipId, env);
 }

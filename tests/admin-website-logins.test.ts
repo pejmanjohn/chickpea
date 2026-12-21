@@ -420,7 +420,7 @@ test('a login another Agent still holds never blocks a member\'s Agent deletion'
     await createAgent(f, 'agent_one');
     const personal = await addPersonalLogin(f, 'agent_one', 'bo');
     assert.equal((await createAgentWithLogins(f, 'admin', 'agent_two', [{ loginId: personal, level: 'check', enabled: true }])).status, 201);
-    await f.store.archiveAgent('agent_two', { expectedRevision: (await f.store.getAgent('agent_two')).revision }, 'system');
+    await f.store.archiveAgent('agent_two', { expectedRevision: (await f.store.getAgent('agent_two')).revision });
 
     assert.equal((await deleteAgent(f, 'agent_one', 'ana')).status, 204);
     await assert.rejects(f.store.getAgent('agent_one'));
@@ -564,7 +564,7 @@ test('a stale login cleanup deletes only what both its stager and whoever finish
     const { credentialConfigurationBinding: scope, expectedRevision } = await deleteAgentBody(f, 'agent_gone');
     const gone = await f.store.getAgent('agent_gone');
     await f.store.deleteAgent('agent_gone', expectedRevision, gone.credentialIncarnation!);
-    await f.store.updateAgent('agent_one', { websiteLogins: [] }, (await f.store.getAgent('agent_one')).revision, 'system');
+    await f.store.updateAgent('agent_one', { websiteLogins: [] }, (await f.store.getAgent('agent_one')).revision);
     const body = { expectedRevision, credentialConfigurationBinding: scope };
 
     // Staged under Ana, finished by the Owner: Ana could never remove Bo's login.
@@ -632,7 +632,7 @@ test('a DELETE of the system Agent is refused and finishes no login cleanup', as
     const system = await f.store.materializeChickpeaAgent();
     await createAgent(f, 'agent_one');
     const team = await loginIdOf(await addLogin(f, 'admin', 'agent_one', teamLogin));
-    await f.store.updateAgent('agent_one', { websiteLogins: [] }, (await f.store.getAgent('agent_one')).revision, 'system');
+    await f.store.updateAgent('agent_one', { websiteLogins: [] }, (await f.store.getAgent('agent_one')).revision);
     const scope = agentCredentialConfigurationBinding(system.credentialIncarnation);
     await f.settings.setSetting(loginCleanupMarker(system.id, scope), JSON.stringify({
       by: { role: 'owner', membershipId: 'membership_test_owner' }, loginIds: [team],
@@ -737,7 +737,7 @@ test('whole-Agent PATCH leaves grants alone, and creating an Agent cannot widen 
     // A disabled grant is not counted in the Agent's preview.
     const disabled = await f.store.updateAgent('agent_one', {
       websiteLogins: [{ loginId, level: 'check', enabled: false }],
-    }, afterPatch.revision, 'system');
+    }, afterPatch.revision);
     assert.deepEqual(disabled.websiteLogins, [{ loginId, level: 'check', enabled: false }]);
     const projected = await (await f.call('owner', '/admin/api/agents/agent_one')).json() as { agent: Record<string, any> };
     assert.equal(projected.agent.capabilityPreviews.websiteLogins, 0);

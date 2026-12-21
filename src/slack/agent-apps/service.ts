@@ -12,7 +12,7 @@ import type { MemberInSlack } from '../agent-presence/place-in-slack.ts';
 import { installationScopeOf } from '../../config/installation-scope.ts';
 import type { EncryptedCredentialStore, SettingsStore } from '../../config/settings-store.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
-import { agentEditor, type AgentEditor, type ConfigStore } from '../../config/store.ts';
+import type { ConfigStore } from '../../config/store.ts';
 import {
   type AgentAppFollowRefusal,
   type AgentAppFollowTarget,
@@ -193,7 +193,6 @@ export interface AgentSlackAppsDeps {
    * after the workspace went back to `shared`.
    */
   placeInSlack?: (agentId: string) => Promise<void>;
-  ownerMembership: (teamId: string, userId: string) => Promise<string | undefined>;
   /** An active member in Slack, for the check that whoever added a waiting Channel may still add it. */
   memberInSlack: (membershipId: string) => Promise<MemberInSlack | undefined>;
   now?: () => number;
@@ -423,7 +422,7 @@ export class AgentSlackApps {
       app: { state: 'creating', at: this.now(), startedBy: ownerSlackUserId, manifestFingerprint },
     };
     try {
-      await config.updateAgent(agentId, { slackPresence: started }, agent.revision, await this.ownerEditor(agent, ownerSlackUserId));
+      await config.updateAgent(agentId, { slackPresence: started }, agent.revision);
     } catch (error) {
       if (!(error instanceof AgentRevisionConflictError)) throw error;
       const latest = await config.getAgent(agentId);
@@ -476,7 +475,7 @@ export class AgentSlackApps {
       if (!presence || !app) return { agent };
       const now = this.now();
       if (createIsStale(app, now)) {
-        agent = (await this.commit(agent, { type: 'create_ambiguous', at: now }, 'system')).agent;
+        agent = (await this.commit(agent, { type: 'create_ambiguous', at: now })).agent;
         await this.notifyAttention(agent);
         return { agent };
       }
@@ -486,7 +485,7 @@ export class AgentSlackApps {
       if (STEPS_A_PAUSE_HOLDS.has(step) && !this.mayCreateApps()) return { agent };
       const outcome = await this.performers[step]({ agent, presence, app, now, wroteCreating, archiving, handOff });
       if (outcome === 'wait') return { agent };
-      const committed = await this.commit(agent, outcome.event, 'system');
+      const committed = await this.commit(agent, outcome.event);
       agent = committed.agent;
       if (committed.outcome === 'refused') continue;
       wroteCreating = outcome.event.type === 'handle_released' || outcome.event.type === 'recreate';
@@ -517,7 +516,7 @@ export class AgentSlackApps {
     const app = appRecordOf(presence);
     if (!app) return agent;
     if (presence?.kind === 'agent_app' && presence.released?.enableRefused) {
-      agent = await config.updateAgent(agentId, { slackPresence: { ...presence, released: unrefused(presence.released) } }, agent.revision, await this.ownerEditor(agent, ownerSlackUserId));
+      agent = await config.updateAgent(agentId, { slackPresence: { ...presence, released: unrefused(presence.released) } }, agent.revision);
     }
     if (app.state === 'active' || restorePending(agent.slackPresence)) {
       const followed = await this.followAgain(agent);
@@ -541,7 +540,7 @@ export class AgentSlackApps {
     const manifestFingerprint = slackManifestFingerprint(this.createManifest(agent));
     const resumed = await this.commit(agent, {
       type: 'try_again', at: this.now(), startedBy: ownerSlackUserId, manifestFingerprint,
-    }, await this.ownerEditor(agent, ownerSlackUserId));
+    });
     if (resumed.outcome === 'refused') return { agent: resumed.agent };
     return this.advance(agentId, { wroteCreating: app.resume === 'creating', handOff });
   }
@@ -637,7 +636,7 @@ export class AgentSlackApps {
     const now = this.now();
     const opened = await this.commit(agent, {
       type: 'consent_opened', at: now, nonceDigest: await sha256Hex(nonce), owner: ownerSlackUserId, expiresAt: now + CONSENT_TTL_MS,
-    }, await this.ownerEditor(agent, ownerSlackUserId));
+    });
     if (opened.outcome !== 'applied') return undefined;
     const url = new URL(SLACK_BOT_AUTHORIZE_URL);
     url.searchParams.set('client_id', app.app.clientId);
@@ -716,7 +715,7 @@ export class AgentSlackApps {
     const made = appBeforeAllow(app);
     if (made) {
       const stored = await readAppSecrets(this.secrets, made.appId).catch(unreadableAsNone);
-      const cancelled = await this.commit(agent, { type: 'cancel', at: this.now(), hasBotToken: Boolean(stored?.secrets.botToken) }, await this.ownerEditor(agent, ownerSlackUserId));
+      const cancelled = await this.commit(agent, { type: 'cancel', at: this.now(), hasBotToken: Boolean(stored?.secrets.botToken) });
       if (cancelled.outcome === 'refused') return { kind: 'not_waiting' };
       settled = (await this.advance(agentId)).agent;
     } else if (app.state === 'needs_attention' && cancelPending(app)) {
@@ -724,7 +723,7 @@ export class AgentSlackApps {
       settled = (await this.tryAgain(agent, app, ownerSlackUserId)).agent;
     } else if (stoppedBeforeAnyApp(app)) {
       // Stopped before Slack made an app: nothing in Slack to remove, and the Agent is as it was before the press.
-      const withdrawn = await this.commit(agent, { type: 'cancel', at: this.now(), hasBotToken: false }, await this.ownerEditor(agent, ownerSlackUserId));
+      const withdrawn = await this.commit(agent, { type: 'cancel', at: this.now(), hasBotToken: false });
       if (withdrawn.outcome !== 'withdrawn') return { kind: 'not_waiting' };
       await this.placeIfShared(withdrawn.agent);
       // After a create Slack never answered, an app may exist that Chickpea has no record of: only the Owner can delete it.
@@ -762,9 +761,8 @@ export class AgentSlackApps {
     const [owner, consent] = Object.entries(consents ?? {}).find(([, open]) => open.nonceDigest === nonceDigest) ?? [];
     if (!owner || !consent || consent.expiresAt <= now) return consentPage('expired');
     if (owner !== ownerSlackUserId) return consentPage('another_person');
-    const editor = await this.ownerEditor(agent, ownerSlackUserId);
     if (query.get('error') || !query.get('code')) {
-      await this.commit(agent, { type: 'consent_undone', at: now, owner }, editor);
+      await this.commit(agent, { type: 'consent_undone', at: now, owner });
       return consentPage('cancelled');
     }
     const stored = await readOwnAppSecrets(this.secrets, app.appId, agent.id, 'exchange');
@@ -790,7 +788,7 @@ export class AgentSlackApps {
       await this.slack.uninstall({ clientId: app.clientId, clientSecret: stored.secrets.clientSecret, botToken: grant.botToken }).catch((error: unknown) => {
         if (error instanceof SlackRefused) logSlackRefusal('uninstall', { agentId: agent.id, appId: app.appId }, error);
       });
-      await this.commit(agent, { type: 'consent_undone', at: now, owner }, editor);
+      await this.commit(agent, { type: 'consent_undone', at: now, owner });
     };
     if (grant.teamId !== teamId) { await undo(); return consentPage('other_workspace'); }
     if (grant.appId !== app.appId || grant.installerUserId !== owner) { await undo(); return consentPage('another_person'); }
@@ -809,7 +807,7 @@ export class AgentSlackApps {
     }
     const granted = await this.commit(agent, {
       type: 'consent_granted', at: now, botUserId: grant.botUserId, installedBy: grant.installerUserId,
-    }, editor);
+    });
     if (granted.outcome !== 'applied') return consentPage('expired');
     await this.armSwitch(granted.agent);
     if (from === 'slack') return Response.redirect(slackAppRedirect(app.appId, teamId), 303);
@@ -848,7 +846,7 @@ export class AgentSlackApps {
       const { clientSecret, signingSecret } = stored.secrets;
       await writeAppSecrets(this.secrets, appId, agent.id, { clientSecret, signingSecret }, stored.revision);
     }
-    const removed = await this.commit(agent, { type: 'app_removed', at: this.now() }, 'system');
+    const removed = await this.commit(agent, { type: 'app_removed', at: this.now() });
     if (removed.outcome !== 'applied') return undefined;
     await this.armSwitch(removed.agent);
     return removed.agent;
@@ -867,7 +865,7 @@ export class AgentSlackApps {
     if (!app) return { agent, outcome: 'removed' };
     const record = agentAppRecord(app);
     const stored = record ? await readAppSecrets(this.secrets, record.appId).catch(unreadableAsNone) : undefined;
-    const archived = await this.commit(agent, { type: 'archive', at: this.now(), hasBotToken: Boolean(stored?.secrets.botToken) }, 'system');
+    const archived = await this.commit(agent, { type: 'archive', at: this.now(), hasBotToken: Boolean(stored?.secrets.botToken) });
     if (archived.outcome === 'refused') throw new AgentPresenceError('slack_operation_failed', archiveRefusedCopy({ name: agent.name }));
     if (archived.outcome === 'deleted') {
       if (app.state === 'needs_attention' && app.reason === 'ambiguous_create') {
@@ -884,7 +882,7 @@ export class AgentSlackApps {
       return { agent: settled, outcome: left === 'not_found' ? 'uninstalled_left_definition' : left ?? 'removed' };
     }
     if (agentAppIsLive(presence) && after.state === 'uninstalling' && after.next === 'uninstall') {
-      await this.commit(settled, { type: 'uninstall_unanswered', at: this.now(), restore: presence.app }, 'system');
+      await this.commit(settled, { type: 'uninstall_unanswered', at: this.now(), restore: presence.app });
     }
     throw new AgentPresenceError('slack_operation_failed', archiveRefusedCopy({ name: agent.name }));
   }
@@ -1252,7 +1250,7 @@ export class AgentSlackApps {
     const follows = { ...next(presence.app.follows), ...(run?.row !== undefined ? { row: run.row } : {}) };
     const app = { ...presence.app, follows, ...(icon ? { icon } : {}) };
     try {
-      return await this.deps.stores.config.updateAgent(agent.id, { slackPresence: normalizeAgentAppPresence({ ...presence, app }) }, agent.revision, 'system');
+      return await this.deps.stores.config.updateAgent(agent.id, { slackPresence: normalizeAgentAppPresence({ ...presence, app }) }, agent.revision);
     } catch (error) {
       if (!(error instanceof AgentRevisionConflictError) || attempt >= MAX_COMMIT_RETRIES) throw error;
       return this.recordFollow(await this.deps.stores.config.getAgent(agent.id), appId, next, run, icon, attempt + 1);
@@ -1330,7 +1328,7 @@ export class AgentSlackApps {
       // Slack no longer shows Chickpea's bot the Channel (a private one it has left, or one deleted): the wait stays.
       if (!channel) continue;
       if (channel.archived) {
-        await config.deleteAgentChannelGrant(grant.workspaceId, grant.channelId, agent.id, 'system');
+        await config.deleteAgentChannelGrant(grant.workspaceId, grant.channelId, agent.id);
         continue;
       }
       const writer = await this.deps.memberInSlack(grant.createdByMembershipId);
@@ -1345,7 +1343,7 @@ export class AgentSlackApps {
         }
       }
       try {
-        await config.putAgentChannelGrant({ ...grant, status: 'active' }, grant.revision, 'system');
+        await config.putAgentChannelGrant({ ...grant, status: 'active' }, grant.revision);
       } catch (error) {
         // A rerun of this step got there first; anything else is the job's to retry.
         const now = (await config.listAgentChannelGrants(grant.workspaceId, grant.channelId)).find((g) => g.agentId === agent.id);
@@ -1405,7 +1403,7 @@ export class AgentSlackApps {
     }
     if (!slackPresence) return agent;
     try {
-      return await this.deps.stores.config.updateAgent(agent.id, { slackPresence }, agent.revision, 'system');
+      return await this.deps.stores.config.updateAgent(agent.id, { slackPresence }, agent.revision);
     } catch (error) {
       if (!(error instanceof AgentRevisionConflictError) || attempt >= MAX_COMMIT_RETRIES) throw error;
       return this.recordSwitch(await this.deps.stores.config.getAgent(agent.id), step, done, attempt + 1);
@@ -1449,7 +1447,7 @@ export class AgentSlackApps {
         if (released.answers !== true) {
           const answering = normalizeAgentAppPresence({ ...presence, released: { ...released, answers: true } });
           try {
-            agent = await this.deps.stores.config.updateAgent(agent.id, { slackPresence: answering }, agent.revision, 'system');
+            agent = await this.deps.stores.config.updateAgent(agent.id, { slackPresence: answering }, agent.revision);
           } catch (error) {
             if (!(error instanceof AgentRevisionConflictError)) throw error;
             return this.deps.stores.config.getAgent(agent.id);
@@ -1481,7 +1479,7 @@ export class AgentSlackApps {
       ? kept ? handleNeedsAttention(restoredPresence(presence), kept, this.now()) : restoredPresence(presence)
       : normalizeAgentAppPresence({ ...presence, released: { ...released, enableRefused: true } });
     try {
-      return await this.deps.stores.config.updateAgent(agent.id, { slackPresence }, agent.revision, 'system');
+      return await this.deps.stores.config.updateAgent(agent.id, { slackPresence }, agent.revision);
     } catch (error) {
       // Another writer moved the record after the enable was sent: the driver reads it again and repeats the step.
       if (!(error instanceof AgentRevisionConflictError)) throw error;
@@ -1839,16 +1837,10 @@ export class AgentSlackApps {
     }
   }
 
-  private async ownerEditor(agent: CustomAgentConfig, userId: string) {
-    const membership = await this.deps.ownerMembership((await this.installation()).teamId, userId);
-    return membership ? agentEditor(agent, membership) : 'unverified' as const;
-  }
-
   /** Apply `event` to the Agent's record; a lost compare-and-set re-reads and re-applies when the state still allows it. */
   private async commit(
     agent: CustomAgentConfig,
     event: AgentAppEvent,
-    editor: AgentEditor,
     attempt = 0,
   ): Promise<{ agent: CustomAgentConfig; outcome: 'applied' | 'deleted' | 'withdrawn' | 'refused' }> {
     const presence = agent.slackPresence;
@@ -1865,11 +1857,11 @@ export class AgentSlackApps {
         : attachedPresenceAfter(presence, next);
     if (!slackPresence) return { agent, outcome: 'refused' };
     try {
-      const updated = await this.deps.stores.config.updateAgent(agent.id, { slackPresence }, agent.revision, editor);
+      const updated = await this.deps.stores.config.updateAgent(agent.id, { slackPresence }, agent.revision);
       return { agent: updated, outcome: next.state === 'deleted' || next.state === 'withdrawn' ? next.state : 'applied' };
     } catch (error) {
       if (!(error instanceof AgentRevisionConflictError) || attempt >= MAX_COMMIT_RETRIES) throw error;
-      return this.commit(await this.deps.stores.config.getAgent(agent.id), event, editor, attempt + 1);
+      return this.commit(await this.deps.stores.config.getAgent(agent.id), event, attempt + 1);
     }
   }
 

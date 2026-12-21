@@ -74,6 +74,8 @@ test('an edit verifies the original and the newest stored version separately', a
       : version);
     assert.deepEqual(decideEdit(versions, edit), { kind: 'refuse', reason: 'not_author' });
   }
+  const changed = { ...latest, turn: { ...latest.turn, actorMembershipId: 'another' } };
+  assert.deepEqual(decideEdit([base, changed], edit), { kind: 'refuse', reason: 'not_author' });
   assert.equal(decideEdit([base, latest], edit).kind, 'admit');
 });
 

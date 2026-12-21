@@ -391,7 +391,7 @@ async function sharedAgent(w: World, editPolicy: 'creator_and_admins' | 'all_wor
   await w.f.config.putAgentChannelGrant({
     workspaceId: w.workspaceId, channelId: 'C_PUBLIC', agentId: AGENT, status: 'active',
     createdByMembershipId: w.f.owner.membership.id, channelLabel: 'general',
-  }, undefined, 'system');
+  });
 }
 
 test('your own DM run lists with the start of what you asked; get_agent_run quotes the ask and the reply once', async (t) => {
@@ -549,7 +549,7 @@ test('a runId stops working when the caller can no longer use the Agent', async 
   const page = await list(w, {}, 'member');
   assert.equal(page.runs.length, 1);
   assert.equal(structured(await w.member('get_agent_run', { runId: page.runs[0]!.runId })).outcome, 'answered');
-  await w.f.config.deleteAgentChannelGrant(w.workspaceId, 'C_PUBLIC', AGENT, 'system');
+  await w.f.config.deleteAgentChannelGrant(w.workspaceId, 'C_PUBLIC', AGENT);
   assert.equal(code(await w.member('get_agent_run', { runId: page.runs[0]!.runId })), 'not_found');
   assert.equal(code(await w.member('list_agent_runs', { agentId: AGENT })), 'not_found');
 });
@@ -1175,7 +1175,7 @@ async function linkWorld(t: TestContext, suffix: string) {
   await w.f.config.putAgentChannelGrant({
     workspaceId: w.workspaceId, channelId: ADS, agentId: AGENT, status: 'active',
     createdByMembershipId: w.f.owner.membership.id, channelLabel: 'ads',
-  }, undefined, 'system');
+  });
   return w;
 }
 
@@ -1867,7 +1867,7 @@ test('a web chat run shows its own person Web chat and a link to the Agent\'s pa
   assert.equal(code(await w.member('get_agent_run', { runId: row!.runId })), 'not_found');
 
   // The person may no longer DM the Agent: the run stays, its words do not.
-  await w.f.config.updateAgent(AGENT, { enabled: false }, undefined, 'system');
+  await w.f.config.updateAgent(AGENT, { enabled: false });
   const after = await list(w);
   assert.equal(after.runs.length, 1);
   assert.equal((after.runs[0] as Record<string, unknown>).ask, undefined);

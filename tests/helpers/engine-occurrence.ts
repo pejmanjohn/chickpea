@@ -50,9 +50,9 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
     ownerKind: 'team', createdByMembershipId: payer, secretRefId: 'secret_orders', lifecycle: 'ready',
     policy: { kind: 'mcp', url: 'https://203.0.114.10/mcp', transport: 'streamable-http', authMode: 'none',
       headerNames: [], discoveredTools: [{ name: 'lookup' }], allowedTools: ['lookup'], toolPolicies: { lookup: { effect: 'read' } } },
-  }, 0, 'system');
+  }, 0);
   config.putAgentConnectionBinding({ agentId, connectionAccountId: account.id, providerId: account.providerId,
-    allowedCapabilities: [], enabled: true }, 'system');
+    allowedCapabilities: [], enabled: true });
   const agent = config.getAgent(agentId);
   Object.assign(assignment, { workspaceId: WORKSPACE, channelId: CHANNEL, agent, agentId, model });
   const plan = compileRuntimePlanV2({ turn, assignment: await routeAssignment(assignment, ports.config, env), instructions: agent.instructions, memoryEpoch: 1,

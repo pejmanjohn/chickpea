@@ -57,7 +57,7 @@ async function createRoutine(
     channelId: `C_${id}`,
     previewHash,
     idempotencyKey: `create-${id}`,
-  }, 'system');
+  });
 }
 
 async function startRun(
@@ -222,7 +222,7 @@ test('resume clears the failure streak after an automatic pause', async () => {
       actorId: 'U_MEMBER',
       actorClass: 'member',
       idempotencyKey: 'resume-after-failures',
-    }, 'system');
+    });
     assert.equal(resumed.state, 'active');
     assert.equal(resumed.consecutiveFailures, 0);
   } finally {

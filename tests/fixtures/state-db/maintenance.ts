@@ -92,7 +92,7 @@ export function maintenanceFixture(db: StateDb, history = 100) {
   const routine = routines.confirm({
     tokenHash, actorId: 'U_TEST', workspaceId: 'T_TEST', channelId: 'C_TEST',
     previewHash, idempotencyKey: 'create-meter',
-  }, 'system');
+  });
   for (let i = 0; i < history; i += 1) {
     clock += 3_600_000;
     const run = routines.createOccurrence({
@@ -106,7 +106,7 @@ export function maintenanceFixture(db: StateDb, history = 100) {
   routines.control({
     routineId: routine.id, expectedVersion: routine.version, action: 'pause',
     actorId: 'U_TEST', actorClass: 'member', idempotencyKey: 'pause-meter',
-  }, 'system');
+  });
   for (let i = 0; i < history; i += 1) {
     work.putContent({ sensitivity: 'private', body: `fixture ${i}` });
     presentations.create(presentationInput(`run_presentation_${i}`));

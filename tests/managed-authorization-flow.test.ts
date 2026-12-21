@@ -533,7 +533,7 @@ test('a demoted Team creator gets cleanup-only reconnect polling and cancellatio
         allowedCapabilities: ['hubspot.objects.search'],
         enabled: true,
       },
-    }, 'system');
+    });
     const dependencies = {
       config,
       settings,
@@ -700,7 +700,6 @@ test('reconnecting a read-only Agent on a shared Notion sign-in keeps its write 
     });
     const { account: opsAccount } = await config.createAgentOwnedConnection(
       notion('connection_shared_ops', ops.id, ['notion.content.search', 'notion.pages.create']),
-      'system',
     );
     if (opsAccount.policy.kind !== 'managed') throw new Error('expected a managed account');
     await config.applySignInGroup({
@@ -708,7 +707,7 @@ test('reconnecting a read-only Agent on a shared Notion sign-in keeps its write 
       members: [{ connectionAccountId: opsAccount.id, expectedRevision: opsAccount.revision }],
       shared: signInGroupPolicy(opsAccount.policy),
       join: notion('connection_shared_sales', sales.id, ['notion.content.search']),
-    }, 'system');
+    });
     const dependencies = {
       config,
       settings,
@@ -826,7 +825,7 @@ async function notionMixHarness(existing: Array<{
         agentId: connection.id.endsWith('_target') ? target.id : other.id,
         connectionAccountId: connection.id, providerId: toolkit, allowedCapabilities, enabled: true,
       },
-    }, 'system');
+    });
   }
   const principal = (membershipId: string, role: 'member' | 'admin' | 'owner'): AuthPrincipal => ({
     userId: `user_${membershipId}`, membershipId, organizationId: 'org_mix', role,

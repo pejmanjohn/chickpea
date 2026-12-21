@@ -26,9 +26,9 @@ for (const [change, decision] of [
         membershipId: payer, organizationId: stores.identity.getOrganization()!.id, accessStatus: 'suspended',
       }); break;
       case 'binding': t.mock.method(stores.identity, 'resolveSlackIdentity', () => undefined); break;
-      case 'memory': stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'New' }, 'system'); break;
-      case 'agent': stores.config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system'); break;
-      case 'MCP': stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system'); break;
+      case 'memory': stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'New' }); break;
+      case 'agent': stores.config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision); break;
+      case 'MCP': stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision); break;
     }
     check(decision);
   });
@@ -119,7 +119,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.equal(checkEngineAuthority(stores, slack, env), 'allowed');
     // End the occurrence so the replacement can enroll while the Slack job is still staged.
     db.run("UPDATE routine_runs SET status = 'failed', finished_at = started_at WHERE id = ?", subject.occurrenceId);
-    stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
+    stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
     assert.ok(stores.config.deleteAgent(agent.id));
     stores.config.createAgent({ id: agent.id, name: 'Replacement', instructions: 'Read.', enabled: true,
       creatorMembershipId: payer, lifecycle: 'active', model: plan.model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
@@ -172,7 +172,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
   for (const change of ['clear', 'replace', 'incarnation', 'route', 'inactive', 'delete'] as const) {
     test(engine + ' — a teammate edit preserves both frozen plans until authority changes — ' + change, async t => {
       const { agent, db, stores, subject, env, slack, payer, account } = await fixture(t, true, engine);
-      stores.config.updateAgent(agent.id, {}, agent.revision, { kind: 'member', membershipId: 'other' });
+      stores.config.updateAgent(agent.id, {}, agent.revision);
       const decide = () => [slack, subject].map(input => checkEngineAuthority(stores, input, env));
       assert.deepEqual(decide(), ['allowed', 'allowed']);
       for (const wrong of [{ workspaceId: 'other' }, { agentId: 'other' }]) {
@@ -186,7 +186,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
         case 'route': env.CHICKPEA_NATIVE_ENGINES = '[]'; break;
         case 'inactive': db.run("UPDATE identity_memberships SET status = 'removed' WHERE membership_id = ?", payer); break;
         case 'delete':
-          stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
+          stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
           assert.ok(stores.config.deleteAgent(agent.id));
           break;
       }

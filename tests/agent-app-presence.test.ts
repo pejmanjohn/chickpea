@@ -78,7 +78,7 @@ async function storeAgent(
 ): Promise<UserGroupPresence | AgentAppPresence> {
   const created = await config.createAgent(agent(id, name, presence));
   const written = { ...presence, avatar: created.slackPresence!.avatar };
-  await config.updateAgent(id, { slackPresence: written }, created.revision, 'system');
+  await config.updateAgent(id, { slackPresence: written }, created.revision);
   return written;
 }
 
@@ -266,7 +266,7 @@ test('directory repair never writes a user group onto an Agent app', async () =>
     await config.putAgentChannelGrant({
       workspaceId: 'TACME', channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
       createdByMembershipId: 'membership_ada', channelIsPrivate: false,
-    }, 0, 'system');
+    }, 0);
     const result = await repairMentionedAgentUserGroup({
       workspaceId: 'TACME',
       channelId: 'C_SUPPORT',
@@ -292,7 +292,7 @@ test('archiving an Agent app retires the app first, and refuses without a host f
     await storeAgent(config, 'agent_support', 'Support', agentApp('support', ACTIVE, { released: { userGroupId: 'S1' } }));
     const transport = slackThatRefuses();
     await assert.rejects(
-      () => new AgentPresenceReconciler({ config, transport, announce: null, now: () => NOW }).archive('agent_support', 'system'),
+      () => new AgentPresenceReconciler({ config, transport, announce: null, now: () => NOW }).archive('agent_support'),
       (error: unknown) => error instanceof AgentPresenceError && error.code === 'slack_operation_failed' &&
         error.message === "Chickpea couldn't remove Support's Slack app, so Support is not archived. Try again in a minute.",
     );
@@ -314,13 +314,13 @@ test('archiving an Agent app retires the app first, and refuses without a host f
       agentApps: {
         async retire(current) {
           retired.push(current.id);
-          return config.updateAgent(current.id, { slackPresence: { ...userGroup('support', 'S1'), desiredState: 'disabled' } }, current.revision, 'system');
+          return config.updateAgent(current.id, { slackPresence: { ...userGroup('support', 'S1'), desiredState: 'disabled' } }, current.revision);
         },
         async bringBotIn() { throw new Error('archive brings no bot in'); },
         ownAppMode: async () => false,
         follow: async () => undefined,
       },
-    }).archive('agent_support', 'system');
+    }).archive('agent_support');
     assert.deepEqual(retired, ['agent_support']);
     assert.equal(archived.lifecycle, 'archived');
     assert.equal(archived.slackPresence?.kind, undefined);

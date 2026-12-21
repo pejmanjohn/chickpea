@@ -130,7 +130,7 @@ test('a practice run reads a channel its caller is in, refuses one they are not 
       await getConfigStore().putAgentChannelGrant({
         workspaceId: WORKSPACE, channelId, agentId: AGENT.id, createdByMembershipId: plan.actorMembershipId!,
         channelLabel: channelId.toLowerCase(), status: 'active',
-      }, 0, 'system');
+      }, 0);
     }
     const client = slackClient({ CIN: [CALLER, BOT], COUT: [BOT] });
     const ports = turnSlackReadAuthority(plan, principal(plan), getConfigStore(), getIdentityStore(), client as never);

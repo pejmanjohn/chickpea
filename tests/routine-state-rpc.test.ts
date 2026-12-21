@@ -117,8 +117,8 @@ test('Cloudflare routine proxy carries one-message saves across the RPC seam', a
     },
   };
 
-  assert.deepEqual(await store.save(input, 'system'), routine);
-  assert.deepEqual(requests, [{ kind: 'save', input, editor: 'system' }]);
+  assert.deepEqual(await store.save(input), routine);
+  assert.deepEqual(requests, [{ kind: 'save', input }]);
 });
 
 test('Cloudflare routine proxy carries direct activation and recovery receipts across the RPC seam', async () => {
@@ -154,7 +154,7 @@ test('Cloudflare routine proxy carries direct activation and recovery receipts a
     destinationBindingDigest: 'a'.repeat(64),
   };
 
-  assert.deepEqual(await store.activateDirectRoutine(activation, 'system'), routine);
+  assert.deepEqual(await store.activateDirectRoutine(activation), routine);
   assert.deepEqual(await store.getRecoveryDelivery('rrun_rpc'), recovery);
   assert.deepEqual(
     await store.deferRecoveryDelivery({ occurrenceId: 'rrun_rpc', at: 9 }),
@@ -168,7 +168,7 @@ test('Cloudflare routine proxy carries direct activation and recovery receipts a
     'unknown',
   );
   assert.deepEqual(requests, [
-    { kind: 'activate_direct_routine', input: activation, editor: 'system' },
+    { kind: 'activate_direct_routine', input: activation },
     { kind: 'get_recovery_delivery', occurrenceId: 'rrun_rpc' },
     { kind: 'defer_recovery_delivery', input: { occurrenceId: 'rrun_rpc', at: 9 } },
     { kind: 'claim_recovery_delivery', input: { occurrenceId: 'rrun_rpc', at: 10 } },

@@ -142,7 +142,7 @@ async function fixture(
         kind: 'agent_app', requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'healthy',
         avatar: created.slackPresence!.avatar, app: options.app ?? LIVE, released: { userGroupId: 'S1' },
       },
-  }, created.revision, 'system');
+  }, created.revision);
   const keyring = generateCredentialKeyring('k1');
   const slack = new FakeSlack();
   const secrets = { credentials: settings, keyring, slack };
@@ -150,7 +150,7 @@ async function fixture(
   if (options.token !== false) assert.equal(await saveConfigurationToken(secrets, TEAM, 'xoxe-1-pasted-token-0000'), 'saved');
   const transport = new FakeTransport();
   const clock = { now: NOW };
-  const service = new AgentSlackApps({ env: ENV, stores: { config, settings }, host: HOST, transport, slack, keyring, now: () => clock.now, armSwitch: async () => undefined, ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }) });
+  const service = new AgentSlackApps({ env: ENV, stores: { config, settings }, host: HOST, transport, slack, keyring, now: () => clock.now, armSwitch: async () => undefined, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }) });
   /** What each finished retirement reported, as tenant end would see it. */
   const retirements: string[] = [];
   const reconciler = new AgentPresenceReconciler({
@@ -172,7 +172,7 @@ async function fixture(
 test('archiving an Agent app uninstalls, deletes with a rotated token, hands the handle back disabled, and restore brings it back', async (t) => {
   const f = await fixture(t);
   f.clock.now = NOW + 13 * 3_600_000;
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.deepEqual(f.slack.uninstalls, [{ clientId: APP.clientId, clientSecret: 'client-secret', botToken: 'xoxb-agent' }]);
   assert.deepEqual(f.slack.deletes, [{ token: 'xoxe.xoxp-1-access-2', appId: APP.appId }], 'the delete used a token rotated for it');
@@ -184,7 +184,7 @@ test('archiving an Agent app uninstalls, deletes with a rotated token, hands the
   assert.equal(f.transport.groups.get('S1')?.disabled, true);
   assert.deepEqual(f.transport.posted, [], 'nothing to tell the Owner when the app is gone cleanly');
 
-  const restored = await f.reconciler.restore('agent_support', 'system');
+  const restored = await f.reconciler.restore('agent_support');
   assert.equal(restored.lifecycle, 'active');
   assert.deepEqual(f.transport.enabled, ['S1'], '@support is back as its user group');
   assert.equal(restored.slackPresence?.health, 'healthy');
@@ -197,12 +197,12 @@ test('restoring an Agent renamed while its app held the handle turns its group o
   const before = await f.config.getAgent('agent_support');
   await f.config.updateAgent(before.id, {
     name: 'Helpdesk', slackPresence: { ...before.slackPresence!, requestedHandle: 'helpdesk', normalizedHandle: 'helpdesk' },
-  }, before.revision, 'system');
+  }, before.revision);
   f.clock.now = NOW + 13 * 3_600_000;
-  await f.reconciler.archive('agent_support', 'system');
+  await f.reconciler.archive('agent_support');
   assert.deepEqual(f.transport.groups.get('S1'), { id: 'S1', name: 'Support', handle: 'support', disabled: true });
 
-  const restored = await f.reconciler.restore('agent_support', 'system');
+  const restored = await f.reconciler.restore('agent_support');
   assert.deepEqual(f.transport.groups.get('S1'), { id: 'S1', name: 'Helpdesk', handle: 'helpdesk', description: 'Helpdesk Agent', disabled: false });
   assert.deepEqual([restored.lifecycle, restored.slackPresence?.normalizedHandle, restored.slackPresence?.health], ['active', 'helpdesk', 'healthy']);
 });
@@ -211,7 +211,7 @@ test('a refused uninstall refuses the archive and leaves the Agent unarchived wi
   const refusals = captureSlackRefusals(t);
   const f = await fixture(t);
   f.slack.refuseUninstall = 'invalid_client_id';
-  await assert.rejects(() => f.reconciler.archive('agent_support', 'system'), (error: unknown) =>
+  await assert.rejects(() => f.reconciler.archive('agent_support'), (error: unknown) =>
     error instanceof AgentPresenceError &&
     error.message === "Chickpea couldn't remove Support's Slack app, so Support is not archived. Try again in a minute.");
   assert.deepEqual(refusals.map(({ step, agentId, appId, code }) => ({ step, agentId, appId, code })), [
@@ -229,7 +229,7 @@ test('a refused uninstall refuses the archive and leaves the Agent unarchived wi
   }], 'the Owner is told, since Support no longer answers');
 
   f.slack.refuseUninstall = undefined;
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived', 'Try again through archive finishes it');
   assert.equal(f.slack.uninstalls.length, 1);
 });
@@ -237,14 +237,14 @@ test('a refused uninstall refuses the archive and leaves the Agent unarchived wi
 test('Slack limiting the uninstall refuses the archive for now and leaves the app live, with nothing for the Owner', async (t) => {
   const f = await fixture(t);
   f.slack.refuseUninstall = 'ratelimited';
-  await assert.rejects(() => f.reconciler.archive('agent_support', 'system'), AgentPresenceError);
+  await assert.rejects(() => f.reconciler.archive('agent_support'), AgentPresenceError);
   const agent = await f.config.getAgent('agent_support');
   assert.equal(agent.lifecycle, 'active');
   assert.deepEqual(agent.slackPresence?.kind === 'agent_app' && agent.slackPresence.app, LIVE, 'the app is live as it was');
   assert.deepEqual(f.transport.posted, []);
 
   f.slack.refuseUninstall = undefined;
-  assert.equal((await f.reconciler.archive('agent_support', 'system')).lifecycle, 'archived');
+  assert.equal((await f.reconciler.archive('agent_support')).lifecycle, 'archived');
   assert.equal(f.slack.uninstalls.length, 1);
 });
 
@@ -252,7 +252,7 @@ test('Slack limiting the delete refuses the archive for now instead of leaving t
   const refusals = captureSlackRefusals(t);
   const f = await fixture(t);
   f.slack.refuseDelete = 'ratelimited';
-  await assert.rejects(() => f.reconciler.archive('agent_support', 'system'), AgentPresenceError);
+  await assert.rejects(() => f.reconciler.archive('agent_support'), AgentPresenceError);
   assert.deepEqual(refusals.map(({ step, appId, code }) => ({ step, appId, code })), [{ step: 'delete', appId: APP.appId, code: 'ratelimited' }]);
   const presence = (await f.config.getAgent('agent_support')).slackPresence;
   assert.equal(presence?.kind === 'agent_app' && presence.app.state === 'uninstalling' && presence.app.next, 'delete');
@@ -260,13 +260,13 @@ test('Slack limiting the delete refuses the archive for now instead of leaving t
   assert.ok(await readAppSecrets(f.secrets, APP.appId), 'the secrets wait for the delete');
 
   f.slack.refuseDelete = undefined;
-  assert.equal((await f.reconciler.archive('agent_support', 'system')).lifecycle, 'archived');
+  assert.equal((await f.reconciler.archive('agent_support')).lifecycle, 'archived');
   assert.deepEqual(f.slack.deletes.map(({ appId }) => appId), [APP.appId]);
 });
 
 test('without a configuration token the definition is left for the Owner, who is told, and the Agent is still archived', async (t) => {
   const f = await fixture(t, { token: false });
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.equal(f.slack.uninstalls.length, 1);
   assert.deepEqual(f.slack.deletes, []);
@@ -282,7 +282,7 @@ test('a configuration token Slack says is revoked ends the archive as a missing 
   const f = await fixture(t);
   f.clock.now = NOW + 13 * 3_600_000;
   f.slack.rotate = async () => { throw new SlackRefused('tooling.tokens.rotate', 'token_revoked'); };
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.deepEqual(f.slack.deletes, []);
   assert.deepEqual(f.transport.posted.map((m) => m.text), [ARCHIVED_LEFT]);
@@ -310,16 +310,16 @@ test("with Chickpea's bot gone, a retirement reports what happened to the app, a
 
 test('an app without a bot token skips the uninstall; a create still settling refuses the archive', async (t) => {
   const waiting = await fixture(t, { botToken: false, app: { state: 'awaiting_consent', at: NOW, startedBy: 'UOWNER', app: APP, icon: 'agent_avatar', allowDm: { channelId: 'D1', ts: '1.0' } } });
-  const archived = await waiting.reconciler.archive('agent_support', 'system');
+  const archived = await waiting.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.deepEqual(waiting.slack.uninstalls, []);
   assert.equal(waiting.slack.deletes.length, 1);
 
   const settling = await fixture(t, { app: { state: 'creating', at: NOW, startedBy: 'UOWNER', manifestFingerprint: 'f' } });
-  await assert.rejects(() => settling.reconciler.archive('agent_support', 'system'), AgentPresenceError);
+  await assert.rejects(() => settling.reconciler.archive('agent_support'), AgentPresenceError);
   assert.equal((await settling.config.getAgent('agent_support')).lifecycle, 'active');
   settling.clock.now = NOW + 60_000;
-  const later = await settling.reconciler.archive('agent_support', 'system');
+  const later = await settling.reconciler.archive('agent_support');
   assert.equal(later.lifecycle, 'archived', 'a stale create is let go without an app to delete');
   assert.deepEqual(settling.slack.deletes, []);
 });
@@ -332,7 +332,7 @@ test('an archive with no record for a live app, or one that cannot be opened, ca
     if (record === 'missing') await deleteAppSecrets(f.secrets, APP.appId, stored.revision);
     else await writeAppSecrets({ ...f.secrets, keyring: generateCredentialKeyring('k2') }, APP.appId, 'agent_support', stored.secrets, stored.revision);
     const warn = t.mock.method(console, 'warn', () => undefined);
-    const archived = await f.reconciler.archive('agent_support', 'system');
+    const archived = await f.reconciler.archive('agent_support');
     warn.mock.restore();
     assert.equal(archived.lifecycle, 'archived', record);
     assert.deepEqual([f.slack.uninstalls, f.slack.deletes], [[], []], `${record}: no uninstall and no delete`);
@@ -346,7 +346,7 @@ test('an archive with no record for a live app, or one that cannot be opened, ca
 test('an archive with no record for an app that was never allowed tells the Owner only its definition is left', async (t) => {
   const f = await fixture(t, { botToken: false, app: { state: 'awaiting_consent', at: NOW, startedBy: 'UOWNER', app: APP, icon: 'agent_avatar', allowDm: { channelId: 'D1', ts: '1.0' } } });
   await deleteAppSecrets(f.secrets, APP.appId, (await readAppSecrets(f.secrets, APP.appId))!.revision);
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.deepEqual([f.slack.uninstalls, f.slack.deletes], [[], []]);
   assert.deepEqual(f.transport.posted, [{ channelId: 'D_UOWNER', text: ARCHIVED_LEFT }], 'an app never installed is not in the workspace');
@@ -358,7 +358,7 @@ test("an archive whose app record names another Agent calls Slack for nothing, l
   for (const [botToken, uses] of [[true, ['uninstall', 'delete']], [false, ['delete']]] as const) {
     const f = await fixture(t, { botToken, recordAgentId: 'agent_default' });
     const stored = await readAppSecrets(f.secrets, APP.appId);
-    const archived = await f.reconciler.archive('agent_support', 'system');
+    const archived = await f.reconciler.archive('agent_support');
     assert.equal(archived.lifecycle, 'archived', `${uses[0]}: the archive finishes`);
     assert.deepEqual([f.slack.uninstalls, f.slack.deletes], [[], []], `${uses[0]}: nothing reaches Slack`);
     assert.equal(f.slack.rotations, 1, `${uses[0]}: the configuration token is not even refreshed`);
@@ -386,13 +386,13 @@ test('an archive that stopped after the delete removed the record, before it was
     if (crashNextCommit) { crashNextCommit = false; throw new Crash('before the deleted commit'); }
     return updateAgent(...args);
   };
-  await assert.rejects(() => f.reconciler.archive('agent_support', 'system'), Crash);
+  await assert.rejects(() => f.reconciler.archive('agent_support'), Crash);
   assert.equal(await readAppSecrets(f.secrets, APP.appId), undefined);
   const presence = (await f.config.getAgent('agent_support')).slackPresence;
   assert.equal(presence?.kind === 'agent_app' && presence.app.state === 'uninstalling' && presence.app.next, 'delete');
   assert.equal(f.slack.deletes.length, 1);
 
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.equal(f.slack.deletes.length, 1, 'the app is deleted once');
   assert.equal(f.slack.uninstalls.length, 1);
@@ -405,7 +405,7 @@ test('an archive that stopped after the delete removed the record, before it was
 test('archiving a user-group Agent with an app record attached retires that app, then archives the group as before', async (t) => {
   const f = await fixture(t, { attached: WAITING, botToken: false });
   const group = f.agent.slackPresence;
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.deepEqual(f.slack.uninstalls, [], 'an app never allowed has no bot to uninstall');
   assert.deepEqual(f.slack.deletes.map((call) => call.appId), [APP.appId]);
@@ -423,7 +423,7 @@ test("an attached app whose delete Slack refuses is left for the Owner, who is t
   const f = await fixture(t, { attached: WAITING, botToken: false });
   f.slack.refuseDelete = 'invalid_app';
   const capture = captureSlackRefusals(t);
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.equal(archived.slackPresence?.app, undefined);
   assert.equal(archived.slackPresence?.userGroupId, 'S1');
@@ -438,7 +438,7 @@ test('an app already deleted in Slack is archived with a message that says Chick
   const f = await fixture(t);
   f.slack.deletedInSlack = true;
   const capture = captureSlackRefusals(t);
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.deepEqual(capture.map(({ step, code }) => [step, code]), [['delete', 'no_permission']]);
   assert.deepEqual(f.transport.posted.map((message) => message.text), [ARCHIVED_NOT_FOUND]);
@@ -450,7 +450,7 @@ test('a delete Slack refuses for an app it says exists still asks the Owner to d
   const f = await fixture(t);
   f.slack.refuseDelete = 'no_permission';
   captureSlackRefusals(t);
-  const archived = await f.reconciler.archive('agent_support', 'system');
+  const archived = await f.reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.deepEqual(f.transport.posted.map((message) => message.text), [ARCHIVED_LEFT]);
 });

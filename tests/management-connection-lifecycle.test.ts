@@ -159,14 +159,14 @@ async function bindAccount(
     workspaceId: TEAM,
     createdByMembershipId: f.owner.membership.id,
     secretRefId: `secret_${account.id}`,
-  }, undefined, 'system');
+  });
   await f.config.putAgentConnectionBinding({
     agentId,
     connectionAccountId: stored.id,
     providerId: stored.providerId,
     allowedCapabilities: [],
     enabled: true,
-  }, 'system');
+  });
   return stored;
 }
 
@@ -704,7 +704,7 @@ test('removing one Agent from a shared managed sign-in keeps the remote account 
           enabled: true,
         },
       },
-    }, 'system');
+    });
 
     const first = await removeConnection(service, mcpContext(f.owner), ops.id, opsNotion.id);
     assert.equal(first.ok, true, JSON.stringify(first));
@@ -852,7 +852,7 @@ async function scheduleOn(f: Fixture, agentId: string, connectionId: string) {
     authorityReceiptId: `authority_${connectionId}`,
     requiredConnectionAccountIds: [connectionId],
     state: 'active',
-  }, undefined, 'system');
+  });
 }
 
 async function scheduleOf(f: Fixture, agentId: string, connectionId: string) {
@@ -1013,7 +1013,7 @@ test('inspect lists website logins without secrets, and removal confirms as in A
         { loginId: team.id, level: 'check', enabled: true },
         { loginId: personal.id, level: 'check', enabled: true },
       ],
-    }, agent.revision, 'system');
+    }, agent.revision);
 
     const { snapshot, agent: inspected } = await inspectAgent(f, mcpContext(f.owner), agent.id);
     assert.deepEqual(inspected.websiteLogins, [{
@@ -1129,7 +1129,7 @@ test('deleting an Agent over the management door refuses a member a login, even 
     await storeAsPersonalLogin(f.settings, login.id, holder.membership.id);
     const granted = await f.config.updateAgent(agent.id, {
       websiteLogins: [{ loginId: login.id, level: 'check', enabled: true }],
-    }, agent.revision, 'system');
+    }, agent.revision);
     const service = createLiveWorkspaceManagementService(undefined, {
       identity: f.identity,
       settings: f.settings,

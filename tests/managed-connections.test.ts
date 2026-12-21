@@ -1009,12 +1009,12 @@ test('a stored Google Ads account and binding that list the change report mount 
         }] },
       },
       secretRefId: 'secret_ads_synthetic', lifecycle: 'ready',
-    }, undefined, 'system');
+    });
     await config.putAgentConnectionBinding({
       agentId: 'agent_budget_brief', connectionAccountId: account.id, providerId: 'google',
       allowedCapabilities: capabilities, resourceConstraints: { customerIds: ['customer_synthetic'] },
       enabled: true,
-    }, 'system');
+    });
 
     const effective = await resolveEffectiveConnectionAccounts({
       config, workspaceId: 'T_MANAGED', agentId: 'agent_budget_brief', actorMembershipId: 'membership_alice',
@@ -1382,7 +1382,6 @@ test('managed reconnect preserves the Chickpea account and deletes the previous 
     const expired = await config.putConnectionAccount(
       { ...original, lifecycle: 'needs_attention' },
       original.revision,
-      'system',
     );
     const reconnected = await service.replaceManagedAuthorization({
       principal: principal(),
@@ -1526,7 +1525,7 @@ test('managed Agent bindings keep their original ceiling when reauthorization br
       readCapabilities,
     );
 
-    await config.putAgentConnectionBinding({ ...binding, allowedCapabilities: [] }, 'system');
+    await config.putAgentConnectionBinding({ ...binding, allowedCapabilities: [] });
     const [legacyEffective] = await resolveEffectiveConnectionAccounts({
       config,
       workspaceId: 'T_MANAGED',
@@ -1682,11 +1681,10 @@ test('replayed expiry handling finishes pausing schedules after a partial first 
       channelId: 'C_MAIL', createdByMembershipId: 'membership_alice',
       runsAsMembershipId: 'membership_alice', authorityReceiptId: 'authority_replay',
       requiredConnectionAccountIds: [account.id], state: 'active',
-    }, undefined, 'system');
+    });
     await config.putConnectionAccount(
       { ...account, lifecycle: 'needs_attention' },
       account.revision,
-      'system',
     );
 
     assert.equal(await service.markManagedAccountExpired({
@@ -1744,25 +1742,25 @@ test('provider reconciliation fails closed, pauses schedules, and restores only 
         headerName: 'authorization', allowedMethods: ['GET'], authMode: 'credential',
       },
       secretRefId: 'secret_secondary_requirement', lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     await config.putAgentConnectionBinding({
       agentId: 'agent_mail_reconcile', connectionAccountId: blocker.id,
       providerId: 'custom', allowedCapabilities: [], enabled: true,
-    }, 'system');
+    });
     await config.putAgentScheduleReference({
       scheduleId: 'schedule_provider_reconcile', agentId: 'agent_mail_reconcile',
       workspaceId: 'T_MANAGED', channelId: 'C_MAIL',
       createdByMembershipId: 'membership_alice', runsAsMembershipId: 'membership_alice',
       authorityReceiptId: 'authority_provider_reconcile',
       requiredConnectionAccountIds: [account.id, blocker.id], state: 'active',
-    }, undefined, 'system');
+    });
     await config.putAgentScheduleReference({
       scheduleId: 'schedule_preexisting_attention', agentId: 'agent_mail_reconcile',
       workspaceId: 'T_MANAGED', channelId: 'C_MAIL',
       createdByMembershipId: 'membership_alice', runsAsMembershipId: 'membership_alice',
       authorityReceiptId: 'authority_preexisting_attention',
       requiredConnectionAccountIds: [account.id], state: 'needs_attention',
-    }, undefined, 'system');
+    });
     await config.putAgentScheduleReference({
       scheduleId: 'schedule_archived_connector_pause', agentId: 'agent_mail_reconcile',
       workspaceId: 'T_MANAGED', channelId: 'C_MAIL',
@@ -1771,7 +1769,7 @@ test('provider reconciliation fails closed, pauses schedules, and restores only 
       requiredConnectionAccountIds: [account.id],
       connectionPauseAccountIds: [account.id],
       state: 'archived',
-    }, undefined, 'system');
+    });
 
     assert.deepEqual(await markManagedProviderAccountsUnavailable(config, {
       adapterId: 'composio',
@@ -1796,7 +1794,7 @@ test('provider reconciliation fails closed, pauses schedules, and restores only 
     assert.deepEqual(archived.connectionPauseAccountIds, [account.id]);
     const blockerBinding = (await config.listAgentConnectionBindings('agent_mail_reconcile'))
       .find(({ connectionAccountId }) => connectionAccountId === blocker.id)!;
-    await config.putAgentConnectionBinding({ ...blockerBinding, enabled: false }, 'system');
+    await config.putAgentConnectionBinding({ ...blockerBinding, enabled: false });
 
     assert.deepEqual(await reconcileManagedProviderAccounts(config, {
       adapterId: 'composio', generation: 5, lineage: 'b'.repeat(24),
@@ -1834,7 +1832,7 @@ test('provider reconciliation fails closed, pauses schedules, and restores only 
         scheduleId === 'schedule_preexisting_attention')?.connectionPauseAccountIds,
       undefined,
     );
-    await config.putAgentConnectionBinding({ ...blockerBinding, enabled: true }, 'system');
+    await config.putAgentConnectionBinding({ ...blockerBinding, enabled: true });
     let repeatedInspections = 0;
     assert.deepEqual(await reconcileManagedProviderAccounts(config, {
       adapterId: 'composio', generation: 5, lineage: 'b'.repeat(24),
@@ -1907,9 +1905,9 @@ test('an archived Agent restores its schedules across a managed provider outage'
       createdByMembershipId: 'membership_alice', runsAsMembershipId: 'membership_alice',
       authorityReceiptId: 'authority_archive_outage',
       requiredConnectionAccountIds: [account.id], state: 'active',
-    }, undefined, 'system');
+    });
 
-    await config.archiveAgent('agent_archive_outage', undefined, 'system');
+    await config.archiveAgent('agent_archive_outage');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'paused',
@@ -1922,7 +1920,7 @@ test('an archived Agent restores its schedules across a managed provider outage'
     assert.deepEqual(parkedDuringOutage?.connectionPauseAccountIds, [account.id]);
     assert.equal(parkedDuringOutage?.connectionPausePreservesState, undefined);
 
-    await config.restoreAgent('agent_archive_outage', undefined, undefined, 'system');
+    await config.restoreAgent('agent_archive_outage');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'needs_attention',
@@ -1942,7 +1940,7 @@ test('an archived Agent restores its schedules across a managed provider outage'
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'needs_attention',
     );
-    await config.archiveAgent('agent_archive_outage', undefined, 'system');
+    await config.archiveAgent('agent_archive_outage');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'paused',
@@ -1957,13 +1955,13 @@ test('an archived Agent restores its schedules across a managed provider outage'
     assert.equal(recoveredWhileArchived?.state, 'paused');
     assert.equal(recoveredWhileArchived?.connectionPauseAccountIds, undefined);
     assert.equal((await config.getAgent('agent_archive_outage')).lifecycle, 'archived');
-    await config.restoreAgent('agent_archive_outage', undefined, undefined, 'system');
+    await config.restoreAgent('agent_archive_outage');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'active',
     );
 
-    await config.archiveAgent('agent_archive_outage', undefined, 'system');
+    await config.archiveAgent('agent_archive_outage');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'paused',
@@ -1977,7 +1975,7 @@ test('an archived Agent restores its schedules across a managed provider outage'
     assert.equal(parkedAfterRevocation?.state, 'paused');
     assert.deepEqual(parkedAfterRevocation?.requiredConnectionAccountIds, [account.id]);
     assert.deepEqual(parkedAfterRevocation?.connectionPauseAccountIds, [account.id]);
-    await config.restoreAgent('agent_archive_outage', undefined, undefined, 'system');
+    await config.restoreAgent('agent_archive_outage');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'needs_attention',
@@ -2031,7 +2029,7 @@ test('provider reconciliation batches accounts and skips completed work on retry
         ...first.policy,
         accountRef: 'ca_reconcile_batch_second',
       },
-    }, 0, 'system');
+    }, 0);
 
     let inspections = 0;
     const inspect = async () => { inspections += 1; return 'match' as const; };
@@ -2161,7 +2159,6 @@ test('provider reconciliation treats account revision races as retryable work', 
     await config.putConnectionAccount(
       { ...needsAttention, lifecycle: 'ready' },
       needsAttention.revision,
-      'system',
     );
     revisionConflictsRemaining = Number.POSITIVE_INFINITY;
     putAttempts = 0;
@@ -2336,7 +2333,7 @@ test('execution blocks stale provider lineage before remote account validation o
       createdByMembershipId: 'membership_alice', runsAsMembershipId: 'membership_alice',
       authorityReceiptId: 'authority_stale_lineage', requiredConnectionAccountIds: [account.id],
       state: 'active',
-    }, undefined, 'system');
+    });
     validateCalls = 0;
 
     await assert.rejects(invokeManagedConnectionCapability({
@@ -2414,7 +2411,7 @@ test('an unreadable deployment generation fails closed without demoting connecte
       createdByMembershipId: 'membership_alice', runsAsMembershipId: 'membership_alice',
       authorityReceiptId: 'authority_unreadable_generation',
       requiredConnectionAccountIds: [account.id], state: 'active',
-    }, undefined, 'system');
+    });
 
     await assert.rejects(invokeManagedConnectionCapability({
       mode: 'apply',
@@ -2533,7 +2530,7 @@ test('an execution-time authorization failure demotes the account and pauses sch
       channelId: 'C_MAIL', createdByMembershipId: 'membership_alice',
       runsAsMembershipId: 'membership_alice', authorityReceiptId: 'authority_runtime_expiry',
       requiredConnectionAccountIds: [account.id], state: 'active',
-    }, undefined, 'system');
+    });
 
     await assert.rejects(
       invokeManagedConnectionCapability({
@@ -2709,7 +2706,7 @@ test('a removal Composio fails stays fail closed, even when a person asked for i
       channelId: 'C_MAIL', createdByMembershipId: 'membership_alice',
       runsAsMembershipId: 'membership_alice', authorityReceiptId: 'authority_mail',
       requiredConnectionAccountIds: [account.id], state: 'active',
-    }, undefined, 'system');
+    });
 
     // Composio may have deleted the account before failing, so the Agent loses it now.
     await assert.rejects(
@@ -2855,7 +2852,7 @@ test('Agent deletion validates its revision before revoking any owned connection
     const current = await config.updateAgent(
       inspected.id,
       { description: 'Changed after deletion was proposed.' },
-      inspected.revision, 'system',
+      inspected.revision,
     );
 
     await assert.rejects(
@@ -3029,13 +3026,13 @@ test('a schedule conflict stops a removal before the remote grant: a person\'s r
       createdByMembershipId: 'membership_alice', runsAsMembershipId: 'membership_alice',
       authorityReceiptId: 'authority_revoke_conflict',
       requiredConnectionAccountIds: [account.id], state: 'active',
-    }, undefined, 'system');
+    });
     const putSchedule = config.putAgentScheduleReference.bind(config);
-    config.putAgentScheduleReference = (input, expectedRevision, editor) => {
+    config.putAgentScheduleReference = (input, expectedRevision) => {
       if (input.scheduleId === 'schedule_revoke_conflict' && input.state === 'needs_attention') {
         throw new Error('simulated schedule revision conflict');
       }
-      return putSchedule(input, expectedRevision, editor);
+      return putSchedule(input, expectedRevision);
     };
 
     const lifecycle = async () =>
@@ -3098,17 +3095,17 @@ test('with no Composio provider, only a person\'s removal changes nothing; a sys
         ownerMembershipId: 'membership_alice', createdByMembershipId: 'membership_alice',
         providerId: 'google', label: 'Work Gmail', policy: { ...MANAGED_POLICY, accountRef: `ca_no_provider_${index}` },
         secretRefId: `secret_no_provider_${index}`, lifecycle: 'ready',
-      }, undefined, 'system');
+      });
       await config.putAgentConnectionBinding({
         agentId: agent.id, connectionAccountId: account.id, providerId: 'google',
         allowedCapabilities: ['gmail.messages.search'], enabled: true,
-      }, 'system');
+      });
       await config.putAgentScheduleReference({
         scheduleId: `schedule_no_provider_${index}`, agentId: agent.id, workspaceId: 'T_MANAGED',
         channelId: 'C_MAIL', createdByMembershipId: 'membership_alice',
         runsAsMembershipId: 'membership_alice', authorityReceiptId: `authority_no_provider_${index}`,
         requiredConnectionAccountIds: [account.id], state: 'active',
-      }, undefined, 'system');
+      });
       await assert.rejects(remove(agent.id, account.id), ManagedConnectionProviderUnavailableError, name);
       after[name] = {
         lifecycle: (await config.listConnectionAccounts('T_MANAGED')).find(({ id }) => id === account.id)?.lifecycle,
@@ -3562,7 +3559,7 @@ async function sharedNotionSignIn() {
         allowedCapabilities: salesCapabilities, enabled: true,
       },
     },
-  }, 'system');
+  });
   const sales = group.find(({ id }) => id === 'connection_sales');
   if (!sales) throw new Error('expected the joined account');
   calls.length = 0;
@@ -3591,7 +3588,7 @@ test('changing a shared sign-in from either Agent moves every member, revokes th
         channelId: 'C_NOTION', createdByMembershipId: 'membership_alice',
         runsAsMembershipId: 'membership_alice', authorityReceiptId: `authority_${agentId}`,
         requiredConnectionAccountIds: [account.id], state: 'active',
-      }, undefined, 'system');
+      });
     }
     await service.markManagedAccountExpired({ adapterId: 'composio', accountRef: 'ca_notion_1' });
     const scheduleStates = async () => Promise.all(['agent_ops', 'agent_sales'].map(async (agentId) =>
@@ -3713,7 +3710,7 @@ test('a shared sign-in signs in again on its widest lane and resumes the attempt
       providerId: 'notion', label: 'Notion · Personal',
       policy: { ...NOTION_SIGN_IN, accountRef: 'ca_legacy', allowedCapabilities: ['notion.content.search'] },
       secretRefId: 'secret_legacy', lifecycle: 'ready',
-    }, undefined, 'system');
+    });
     assert.equal(await service.signInAccessLane(legacy), 'read');
 
     const find = (oauthAttemptId?: string) => service.findManagedByRemoteRef({

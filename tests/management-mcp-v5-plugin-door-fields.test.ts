@@ -276,8 +276,8 @@ test('get_agent names each custom connection\'s key header and prefix, a sign-in
       id: `connection_${providerId}`, workspaceId, ownerKind: 'team', providerId, label: providerId, lifecycle: 'ready',
       createdByMembershipId: f.owner.membership.id, secretRefId: `secret_${providerId}`,
       policy: { kind: 'mcp', transport: 'streamable-http', headerNames: [], discoveredTools: tools, ...policy },
-    } as unknown as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
-    await f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: account.id, providerId, allowedCapabilities: [], enabled: true }, 'system');
+    } as unknown as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+    await f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: account.id, providerId, allowedCapabilities: [], enabled: true });
   };
   // A grant narrowed to three tools, one of which a person marked as a write.
   await put('docs', {

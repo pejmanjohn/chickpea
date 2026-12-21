@@ -2767,7 +2767,7 @@ async function addRequestedAgentToChannel(
         agent,
         publish: (candidate) =>
           (input.gateway ?? createGatewayDeploymentClient(platformEnv)).publishAvatar(candidate),
-        updateAgent: (agentId, patch, revision) => stores.config.updateAgent(agentId, patch, revision, 'system'),
+        updateAgent: (agentId, patch, revision) => stores.config.updateAgent(agentId, patch, revision),
       });
       const agentApps = agentAppPresenceHooks(platformEnv, stores.settings);
       const published = await new AgentPresenceReconciler({
@@ -3084,7 +3084,7 @@ function privateChannelSetupService(execution: PrivateChannelSetupExecution): Pr
       agent,
       publish: (candidate) => (execution.gateway ??
         createGatewayDeploymentClient(execution.platformEnv)).publishAvatar(candidate),
-      updateAgent: (agentId, patch, revision) => stores.config.updateAgent(agentId, patch, revision, 'system'),
+      updateAgent: (agentId, patch, revision) => stores.config.updateAgent(agentId, patch, revision),
     }),
     publishAgentChannel: async ({ actor, workspaceId, channelId, agentId }) => {
       const user = await stores.identity.getUser(actor.userId);

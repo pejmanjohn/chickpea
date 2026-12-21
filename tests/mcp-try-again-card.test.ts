@@ -301,8 +301,8 @@ test('a connection the run left out is named under the answer; the save\'s Undo 
     id: 'connection_docs', providerId: 'docs', label: 'Docs MCP', ownerKind: 'team', workspaceId: teamId, createdByMembershipId: f.owner.membership.id,
     secretRefId: 'secret_docs', lifecycle: 'ready',
     policy: { kind: 'mcp', url: 'https://mcp.docs.example/mcp', transport: 'streamable-http', authMode: 'bearer', headerNames: [], allowedTools: ['search'], discoveredTools: [{ name: 'search' }] },
-  } as never, 0, 'system');
-  await f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: 'connection_docs', providerId: 'docs', allowedCapabilities: [], enabled: true }, 'system');
+  } as never, 0);
+  await f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: 'connection_docs', providerId: 'docs', allowedCapabilities: [], enabled: true });
   const LEFT_OUT = [
     { kind: 'note', text: 'It read Stripe.' },
     { kind: 'note', text: 'Docs MCP wasn\'t used: none of its tools are marked as ones that only read.', tone: 'warn' },
@@ -465,7 +465,7 @@ test('Try it again on an Agent turned off since: the refusal says so under the a
   const answer = card.shown.blocks.slice(0, 2);
   assert.deepEqual(answer[1], { kind: 'panes', panes: [{ label: 'Before', text: FIRST_SHOWN }, { label: 'After', text: SECOND_SHOWN }] });
 
-  await w.f.config.updateAgent(AGENT, { enabled: false }, undefined, 'system');
+  await w.f.config.updateAgent(AGENT, { enabled: false });
   clock.now += 3 * 60_000;
   await card.press('try_once');
   const OFF = 'Invoice Chaser is turned off, so you can\'t practice with it.';
@@ -479,7 +479,7 @@ test('Try it again on an Agent turned off since: the refusal says so under the a
   assert.deepEqual(card.effects.findLast(({ type }) => type === 'message'), { type: 'message', sent: 'Turn it back on for Invoice Chaser.' });
   assert.deepEqual(card.shown.blocks.at(-1), { kind: 'note', text: 'Finish it in the chat, then try again.' });
   assert.deepEqual(card.labels(), ['Try again (primary)', 'Turn it back on (secondary)']);
-  await w.f.config.updateAgent(AGENT, { enabled: true }, undefined, 'system');
+  await w.f.config.updateAgent(AGENT, { enabled: true });
   await card.press('try_once');
   assert.equal(card.shown.title, 'Invoice Chaser after this change');
   assert.deepEqual((panes(card) as { panes: Array<{ label: string }> }).panes.map(({ label }) => label), ['Before', 'After']);

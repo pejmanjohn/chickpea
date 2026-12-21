@@ -235,7 +235,7 @@ export async function withLane(run: (lane: Lane) => Promise<void>, timestamp?: (
     await stores.config.createAgent({ ...agent, id: PRIVATE_AGENT, name: 'Private' });
     await stores.config.putAgentChannelGrant({
       workspaceId: TEAM, channelId: PUBLIC_CHANNEL, agentId: AGENT, channelLabel: 'general', status: 'active', createdByMembershipId: owner.membership.id,
-    }, undefined, 'system');
+    });
 
     const principal = (resolution: IdentityResolution, extra: Partial<AuthPrincipal> = {}): AuthPrincipal => ({
       userId: resolution.user.id, membershipId: resolution.membership.id, organizationId: resolution.membership.organizationId,

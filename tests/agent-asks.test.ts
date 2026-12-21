@@ -322,7 +322,7 @@ async function routingFixture() {
     await store.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: agent.id, status: 'active',
       createdByMembershipId: 'membership_owner', channelLabel: 'support', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
   }
   await store.putAgentThreadRoute({
     workspaceId: 'T1', channelId: 'C1', threadTs: '100.1', agentId: support.id,
@@ -430,7 +430,7 @@ async function withGatewayLane(
       await stores.config.putAgentChannelGrant({
         workspaceId: 'T1', channelId: 'C1', agentId: agent.id, status: 'active',
         createdByMembershipId: owner.membership.id, channelLabel: 'team', channelIsPrivate: false,
-      }, 0, 'system');
+      }, 0);
     }
     const posts: Array<Record<string, unknown>> = [];
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };

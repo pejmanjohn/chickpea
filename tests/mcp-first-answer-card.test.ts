@@ -78,7 +78,7 @@ async function readyCard(t: TestContext, suffix: string) {
  */
 async function sayHello({ f, clock }: Awaited<ReturnType<typeof world>>, agentId: string) {
   const agent = await f.config.getAgent(agentId);
-  await f.config.updateAgent(agentId, { model: 'local-stub/invoices', slackPresence: { ...agent!.slackPresence!, health: 'healthy' } }, undefined, 'system');
+  await f.config.updateAgent(agentId, { model: 'local-stub/invoices', slackPresence: { ...agent!.slackPresence!, health: 'healthy' } });
   const claimed = await f.management.claimDueOutbox(clock.now, 25, clock.now + 60_000);
   const hello = claimed.find(({ receipt }) => 'kind' in receipt && receipt.kind === 'agent_created_welcome');
   assert.ok(hello, 'create_agent queued a hello');
@@ -513,8 +513,8 @@ async function connect(w: Awaited<ReturnType<typeof world>>, agentId: string, ac
   await f.config.putConnectionAccount({
     ownerKind: 'team', workspaceId: teamId, createdByMembershipId: f.owner.membership.id, secretRefId: `secret_${account.id}`,
     lifecycle: 'ready', ...account,
-  } as never, 0, 'system');
-  await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true }, 'system');
+  } as never, 0);
+  await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true });
 }
 
 /** The newest sentence the card told the host's model. */
@@ -739,7 +739,7 @@ test('a model that cannot run is refused in the card\'s own words, never with an
   const { f, card, teamId, runs } = await readyCard(t, 'first-answer-no-model');
   // An install from before the Workspace default, with no model pinned: Chickpea's own reason names the Agent's ID and a setting.
   await f.config.updateWorkspaceInstallation(teamId, { runtimeContract: 'legacy' });
-  await f.config.updateAgent('agent_invoice_chaser', { model: null }, undefined, 'system');
+  await f.config.updateAgent('agent_invoice_chaser', { model: null });
   card.hold = (made) => made.tool === 'practice_agent';
   await card.press('try_once');
   const { error } = card.held[0]!.result.structuredContent as { error: { code: string } };

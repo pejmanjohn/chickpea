@@ -30,7 +30,7 @@ test('a Slack save after repeated funding changes only projects the near five-mi
   });
   await config.putAgentChannelGrant({
     agentId, workspaceId, channelId, status: 'active', createdByMembershipId: creatorMembershipId,
-  }, undefined, 'system');
+  }, undefined);
   const now = () => Date.UTC(2026, 7, 21, 12, 1);
   const service = new WorkspaceManagementService({ identity, config, management, routines, routineSchedulingAvailable: true, now });
   const save = async (turnJobId: string) => {

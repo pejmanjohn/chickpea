@@ -113,8 +113,8 @@ async function withHarness(t: TestContext, run: (h: Harness) => Promise<void>): 
   await stores.config.putAgentChannelGrant({
     workspaceId: TEAM, channelId: 'C1', agentId: agent.id, status: 'active',
     createdByMembershipId: 'membership_owner', channelLabel: 'team', channelIsPrivate: false,
-  }, undefined, 'system');
-  await getMemoryStateStore(env).putAgentMemory({ agentId: agent.id, body: MEMORY, expectedRevision: 0 }, 'system');
+  });
+  await getMemoryStateStore(env).putAgentMemory({ agentId: agent.id, body: MEMORY, expectedRevision: 0 });
   await writeAppSecrets(
     { credentials: stores.settings as unknown as EncryptedCredentialStore, keyring: loadCredentialKeyring(), slack: createAgentAppSlackApi() },
     APP_ID, agent.id, { clientSecret: 'cs', signingSecret: 'ss', botToken: AGENT_BOT }, null,
@@ -234,7 +234,7 @@ async function startUninstalling(h: Harness): Promise<void> {
   const app: AgentAppLifecycle = {
     state: 'uninstalling', at: Date.now(), startedBy: 'U1', app: { appId: APP_ID, clientId: `${APP_ID}.client` }, botUserId: AGENT_BOT_USER, next: 'uninstall',
   };
-  await h.stores.config.updateAgent(current.id, { slackPresence: { ...current.slackPresence!, app } }, current.revision, 'system');
+  await h.stores.config.updateAgent(current.id, { slackPresence: { ...current.slackPresence!, app } }, current.revision);
 }
 
 test("an Agent's own app answers a DM from its memory, not with the generic failure", async (t) => withHarness(t, async (h) => {
@@ -319,7 +319,7 @@ test('memory another run saves after a turn read it, before its first lease chec
   // The selection metric is the last step of reading the turn's memory.
   t.mock.method(console, 'info', (...args: unknown[]) => {
     if (saved || args[0] !== '[chickpea] memory_metric' || !String(args[1]).includes('"selection"')) return;
-    saved = store.putAgentMemory({ agentId: h.agent.id, body: `${MEMORY}\nRefunds close within a week.`, expectedRevision: 1 }, 'system');
+    saved = store.putAgentMemory({ agentId: h.agent.id, body: `${MEMORY}\nRefunds close within a week.`, expectedRevision: 1 });
   });
   const { memoryBlocks, posted } = await runAsTheAppBot(h, dmTurn(40));
   assert.ok(saved, 'another run saved after this turn read its memory');
@@ -424,7 +424,7 @@ test("after its app is removed, an ordinary turn in a thread the app's bot spoke
     state: 'needs_attention', at: Date.now(), startedBy: 'U1', reason: 'app_removed', resume: 'icon_set',
     app: { appId: APP_ID, clientId: `${APP_ID}.client` }, icon: 'agent_avatar',
   };
-  const agent = await h.stores.config.updateAgent(current.id, { slackPresence: { ...current.slackPresence!, app: removed } }, current.revision, 'system');
+  const agent = await h.stores.config.updateAgent(current.id, { slackPresence: { ...current.slackPresence!, app: removed } }, current.revision);
   assert.deepEqual(await threadReplyAsChickpea(h, agent), [['support', 'agent']], "its app's earlier post is an Agent's, not another app's");
 }));
 
@@ -435,6 +435,6 @@ test('an Agent with no app record reads the same thread as before: an app it doe
       requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'healthy',
       avatar: { kind: 'generated', revision: 1, seed: 'support' }, userGroupId: 'SSUPPORT',
     },
-  }, current.revision, 'system');
+  }, current.revision);
   assert.deepEqual(await threadReplyAsChickpea(h, agent), [['support', 'app']]);
 }));

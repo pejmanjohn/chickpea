@@ -44,7 +44,7 @@ const TEST_REF = testRef(TEST_AGENT_ID, TEST_CONNECTION_ID);
 test('connection-account credentials are reusable and independent from Agent ids', async () => {
   const store = newStore();
   try {
-    await saveConnectionAccountSecret('secret_shared', 'shared-value', undefined, store, 'system');
+    await saveConnectionAccountSecret('secret_shared', 'shared-value', undefined, store);
     assert.equal(
       connectionAccountSecretSettingKey('secret_shared'),
       'connection-account.secret_shared.credential',
@@ -86,7 +86,6 @@ test('saveConnectorCredential resolves the raw stored credential', async () => {
       'stored-credential',
       undefined,
       store,
-      'system',
     );
 
     assert.equal(
@@ -117,7 +116,6 @@ test('environment credential overrides the stored credential', async () => {
       'stored-credential',
       undefined,
       store,
-      'system',
     );
 
     await withEnv({
@@ -143,7 +141,7 @@ test('an unbound or differently bound environment credential is ignored', async 
   const envVar = connectorCredentialEnvVar(TEST_REF);
   const bindingVar = connectorCredentialBindingEnvVar(TEST_REF);
   try {
-    await saveConnectorCredential(TEST_REF, 'stored-credential', undefined, store, 'system');
+    await saveConnectorCredential(TEST_REF, 'stored-credential', undefined, store);
     await withEnv({ [envVar]: 'unbound-environment-credential' }, async () => {
       assert.equal(
         await resolveConnectorCredential(TEST_REF, undefined, store),
@@ -172,9 +170,8 @@ test('clearConnectorCredential removes the stored credential', async () => {
       'stored-credential',
       undefined,
       store,
-      'system',
     );
-    await clearConnectorCredential(TEST_REF, undefined, store, 'system');
+    await clearConnectorCredential(TEST_REF, undefined, store);
 
     assert.equal(
       await resolveConnectorCredential(
@@ -207,7 +204,6 @@ test('describeConnectorCredentialSource reports only env, stored, or missing', a
       'stored-secret-value',
       undefined,
       store,
-      'system',
     );
     const storedSource = await describeConnectorCredentialSource(
       TEST_REF,
@@ -303,9 +299,9 @@ test('an old Agent cleanup scope cannot absorb a replacement Agent connector sec
   const oldKey = connectorCredentialSettingKey(oldRef);
   const replacementKey = connectorCredentialSettingKey(replacementRef);
   try {
-    await saveConnectorCredential(oldRef, 'old-secret', undefined, store, 'system');
+    await saveConnectorCredential(oldRef, 'old-secret', undefined, store);
     await stageConnectorSecretCleanup(TEST_AGENT_ID, [oldRef], undefined, store, oldScope);
-    await saveConnectorCredential(replacementRef, 'replacement-secret', undefined, store, 'system');
+    await saveConnectorCredential(replacementRef, 'replacement-secret', undefined, store);
     await stageConnectorSecretCleanup(TEST_AGENT_ID, [replacementRef], undefined, store);
 
     assert.equal(

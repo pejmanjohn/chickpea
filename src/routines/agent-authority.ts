@@ -137,7 +137,7 @@ export async function bindRoutineAgentAuthority(input: Omit<RoutineAuthorityChec
       : connectionPauseAccountIds.length > 0 || current?.connectionPausePreservesState ||
         (current?.state === 'needs_attention' && !current.connectionPauseAccountIds?.length)
         ? 'needs_attention' : 'active',
-  }, current?.revision ?? 0, { kind: 'member', membershipId: input.actorMembershipId });
+  }, current?.revision ?? 0);
 }
 
 export async function checkRoutineAgentAuthority(
@@ -240,7 +240,6 @@ export const AUTHORITY_PAUSE_REASONS: ReadonlySet<string> = new Set([
 /** Reassignment is the only operation allowed to change a schedule's Runs as actor. */
 export async function reassignRoutineAgentAuthority(input: {
   scheduleId: string;
-  actorMembershipId: string;
   runsAsMembershipId: string;
   receiptId?: string;
   requiredConnectionAccountIds?: string[];
@@ -302,7 +301,7 @@ export async function reassignRoutineAgentAuthority(input: {
     state: current.state === 'archived'
       ? 'archived'
       : connectionPauseAccountIds.length > 0 ? 'needs_attention' : 'active',
-  }, current.revision, { kind: 'member', membershipId: input.actorMembershipId });
+  }, current.revision);
 }
 
 /** Chickpea-only ownership change for a direct schedule; the private destination stays immutable. */
@@ -355,7 +354,7 @@ export async function reassignDirectRoutineAgent(input: {
     state: current.state === 'archived'
       ? 'archived'
       : connectionPauseAccountIds.length > 0 ? 'needs_attention' : 'active',
-  }, current.revision, { kind: 'member', membershipId: input.ownerMembershipId });
+  }, current.revision);
 }
 
 /** Re-read every authority input immediately before an unattended run. */
@@ -454,7 +453,7 @@ export async function markRoutineAuthorityNeedsAttention(
   const config = getConfigStore(env);
   const current = await config.getAgentScheduleReference(routineId);
   if (!current || current.state !== 'active') return;
-  await config.putAgentScheduleReference({ ...current, state: 'needs_attention' }, current.revision, 'system');
+  await config.putAgentScheduleReference({ ...current, state: 'needs_attention' }, current.revision);
 }
 
 /** Revalidate the exact Slack-bound product member before Routine control. */

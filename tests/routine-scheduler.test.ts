@@ -61,7 +61,7 @@ async function createRoutine(
     channelId: `C_${routineId}`,
     previewHash,
     idempotencyKey: `confirm:${routineId}`,
-  }, 'system');
+  });
 }
 
 async function createOneTimeRoutine(
@@ -94,7 +94,7 @@ async function createOneTimeRoutine(
       reservations: [{ windowStart: at, count: 1 }],
     },
     idempotencyKey: `create:${routineId}`,
-  }, 'system');
+  });
 }
 
 test('heartbeat claims oldest due schedules once and aggregates downtime without catch-up', async () => {
@@ -206,7 +206,7 @@ test('one-time work claims once, completes after its terminal run, and never rep
           reservations: [{ windowStart: START + HOUR, count: 1 }],
         },
         idempotencyKey: 'edit:once:active',
-      }, 'system'),
+      }),
       (error: unknown) => error instanceof RoutineStateError && error.code === 'routine_run_conflict',
     );
 
@@ -247,24 +247,24 @@ test('a paused one-time job resumes only while its scheduled instant is still fu
     routine = await store.control({
       routineId: routine.id, expectedVersion: routine.version, action: 'pause',
       actorId: 'U_MEMBER', actorClass: 'member', idempotencyKey: 'pause:once:future',
-    }, 'system');
+    });
     now = START + 30 * 60_000;
     routine = await store.control({
       routineId: routine.id, expectedVersion: routine.version, action: 'resume',
       actorId: 'U_MEMBER', actorClass: 'member', idempotencyKey: 'resume:once:future',
-    }, 'system');
+    });
     assert.equal(routine.state, 'active');
     assert.equal(routine.nextRunAt, START + HOUR);
     routine = await store.control({
       routineId: routine.id, expectedVersion: routine.version, action: 'pause',
       actorId: 'U_MEMBER', actorClass: 'member', idempotencyKey: 'pause:once:elapsed',
-    }, 'system');
+    });
     now = START + 2 * HOUR;
     await assert.rejects(
       () => store.control({
         routineId: routine.id, expectedVersion: routine.version, action: 'resume',
         actorId: 'U_MEMBER', actorClass: 'member', idempotencyKey: 'resume:once:elapsed',
-      }, 'system'),
+      }),
       (error: unknown) => error instanceof RoutineStateError && error.code === 'routine_one_time_elapsed',
     );
     assert.equal((await store.getRoutine(routine.id))?.state, 'paused');
@@ -286,7 +286,7 @@ test('pause cancels queued scheduled work, while disable fences an already submi
     await store.control({
       routineId: pausedRoutine.id, expectedVersion: pausedRoutine.version, action: 'pause',
       actorId: 'U_MEMBER', actorClass: 'member', idempotencyKey: 'control:pause:queued',
-    }, 'system');
+    });
     assert.equal((await store.getRun(queued.id))?.status, 'cancelled');
     await assert.rejects(
       () => store.startAdmissionAttempt({
@@ -309,7 +309,7 @@ test('pause cancels queued scheduled work, while disable fences an already submi
     await store.control({
       routineId: disablingRoutine.id, expectedVersion: disablingRoutine.version, action: 'disable',
       actorId: 'U_MEMBER', actorClass: 'member', idempotencyKey: 'control:disable:admitting',
-    }, 'system');
+    });
     assert.equal((await store.getRun(submitted.id))?.status, 'admitting');
     assert.equal(await store.beginOccurrence({
       occurrenceId: submitted.id, flueRunId: 'flue_disable_admitting', startedAt: START + 1,
@@ -326,7 +326,7 @@ test('pause cancels queued scheduled work, while disable fences an already submi
     await store.control({
       routineId: runNowRoutine.id, expectedVersion: runNowRoutine.version, action: 'disable',
       actorId: 'U_MEMBER', actorClass: 'member', idempotencyKey: 'control:disable:run-now',
-    }, 'system');
+    });
     await store.startAdmissionAttempt({
       occurrenceId: runNow.id, owner: 'scheduler', leaseUntil: START + 60_000, invokeStartedAt: START,
     });
@@ -381,7 +381,7 @@ test('a QA due-now mark fires a routine through the next heartbeat at its real s
     await store.control({
       routineId: 'routine_hourly', action: 'pause', actorId: 'U_MEMBER', actorClass: 'member',
       expectedVersion: (await store.getRoutine('routine_hourly'))!.version, idempotencyKey: 'pause:routine_hourly',
-    } as Parameters<SqliteRoutineStore['control']>[0], 'system');
+    } as Parameters<SqliteRoutineStore['control']>[0]);
     const paused = await store.markDueNow('routine_hourly', START + 1);
     assert.equal(paused?.state, 'paused');
     assert.notEqual(paused?.nextRunAt, START + 1, 'a paused routine is never made due');
@@ -396,7 +396,7 @@ test('all due schedules share the same ordered scan', async t => {
   t.after(() => f.db.close());
   const routine = await f.legacyActive();
   await createRoutine(f.routines, 'routine_z', routine.nextRunAt!);
-  await f.config.updateAgent(AGENT, {}, undefined, { kind: 'member', membershipId: 'other_member' });
+  await f.config.updateAgent(AGENT, {}, undefined);
   assert.ok(savedSubscription(f.config));
   for (const expected of [routine.id, 'routine_z']) {
     const batch = await f.routines.claimDueSchedules({ now: routine.nextRunAt!, owner: 'test', limit: 1 });

@@ -94,7 +94,7 @@ async function fixture(t: TestContext, app: AgentAppLifecycle = waiting()) {
       kind: 'agent_app', requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'pending',
       avatar: created.slackPresence!.avatar, app, released: { userGroupId: 'S1' },
     },
-  }, created.revision, 'system');
+  }, created.revision);
   const keyring = generateCredentialKeyring('k1');
   const slack = new FakeSlack();
   const secrets = { credentials: settings, keyring, slack };
@@ -104,7 +104,7 @@ async function fixture(t: TestContext, app: AgentAppLifecycle = waiting()) {
   const armed: AgentAppSwitchJob[] = [];
   const service = new AgentSlackApps({
     env: ENV, stores: { config, settings }, host: HOST, transport: transport(posted), slack, keyring, now: () => clock.now,
-    armSwitch: async (job) => { armed.push(job); }, ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    armSwitch: async (job) => { armed.push(job); }, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
   });
   return { config, settings, secrets, slack, posted, clock, service, armed };
 }
@@ -293,7 +293,7 @@ test("app secrets that can't be opened answer the callback with the expired page
   const state = await open(f);
   const rekeyed = new AgentSlackApps({
     env: ENV, stores: { config: f.config, settings: f.settings }, host: HOST, transport: transport(f.posted), slack: f.slack,
-    keyring: generateCredentialKeyring('k2'), now: () => f.clock.now, armSwitch: async () => undefined, ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    keyring: generateCredentialKeyring('k2'), now: () => f.clock.now, armSwitch: async () => undefined, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
   });
   const warn = t.mock.method(console, 'warn', () => undefined);
   const response = await rekeyed.completeConsent(new URLSearchParams({ code: 'c', state }), OWNER);

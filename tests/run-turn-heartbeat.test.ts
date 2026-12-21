@@ -861,7 +861,7 @@ test('runTurn suppresses model prose and defers one immediate-creation welcome',
         health: 'healthy',
         userGroupId: 'SRUNTURNDECK',
       },
-    }, created.revision, 'system');
+    }, created.revision);
     const storedCreation = await f.management.getRequest(applied.operationId);
     assert.ok(storedCreation);
     assert.equal(storedCreation.status, 'completed');
@@ -1201,7 +1201,7 @@ async function deferredWelcomeTurn(name: string) {
       health: 'healthy',
       userGroupId: 'SWELCOMERUNDECK',
     },
-  }, created.revision, 'system');
+  }, created.revision);
 
   const work = new SqliteWorkStore(':memory:');
   const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
@@ -2781,7 +2781,7 @@ test('a lease lost after visible activity and agent completion settles a frozen-
       },
       async agentPrompt(): Promise<AgentDispatchResult> {
         const live = await config.getAgent(assignment.agentId);
-        await config.updateAgent(assignment.agentId, { enabled: false }, live.revision, 'system');
+        await config.updateAgent(assignment.agentId, { enabled: false }, live.revision);
         return {
           text: 'This answer must not be delivered after the lease changes.',
           requestedModel: null,
@@ -3572,7 +3572,7 @@ test(`a successful own-turn memory write ${verb} ${scenario.name}`, async () => 
       editPolicy: 'creator_and_admins',
     });
     if (scenario.before) {
-      await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: scenario.before }, 'system');
+      await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: scenario.before });
     }
     const expectedRevision = scenario.before ? 1 : 0;
     const workspaceId = f.admin.binding.slackTeamId;
@@ -3628,22 +3628,22 @@ test(`a successful own-turn memory write ${verb} ${scenario.name}`, async () => 
       managementApproval: { identity: f.identity, config: f.config, management: f.management, service: f.service },
       async agentPrompt(): Promise<AgentDispatchResult> {
         if ('concurrent' in scenario) {
-          await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision, body: '' }, 'system');
+          await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision, body: '' });
         }
         let { receipt: memoryUpdate } = reattached ?? await performWrite();
         assert.ok(memoryUpdate);
         if (scenario.first !== undefined) {
           if (scenario.between) {
-            await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' }, 'system');
+            await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' });
           }
           ({ receipt: memoryUpdate } = await performWrite(memoryUpdate.revision + (scenario.between ? 1 : 0), scenario.body));
           assert.ok(memoryUpdate);
         }
         if (scenario.afterWrite === 'forget') {
-          await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' }, 'system');
+          await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' });
         } else if (scenario.afterWrite === 'disable') {
           const live = await f.config.getAgent(agent.id);
-          await f.config.updateAgent(agent.id, { enabled: false }, live.revision, 'system');
+          await f.config.updateAgent(agent.id, { enabled: false }, live.revision);
         }
         return { text: MEMORY_DRAFT, memoryUpdate,
           ...(scenario.table ? { tablePresentations: [MEMORY_DRAFT_TABLE], displayComponents: MEMORY_DRAFT_DETAILS } : {}),

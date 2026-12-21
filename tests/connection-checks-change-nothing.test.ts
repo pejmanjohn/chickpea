@@ -143,18 +143,18 @@ async function harness(t: TestContext, suffix: string) {
       : await f.config.putConnectionAccount({
           id: 'connection_tracker', workspaceId, ownerKind: 'team', createdByMembershipId: f.owner.membership.id,
           providerId: 'tracker', label: 'Tracker', lifecycle: 'ready', secretRefId: 'secret_tracker', policy: full,
-        }, 0, 'system');
+        }, 0);
     if (!credential) {
       await f.config.putAgentConnectionBinding({
         agentId: AGENT, connectionAccountId: account.id, providerId: 'tracker', allowedCapabilities: ['list_issues'], enabled: true,
-      }, 'system');
+      });
     }
     assert.equal(account.lifecycle, 'ready');
     await f.config.putAgentScheduleReference({
       scheduleId: SCHEDULE, agentId: AGENT, workspaceId, channelId: 'C_OPS',
       createdByMembershipId: f.owner.membership.id, runsAsMembershipId: f.owner.membership.id,
       authorityReceiptId: 'authority_ops', requiredConnectionAccountIds: [account.id], state: 'active',
-    }, undefined, 'system');
+    });
     return account;
   };
 

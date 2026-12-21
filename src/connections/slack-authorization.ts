@@ -139,7 +139,7 @@ export async function startPersonalConnectionAuthorization(input: {
         allowedCapabilities: [...option.allowedCapabilities],
         enabled: true,
       },
-    }, { kind: 'member', membershipId: input.actorMembershipId }));
+    }));
   }
   if (account.lifecycle === 'ready') {
     return {
@@ -155,7 +155,7 @@ export async function startPersonalConnectionAuthorization(input: {
   const targetSources = await describeApiOAuthSources(accountRef, dependencies.settings);
   if (targetSources.client === 'missing') {
     try {
-      await copyApiOAuthClient(sourceRef, accountRef, dependencies.settings, { agentId: input.agentId, editor: { kind: 'member', membershipId: input.actorMembershipId } });
+      await copyApiOAuthClient(sourceRef, accountRef, dependencies.settings);
     } catch (error) {
       if (error instanceof ApiOAuthError && error.code === 'client_missing') {
         return { kind: 'admin_setup_required', providerId: option.providerId };
@@ -170,7 +170,6 @@ export async function startPersonalConnectionAuthorization(input: {
       policy: { ...account.policy, oauthAttemptId: crypto.randomUUID() },
     },
     account.revision,
-    { kind: 'member', membershipId: input.actorMembershipId },
   );
   const accountRevision = account.revision;
   const oauthAttemptId = account.policy.oauthAttemptId!;

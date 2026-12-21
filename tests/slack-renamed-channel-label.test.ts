@@ -48,7 +48,7 @@ async function withChannelTurn(
       workspaceId: 'T1', channelId: 'C1', agentId: 'agent_support', status: 'active',
       createdByMembershipId: owner.membership.id, channelLabel: 'new-channel',
       channelIsPrivate: false,
-    }, 0, 'system');
+    }, 0);
 
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };
     const liveChannel = {

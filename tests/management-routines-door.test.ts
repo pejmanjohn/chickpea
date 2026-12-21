@@ -172,7 +172,7 @@ test('an editor takes over a Channel routine whose Runs as authority broke, and 
       actorClass: 'operator',
       reasonCode: 'schedule_authority_missing',
       idempotencyKey: 'test:authority-pause',
-    }, 'system');
+    });
     const [inspected] = await routinesFor(f, mcp(f.owner));
     assert.equal(inspected?.state, 'paused');
     assert.equal(inspected.pausedReason, 'schedule_authority_missing');
@@ -341,7 +341,7 @@ test('a member\'s usable Agents cost a bounded number of Slack reads, however ma
     ] as const) {
       const agent = await createAgent(f, f.owner, id);
       await grant(f, agent.id, 'G_ROOM');
-      await f.config.updateAgent(agent.id, patch, agent.revision, 'system');
+      await f.config.updateAgent(agent.id, patch, agent.revision);
     }
     await createAgent(f, f.owner, 'agent_owners_only');
     const hidden = await createAgent(f, f.owner, 'agent_hidden');
@@ -441,7 +441,7 @@ async function routineOfDeletedAgent(f: Fixture) {
   const { routine } = await executeSlackScheduleCommand(save, dependencies);
   const archived = await f.config.archiveAgent(departed.id, {
     expectedRevision: (await f.config.getAgent(departed.id)).revision,
-  }, 'system');
+  });
   assert.equal(await f.config.deleteAgentWithMemory(
     departed.id, 'delete-departed', archived.revision, archived.credentialIncarnation!,
   ), true);

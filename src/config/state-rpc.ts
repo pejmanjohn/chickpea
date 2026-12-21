@@ -1,5 +1,4 @@
 import type { ConnectionRequest, ConnectionResult } from './workspace-connection.ts';
-import type { AgentEditor } from './store.ts';
 import type { ModelConnection, Vendor } from './model-routing.ts';
 import type { EngineAuthorityReply, EngineAuthorityRequest, OccurrenceAuthority } from './engine-authority.ts';
 import type {
@@ -380,12 +379,11 @@ export interface TagStateRpc {
     agentId: string,
     patch: ConfigAgentPatch,
     expectedRevision?: number,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<CustomAgentConfig>>;
   configMarkOAuthReauthorizationRequired(
     target: OAuthReauthorizationTarget,
   ): Promise<StateRpcResult<boolean>>;
-  configMarkApiCredentialReady(target: ApiCredentialTarget, editor?: AgentEditor): Promise<StateRpcResult<boolean>>;
+  configMarkApiCredentialReady(target: ApiCredentialTarget): Promise<StateRpcResult<boolean>>;
   configDeleteAgent(
     agentId: string,
     expectedRevision?: number,
@@ -398,13 +396,11 @@ export interface TagStateRpc {
       expectedRevision?: number;
       expectedCredentialIncarnation?: string;
     },
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<CustomAgentConfig>>;
   configRestoreAgent(
     agentId: string,
     expectedRevision?: number,
     expectedCredentialIncarnation?: string,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<CustomAgentConfig>>;
   configEnsureWorkspaceInstallation(
     input: EnsureWorkspaceInstallationInput,
@@ -447,14 +443,12 @@ export interface TagStateRpc {
   configPutAgentModelRole(
     input: AgentModelRoleInput,
     expectedRevision?: number,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentModelRole>>;
   configUpdateAgentWithModelRoles(
     agentId: string,
     patch: ConfigAgentPatch,
     roles: readonly AgentModelRolePatch[],
     expectedRevision?: number,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<CustomAgentConfig>>;
   configPrepareChickpeaCutover(
     input: PrepareChickpeaCutoverInput,
@@ -475,13 +469,11 @@ export interface TagStateRpc {
   configPutAgentChannelGrant(
     input: AgentChannelGrantInput,
     expectedRevision?: number,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentChannelGrant>>;
   configDeleteAgentChannelGrant(
     workspaceId: string,
     channelId: string,
     agentId: string,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<boolean>>;
   configGetAgentThreadRoute(
     workspaceId: string,
@@ -531,20 +523,17 @@ export interface TagStateRpc {
   configPutConnectionAccount(
     input: ConnectionAccountInput,
     expectedRevision?: number,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<ConnectionAccount>>;
   configCreateAgentOwnedConnection(
     input: AgentOwnedConnectionInput,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentOwnedConnection>>;
   configApplySignInGroup(
     change: SignInGroupChange,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<ConnectionAccount[]>>;
   configReleaseSignInReference(input: {
     connectionAccountId: string;
     expectedRevision: number;
-  }, editor?: AgentEditor): Promise<StateRpcResult<SignInReferenceRelease>>;
+  }): Promise<StateRpcResult<SignInReferenceRelease>>;
   configListAgentConnectionBindings(
     agentId: string,
   ): Promise<StateRpcResult<AgentConnectionBinding[]>>;
@@ -553,12 +542,10 @@ export interface TagStateRpc {
   ): Promise<StateRpcResult<AgentConnectionBinding | null>>;
   configPutAgentConnectionBinding(
     input: AgentConnectionBindingInput,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentConnectionBinding>>;
   configPutAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentConnectionBinding | null>>;
   configListAgentScheduleReferences(
     agentId: string,
@@ -570,11 +557,9 @@ export interface TagStateRpc {
   configPutAgentScheduleReference(
     input: AgentScheduleReferenceInput,
     expectedRevision?: number,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentScheduleReference>>;
   configRetireAgentScheduleReference(
     scheduleId: string,
-    editor?: AgentEditor,
   ): Promise<StateRpcResult<boolean>>;
   configListChannels(): Promise<StateRpcResult<ChannelConfig[]>>;
   configGetChannel(

@@ -601,7 +601,7 @@ for (const method of ['api_key', 'subscription']) test(method + ' delayed Slack 
       t.after(routeForEnrollment(agent.id, f.owner.membership.id));
       await enroll(f.config, agent.id, 'anthropic/claude-sonnet-4-6');
     } else {
-      await f.config.updateAgent(agent.id, { model: 'anthropic/claude-sonnet-4-6' }, undefined, 'system');
+      await f.config.updateAgent(agent.id, { model: 'anthropic/claude-sonnet-4-6' }, undefined);
     }
     await apply(f, mcp(f.owner), 'save', [channelRoutine(f, agent.id, 'G_ROOM')]);
     const [routine] = await f.routines.listRoutines();

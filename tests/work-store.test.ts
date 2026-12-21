@@ -1032,7 +1032,7 @@ test('Routine compatibility links preserve coordinator admission and project can
         reservations: [{ windowStart: NOW + 60 * 60 * 1_000, count: 1 }],
       },
       idempotencyKey: 'routine:linked:create',
-    }, 'system');
+    });
     const occurrence = routines.createOccurrence({
       runId: 'rrun_linked',
       idempotencyKey: 'routine:linked:slot',

@@ -31,7 +31,7 @@ export const RoutineWithSandbox = Object.assign((args: { id: string }) => {
 export async function routineWorkspace(t: TestContext, lane: Lane, events: string[], onCommand: (cmd: string) => void) {
   const { config, settings } = lane.stores;
   const agent = await config.getAgent(AGENT);
-  await config.updateAgent(AGENT, { repositories: [repository] }, agent.revision, 'system');
+  await config.updateAgent(AGENT, { repositories: [repository] }, agent.revision);
   await settings.setSetting(SANDBOX_SETTING_KEYS.enabled, 'true');
   await settings.setSetting(GITHUB_SETTING_KEYS.appId, '42');
   await settings.setSetting(GITHUB_SETTING_KEYS.privateKey, generateKeyPairSync('rsa', { modulusLength: 2048 })

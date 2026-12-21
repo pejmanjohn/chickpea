@@ -173,7 +173,6 @@ export async function searchAgentFiles(
 export async function setAgentFiles(
   connection: GoogleFileConnection,
   choice: AgentFileChoice,
-  editor: import('../config/store.ts').AgentEditor,
   signal?: AbortSignal,
 ): Promise<AgentFiles> {
   let change: GoogleFileChange = { kind: 'allow_all' };
@@ -208,7 +207,7 @@ export async function setAgentFiles(
     change = { kind: 'edit', add, remove };
   }
   try {
-    return await view(connection, await updateGoogleFileChoice(connection.config, connection.account.id, change, editor));
+    return await view(connection, await updateGoogleFileChoice(connection.config, connection.account.id, change));
   } catch (error) {
     if (!(error instanceof GoogleFileChoiceError)) throw error;
     if (error.code === 'full') {
@@ -264,7 +263,7 @@ async function refreshed(
     else if (described) learned.set(id, { ...previous, name: previous?.name ?? UNNAMED, unavailable: true, checkedAt: now });
   }));
   if (learned.size > 0) {
-    await updateGoogleFileChoice(connection.config, connection.account.id, { kind: 'refresh', labels: learned }, 'system')
+    await updateGoogleFileChoice(connection.config, connection.account.id, { kind: 'refresh', labels: learned })
       .catch(() => undefined);
   }
   return applyGoogleFileChange(choice, { kind: 'refresh', labels: learned });

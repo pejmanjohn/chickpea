@@ -85,7 +85,7 @@ async function fixture() {
     ['connection_parked', 'needs_attention', mcpBundle(stale)],
     ['connection_access_only', 'ready', mcpBundle(stale, { refreshToken: false })],
   ] as const) {
-    accounts[id] = await config.putConnectionAccount(mcpAccount(id, lifecycle), 0, 'system');
+    accounts[id] = await config.putConnectionAccount(mcpAccount(id, lifecycle), 0);
     tokenKeys[id] = mcpOAuthSettingKeys(connectionAccountOAuthRef(id))[2];
     await settings.setSetting(tokenKeys[id]!, bundle);
   }
@@ -94,7 +94,7 @@ async function fixture() {
     id: 'connection_mail', workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: 'member_owner',
     providerId: 'google', label: 'Mail', lifecycle: 'ready', secretRefId: 'secret_mail',
     policy: { kind: 'api', authMode: 'oauth', oauthProvider: 'google', oauthScopes, ...googleWorkspaceApiPolicy(oauthScopes) },
-  }, 0, 'system');
+  }, 0);
   const mailKeys = apiOAuthSettingKeys(connectionAccountOAuthRef('connection_mail'));
   await settings.setSetting(mailKeys[0], JSON.stringify({ provider: 'google', clientId: 'client', clientSecret: 'secret' }));
   await settings.setSetting(mailKeys[2], googleBundle(stale));
@@ -254,7 +254,7 @@ test('a custom sign-in is renewed only by authorization code, and never with a t
           : { issuer: 'https://login.ledger.example.test/' },
         oauthScopes: ['ledger.read'], oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c',
       },
-    }, 0, 'system');
+    }, 0);
     await account('connection_ledger', 'authorization_code');
     await account('connection_machine', 'client_credentials');
     const stored = async (id: string, grant: string) => {

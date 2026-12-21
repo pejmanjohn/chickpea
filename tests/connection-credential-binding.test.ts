@@ -171,7 +171,7 @@ test('the config store owns refs and a reset or delete-readd creates a new incar
       mcpServers: [{ ...created.mcpServers[0]!, credentialRef: MCP_REF }],
       apiConnections: [{ ...created.apiConnections[0]!, credentialRef: API_REF }],
       credentialResets: { mcp: ['linear-mcp'], api: ['tasks-api'] },
-    }, created.revision, 'system');
+    }, created.revision);
     assert.notEqual(reset.mcpServers[0]?.credentialRef, firstMcpRef);
     assert.notEqual(reset.apiConnections[0]?.credentialRef, firstApiRef);
     const resetMcpRef = reset.mcpServers[0]?.credentialRef;
@@ -182,11 +182,11 @@ test('the config store owns refs and a reset or delete-readd creates a new incar
     const removed = store.updateAgent(reset.id, {
       mcpServers: [],
       apiConnections: [],
-    }, reset.revision, 'system');
+    }, reset.revision);
     const readded = store.updateAgent(removed.id, {
       mcpServers: [{ ...mcp(), credentialRef: resetMcpRef }],
       apiConnections: [{ ...api(), credentialRef: resetApiRef }],
-    }, removed.revision, 'system');
+    }, removed.revision);
     assert.notEqual(readded.mcpServers[0]?.credentialRef, resetMcpRef);
     assert.notEqual(readded.apiConnections[0]?.credentialRef, resetApiRef);
   } finally {
@@ -230,11 +230,11 @@ test('connection requirements reject a stale same-revision delete-recreate updat
     assert.throws(() => store.updateAgent(created.id, {
       mcpServers: created.mcpServers,
       credentialRequirements: { mcp: { 'linear-mcp': staleMcpRef } },
-    }, created.revision, 'system'), AgentConnectionCredentialConflictError);
+    }, created.revision), AgentConnectionCredentialConflictError);
     assert.throws(() => store.updateAgent(created.id, {
       apiConnections: created.apiConnections,
       credentialRequirements: { api: { 'tasks-api': staleApiRef } },
-    }, created.revision, 'system'), AgentConnectionCredentialConflictError);
+    }, created.revision), AgentConnectionCredentialConflictError);
     assert.deepEqual(store.getAgent(created.id), replacement);
   } finally {
     db.close();
@@ -284,7 +284,7 @@ test('the update SQL CAS rejects an interposed same-revision replacement Agent',
     interpose = true;
 
     assert.throws(
-      () => store.updateAgent(original.id, { description: 'Stale write' }, original.revision, 'system'),
+      () => store.updateAgent(original.id, { description: 'Stale write' }, original.revision),
       AgentRevisionConflictError,
     );
     const preserved = store.getAgent(original.id);
@@ -357,7 +357,7 @@ test('Agent deletion removes memory atomically on the shared state database', ()
       expectedRevision: 0,
       idempotencyKey: 'memory-write-before-delete',
       idempotencyDigest: 'memory-write-before-delete-v1',
-    }, 'system');
+    });
 
     assert.equal(store.deleteAgentWithMemory(
       created.id,
@@ -417,14 +417,14 @@ test('direct delete, archive, and restore fences reject same-revision replacemen
     assert.throws(() => store.archiveAgent(archiveReplacement.id, {
       expectedRevision: archiveReplacement.revision,
       expectedCredentialIncarnation: archiveOriginal.credentialIncarnation!,
-    }, 'system'), AgentRevisionConflictError);
+    }), AgentRevisionConflictError);
     assert.equal(store.getAgent(archiveReplacement.id).lifecycle, 'active');
 
     const restoreOriginal = store.createAgent(input('agent_restore_fence'));
     const archivedOriginal = store.archiveAgent(restoreOriginal.id, {
       expectedRevision: restoreOriginal.revision,
       expectedCredentialIncarnation: restoreOriginal.credentialIncarnation!,
-    }, 'system');
+    });
     assert.equal(store.deleteAgent(
       archivedOriginal.id,
       archivedOriginal.revision,
@@ -434,12 +434,12 @@ test('direct delete, archive, and restore fences reject same-revision replacemen
     const archivedReplacement = store.archiveAgent(restoreReplacement.id, {
       expectedRevision: restoreReplacement.revision,
       expectedCredentialIncarnation: restoreReplacement.credentialIncarnation!,
-    }, 'system');
+    });
     assert.equal(archivedReplacement.revision, archivedOriginal.revision);
     assert.throws(() => store.restoreAgent(
       archivedReplacement.id,
       archivedReplacement.revision,
-      archivedOriginal.credentialIncarnation, 'system',
+      archivedOriginal.credentialIncarnation,
     ), AgentRevisionConflictError);
     assert.equal(store.getAgent(archivedReplacement.id).lifecycle, 'archived');
   } finally {
@@ -482,7 +482,7 @@ test('stale OAuth refresh failures cannot demote replacement credential generati
       mcpServers: created.mcpServers,
       apiConnections: created.apiConnections,
       credentialResets: { mcp: [oldMcp.connectionId], api: [oldApi.connectionId] },
-    }, created.revision, 'system');
+    }, created.revision);
     assert.notEqual(replacement.mcpServers[0]?.credentialRef, oldMcp.credentialRef);
     assert.notEqual(replacement.apiConnections[0]?.credentialRef, oldApi.credentialRef);
 
@@ -531,16 +531,16 @@ test('a stored key marks only its own pending credential incarnation ready', asy
       repositories: [],
     });
     const [stale, oauth] = created.apiConnections.map((connection) => boundApiCredentialRef(created.id, connection));
-    assert.equal(store.markApiCredentialReady(oauth!, { kind: 'member', membershipId: 'editor' }), false, 'an OAuth connection is ready only after sign-in');
+    assert.equal(store.markApiCredentialReady(oauth!), false, 'an OAuth connection is ready only after sign-in');
     const repointed = store.updateAgent(created.id, {
       apiConnections: [{ ...created.apiConnections[0]!, allowedHosts: ['api.other.example'] }, created.apiConnections[1]!],
-    }, created.revision, 'system');
-    assert.equal(store.markApiCredentialReady(stale!, { kind: 'member', membershipId: 'editor' }), false, 'a key stored before a re-point readies nothing');
+    }, created.revision);
+    assert.equal(store.markApiCredentialReady(stale!), false, 'a key stored before a re-point readies nothing');
     assert.deepEqual(store.getAgent(created.id), repointed);
 
     const current = boundApiCredentialRef(created.id, repointed.apiConnections[0]!);
     await seedSubscription(db, 'anthropic');
-    assert.equal(store.markApiCredentialReady(current, { kind: 'member', membershipId: 'editor' }), true);
+    assert.equal(store.markApiCredentialReady(current), true);
     const ready = store.getAgent(created.id);
     assert.equal(ready.revision, repointed.revision + 1);
     assert.ok(savedSubscription(store));
@@ -548,7 +548,7 @@ test('a stored key marks only its own pending credential incarnation ready', asy
       [ready.apiConnections[0]?.lifecycleStatus, ready.apiConnections[0]?.statusText, ready.apiConnections[0]?.readyRevision],
       ['ready', 'Connected', ready.revision],
     );
-    assert.equal(store.markApiCredentialReady(current, { kind: 'member', membershipId: 'editor' }), false, 'a ready connection is not marked again');
+    assert.equal(store.markApiCredentialReady(current), false, 'a ready connection is not marked again');
     assert.equal(store.getAgent(created.id).revision, ready.revision);
   } finally {
     db.close();

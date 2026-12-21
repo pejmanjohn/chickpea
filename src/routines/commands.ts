@@ -252,7 +252,7 @@ async function executeRoutineCommand(
       channelId: turn.channelId,
       previewHash: confirmation.previewHash,
       idempotencyKey: `routine:slack:${turn.eventId}:confirm`,
-    }, { kind: 'member', membershipId: turn.actorMembershipId! });
+    });
     return `🗑️ **Routine deleted**\n**ID:** \`${routine.id}\`\nIts saved body was scrubbed; body-free audit and run metadata is retained.`;
   }
   if (command.kind === 'cancel') {
@@ -294,7 +294,6 @@ async function executeRoutineCommand(
   if (command.kind === 'control') {
     const result = await executeSlackScheduleCommand({
       kind: 'control',
-      actorMembershipId: turn.actorMembershipId!,
       actionKey: turn.eventId,
       itemId: `${command.action}:${routine.id}`,
       actorUserId: turn.userId,
@@ -425,7 +424,7 @@ async function executeRoutineCommand(
             botToken,
             slackClient,
           ),
-    }, `routine:slack:${turn.eventId}:clone:${routine.id}`, { kind: 'member', membershipId: turn.actorMembershipId! });
+    }, `routine:slack:${turn.eventId}:clone:${routine.id}`);
     const activated = await bindSavedRoutineAuthority(
       created, owningAssignment, actorMembershipId, turn, env, service, store, bindAuthority,
       sourceReference.requiredConnectionAccountIds,
@@ -474,7 +473,7 @@ async function bindSavedRoutineAuthority(
           routine.workspaceId,
           routine.destination,
         ),
-      }, { kind: 'member', membershipId: turn.actorMembershipId! });
+      });
     }
     return routine;
   } catch (error) {
@@ -487,7 +486,7 @@ async function bindSavedRoutineAuthority(
         actorClass: 'member',
         reasonCode: 'schedule_authority_missing',
         idempotencyKey: `routine:authority-failed:${routine.id}:${routine.version}`,
-      }, { kind: 'member', membershipId: turn.actorMembershipId! }).catch(() => undefined);
+      }).catch(() => undefined);
     }
     throw error;
   }

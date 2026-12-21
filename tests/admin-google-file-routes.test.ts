@@ -203,7 +203,7 @@ async function workspace(databasePath = ':memory:') {
         resourceLabels: {
           googleFiles: Object.fromEntries(chosen.flatMap(([id, label]) => label ? [[googleFileEntry(id), label]] : [])),
         },
-      }, 'system'),
+      }),
     whileNextBindingWrite(run: () => Promise<unknown>) { beforeNextBindingWrite = run; },
     /** Stores a file choice no reader can parse. */
     corrupt(accountId: string) {
@@ -564,9 +564,9 @@ test('the hint names this Agent\'s other unlimited Google connections that open 
     assert.deepEqual(await hint(google.accounts.sheets), ['Google Drive'], 'Docs, Slides, Gmail and Notion open no spreadsheet');
     assert.deepEqual(await hint(google.accounts.docs), ['Google Drive']);
     assert.deepEqual(await hint(google.accounts.drive), ['Google Docs', 'Google Sheets', 'Google Slides']);
-    await updateGoogleFileChoice(google.store, google.accounts.drive, { kind: 'edit', add: new Map(), remove: new Set() }, 'system');
+    await updateGoogleFileChoice(google.store, google.accounts.drive, { kind: 'edit', add: new Map(), remove: new Set() });
     assert.deepEqual(await hint(google.accounts.sheets), [], 'a limited Drive connection opens only its own files');
-    await google.store.putAgentConnectionBinding({ ...await google.binding(google.accounts.docs), enabled: false }, 'system');
+    await google.store.putAgentConnectionBinding({ ...await google.binding(google.accounts.docs), enabled: false });
     assert.deepEqual(await hint(google.accounts.drive), ['Google Sheets', 'Google Slides'], 'a turned-off connection opens nothing');
   } finally {
     google.close();

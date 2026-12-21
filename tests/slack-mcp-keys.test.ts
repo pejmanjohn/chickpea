@@ -266,7 +266,7 @@ test('a key saved but not in use is checked again without retyping it', async ()
     await f.config.putConnectionAccount({
       ...pending,
       policy: { ...pending.policy, pendingKey: { code: 'server_error', summary: 'The server had an error.', checkedAt: 1 } },
-    } as never, pending.revision, 'system');
+    } as never, pending.revision);
     const { connectionAccountSecretSettingKey } = await import('../src/config/connector-secrets.ts');
     await f.settings.setSetting(connectionAccountSecretSettingKey(pending.secretRefId), GAUNTLET.key);
 
@@ -289,7 +289,7 @@ test('a key saved but not in use that still fails changes nothing and says why',
     await f.config.putConnectionAccount({
       ...pending,
       policy: { ...pending.policy, pendingKey: { code: 'not_permitted', summary: 'Refused.', checkedAt: 1 } },
-    } as never, pending.revision, 'system');
+    } as never, pending.revision);
     const { connectionAccountSecretSettingKey } = await import('../src/config/connector-secrets.ts');
     await f.settings.setSetting(connectionAccountSecretSettingKey(pending.secretRefId), GAUNTLET.limitedKey);
     const error = refused(await saveKey(f, {}, 'check the key again'));
@@ -386,7 +386,7 @@ test('an edit that lands while an MCP key is checked says the connection changed
       edited = true;
       const current = await account(f);
       const { key: _key, ...stored } = current;
-      await f.config.putConnectionAccount({ ...stored, label: `${NAME} renamed` }, current.revision, 'system');
+      await f.config.putConnectionAccount({ ...stored, label: `${NAME} renamed` }, current.revision);
     };
     assert.match(refused(await saveKey(f, { key: GAUNTLET.key }, message)).message, /^The connection changed while the key was being saved/);
     const after = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === `${NAME} renamed`)!;

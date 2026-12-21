@@ -73,7 +73,7 @@ async function withPublishingWorkspace(
         : agent;
     },
     archiveAgent: async ({ agentId, expectedCredentialIncarnation }) => reconciler().archive(
-      agentId, 'system',
+      agentId,
       expectedCredentialIncarnation ? { expectedCredentialIncarnation } : {},
     ),
   });
@@ -193,7 +193,7 @@ test('a later presence sync does not block undo, but someone else\'s edit does',
 
     const second = await changeDescription(f, 'describe-second', 'Qualifies leads only.');
     const current = await f.config.getAgent('agent_scout');
-    await f.config.updateAgent(current.id, { instructions: 'Qualify leads.' }, current.revision, 'system');
+    await f.config.updateAgent(current.id, { instructions: 'Qualify leads.' }, current.revision);
     const refused = await undo(f, {
       operationId: second.changed.operationId,
       idempotencyKey: 'undo-second',
@@ -273,7 +273,7 @@ test('an Agent with its own Slack app is not deleted until archive retires the a
           botUserId: 'U_DESK', installedAt: 1, installedBy: f.owner.binding.slackUserId,
         },
       },
-    }, created.revision, 'system');
+    }, created.revision);
 
     const refused = await apply(f, 'delete-app', [{
       itemId: 'delete',
@@ -315,7 +315,7 @@ test('an Agent with its own Slack app is not deleted until archive retires the a
         health: 'healthy',
         avatar: agent.slackPresence!.avatar,
       },
-    }, agent.revision, 'system'),
+    }, agent.revision),
     bringBotIn: async () => undefined,
     ownAppMode: async () => false,
     follow: async () => undefined,

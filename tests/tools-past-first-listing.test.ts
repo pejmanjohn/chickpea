@@ -154,7 +154,7 @@ test('a sign-in link names no tools: its scopes are OAuth scopes', () => run(asy
   // The gauntlet has no sign-in server that pages, so the record says what such a server's first listing leaves.
   const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === 'Many')!;
   assert.ok(account.policy.kind === 'mcp' && account.policy.toolsListed);
-  await f.config.putConnectionAccount({ ...account, policy: { ...account.policy, toolsListed: { ...account.policy.toolsListed, more: true } } }, undefined, 'system');
+  await f.config.putConnectionAccount({ ...account, policy: { ...account.policy, toolsListed: { ...account.policy.toolsListed, more: true } } });
   const status = structured(await f.mcpTool('get_setup_status', { setupToken: connected.setup.setupToken }));
   assert.deepEqual([status.status, status.toolsNotFound], ['done', undefined]);
 }));

@@ -161,7 +161,7 @@ export function recipeKit() {
       await config.putChannel({ workspaceId: WORKSPACE, channelId, label: channelId.toLowerCase(), lifecycle: 'active' });
       await config.putAgentChannelGrant({
         workspaceId: WORKSPACE, channelId, agentId, status: 'active', createdByMembershipId: ADMIN,
-      }, undefined, 'system');
+      });
     },
     /** One ready team connection of the catalog service on the Agent. */
     async connect(accountId = 'connection_recipe_linear', agentId: string = AGENT) {
@@ -186,7 +186,7 @@ export function recipeKit() {
           lifecycle: 'ready',
         },
         binding: { agentId, connectionAccountId: accountId, providerId: `provider_${accountId}`, allowedCapabilities: ['GET'], enabled: true },
-      }, 'system');
+      });
       return accountId;
     },
     stored(agentId: string = AGENT): string | null {

@@ -43,7 +43,7 @@ export async function rotated(door: Door, scenario: McpScenario | ApiScenario, c
     destinationKind: 'channel', destinationBindingDigest: null,
     createdByMembershipId: actor.actorMembershipId, runsAsMembershipId: actor.actorMembershipId,
     authorityReceiptId: 'authority_gauntlet_rotated', requiredConnectionAccountIds: [account.id], state: 'active',
-  }, undefined, 'system');
+  });
   const state = async () => {
     const current = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === account.id);
     const check = await testManagedConnection({

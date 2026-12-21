@@ -35,7 +35,7 @@ async function queuedRun(store: SqliteRoutineStore, suffix: string): Promise<Rou
   await store.confirm({
     tokenHash, actorId: 'U_MEMBER', workspaceId: 'T_TEST', channelId: `C_${suffix}`,
     previewHash, idempotencyKey: `confirm:${suffix}`,
-  }, 'system');
+  });
   return (await store.claimDueSchedules({ now: NOW, owner: 'heartbeat', limit: 25 })).runs[0]!;
 }
 

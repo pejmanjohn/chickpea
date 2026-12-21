@@ -111,14 +111,14 @@ async function agentPublishedWhereSlackRefusesTheBot(t: TestContext) {
     workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
     actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA',
   });
-  await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
+  await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
   return { config, slack, reconciler };
 }
 
 test('an archive the bot may not perform finishes through the installing Owner, and restore enables through it', async (t) => {
   const { slack, reconciler } = await agentPublishedWhereSlackRefusesTheBot(t);
 
-  const archived = await reconciler.archive('agent_support', 'system');
+  const archived = await reconciler.archive('agent_support');
   assert.equal(archived.lifecycle, 'archived');
   assert.equal(archived.slackPresence?.desiredState, 'disabled');
   assert.equal(archived.slackPresence?.errorCode, undefined);
@@ -126,7 +126,7 @@ test('an archive the bot may not perform finishes through the installing Owner, 
   assert.equal(slack.groups[0]?.date_delete, 3, 'Slack holds the user group disabled');
   assert.deepEqual(slack.userGroupCalls('usergroups.disable'), ['owner:usergroups.disable']);
 
-  const restored = await reconciler.restore('agent_support', 'system');
+  const restored = await reconciler.restore('agent_support');
   assert.equal(restored.lifecycle, 'active');
   assert.equal(restored.slackPresence?.desiredState, 'active');
   assert.equal(slack.groups[0]?.date_delete, 0, 'Slack holds the user group enabled');
@@ -141,7 +141,7 @@ test('a revoked Owner token falls back to the bot, whose denial keeps today\'s a
   slack.refusals.owner['usergroups.disable'] = 'token_revoked';
 
   let denial: unknown;
-  await assert.rejects(reconciler.archive('agent_support', 'system'), (error: unknown) => {
+  await assert.rejects(reconciler.archive('agent_support'), (error: unknown) => {
     denial = error;
     return error instanceof AgentPresenceError && error.code === 'user_group_policy_denied';
   });

@@ -19,7 +19,7 @@ async function setup(t: TestContext) {
   t.after(() => f.db.close());
   await workspaceIdentity(f.config, WORKSPACE);
   await f.config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', botUserId: 'UBOT', runtimeContract: 'chickpea-v1' });
-  await f.config.updateAgent(AGENT, { model: 'anthropic/claude-sonnet-4-6' }, undefined, 'system');
+  await f.config.updateAgent(AGENT, { model: 'anthropic/claude-sonnet-4-6' }, undefined);
   await f.join();
   const routine = await f.add();
   const due = { now: routine.nextRunAt!, owner: 'timer', limit: 1 };
@@ -75,12 +75,11 @@ test('Run now binds its requester and saved principal, even on a pause', async t
 test('legacy holds wait for explicit Resume and takeover uses the current Runs as, even after a teammate edit', async t => {
   const f = await setup(t);
   const assign = (id: string) => reassignRoutineAgentAuthority({ scheduleId: f.routine.id, runsAsMembershipId: id,
-    actorMembershipId: id, config: f.config, identity: f.dependencies.identity });
+    config: f.config, identity: f.dependencies.identity });
   await assign(ADMIN);
   const edited = await edit(f);
   const ref = (await f.config.getAgentScheduleReference(edited.id))!;
-  await f.config.putAgentScheduleReference({ ...ref, boundRoutineVersion: edited.version }, ref.revision,
-    { kind: 'member', membershipId: ADMIN });
+  await f.config.putAgentScheduleReference({ ...ref, boundRoutineVersion: edited.version }, ref.revision);
   await assign(CREATOR);
   f.db.run("UPDATE routines SET state='paused', paused_reason='schedule_unavailable', next_run_at=NULL WHERE id=?", edited.id);
   await enroll(f.config, AGENT);
@@ -96,8 +95,7 @@ async function edit(f: Awaited<ReturnType<typeof setup>>) {
   const definition = (await f.routines.listRevisions(f.routine.id))[0]!.definition!;
   return f.routines.save({ ...f.actor, actorId: ADMIN, draft: { action: 'edit', routineId: f.routine.id,
     expectedVersion: 1, definition: { ...definition, taskText: 'Revised task.' }, nextRunAt: f.due.now,
-    projectedDailyStarts: 24, reservations: f.routine.reservationWindows }, idempotencyKey: 'save:edited' },
-  { kind: 'member', membershipId: ADMIN });
+    projectedDailyStarts: 24, reservations: f.routine.reservationWindows }, idempotencyKey: 'save:edited' });
 }
 
 test('a teammate edit preserves sibling claims but cannot dispatch on the old binding or authorize a manual replay', async t => {
@@ -144,7 +142,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       const control = (action: 'pause' | 'resume', actorMembershipId: string, expectedVersion: number) =>
         executeSlackScheduleCommand({
           kind: 'control', action, actionKey: action + expectedVersion, itemId: 'control',
-          actorUserId: actorMembershipId, actorMembershipId, routineId: f.routine.id, expectedVersion,
+          actorUserId: actorMembershipId, routineId: f.routine.id, expectedVersion,
         }, { config: f.config, routines: f.routines, identity: f.dependencies.identity, schedulingAvailable: true, env: undefined });
       await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
       if (reason === 'schedule_unavailable') f.db.run("UPDATE routines SET state='paused', paused_reason='schedule_unavailable', next_run_at=NULL WHERE id=?", f.routine.id);
@@ -170,7 +168,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const first = await f.run(ADMIN);
     assert.ok(first.effect === 'run_queued');
     assert.deepEqual(f.marker(first.runId), { v: 2, agentId: AGENT, requesterMembershipId: ADMIN, runsAsMembershipId: CREATOR });
-    await f.config.updateAgent(AGENT, { instructions: 'Updated' }, undefined, { kind: 'member', membershipId: ADMIN });
+    await f.config.updateAgent(AGENT, { instructions: 'Updated' }, undefined);
     assert.ok(savedSubscription(f.config, engine));
     assert.deepEqual(await f.run(ADMIN), first);
     await assert.rejects(f.run(CREATOR), /not available/);
@@ -234,10 +232,10 @@ test('a creator starts a recipe and repairs a connection and archive reference o
   const [ref] = await f.config.listAgentScheduleReferences(AGENT);
   assert.ok(ref);
   const waiting = await f.config.putAgentScheduleReference({ ...ref, state: 'needs_attention',
-    connectionPauseAccountIds: ['connection_pending'] }, ref.revision, 'system');
-  assert.equal((await f.config.putAgentScheduleReference(ref, waiting.revision, 'system')).state, 'active');
-  const archived = await f.config.archiveAgent(AGENT, {}, 'system');
-  await f.config.restoreAgent(AGENT, archived.revision, undefined, 'system');
+    connectionPauseAccountIds: ['connection_pending'] }, ref.revision);
+  assert.equal((await f.config.putAgentScheduleReference(ref, waiting.revision)).state, 'active');
+  const archived = await f.config.archiveAgent(AGENT, {});
+  await f.config.restoreAgent(AGENT, archived.revision, undefined);
   assert.equal((await f.config.getAgentScheduleReference(ref.scheduleId))?.state, 'active');
   assert.ok(savedSubscription(f.config));
 });
@@ -273,9 +271,9 @@ test('a one-shot keeps its due slot on a connection change', async t => {
     definition: { ...definition, triggerKind: 'once', scheduleInput: '2026-11-02T12:01',
       scheduleJson: JSON.stringify({ version: 1, kind: 'once', localDateTime: '2026-11-02T12:01', at }) },
     nextRunAt: at, projectedDailyStarts: 0, reservations: [{ windowStart: at, count: 1 }] },
-    idempotencyKey: 'save:once' }, 'system');
+    idempotencyKey: 'save:once' });
   const ref = (await f.config.getAgentScheduleReference(f.routine.id))!;
-  await f.config.putAgentScheduleReference({ ...ref, scheduleId: once.id, authorityReceiptId: 'receipt_once' }, 0, 'system');
+  await f.config.putAgentScheduleReference({ ...ref, scheduleId: once.id, authorityReceiptId: 'receipt_once' }, 0);
   t.mock.method(Date, 'now', () => at + 1);
   await enroll(f.config, AGENT);
   assert.equal((await f.routines.getRoutine(once.id))?.state, 'active');
@@ -311,14 +309,13 @@ test('ordinary edits, resumes and Run now stay within their statement budgets an
     return statements() - before;
   };
   const definition = (await f.routines.listRevisions(id))[0]!.definition!;
-  const me = { kind: 'member' as const, membershipId: CREATOR };
   const save = await measure(() => f.routines.save({ ...f.actor, draft: { action: 'edit', routineId: id,
     expectedVersion: 1, definition: { ...definition, taskText: 'Revised task.' }, nextRunAt: f.due.now,
-    projectedDailyStarts: 24, reservations: f.routine.reservationWindows }, idempotencyKey: 'save:edited' }, me));
+    projectedDailyStarts: 24, reservations: f.routine.reservationWindows }, idempotencyKey: 'save:edited' }));
   const ref = (await f.config.getAgentScheduleReference(id))!;
-  await f.config.putAgentScheduleReference({ ...ref, boundRoutineVersion: 2 }, ref.revision, 'system');
+  await f.config.putAgentScheduleReference({ ...ref, boundRoutineVersion: 2 }, ref.revision);
   const pause = await measure(() => f.routines.control({ ...f.actor, routineId: id, expectedVersion: 2,
-    action: 'pause', idempotencyKey: 'pause:own' }, me));
+    action: 'pause', idempotencyKey: 'pause:own' }));
   const resume = await measure(() => f.resume(3));
   const manual = await measure(() => f.routines.createOccurrence({ routineId: id, routineVersion: 4,
     runId: 'run_now', idempotencyKey: 'manual:now', triggerSource: 'run_now', requestedBy: CREATOR,

@@ -83,7 +83,7 @@ async function setup(
   await f.config.putAgentChannelGrant({
     workspaceId, channelId: channel, agentId: desk.id,
     status: 'active', createdByMembershipId: f.owner.membership.id,
-  }, undefined, 'system');
+  });
   let messages = 0;
   const turn = (text: string, fields: Partial<NormalizedSlackTurn> = {}): NormalizedSlackTurn => {
     messages += 1;
@@ -366,10 +366,10 @@ test('an approved Channel for an Agent not in Slack yet is kept, and the person 
       const { userGroupId: _none, ...presence } = asUserGroup(current.slackPresence);
       const agent = await config.updateAgent(agentId, {
         slackPresence: { ...presence, desiredState: 'active', health: 'unpublished', errorCode: AWAITING_OWN_APP },
-      }, current.revision, 'system');
+      }, current.revision);
       const grant = await config.putAgentChannelGrant({
         workspaceId: team, channelId, agentId, status: 'pending', createdByMembershipId: actor.membershipId, channelLabel: 'desk-pub', channelIsPrivate: false,
-      }, 0, 'system');
+      }, 0);
       return { agent, grant };
     },
   }));
@@ -395,10 +395,10 @@ test('an approved private Channel for an Agent not in Slack yet tells the person
       const { userGroupId: _none, ...presence } = asUserGroup(current.slackPresence);
       const agent = await config.updateAgent(agentId, {
         slackPresence: { ...presence, desiredState: 'active', health: 'unpublished', errorCode: AWAITING_OWN_APP },
-      }, current.revision, 'system');
+      }, current.revision);
       const grant = await config.putAgentChannelGrant({
         workspaceId: team, channelId, agentId, status: 'pending', createdByMembershipId: actor.membershipId, channelLabel: 'desk-lab', channelIsPrivate: true,
-      }, 0, 'system');
+      }, 0);
       return { agent, grant };
     },
   }));
@@ -599,7 +599,7 @@ test('the person\'s typed undo of a model change applies at once when the Agent 
   const { f, desk, turn, signal, tool } = await setup('approval-person-undo-model');
   try {
     const pinned = await f.config.updateAgent(
-      desk.id, { model: 'anthropic/claude-haiku-4-5', modelEffort: 'high' }, desk.revision, 'system',
+      desk.id, { model: 'anthropic/claude-haiku-4-5', modelEffort: 'high' }, desk.revision,
     );
     const edit = await tool(signal(desk.id, turn('Switch to Opus 5.5.')), 'apply_workspace_changes', {
       idempotencyKey: 'person-model',
@@ -727,7 +727,7 @@ test('an Agent creation another Agent\'s ask started is created and welcomed onc
           userGroupId: 'SSUPPORT',
           observedAt: 1_800_000_000_000,
         },
-      }, current.revision, 'system');
+      }, current.revision);
       return { agent };
     },
   });

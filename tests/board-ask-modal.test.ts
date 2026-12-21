@@ -759,7 +759,7 @@ test('a plain reply in a thread with a question still routes to the thread\'s Ag
   await config.putAgentChannelGrant({
     workspaceId: WORKSPACE, channelId: CHANNEL, agentId: oncall.id, status: 'active',
     createdByMembershipId: 'membership_owner', channelLabel: 'eng', channelIsPrivate: false,
-  }, undefined, 'system');
+  });
   const turn = (patch: Partial<NormalizedSlackTurn>): NormalizedSlackTurn => ({
     workspaceId: WORKSPACE, channelId: CHANNEL, eventId: 'Ev1', text: '<!subteam^SONCALL|@oncall> the deploy check is flaky',
     userId: 'U1', messageTs: THREAD_TS, threadTs: THREAD_TS, source: 'agent_mention', channelType: 'channel', contextMode: 'channel_history', ...patch,

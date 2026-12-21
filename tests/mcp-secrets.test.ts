@@ -76,14 +76,12 @@ test('same connection id stays isolated across agents, including deletion', asyn
       { bearerToken: 'alpha-token', headers: { 'X-Api-Key': 'alpha-key' } },
       undefined,
       store,
-      'system',
     );
     await saveMcpSecrets(
       testRef('agent_beta', 'linear'),
       { bearerToken: 'beta-token', headers: { 'X-Api-Key': 'beta-key' } },
       undefined,
       store,
-      'system',
     );
 
     assert.deepEqual(
@@ -110,7 +108,6 @@ test('same connection id stays isolated across agents, including deletion', asyn
       ['X-Api-Key'],
       undefined,
       store,
-      'system',
     );
 
     assert.deepEqual(
@@ -144,7 +141,6 @@ test('resolveMcpSecrets reads stored bearer and header values', async () => {
       { bearerToken: 'stored-bearer', headers: { 'X-Api-Key': 'stored-header' } },
       undefined,
       store,
-      'system',
     );
 
     const resolved = await resolveMcpSecrets(TEST_REF, ['X-Api-Key'], undefined, store);
@@ -178,7 +174,7 @@ test('header-only resolution does not read an unused bearer setting', async () =
 test('env bearer wins over stored bearer', async () => {
   const store = newStore();
   try {
-    await saveMcpSecrets(TEST_REF, { bearerToken: 'stored-bearer' }, undefined, store, 'system');
+    await saveMcpSecrets(TEST_REF, { bearerToken: 'stored-bearer' }, undefined, store);
 
     await withEnv({
       MCP_AGENT_AGENT_5FTEST_CONNECTION_TEST_2DSRV_BEARER: 'env-bearer',
@@ -198,7 +194,7 @@ test('env bearer wins over stored bearer', async () => {
 test('env header wins over stored header', async () => {
   const store = newStore();
   try {
-    await saveMcpSecrets(TEST_REF, { headers: { 'X-Api-Key': 'stored-header' } }, undefined, store, 'system');
+    await saveMcpSecrets(TEST_REF, { headers: { 'X-Api-Key': 'stored-header' } }, undefined, store);
 
     await withEnv({
       MCP_AGENT_AGENT_5FTEST_CONNECTION_TEST_2DSRV_HEADER_X_2DAPI_2DKEY: 'env-header',
@@ -218,7 +214,7 @@ test('env header wins over stored header', async () => {
 test('an unbound or differently bound environment secret is ignored', async () => {
   const store = newStore();
   try {
-    await saveMcpSecrets(TEST_REF, { bearerToken: 'stored-bearer' }, undefined, store, 'system');
+    await saveMcpSecrets(TEST_REF, { bearerToken: 'stored-bearer' }, undefined, store);
     const envVar = mcpBearerEnvVar(TEST_REF);
     const bindingVar = mcpCredentialBindingEnvVar(TEST_REF);
 
@@ -260,7 +256,6 @@ test('saveMcpSecrets then describe reports stored sources', async () => {
       { bearerToken: 'stored-bearer', headers: { 'X-Api-Key': 'stored-header' } },
       undefined,
       store,
-      'system',
     );
 
     const sources = await describeMcpSecretSources(TEST_REF, ['X-Api-Key'], undefined, store);
@@ -279,10 +274,9 @@ test('saveMcpSecrets skips undefined fields and does not clobber existing values
       { bearerToken: 'stored-bearer', headers: { 'X-Api-Key': 'stored-header' } },
       undefined,
       store,
-      'system',
     );
     // A save that omits the bearer must leave the stored bearer untouched.
-    await saveMcpSecrets(TEST_REF, { headers: { 'X-Other': 'other-val' } }, undefined, store, 'system');
+    await saveMcpSecrets(TEST_REF, { headers: { 'X-Other': 'other-val' } }, undefined, store);
 
     const resolved = await resolveMcpSecrets(TEST_REF, ['X-Api-Key', 'X-Other'], undefined, store);
     assert.equal(resolved.bearer, 'stored-bearer');
@@ -301,10 +295,9 @@ test('deleteMcpSecrets removes the bearer and all header keys', async () => {
       { bearerToken: 'stored-bearer', headers: { 'X-Api-Key': 'a', 'X-Other': 'b' } },
       undefined,
       store,
-      'system',
     );
 
-    await deleteMcpSecrets(TEST_REF, ['X-Api-Key', 'X-Other'], undefined, store, 'system');
+    await deleteMcpSecrets(TEST_REF, ['X-Api-Key', 'X-Other'], undefined, store);
 
     assert.equal(await store.getSetting(mcpBearerSettingKey(TEST_REF)), undefined);
     assert.equal(await store.getSetting(mcpHeaderSettingKey(TEST_REF, 'X-Api-Key')), undefined);

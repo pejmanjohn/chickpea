@@ -264,7 +264,7 @@ async function adminApp(t: TestContext, options: {
       if (!options.slack) return;
       await placeInSlack({ reconciler: presence(), config, identity }, agentId);
     },
-    ownerMembership: async (_team, user) => user, memberInSlack: async (membershipId) => memberInSlack(identity, membershipId),
+    memberInSlack: async (membershipId) => memberInSlack(identity, membershipId),
   });
   /** The reconciler as Admin builds it, on the same Slack. */
   const presence = () => new AgentPresenceReconciler({
@@ -614,10 +614,10 @@ test('the read lists each user Agent with its name, handle, avatar, Channels and
   ];
   for (const [id, presence] of states) {
     const created = await config.createAgent(agent(id, id.replace('agent_', ''), group(id.replace('agent_', ''))));
-    await config.updateAgent(id, { slackPresence: presence }, created.revision, 'system');
+    await config.updateAgent(id, { slackPresence: presence }, created.revision);
   }
-  await config.putAgentChannelGrant({ workspaceId: TEAM, channelId: 'C1', agentId: 'agent_support', status: 'active', createdByMembershipId: 'm', channelLabel: 'support', channelIsPrivate: false }, undefined, 'system');
-  await config.putAgentChannelGrant({ workspaceId: TEAM, channelId: 'G2', agentId: 'agent_support', status: 'pending', createdByMembershipId: 'm', channelIsPrivate: true }, undefined, 'system');
+  await config.putAgentChannelGrant({ workspaceId: TEAM, channelId: 'C1', agentId: 'agent_support', status: 'active', createdByMembershipId: 'm', channelLabel: 'support', channelIsPrivate: false });
+  await config.putAgentChannelGrant({ workspaceId: TEAM, channelId: 'G2', agentId: 'agent_support', status: 'pending', createdByMembershipId: 'm', channelIsPrivate: true });
   const archived = await config.createAgent({ ...agent('agent_gone', 'Gone', group('gone')), lifecycle: 'archived' });
   assert.equal(archived.lifecycle, 'archived');
 
@@ -672,7 +672,7 @@ test('Start moves a user-group Agent: the group keeps answering and the press le
 test('Start adds a not-in-Slack-yet Agent the same way', async (t) => {
   const owner = await adminApp(t);
   const created = await owner.config.createAgent(agent('agent_new', 'Newbie', group('newbie')));
-  await owner.config.updateAgent('agent_new', { slackPresence: notInSlack('newbie') }, created.revision, 'system');
+  await owner.config.updateAgent('agent_new', { slackPresence: notInSlack('newbie') }, created.revision);
   assert.equal((await owner.request(`${API}/token`, owner.json('PUT', { refreshToken: PASTED }))).status, 200);
   const started = await owner.request(`${API}/agents/agent_new/start`, owner.json('POST', {}));
   assert.equal(started.status, 200);
@@ -747,7 +747,7 @@ test('Cancel withdraws a start that stopped before Slack made any app, and says 
     const current = await owner.config.getAgent('agent_support');
     await owner.config.updateAgent('agent_support', {
       slackPresence: { ...group('support'), app: { state: 'needs_attention', at: NOW, startedBy: OWNER, reason, resume: 'creating' } },
-    }, current.revision, 'system');
+    }, current.revision);
     const listed = await (await owner.request(API)).json() as { agents: Array<{ id: string; slack: unknown }> };
     assert.deepEqual(listed.agents.find((row) => row.id === 'agent_support')?.slack, { state: 'needs_attention', reason, cancellable: true }, reason);
     const cancelled = await owner.request(`${API}/agents/agent_support/cancel`, owner.json('POST', {}));
@@ -765,7 +765,7 @@ test('Cancel withdraws a start that stopped before Slack made any app, and says 
     const current = await owner.config.getAgent('agent_support');
     await owner.config.updateAgent('agent_support', {
       slackPresence: { ...group('support'), app: { state: 'needs_attention', at: NOW, startedBy: OWNER, reason, resume, app: APP } },
-    }, current.revision, 'system');
+    }, current.revision);
     const listed = await (await owner.request(API)).json() as { agents: Array<{ id: string; slack: unknown }> };
     assert.deepEqual(listed.agents.find((row) => row.id === 'agent_support')?.slack, { state: 'needs_attention', reason, cancellable: true }, resume);
     const cancelled = await owner.request(`${API}/agents/agent_support/cancel`, owner.json('POST', {}));
@@ -877,7 +877,7 @@ async function memberAddThenPolicyNarrowed(f: Awaited<ReturnType<typeof ownAppWo
   });
   assert.equal((await grantOf(f.owner, 'CDEALS'))?.status, 'pending');
   const open = await f.owner.config.getAgent('agent_new');
-  await f.owner.config.updateAgent(open.id, { editPolicy: 'creator_and_admins' }, open.revision, 'system');
+  await f.owner.config.updateAgent(open.id, { editPolicy: 'creator_and_admins' }, open.revision);
 }
 
 // Defects caught: a waiting Channel made active at Allow for a writer who may no longer edit the Agent, which an add by
@@ -1019,7 +1019,7 @@ test('turning the setting off or on places only Agents waiting for their own app
   await f.owner.config.createAgent(agent('agent_never', 'Never', { ...unpublished, requestedHandle: 'never', normalizedHandle: 'never' }));
   await f.owner.config.createAgent({ ...agent('agent_off', 'Off', notInSlack('off')), enabled: false });
   const old = await f.owner.config.createAgent(agent('agent_gone', 'Gone', notInSlack('gone')));
-  await f.owner.config.archiveAgent(old.id, { expectedRevision: old.revision, expectedCredentialIncarnation: old.credentialIncarnation! }, 'system');
+  await f.owner.config.archiveAgent(old.id, { expectedRevision: old.revision, expectedCredentialIncarnation: old.credentialIncarnation! });
   await f.owner.config.createAgent(agent('agent_wait', 'Wait', notInSlack('wait')));
   const untouched = ['agent_draft', 'agent_never', 'agent_off', 'agent_gone'];
   const before = await Promise.all(untouched.map((id) => f.owner.config.getAgent(id)));
@@ -1120,7 +1120,7 @@ test("Admin keeps an Owner's Channel for an Agent not in Slack yet, which joins 
     ...agent('agent_old', 'Taken', { requestedHandle: 'taken', normalizedHandle: 'taken', desiredState: 'disabled', health: 'unpublished', avatar: AVATAR }),
     model: 'local-stub/old',
   });
-  const archived = await f.owner.config.archiveAgent(old.id, { expectedRevision: old.revision, expectedCredentialIncarnation: old.credentialIncarnation! }, 'system');
+  const archived = await f.owner.config.archiveAgent(old.id, { expectedRevision: old.revision, expectedCredentialIncarnation: old.credentialIncarnation! });
   const restored = await f.owner.request('/admin/api/agents/agent_old/restore', f.owner.json('POST', { expectedRevision: archived.revision }));
   assert.equal(restored.status, 200, await restored.clone().text());
   const back = await f.owner.config.getAgent('agent_old');
@@ -1197,7 +1197,7 @@ test("Cancel never applies to an app that holds the Agent's handle, even one wai
   config.updateAgent = async (...args: Parameters<typeof config.updateAgent>) => {
     if (!moved) {
       const current = await config.getAgent('agent_support');
-      moved = (await write('agent_support', { slackPresence: allowedAgain }, current.revision, 'system')).slackPresence;
+      moved = (await write('agent_support', { slackPresence: allowedAgain }, current.revision)).slackPresence;
     }
     return write(...args);
   };

@@ -234,12 +234,12 @@ test('fixtures mode keeps one standing, unpublished fixtures Agent whose connect
     const connectionId = first.body.connections[0].connectionId as string;
     const binding = (await lane.store.getAgentConnectionBindingForAccount(connectionId))!;
     await assert.rejects(
-      lane.store.putAgentConnectionBinding({ ...binding, agentId: 'qa-agent' }, 'system'),
+      lane.store.putAgentConnectionBinding({ ...binding, agentId: 'qa-agent' }),
       /already belongs to Agent qa-fixtures/,
     );
     assert.equal((await lane.store.listAgentConnectionBindings('qa-agent')).length, 0);
 
-    await lane.store.updateAgent(QA_FIXTURES_AGENT_ID, { enabled: false }, undefined, 'system');
+    await lane.store.updateAgent(QA_FIXTURES_AGENT_ID, { enabled: false });
     const disabled = await lane.seed({ fixtures: true, connections: [{ connector: 'asana', credential: 'fixture-token' }] });
     assert.equal(disabled.status, 409);
     assert.equal(disabled.body.error, 'agent_inactive');

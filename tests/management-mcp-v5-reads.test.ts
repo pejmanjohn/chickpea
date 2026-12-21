@@ -155,7 +155,7 @@ async function grantChannel(f: ManagementAdapterFixture, agentId: string, status
     agentId,
     status,
     createdByMembershipId: f.owner.membership.id,
-  }, undefined, 'system');
+  });
 }
 
 for (const protocol of [LEGACY, MODERN]) {
@@ -298,7 +298,7 @@ test('a list_agents cursor never skips or repeats an Agent when another is archi
   assert.equal(ids.some((id) => (first.nextCursor as string).includes(id)), false, 'the cursor names no Agent in plain text');
 
   // An Agent on the first page archived before the second: an offset would skip the next page's first Agent.
-  const archived = await read(() => f.config.updateAgent('agent_page_00', { lifecycle: 'archived', enabled: false }, undefined, 'system'));
+  const archived = await read(() => f.config.updateAgent('agent_page_00', { lifecycle: 'archived', enabled: false }));
   assert.deepEqual(archived, ids, 'in agentId order, each once, the archived one as the first page listed it');
 
   // An Agent created ahead of the cursor before the second page: an offset would list one Agent twice.
@@ -645,8 +645,8 @@ test('one Agent\'s connections read alone match the workspace snapshot, and only
         id, workspaceId: teamId, ownerKind: owner ? 'member' : 'team', ...owner ? { ownerMembershipId: owner } : {},
         createdByMembershipId: owner ?? f.owner.membership.id, providerId: id, label: id, lifecycle, secretRefId: `secret_${id}`,
         policy: { kind: 'api', allowedHosts: [`${kind}.example`], pathPrefixes: [], headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential' },
-      } as never, 0, 'system');
-      await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true }, 'system');
+      } as never, 0);
+      await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true });
     }
   }
   const snapshot = (await f.service.inspectWorkspace(member)).agents.find(({ id }) => id === 'agent_shared')!;
@@ -730,7 +730,7 @@ test('get_creation_status follows the Agent into Slack and its hello in the crea
   };
   await f.management.putOutbox(welcome);
   const created = await f.config.getAgent('agent_new');
-  await f.config.updateAgent('agent_new', { slackPresence: { ...created.slackPresence!, health: 'healthy' } }, undefined, 'system');
+  await f.config.updateAgent('agent_new', { slackPresence: { ...created.slackPresence!, health: 'healthy' } });
   await grantChannel(f, 'agent_new', 'pending');
   assert.equal((await status()).stage, 'joining', 'the hello is not sent yet');
   assert.equal((await status()).channels, 'joining');

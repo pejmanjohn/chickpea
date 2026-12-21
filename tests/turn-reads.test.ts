@@ -396,7 +396,7 @@ test('the batch prepares the memory and plan the separate reads prepare, for eac
   await withRunPlanLane(async (lane) => {
     await lane.stores.memory.putAgentMemory({
       agentId: READY_AGENT, expectedRevision: 0, body: 'The queue closes at five.', actorMembershipId: ALICE,
-    } as never, 'system');
+    } as never);
     for (const fixture of SLACK_FIXTURES) {
       const env = fixture.browserAndSearch ? lane.platformEnv(fixture)! : ({} as PlatformEnv);
       const { separate, batched, prepared } = await assertSamePreparation(lane, fixture, env, fixture.name);
@@ -421,7 +421,7 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
   await withRunPlanLane(async (lane) => {
     const fixture: SlackFixture = { ...SLACK_FIXTURES[1]!, name: 'hosted Channel, by Alice' };
     const env = hostedEnv();
-    await lane.stores.config.updateAgent(READY_AGENT, { model: 'anthropic/claude-sonnet-4-6' } as never, undefined, 'system');
+    await lane.stores.config.updateAgent(READY_AGENT, { model: 'anthropic/claude-sonnet-4-6' } as never);
     await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'sk-ant-test-not-a-key' }, {
       env, settings: lane.stores.settings, usage: lane.stores.usage,
     });
@@ -702,7 +702,7 @@ test('a standard Slack handoff freezes in one owner round trip, with no extra fu
           funding: async id => { calls.push(id); return funding === 'platform' ? 'platform' : 'customer'; },
           admit: async () => 'admitted', charge: async () => {},
         });
-        await lane.stores.config.updateAgent(READY_AGENT, { model } as never, undefined, 'system');
+        await lane.stores.config.updateAgent(READY_AGENT, { model } as never, undefined);
         if (funding !== 'platform') await rotateInstallationModelCredential(provider, { kind: 'save', apiKey: 'fixture' },
           { env, settings: lane.stores.settings, usage: lane.stores.usage });
         if (provider === 'openrouter') primeProviderModelCache(provider, [{ id: 'moonshotai/kimi-k3' }], env);
@@ -796,7 +796,7 @@ test('a key turn answers once through an older owner in the original batch', asy
     const turn = lane.turn(fixture);
     turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
     const model = 'anthropic/claude-sonnet-5-5';
-    await lane.stores.config.updateAgent(READY_AGENT, { model } as never, undefined, 'system');
+    await lane.stores.config.updateAgent(READY_AGENT, { model } as never, undefined);
     await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'fixture' },
       { env: {}, settings: lane.stores.settings, usage: lane.stores.usage });
     const assignment = await lane.assignment(READY_AGENT, fixture.place);

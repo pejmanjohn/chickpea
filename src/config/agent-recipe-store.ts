@@ -22,7 +22,7 @@ import {
 } from './agent-pending-setup.ts';
 import { recipeRoutineId } from '../routines/ids.ts';
 import { AgentExistsError, UnknownAgentError } from './errors.ts';
-import type { AgentEditor, AgentCreationFence, ConfigStoreLogic } from './store.ts';
+import type { AgentCreationFence, ConfigStoreLogic } from './store.ts';
 import type { AgentCreateInput } from './types.ts';
 
 type RecipeConfigStore = Pick<ConfigStoreLogic, 'db' | 'getAgent' | 'listUserAgents' | 'insertRecipeAgent'>;
@@ -194,7 +194,6 @@ export function updateAgentPendingSetup(
   agentId: string,
   pendingSetup: StoredAgentPendingSetup | null,
   expectedRevision: number,
-  _editor: AgentEditor,
 ): AgentPendingSetupWrite {
   return store.db.transaction(() => {
     const agent = store.getAgent(agentId);
@@ -257,7 +256,7 @@ export function writeActivationStep(
 
 export type ConfigRecipeRpcRequest =
   | { kind: 'get_pending_setup'; agentId: string }
-  | { kind: 'update_pending_setup'; agentId: string; pendingSetup: StoredAgentPendingSetup | null; expectedRevision: number; editor?: AgentEditor }
+  | { kind: 'update_pending_setup'; agentId: string; pendingSetup: StoredAgentPendingSetup | null; expectedRevision: number }
   | { kind: 'get_create'; key: AgentRecipeCreateKey }
   | { kind: 'create_agent'; input: CreateAgentFromRecipeInput };
 
@@ -284,12 +283,11 @@ export function executeConfigRecipeRequest(store: RecipeConfigStore, request: Co
     case 'get_pending_setup':
       return { kind: 'pending_setup', read: getAgentPendingSetup(store, agentId(request.agentId)) };
     case 'update_pending_setup':
-      if ((request.editor !== undefined && !request.editor) || !Number.isSafeInteger(request.expectedRevision) ||
+      if (!Number.isSafeInteger(request.expectedRevision) ||
           (request.pendingSetup !== null && !isRecord(request.pendingSetup))) throw invalid();
       return {
         kind: 'pending_setup_write',
-        write: updateAgentPendingSetup(store, agentId(request.agentId), request.pendingSetup,
-          request.expectedRevision, request.editor ?? 'unverified'),
+        write: updateAgentPendingSetup(store, agentId(request.agentId), request.pendingSetup, request.expectedRevision),
       };
     case 'get_create':
       if (!isRecord(request.key)) throw invalid();

@@ -251,7 +251,7 @@ test('a reuse refused by the personal and team rule says why in one sentence', a
       createdByMembershipId: OWNER.membershipId, providerId: 'notion', label: 'Notion · Personal',
       policy: { ...team.policy, accountRef: 'ca_personal', principalRef: `chickpea:membership:${OWNER.membershipId}` },
       secretRefId: 'secret_legacy', lifecycle: 'ready',
-    }, undefined, 'system');
+    });
     const refused = await notion.owner.call('POST', 'agent_sales/connections/managed/reuse', {
       workspaceId: 'T_TEST', sourceConnectionId: team.id, ownerKind: 'team', access: 'read', choice: { mode: 'all' },
     });
@@ -269,7 +269,7 @@ test('a reuse that loses a race with another change to the sign-in is a conflict
   try {
     const team = (await notion.store.listConnectionAccounts('T_TEST')).find(({ ownerKind }) => ownerKind === 'team');
     notion.whileValidating(async () => {
-      await notion.store.putConnectionAccount({ ...team!, label: 'Notion · Team, renamed' }, team!.revision, 'system');
+      await notion.store.putConnectionAccount({ ...team!, label: 'Notion · Team, renamed' }, team!.revision);
     });
     const raced = await notion.owner.call('POST', 'agent_sales/connections/managed/reuse', {
       workspaceId: 'T_TEST', sourceConnectionId: team!.id, ownerKind: 'team', access: 'read', choice: { mode: 'all' },

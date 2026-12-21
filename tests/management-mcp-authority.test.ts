@@ -438,7 +438,7 @@ test('MCP asks before each destructive change and applies it on confirmation', (
       status: 'active',
       createdByMembershipId: f.owner.membership.id,
       channelLabel: 'routine',
-    }, undefined, 'system');
+    });
     assertApplied(await apply(f, f.owner, 'save-routine', [{
       itemId: 'routine',
       kind: 'save_routine',
@@ -710,7 +710,7 @@ test('MCP retries a direct archive whose first attempt failed after the write', 
       const archived = await fixture.config.archiveAgent(agentId, {
         expectedRevision,
         ...(expectedCredentialIncarnation ? { expectedCredentialIncarnation } : {}),
-      }, 'system');
+      });
       if (writes === 1) throw new Error('The archive response was lost after the write.');
       return archived;
     },

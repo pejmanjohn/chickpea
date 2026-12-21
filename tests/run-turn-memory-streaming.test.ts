@@ -109,7 +109,7 @@ async function harness(turn: NormalizedSlackTurn, memoryBody: string, fixture?: 
   await config.updateWorkspaceInstallation(assignment.workspaceId, { health: 'healthy' }, installation.revision);
   const memory = fixture?.memory ?? new SqliteMemoryStateStore(':memory:');
   if (memoryBody) {
-    await memory.putAgentMemory({ agentId: assignment.agentId, body: memoryBody, expectedRevision: 0 }, 'system');
+    await memory.putAgentMemory({ agentId: assignment.agentId, body: memoryBody, expectedRevision: 0 });
   }
   const work = new SqliteWorkStore(':memory:');
   const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
@@ -389,7 +389,7 @@ test('memory another writer forgets mid-turn never holds back the answer: the st
       await streamAnswer(h, input, ANSWER);
       // An Owner saves an empty body in Admin while the answer streams.
       const live = await h.memory.getAgentMemory(assignment.agentId);
-      await h.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: live.revision }, 'system');
+      await h.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: live.revision });
       return answerResult(ANSWER);
     });
     assertStreamClosedAsReply(h);
@@ -407,7 +407,7 @@ test('an Agent disabled mid-turn fails the lease: the failure notice replaces th
     await h.runDeclared(async (input) => {
       await streamAnswer(h, input, ANSWER);
       const live = await h.config.getAgent(assignment.agentId);
-      await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision, 'system');
+      await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision);
       return answerResult(ANSWER);
     });
     assertStreamCorrectedToFailure(h, warnings);
@@ -426,7 +426,7 @@ test('an Agent disabled mid-turn posts a recovered notice in place of the draft,
   try {
     await h.run(async () => {
       const live = await h.config.getAgent(assignment.agentId);
-      await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision, 'system');
+      await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision);
       return answerResult(ANSWER);
     }, { beforeDelivery: async () => notice });
     const slack = JSON.stringify(h.slack);
@@ -493,7 +493,7 @@ test('an own write over memory another writer changed never holds back the answe
   try {
     await h.runDeclared(async (input) => {
       // An Owner forgets everything in Admin before the turn's own write lands.
-      await f.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: 1 }, 'system');
+      await f.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: 1 });
       const memoryUpdate = await writeOwnMemory(f, h, turn, 2, 'Use readable dates.');
       await streamAnswer(h, input, ANSWER);
       return { ...answerResult(ANSWER), memoryUpdate };
@@ -549,7 +549,7 @@ test('memory another writer appends while a run answers never holds back its ans
       const live = await h.memory.getAgentMemory(assignment.agentId);
       await h.memory.putAgentMemory({
         agentId: assignment.agentId, body: `${MEMORY}\n\nThe sprint review is on Fridays.`, expectedRevision: live.revision,
-      }, 'system');
+      });
       await relay?.closeAndDrain();
       return { ...answerResult(ANSWER), tablePresentations: [table], artifacts: [file] };
     });

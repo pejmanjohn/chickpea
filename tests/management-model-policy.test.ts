@@ -262,7 +262,7 @@ test('inspect preserves pins and plan effort levels but omits unavailable legacy
     await f.config.putWorkspaceModelRole({ workspaceId, role: 'coding', modelId: SOL, effort: 'medium' });
     await f.config.createAgent(agentInput(f, 'agent_inherits'));
     await f.config.createAgent(agentInput(f, 'agent_pinned', { model: SOL, modelEffort: 'xhigh' }));
-    await f.config.putAgentModelRole({ agentId: 'agent_pinned', role: 'image', modelId: CHATGPT_IMAGE }, undefined, 'system');
+    await f.config.putAgentModelRole({ agentId: 'agent_pinned', role: 'image', modelId: CHATGPT_IMAGE });
 
     const snapshot = await inspect(service, ownerMcpContext(f));
 
@@ -564,7 +564,7 @@ test('undoing an Agent image model still works after the Agent\'s revision moved
 
     // A presence sync writes the Agent row and leaves what the Agent is set up to do.
     const pinnedAt = await f.config.getAgent(research.id);
-    const synced = await f.config.updateAgent(research.id, {}, pinnedAt.revision, 'system');
+    const synced = await f.config.updateAgent(research.id, {}, pinnedAt.revision);
     assert.ok(synced.revision > pinnedAt.revision, 'the Agent revision moved');
 
     const undone = await undo(service, owner, pinned.operationId);
@@ -581,12 +581,12 @@ test('undoing an Agent image model is refused once someone else has changed the 
     const elsewhere: Array<[string, (agent: CustomAgentConfig) => Promise<unknown>]> = [
       // The Agent save in Admin writes the row and the role together, so the revision moves too.
       ['the Agent save in Admin', (current) => f.config.updateAgentWithModelRoles(
-        current.id, {}, [{ role: 'image', modelId: CHATGPT_IMAGE }], current.revision, 'system')],
+        current.id, {}, [{ role: 'image', modelId: CHATGPT_IMAGE }], current.revision)],
       // The role table alone leaves the Agent's revision where it was.
       ['the role table alone', (current) => f.config.putAgentModelRole({
-        agentId: current.id, role: 'image', modelId: CHATGPT_IMAGE }, undefined, 'system')],
+        agentId: current.id, role: 'image', modelId: CHATGPT_IMAGE })],
       ['an edit to the Agent', (current) => f.config.updateAgent(
-        current.id, { instructions: 'Answer the team, briefly.' }, current.revision, 'system')],
+        current.id, { instructions: 'Answer the team, briefly.' }, current.revision)],
     ];
     for (const [index, [how, change]] of elsewhere.entries()) {
       const research = await f.config.createAgent(agentInput(f, `agent_research_${index}`));
@@ -695,7 +695,7 @@ test('on an ask turn an Agent image model waits for the person on its own, and t
     const desk = await f.config.createAgent(agentInput(f, 'agent_desk', { name: 'Desk' }));
     await f.config.putAgentChannelGrant({
       workspaceId, channelId, agentId: desk.id, status: 'active', createdByMembershipId: f.owner.membership.id,
-    }, undefined, 'system');
+    });
     const signal = (turn: Parameters<typeof slackTurnSignal>[0]['turn']) => slackTurnSignal({
       turn,
       agentId: desk.id,

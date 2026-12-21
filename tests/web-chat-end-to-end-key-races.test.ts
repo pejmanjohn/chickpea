@@ -168,7 +168,7 @@ const LOSSES: Array<[string, (lane: Lane, conversation: string) => Promise<void>
     assert.equal((await lane.request('owner', '/new', { key: 'new-1', body: { conversation } })).status, 200);
   }, [409, 'conversation_replaced']],
   ['an Agent turned off', async (lane) => {
-    await lane.stores.config.updateAgent(AGENT, { enabled: false }, (await lane.stores.config.getAgent(AGENT)).revision, 'system');
+    await lane.stores.config.updateAgent(AGENT, { enabled: false }, (await lane.stores.config.getAgent(AGENT)).revision);
   }, [200, undefined]],
 ];
 

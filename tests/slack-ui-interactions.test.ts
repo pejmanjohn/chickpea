@@ -83,7 +83,7 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
     await stores.config.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: 'agent_support', status: 'active',
       createdByMembershipId: owner.membership.id, channelLabel: 'ops', channelIsPrivate: false,
-    }, 0, 'system');
+    }, 0);
     const channel = { id: 'C1', name: 'ops', is_channel: true, is_private: false, is_member: true, is_archived: false };
     const calls: Fixture['calls'] = [];
     const gateway = {
@@ -650,7 +650,7 @@ test('a click on a guest Agent\'s workspace-change card reaches that Agent and a
   await f.stores.config.putAgentChannelGrant({
     workspaceId: 'T1', channelId: 'C1', agentId: 'agent_finance', status: 'active',
     createdByMembershipId: owner.membership.id, channelLabel: 'ops', channelIsPrivate: false,
-  }, 0, 'system');
+  }, 0);
   const scope = `slack:T1:C1:${THREAD_TS}:agent:agent_finance`;
   await f.stores.management.putChangeSetProposal({
     proposalId: 'proposal_guest', organizationId: owner.membership.organizationId,

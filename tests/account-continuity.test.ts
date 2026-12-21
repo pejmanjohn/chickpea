@@ -35,10 +35,10 @@ async function fixture() {
       secretRefId: `secret_${label}`, lifecycle: 'ready',
       policy: { kind: 'api', authMode: 'credential', allowedHosts: ['api.example.com'],
         pathPrefixes: ['/mail'], allowedMethods: ['GET'], headerName: 'Authorization' },
-    }, 0, 'system');
+    }, 0);
     await f.config.putAgentConnectionBinding({
       agentId: agent.id, connectionAccountId: account.id, providerId: 'mail', allowedCapabilities: ['GET'], enabled: true,
-    }, 'system');
+    });
   }
   const assignment: ResolvedAssignment = {
     workspaceId, channelId: 'D_CONTINUITY', agentId: agent.id, agent,
@@ -119,7 +119,7 @@ test('interleaved actors preserve their own account defaults in one channel thre
   const f = await fixture();
   try {
     const channel = { source: 'app_mention' as const, channelType: 'channel' as const, channelId: 'C_INTERLEAVED' };
-    await f.config.putAgentChannelGrant({ workspaceId: f.assignment.workspaceId, channelId: channel.channelId, agentId: f.assignment.agentId, createdByMembershipId: f.admin.membership.id, status: 'active' }, undefined, 'system');
+    await f.config.putAgentChannelGrant({ workspaceId: f.assignment.workspaceId, channelId: channel.channelId, agentId: f.assignment.agentId, createdByMembershipId: f.admin.membership.id, status: 'active' });
     const scope = { channelId: channel.channelId };
     const first = await f.run('Search Work for invoices', channel, scope);
     const otherActor = { ...channel, actorMembershipId: f.owner.membership.id, userId: f.owner.user.slackUserId };
@@ -141,7 +141,7 @@ test('no remaining eligible account retains the prior choice and gives reconnect
   try {
     await f.run('Use Work');
     for (const account of await f.config.listConnectionAccounts(f.assignment.workspaceId)) {
-      await f.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
+      await f.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
     }
     const next = await f.run('Open the first result');
     assert.deepEqual(next.plan.connectionAccountIds, []);
@@ -160,7 +160,7 @@ test('a demoted team account is named for admin reconnect on later turns until r
     assert.equal('teamReconnects' in (await f.run('Use Work')).plan, false);
     const [work] = (await f.config.listConnectionAccounts(f.assignment.workspaceId))
       .filter(({ id }) => id === 'connection_work');
-    await f.config.putConnectionAccount({ ...work!, lifecycle: 'needs_attention' }, work!.revision, 'system');
+    await f.config.putConnectionAccount({ ...work!, lifecycle: 'needs_attention' }, work!.revision);
     const next = await f.run('Check the Personal inbox');
     assert.deepEqual(next.plan.teamReconnects, [{ providerId: 'mail', label: 'Work' }]);
     assert.deepEqual(next.plan.connectionAccountIds, ['connection_personal']);
@@ -169,7 +169,7 @@ test('a demoted team account is named for admin reconnect on later turns until r
 
     const [current] = (await f.config.listConnectionAccounts(f.assignment.workspaceId))
       .filter(({ id }) => id === 'connection_work');
-    await f.config.putConnectionAccount({ ...current!, lifecycle: 'ready' }, current!.revision, 'system');
+    await f.config.putConnectionAccount({ ...current!, lifecycle: 'ready' }, current!.revision);
     assert.equal('teamReconnects' in (await f.run('Use Work')).plan, false);
   } finally { f.close(); }
 });
@@ -181,7 +181,7 @@ test('a previously selected team account demoted mid-thread gets only the admin 
     for (const account of await f.config.listConnectionAccounts(f.assignment.workspaceId)) {
       await f.config.putConnectionAccount({
         ...account, lifecycle: account.id === 'connection_work' ? 'needs_attention' : 'revoked',
-      }, account.revision, 'system');
+      }, account.revision);
     }
     const next = await f.run('Open the first result');
     assert.deepEqual(next.plan.connectionChoices, [{ providerId: 'mail', previousAccountUnavailable: true, choices: [] }]);
@@ -197,7 +197,7 @@ test('unavailable prior account remains withheld across repeated turns until exp
   try {
     await f.run('Search Work for invoices');
     const work = (await f.config.listConnectionAccounts(f.assignment.workspaceId)).find(({ id }) => id === 'connection_work')!;
-    await f.config.putConnectionAccount({ ...work, lifecycle: 'revoked' }, work.revision, 'system');
+    await f.config.putConnectionAccount({ ...work, lifecycle: 'revoked' }, work.revision);
     for (const text of ['Open the first result', 'Try again']) {
       const next = await f.run(text);
       assert.deepEqual(next.plan.connectionAccountIds, []);
@@ -220,8 +220,8 @@ for (const changed of ['root', 'actor', 'owner', 'agent'] as const) {
           // Accounts are owned by one Agent; use separate accounts with the same
           // visible choices to prove no preference transfers across Agents.
           const old = (await f.config.listConnectionAccounts(f.assignment.workspaceId)).find(({ id }) => id === binding.connectionAccountId)!;
-          const account = await f.config.putConnectionAccount({ ...old, id: `${old.id}_other`, secretRefId: `${old.secretRefId}_other` }, 0, 'system');
-          await f.config.putAgentConnectionBinding({ ...binding, agentId: replacement.id, connectionAccountId: account.id }, 'system');
+          const account = await f.config.putConnectionAccount({ ...old, id: `${old.id}_other`, secretRefId: `${old.secretRefId}_other` }, 0);
+          await f.config.putAgentConnectionBinding({ ...binding, agentId: replacement.id, connectionAccountId: account.id });
         }
       }
       const next = await f.run('Open the first result',

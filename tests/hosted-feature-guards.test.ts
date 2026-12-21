@@ -64,9 +64,9 @@ test('under tenancy a deployment variable never answers for an installation\'s c
   const settingsA = new SqliteSettingsStore(':memory:');
   const settingsB = new SqliteSettingsStore(':memory:');
   t.after(() => { settingsA.close(); settingsB.close(); });
-  await saveConnectionAccountSecret(ACCOUNT.secretRefId, 'a-account-secret', ENV_A, settingsA, 'system');
-  await saveConnectorCredential(CONNECTOR, 'a-connector-secret', ENV_A, settingsA, 'system');
-  await saveMcpSecrets(MCP, { bearerToken: 'a-mcp-bearer', headers: { 'X-Team': 'a-mcp-header' } }, ENV_A, settingsA, 'system');
+  await saveConnectionAccountSecret(ACCOUNT.secretRefId, 'a-account-secret', ENV_A, settingsA);
+  await saveConnectorCredential(CONNECTOR, 'a-connector-secret', ENV_A, settingsA);
+  await saveMcpSecrets(MCP, { bearerToken: 'a-mcp-bearer', headers: { 'X-Team': 'a-mcp-header' } }, ENV_A, settingsA);
 
   await withEnv(DEPLOYMENT_VARIABLES, async () => {
     // A's own settings answer; B, with none, gets nothing rather than the deployment's.
@@ -93,9 +93,9 @@ test('under tenancy a deployment variable never answers for an installation\'s c
 test('standalone still reads the deployment variable first, as before', async (t) => {
   const settings = new SqliteSettingsStore(':memory:');
   t.after(() => settings.close());
-  await saveConnectionAccountSecret(ACCOUNT.secretRefId, 'stored-account-secret', undefined, settings, 'system');
-  await saveConnectorCredential(CONNECTOR, 'stored-connector-secret', undefined, settings, 'system');
-  await saveMcpSecrets(MCP, { bearerToken: 'stored-mcp-bearer' }, undefined, settings, 'system');
+  await saveConnectionAccountSecret(ACCOUNT.secretRefId, 'stored-account-secret', undefined, settings);
+  await saveConnectorCredential(CONNECTOR, 'stored-connector-secret', undefined, settings);
+  await saveMcpSecrets(MCP, { bearerToken: 'stored-mcp-bearer' }, undefined, settings);
   await withEnv(DEPLOYMENT_VARIABLES, async () => {
     assert.equal(await resolveConnectionAccountSecret(ACCOUNT, undefined, settings), 'deployment-account-secret');
     assert.equal(await resolveConnectorCredential(CONNECTOR, undefined, settings), 'deployment-connector-secret');

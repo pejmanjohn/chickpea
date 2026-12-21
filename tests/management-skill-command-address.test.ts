@@ -90,7 +90,7 @@ async function skillCommandFixture(suffix: string, runtimeContract: 'legacy' | '
     });
     return await f.config.updateAgent(created.id, {
       slackPresence: presence(created.slackPresence!),
-    }, created.revision, 'system');
+    }, created.revision);
   };
   const withHandle = (id: string, name: string, userGroupId: string) => withPresence(id, name, (created) => ({
     ...asUserGroup(created), kind: 'user_group', desiredState: 'active', health: 'healthy', userGroupId,
@@ -201,7 +201,7 @@ async function assertAddressedCommandsApply(
         skills: current.skills.map((skill) => skill.name === 'unslop'
           ? { name: 'unslop', description: 'Rewrite plainly.', instructions: 'Preserve this local procedure.', enabled: true }
           : skill),
-      }, current.revision, 'system');
+      }, current.revision);
     }
 }
 
@@ -256,7 +256,7 @@ test('a skill command addressed to another Agent or a person changes nothing', a
     const current = await f.config.getAgent(sprout.id);
     await f.config.updateAgent(sprout.id, {
       skills: current.skills.map((skill) => ({ ...skill, enabled: false })),
-    }, current.revision, 'system');
+    }, current.revision);
     for (const { label, prefix } of ADDRESSED_ELSEWHERE) {
       const refused = await send(sprout.id, `${prefix}enable the keep-me skill`,
         'manage_agent_skill', { action: 'enable', skillName: 'keep-me' });

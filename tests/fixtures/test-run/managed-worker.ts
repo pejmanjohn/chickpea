@@ -198,7 +198,7 @@ export class ManagedPractice extends DurableObject<Env> {
       await getMemoryStateStore(this.env).putAgentMemory({
         agentId: AGENT.id, body: isolated ? 'Shipping desk ' + installationId : 'Order cut-off 137.\nCafé 語',
         expectedRevision: 0,
-      }, 'system');
+      });
     }
     const prompt = installationId === 'inst_provider-check'
       ? 'When will order 42 ship? Look up order "42" once, then reply with only its ship date in YYYY-MM-DD format.'
@@ -265,7 +265,7 @@ export class ManagedPractice extends DurableObject<Env> {
       if (pathname === '/disable') {
         const config = getConfigStore(this.env);
         const agent = await config.getAgent(AGENT.id);
-        return Response.json((await config.updateAgent(agent.id, { enabled: false }, agent.revision, 'system')).enabled);
+        return Response.json((await config.updateAgent(agent.id, { enabled: false }, agent.revision)).enabled);
       }
       const id = searchParams.get('id')!;
       if (pathname === '/run') return Response.json(this.inspectRun(id));
@@ -276,7 +276,7 @@ export class ManagedPractice extends DurableObject<Env> {
       if (pathname === '/change-memory') {
         await getMemoryStateStore(this.env).putAgentMemory({
           agentId: AGENT.id, body: 'Use the revised shipping policy.', expectedRevision: 0,
-        }, 'system');
+        });
         return Response.json(true);
       }
       if (pathname === '/change-answer') {

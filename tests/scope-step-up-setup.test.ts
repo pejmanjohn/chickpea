@@ -243,7 +243,7 @@ test('a step-up link opened after its connection stopped working is refused, and
     const stepUp = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
     const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === connectionId)!;
     const { identity: _identity, ...rest } = account;
-    await f.config.putConnectionAccount({ ...rest, lifecycle: 'needs_attention' }, account.revision, 'system');
+    await f.config.putConnectionAccount({ ...rest, lifecycle: 'needs_attention' }, account.revision);
     const page = await signInThrough(f, stepUp.outcome!.setupUrl!);
     assert.equal(page.kind, 'refused');
     assert.equal(page.failureCode, 'target_changed');

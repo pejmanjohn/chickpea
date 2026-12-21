@@ -82,16 +82,16 @@ async function installation(t: TestContext, installationId: string) {
       },
     },
   ];
-  for (const account of accounts) await config.putConnectionAccount(account, 0, 'system');
+  for (const account of accounts) await config.putConnectionAccount(account, 0);
   await config.putAgentConnectionBinding({
     agentId: 'agent_revoke', connectionAccountId: 'connection_managed', providerId: 'google',
     allowedCapabilities: ['gmail.messages.search'], enabled: true,
-  }, 'system');
+  });
   await config.putAgentScheduleReference({
     scheduleId: 'schedule_revoke', agentId: 'agent_revoke', workspaceId: TEAM, channelId: 'C_REVOKE',
     createdByMembershipId: 'membership_owner', runsAsMembershipId: 'membership_owner',
     authorityReceiptId: 'authority_revoke', requiredConnectionAccountIds: ['connection_managed'], state: 'active',
-  }, undefined, 'system');
+  });
   await settings.setSetting(connectionAccountSecretSettingKey('secret_api'), `api-secret-${installationId}`);
   const mcpOAuth = mcpOAuthSettingKeys({ agentId: 'connection_mcp', connectionId: 'account' });
   await settings.setSetting(mcpOAuth[0], '{"client_id":"docs"}');

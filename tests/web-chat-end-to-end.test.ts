@@ -414,7 +414,7 @@ test('an Agent edit saved as a queued send is dispatched defers it with no attem
       if (taken > 1) return;
       // A teammate saves an edit after the relay authorized the turn: its authority is stale when the dispatch is to be sent.
       const agent = await lane.stores.config.getAgent(AGENT);
-      await lane.stores.config.updateAgent(AGENT, { instructions: 'Help the whole team.' }, agent.revision, (await import('../src/config/store.ts')).agentEditor(agent, lane.member.membership.id));
+      await lane.stores.config.updateAgent(AGENT, { instructions: 'Help the whole team.' }, agent.revision);
     };
     lane.models.push(() => 'Two things are on today.');
     const sent = await lane.request('owner', '/messages', { key: 'message-1', body: { conversation, text: 'What is on today?' } });

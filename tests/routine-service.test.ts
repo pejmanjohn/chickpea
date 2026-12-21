@@ -47,8 +47,8 @@ test('service saves a validated create in one operation without a user confirmat
       projectedDailyStarts: 5,
       reservations: [{ windowStart: NEXT, count: 1 }],
     };
-    const routine = await service.save(request, 'routine:service:create', 'system');
-    const replay = await service.save(request, 'routine:service:create', 'system');
+    const routine = await service.save(request, 'routine:service:create');
+    const replay = await service.save(request, 'routine:service:create');
 
     assert.equal((await store.listRoutines()).length, 1);
     assert.equal(
@@ -79,14 +79,14 @@ test('service binds edits and deletions to the current optimistic version', asyn
       action: 'create', actorId: 'U_MEMBER', workspaceId: 'T_TEST', channelId: 'C_TEST',
       definition: definition(), nextRunAt: NEXT, projectedDailyStarts: 5,
       reservations: [{ windowStart: NEXT, count: 1 }],
-    }, 'create-versioned', 'system');
+    }, 'create-versioned');
     await assert.rejects(
       () => service.save({
         action: 'edit', actorId: 'U_MEMBER', workspaceId: 'T_TEST', channelId: 'C_TEST',
         routineId: routine.id, expectedVersion: 99, definition: definition(),
         nextRunAt: NEXT, projectedDailyStarts: 5,
         reservations: [{ windowStart: NEXT, count: 1 }],
-      }, 'edit-stale', 'system'),
+      }, 'edit-stale'),
       /changed/i,
     );
     const deletion = await service.createConfirmation({

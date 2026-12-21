@@ -33,15 +33,14 @@ export class ConnectionDestinationChangedError extends ConnectionAccountRevision
  * that can stop taking it, is asked last: the write is the next thing done.
  */
 export async function saveKeyWhereChecked(
-  stores: Pick<ConnectionCredentialStores, 'config' | 'settings' | 'platformEnv'>,
+  stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
   account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId' | 'policy'>,
   credential: TypedKey,
   retired: () => Promise<boolean | undefined>,
-  taken: (() => Promise<boolean>) | undefined,
-  agentEdit: import('../config/settings-store.ts').AgentSettingsEdit,
+  taken?: () => Promise<boolean>,
 ): Promise<void> {
   await admitKeyWrite(account, credential, retired, taken);
-  await writeKey(stores, account, credential, retired, agentEdit);
+  await writeKey(stores, account, credential, retired);
 }
 
 /**
@@ -69,26 +68,24 @@ export async function admitKeyWrite(
  * place the key was typed is not asked again.
  */
 export async function writeAdmittedKey(
-  stores: Pick<ConnectionCredentialStores, 'config' | 'settings' | 'platformEnv'>,
+  stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
   account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId'>,
   credential: TypedKey,
   retired: () => Promise<boolean | undefined>,
-  agentEdit: import('../config/settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
-  await writeKey(stores, account, credential, retired, agentEdit);
+  await writeKey(stores, account, credential, retired);
 }
 
 async function writeKey(
-  stores: Pick<ConnectionCredentialStores, 'config' | 'settings' | 'platformEnv'>,
+  stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
   account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId'>,
   credential: TypedKey,
   retired: () => Promise<boolean | undefined>,
-  agentEdit: import('../config/settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
-  await saveConnectionAccountSecret(account, credential, stores.platformEnv, stores.settings, agentEdit);
+  await saveConnectionAccountSecret(account, credential, stores.platformEnv, stores.settings);
   if (await retired() === true) {
-    await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings, agentEdit);
+    await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings);
     throw new ConnectionDestinationChangedError(account);
   }
 }
@@ -99,7 +96,6 @@ export async function saveReplacedCatalogKey(
   written: ConnectionAccount,
   binding: AgentConnectionBinding,
   credential: string,
-  editor: import('../config/store.ts').AgentEditor,
 ): Promise<void> {
   const destination = (account: ConnectionAccount) =>
     isNativeAccount(account) ? connectionSetupBinding({ account, binding }) : undefined;
@@ -110,5 +106,5 @@ export async function saveReplacedCatalogKey(
     } catch {
       return undefined;
     }
-  }, undefined, { agentId: binding.agentId, editor });
+  });
 }

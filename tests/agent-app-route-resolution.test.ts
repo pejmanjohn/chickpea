@@ -58,7 +58,7 @@ async function fixture(options: { grant?: boolean } = {}) {
     await store.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: agent.id, status: 'active',
       createdByMembershipId: 'membership_owner', channelLabel: 'support', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
   }
   return { store, first, support, finance };
 }

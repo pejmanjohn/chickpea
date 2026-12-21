@@ -470,7 +470,7 @@ test('every runtime Slack path of a hosted installation acts as its own bot', as
     await h.stores.config.putAgentChannelGrant({
       workspaceId: TEAM, channelId: 'C1', agentId: 'agent_ops', status: 'active',
       createdByMembershipId: h.ownerMembershipId, channelLabel: 'ops', channelIsPrivate: false,
-    }, 0, 'system');
+    }, 0);
     await h.stores.config.putAgentThreadRoute({
       workspaceId: TEAM, channelId: 'C1', threadTs: rootTs, agentId: 'agent_ops',
       agentGeneration: agent.configurationGeneration ?? agent.revision, ownerIncarnation: 1,
@@ -631,7 +631,7 @@ test('a valid hosted modal Core answers after the host\'s deadline is admitted o
     await h.stores.config.putAgentChannelGrant({
       workspaceId: TEAM, channelId: 'C1', agentId: 'agent_ops', status: 'active',
       createdByMembershipId: h.ownerMembershipId, channelLabel: 'ops', channelIsPrivate: false,
-    }, 0, 'system');
+    }, 0);
     await h.stores.config.putAgentThreadRoute({
       workspaceId: TEAM, channelId: 'C1', threadTs: FEEDBACK_THREAD, agentId: 'agent_ops',
       agentGeneration: agent.configurationGeneration ?? agent.revision, ownerIncarnation: 1,

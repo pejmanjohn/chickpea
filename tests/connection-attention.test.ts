@@ -80,15 +80,15 @@ async function store(t: TestContext) {
   const tracker = await config.putConnectionAccount({
     id: 'connection_tracker', workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: OWNER,
     providerId: 'tracker', label: 'Tracker', policy: TRACKER, secretRefId: 'secret_tracker', lifecycle: 'ready',
-  }, 0, 'system');
+  }, 0);
   await config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: tracker.id, providerId: 'tracker', allowedCapabilities: ['list_issues'], enabled: true,
-  }, 'system');
+  });
   await config.putAgentScheduleReference({
     scheduleId: 'schedule_triage', agentId: AGENT, workspaceId: WORKSPACE, channelId: 'C_SUPPORT',
     createdByMembershipId: OWNER, runsAsMembershipId: OWNER, authorityReceiptId: 'authority_triage',
     requiredConnectionAccountIds: [tracker.id], state: 'active',
-  }, undefined, 'system');
+  });
   const read = async () => (await config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === tracker.id)!;
   const schedule = async () => (await config.getAgentScheduleReference('schedule_triage'))?.state;
   return { config, raw, tracker, read, schedule };
@@ -98,12 +98,12 @@ test('the config store keeps why an account was turned off only while it needs a
   const { config, tracker, read } = await store(t);
   const attention = { code: 'key_rejected' as const, status: 401, at: AT };
   const demoted = await config.putConnectionAccount(
-    { ...tracker, lifecycle: 'needs_attention', policy: { ...TRACKER, attention } }, tracker.revision, 'system');
+    { ...tracker, lifecycle: 'needs_attention', policy: { ...TRACKER, attention } }, tracker.revision);
   assert.deepEqual(demoted.policy.kind === 'mcp' && demoted.policy.attention, attention);
   // A ready or pending write that spreads the account it read drops the reason, with no change at the call site.
   for (const lifecycle of ['pending', 'ready'] as const) {
     const current = await read();
-    const written = await config.putConnectionAccount({ ...current, lifecycle, policy: { ...current.policy } }, current.revision, 'system');
+    const written = await config.putConnectionAccount({ ...current, lifecycle, policy: { ...current.policy } }, current.revision);
     assert.equal(written.policy.kind === 'mcp' && written.policy.attention, undefined, lifecycle);
   }
 });
@@ -145,12 +145,12 @@ test('switching a key connection to a sign-in says so and pauses nothing', async
   const { credentialHeaderName: _h, credentialValuePrefix: _p, ...rest } = TRACKER;
   const switched = await switchConnectionAccountToSignIn(config, tracker, {
     ...rest, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [],
-  }, tracker.revision, 'system');
+  }, tracker.revision);
   assert.equal(switched.lifecycle, 'needs_attention');
   assert.equal(switched.policy.kind === 'mcp' && switched.policy.attention?.code, 'switched_to_sign_in');
   assert.deepEqual(await read(), switched);
   assert.equal(await schedule(), 'active');
-  await assert.rejects(switchConnectionAccountToSignIn(config, tracker, switched.policy as ConnectionAccountMcpPolicy, tracker.revision, 'system'),
+  await assert.rejects(switchConnectionAccountToSignIn(config, tracker, switched.policy as ConnectionAccountMcpPolicy, tracker.revision),
     { name: 'ConnectionAccountRevisionConflictError' });
 });
 

@@ -45,7 +45,7 @@ test('an explicit base-app management mention stays memoryless without a default
       agentId: agent.id,
       body: 'Private default-Agent memory must not enter this Channel.',
       expectedRevision: 0,
-    }, 'system');
+    });
 
     const turn: NormalizedSlackTurn = {
       workspaceId: 'T_MANAGEMENT',
@@ -160,7 +160,7 @@ test('an activated Chickpea management mention stays memoryless with a valid del
       agentId: userAgent.id,
       body: 'Private user-Agent memory must not enter Chickpea management.',
       expectedRevision: 0,
-    }, 'system');
+    });
 
     const turn: NormalizedSlackTurn = {
       workspaceId: 'T_ACTIVATED',
@@ -283,12 +283,12 @@ test('a stale Slack group mapping from an interrupted create repairs into the Ag
       workspaceId: 'T_REPAIR', channelId: 'C_SUPPORT', agentId: agent.id,
       status: 'active', createdByMembershipId: 'membership_owner',
       channelLabel: 'support', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
     await getMemoryStateStore().putAgentMemory({
       agentId: agent.id,
       body: 'QA memory canary: use the blue response.',
       expectedRevision: 0,
-    }, 'system');
+    });
     const turn: NormalizedSlackTurn = {
       workspaceId: 'T_REPAIR', channelId: 'C_SUPPORT', eventId: 'Ev-repair',
       text: '<!subteam^SREPAIRED|@forged-label> answer', userId: 'U_MEMBER',
@@ -355,21 +355,21 @@ test('a stale Slack group mapping from an interrupted create repairs into the Ag
     } finally {
       Reflect.deleteProperty(config, 'getAgent');
     }
-    await getMemoryStateStore().putAgentMemory({ agentId: agent.id, expectedRevision: 1, body: '' }, 'system');
+    await getMemoryStateStore().putAgentMemory({ agentId: agent.id, expectedRevision: 1, body: '' });
     assert.equal(await prepared.validateLease(), true, 'a forget never holds back the reply');
-    await getMemoryStateStore().putAgentMemory({ agentId: agent.id, expectedRevision: 2, body: 'Second write.' }, 'system');
+    await getMemoryStateStore().putAgentMemory({ agentId: agent.id, expectedRevision: 2, body: 'Second write.' });
     assert.equal(await prepared.validateLease(), true, "another writer's save never holds back the reply");
     // Another Agent's active grant in the same Channel is not this Agent's.
     await config.putAgentChannelGrant({
       workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: 'agent_default',
       status: 'active', createdByMembershipId: 'membership_owner',
       channelLabel: 'support', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
     await config.putAgentChannelGrant({
       workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: agent.id,
       status: 'needs_attention', createdByMembershipId: 'membership_owner',
       channelLabel: 'support', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
     assert.equal(await prepared.validateLease(), false, 'a Channel grant no longer active ends the lease');
 
   } finally {
@@ -472,7 +472,7 @@ test('an explicit Chickpea mention inside a DM keeps a valid delivery lease', as
     const memory = await getMemoryStateStore().getAgentMemory(routed.assignment.agentId);
     await getMemoryStateStore().putAgentMemory({
       agentId: routed.assignment.agentId, expectedRevision: memory.revision, body: 'Saved by another run.',
-    }, 'system');
+    });
     assert.equal(await prepared.validateLease(), true, "another writer's save never holds back a DM reply");
     const live = await config.getWorkspaceInstallation(turn.workspaceId);
     await config.updateWorkspaceInstallation(turn.workspaceId, { health: 'revoked' }, live!.revision);
@@ -512,7 +512,7 @@ test('a rate-limited Slack lease check retries the attempt instead of rejecting 
       workspaceId: 'T_LIMIT', channelId: 'C_SUPPORT', agentId: agent.id,
       status: 'active', createdByMembershipId: 'membership_owner',
       channelLabel: 'support', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
     const turn: NormalizedSlackTurn = {
       workspaceId: 'T_LIMIT', channelId: 'C_SUPPORT', eventId: 'Ev-limit',
       text: '<!subteam^SSUPPORT|@support> answer', userId: 'U_MEMBER',
@@ -622,7 +622,7 @@ test("a Channel lease asks Slack beside its store reads, and the store's answer 
       workspaceId: 'T_ROUND', channelId: 'C_ROUND', agentId: agent.id,
       status: 'active', createdByMembershipId: 'membership_owner',
       channelLabel: 'round', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
     const turn: NormalizedSlackTurn = {
       workspaceId: 'T_ROUND', channelId: 'C_ROUND', eventId: 'Ev-round',
       text: '<!subteam^SROUND|@round> answer', userId: 'U_MEMBER',
@@ -684,7 +684,7 @@ test("a Channel lease asks Slack beside its store reads, and the store's answer 
     agentRead = undefined;
     assert.equal(await lease, true);
 
-    await getMemoryStateStore().putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Changed mid-run.' }, 'system');
+    await getMemoryStateStore().putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Changed mid-run.' });
     assert.equal(await prepared.validateLease(), true, 'a changed memory never ends the lease');
     members = [turn.userId];
     assert.equal(await prepared.validateLease(), false, 'the bot missing from the member list ends the lease');
@@ -694,7 +694,7 @@ test("a Channel lease asks Slack beside its store reads, and the store's answer 
     botInChannel = true;
     assert.equal(await prepared.validateLease(), true);
     const live = await config.getAgent(agent.id);
-    await config.updateAgent(agent.id, { enabled: false }, live.revision, 'system');
+    await config.updateAgent(agent.id, { enabled: false }, live.revision);
     rateLimited = true;
     assert.equal(await prepared.validateLease(), false, 'a disabled Agent ends the lease, whatever Slack says');
   } finally {

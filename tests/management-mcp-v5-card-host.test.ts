@@ -115,7 +115,7 @@ async function harness(t: TestContext, suffix: string) {
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  }, undefined, 'system');
+  });
   return { f, teamId, connect, modern, modernRequest, fetchAs, post, send };
 }
 
@@ -446,14 +446,14 @@ test('a confirm whose recheck fails because another confirm applied it first nev
   const first = await ask('off');
   afterConfirmRead(f, async (proposalId) => {
     await claim(f, proposalId);
-    await f.config.updateAgent('agent_support', { enabled: false }, undefined, 'system');
+    await f.config.updateAgent('agent_support', { enabled: false });
   });
   const busy = await call('confirm_change', { confirmToken: first });
   assert.equal(busy.structuredContent!.error.code, 'in_progress', JSON.stringify(busy.structuredContent));
   assert.equal((await f.management.getChangeSetProposal(first))?.status, 'applying', 'A keeps its claim, so its result is saved');
 
   // A finished first: B returns A's result instead of saying it changed.
-  await f.config.updateAgent('agent_support', { enabled: true }, undefined, 'system');
+  await f.config.updateAgent('agent_support', { enabled: true });
   const second = await ask('off-again');
   let applied: ToolResult | undefined;
   afterConfirmRead(f, async () => {
@@ -955,7 +955,7 @@ test('an Agent\'s Channels in a change result are the ones it answers in', async
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_JOINING', agentId: 'agent_support', status: 'pending',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'joining',
-  }, undefined, 'system');
+  });
   const { call } = await connect({});
   const described = await call('update_agent', { agentId: 'agent_support', version: await version(call, 'agent_support'), description: 'Answers billing questions.', idempotencyKey: 'describe' });
   assert.deepEqual(described.structuredContent!.agent.channels, [{ channelId: 'C_SUPPORT', name: 'support' }]);

@@ -227,7 +227,7 @@ interface Fixture {
 
 async function fixture(
   t: TestContext,
-  options: { noMembership?: boolean; token?: boolean; avatarPx?: number; userGroupId?: string | undefined; permissionMissing?: boolean } = {},
+  options: { token?: boolean; avatarPx?: number; userGroupId?: string | undefined; permissionMissing?: boolean } = {},
 ): Promise<Fixture> {
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const settings = new SqliteSettingsStore(':memory:');
@@ -235,7 +235,7 @@ async function fixture(
   const support = await config.createAgent(agent('agent_support', 'Support', 'support', 'userGroupId' in options ? options.userGroupId : 'S1'));
   await config.ensureWorkspaceInstallation({ workspaceId: TEAM, teamId: TEAM, transportMode: 'direct', defaultAgentId: support.id, runtimeContract: 'chickpea-v1' });
   if (options.avatarPx) {
-    await uploadAgentAvatar({ editor: 'system', config, settings, agentId: support.id, bytes: png(options.avatarPx), contentType: 'image/png', publicOrigin: 'https://core.test' });
+    await uploadAgentAvatar({ config, settings, agentId: support.id, bytes: png(options.avatarPx), contentType: 'image/png', publicOrigin: 'https://core.test' });
   }
   const calls = new ExternalCalls();
   const slack = new FakeSlack(calls);
@@ -268,7 +268,7 @@ async function fixture(
     now: () => clock.now, publicOrigin: async () => 'https://core.test',
     userGroupPermissionMissing: async () => f.permission.missing,
     armSwitch: async () => undefined,
-    ownerMembership: async (_team, user) => options.noMembership ? undefined : user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
   });
   return f;
 }
@@ -289,7 +289,7 @@ async function setApp(
       kind: 'agent_app', requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'pending',
       avatar: agent.slackPresence!.avatar, released, app,
     },
-  }, agent.revision, 'system');
+  }, agent.revision);
 }
 
 /** An older record that has yet to release its group, as that order started every move. */
@@ -646,7 +646,7 @@ test("an undone start gives back the user group's state from before the start, a
       avatar: agent.slackPresence!.avatar, released: { userGroupId: 'S1' },
       app: { state: 'needs_attention', at: NOW, startedBy: OWNER, reason: 'handle_release_failed', resume: 'releasing_handle' },
     },
-  }, agent.revision, 'system');
+  }, agent.revision);
   older.transport.refuseDisable = true;
   await older.service.retry('agent_support', OWNER);
   assert.deepEqual(await presenceOf(older), { kind: undefined, desiredState: 'active', health: 'pending', userGroupId: 'S1' },
@@ -783,10 +783,10 @@ test('refusals at the other steps log too, each with the app it concerns', async
 });
 
 
-test('starting an app uses the pressing Owner as editor before the system reconciles it', async t => {
-  for (const creatorMembershipId of [OWNER, 'other_creator', undefined]) {
-    const f = await fixture(t, { noMembership: !creatorMembershipId });
-    await f.config.updateAgent('agent_support', { creatorMembershipId: creatorMembershipId ?? OWNER }, undefined, 'system');
+test('starting an app preserves the subscription without an installer membership lookup', async t => {
+  for (const creatorMembershipId of [OWNER, 'other_creator']) {
+    const f = await fixture(t);
+    await f.config.updateAgent('agent_support', { creatorMembershipId });
     await (await import('./fixtures/engine-binding.ts')).enroll(f.config, 'agent_support');
     assert.equal((await f.service.start('agent_support', OWNER)).kind, 'started');
     assert.ok(savedSubscription(f.config));

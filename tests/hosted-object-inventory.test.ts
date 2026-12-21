@@ -202,7 +202,7 @@ function runRoutineOccurrence(routines: RoutineStoreLogic, installationId: strin
   const routine = routines.confirm({
     tokenHash, actorId: 'U_MEMBER', workspaceId: TEAM, channelId: CHANNEL, previewHash,
     idempotencyKey: `routine:confirm:${suffix}`,
-  }, 'system');
+  });
   const run = routines.createOccurrence({
     runId: `rrun_${suffix}`, idempotencyKey: `routine:${suffix}:slot`, routineId: routine.id,
     routineVersion: routine.version, scheduledFor: nextRunAt, triggerSource: 'run_now',

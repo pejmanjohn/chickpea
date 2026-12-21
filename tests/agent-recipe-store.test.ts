@@ -57,9 +57,9 @@ test('a record with a version or a field this build does not know reads as none 
     const read = await kit.config.getAgentPendingSetup(AGENT);
     assert.equal(read.pendingSetup, null);
     // No write of this build replaces a value it cannot read.
-    assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, null, read.agentRevision, 'system'),
+    assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, null, read.agentRevision),
       { outcome: 'refused', reason: 'none', agentRevision: read.agentRevision });
-    assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ schedules: [] }), read.agentRevision, 'system'),
+    assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ schedules: [] }), read.agentRevision),
       { outcome: 'refused', reason: 'none', agentRevision: read.agentRevision });
     assert.equal(kit.stored(), unknown);
   }
@@ -77,9 +77,9 @@ test('renaming the Agent and changing its instructions leave the record byte for
   await kit.create();
   const stored = kit.stored();
   assert.ok(stored);
-  const renamed = await kit.config.updateAgent(AGENT, { name: 'Weekly Reporter' }, undefined, 'system');
-  const reworded = await kit.config.updateAgent(AGENT, { instructions: 'Report five changes.', enabled: false }, renamed.revision, 'system');
-  await kit.config.updateAgent(AGENT, { enabled: true, description: 'Posts weekly.' }, reworded.revision, 'system');
+  const renamed = await kit.config.updateAgent(AGENT, { name: 'Weekly Reporter' });
+  const reworded = await kit.config.updateAgent(AGENT, { instructions: 'Report five changes.', enabled: false }, renamed.revision);
+  await kit.config.updateAgent(AGENT, { enabled: true, description: 'Posts weekly.' }, reworded.revision);
   assert.equal(kit.stored(), stored);
   assert.deepEqual((await kit.config.getAgentPendingSetup(AGENT)).pendingSetup, waitingSetup());
   // The Agent's own config never carries it.
@@ -324,16 +324,16 @@ test('deleting the Agent removes the record and leaves the replay row, so a repe
 test('archiving clears the record, a restore does not bring it back, and the replay row stays', async () => {
   const kit = recipeKit();
   const first = await kit.create();
-  const archived = await kit.config.archiveAgent(AGENT, undefined, 'system');
+  const archived = await kit.config.archiveAgent(AGENT);
   assert.equal(archived.lifecycle, 'archived');
   assert.equal(kit.stored(), null);
   const snapshot = kit.db.get('SELECT * FROM config_agent_archive_snapshots WHERE agent_id = ?', AGENT);
   assert.equal(JSON.stringify(snapshot).includes('Weekly report'), false);
   // An archived Agent takes no record.
-  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, waitingSetup(), archived.revision, 'system'),
+  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, waitingSetup(), archived.revision),
     { outcome: 'refused', reason: 'agent_unavailable', agentRevision: archived.revision });
 
-  const restored = await kit.config.restoreAgent(AGENT, undefined, undefined, 'system');
+  const restored = await kit.config.restoreAgent(AGENT);
   assert.equal(restored.lifecycle, 'active');
   assert.deepEqual(await kit.config.getAgentPendingSetup(AGENT), { agentRevision: restored.revision, pendingSetup: null });
   assert.deepEqual(await kit.config.getAgentRecipeCreate(KEY), first.record);
@@ -345,14 +345,14 @@ test('archiving clears the record, a restore does not bring it back, and the rep
 test('a write names the Agent\'s revision, raises it, and only takes away', async () => {
   const kit = recipeKit();
   await kit.create();
-  const stale = await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ channelId: OTHER_CHANNEL }), 7, 'system');
+  const stale = await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ channelId: OTHER_CHANNEL }), 7);
   assert.deepEqual(stale, { outcome: 'refused', reason: 'revision_conflict', agentRevision: 1 });
 
-  const moved = await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ channelId: OTHER_CHANNEL }), 1, 'system');
+  const moved = await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ channelId: OTHER_CHANNEL }), 1);
   assert.deepEqual(moved, { outcome: 'written', agentRevision: 2, pendingSetup: waitingSetup({ channelId: OTHER_CHANNEL }) });
   assert.equal((await kit.config.getAgent(AGENT)).revision, 2);
   // The write the first read would have made now loses.
-  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup(), 1, 'system')).outcome, 'refused');
+  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup(), 1)).outcome, 'refused');
 
   const base = waitingSetup({ channelId: OTHER_CHANNEL });
   for (const grown of [
@@ -365,18 +365,18 @@ test('a write names the Agent\'s revision, raises it, and only takes away', asyn
     { ...base, version: 2 },
   ]) {
     assert.deepEqual(
-      await kit.config.updateAgentPendingSetup(AGENT, grown as never, 2, 'system'),
+      await kit.config.updateAgentPendingSetup(AGENT, grown as never, 2),
       { outcome: 'refused', reason: 'not_a_reduction', agentRevision: 2 },
     );
   }
 
   const fewer = { ...base, schedules: [base.schedules[1]!], services: [] };
-  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, fewer, 2, 'system'), { outcome: 'written', agentRevision: 3, pendingSetup: fewer });
+  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, fewer, 2), { outcome: 'written', agentRevision: 3, pendingSetup: fewer });
   // Nothing left to wait for clears the column.
-  const empty = await kit.config.updateAgentPendingSetup(AGENT, { ...fewer, schedules: [] }, 3, 'system');
+  const empty = await kit.config.updateAgentPendingSetup(AGENT, { ...fewer, schedules: [] }, 3);
   assert.deepEqual(empty, { outcome: 'written', agentRevision: 4, pendingSetup: null });
   assert.equal(kit.stored(), null);
-  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, fewer, 4, 'system'), { outcome: 'refused', reason: 'none', agentRevision: 4 });
+  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, fewer, 4), { outcome: 'refused', reason: 'none', agentRevision: 4 });
 });
 
 test('no write replaces a record while its start is unresolved', async () => {
@@ -390,9 +390,9 @@ test('no write replaces a record while its start is unresolved', async () => {
       schedules: [{ key: 'changes', scheduleId: kit.startRoutineId('activation_one', 'changes'), requiredConnectionAccountIds: [] }],
     },
   });
-  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, started, 1, 'system')).outcome, 'written');
+  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, started, 1)).outcome, 'written');
   for (const next of [null, waitingSetup(), waitingSetup({ channelId: OTHER_CHANNEL }), { ...started, activation: { ...started.activation!, id: 'activation_two' } }]) {
-    assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, next, 2, 'system'),
+    assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, next, 2),
       { outcome: 'refused', reason: 'activation_unresolved', agentRevision: 2 });
   }
   assert.deepEqual((await kit.config.getAgentPendingSetup(AGENT)).pendingSetup, started);
@@ -420,12 +420,12 @@ test('a start that would make the record too large to read back is not written',
     ...full,
     activation: { id: 'activation_one', channelId: CHANNEL, actorMembershipId: CREATOR, schedules: [{ key: 'changes', scheduleId: kit.startRoutineId('activation_one', 'changes'), requiredConnectionAccountIds: [] }] },
   };
-  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, started, 1, 'system'),
+  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, started, 1),
     { outcome: 'refused', reason: 'not_a_reduction', agentRevision: 1 });
   assert.equal(kit.stored(), stored);
   // What it holds can still be taken away.
   const fewer = { ...full, schedules: [full.schedules[0]!] };
-  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, fewer, 1, 'system'), { outcome: 'written', agentRevision: 2, pendingSetup: fewer });
+  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, fewer, 1), { outcome: 'written', agentRevision: 2, pendingSetup: fewer });
 });
 
 test('a start that names another Channel than the record, or a schedule the record lacks, is not written', async () => {
@@ -446,10 +446,10 @@ test('a start that names another Channel than the record, or a schedule the reco
     { ...activation, schedules: [{ ...activation.schedules[0]!, scheduleId: kit.startRoutineId('activation_one', 'weekly') }] },
     { ...activation, schedules: [{ ...activation.schedules[0]!, scheduleId: kit.startRoutineId('activation_two', 'changes') }] },
   ]) {
-    assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation: bad }), 1, 'system')).outcome, 'refused');
+    assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation: bad }), 1)).outcome, 'refused');
   }
   assert.equal((await kit.config.getAgent(AGENT)).revision, 1);
-  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation }), 1, 'system')).outcome, 'written');
+  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation }), 1)).outcome, 'written');
 });
 
 test('a subscription leaves ordinary recipe starts and reservations available', async t => {
@@ -472,6 +472,6 @@ test('a recipe writer records activation without changing the workspace subscrip
     id: 'activation_old', channelId: CHANNEL, actorMembershipId: CREATOR,
     schedules: [{ key: 'changes', scheduleId: kit.startRoutineId('activation_old', 'changes'), requiredConnectionAccountIds: [] }],
   } });
-  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, start, 1, 'unverified')).outcome, 'written');
+  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, start, 1)).outcome, 'written');
   assert.ok(savedSubscription(kit.config));
 });

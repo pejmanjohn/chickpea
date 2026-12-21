@@ -367,7 +367,7 @@ test('RuntimePlanV2 revocation during ownership preflight blocks MCP dispatch', 
   const provider = orderedProvider('123', async () => {
     await getConfigStore().updateAgent(agentId, {
       mcpServers: [{ ...frozen, allowedTools: [] }],
-    }, undefined, 'system');
+    });
   });
   try {
     await withEnv({
@@ -435,7 +435,7 @@ test('RuntimePlanV2 rejects OAuth reconnection after admission before Graph or M
           ...frozen,
           oauthAttemptId: '22222222-2222-4222-8222-222222222222',
         }],
-      }, undefined, 'system');
+      });
       await assert.rejects(definition!.fetch!(toolCall()), /policy changed/);
       assert.deepEqual(provider.events, []);
     });
@@ -612,7 +612,7 @@ test('RuntimePlan Meta ownership check reauthorizes after Graph DNS before crede
       await reached;
       await config.updateAgent(agentId, {
         mcpServers: [{ ...created.mcpServers[0]!, enabled: false }],
-      }, created.revision, 'system');
+      }, created.revision);
       releaseDns?.();
       await assert.rejects(pending, /could not verify/);
       assert.equal(outbound, 0);

@@ -168,7 +168,7 @@ test('a key the service rejects is saved unused, offers Try again and wakes the 
 
     // The form was issued while the Agent was ordinary. Another member
     // owns the subscription that was enabled before this submission.
-    await stores.config.updateAgent(fixture.agent.id, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await stores.config.updateAgent(fixture.agent.id, { creatorMembershipId: 'another_creator' }, undefined);
     await (await import('./fixtures/engine-binding.ts')).enroll(stores.config, fixture.agent.id);
     await withConnectionNetwork(() => Response.json({ message: 'invalid token' }, { status: 401 }), async (requests) => {
       await saveKeyFromForm(context, submitted);
@@ -444,7 +444,7 @@ async function workingConnection(stores: Stores) {
     destinationKind: 'channel', destinationBindingDigest: null,
     createdByMembershipId: fixture.owner.membership.id, runsAsMembershipId: fixture.owner.membership.id,
     authorityReceiptId: 'authority_tasks', requiredConnectionAccountIds: [ready.id], state: 'active',
-  }, undefined, 'system');
+  });
   const now = async () => {
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ id }) => id === ready.id)!;
     return {
@@ -591,7 +591,7 @@ test('a form key still saves after an unrelated Agent edit', async () => {
     const card = await postCard(stores, fixture);
     const { context } = formContext(stores);
     const current = await stores.config.getAgent(fixture.agent.id);
-    await stores.config.updateAgent(fixture.agent.id, { description: 'Runs ops.' }, current.revision, 'system');
+    await stores.config.updateAgent(fixture.agent.id, { description: 'Runs ops.' }, current.revision);
 
     await withConnectionNetwork(() => Response.json({ tasks: [] }), async () => {
       await saveKeyFromForm(context, await formSubmission(stores, card, setupOperationId!));
@@ -612,7 +612,7 @@ test('a row whose connection changed refuses the click, settles as changed, and 
     await fixture.requestSetup('D1', 'im');
     const card = await postCard(stores, fixture);
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
-    await stores.config.putConnectionAccount({ ...account, label: 'Tasks (old)' }, account.revision, 'system');
+    await stores.config.putConnectionAccount({ ...account, label: 'Tasks (old)' }, account.revision);
 
     await install.deliver('interactions', click(card));
     await eventually(async () => install.calls.some(({ method }) => method === 'chat.postEphemeral'), 'the refusal is sent');
@@ -631,7 +631,7 @@ test('a row whose Agent was archived refuses the click, settles as changed, and 
     const fixture = await keyedAgent(stores, 'api.tasks.archived');
     await fixture.requestSetup('D1', 'im');
     const card = await postCard(stores, fixture);
-    await stores.config.archiveAgent(fixture.agent.id, undefined, 'system');
+    await stores.config.archiveAgent(fixture.agent.id);
 
     await install.deliver('interactions', click(card));
     await eventually(async () => install.calls.some(({ method }) => method === 'chat.postEphemeral'), 'the refusal is sent');

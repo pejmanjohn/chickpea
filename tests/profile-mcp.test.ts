@@ -202,7 +202,7 @@ test('a frozen MCP connection cannot resolve or send its credential after retarg
 
       const retargeted = await config.updateAgent(agentId, {
         mcpServers: [{ ...frozen, url: 'https://other.example.com/rpc' }],
-      }, created.revision, 'system');
+      }, created.revision);
       assert.notEqual(retargeted.mcpServers[0]?.credentialRef, frozen.credentialRef);
       await assert.rejects(auth!(), /policy changed/);
       await assert.rejects(definition!.fetch!('https://mcp.example.com/rpc', {
@@ -310,7 +310,7 @@ test('runtime-plan MCP rechecks policy after DNS resolution and before credentia
       await reached;
       await config.updateAgent(agentId, {
         mcpServers: [{ ...frozen, enabled: false }],
-      }, created.revision, 'system');
+      }, created.revision);
       releaseDns?.();
       await expectedFailure;
       assert.equal(outbound, 0);
@@ -390,7 +390,7 @@ test('runtime MCP rechecks its incarnation after an asynchronous header read', a
         ]);
         const retargeted = await config.updateAgent(agentId, {
           mcpServers: [{ ...frozen, url: 'https://mcp.example.com/retargeted' }],
-        }, created.revision, 'system');
+        }, created.revision);
         assert.notEqual(retargeted.mcpServers[0]?.credentialRef, ref.credentialRef);
         releaseHeaderRead?.();
         await expectedFailure;
@@ -1093,7 +1093,7 @@ async function accountMcpRequest(
       t.mock.method(identity, 'resolveSlackIdentity', async () => ({ user: { id: 'user' }, membership: { id: 'member' }, binding: { membershipId: 'member' } }));
       t.mock.method(config, 'listConnectionAccounts', async () => [account]);
       t.mock.method(config, 'listAgentConnectionBindings', async () => [binding]);
-      if (options.secret) await saveConnectionAccountSecret(account.secretRefId, options.secret, undefined, undefined, 'system');
+      if (options.secret) await saveConnectionAccountSecret(account.secretRefId, options.secret);
       const captured: Request[] = [];
       const [definition] = resolveRuntimePlanMcpConnections('agent_test', [{
         id: account.id, url: 'https://mcp.example.com/mcp', transport: 'streamable-http',
@@ -1199,7 +1199,7 @@ async function rejectedAccountMcp(
       t.mock.method(identity, 'resolveSlackIdentity', async () => ({ user: { id: 'user' }, membership: { id: 'member' }, binding: { membershipId: 'member' } }));
       t.mock.method(config, 'listConnectionAccounts', async () => [account]);
       t.mock.method(config, 'listAgentConnectionBindings', async () => [binding]);
-      await saveConnectionAccountSecret(account.secretRefId, 'revoked-key-value', undefined, undefined, 'system');
+      await saveConnectionAccountSecret(account.secretRefId, 'revoked-key-value');
       const reported: string[] = [];
       const [definition] = resolveRuntimePlanMcpConnections('agent_test', [{
         id: account.id, url: 'https://mcp.example.com/mcp', transport: 'streamable-http',

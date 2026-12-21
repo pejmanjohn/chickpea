@@ -102,7 +102,7 @@ export async function saveScheduledRoutine(store: RoutineStore, input: {
       ? { destination: { kind: 'channel' as const, channelId: SCHEDULED_CHANNEL, threadTs: input.savedThread.ts } }
       : {}),
     idempotencyKey: input.edit?.idempotencyKey ?? 'create:scheduled',
-  }, 'system');
+  });
 }
 
 /** Pause and resume the routine as `actorId`, so a later run or edit names a control's revision. */
@@ -112,7 +112,7 @@ export async function pauseAndResume(store: RoutineStore, actorId = RUNS_AS_USER
     await store.control({
       routineId: current.id, expectedVersion: current.version, action, actorId, actorClass: 'operator',
       idempotencyKey: `control:${action}:${current.version}`,
-    }, 'system');
+    });
   }
 }
 

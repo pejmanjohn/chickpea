@@ -62,7 +62,7 @@ async function seededRoutine(
       authoritySource: 'current_request',
     },
     sourceVisibility,
-  }, 'seed-routine-admin', 'system');
+  }, 'seed-routine-admin');
 }
 
 async function seedCompletedOneTimeRoutine(store: SqliteRoutineStore, routineId: string) {
@@ -83,7 +83,7 @@ async function seedCompletedOneTimeRoutine(store: SqliteRoutineStore, routineId:
     },
     idempotencyKey: `seed-completed:${routineId}`,
     sourceVisibility: 'public',
-  }, 'system');
+  });
 }
 
 async function seedActiveRoutine(store: SqliteRoutineStore, routineId: string, nextRunAt: number) {
@@ -97,7 +97,7 @@ async function seedActiveRoutine(store: SqliteRoutineStore, routineId: string, n
     },
     idempotencyKey: `seed-active:${routineId}`,
     sourceVisibility: 'public',
-  }, 'system');
+  });
 }
 
 test('Scheduled Work APIs are admin-authenticated, body-safe, filterable, and controllable', async () => {
@@ -132,7 +132,7 @@ test('Scheduled Work APIs are admin-authenticated, body-safe, filterable, and co
       agentId: 'agent_routine_admin',
       status: 'active',
       createdByMembershipId: 'membership_owner',
-    }, undefined, 'system');
+    });
     await routines.createOccurrence({
       runId: 'rrun_admin', idempotencyKey: 'run-admin', routineId: routine.id,
       routineVersion: routine.version, scheduledFor: NOW, triggerSource: 'run_now',
@@ -319,7 +319,7 @@ test('Scheduled Work Current filter orders active schedules by next run before p
     await routines.control({
       action: 'pause', routineId: 'routine_paused', expectedVersion: 1,
       actorId: 'U_CREATOR', actorClass: 'member', idempotencyKey: 'pause-current-ordering',
-    }, 'system');
+    });
 
     const current = await routines.listAdminRoutinePage({ state: 'current', limit: 10 });
     assert.deepEqual(
@@ -363,7 +363,7 @@ test('Scheduled Work structurally redacts private and unlinked definition conten
         authoritySource: 'current_request',
       },
       sourceVisibility: 'private',
-    }, 'seed-private-routine', 'system');
+    }, 'seed-private-routine');
     const api = createRoutineAdminApi({ store: () => routines, work: () => work });
 
     const listText = await (await api.request('/audit/scheduled_work/routines')).text();
@@ -445,7 +445,7 @@ test('direct schedules are absent from shared list, detail, and mutation surface
       },
       idempotencyKey: 'seed-direct-private-admin',
       sourceVisibility: 'private',
-    }, 'system');
+    });
     const digest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
     const reference = await config.putAgentScheduleReference({
       boundRoutineVersion: pending.authorityBindingVersion ?? pending.version,
@@ -460,13 +460,13 @@ test('direct schedules are absent from shared list, detail, and mutation surface
       authorityReceiptId: 'receipt_private_dm_admin',
       requiredConnectionAccountIds: [],
       state: 'active',
-    }, undefined, 'system');
+    });
     const routine = await routines.activateDirectRoutine({
       routineId: pending.id,
       expectedVersion: pending.version,
       expectedReferenceRevision: reference.revision,
       destinationBindingDigest: digest,
-    }, 'system');
+    });
     const run = await routines.createOccurrence({
       runId: 'rrun_private_dm_admin',
       idempotencyKey: 'run-private-dm-admin',
@@ -714,17 +714,17 @@ test('the person a DM schedule belongs to sees it under the Agent and can pause 
         nextRunAt: NOW + 3_600_000, projectedDailyStarts: 5, reservations: [{ windowStart: NOW + 3_600_000, count: 1 }],
       },
       idempotencyKey: 'seed-owner-dm', sourceVisibility: 'private',
-    }, 'system');
+    });
     const digest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
     const reference = await config.putAgentScheduleReference({
       boundRoutineVersion: pending.authorityBindingVersion ?? pending.version, scheduleId: pending.id, agentId: agent.id,
       workspaceId: pending.workspaceId, channelId: destination.conversationId, destinationKind: 'direct_thread',
       destinationBindingDigest: digest, createdByMembershipId: owner, runsAsMembershipId: owner,
       authorityReceiptId: 'receipt_owner_dm', requiredConnectionAccountIds: [], state: 'active',
-    }, undefined, 'system');
+    });
     const routine = await routines.activateDirectRoutine({
       routineId: pending.id, expectedVersion: pending.version, expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-    }, 'system');
+    });
     const app = createAdminRoutes({
       store: config, settings, routines, ...testAdminAuthority(TOKEN), knownProviders: new Set(['local-stub']),
     });
@@ -822,7 +822,7 @@ test('private schedule projections are readable only to proven Channel members a
       projectedDailyStarts: 5,
       reservations: [{ windowStart: nextRunAt, count: 1 }],
       sourceVisibility: 'private',
-    }, 'seed-private-member-routine', 'system');
+    }, 'seed-private-member-routine');
     const agent = await config.createAgent({
       id: 'agent_private_schedule',
       name: 'Private schedule Agent',
@@ -853,7 +853,7 @@ test('private schedule projections are readable only to proven Channel members a
       authorityReceiptId: 'receipt_private_member',
       requiredConnectionAccountIds: [],
       state: 'active',
-    }, undefined, 'system');
+    });
     const appFor = (member: boolean, scheduling = true) => createAdminRoutes({
       store: config,
       settings,
@@ -959,7 +959,7 @@ test('private schedule projections are readable only to proven Channel members a
       projectedDailyStarts: 5,
       reservations: [{ windowStart: nextRunAt + 60_000, count: 1 }],
       sourceVisibility: 'private',
-    }, 'seed-private-member-routine-second', 'system');
+    }, 'seed-private-member-routine-second');
     await config.putAgentScheduleReference({
       boundRoutineVersion: secondRoutine.authorityBindingVersion ?? secondRoutine.version,
       scheduleId: secondRoutine.id,
@@ -971,7 +971,7 @@ test('private schedule projections are readable only to proven Channel members a
       authorityReceiptId: 'receipt_private_member_second',
       requiredConnectionAccountIds: [],
       state: 'active',
-    }, undefined, 'system');
+    });
     const secondPause = await memberApp.request(
       `http://localhost/admin/api/agents/${agent.id}/schedules/${secondRoutine.id}/control`,
       {
@@ -1009,7 +1009,7 @@ test('private schedule projections are readable only to proven Channel members a
     const attentionReference = await config.putAgentScheduleReference({
       ...activeReference,
       state: 'needs_attention',
-    }, activeReference.revision, 'system');
+    }, activeReference.revision);
     const attentionView = await requestBoth(true);
     assert.equal(attentionView.agent.status, 'needs_attention');
     assert.deepEqual(attentionView.agent.actions, { pause: false, resume: false, delete: true });
@@ -1025,7 +1025,7 @@ test('private schedule projections are readable only to proven Channel members a
     await config.putAgentScheduleReference({
       ...attentionReference,
       state: 'active',
-    }, attentionReference.revision, 'system');
+    }, attentionReference.revision);
 
     const warn = t.mock.method(console, 'warn', () => undefined);
     const unsupportedResume = await appFor(true, false).request(controlUrl, {
@@ -1173,7 +1173,7 @@ test('unknown schedule visibility stays private but remains readable to a proven
       definition: { ...definition(), name: canary },
       nextRunAt, projectedDailyStarts: 5,
       reservations: [{ windowStart: nextRunAt, count: 1 }], sourceVisibility: 'unknown',
-    }, 'seed-unknown-visibility-member', 'system');
+    }, 'seed-unknown-visibility-member');
     const agent = await config.createAgent({
       id: 'agent_unknown_visibility', name: 'Unknown visibility Agent',
       instructions: 'Run schedules.', enabled: true, lifecycle: 'active',
@@ -1188,7 +1188,7 @@ test('unknown schedule visibility stays private but remains readable to a proven
       scheduleId: routine.id, agentId: agent.id, workspaceId: 'T_TEST', channelId: 'C_TEST',
       createdByMembershipId: 'membership_member', runsAsMembershipId: 'membership_member',
       authorityReceiptId: 'receipt_unknown_visibility', requiredConnectionAccountIds: [], state: 'active',
-    }, undefined, 'system');
+    });
     const app = createAdminRoutes({
       store: config,
       settings,
@@ -1256,7 +1256,7 @@ test('private schedule authorization fails closed with one Slack membership look
         },
         idempotencyKey: `seed-private-failure-${suffix}`,
         sourceVisibility: 'private',
-      }, 'system');
+      });
     }
     const transport = {
       mode: 'direct',
@@ -1357,7 +1357,7 @@ test('Agent schedule delete succeeds when the Worker clock reads ahead of the st
       authorityReceiptId: 'receipt_clock_skew',
       requiredConnectionAccountIds: [],
       state: 'active',
-    }, undefined, 'system');
+    });
     const app = createAdminRoutes({
       store: config, settings, routines, work, ...testAdminAuthority(TOKEN),
     });

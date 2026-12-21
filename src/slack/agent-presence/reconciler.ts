@@ -290,7 +290,7 @@ async function repairMentionedAgentUserGroupOnce(
           observedAt: (input.now ?? Date.now)(),
         },
       },
-      agent.revision, 'system',
+      agent.revision,
     );
     const claims = (await input.config.listAgents()).filter((candidate) =>
       answeringUserGroupId(candidate.slackPresence) === lookup.group.id
@@ -360,7 +360,6 @@ export class AgentPresenceReconciler {
           channelIsPrivate: channel.private,
         },
         existingGrant?.revision ?? 0,
-        { kind: 'member', membershipId: input.actorMembershipId },
       );
     };
     // A bot cannot enumerate membership in a private Channel it cannot see.
@@ -434,7 +433,6 @@ export class AgentPresenceReconciler {
     const grant = await config.putAgentChannelGrant(
       { ...pendingGrant, status: 'active' },
       pendingGrant.revision,
-      { kind: 'member', membershipId: input.actorMembershipId },
     );
     const appBot = await this.dependencies.agentApps?.bringBotIn(published, { id: input.channelId, private: channel.private });
     if (pendingGrant.status !== 'active') {
@@ -495,7 +493,7 @@ export class AgentPresenceReconciler {
           ...(presence.errorCode === AWAITING_OWN_APP ? { health: 'unpublished', errorCode: AWAITING_OWN_APP } : { health: 'pending' }),
         },
       },
-      agent.revision, 'system',
+      agent.revision,
     );
 
     const groups = await transport.listUserGroups({ includeDisabled: true });
@@ -554,7 +552,7 @@ export class AgentPresenceReconciler {
             pendingCreate,
           },
         },
-        agent.revision, 'system',
+        agent.revision,
       );
       try {
         group = await transport.createUserGroup({
@@ -601,7 +599,7 @@ export class AgentPresenceReconciler {
             health: 'pending',
           },
         },
-        current.revision, 'system',
+        current.revision,
       );
       if (attempt >= 4) {
         throw new AgentPresenceError(
@@ -626,7 +624,7 @@ export class AgentPresenceReconciler {
           observedAt: this.now(),
         },
       },
-      current.revision, 'system',
+      current.revision,
     );
   }
 
@@ -637,7 +635,7 @@ export class AgentPresenceReconciler {
     }
     try {
       return agent.slackPresence?.desiredState === 'disabled'
-        ? await this.archive(agentId, 'system')
+        ? await this.archive(agentId)
         : await this.reconcile(agentId);
     } catch (error) {
       const classified = classifyAgentPresenceError(error);
@@ -648,7 +646,6 @@ export class AgentPresenceReconciler {
 
   async archive(
     agentId: string,
-    editor: import('../../config/store.ts').AgentEditor,
     options: {
       replacementDefaultAgentId?: string;
       expectedCredentialIncarnation?: string;
@@ -696,7 +693,7 @@ export class AgentPresenceReconciler {
         },
         credentialRequirements: { agent: expectedCredentialIncarnation },
       },
-      agent.revision, editor,
+      agent.revision,
     );
     // The replacement comes with this request only. Apply it once the Agent
     // is marked for archiving and before Slack is asked, so a Retry after a
@@ -735,17 +732,16 @@ export class AgentPresenceReconciler {
         },
         credentialRequirements: { agent: expectedCredentialIncarnation },
       },
-      agent.revision, editor,
+      agent.revision,
     );
     return config.archiveAgent(agent.id, {
       expectedRevision: agent.revision,
       expectedCredentialIncarnation,
-    }, editor);
+    });
   }
 
   async restore(
     agentId: string,
-    editor: import('../../config/store.ts').AgentEditor,
     expectedCredentialIncarnation?: string,
   ): Promise<CustomAgentConfig> {
     const { config, transport } = this.dependencies;
@@ -762,7 +758,7 @@ export class AgentPresenceReconciler {
       const refused = restoreHandleRefusal(await config.listAgents(), agent);
       if (refused) throw refused;
     }
-    agent = await config.restoreAgent(agent.id, agent.revision, credentialIncarnation, editor);
+    agent = await config.restoreAgent(agent.id, agent.revision, credentialIncarnation);
     let presence = requiredPresence(agent);
     agent = await config.updateAgent(
       agent.id,
@@ -775,7 +771,7 @@ export class AgentPresenceReconciler {
         },
         credentialRequirements: { agent: credentialIncarnation },
       },
-      agent.revision, editor,
+      agent.revision,
     );
     presence = requiredPresence(agent);
     if (!presence.userGroupId) {
@@ -801,7 +797,7 @@ export class AgentPresenceReconciler {
           },
           credentialRequirements: { agent: credentialIncarnation },
         },
-        agent.revision, 'system',
+        agent.revision,
       );
     } catch (error) {
       const classified = classifyAgentPresenceError(error);
@@ -839,7 +835,7 @@ export class AgentPresenceReconciler {
           observedAt: this.now(),
         },
       },
-      agent.revision, 'system',
+      agent.revision,
     );
   }
 
@@ -888,7 +884,7 @@ export class AgentPresenceReconciler {
           observedAt: this.now(),
         },
       },
-      current.revision, 'system',
+      current.revision,
     );
   }
 }

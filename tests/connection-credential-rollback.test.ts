@@ -183,11 +183,10 @@ async function seed(state: ReturnType<typeof installation>) {
   const saved = await agent('agent_saved', [bearerServer('docs'), oauthServer('notion')], [credentialApi('billing')]);
   const untouched = await agent('agent_untouched', [oauthServer('errors')], []);
   const [docs, notion] = saved.mcpServers;
-  await saveMcpSecrets(boundMcpCredentialRef(saved.id, docs!), { bearerToken: 'docs-secret' }, undefined, state.settings, 'system');
+  await saveMcpSecrets(boundMcpCredentialRef(saved.id, docs!), { bearerToken: 'docs-secret' }, undefined, state.settings);
   await state.settings.setSetting(mcpOAuthSettingKeys(boundMcpCredentialRef(saved.id, notion!))[2], tokenBundle(STALE));
   await saveConnectorCredential(
     boundApiCredentialRef(saved.id, saved.apiConnections[0]!), 'billing-secret', undefined, state.settings,
-    'system',
   );
   const errorsTokenKey = mcpOAuthSettingKeys(boundMcpCredentialRef(untouched.id, untouched.mcpServers[0]!))[2];
   await state.settings.setSetting(errorsTokenKey, tokenBundle(STALE));

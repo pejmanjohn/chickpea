@@ -95,7 +95,7 @@ async function routines(installation: HostedInstallation, team: string) {
     const routine = routineStore.confirm({
       tokenHash, actorId: 'U_MEMBER', workspaceId: team, channelId: 'C_PENDING', previewHash,
       idempotencyKey: `routine:confirm:${team}:${suffix}`,
-    }, 'system');
+    });
     return routineStore.createOccurrence({
       runId: `rrun_${team}_${suffix}`, idempotencyKey: `routine:${team}:${suffix}`, routineId: routine.id,
       routineVersion: routine.version, scheduledFor: nextRunAt, triggerSource: 'run_now',

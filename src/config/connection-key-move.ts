@@ -23,7 +23,6 @@ export async function moveConnectionAccountKey(
   from: ConnectionAccountPolicy,
   to: ConnectionAccountPolicy,
   settings: SettingsStore,
-  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const slotOf = (policy: ConnectionAccountPolicy) =>
     v2Policy(policy) ? connectionAccountKeySlotSettingKey(secretRefId, 1) : connectionAccountSecretSettingKey(secretRefId);
@@ -32,7 +31,6 @@ export async function moveConnectionAccountKey(
   const value = nonEmpty(await settings.getSetting(source));
   if (!value || source === target) return;
   await settings.applySettingsPatch({
-    agentEdit,
     expected: { key: source, value },
     set: [{ key: target, value }],
     delete: connectionAccountSlotSettingKeys(secretRefId).filter((slot) => slot !== target),

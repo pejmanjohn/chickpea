@@ -271,7 +271,7 @@ async function provision(lane: Lane) {
       requestedHandle: 'sprout', normalizedHandle: 'sprout', desiredState: 'active', health: 'healthy', userGroupId: 'SSPROUT',
       avatar: { kind: 'generated', revision: 1, seed: 'sprout' },
     },
-  }, agent.revision, 'system');
+  }, agent.revision);
   await config.putConnectionAccount({
     id: MCP_ACCOUNT, providerId: 'orders-mcp', label: 'Orders', workspaceId: TEAM, ownerKind: 'team',
     createdByMembershipId: lane.owner.membership.id, secretRefId: `secret_${MCP_ACCOUNT}`, lifecycle: 'ready',
@@ -280,10 +280,10 @@ async function provision(lane: Lane) {
       discoveredTools: Object.values(MCP_TOOLS).map((name) => ({ name })), allowedTools: [MCP_TOOLS.read],
       toolPolicies: { [MCP_TOOLS.read]: { effect: 'read' }, [MCP_TOOLS.write]: { effect: 'write' } },
     },
-  }, 0, 'system');
+  }, 0);
   await config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: MCP_ACCOUNT, providerId: 'orders-mcp', allowedCapabilities: [], enabled: true,
-  }, 'system');
+  });
 }
 
 interface UsageRow {
@@ -891,7 +891,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
 
       async function withdrawOrders() {
         const withdrawn = await ordersAccount();
-        await lane.stores.config.putConnectionAccount({ ...withdrawn, lifecycle: 'revoked' }, withdrawn.revision, 'system');
+        await lane.stores.config.putConnectionAccount({ ...withdrawn, lifecycle: 'revoked' }, withdrawn.revision);
       }
 
       async function enrollEngine(orders: 'ready' | 'revoked') {
@@ -1328,7 +1328,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             const model = codex ? 'openai/gpt-6.1-terra' : AGENT_MODEL;
             await config.putWorkspaceModelDefault({ workspaceId: TEAM, modelId: model, provenance: 'admin_selected',
               lastChangedByMembershipId: lane.owner.membership.id }, (await config.getWorkspaceModelDefault(TEAM))?.revision ?? 0);
-            await config.updateAgent(PRIVATE_AGENT, { model }, undefined, 'system');
+            await config.updateAgent(PRIVATE_AGENT, { model }, undefined);
             seen.mode = codex ? 'answer' : 'plain-text';
             const before = seen.spends;
             const keyCalls = resolutions;
@@ -2105,7 +2105,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         await t.test('replacing memory resumes a withheld inspection and the save receipt under a new grant placeholder', async () => {
           const previous = 'The warehouse opens at six.';
           const body = 'The warehouse opens at nine.';
-          await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: previous, expectedRevision: 0 }, 'system');
+          await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: previous, expectedRevision: 0 });
           const turn = await say({ user: OWNER, text: `Replace the warehouse hours in memory. Remember: ${body}`, mode: 'memory' });
           assert.equal(turn.shadows.length, 1);
           assert.equal(turn.shadows[0]?.reason, 'remote_mcp');
@@ -2310,7 +2310,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               orders.answers.push('reference=' + reference);
               const first = await say({ user: OWNER, text: 'Summarize this page.', mode: 'page' });
               await clearFunding(config, AGENT);
-              await config.updateAgent(AGENT, { model: AGENT_MODEL }, undefined, 'system');
+              await config.updateAgent(AGENT, { model: AGENT_MODEL }, undefined);
               const thread = first.root;
               pi.script.push(() => [{ type: 'text', text: /reference=([a-f0-9-]+)/.exec(JSON.stringify(pi.replies.at(-1)))?.[1] ?? 'UNKNOWN' }]);
               const ordinary = await say({ user: OWNER, thread, text: 'Which reference?' });
@@ -2377,9 +2377,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               forbidCredential = true;
               orders.answers.push('arrived');
               orders.during = async () => {
-                if (change === 'instructions') await config.updateAgent(AGENT, { instructions: marker }, undefined, teammate);
+                if (change === 'instructions') await config.updateAgent(AGENT, { instructions: marker }, undefined);
                 else if (change === 'grant withdrawal') {
-                  await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, teammate);
+                  await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
                 } else await remember(change === 'Admin forget' ? '' : marker);
               };
               try {
@@ -2408,8 +2408,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 forbidCredential = false;
                 orders.during = undefined;
                 orders.answers.length = 0;
-                if (change === 'instructions') await config.updateAgent(AGENT, { instructions: agent.instructions }, undefined, 'system');
-                if (change === 'grant withdrawal') await config.putConnectionAccount(account, (await ordersAccount()).revision, 'system');
+                if (change === 'instructions') await config.updateAgent(AGENT, { instructions: agent.instructions }, undefined);
+                if (change === 'grant withdrawal') await config.putConnectionAccount(account, (await ordersAccount()).revision);
                 if (change === 'memory save' || change === 'Admin forget') await remember(memory.body);
               }
             });
@@ -3108,7 +3108,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               const config = lane.stores.config;
               const agent = await config.getAgent(AGENT);
               await config.updateAgent(AGENT, { model: engine === 'codex' ? 'openai/gpt-6.1-terra' : AGENT_MODEL,
-                modelEffort: 'high' }, agent.revision, 'system');
+                modelEffort: 'high' }, agent.revision);
               seen.worker = true;
               let thread: string | undefined;
               let instance: string | undefined;
@@ -3133,13 +3133,13 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 const account = async () => (await config.listConnectionAccounts(TEAM)).find(a => a.id === MCP_ACCOUNT)!;
                 if (order === 'dynamic') {
                   const revoked = await account();
-                  await config.putConnectionAccount({ ...revoked, lifecycle: 'ready' }, revoked.revision, 'system');
+                  await config.putConnectionAccount({ ...revoked, lifecycle: 'ready' }, revoked.revision);
                 }
                 const turn = await say({ user: OWNER, text: followUp ? 'And Thursday?' : 'When do you open?',
                   ...(followUp ? { thread: thread! } : {}), mode: engine === 'codex' ? 'answer' : 'plain-text' });
                 if (order === 'dynamic') {
                   const active = await account();
-                  await config.putConnectionAccount({ ...active, lifecycle: 'revoked' }, active.revision, 'system');
+                  await config.putConnectionAccount({ ...active, lifecycle: 'revoked' }, active.revision);
                 }
                 if (order === 'runner') {
                   assert.equal(typeof turn.instance, 'string');
@@ -3207,7 +3207,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               seen.early = '';
               seen.worker = false;
               const agent = await lane.stores.config.getAgent(AGENT);
-              await lane.stores.config.updateAgent(AGENT, { model: AGENT_MODEL, modelEffort: null }, agent.revision, 'system');
+              await lane.stores.config.updateAgent(AGENT, { model: AGENT_MODEL, modelEffort: null }, agent.revision);
               setVariable(true);
               await enroll(lane.stores.config, AGENT, AGENT_MODEL);
             }
@@ -3438,11 +3438,10 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         await enrollEngine('revoked');
 
         // A stale Admin edit needs a previous memory revision.
-        await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'The warehouse opens at nine.', expectedRevision: 0 }, 'system');
+        await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'The warehouse opens at nine.', expectedRevision: 0 });
         const authoring = { name: 'activate_skill', args: { name: 'agent-authoring' } };
         const useLabel = { name: 'activate_skill', args: { name: 'parcel-label' } };
         const instructions = 'Help the team. Prefer metric units.';
-        const owner = { kind: 'creator' as const, membershipId: lane.owner.membership.id };
         const { config } = lane.stores;
         const currentAgent = () => config.getAgent(AGENT);
         const cards = (mark: number) => lane.wire(mark).filter(({ method, body }) =>
@@ -3505,7 +3504,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               seen.script = undefined;
               seen.worker = false;
               seen.early = '';
-              if (!schedule) await config.updateAgent(AGENT, { instructions: before.instructions }, undefined, owner);
+              if (!schedule) await config.updateAgent(AGENT, { instructions: before.instructions }, undefined);
             });
             seen.worker = true;
             seen.early = start;
@@ -3559,7 +3558,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                   await config.updateAgent(AGENT, {
                     instructions: original.instructions, description: original.description ?? '', skills: original.skills,
                     lifecycle: original.lifecycle ?? 'active', slackPresence: original.slackPresence!,
-                  }, undefined, owner);
+                  }, undefined);
                 }
               }
             } finally {
@@ -3582,7 +3581,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         });
 
         await parity('remove', async engine => {
-          await config.updateAgent(AGENT, { skills: [skill] }, undefined, owner);
+          await config.updateAgent(AGENT, { skills: [skill] }, undefined);
           const result = await scripted(engine, 'Remove the parcel-label skill.', [manageLabel()], 'Removed the label skill.');
           assert.equal(cards(result.mark), 0);
           assert.match(result.outputs[0]!, /updated/);
@@ -3590,7 +3589,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         });
 
         await parity('an unrecognized skill command', async engine => {
-          const agent = await config.updateAgent(AGENT, { skills: [skill] }, undefined, owner);
+          const agent = await config.updateAgent(AGENT, { skills: [skill] }, undefined);
           const result = await scripted(engine, 'Uninstall just your parcel-label skill.', [manageLabel()], 'The skill is still installed.');
           assert.equal(cards(result.mark), 0);
           assert.match(result.outputs[0]!, /must explicitly remove/);
@@ -3679,8 +3678,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           seen.interrupt = async point => {
             if (point !== 'authority' || edited || (await currentAgent()).revision === before.revision) return;
             edited = true;
-            await config.updateAgent(AGENT, { instructions: 'Different instructions.' }, undefined,
-              { kind: 'member', membershipId: lane.member.membership.id });
+            await config.updateAgent(AGENT, { instructions: 'Different instructions.' }, undefined);
           };
           try {
             seen.script = { calls: [authoring, apply(before.revision, { instructions })], reply: 'Updated.' };
@@ -3693,7 +3691,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.deepEqual([resolutions, pi.requests], [0, []]);
           } finally {
             seen.interrupt = undefined;
-            await config.updateAgent(AGENT, { instructions: before.instructions }, undefined, owner);
+            await config.updateAgent(AGENT, { instructions: before.instructions }, undefined);
           }
         });
 
@@ -3726,22 +3724,22 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               await memberReply();
               await remember('Stale', true);
               await check('failed memory edit');
-              await config.updateAgent(AGENT, { instructions }, undefined, teammate);
+              await config.updateAgent(AGENT, { instructions }, undefined);
               await check('instructions');
-              await config.updateAgent(AGENT, { skills: [...before.skills, skill] }, undefined, teammate);
+              await config.updateAgent(AGENT, { skills: [...before.skills, skill] }, undefined);
               await check('skills');
               await remember('Prefer purple labels.');
               await check('memory');
-              await config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision, teammate);
+              await config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision);
               await check('connection');
               const binding = (await config.listAgentConnectionBindings(AGENT)).find(b => b.connectionAccountId === MCP_ACCOUNT)!;
-              await config.putAgentConnectionBinding({ ...binding, enabled: false }, teammate);
+              await config.putAgentConnectionBinding({ ...binding, enabled: false });
               await check('tools');
-              await config.putAgentConnectionBinding(binding, teammate);
-              await config.archiveAgent(AGENT, undefined, teammate);
+              await config.putAgentConnectionBinding(binding);
+              await config.archiveAgent(AGENT, undefined);
               const archived = await say({ user: OWNER, text: 'Say OK.' });
               assert.deepEqual([archived.launches, archived.replyRows], [[], []]);
-              await config.restoreAgent(AGENT, undefined, undefined, teammate);
+              await config.restoreAgent(AGENT, undefined, undefined);
               await check('restore');
               const { exportWorkspaceRecipe, previewWorkspaceRecipe } = await import('../src/management/recipes.ts');
               const source = { listUserAgents: async () => [await currentAgent()] };
@@ -3756,11 +3754,11 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               await config.deleteAgent(copy.id);
             } finally {
               forbidCredential = false;
-              if ((await currentAgent()).lifecycle === 'archived') await config.restoreAgent(AGENT, undefined, undefined, 'system');
+              if ((await currentAgent()).lifecycle === 'archived') await config.restoreAgent(AGENT, undefined, undefined);
               await config.updateAgent(AGENT, { instructions: before.instructions, skills: before.skills,
-                lifecycle: 'active', slackPresence: before.slackPresence! }, undefined, 'system');
+                lifecycle: 'active', slackPresence: before.slackPresence! }, undefined);
               await remember(memory.body);
-              await config.putConnectionAccount(account, (await ordersAccount()).revision, 'system');
+              await config.putConnectionAccount(account, (await ordersAccount()).revision);
               setVariable(true);
               await enroll(config, AGENT, AGENT_MODEL);
             }

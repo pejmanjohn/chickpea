@@ -148,10 +148,10 @@ async function writerFixture(
       discoveredTools: FIRST_64.map((name) => ({ name })), allowedTools: [manyToolName(3), TOOL_80],
       toolsListed: { at: 1, total: 75, more: true }, ...policy,
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: account.id, providerId: 'many', allowedCapabilities: [], enabled: true,
-  }, 'system');
+  });
   const actor = { workspaceId, actorMembershipId: f.owner.membership.id };
   const stored = async () => (await f.config.listConnectionAccounts(workspaceId)).find(({ id }) => id === account.id)!;
   return { f, account, actor, stored };
@@ -278,10 +278,10 @@ async function surfaceHarness(
       discoveredTools: FIRST_64.map((name) => ({ name })), allowedTools: [manyToolName(3)],
       toolsListed: { at: 1, total: 75, more: true }, ...policy,
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: account.id, providerId: 'many', allowedCapabilities: [], enabled: true,
-  }, 'system');
+  });
   const principal: McpAuthenticatedPrincipal = {
     betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner', userId: f.owner.user.id, membershipId: f.owner.membership.id,
     organizationId: f.owner.membership.organizationId, role: 'owner', clientId: `client_${suffix}`,
@@ -437,10 +437,10 @@ test('a Slack choice of tool 80 on two servers lists both before it proposes, an
   const h = await surfaceHarness(t, 'slack-two');
   const second = await h.f.config.putConnectionAccount({
     ...await h.stored(), id: `connection_${'n'.repeat(32)}`, providerId: 'many_two', label: 'Many Two', secretRefId: 'secret_many_two',
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
   await h.f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: second.id, providerId: 'many_two', allowedCapabilities: [], enabled: true,
-  }, 'system');
+  });
   const both = [undefined, '25', '50', '75', undefined, '25', '50', '75'];
   const { outcome, approve } = await slackChoice(h, [manyToolName(3), TOOL_80], h.f.owner, [second]);
   assert.equal(outcome.disposition, 'confirmation_required', JSON.stringify(outcome));
@@ -502,10 +502,10 @@ test('explain_agent counts the tools, and a left-out connection\'s tools are mis
       kind: 'mcp', url: 'https://mcp.off.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [],
       discoveredTools: [{ name: 'off_read' }], allowedTools: ['off_read'], toolsListed: { at: 1, total: 1 },
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: off.id, providerId: 'off', allowedCapabilities: [], enabled: false,
-  }, 'system');
+  });
 
   const explained = structured(await call('explain_agent', { agentId: AGENT }));
   const many = explained.tools.find(({ group }: { group: string }) => group === 'Many');

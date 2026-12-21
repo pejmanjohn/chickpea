@@ -155,7 +155,7 @@ async function harness(t: TestContext, suffix: string) {
   });
   await createAgent(f, f.member, AGENT, { name: 'Research', model: MODEL });
   await grant(f, AGENT, CHANNEL);
-  await memory.putAgentMemory({ agentId: AGENT, body: MEMORY, expectedRevision: 0 }, 'system');
+  await memory.putAgentMemory({ agentId: AGENT, body: MEMORY, expectedRevision: 0 });
   const members = new Set([f.owner.user.slackUserId, 'UCHICKPEA1']);
   const channel: { shared?: boolean; membersError?: string } = {};
   const slack = fakeSlack(() => [...members], channel);
@@ -216,13 +216,13 @@ async function harness(t: TestContext, suffix: string) {
           reservations: [{ windowStart: MIDNIGHT + 33 * HOUR, count: 1 }],
         },
         idempotencyKey: `create:brief:${outputPolicy}:${channelId}:${person.membership.id}`,
-      }, 'system');
+      });
       await f.config.putAgentScheduleReference({
         scheduleId: routine.id, agentId: AGENT, workspaceId: f.workspaceId, channelId,
         createdByMembershipId: person.membership.id, runsAsMembershipId: person.membership.id,
         authorityReceiptId: `receipt_${routine.id}`, requiredConnectionAccountIds, state: 'active',
         boundRoutineVersion: routine.version,
-      }, undefined, 'system');
+      });
       return routine;
     },
     /** A real run of `routine` due at `at`, which posts through the routines' own delivery with `changeKey`. */
@@ -445,8 +445,8 @@ test('a preview mounts only the schedule\'s own connections, narrowed to their r
         allowedTools: ['search', 'delete_page'],
         discoveredTools: [{ name: 'search', readOnlyHint: true }, { name: 'delete_page' }],
       },
-    } as never, 0, 'system');
-    await h.f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: id, providerId, allowedCapabilities: [], enabled: true }, 'system');
+    } as never, 0);
+    await h.f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: id, providerId, allowedCapabilities: [], enabled: true });
   }
   const routine = await h.schedule('post', ['connection_docs']);
   h.settles({ outcome: 'succeeded', message: POST });
@@ -542,7 +542,6 @@ test('after a take-over, a refusal to a caller who can\'t read the schedule name
   // The Owner saves it in a Channel they aren't in, so they can't read it; then the member takes it over.
   const routine = await h.schedule('post', [], PRIVATE_CHANNEL);
   await reassignRoutineAgentAuthority({
-    actorMembershipId: h.f.member.membership.id,
     scheduleId: routine.id, runsAsMembershipId: h.f.member.membership.id, config: h.f.config, identity: h.f.identity,
   });
   const row = (await h.owner('list_schedules', {})).structuredContent?.schedules

@@ -37,11 +37,11 @@ async function fixture(ownerKind: 'member' | 'team' = 'member') {
     providerId: 'google', label: 'Work', lifecycle: 'ready', secretRefId: 'secret_oauth',
     policy: { kind: 'api', authMode: 'oauth', oauthProvider: 'google', oauthScopes,
       ...googleWorkspaceApiPolicy(oauthScopes) },
-  }, 0, 'system');
+  }, 0);
   await config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: 'google',
     allowedCapabilities: oauthScopes, enabled: true,
-  }, 'system');
+  });
   for (const [scheduleId, requiredConnectionAccountIds] of [
     ['schedule_mail', [account.id]], ['schedule_reminder', []],
   ] as const) {
@@ -50,7 +50,7 @@ async function fixture(ownerKind: 'member' | 'team' = 'member') {
       createdByMembershipId: actorMembershipId, runsAsMembershipId: actorMembershipId,
       authorityReceiptId: `authority_${scheduleId}`,
       requiredConnectionAccountIds: [...requiredConnectionAccountIds], state: 'active',
-    }, undefined, 'system');
+    });
   }
   const ref = connectionAccountOAuthRef(account.id);
   const keys = apiOAuthSettingKeys(ref);
@@ -110,7 +110,7 @@ for (const winner of ['reauthorized', 'disconnected', 'refresh', 'after-deletion
     let expectedLifecycle = 'ready';
     const replaceAccount = async () => {
       expectedLifecycle = winner === 'disconnected' ? 'revoked' : 'ready';
-      await f.config.putConnectionAccount({ ...f.account, lifecycle: expectedLifecycle as 'ready' | 'revoked' }, f.account.revision, 'system');
+      await f.config.putConnectionAccount({ ...f.account, lifecycle: expectedLifecycle as 'ready' | 'revoked' }, f.account.revision);
     };
     try {
       if (winner === 'after-deletion') {

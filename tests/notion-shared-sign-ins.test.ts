@@ -159,7 +159,7 @@ async function notionWorkspace(options: { randomId?: () => string } = {}) {
           agentId, connectionAccountId: `connection_${agentId}`, providerId: 'notion', allowedCapabilities, enabled: true,
         },
       },
-    }, 'system');
+    });
   };
   /** Adds an Agent to another Agent's sign-in through the service, as the Admin and Slack doors do. */
   const reuse = async (actor: AuthPrincipal, agentId: string, fromAgentId: string, options: {
@@ -341,7 +341,7 @@ test('a reuse is refused when the sign-in\'s Notion account already backs a conn
       createdByMembershipId: 'membership_maya', providerId: 'notion', label: 'Notion · Personal',
       policy: { ...ops.policy, accountRef: 'ca_personal', principalRef: 'chickpea:membership:membership_maya' },
       secretRefId: 'secret_legacy', lifecycle: 'ready',
-    }, undefined, 'system');
+    });
     await assert.rejects(notion.reuse(MAYA, 'agent_sales', 'agent_ops'), ManagedConnectionConflictError);
     assert.deepEqual(await notion.reusable(MAYA, 'agent_sales', 'team'), []);
   } finally {
@@ -438,7 +438,7 @@ test('a sign-in saved before its signer was recorded is neither offered nor reus
       const ops = await notion.connect(MAYA, 'agent_ops', 'ca_team');
       assert.ok(ops.policy.kind === 'managed');
       const { signIn: _signIn, ...policy } = ops.policy;
-      await notion.config.putConnectionAccount({ ...ops, policy: { ...policy, ...(older ? { signIn: older } : {}) } }, ops.revision, 'system');
+      await notion.config.putConnectionAccount({ ...ops, policy: { ...policy, ...(older ? { signIn: older } : {}) } }, ops.revision);
       const before = await notion.config.listConnectionAccounts(WORKSPACE);
       notion.calls.length = 0;
 

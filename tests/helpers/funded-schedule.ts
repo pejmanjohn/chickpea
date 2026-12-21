@@ -17,12 +17,12 @@ export async function scheduleKit() {
         timezone: 'UTC', outputPolicy: 'post', authorityMode: 'live_channel_v1',
       },
       nextRunAt: START + HOUR, projectedDailyStarts: 24, reservations: [{ windowStart: START + HOUR, count: 1 }],
-    }, 'save:' + id, 'system');
+    }, 'save:' + id);
     await config.putAgentScheduleReference({
       scheduleId: id, agentId: AGENT, workspaceId: WORKSPACE, channelId: CHANNEL,
       createdByMembershipId: CREATOR, runsAsMembershipId, authorityReceiptId: 'receipt_' + id,
       state: 'active', requiredConnectionAccountIds: [], boundRoutineVersion: 1,
-    }, 0, 'system');
+    }, 0);
     return routine;
   };
   return {
@@ -33,7 +33,7 @@ export async function scheduleKit() {
     }),
     resume: (expectedVersion: number) => routines.control({
       ...actor, routineId: 'routine_hold', action: 'resume', expectedVersion, idempotencyKey: 'control:resume',
-    }, { kind: 'member', membershipId: CREATOR }),
+    }),
     clear: () => clearFunding(config, AGENT),
     async legacyActive() {
       const routine = await add();

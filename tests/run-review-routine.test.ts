@@ -105,7 +105,7 @@ async function occurrence(
         },
       },
       idempotencyKey: 'create:routine_review',
-    }, 'system');
+    });
     if (direct) await activateDirectRoutine(store, routine, direct);
     const run = await store.createOccurrence({
       runId: 'rrun_review', idempotencyKey: 'run:review', routineId: 'routine_review',
@@ -236,11 +236,11 @@ async function activateDirectRoutine(
       destinationBindingDigest: digest, createdByMembershipId: destination.ownerMembershipId,
       runsAsMembershipId: destination.ownerMembershipId,
       authorityReceiptId: 'receipt_review', requiredConnectionAccountIds: [], state: 'active',
-    }, undefined, 'system');
+    });
     await store.activateDirectRoutine({
       routineId: routine.id, expectedVersion: routine.version,
       expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-    }, 'system');
+    });
   } finally {
     config.close();
   }

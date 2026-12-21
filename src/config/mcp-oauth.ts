@@ -63,7 +63,6 @@ import {
   oauthSleep,
   parseOAuthLease,
   PENDING_TTL_MS,
-  oauthEdit,
   publishFencedOAuthState,
   REFRESH_SKEW_MS,
   type StoredOAuthLease,
@@ -479,7 +478,6 @@ export async function startMcpOAuthAuthorization(
     dependencies,
     configuredClient,
     registeredClient,
-    oauthEdit(input.ref, input.authorizationAuthority),
   );
   const state = encodeState(input.ref, oauthRandomId(dependencies));
   const { authorizationUrl, codeVerifier } = await oauth.startAuthorization(
@@ -533,7 +531,6 @@ export async function startMcpOAuthAuthorization(
     storedPending,
     settings,
     {
-      agentEdit: oauthEdit(input.ref, input.authorizationAuthority),
       parseCurrent: parsePendingAuthorization,
       superseded: attemptSuperseded,
       unavailable: () =>
@@ -555,7 +552,7 @@ export async function startMcpOAuthAuthorization(
       );
     }
     if (isConnectionMissing(error) && !configuredClient) {
-      await deleteMcpOAuthSettings(input.ref, settings, 'system');
+      await deleteMcpOAuthSettings(input.ref, settings);
     }
     throw error;
   }
@@ -643,7 +640,6 @@ export async function completeMcpOAuthAuthorization(
     };
     dependencies.onTokensPublishing?.(ref, JSON.stringify(bundle));
     await publishFencedOAuthState(tokenKey, bundle, settings, {
-      agentEdit: oauthEdit(ref, pending.authorizationAuthority),
       parseCurrent: parseStoredTokenBundle,
       superseded: attemptSuperseded,
       unavailable: () =>
@@ -660,7 +656,7 @@ export async function completeMcpOAuthAuthorization(
     } catch (error) {
       if (isConnectionMissing(error)) {
         if (pending.configurationGeneration === undefined) {
-          await deleteMcpOAuthSettings(ref, settings, 'system');
+          await deleteMcpOAuthSettings(ref, settings);
         } else {
           await deleteSettingIfCurrent(tokenKey, JSON.stringify(bundle), settings);
         }
@@ -925,7 +921,7 @@ export async function resolveMcpOAuthAccessToken(
         if (dependencies.keepUnusableAuthorization) throw error;
         if (isConnectionMissing(error)) {
           if (refreshed.configurationGeneration === undefined) {
-            await deleteMcpOAuthSettings(input.ref, dependencies.settings, 'system');
+            await deleteMcpOAuthSettings(input.ref, dependencies.settings);
           } else {
             await deleteSettingIfCurrent(tokenKey, refreshedRaw, dependencies.settings);
           }
@@ -1185,9 +1181,8 @@ async function notifyReauthorizationRequired(
 export async function deleteMcpOAuthSettings(
   ref: McpSecretRef,
   settings: SettingsStore,
-  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
-  await settings.applySettingsPatch({ agentEdit, delete: mcpOAuthSettingKeys(ref) });
+  await settings.applySettingsPatch({ delete: mcpOAuthSettingKeys(ref) });
 }
 
 /** Clear authorization state while preserving reusable OAuth client registration. */
@@ -1291,7 +1286,6 @@ export async function saveRegisteredMcpOAuthClientId(
   ref: McpSecretRef,
   input: { clientId?: string; issuer?: string },
   settings: SettingsStore,
-  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   validateRef(ref);
   if (input.clientId !== undefined && !validOAuthClientCredential(input.clientId, MAX_OAUTH_CLIENT_ID_LENGTH)) {
@@ -1312,7 +1306,7 @@ export async function saveRegisteredMcpOAuthClientId(
     ...(issuer ? { authorizationServerUrl: issuer } : {}),
     clientInformation: { client_id: input.clientId ?? '' },
   };
-  await settings.applySettingsPatch({ agentEdit,
+  await settings.applySettingsPatch({
     expected: { key: clientKey, value: raw ?? null },
     set: [{ key: clientKey, value: JSON.stringify(record) }],
   });
@@ -1364,7 +1358,6 @@ async function resolveClientInformation(
   dependencies: McpOAuthDependencies,
   configuredClient: ConfiguredMcpOAuthClient | undefined,
   registeredClient: RegisteredMcpOAuthClientInput | undefined,
-  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<{ clientInformation: OAuthClientInformationMixed; kind: McpOAuthClientKind }> {
   const [clientKey, , , registrationLeaseKey] = mcpOAuthSettingKeys(ref);
   if (configuredClient) {
@@ -1380,7 +1373,7 @@ async function resolveClientInformation(
       configurationGeneration: configuredClient.generation,
     };
     await publishConfiguredClientRecord(
-      clientKey, record, configuredClient, dependencies, agentEdit,
+      clientKey, record, configuredClient, dependencies,
     );
     return { clientInformation, kind: 'configured' };
   }
@@ -1406,7 +1399,7 @@ async function resolveClientInformation(
       ...(tokenEndpointHost ? { tokenEndpointHost } : {}),
       ...(scope ? { scope } : {}),
     };
-    await dependencies.settings.applySettingsPatch({ agentEdit, set: [{ key: clientKey, value: JSON.stringify(record) }] });
+    await dependencies.settings.setSetting(clientKey, JSON.stringify(record));
     return { clientInformation, kind: 'registered' };
   }
   const clientMetadataUrl = new URL(
@@ -1428,7 +1421,7 @@ async function resolveClientInformation(
       clientInformation,
       ...(scope ? { scope } : {}),
     };
-    await dependencies.settings.applySettingsPatch({ agentEdit, set: [{ key: clientKey, value: JSON.stringify(record) }] });
+    await dependencies.settings.setSetting(clientKey, JSON.stringify(record));
     return { clientInformation, kind: 'cimd' };
   }
   const clientInformation = await withLease(registrationLeaseKey, dependencies, async () => {
@@ -1474,7 +1467,7 @@ async function resolveClientInformation(
       clientInformation: registered,
       ...(scope ? { scope } : {}),
     };
-    await dependencies.settings.applySettingsPatch({ agentEdit, set: [{ key: clientKey, value: JSON.stringify(record) }] });
+    await dependencies.settings.setSetting(clientKey, JSON.stringify(record));
     return registered;
   });
   return { clientInformation, kind: 'dcr' };
@@ -1710,7 +1703,6 @@ async function publishConfiguredClientRecord(
   record: StoredClient,
   configuredClient: ConfiguredMcpOAuthClient,
   dependencies: McpOAuthDependencies,
-  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const nextRaw = JSON.stringify(record);
   for (let attempt = 0; attempt < CONFIGURED_CLIENT_PUBLISH_ATTEMPTS; attempt += 1) {
@@ -1719,7 +1711,6 @@ async function publishConfiguredClientRecord(
     );
     const currentRaw = await dependencies.settings.getSetting(clientKey);
     const stored = await dependencies.settings.applySettingsPatch({
-      agentEdit,
       expected: { key: clientKey, value: currentRaw ?? null },
       set: [{ key: clientKey, value: nextRaw }],
     });

@@ -4,7 +4,6 @@ import { engineEnv } from '../config/installation-admission.ts';
 import { IdentityStoreLogic } from '../identity/store.ts';
 import { SettingsStoreLogic } from '../config/settings-store.ts';
 import type { RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
-import type { AgentEditor } from '../config/store.ts';
 import { AuditStoreLogic } from '../audit/store.ts';
 import { parseSlackArtifactReceipts } from '../slack/artifact-receipts.ts';
 import type { AuditEvent, AuditEventFilter } from '../audit/types.ts';
@@ -435,11 +434,11 @@ export class RoutineStoreLogic {
       case 'cancel_confirmation':
         return { kind: 'boolean', value: this.cancelConfirmation(request.input) };
       case 'confirm':
-        return { kind: 'routine', routine: this.confirm(request.input, request.editor ?? 'unverified') };
+        return { kind: 'routine', routine: this.confirm(request.input) };
       case 'save':
-        return { kind: 'routine', routine: this.save(request.input, request.editor ?? 'unverified') };
+        return { kind: 'routine', routine: this.save(request.input) };
       case 'activate_direct_routine':
-        return { kind: 'routine', routine: this.activateDirectRoutine(request.input, request.editor ?? 'unverified') };
+        return { kind: 'routine', routine: this.activateDirectRoutine(request.input) };
       case 'purge_confirmations':
         return { kind: 'purged', count: this.purgeConfirmations() };
       case 'cleanup_retention':
@@ -460,7 +459,7 @@ export class RoutineStoreLogic {
       case 'list_revisions':
         return { kind: 'revisions', revisions: this.listRevisions(request.routineId) };
       case 'control':
-        return { kind: 'routine', routine: this.control(request.input, request.editor ?? 'unverified') };
+        return { kind: 'routine', routine: this.control(request.input, request.editor) };
       case 'engine_run_now':
         if (!engines || request.v !== 2 || !request.input.requesterMembershipId) scheduleUnavailable();
         return { kind: 'engine_run_now', v: 2, run: this.createOccurrence(request.input) };
@@ -828,7 +827,7 @@ export class RoutineStoreLogic {
   }
 
 
-  save(input: SaveRoutineInput, _editor: AgentEditor): RoutineDefinition {
+  save(input: SaveRoutineInput): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
     assertIdempotencyKey(input.idempotencyKey);
     if (!['member', 'operator', 'system'].includes(input.actorClass)) {
@@ -856,7 +855,7 @@ export class RoutineStoreLogic {
     });
   }
 
-  activateDirectRoutine(input: ActivateDirectRoutineInput, _editor: AgentEditor): RoutineDefinition {
+  activateDirectRoutine(input: ActivateDirectRoutineInput): RoutineDefinition {
     if (
       !isOpaqueRoutineId(input.routineId) ||
       !Number.isSafeInteger(input.expectedVersion) ||
@@ -944,7 +943,7 @@ export class RoutineStoreLogic {
     });
   }
 
-  confirm(input: ConfirmRoutineInput, _editor: AgentEditor): RoutineDefinition {
+  confirm(input: ConfirmRoutineInput): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
     assertIdempotencyKey(input.idempotencyKey);
     return this.db.transaction(() => {
@@ -1000,7 +999,7 @@ export class RoutineStoreLogic {
           JSON.stringify({ action: 'delete', routineId: current.id, expectedVersion: current.version }),
           confirmation.id,
         );
-        this.config.retireAgentScheduleReferenceInTransaction(current.id);
+        this.config.retireAgentScheduleReference(current.id);
         routine = this.tombstoneRoutine(current, {
           actorId: input.actorId,
           actorClass: confirmation.actorClass,
@@ -1517,7 +1516,7 @@ export class RoutineStoreLogic {
       .map((row) => rowToRevision(row as unknown as RevisionRow));
   }
 
-  control(input: ControlRoutineInput, editor: AgentEditor): RoutineDefinition {
+  control(input: ControlRoutineInput, editor?: 'system'): RoutineDefinition {
     if (!isOpaqueRoutineId(input.routineId) || !isOpaqueRoutineId(input.actorId)) {
       throw routineError('routine_control_invalid', 'Routine control is invalid.');
     }

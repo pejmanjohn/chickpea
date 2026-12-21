@@ -74,7 +74,7 @@ export async function enroll(config: import('../../src/config/store.ts').ConfigS
   if (arguments.length < 3) return;
   const agent = await config.getAgent(agentId);
   if (agent.kind === 'user' && agent.model !== modelPin) {
-    await config.updateAgent(agentId, { model: modelPin }, agent.revision, 'system');
+    await config.updateAgent(agentId, { model: modelPin }, agent.revision);
   }
 }
 

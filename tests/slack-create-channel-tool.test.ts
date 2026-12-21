@@ -660,7 +660,7 @@ async function standingFixture(suffix: string) {
   const grant = (channelId: string) => f.config.putAgentChannelGrant({
     workspaceId: signal.workspaceId, channelId, agentId: agent.id, status: 'active',
     createdByMembershipId: f.admin.membership.id, channelLabel: channelId,
-  }, 0, 'system');
+  }, 0);
   const placements = (facts: Record<string, { private: boolean } | Error>): PrivateAgentPlacementFacts => ({
     lookupChannel: async (id) => {
       const fact = facts[id];
@@ -738,7 +738,7 @@ test("each scheduled channel creation rechecks the runs-as member, the Agent and
     };
     await grant('C0PROJECT');
     assert.equal(await refusalCode(standing({ signal: scheduled })), 'allowed');
-    await f.config.deleteAgentChannelGrant(signal.workspaceId, 'C0PROJECT', agent.id, 'system');
+    await f.config.deleteAgentChannelGrant(signal.workspaceId, 'C0PROJECT', agent.id);
     assert.equal(await refusalCode(standing({ signal: scheduled })), 'agent_unavailable', 'its grant was revoked');
     await grant('C0PROJECT');
     assert.equal(await refusalCode(standing({ signal: scheduled, agent: { ...agent, enabled: false } })), 'agent_unavailable', 'turned off');
@@ -780,7 +780,7 @@ test('replies in the opening thread reach Chickpea at once, and a user Agent onl
     assert.notEqual((await reply(CREATED, POSTED_TS)).kind, 'routed');
     await store.putAgentChannelGrant({
       workspaceId: WORKSPACE, channelId: CREATED, agentId: scout.id, status: 'active', createdByMembershipId: 'm_requester',
-    }, 0, 'system');
+    }, 0);
     const added = await reply(CREATED, POSTED_TS);
     assert.equal(added.kind === 'routed' && added.assignment.agentId, scout.id, 'after the Add click');
   } finally {

@@ -986,7 +986,7 @@ test('managed reconciliation uses one aggregate admin-request deadline', { timeo
         principalRef: 'chickpea:organization:org_oss', accountRef: 'ca_reconciliation_deadline',
         allowedCapabilities: ['gmail.profile.read'],
       },
-    }, 0, 'system');
+    }, 0);
     await saveStoredComposioProjectKey('ak_reconciliation_deadline', {
       settings,
       credentials,
@@ -1076,7 +1076,7 @@ test('managed reconciliation uses the production account inspector across a full
           providerGeneration: initial.generation,
           providerLineage: initial.keyFingerprint,
         },
-      }, 0, 'system');
+      }, 0);
     }
     const replacement = await saveStoredComposioProjectKey(
       'ak_reconciliation_batches_replacement',
@@ -1176,7 +1176,7 @@ test('deployment key rotation reconciles existing accounts before reactivating t
           providerGeneration: first.generation,
           providerLineage: first.keyFingerprint,
         },
-      }, 0, 'system');
+      }, 0);
     }
 
     const rotated = await resolveComposioConfiguration({ env: rotatedEnv, settings });
@@ -1696,7 +1696,7 @@ test('reconnect polling rejects another Agent account before provider polling', 
         providerGeneration: 1, providerLineage: '0'.repeat(24),
       },
       secretRefId: 'secret_shared_reconnect', lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     const started = await beginManagedAuthorization({
       settings: fixture.settings,
       input: {
@@ -1720,11 +1720,11 @@ test('reconnect polling rejects another Agent account before provider polling', 
     const widened = await fixture.store.putConnectionAccount({
       ...existing,
       policy: { ...existing.policy, allowedCapabilities: widenedCapabilities },
-    }, existing.revision, 'system');
+    }, existing.revision);
     await fixture.store.putAgentConnectionBinding({
       agentId: 'agent_sibling', connectionAccountId: existing.id, providerId: 'google',
       allowedCapabilities: widenedCapabilities, enabled: true,
-    }, 'system');
+    });
 
     const response = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/connections/managed/poll',
@@ -1789,11 +1789,11 @@ test('hostless poll cleans an unimported remote account after a lane conflict', 
         allowedCapabilities: ['gmail.profile.read'],
       },
       secretRefId: 'secret_existing_gmail', lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     await fixture.store.putAgentConnectionBinding({
       agentId: 'agent_support', connectionAccountId: existing.id, providerId: 'google',
       allowedCapabilities: ['gmail.profile.read'], resourceConstraints: {}, enabled: true,
-    }, 'system');
+    });
     const started = await beginManagedAuthorization({
       settings: fixture.settings,
       input: {
@@ -2102,11 +2102,11 @@ test('fresh authorization remote collision leaves the owning Agent schedules pau
         providerGeneration: 1, providerLineage: '0'.repeat(24),
       },
       secretRefId: 'secret_existing_import', lifecycle: 'needs_attention',
-    }, 0, 'system');
+    }, 0);
     await fixture.store.putAgentConnectionBinding({
       agentId: 'agent_existing_import', connectionAccountId: existing.id, providerId: 'google',
       allowedCapabilities: ['gmail.profile.read'], enabled: true,
-    }, 'system');
+    });
     await fixture.store.putAgentScheduleReference({
       scheduleId: 'schedule_existing_import', agentId: 'agent_existing_import',
       workspaceId: 'T_TEST', channelId: 'C_IMPORT',
@@ -2114,7 +2114,7 @@ test('fresh authorization remote collision leaves the owning Agent schedules pau
       authorityReceiptId: 'authority_existing_import',
       requiredConnectionAccountIds: [existing.id],
       connectionPauseAccountIds: [existing.id], state: 'needs_attention',
-    }, undefined, 'system');
+    });
     const started = await beginManagedAuthorization({
       settings: fixture.settings,
       input: {
@@ -2261,7 +2261,7 @@ async function appAgentHolding(store: SqliteConfigStore, handle: string) {
         botUserId: 'UHELPDESKBOT', installedAt: 1, installedBy: 'U_OWNER',
       },
     },
-  }, created.revision, 'system');
+  }, created.revision);
 }
 
 test("an Agent that shared its handle with an app Agent before Chickpea kept handles unique still saves other edits from Admin", async () => {
@@ -2275,7 +2275,7 @@ test("an Agent that shared its handle with an app Agent before Chickpea kept han
     });
     const support = await fixture.store.updateAgent(created.id, {
       slackPresence: { ...created.slackPresence!, requestedHandle: 'support', normalizedHandle: 'support' },
-    }, created.revision, 'system');
+    }, created.revision);
     await enroll(fixture.store, support.id);
     // Admin sends the handle with every save.
     const saved = await fixture.app.request(`http://localhost/admin/api/agents/${support.id}`, {
@@ -2321,7 +2321,7 @@ test("Admin refuses to create an Agent, or rename one, onto a handle another Age
     });
     assert.equal((await fixture.store.getAgent(triage.id)).slackPresence?.normalizedHandle, triage.slackPresence?.normalizedHandle);
 
-    await fixture.store.updateAgent(holder.id, { lifecycle: 'archived' }, holder.revision, 'system');
+    await fixture.store.updateAgent(holder.id, { lifecycle: 'archived' }, holder.revision);
     assert.equal((await rename('support', triage.revision)).status, 200, 'an archived Agent holds no handle');
     assert.equal((await fixture.store.getAgent(triage.id)).slackPresence?.normalizedHandle, 'support');
   } finally {
@@ -2749,7 +2749,7 @@ test('Agent PATCH preserves MCP credential policy across header casing changes',
       'still-bound-after-rename',
     );
 
-    await fixture.store.updateAgent(created.id, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await fixture.store.updateAgent(created.id, { creatorMembershipId: 'another_creator' }, undefined);
     const { enroll } = await import('./fixtures/engine-binding.ts');
     await enroll(fixture.store, created.id);
     const currentRef = boundMcpCredentialRef(created.id, stored);
@@ -2958,16 +2958,16 @@ test('an MCP secret write that loses a concurrent policy race is scrubbed', asyn
   const delayedSettings: SettingsStore = {
     getSetting: (key) => settings.getSetting(key),
     getSettings: (keys) => settings.getSettings(keys),
-    setSetting: (key, value) => settings.setSetting(key, value),
-    async applySettingsPatch(patch) {
-      if (!delayed && patch.set?.some(({ key }) => key === delayedKey)) {
+    async setSetting(key, value) {
+      if (!delayed && key === delayedKey) {
         delayed = true;
         reachedWrite?.();
         await released;
       }
-      return settings.applySettingsPatch(patch);
+      await settings.setSetting(key, value);
     },
     deleteSetting: (key) => settings.deleteSetting(key),
+    applySettingsPatch: (patch) => settings.applySettingsPatch(patch),
     mergeSettingStringSet: (key, values) => settings.mergeSettingStringSet(key, values),
   };
   const fixture = harness(
@@ -3258,7 +3258,7 @@ test('an admin pasting or rotating a key preserves the creator subscription', as
   const fixture = harness();
   try {
     const { id } = await createAgentWithPendingApiConnections(fixture.store, ['billing']);
-    await fixture.store.updateAgent(id, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await fixture.store.updateAgent(id, { creatorMembershipId: 'another_creator' }, undefined);
     for (const key of ['first', 'replacement']) {
       await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, id);
       const [connection] = (await servedAgent(fixture.app, id)).apiConnections;
@@ -3442,7 +3442,7 @@ test('an API OAuth callback in flight cannot republish into a reset credential g
       }],
       repositories: [],
     });
-    await fixture.store.updateAgent(created.id, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await fixture.store.updateAgent(created.id, { creatorMembershipId: 'another_creator' }, undefined);
     await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, created.id);
     const oldRef = boundApiCredentialRef(created.id, created.apiConnections[0]!);
     const client = await fixture.app.request(
@@ -3948,7 +3948,7 @@ test('a completed older MCP write cannot delete a newer same-incarnation credent
     blockOlderPostcheck = false;
     const renamed = await store.updateAgent(created.id, {
       name: 'MCP same ref race renamed',
-    }, created.revision, 'system');
+    }, created.revision);
     assert.equal(renamed.mcpServers[0]?.credentialRef, ref.credentialRef);
     const newerResponse = await write(renamed.revision, 'newer-secret');
     assert.equal(newerResponse.status, 200, await newerResponse.clone().text());
@@ -4038,7 +4038,7 @@ test('managed revoke response strips execution-only provider references', async 
         },
       },
       secretRefId: 'secret_managed_revoke', lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
 
     const response = await fixture.app.request(
       `http://localhost/admin/api/connections/${account.id}/revoke`,
@@ -4077,9 +4077,9 @@ test('workspace connection inventory omits revoked accounts and returns a reconn
       secretRefId: `secret_${id}`,
       lifecycle,
     });
-    const visible = await fixture.store.putConnectionAccount(account('connection_visible', 'ready'), 0, 'system');
-    await fixture.store.putConnectionAccount(account('connection_unbound', 'ready'), 0, 'system');
-    await fixture.store.putConnectionAccount(account('connection_revoked', 'revoked'), 0, 'system');
+    const visible = await fixture.store.putConnectionAccount(account('connection_visible', 'ready'), 0);
+    await fixture.store.putConnectionAccount(account('connection_unbound', 'ready'), 0);
+    await fixture.store.putConnectionAccount(account('connection_revoked', 'revoked'), 0);
     await fixture.store.createAgent({
       id: 'agent_inventory_bound', name: 'Inventory bound', instructions: 'Use the account.',
       enabled: true, creatorMembershipId: 'membership_test_owner',
@@ -4090,7 +4090,7 @@ test('workspace connection inventory omits revoked accounts and returns a reconn
       agentId: 'agent_inventory_bound', connectionAccountId: visible.id,
       providerId: visible.providerId, allowedCapabilities: [], resourceConstraints: {},
       enabled: true,
-    }, 'system');
+    });
 
     const response = await fixture.app.request(
       'http://localhost/admin/api/connections?workspaceId=T_TEST',
@@ -4156,7 +4156,7 @@ test('corrupt managed credentials do not block native connection inventory or ex
         allowedCapabilities: [],
         enabled: true,
       },
-    }, 'system');
+    });
 
     const listed = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/connections?workspaceId=T_TEST',
@@ -4228,7 +4228,7 @@ test('Agent-scoped connection routes do not disclose or mutate another Agent acc
         providerId: 'google', allowedCapabilities: ['analytics.reports.read'],
         resourceConstraints: {}, enabled: true,
       },
-    }, 'system');
+    });
 
     const listed = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_sibling/connections?workspaceId=T_TEST',
@@ -4338,7 +4338,7 @@ test('managed Google setup reports an unconfigured provider without reserving an
       },
       secretRefId: 'secret_unconfigured_composio',
       lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     const revoke = await fixture.app.request(
       `http://localhost/admin/api/connections/${account.id}/revoke`,
       { method: 'POST', headers: auth(), body: '{}' },
@@ -4357,7 +4357,7 @@ test('managed Google setup reports an unconfigured provider without reserving an
     await fixture.store.putAgentConnectionBinding({
       agentId: 'agent_support', connectionAccountId: account.id, providerId: 'google',
       allowedCapabilities: ['gmail.messages.search'], enabled: true,
-    }, 'system');
+    });
     const disconnect = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${account.id}`,
       { method: 'DELETE', headers: auth() },
@@ -4417,11 +4417,11 @@ test('Admin\'s Disconnect keeps a connection Composio failed to delete cut off a
         },
         secretRefId: `secret_gmail_${n}`,
         lifecycle: 'ready',
-      }, 0, 'system');
+      }, 0);
       await fixture.store.putAgentConnectionBinding({
         agentId: 'agent_support', connectionAccountId: account.id, providerId: 'google',
         allowedCapabilities: ['gmail.messages.search'], enabled: true,
-      }, 'system');
+      });
       return account;
     };
     const disconnect = {
@@ -4664,7 +4664,7 @@ test('reconnecting a ready Notion account from Admin keeps the connection and re
         agentId: 'agent_support', connectionAccountId: 'connection_notion_ready', providerId: 'notion',
         allowedCapabilities: ['notion.content.search'], enabled: true,
       },
-    }, 'system');
+    });
 
     const started = await fixture.app.request(
       'https://chickpea.example/admin/api/agents/agent_support/connections/managed/start',
@@ -4747,7 +4747,7 @@ test('Admin refuses a personal Notion sign-in on the person behind a team connec
         agentId: 'agent_support', connectionAccountId: 'connection_notion_team', providerId: 'notion',
         allowedCapabilities: ['notion.content.search'], enabled: true,
       },
-    }, 'system');
+    });
     const before = await fixture.store.listConnectionAccounts('T_TEST');
 
     const started = await fixture.app.request(
@@ -4819,7 +4819,7 @@ test('Admin stops a personal Notion sign-in by the team connection\'s creator un
         agentId: 'agent_support', connectionAccountId: 'connection_notion_team', providerId: 'notion',
         allowedCapabilities: ['notion.content.search'], enabled: true,
       },
-    }, 'system');
+    });
     const start = (body: Record<string, unknown>) => fixture.app.request(
       'https://chickpea.example/admin/api/agents/agent_support/connections/managed/start',
       {
@@ -4870,7 +4870,7 @@ test('revoked Agent-owned accounts are omitted from the Agent connection list', 
         agentId: 'agent_support', connectionAccountId: 'connection_revoked',
         providerId: 'google', allowedCapabilities: ['gmail.profile.read'], enabled: true,
       },
-    }, 'system');
+    });
     const response = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/connections?workspaceId=T_TEST',
       { headers: auth() },
@@ -4953,7 +4953,7 @@ test('managed resource routes return local handles and reject stale selections',
       },
       secretRefId: 'secret_resources',
       lifecycle: 'pending',
-    }, 0, 'system');
+    }, 0);
     await fixture.store.putAgentConnectionBinding({
       agentId: 'agent_support',
       connectionAccountId: account.id,
@@ -4961,7 +4961,7 @@ test('managed resource routes return local handles and reject stale selections',
       allowedCapabilities: ['analytics_fixture.reports.read'],
       resourceConstraints: {},
       enabled: true,
-    }, 'system');
+    });
 
     const discovery = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${account.id}/managed/resources?workspaceId=T_TEST&resourceKey=propertyIds`,
@@ -5086,7 +5086,7 @@ test('an Agent chooses which tools of a managed connection it uses, within the a
       },
       secretRefId: 'secret_tools_personal',
       lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     await ownerFixture.store.putAgentConnectionBinding({
       agentId: 'agent_support',
       connectionAccountId: personal.id,
@@ -5094,7 +5094,7 @@ test('an Agent chooses which tools of a managed connection it uses, within the a
       allowedCapabilities: ceiling,
       resourceConstraints: {},
       enabled: true,
-    }, 'system');
+    });
     const account = await ownerFixture.store.putConnectionAccount({
       id: 'connection_tools',
       workspaceId: 'T_TEST',
@@ -5109,7 +5109,7 @@ test('an Agent chooses which tools of a managed connection it uses, within the a
       },
       secretRefId: 'secret_tools',
       lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     await ownerFixture.store.putAgentConnectionBinding({
       agentId: 'agent_support',
       connectionAccountId: account.id,
@@ -5117,7 +5117,7 @@ test('an Agent chooses which tools of a managed connection it uses, within the a
       allowedCapabilities: ceiling,
       resourceConstraints: {},
       enabled: true,
-    }, 'system');
+    });
     const save = (
       body: { expectedRevision: number; allowedCapabilities: string[] },
       app = ownerFixture.app,
@@ -5190,7 +5190,6 @@ test('an Agent chooses which tools of a managed connection it uses, within the a
     const needsAttention = await ownerFixture.store.putConnectionAccount(
       { ...(await stored()).account, lifecycle: 'needs_attention' },
       (await stored()).account.revision,
-      'system',
     );
     const notReady = await save({ expectedRevision: needsAttention.revision, allowedCapabilities: ['tools_fixture.list'] });
     assert.equal(notReady.status, 409, await notReady.clone().text());
@@ -5264,7 +5263,7 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
         },
         secretRefId: `secret_${input.id}`,
         lifecycle: 'ready',
-      }, 0, 'system');
+      }, 0);
       await fixture.store.putAgentConnectionBinding({
         agentId: 'agent_support',
         connectionAccountId: account.id,
@@ -5272,7 +5271,7 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
         allowedCapabilities: input.ceiling,
         resourceConstraints: {},
         enabled: true,
-      }, 'system');
+      });
       return account;
     };
     const writer = await connect({
@@ -5390,7 +5389,7 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
           if (moveAfterRead) {
             moveAfterRead = false;
             const current = accounts.find(({ id }) => id === writer.id)!;
-            await target.putConnectionAccount(current, current.revision, 'system');
+            await target.putConnectionAccount(current, current.revision);
           }
           return accounts;
         };
@@ -5462,7 +5461,7 @@ test('an owner reconciles malformed managed authorization state before retrying'
       },
       secretRefId: 'secret_imported_upgrade',
       lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     const key = await managedAuthorizationSettingKey('membership_test_owner');
     const malformed = JSON.stringify({
       version: 2,
@@ -5983,13 +5982,13 @@ test('cancelling a ready account reconnect requires attention and pauses depende
     await fixture.store.putConnectionAccount({
       ...createdAccount, lifecycle: 'ready',
       identity: { workspaceName: 'Acme Linear', accountName: 'Owner' },
-    }, createdAccount.revision, 'system');
+    }, createdAccount.revision);
     await fixture.store.putAgentScheduleReference({
       scheduleId: 'schedule_linear_digest', agentId: 'agent_support', workspaceId: 'T_TEST',
       channelId: 'C_SUPPORT', createdByMembershipId: 'membership_test_owner',
       runsAsMembershipId: 'membership_test_owner', authorityReceiptId: 'schedule_authority_owner',
       requiredConnectionAccountIds: [accountId], state: 'active',
-    }, undefined, 'system');
+    });
 
     const started = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/mcp/start`,
@@ -6196,7 +6195,7 @@ test('Agent-owned API OAuth accounts return to the initiating Agent and become r
     assert.equal(created.status, 201, await created.clone().text());
     accountId = ((await created.json()) as Record<string, any>).account.id;
 
-    await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined);
     await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, 'agent_support');
     const client = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/api/client`,
@@ -6604,7 +6603,7 @@ test('a current Agent editor can finish a legacy MCP OAuth callback', async () =
         lifecycleStatus: 'pending', statusText: 'Not connected', discoveredTools: [],
         allowedTools: [],
       }],
-    }, agent.revision, 'system');
+    }, agent.revision);
 
     const started = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/mcp/oauth/legacy-mcp/start',
@@ -6691,7 +6690,7 @@ test('a former Agent editor cannot finish a legacy API OAuth callback', async ()
         oauthScopes: ['https://www.googleapis.com/auth/gmail.readonly'],
         oauthAppType: 'external', lifecycleStatus: 'pending', statusText: 'Not connected',
       }],
-    }, agent.revision, 'system');
+    }, agent.revision);
     const started = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/api-connections/oauth/google-workspace/start',
       { method: 'POST', headers: auth(), body: '{}' },
@@ -6702,7 +6701,7 @@ test('a former Agent editor cannot finish a legacy API OAuth callback', async ()
     await fixture.store.updateAgent('agent_support', {
       creatorMembershipId: 'membership_other',
       editPolicy: 'creator_and_admins',
-    }, afterStart.revision, 'system');
+    }, afterStart.revision);
     liveRole = 'member';
 
     const callback = await fixture.app.request(
@@ -6836,7 +6835,7 @@ test('Channel use does not expose a non-editor Agent in Admin', async () => {
       workspaceId: 'T_TEST', channelId: 'C_SUPPORT', agentId: 'agent_readonly',
       status: 'active', createdByMembershipId: owner.membership.id,
       channelLabel: 'support', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
     const principal: AuthPrincipal = {
       userId: member.resolution.user.id,
       membershipId: member.resolution.membership.id,
@@ -6902,13 +6901,13 @@ test('Agent detail projects the live categorical DM audience without a roster', 
     };
 
     assert.equal(await audience(), 'creator_only', 'an Agent stored without the setting');
-    await fixture.store.updateAgent(selected.id, { unplacedDmAccess: 'creator_and_admins' }, selected.revision, 'system');
+    await fixture.store.updateAgent(selected.id, { unplacedDmAccess: 'creator_and_admins' }, selected.revision);
     assert.equal(await audience(), 'creator_and_admins');
     await fixture.store.putAgentChannelGrant({
       workspaceId: 'T_TEST', channelId: 'C_SUPPORT', agentId: selected.id,
       status: 'active', createdByMembershipId: 'membership_test_owner',
       channelLabel: 'support', channelIsPrivate: false,
-    }, undefined, 'system');
+    });
     transport.channel = {
       id: 'C_SUPPORT', name: 'support', private: false, member: true, archived: false,
     };
@@ -6934,7 +6933,7 @@ test("the Channel list carries each grant's stored privacy, for a Channel Slack'
     await fixture.store.putAgentChannelGrant({
       workspaceId: 'T_TEST', channelId: 'G_LAB', agentId: agent.id, status: 'pending',
       createdByMembershipId: 'membership_test_owner', channelLabel: 'lab', channelIsPrivate: true,
-    }, undefined, 'system');
+    });
     const body = await (await fixture.app.request('http://localhost/admin/api/channels', { headers: auth() })).json() as Record<string, any>;
     const lab = body.channels.find(({ channelId }: { channelId: string }) => channelId === 'G_LAB');
     assert.deepEqual(lab.grants.map(({ channelIsPrivate }: { channelIsPrivate: unknown }) => channelIsPrivate), [true]);
@@ -6992,7 +6991,7 @@ test('channel inventory refreshes renamed labels only within the discovered work
         await fixture.store.putAgentChannelGrant({
           workspaceId, channelId: 'C_SUPPORT', agentId: agent.id,
           status: 'active', createdByMembershipId: 'membership_test_owner', channelLabel: label,
-        }, undefined, 'system');
+        });
         if (configured) await fixture.store.putChannel({
           workspaceId, channelId: 'C_SUPPORT', label, lifecycle: 'active',
         });
@@ -7185,7 +7184,7 @@ test('workspace Members cannot read private Agent Channel metadata they do not s
       createdByMembershipId: member.membershipId,
       channelLabel: 'stored-leadership-secrets-canary',
       channelIsPrivate: true,
-    }, undefined, 'system');
+    });
 
     for (const path of ['/admin/api/agents', `/admin/api/agents/${agent.id}`]) {
       const response = await fixture.app.request(`http://localhost${path}`, { headers: auth() });
@@ -7494,7 +7493,7 @@ test('workspace Members cannot use legacy connector authority from a creator-onl
     await store.updateAgent(
       agentId,
       { editPolicy: 'all_workspace_members' },
-      agentBefore.revision, 'system',
+      agentBefore.revision,
     );
     for (const request of requests) {
       const body = request.body !== undefined && 'expectedRevision' in request.body
@@ -7679,7 +7678,7 @@ test('workspace Members can manage personal Agent connections but not Team conne
       },
       secretRefId: 'secret_legacy_member_team',
       lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     const legacyTeamRevoke = await fixture.app.request(
       `http://localhost/admin/api/connections/${legacyTeam.id}/revoke`,
       { method: 'POST', headers: auth(), body: '{}' },
@@ -8219,7 +8218,7 @@ test("Admin's restore is refused, asking Slack nothing, while another Agent in S
     });
     const parked = await fixture.store.updateAgent(draft.id, {
       lifecycle: 'archived', slackPresence: { ...draft.slackPresence!, requestedHandle: 'support', normalizedHandle: 'support' },
-    }, draft.revision, 'system');
+    }, draft.revision);
     const draftRestore = await fixture.app.request('http://localhost/admin/api/agents/agent_draft/restore', {
       method: 'POST', headers: auth(), body: JSON.stringify({ expectedRevision: parked.revision }),
     });
@@ -8241,7 +8240,7 @@ test('Admin deletes an Agent only after archive has turned its Slack handle off'
     });
     assert.equal(published.status, 201);
     const groupId = published.body.agent.slackPresence.userGroupId as string;
-    await fixture.store.deleteAgentChannelGrant('T_TEST', 'C_SUPPORT', 'agent_support', 'system');
+    await fixture.store.deleteAgentChannelGrant('T_TEST', 'C_SUPPORT', 'agent_support');
     const remove = async () => {
       const agent = await fixture.store.getAgent('agent_support');
       return fixture.app.request('http://localhost/admin/api/agents/agent_support', {
@@ -8323,10 +8322,10 @@ test('Admin deletes an archived Agent that had routines', async () => {
         channelId: 'C_SUPPORT', createdByMembershipId: 'membership_test_owner',
         runsAsMembershipId: 'membership_test_owner', authorityReceiptId: 'schedule_authority_owner',
         requiredConnectionAccountIds: [], state: 'active',
-      }, undefined, 'system');
+      });
     }
     // Deleting a routine retires its reference rather than removing it.
-    assert.equal(await fixture.store.retireAgentScheduleReference('routine_deleted_digest', 'system'), true);
+    assert.equal(await fixture.store.retireAgentScheduleReference('routine_deleted_digest'), true);
     const archived = await supportAgentRequest(fixture.app, 'POST', '/archive', {
       expectedRevision: (await fixture.store.getAgent('agent_support')).revision,
     });
@@ -8493,7 +8492,7 @@ test('Admin Retry finishes a denied archive before pending channel publication',
     const publishedBody = await published.json() as Record<string, any>;
     assert.equal(published.status, 201);
     await fixture.store.putAgentChannelGrant({ workspaceId: 'T_TEST', channelId: 'C_PENDING',
-      agentId: 'agent_support', status: 'pending', createdByMembershipId: 'membership_owner' }, undefined, 'system');
+      agentId: 'agent_support', status: 'pending', createdByMembershipId: 'membership_owner' });
     fixture.transport.disableUserGroup = async () => { throw new SlackTransportError('usergroups.disable', 'permission_denied'); };
     const denied = await fixture.app.request('http://localhost/admin/api/agents/agent_support/archive', {
       method: 'POST', headers: auth(), body: JSON.stringify({ expectedRevision: publishedBody.agent.revision }),
@@ -8556,7 +8555,7 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
       workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct',
       defaultAgentId: 'agent_support',
     });
-    await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined);
     const { enroll } = await import('./fixtures/engine-binding.ts');
     await enroll(fixture.store, 'agent_support');
     const created = await fixture.app.request(
@@ -8671,7 +8670,7 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
     await fixture.store.putConnectionAccount({
       ...disallowed,
       policy: { ...disallowed.policy, toolPolicies: { search_issues: { effect: 'read', argumentConstraints: { team: ['support'] } } } } as never,
-    }, disallowed.revision, 'system');
+    }, disallowed.revision);
     const reconnect = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/mcp/start`,
       { method: 'POST', headers: auth(), body: '{}' },
@@ -8689,7 +8688,7 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
     await fixture.store.putConnectionAccount({
       ...unmarked,
       policy: { ...unmarked.policy, allowedTools: ['create_issue'], toolPolicies: { search_issues: { effect: 'read' }, create_issue: { effect: 'write' } } } as never,
-    }, unmarked.revision, 'system');
+    }, unmarked.revision);
     assert.deepEqual(await marksAfterSaving(['search_issues', 'create_issue']), { create_issue: { effect: 'write' } });
 
 
@@ -8780,7 +8779,7 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
         'a stale revision writes no secret');
       assert.equal((await storedAccount(fixture, pending.id)).lifecycle, 'pending');
 
-      await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined, 'system');
+      await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined);
       await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, 'agent_support');
       // An API key is checked at the connection's first prefix; an MCP key lists the server's tools.
       const keyed = await withConnectionNetwork(() => Response.json({ invoices: [] }), async () =>
@@ -9010,7 +9009,7 @@ async function scheduleNeeding(fixture: ReturnType<typeof harness>, accountId: s
     destinationKind: 'channel', destinationBindingDigest: null,
     createdByMembershipId: keyOwner.membershipId, runsAsMembershipId: keyOwner.membershipId,
     authorityReceiptId: 'authority_billing', requiredConnectionAccountIds: [accountId], state: 'active',
-  }, undefined, 'system');
+  });
   return async () => (await fixture.store.getAgentScheduleReference('schedule_billing'))?.state;
 }
 
@@ -9152,7 +9151,7 @@ test('Admin\'s replacement that loses a race to another write leaves the old key
     const raced = await withConnectionNetwork(async () => {
       // Another write lands while the new key's check is out: a rename, which changes nothing the key reaches.
       const current = await storedAccount(fixture, working.id);
-      await fixture.store.putConnectionAccount({ ...current, label: 'Billing (renamed)' }, current.revision, 'system');
+      await fixture.store.putConnectionAccount({ ...current, label: 'Billing (renamed)' }, current.revision);
       return Response.json({ invoices: [] });
     }, async () => putAccountKey(fixture.app, working.id, working.revision, 'sk-new'));
     assert.equal(raced.status, 409, await raced.clone().text());
@@ -9700,7 +9699,7 @@ test('Admin\'s replacement of a catalog MCP key refreshes the account name the n
     const working = await createKeyAccount(fixture, {
       ...keyedMcpPolicy, url: 'https://mcp.linear.app/mcp', presetId: 'linear', discoveredTools: [{ name: 'search' }],
     } as ConnectionAccountPolicy, { credential: 'sk-old' });
-    await fixture.store.putConnectionAccount({ ...working, identity: { accountName: 'Old Owner' } }, working.revision, 'system');
+    await fixture.store.putConnectionAccount({ ...working, identity: { accountName: 'Old Owner' } }, working.revision);
     const current = await storedAccount(fixture, working.id);
     const replaced = await putAccountKey(fixture.app, working.id, current.revision, 'sk-new');
     assert.equal(replaced.status, 200, await replaced.clone().text());
@@ -9865,7 +9864,7 @@ test('BugSnag requires authenticated discovery and explicit tool access without 
     }));
     const stored = (await fixture.store.listConnectionAccounts('T_TEST')).find(({ id }) => id === account.id)!;
     const ready = await fixture.store.putConnectionAccount({ ...stored, lifecycle: 'ready',
-      policy: { ...account.policy, discoveredTools } }, account.revision, 'system');
+      policy: { ...account.policy, discoveredTools } }, account.revision);
     const inventory = await (await request(`${path}?workspaceId=T_TEST`, 'GET')).json() as Record<string, any>;
     assert.equal(inventory.attached[0].mcpToolAccess, undefined);
     assert.equal((await request(toolsPath, 'PUT', { expectedRevision: ready.revision, allowedTools: ['forged'] })).status, 400);
@@ -9949,7 +9948,7 @@ test('Meta Ads installation config and account review reject forged grants', asy
       ...reportingPending,
       lifecycle: 'ready',
       policy: { ...reportingPending.policy, discoveredTools: discovered },
-    }, reportingPending.revision, 'system');
+    }, reportingPending.revision);
     const toolsPath = `/admin/api/agents/agent_support/connections/${id}/mcp/tools`;
     const reportingInventory = await request('/admin/api/agents/agent_support/connections?workspaceId=T_TEST', 'GET');
     assert.equal(reportingInventory.status, 200, await reportingInventory.clone().text());
@@ -9979,7 +9978,7 @@ test('Meta Ads installation config and account review reject forged grants', asy
     if (pending.policy.kind !== 'mcp') throw new Error('expected MCP');
     assert.equal(pending.policy.oauthScope, META_ADS_OAUTH_MANAGEMENT_SCOPE);
     assert.deepEqual(pending.policy.allowedTools, reportingSavedAccount.policy.allowedTools);
-    const ready = await fixture.store.putConnectionAccount({ ...pending, lifecycle: 'ready', policy: { ...pending.policy, discoveredTools: discovered } }, pending.revision, 'system');
+    const ready = await fixture.store.putConnectionAccount({ ...pending, lifecycle: 'ready', policy: { ...pending.policy, discoveredTools: discovered } }, pending.revision);
     assert.equal((await request(toolsPath, 'PUT', { expectedRevision: ready.revision, allowedTools: ['ads_get_ad_entities'] })).status, 400);
     const saved = await request(toolsPath, 'PUT', { expectedRevision: ready.revision, allowedTools: ['ads_get_ad_entities'], approvedAccountIds: ['123'], toolPolicies: { ads_get_ad_entities: { effect: 'read', argumentConstraints: { account_id: ['999'] } } } });
     assert.equal(saved.status, 200, await saved.clone().text());
@@ -9999,14 +9998,14 @@ test('Meta Ads installation config and account review reject forged grants', asy
     if (downgradedPending.policy.kind !== 'mcp') throw new Error('expected MCP');
     assert.deepEqual(downgradedPending.policy.allowedTools, ['ads_get_ad_entities', 'ads_get_opportunity_score']);
     assert.equal(downgradedPending.policy.toolPolicies?.ads_create_campaign, undefined);
-    await fixture.store.putConnectionAccount({ ...downgradedPending, lifecycle: 'ready' }, downgradedPending.revision, 'system');
+    await fixture.store.putConnectionAccount({ ...downgradedPending, lifecycle: 'ready' }, downgradedPending.revision);
     assert.deepEqual((await fixture.store.getAgentConnectionBindingForAccount(id))!.allowedCapabilities, []);
     await fixture.store.putAgentScheduleReference({
       scheduleId: 'schedule_meta_report', agentId: 'agent_support', workspaceId: 'T_TEST',
       channelId: 'C_SUPPORT', createdByMembershipId: 'membership_test_owner',
       runsAsMembershipId: 'membership_test_owner', authorityReceiptId: 'schedule_authority_owner',
       requiredConnectionAccountIds: [id], state: 'active',
-    }, undefined, 'system');
+    });
     assert.equal((await request(configPath, 'PUT', { clientId: '123456' })).status, 200);
     assert.equal((await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === id)!.lifecycle, 'ready');
     assert.equal((await fixture.store.listAgentScheduleReferences('agent_support'))[0]?.state, 'active');
@@ -10064,7 +10063,7 @@ test("Admin's Refresh tools lists Meta again with its sign-in and keeps the gran
     if (pending.policy.kind !== 'mcp') throw new Error('expected MCP');
     const ready = await fixture.store.putConnectionAccount({
       ...pending, lifecycle: 'ready', policy: { ...pending.policy, discoveredTools, ...granted },
-    }, pending.revision, 'system');
+    }, pending.revision);
     const client = await getConfiguredMcpOAuthClient(META_ADS_MCP_SERVER_URL, fixture.settings);
     await fixture.settings.setSetting(mcpOAuthSettingKeys(connectionAccountOAuthRef(id))[2], JSON.stringify({
       serverUrl: META_ADS_MCP_SERVER_URL, authorizationServerUrl: 'https://auth.example.com',
@@ -10114,7 +10113,7 @@ test("Admin's Refresh tools lists Meta again with its sign-in and keeps the gran
     });
     const customId = ((await custom.json()) as Record<string, any>).account.id as string;
     const pendingCustom = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === customId)!;
-    const customAccount = await fixture.store.putConnectionAccount({ ...pendingCustom, lifecycle: 'ready' }, pendingCustom.revision, 'system');
+    const customAccount = await fixture.store.putConnectionAccount({ ...pendingCustom, lifecycle: 'ready' }, pendingCustom.revision);
     const refused = await request(`/admin/api/agents/agent_support/connections/${customId}/mcp/refresh`, 'POST', {
       expectedRevision: customAccount.revision,
     });
@@ -10164,10 +10163,10 @@ test("Admin's Refresh tools on BugSnag drops a granted tool whose inputs changed
         allowedTools: ['bugsnag_list_errors', 'bugsnag_get_error'],
         toolPolicies: { bugsnag_list_errors: { effect: 'read' }, bugsnag_get_error: { effect: 'read' } },
       },
-    } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
+    } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
     await fixture.store.putAgentConnectionBinding({
       agentId: 'agent_support', connectionAccountId: account.id, providerId: 'bugsnag', allowedCapabilities: [], enabled: true,
-    }, 'system');
+    });
     await fixture.settings.setSetting(mcpOAuthSettingKeys(connectionAccountOAuthRef(account.id))[2], JSON.stringify({
       serverUrl: BUGSNAG_MCP_SERVER_URL, authorizationServerUrl: 'https://auth.example.com',
       metadata: { issuer: 'https://auth.example.com', authorization_endpoint: 'https://auth.example.com/authorize',
@@ -10223,7 +10222,7 @@ test("Admin offers Meta's helpers after a fresh discovery shows Meta's added opt
     if (pending.policy.kind !== 'mcp') throw new Error('expected MCP');
     const ready = await fixture.store.putConnectionAccount({
       ...pending, lifecycle: 'ready', policy: { ...pending.policy, discoveredTools },
-    }, pending.revision, 'system');
+    }, pending.revision);
     const inventory = await request('/admin/api/agents/agent_support/connections?workspaceId=T_TEST', 'GET');
     assert.equal(inventory.status, 200, await inventory.clone().text());
     assert.deepEqual((await inventory.json() as Record<string, any>).attached[0].mcpToolAccess, [
@@ -10279,7 +10278,7 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
         ...pending.policy, discoveredTools, allowedTools: [activityLog],
         toolPolicies: { [activityLog]: { effect: 'read', argumentConstraints: { ad_account_id: ['123'] } } },
       },
-    }, pending.revision, 'system');
+    }, pending.revision);
     const inventory = await request('/admin/api/agents/agent_support/connections?workspaceId=T_TEST', 'GET');
     assert.equal(inventory.status, 200, await inventory.clone().text());
     assert.deepEqual((await inventory.json() as Record<string, any>).attached[0].mcpToolAccess, [
@@ -10339,24 +10338,24 @@ test('Meta App ID rotation does not pause a schedule after a concurrent reconnec
     const id = ((await created.json()) as Record<string, any>).account.id as string;
     const pending = (await fixture.store.listConnectionAccounts('T_TEST'))
       .find((account) => account.id === id)!;
-    await fixture.store.putConnectionAccount({ ...pending, lifecycle: 'ready' }, pending.revision, 'system');
+    await fixture.store.putConnectionAccount({ ...pending, lifecycle: 'ready' }, pending.revision);
     await fixture.store.putAgentScheduleReference({
       scheduleId: 'schedule_meta_reconnected', agentId: 'agent_support', workspaceId: 'T_TEST',
       channelId: 'C_SUPPORT', createdByMembershipId: 'membership_test_owner',
       runsAsMembershipId: 'membership_test_owner', authorityReceiptId: 'schedule_authority_owner',
       requiredConnectionAccountIds: [id], state: 'active',
-    }, undefined, 'system');
+    });
 
     const originalPut = fixture.store.putConnectionAccount.bind(fixture.store);
     let reconnectWon = false;
-    fixture.store.putConnectionAccount = async (account, expectedRevision, editor) => {
+    fixture.store.putConnectionAccount = async (account, expectedRevision) => {
       if (!reconnectWon && account.id === id && account.lifecycle === 'needs_attention') {
         reconnectWon = true;
         const current = (await fixture.store.listConnectionAccounts('T_TEST'))
           .find((candidate) => candidate.id === id)!;
-        await originalPut({ ...current, label: 'Reconnected Meta Ads', lifecycle: 'ready' }, current.revision, 'system');
+        await originalPut({ ...current, label: 'Reconnected Meta Ads', lifecycle: 'ready' }, current.revision);
       }
-      return originalPut(account, expectedRevision, editor);
+      return originalPut(account, expectedRevision);
     };
 
     const changed = await request(configPath, 'PUT', { clientId: '789012' });
@@ -10713,7 +10712,7 @@ test('an Agent\'s Notion row never sends its chosen page ids, or a title outside
         allowedCapabilities: ['notion.content.search'], enabled: true,
         resourceConstraints: { notionPages: [plan] },
       },
-    }, 'system');
+    });
 
     for (const path of ['/admin/api/agents/agent_support/connections', '/admin/api/connections']) {
       const listed = await fixture.app.request(`http://localhost${path}?workspaceId=T_TEST`, { headers: auth() });

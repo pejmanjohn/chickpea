@@ -1218,7 +1218,7 @@ function writeChannels(config: ConfigStoreLogic): void {
     createdByMembershipId: OWNER,
     channelLabel: 'scenario-research-desk',
     channelIsPrivate: false,
-  }, undefined, 'system');
+  });
   config.putAgentChannelGrant({
     workspaceId: WORKSPACE,
     channelId: CHANNEL_PRIVATE,
@@ -1226,7 +1226,7 @@ function writeChannels(config: ConfigStoreLogic): void {
     status: 'pending',
     createdByMembershipId: MEMBER,
     channelIsPrivate: true,
-  }, undefined, 'system');
+  });
   config.putAgentChannelGrant({
     workspaceId: WORKSPACE,
     channelId: CHANNEL_RESEARCH,
@@ -1235,7 +1235,7 @@ function writeChannels(config: ConfigStoreLogic): void {
     createdByMembershipId: OWNER,
     channelLabel: 'scenario-research-desk',
     channelIsPrivate: false,
-  }, undefined, 'system');
+  });
   must(config.refreshChannelLabel(WORKSPACE, CHANNEL_RESEARCH, 'scenario-research-hub'), 'refresh channel label');
 }
 
@@ -1279,10 +1279,9 @@ function writeThreads(config: ConfigStoreLogic): void {
 }
 
 function writeConnections(config: ConfigStoreLogic): void {
-  for (const connection of CONNECTIONS) config.createAgentOwnedConnection(connection, 'system');
+  for (const connection of CONNECTIONS) config.createAgentOwnedConnection(connection);
   const notes = config.createAgentOwnedConnection(
     notesConnection(ACCOUNT_NOTES, RESEARCHER, OWNER, ['notion.content.search', 'notion.pages.create']),
-    'system',
   ).account;
   // v0.1.37 has no sign-in groups: its fixture records the database without the concierge's account.
   if ('applySignInGroup' in config) {
@@ -1295,15 +1294,15 @@ function writeConnections(config: ConfigStoreLogic): void {
         ACCOUNT_NOTES_SHARED, CONCIERGE, MEMBER, ['notion.content.search'], '2c3d4e5f-6071-4829-b0c1-d2e3f4a5b6c7',
         [NOTES_HANDBOOK],
       ),
-    }, 'system');
+    });
   }
   const weather = CONNECTIONS[0]!;
   config.putConnectionAccount({
     ...weather.account,
     label: 'Weather (team, renamed)',
     identity: { workspaceName: 'Example Workspace', accountName: 'weather-team' },
-  }, 1, 'system');
-  config.putAgentConnectionBinding({ ...weather.binding, allowedCapabilities: ['GET', 'HEAD'] }, 'system');
+  }, 1);
+  config.putAgentConnectionBinding({ ...weather.binding, allowedCapabilities: ['GET', 'HEAD'] });
 
   const researcher = config.getAgent(RESEARCHER);
   const weatherApi = researcher.apiConnections.find(({ id }) => id === 'api_scenario_weather')!;
@@ -1311,7 +1310,7 @@ function writeConnections(config: ConfigStoreLogic): void {
     agentId: RESEARCHER,
     connectionId: weatherApi.id,
     credentialRef: weatherApi.credentialRef!,
-  }, { kind: 'creator', membershipId: researcher.creatorMembershipId! }), 'mark API credential ready');
+  }), 'mark API credential ready');
   const docs = config.getAgent(RESEARCHER).mcpServers.find(({ id }) => id === 'mcp_scenario_docs')!;
   must(config.markOAuthReauthorizationRequired({
     lane: 'mcp',
@@ -1323,9 +1322,9 @@ function writeConnections(config: ConfigStoreLogic): void {
 }
 
 function writeSchedules(config: ConfigStoreLogic): void {
-  for (const schedule of SCHEDULES) config.putAgentScheduleReference(schedule, 0, 'system');
-  config.putAgentScheduleReference({ ...SCHEDULES[0]!, boundRoutineVersion: 3 }, 1, 'system');
-  must(config.retireAgentScheduleReference('schedule_scenario_legacy', 'system'), 'retire schedule');
+  for (const schedule of SCHEDULES) config.putAgentScheduleReference(schedule, 0);
+  config.putAgentScheduleReference({ ...SCHEDULES[0]!, boundRoutineVersion: 3 }, 1);
+  must(config.retireAgentScheduleReference('schedule_scenario_legacy'), 'retire schedule');
 }
 
 function writeAgentChanges(config: ConfigStoreLogic): void {
@@ -1336,16 +1335,16 @@ function writeAgentChanges(config: ConfigStoreLogic): void {
       ...concierge.slackPresence!,
       avatar: { kind: 'uploaded', revision: 2, url: 'https://assets.example.com/avatars/concierge-2.png' },
     },
-  }, concierge.revision, 'system');
-  config.putAgentModelRole({ agentId: RESEARCHER, role: 'coding', modelId: 'openai/gpt-5.5-codex' }, undefined, 'system');
-  config.putAgentModelRole({ agentId: CONCIERGE, role: 'image' }, undefined, 'system');
+  }, concierge.revision);
+  config.putAgentModelRole({ agentId: RESEARCHER, role: 'coding', modelId: 'openai/gpt-5.5-codex' });
+  config.putAgentModelRole({ agentId: CONCIERGE, role: 'image' });
   config.setWorkspaceDefaultAgent(WORKSPACE, RESEARCHER);
 
   const archivist = config.getAgent(ARCHIVIST);
   config.archiveAgent(ARCHIVIST, {
     expectedRevision: archivist.revision,
     expectedCredentialIncarnation: archivist.credentialIncarnation!,
-  }, 'system');
+  });
   const temporary = config.getAgent(TEMPORARY);
   must(config.deleteAgentWithMemory(
     TEMPORARY,
@@ -1428,7 +1427,7 @@ function writeRecipeAgent(config: ConfigStoreLogic): void {
         requiredConnectionAccountIds: [],
       }],
     },
-  }, agentRevision, 'system').outcome === 'written', 'record a start');
+  }, agentRevision).outcome === 'written', 'record a start');
 }
 
 export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): void {

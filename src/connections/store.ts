@@ -1,4 +1,3 @@
-import type { AgentEditor } from '../config/store.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { sha256Hex } from '../security/digest.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
@@ -309,17 +308,16 @@ export async function deleteRevokedConnectionOAuthSettings(
   account: ConnectionAccount,
   env: PlatformEnv | undefined,
   settings: SettingsStore,
-  agentEdit: import('../config/settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   if (account.policy.kind === 'mcp' && account.policy.authMode === 'oauth') {
     const oauthRef = connectionAccountOAuthRef(account.id);
     await stageMcpSecretCleanup(oauthRef.agentId, mcpOAuthSettingKeys(oauthRef), settings);
-    await deleteMcpOAuthSettings(oauthRef, settings, agentEdit);
+    await deleteMcpOAuthSettings(oauthRef, settings);
     await finishMcpSecretCleanup(oauthRef.agentId, settings);
   } else if (account.policy.kind === 'api' && account.policy.authMode === 'oauth') {
     const oauthRef = connectionAccountOAuthRef(account.id);
     await stageConnectorSettingCleanup(oauthRef.agentId, apiOAuthSettingKeys(oauthRef), env, settings);
-    await deleteApiOAuthSettings(oauthRef, settings, agentEdit);
+    await deleteApiOAuthSettings(oauthRef, settings);
     await finishConnectorSecretCleanup(oauthRef.agentId, env, settings);
   }
 }
@@ -360,14 +358,13 @@ export class ConnectionAccountService {
     if (account.policy.kind !== input.policy.kind || account.lifecycle === 'revoked') {
       throw new Error('Only a connected native account can change its policy');
     }
-    const agentEdit = { agentId: input.agentId, editor: { kind: 'member' as const, membershipId: input.principal.membershipId } };
     // A kept key that changes slot family moves first, and back if the account write fails (R2, R3).
     const movesKey = !input.resetCredential && v2Policy(account.policy) !== v2Policy(input.policy);
     const keyMove = movesKey ? await import('../config/connection-key-move.ts') : undefined;
-    await keyMove?.moveConnectionAccountKey(account.secretRefId, account.policy, input.policy, this.dependencies.settings, agentEdit);
+    await keyMove?.moveConnectionAccountKey(account.secretRefId, account.policy, input.policy, this.dependencies.settings);
     if (input.resetCredential) {
-      await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings, agentEdit);
-      await deleteRevokedConnectionOAuthSettings(account, undefined, this.dependencies.settings, agentEdit);
+      await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
+      await deleteRevokedConnectionOAuthSettings(account, undefined, this.dependencies.settings);
     }
     const { identity: _identity, ...withoutIdentity } = account;
     const promote = input.promote === true && !input.resetCredential;
@@ -381,17 +378,17 @@ export class ConnectionAccountService {
         lifecycle: promote ? 'ready'
           : !input.resetCredential ? account.lifecycle
           : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
-      }, account.revision, agentEdit.editor);
+      }, account.revision);
     } catch (error) {
-      await keyMove?.moveConnectionAccountKey(account.secretRefId, input.policy, account.policy, this.dependencies.settings, agentEdit)
+      await keyMove?.moveConnectionAccountKey(account.secretRefId, input.policy, account.policy, this.dependencies.settings)
         .catch(() => undefined);
       throw error;
     }
     // Again: a key checked for the old destination may have landed meanwhile (checked-key-write.ts), and so
     // may an OAuth app's secret, which carries no attempt for the rotation to void.
     if (input.resetCredential) {
-      await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings, agentEdit);
-      await deleteRevokedConnectionOAuthSettings(updated, undefined, this.dependencies.settings, agentEdit);
+      await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
+      await deleteRevokedConnectionOAuthSettings(updated, undefined, this.dependencies.settings);
     }
     if (promote && account.lifecycle !== 'ready') {
       this.captureConnectionReady(account.lifecycle, updated, binding);
@@ -427,14 +424,14 @@ export class ConnectionAccountService {
     }
     // A key for a shape this build doesn't send is never saved.
     if (policy.kind !== 'managed' && !sendableByThisBuild(policy)) throw new ConnectionKeyShapeUnsupportedError();
-    await saveConnectionAccountSecret(account, input.credential, undefined, this.dependencies.settings, { agentId: input.agentId, editor: { kind: 'member', membershipId: input.principal.membershipId } });
+    await saveConnectionAccountSecret(account, input.credential, undefined, this.dependencies.settings);
     let ready: ConnectionAccount;
     try {
-      ready = await this.dependencies.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision, { kind: 'member', membershipId: input.principal.membershipId });
+      ready = await this.dependencies.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision);
     } catch (error) {
       // After a lost revision race the slot may already hold another writer's key.
       if (!(error instanceof ConnectionAccountRevisionConflictError)) {
-        await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings, { agentId: input.agentId, editor: { kind: 'member', membershipId: input.principal.membershipId } })
+        await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings)
           .catch((cleanupError: unknown) => {
             throw new AggregateError([error, cleanupError], 'Connection setup failed and its credential could not be removed');
           });
@@ -532,7 +529,6 @@ export class ConnectionAccountService {
           input.credential,
           undefined,
           this.dependencies.settings,
-          { agentId: input.agentId, editor: { kind: 'member', membershipId: input.principal.membershipId } },
         );
         secretSaved = true;
       }
@@ -546,7 +542,7 @@ export class ConnectionAccountService {
           resourceConstraints,
           enabled: true,
         },
-      }, { kind: 'member', membershipId: input.principal.membershipId });
+      });
       this.captureConnectionReady(undefined, created.account, created.binding);
       logSignInRecorded(created.account);
       return created;
@@ -560,7 +556,6 @@ export class ConnectionAccountService {
             accountInput.secretRefId,
             undefined,
             this.dependencies.settings,
-            { agentId: input.agentId, editor: { kind: 'member', membershipId: input.principal.membershipId } },
           );
         } catch (cleanupError) {
           throw new AggregateError(
@@ -778,12 +773,11 @@ export class ConnectionAccountService {
     const updatedAccount = await this.dependencies.config.putConnectionAccount(
       { ...account, policy, lifecycle },
       input.expectedRevision,
-      { kind: 'member', membershipId: input.principal.membershipId },
     );
     const updatedBinding = await this.dependencies.config.putAgentConnectionBinding({
       ...binding,
       resourceConstraints: input.resourceConstraints,
-    }, { kind: 'member', membershipId: input.principal.membershipId });
+    });
     this.captureConnectionReady(account.lifecycle, updatedAccount, updatedBinding);
     if (updatedAccount.lifecycle === 'ready') {
       try {
@@ -945,7 +939,7 @@ export class ConnectionAccountService {
             enabled: true,
           },
         },
-      }, { kind: 'member', membershipId: input.principal.membershipId });
+      });
     } catch (error) {
       if (error instanceof ManagedSignInGroupConflictError ||
           error instanceof ConnectionAccountRevisionConflictError ||
@@ -1004,7 +998,7 @@ export class ConnectionAccountService {
         members: input.group.map(({ id, revision }) => ({ connectionAccountId: id, expectedRevision: revision })),
         shared: signInGroupPolicy(input.account.policy),
         join: { account: { ...account, ...(identity ? { identity } : {}) }, binding: input.binding },
-      }, { kind: 'member', membershipId: input.account.createdByMembershipId });
+      });
     } catch (error) {
       if (error instanceof ManagedSignInGroupConflictError ||
           error instanceof ConnectionAccountRevisionConflictError ||
@@ -1132,7 +1126,7 @@ export class ConnectionAccountService {
   }): Promise<ConnectionAccount> {
     const account = await this.findAccount(input.connectionAccountId);
     this.requireManage(input.principal, account);
-    return this.revokeOwnedAccount(account, input.onFailure ?? 'stay_closed', { kind: 'member', membershipId: input.principal.membershipId });
+    return this.revokeOwnedAccount(account, input.onFailure ?? 'stay_closed');
   }
 
   /**
@@ -1143,16 +1137,13 @@ export class ConnectionAccountService {
    * needs_attention, so access ends even while the provider is down.
    */
   async revokeWithSystemAuthority(connectionAccountId: string): Promise<ConnectionAccount> {
-    return this.revokeOwnedAccount(await this.findAccount(connectionAccountId), 'stay_closed', 'system');
+    return this.revokeOwnedAccount(await this.findAccount(connectionAccountId), 'stay_closed');
   }
 
   private async revokeOwnedAccount(
     account: ConnectionAccount,
     onFailure: RevokeFailureMode,
-    editor: AgentEditor,
   ): Promise<ConnectionAccount> {
-    const binding = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
-    const revocationEdit = binding ? { agentId: binding.agentId, editor } : 'system';
     if (account.lifecycle === 'revoked') {
       try {
         await markRevokedConnectionDependencies(
@@ -1164,7 +1155,7 @@ export class ConnectionAccountService {
           'The connection is disconnected, but dependent schedules changed. Retry to finish cleanup.',
         );
       }
-      await this.deleteOAuthSettings(account, revocationEdit);
+      await this.deleteOAuthSettings(account);
       return account;
     }
 
@@ -1174,7 +1165,6 @@ export class ConnectionAccountService {
     const needsAttention = await this.dependencies.config.putConnectionAccount(
       { ...account, lifecycle: 'needs_attention' },
       account.revision,
-      editor,
     );
     let revoked: ConnectionAccount | undefined;
     let remote: { provider: ManagedConnectionProvider; policy: ConnectionAccountManagedPolicy } | undefined;
@@ -1191,7 +1181,7 @@ export class ConnectionAccountService {
         const release = await this.dependencies.config.releaseSignInReference({
           connectionAccountId: account.id,
           expectedRevision: needsAttention.revision,
-        }, editor);
+        });
         if (release.kind === 'released') {
           revoked = release.account;
         } else {
@@ -1218,12 +1208,10 @@ export class ConnectionAccountService {
       account.secretRefId,
       undefined,
       this.dependencies.settings,
-      revocationEdit,
     );
     revoked ??= await this.dependencies.config.putConnectionAccount(
       { ...needsAttention, lifecycle: 'revoked' },
       needsAttention.revision,
-      editor,
     );
     try {
       await markRevokedConnectionDependencies(
@@ -1236,7 +1224,7 @@ export class ConnectionAccountService {
         'The connection is disconnected, but dependent schedules changed. Retry to finish cleanup.',
       );
     }
-    await this.deleteOAuthSettings(revoked, revocationEdit);
+    await this.deleteOAuthSettings(revoked);
     return revoked;
   }
 
@@ -1253,7 +1241,6 @@ export class ConnectionAccountService {
       await this.dependencies.config.putConnectionAccount(
         { ...needsAttention, lifecycle: account.lifecycle },
         needsAttention.revision,
-        'system',
       );
       await resumeDependentSchedules(this.dependencies.config, account.id, scheduleIndex);
     } catch {
@@ -1269,9 +1256,9 @@ export class ConnectionAccountService {
     return (typeof providers === 'function' ? await providers() : providers)?.get(adapterId);
   }
 
-  private async deleteOAuthSettings(account: ConnectionAccount, edit: import('../config/settings-store.ts').AgentSettingsEdit): Promise<void> {
+  private async deleteOAuthSettings(account: ConnectionAccount): Promise<void> {
     try {
-      await deleteRevokedConnectionOAuthSettings(account, undefined, this.dependencies.settings, edit);
+      await deleteRevokedConnectionOAuthSettings(account, undefined, this.dependencies.settings);
     } catch (cause) {
       throw new ConnectionOAuthCleanupError(cause);
     }
@@ -1330,7 +1317,7 @@ export class ConnectionAccountService {
     // Accounts revoked before a failure stay revoked, so the failed one stays closed too.
     const revoked: ConnectionAccount[] = [];
     for (const account of ownedAccounts) {
-      revoked.push(await this.revokeOwnedAccount(account, 'stay_closed', { kind: 'member', membershipId: input.principal.membershipId }));
+      revoked.push(await this.revokeOwnedAccount(account, 'stay_closed'));
     }
     return revoked;
   }
@@ -1459,7 +1446,7 @@ export class ConnectionAccountService {
         })),
         shared: signInGroupPolicy(policy),
         lifecycle,
-      }, { kind: 'member', membershipId: input.principal.membershipId });
+      });
     } catch (error) {
       if (error instanceof ManagedSignInGroupConflictError) {
         throw new ManagedConnectionConflictError('Managed connection changed during authorization');
@@ -1569,7 +1556,6 @@ export class ConnectionAccountService {
     const updatedAccount = await this.dependencies.config.putConnectionAccount(
       { ...account, policy: { ...account.policy, allowedCapabilities } },
       input.expectedRevision,
-      { kind: 'member', membershipId: input.principal.membershipId },
     );
     if (added.length > 0) {
       console.info(JSON.stringify({
@@ -1586,7 +1572,7 @@ export class ConnectionAccountService {
       const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
         ...current,
         allowedCapabilities: chosen,
-      }, { kind: 'member', membershipId: input.principal.membershipId });
+      });
       if (updatedBinding) return { account: updatedAccount, binding: updatedBinding };
       current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     }
@@ -1636,7 +1622,7 @@ export class ConnectionAccountService {
     const updatedAccount = await this.dependencies.config.putConnectionAccount({
       ...account,
       policy: { ...account.policy, allowedCapabilities },
-    }, account.revision, { kind: 'member', membershipId: input.principal.membershipId });
+    }, account.revision);
     // Logged once the ceiling widens, as setManagedCapabilities does, so a binding write lost after it is still seen.
     console.info(JSON.stringify({
       event: 'chickpea.managed_connection.capabilities_added',
@@ -1648,7 +1634,7 @@ export class ConnectionAccountService {
     const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
       ...binding,
       allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
-    }, { kind: 'member', membershipId: input.principal.membershipId });
+    });
     if (!updatedBinding) {
       throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
     }
@@ -1679,7 +1665,7 @@ export class ConnectionAccountService {
     // revision another edit has moved, then change only the choice on the binding as it is now.
     let updatedAccount: ConnectionAccount;
     try {
-      updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision, { kind: 'member', membershipId: input.principal.membershipId });
+      updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
     } catch (error) {
       if (error instanceof ConnectionAccountRevisionConflictError) {
         throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
@@ -1694,7 +1680,7 @@ export class ConnectionAccountService {
     const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
       ...current,
       resourceConstraints: writeAgentPageChoice(current.resourceConstraints, chosen),
-    }, { kind: 'member', membershipId: input.principal.membershipId });
+    });
     if (!updatedBinding) throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
     return { account: updatedAccount, binding: updatedBinding };
   }
@@ -1750,7 +1736,7 @@ export class ConnectionAccountService {
 
   async setAgentFiles(input: AgentFileInput & { choice: AgentFileChoice }): Promise<AgentFiles> {
     const { setAgentFiles } = await import('./google-file-picker.ts');
-    return setAgentFiles(await this.googleFileConnection(input), input.choice, { kind: 'member', membershipId: input.principal.membershipId }, input.signal);
+    return setAgentFiles(await this.googleFileConnection(input), input.choice, input.signal);
   }
 
   /** Refuses any connection whose connector has no Google file limit, before its choice is read or written. */
@@ -1813,7 +1799,7 @@ export class ConnectionAccountService {
               binding.resourceConstraints,
               choice.filter((id) => listed.has(id)),
             ),
-          }, 'system');
+          });
           if (pruned) break;
           if (attempt === 3) throw new Error('Agent connection binding kept changing');
         }
@@ -2401,13 +2387,12 @@ export async function switchConnectionAccountToSignIn(
   account: ConnectionAccount,
   policy: ConnectionAccountMcpPolicy,
   expectedRevision: number,
-  editor: AgentEditor,
 ): Promise<ConnectionAccount> {
   return config.putConnectionAccount({
     ...account,
     lifecycle: 'needs_attention',
     policy: withAttention(policy, attentionNow('switched_to_sign_in')),
-  }, expectedRevision, editor);
+  }, expectedRevision);
 }
 
 function withAttention(policy: ConnectionAccountPolicy, attention: ConnectionAttention): ConnectionAccountPolicy {
@@ -2687,7 +2672,7 @@ export async function reconcileManagedProviderAccounts(
             providerLineage: input.lineage,
           },
           lifecycle,
-        }, 'system');
+        });
       } catch (error) {
         if (!(error instanceof ConnectionAccountRevisionConflictError) &&
             !(error instanceof ManagedSignInGroupConflictError)) throw error;
@@ -2867,7 +2852,7 @@ async function pauseDependentSchedules(
       connectionPauseAccountIds: [...pausedBy, connectionAccountId],
       ...(connectionPausePreservesState ? { connectionPausePreservesState: true } : {}),
       state: schedule.state === 'paused' ? 'paused' : 'needs_attention',
-    }, schedule.revision, 'system');
+    }, schedule.revision);
     indexConnectionSchedule(index, updated, schedule);
     if (schedule.state === 'active') changed += 1;
   }
@@ -2911,7 +2896,7 @@ async function resumeDependentSchedules(
         ? { connectionPausePreservesState: true }
         : {}),
       state,
-    }, schedule.revision, 'system');
+    }, schedule.revision);
     indexConnectionSchedule(index, updated, schedule);
     if (schedule.state !== 'active' && updated.state === 'active') changed += 1;
   }
@@ -2957,7 +2942,7 @@ async function markRevokedConnectionDependencies(
         ? { connectionPausePreservesState: true }
         : {}),
       state,
-    }, schedule.revision, 'system');
+    }, schedule.revision);
     indexConnectionSchedule(index, updated, schedule);
     changed += 1;
   }
@@ -2992,7 +2977,7 @@ async function putConnectionAccountIfCurrent(
   expectedRevision: number,
 ): Promise<boolean> {
   try {
-    await config.putConnectionAccount(account, expectedRevision, 'system');
+    await config.putConnectionAccount(account, expectedRevision);
     return true;
   } catch (error) {
     if (error instanceof ConnectionAccountRevisionConflictError) return false;

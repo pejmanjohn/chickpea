@@ -790,7 +790,7 @@ test('the config store adds resource constraints to a pre-migration binding tabl
       },
       secretRefId: 'secret_migration',
       lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     await config.putAgentConnectionBinding({
       agentId: 'agent_migration',
       connectionAccountId: 'connection_migration',
@@ -798,7 +798,7 @@ test('the config store adds resource constraints to a pre-migration binding tabl
       allowedCapabilities: ['gmail.messages.search'],
       resourceConstraints: { propertyIds: ['property_primary'] },
       enabled: true,
-    }, 'system');
+    });
     assert.deepEqual(
       (await config.listAgentConnectionBindings('agent_migration'))[0]?.resourceConstraints,
       { propertyIds: ['property_primary'] },
@@ -846,11 +846,11 @@ test('a binding whose stored resource map cannot be read keeps no managed capabi
         allowedCapabilities: ['notion.pages.markdown'],
       },
       secretRefId: 'secret_notion', lifecycle: 'ready',
-    }, 0, 'system');
+    }, 0);
     await config.putAgentConnectionBinding({
       agentId: 'agent_docs', connectionAccountId: 'connection_notion', providerId: 'notion',
       allowedCapabilities: ['notion.pages.markdown'], resourceConstraints: { notionPages: [page] }, enabled: true,
-    }, 'system');
+    });
     const effective = async () => {
       const [connection] = projectEffectiveConnectionAccounts(
         await config.listConnectionAccounts('T_UNREADABLE'),
@@ -968,7 +968,7 @@ test('resource selection revalidates fresh discovery and stores provider IDs out
       },
       secretRefId: 'secret_resources',
       lifecycle: 'pending',
-    }, 0, 'system');
+    }, 0);
     await config.putAgentConnectionBinding({
       agentId: 'agent_resources',
       connectionAccountId: account.id,
@@ -976,7 +976,7 @@ test('resource selection revalidates fresh discovery and stores provider IDs out
       allowedCapabilities: ['analytics_fixture.reports.read'],
       resourceConstraints: {},
       enabled: true,
-    }, 'system');
+    });
 
     const discovered = await service.listManagedResources({
       principal: owner,
@@ -1098,11 +1098,11 @@ test('resource selection can save an item from the bounded window of a longer pr
         allowedCapabilities: ['analytics_fixture.reports.read'],
       },
       secretRefId: 'secret_long_resources', lifecycle: 'pending',
-    }, 0, 'system');
+    }, 0);
     await config.putAgentConnectionBinding({
       agentId: 'agent_long_resources', connectionAccountId: account.id, providerId: 'google',
       allowedCapabilities: ['analytics_fixture.reports.read'], resourceConstraints: {}, enabled: true,
-    }, 'system');
+    });
     const page = await service.listManagedResources({
       principal: owner, agentId: 'agent_long_resources',
       connectionAccountId: account.id, resourceKey: 'propertyIds',
@@ -1168,11 +1168,11 @@ test('resource selection replaces the sole Agent ceiling instead of accumulating
         allowedCapabilities: ['analytics_fixture.reports.read'],
       },
       secretRefId: 'secret_resource_limit', lifecycle: 'pending',
-    }, 0, 'system');
+    }, 0);
     await config.putAgentConnectionBinding({
       agentId: 'agent_resource_first', connectionAccountId: account.id, providerId: 'google',
       allowedCapabilities: ['analytics_fixture.reports.read'], resourceConstraints: {}, enabled: true,
-    }, 'system');
+    });
     const firstPage = await service.listManagedResources({
       principal: owner, agentId: 'agent_resource_first',
       connectionAccountId: account.id, resourceKey: 'propertyIds',
@@ -1235,7 +1235,7 @@ test('config persistence rejects managed account resource ceilings above 256', a
         },
       },
       secretRefId: 'secret_too_large', lifecycle: 'ready',
-    }, 0, 'system'), /resource constraints are invalid/);
+    }, 0), /resource constraints are invalid/);
   } finally {
     config.close();
   }

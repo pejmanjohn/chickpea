@@ -104,12 +104,12 @@ async function harness(t: TestContext, suffix: string) {
           reservations: [{ windowStart: MIDNIGHT + 9 * HOUR, count: 1 }],
         },
         idempotencyKey: `create:daily-brief:${zone}`,
-      }, 'system');
+      });
       await f.config.putAgentScheduleReference({
         scheduleId: routine.id, agentId, workspaceId: f.workspaceId, channelId: CHANNEL,
         createdByMembershipId: f.owner.membership.id, runsAsMembershipId: f.owner.membership.id,
         authorityReceiptId: 'receipt_daily_brief', requiredConnectionAccountIds: [], state: 'active',
-      }, undefined, 'system');
+      });
       return routine;
     },
     /** A run of `routine` due at `at`, dispatched to its Agent. */

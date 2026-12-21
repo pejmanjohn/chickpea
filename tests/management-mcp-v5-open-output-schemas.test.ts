@@ -65,10 +65,10 @@ async function agentWithCatalogTools(f: Awaited<ReturnType<typeof cardServer>>['
       kind: 'mcp', url: 'https://mcp.linear.example/mcp', transport: 'streamable-http', authMode: 'oauth', headerNames: [],
       discoveredTools: tools, allowedTools: tools.map(({ name }) => name), oauthScope: 'read', presetId: 'linear',
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_research', connectionAccountId: account.id, providerId: 'linear', allowedCapabilities: [], enabled: true,
-  }, 'system');
+  });
 }
 
 /** The MCP SDK's own client, over Core's real handler. */

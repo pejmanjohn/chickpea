@@ -61,7 +61,7 @@ test('an Agent whose avatar the gateway publishes is drawn with it, loaded from 
     const published = 'https://cdn.gateway.example/avatars/binding_1/agent_sprout/rev_2.png';
     await lane.stores.config.updateAgent(AGENT, {
       slackPresence: { ...agent.slackPresence!, avatar: { kind: 'uploaded', revision: 2, url: published } },
-    }, agent.revision, 'system');
+    }, agent.revision);
     const conversation = await opened(lane);
     lane.models.push(() => 'Two things are on today.');
     const read = await said(lane, conversation, 'What is on today?');
@@ -75,7 +75,7 @@ test('an Agent whose avatar the gateway publishes is drawn with it, loaded from 
 // deleted with its Agent sooner than a Slack DM would be, and a deletion or its preview stopping somebody's reply.
 test('an Agent that chatted on the web is deleted when a Slack DM\'s Agent would be: refused for 30 days as a web chat with no id or link, and nothing is stopped', async () => {
   await withLane(async (lane) => {
-    await lane.stores.config.deleteAgentChannelGrant(TEAM, PUBLIC_CHANNEL, AGENT, 'system');
+    await lane.stores.config.deleteAgentChannelGrant(TEAM, PUBLIC_CHANNEL, AGENT);
     const conversation = await opened(lane);
     lane.models.push(() => 'Two things are on today.');
     await said(lane, conversation, 'What is on today?');

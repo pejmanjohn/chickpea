@@ -92,17 +92,17 @@ for (const scenario of cases) {
           timezone: 'UTC', outputPolicy: images ? 'post_on_change' : 'post', authorityMode: direct ? 'live_direct_member_v1' : 'live_channel_v1',
         }, nextRunAt: at, projectedDailyStarts: once ? 0 : images ? 48 : 24, reservations: [{ windowStart: at, count: 1 }],
       }, idempotencyKey: 'create:fixture', sourceVisibility: direct ? 'private' : 'public',
-    }, 'system');
+    });
     const digest = destination ? routineDestinationBindingDigest(routineId, TEAM, destination) : null;
     const ref = await config.putAgentScheduleReference({
       boundRoutineVersion: saved.authorityBindingVersion ?? saved.version, scheduleId: routineId, agentId: AGENT,
       workspaceId: TEAM, channelId, destinationKind: direct ? 'direct_thread' : 'channel', destinationBindingDigest: digest,
       createdByMembershipId: payer, runsAsMembershipId: payer, authorityReceiptId: 'receipt_fixture',
       requiredConnectionAccountIds: [], state: 'active',
-    }, undefined, 'system');
+    }, undefined);
     const routine = digest ? await store.activateDirectRoutine({
       routineId, expectedVersion: saved.version, expectedReferenceRevision: ref.revision, destinationBindingDigest: digest,
-    }, 'system') : saved;
+    }) : saved;
     let occurrenceId = 'run_ordinary';
     if (scenario === 'guard and ordinary') await store.createOccurrence({
       runId: occurrenceId, idempotencyKey: 'run:' + occurrenceId, routineId, routineVersion: routine.version,
@@ -240,7 +240,7 @@ for (const scenario of cases) {
     }
     if (scenario.startsWith('long ')) {
       const agent = await config.getAgent(AGENT);
-      await config.updateAgent(AGENT, { model, modelEffort: 'high' }, agent.revision, 'system');
+      await config.updateAgent(AGENT, { model, modelEffort: 'high' }, agent.revision);
     }
     if (!scenario.startsWith('archived') || !scenario.endsWith('ordinary')) await enroll(config, AGENT, model, engine);
     if (hosted) {
@@ -251,9 +251,8 @@ for (const scenario of cases) {
     }
     if (scenario.startsWith('archived') || scenario === 'needs attention') {
       t.after(() => useOfflineEngineLaneForTests(undefined));
-      const editor = { kind: 'creator' as const, membershipId: payer };
-      const archived = scenario === 'needs attention' ? undefined : await config.archiveAgent(AGENT, {}, editor);
-      if (!archived) await config.putAgentScheduleReference({ ...ref, state: 'needs_attention' }, ref.revision, 'system');
+      const archived = scenario === 'needs attention' ? undefined : await config.archiveAgent(AGENT, {});
+      if (!archived) await config.putAgentScheduleReference({ ...ref, state: 'needs_attention' }, ref.revision);
       const heartbeat = { now: at, owner: 'timer', limit: 1 };
       const [claimed] = (await store.claimDueSchedules(heartbeat)).runs;
       assert.ok(claimed);
@@ -269,14 +268,14 @@ for (const scenario of cases) {
       assert.equal(settled.status, direct ? 'failed' : 'skipped');
       if (!direct) assert.equal(settled.skipReason, 'unresolved_assignment');
       assert.equal((await store.getRoutine(routineId))?.pausedReason, 'assignment_missing');
-      if (archived) await config.restoreAgent(AGENT, archived.revision, undefined, editor);
+      if (archived) await config.restoreAgent(AGENT, archived.revision, undefined);
       assert.equal((await store.getRoutine(routineId))?.state, once ? 'completed' : direct ? 'disabled' : 'paused');
       assert.deepEqual((await store.claimDueSchedules({ ...heartbeat, now: at + 3600_000 })).runs, []);
       assert.deepEqual(events, []);
       return;
     }
     if (scenario === 'memory replacement') {
-      await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'Previously 37.', expectedRevision: 0 }, 'system');
+      await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'Previously 37.', expectedRevision: 0 });
     }
     assert.equal((await store.getRoutine(routineId))!.state, 'active');
     const due = async (now: number) => {
@@ -285,8 +284,7 @@ for (const scenario of cases) {
       return runs[0]!.id;
     };
     if (scenario.startsWith('edited before claim')) {
-      await config.updateAgent(AGENT, { instructions: 'Use metric units.' }, undefined,
-        { kind: 'member', membershipId: lane.member.membership.id });
+      await config.updateAgent(AGENT, { instructions: 'Use metric units.' }, undefined);
     }
     if (scenario === 'manual') {
       const result = await executeSlackScheduleCommand({
@@ -317,8 +315,7 @@ for (const scenario of cases) {
       return reply.admissions;
     });
     const original = state.config.getAgent(AGENT);
-    const change = () => state.config.updateAgent(AGENT, { description: 'Counts items' }, original.revision,
-      { kind: 'member', membershipId: lane.member.membership.id });
+    const change = () => state.config.updateAgent(AGENT, { description: 'Counts items' }, original.revision);
     const Agent = workspace ? RoutineWithSandbox : ChickpeaRoutineExecution;
     const runtime = await start({ agents: [Agent], providers: [], db: sqlite() });
     let handle: AgentInstanceHandle;
@@ -329,7 +326,7 @@ for (const scenario of cases) {
         if (scenario === 'unrelated edit') change();
         if (scenario.endsWith('during tool')) {
           await store.control({ routineId, action: scenario === 'Disable during tool' ? 'disable' : 'pause', expectedVersion: state.routines.getRoutine(routineId)!.version, idempotencyKey: 'pause',
-            actorId: OWNER, actorClass: 'member' }, { kind: 'creator', membershipId: payer });
+            actorId: OWNER, actorClass: 'member' });
         }
       }
       return next();
@@ -398,7 +395,7 @@ for (const scenario of cases) {
             throw new DOMException('The read timed out.', 'TimeoutError');
           }
           await store.control({ routineId, action: coding, expectedVersion: state.routines.getRoutine(routineId)!.version,
-            idempotencyKey: coding, actorId: OWNER, actorClass: 'member' }, { kind: 'creator', membershipId: payer });
+            idempotencyKey: coding, actorId: OWNER, actorClass: 'member' });
           await drainEngineStops(state.routines, env, () => handle.abort());
         }
         const result = await reply;

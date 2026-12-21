@@ -55,7 +55,7 @@ test('default Node live binding persists one authorized idempotent schedule and 
     await config.putAgentChannelGrant({
       workspaceId: 'T_NODE_LIVE_SCHEDULE', channelId: 'C_NODE_LIVE', agentId: agent.id,
       status: 'active', createdByMembershipId: owner.membership.id,
-    }, 0, 'system');
+    }, 0);
     const installation = await config.ensureWorkspaceInstallation({
       workspaceId: 'T_NODE_LIVE_SCHEDULE', transportMode: 'direct',
       runtimeContract: 'chickpea-v1', defaultAgentId: agent.id,

@@ -511,7 +511,7 @@ test('an upload over the skill cap is refused before the metered judgment', asyn
   const { f, agent, judged } = await slackFixture('slack-upload-cap', undefined, async () => true);
   try {
     const full = [...KEPT, ...Array.from({ length: 98 }, (_, index) => ({ ...KEPT[0]!, name: `full-${index}` }))];
-    await f.config.updateAgent(agent.id, { skills: full }, agent.revision, 'system');
+    await f.config.updateAgent(agent.id, { skills: full }, agent.revision);
     const signal = personMessage(f, { attachmentFileIds: 'F0ALPHA,F0BETA', requesterText: 'Replace alpha and add beta.' });
     assert.ok(signal);
     assert.match(refusal(await upload(f, signal)), /would have 101 skills; an Agent holds at most 100\./);

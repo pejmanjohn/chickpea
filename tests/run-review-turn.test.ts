@@ -451,7 +451,7 @@ test('a Channel mention copies the name and size of the file it carried, never i
   await config.putAgentChannelGrant({
     workspaceId: TEAM, channelId, agentId: ASSIGNMENT.agentId, status: 'active',
     createdByMembershipId: 'membership_owner', channelLabel: 'team', channelIsPrivate: false,
-  }, undefined, 'system');
+  });
   config.close();
   const turn = dmTurn({
     channelId, channelType: 'channel', source: 'app_mention', contextMode: 'channel_history',

@@ -108,7 +108,7 @@ async function withGatewayInstallation(
       for (const channelId of channelIds) {
         await stores.config.putAgentChannelGrant({
           workspaceId: 'T1', channelId, agentId: id, createdByMembershipId: owner.membership.id, status: 'active',
-        }, undefined, 'system');
+        });
       }
     },
     async openAppHome(user, tab) {

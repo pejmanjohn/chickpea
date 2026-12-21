@@ -312,7 +312,7 @@ test('a native connector welcome link stays on the dedicated setup surface until
 
     await config.updateAgent(agent.id, {
       instructions: 'Help the team plan, deliver, and report on projects.',
-    }, agent.revision, 'system');
+    }, agent.revision);
 
     const started = await authorize(app, setupId, cookie, { ownerKind: 'member' });
     assert.equal(started.status, 200, await started.clone().text());
@@ -642,7 +642,7 @@ test('catalog replacement requires management authority and rolls back failed wr
         allowedCapabilities: ['original_tool'],
         enabled: true,
       },
-    }, 'system');
+    });
     await settings.setSetting(connectionAccountSecretSettingKey(secretRefId), 'original-token');
 
     const ownerPrincipal: AuthPrincipal = {
@@ -934,8 +934,8 @@ test('replacing a catalog connection in place keeps its guide', async () => {
         agentId: 'agent_billing', connectionAccountId: 'connection_stripe', providerId: 'stripe',
         allowedCapabilities: ['original_tool'], enabled: true,
       },
-    }, 'system');
-    const replaced = await replaceCatalogConnection({ editor: 'system',
+    });
+    const replaced = await replaceCatalogConnection({
       config, settings, account, binding,
       prepared: {
         policy: { ...policy, discoveredTools: [{ name: 'replacement_tool' }], allowedTools: ['replacement_tool'] },
@@ -982,7 +982,7 @@ test('replacing a catalog connection refuses a binding whose stored limits canno
         agentId: 'agent_billing', connectionAccountId: 'connection_stripe', providerId: 'stripe',
         allowedCapabilities: ['original_tool'], enabled: true,
       },
-    }, 'system');
+    });
     const stored = '{"futureLimit":["Not A Handle"]}';
     const sql = <T>(run: (database: DatabaseSync) => T): T => {
       const database = new DatabaseSync(databasePath);
@@ -994,7 +994,7 @@ test('replacing a catalog connection refuses a binding whose stored limits canno
     };
     sql((database) => database.prepare('UPDATE config_agent_connection_bindings SET resource_constraints_json = ?').run(stored));
     const binding = (await config.getAgentConnectionBindingForAccount(account.id))!;
-    await assert.rejects(replaceCatalogConnection({ editor: 'system',
+    await assert.rejects(replaceCatalogConnection({
       config, settings, account, binding,
       prepared: {
         policy: { ...policy, discoveredTools: [{ name: 'replacement_tool' }], allowedTools: ['replacement_tool'] },
@@ -1045,9 +1045,9 @@ test('replacing a catalog connection in place keeps each argument limit with its
         agentId: 'agent_billing', connectionAccountId: 'connection_stripe', providerId: 'stripe',
         allowedCapabilities: ['search', 'archive'], enabled: true,
       },
-    }, 'system');
+    });
     // The sign-in again grants every tool the server offers.
-    const replaced = await replaceCatalogConnection({ editor: 'system',
+    const replaced = await replaceCatalogConnection({
       config, settings, account, binding,
       prepared: {
         policy: { ...policy, allowedTools: ['search', 'refund', 'archive'] },
@@ -1095,9 +1095,9 @@ test('an OAuth catalog reconnect keeps each argument limit, as a write, and drop
         agentId: 'agent_triage', connectionAccountId: 'connection_linear', providerId: 'linear',
         allowedCapabilities: ['search', 'archive'], enabled: true,
       },
-    }, 'system');
+    });
     // Before sign-in, nothing is discovered: prepareCatalogConnection's OAuth shape, and what an abandoned reconnect leaves.
-    const replaced = await replaceCatalogConnection({ editor: 'system',
+    const replaced = await replaceCatalogConnection({
       config, settings, account, binding,
       prepared: { policy: { ...policy, discoveredTools: [], allowedTools: [] }, allowedCapabilities: [] },
     });
@@ -1136,10 +1136,10 @@ test('a reviewed catalog reconnect keeps its listing record with the tools it ke
           agentId: 'agent_triage', connectionAccountId: `connection_${id}`, providerId: id,
           allowedCapabilities: ['search'], enabled: true,
         },
-      }, 'system');
+      });
       // A prepared listing record never sits beside tools that came from another listing.
       const prepared = { ...policy, discoveredTools: [], toolsListed: { at: 1_800_000_000_001, total: 3 }, allowedTools: [] };
-      const replaced = await replaceCatalogConnection({ editor: 'system',
+      const replaced = await replaceCatalogConnection({
         config, settings, account, binding,
         prepared: { policy: toolAccessMode ? prepared : { ...policy, discoveredTools: [], allowedTools: [] }, allowedCapabilities: [] },
       });
@@ -1181,7 +1181,7 @@ test('a failed catalog replacement restores only the binding it wrote, so a late
         agentId: 'agent_billing', connectionAccountId: 'connection_stripe', providerId: 'stripe',
         allowedCapabilities: ['original_tool'], enabled: true,
       },
-    }, 'system');
+    });
     let failed = false;
     const failingSettings = new Proxy(settings, {
       get(target, property, receiver) {
@@ -1191,7 +1191,7 @@ test('a failed catalog replacement restores only the binding it wrote, so a late
             failed = true;
             // Someone turns the connection off for the Agent after the replacement wrote its binding.
             const written = (await config.getAgentConnectionBindingForAccount(account.id))!;
-            await config.putAgentConnectionBinding({ ...written, enabled: false }, 'system');
+            await config.putAgentConnectionBinding({ ...written, enabled: false });
             throw new Error('injected_secret_write_failure');
           };
         }
@@ -1199,7 +1199,7 @@ test('a failed catalog replacement restores only the binding it wrote, so a late
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    await assert.rejects(replaceCatalogConnection({ editor: 'system',
+    await assert.rejects(replaceCatalogConnection({
       config, settings: failingSettings, account, binding,
       prepared: {
         policy: { ...policy, discoveredTools: [{ name: 'replacement_tool' }], allowedTools: ['replacement_tool'] },
@@ -1259,20 +1259,20 @@ test('a catalog replacement, saved or rolled back, keeps a file or page limit na
             agentId: 'agent_billing', connectionAccountId: 'connection_stripe', providerId: 'stripe',
             allowedCapabilities: ['original_tool'], enabled: true,
           },
-        }, 'system');
+        });
         const binding = await config.putAgentConnectionBinding({
           ...created,
           resourceConstraints: { [key]: [kept, removedEarly, removedLate] },
           ...(key === 'googleFiles'
             ? { resourceLabels: { [key]: { [kept]: { name: 'Budget' }, [removedEarly]: { name: 'Payroll' }, [removedLate]: { name: 'Salaries' } } } }
             : {}),
-        }, 'system');
+        });
         const remove = async (entry: string) => {
           const current = (await config.getAgentConnectionBindingForAccount(account.id))!;
           await config.putAgentConnectionBinding({
             ...current,
             resourceConstraints: { [key]: current.resourceConstraints![key]!.filter((value) => value !== entry) },
-          }, 'system');
+          });
         };
         // An Admin narrows the limit after the caller read the binding, and again just before the replacement writes it.
         await remove(removedEarly);
@@ -1301,7 +1301,7 @@ test('a catalog replacement, saved or rolled back, keeps a file or page limit na
             return typeof value === 'function' ? value.bind(target) : value;
           },
         });
-        const replacing = replaceCatalogConnection({ editor: 'system',
+        const replacing = replaceCatalogConnection({
           config: racingConfig, settings: failingSettings, account, binding,
           prepared: {
             policy: { ...policy, discoveredTools: [{ name: 'replacement_tool' }], allowedTools: ['replacement_tool'] },
@@ -1375,7 +1375,7 @@ async function catalogReconnectHarness(input: {
       allowedCapabilities: [],
       enabled: true,
     },
-  }, 'system');
+  });
   await settings.setSetting(connectionAccountSecretSettingKey(secretRefId), 'original-token');
   const principal: AuthPrincipal = {
     userId: owner.user.id,
@@ -1532,7 +1532,7 @@ test('a catalog reconnect link refuses a binding whose stored limits cannot be r
   });
   try {
     const binding = (await h.config.getAgentConnectionBindingForAccount(h.accountId))!;
-    await h.config.putAgentConnectionBinding({ ...binding, resourceConstraints: { unreadable: [] } }, 'system');
+    await h.config.putAgentConnectionBinding({ ...binding, resourceConstraints: { unreadable: [] } });
     // The person's own connection, which a team reconnect from this link replaces.
     const personalId = `connection_${createHash('sha256')
       .update(`${h.accountId}:member:${h.membershipId}`).digest('hex').slice(0, 32)}`;
@@ -1546,7 +1546,7 @@ test('a catalog reconnect link refuses a binding whose stored limits cannot be r
         agentId: h.agentId, connectionAccountId: personalId, providerId: 'stripe',
         allowedCapabilities: ['original_tool'], enabled: true,
       },
-    }, 'system');
+    });
 
     const link = await h.openLink();
     const refused = await authorize(h.app, link.setupId, link.cookie, {
@@ -1588,7 +1588,7 @@ test('a catalog reconnect link still completes after an unrelated Agent edit', a
   try {
     const link = await h.openLink();
     const agent = await h.config.getAgent('agent_reconnect');
-    await h.config.updateAgent(agent.id, { description: 'Answers billing questions.' }, agent.revision, 'system');
+    await h.config.updateAgent(agent.id, { description: 'Answers billing questions.' }, agent.revision);
     const reconnected = await authorize(h.app, link.setupId, link.cookie, {
       ownerKind: 'team',
       credential: 'replacement-token',
@@ -2000,14 +2000,14 @@ async function managedReconnectHarness(
     },
     secretRefId: `secret_${toolkit}_team`,
     lifecycle: connection.lifecycle,
-  }, undefined, 'system');
+  });
   const binding = await config.putAgentConnectionBinding({
     agentId: agent.id,
     connectionAccountId: account.id,
     providerId: account.providerId,
     allowedCapabilities,
     enabled: true,
-  }, 'system');
+  });
   const service = new WorkspaceManagementService({
     identity, config, management, setupBaseUrl: 'http://localhost', now: () => NOW,
     randomId: () => 'managed_reconnect', randomCapability: () => CAPABILITY,
@@ -2235,7 +2235,7 @@ async function notionMixSetupHarness(suffix: string, input: {
       agentId: other.id, connectionAccountId: 'connection_notion_team', providerId: 'notion',
       allowedCapabilities: ['notion.content.search'], enabled: true,
     },
-  }, 'system');
+  });
   const service = new WorkspaceManagementService({
     identity, config, management, setupBaseUrl: 'http://localhost', now: () => NOW,
     randomId: () => 'notion_mix', randomCapability: () => CAPABILITY,
@@ -2513,7 +2513,7 @@ async function notionReuseSetupHarness(suffix: string, role: AuthPrincipal['role
         },
       },
       binding: { agentId, connectionAccountId: accountId, providerId: 'notion', allowedCapabilities: ['notion.content.search'], enabled: true },
-    }, 'system');
+    });
   await connect('connection_notion_team', 'agent_wiki', 'team', 'notion:ws-1:user-team');
   await connect('connection_notion_mine', 'agent_docs', 'member', 'notion:ws-1:user-me');
   const service = new WorkspaceManagementService({

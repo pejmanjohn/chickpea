@@ -284,18 +284,15 @@ test('an app is stored only while the connection still sends its token where the
   const settings = await settingsWith({ [PENDING_KEY]: 'stale', [LEASE_KEY]: 'stale' });
   const minted = { minted: { accessToken: 'synthetic-access', expiresIn: 60 }, tokenEndpoint: TOKEN_URL, oauthAttemptId: ATTEMPT, obtainedAt: 5 };
   await assert.rejects(storeClientCredentialsApp({
-    agentEdit: 'system',
     settings, accountId: ACCOUNT_ID, expectedClientRaw: null, client: CLIENT, token: minted, retired: async () => undefined,
   }), CustomSignInDestinationChangedError, 'an unreadable connection stores nothing');
   assert.equal(await settings.getSetting(CLIENT_KEY), undefined);
   let reads = 0;
   await assert.rejects(storeClientCredentialsApp({
-    agentEdit: 'system',
     settings, accountId: ACCOUNT_ID, expectedClientRaw: null, client: CLIENT, token: minted, retired: async () => (reads += 1) > 1,
   }), CustomSignInDestinationChangedError);
   assert.deepEqual(await settings.getSettings([CLIENT_KEY, TOKENS_KEY]), [undefined, undefined], 'removed after the edit moved it');
   await storeClientCredentialsApp({
-    agentEdit: 'system',
     settings, accountId: ACCOUNT_ID, expectedClientRaw: null, client: CLIENT, token: minted, retired: async () => false,
   });
   const tokens = parseCustomApiOAuthTokens((await settings.getSetting(TOKENS_KEY))!);

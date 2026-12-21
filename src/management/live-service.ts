@@ -1,4 +1,3 @@
-import { agentEditor } from '../config/store.ts';
 import {
   resolveBetterAuthEnvironment,
   stableAuthSecret,
@@ -434,7 +433,7 @@ export function createLiveWorkspaceManagementService(
       if (current.revision !== expectedRevision && !archiveRetry) {
         throw new ManagementError('revision_conflict', 'The Agent changed before archive.');
       }
-      return (await presenceReconciler(user.slackTeamId)).archive(agentId, agentEditor(current, actor.membershipId), {
+      return (await presenceReconciler(user.slackTeamId)).archive(agentId, {
         ...(expectedCredentialIncarnation ? { expectedCredentialIncarnation } : {}),
         ...(replacementDefaultAgentId ? { replacementDefaultAgentId } : {}),
       });
@@ -463,7 +462,6 @@ export function createLiveWorkspaceManagementService(
       }
       return (await presenceReconciler(user.slackTeamId)).restore(
         agentId,
-        agentEditor(current, actor.membershipId),
         expectedCredentialIncarnation,
       );
     },

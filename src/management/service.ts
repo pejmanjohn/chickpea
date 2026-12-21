@@ -1,4 +1,3 @@
-import { agentEditor } from '../config/store.ts';
 import { describeSkillPaths } from '../config/skill-package.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
@@ -2877,7 +2876,7 @@ export class WorkspaceManagementService {
       await saveRegisteredMcpOAuthClientId(connectionAccountOAuthRef(account.id), {
         ...(input.clientId !== undefined ? { clientId: input.clientId } : {}),
         ...(input.issuer ? { issuer: input.issuer } : {}),
-      }, this.stores.settings!, { agentId: input.agentId, editor: { kind: 'member', membershipId: actor.membershipId } });
+      }, this.stores.settings);
     } catch (error) {
       if (error instanceof McpOAuthError) throw new ManagementError('invalid_request', 'That OAuth client ID is not one Chickpea can send.');
       throw error;
@@ -2906,8 +2905,7 @@ export class WorkspaceManagementService {
     }
     if (!this.stores.settings) throw new ManagementError('invalid_request', 'Saving an OAuth app is unavailable.');
     const { saveCustomApiOAuthClientId } = await import('../config/api-oauth-custom.ts');
-    const server = account.policy.oauthServer;
-    if (!await saveCustomApiOAuthClientId(this.stores.settings!, account.id, server, input.clientId, { agentId: input.agentId, editor: { kind: 'member', membershipId: actor.membershipId } })) {
+    if (!await saveCustomApiOAuthClientId(this.stores.settings, account.id, account.policy.oauthServer, input.clientId)) {
       throw new ManagementError('invalid_request', 'That OAuth client ID is not one Chickpea can send.');
     }
   }
@@ -7386,7 +7384,6 @@ export class WorkspaceManagementService {
 
 
   private async executeMemoryMutation(
-    actor: LiveManagementActor,
     operation: Extract<ManagementOperation, { kind: 'update_agent_memory' }>,
     inverse: ManagementOperation | undefined,
   ): Promise<ImmediateMutation> {
@@ -7396,7 +7393,7 @@ export class WorkspaceManagementService {
         agentId: operation.agentId,
         expectedRevision: operation.expectedRevision,
         body: operation.body,
-      }, { kind: 'member', membershipId: actor.membershipId });
+      });
       return memoryMutation(memory, inverse);
     } catch (error) {
       if (error instanceof ManagementError) throw error;
@@ -7501,7 +7498,6 @@ export class WorkspaceManagementService {
     if (operation.kind === 'control_routine') {
       return {
         kind: 'control',
-        actorMembershipId: actor.membershipId,
         actionKey: mutationId,
         itemId: operation.itemId,
         actorUserId: actor.userId,
@@ -8246,7 +8242,7 @@ export class WorkspaceManagementService {
           status: 'active',
           createdByMembershipId: actor.membershipId,
           ...(channel.label ? { channelLabel: channel.label } : {}),
-        }, operation.expectedRevision, { kind: 'member', membershipId: actor.membershipId });
+        }, operation.expectedRevision);
         return mutationForGrant(grant, prepared.inverse);
       }
       case 'revoke_agent_channel': {
@@ -8268,12 +8264,11 @@ export class WorkspaceManagementService {
           operation.workspaceId,
           operation.channelId,
           operation.agentId,
-          { kind: 'member', membershipId: actor.membershipId },
         );
         return mutationForGrant(current, prepared.inverse, true);
       }
       case 'update_agent_memory':
-        return this.executeMemoryMutation(actor, operation, prepared.inverse);
+        return this.executeMemoryMutation(operation, prepared.inverse);
       case 'set_workspace_model':
         return workspaceModelMutation(operation.role, await this.writeWorkspaceModel(actor, operation), prepared);
       case 'set_agent_image_model': {
@@ -8281,7 +8276,7 @@ export class WorkspaceManagementService {
           operation.agentId,
           withAgentCredentialRequirement({}, prepared.agentCredentialIncarnation),
           [{ role: 'image', modelId: operation.model }],
-          operation.expectedRevision, agentEditor(await this.stores.config.getAgent(operation.agentId), actor.membershipId),
+          operation.expectedRevision,
         );
         return mutationForAgentEdit(agent, agentImageInverse(prepared), operation.model);
       }
@@ -8448,7 +8443,7 @@ export class WorkspaceManagementService {
           ...agent.slackPresence!,
           avatar: { ...generatedAvatar, revision: published.revision, url: published.url },
         },
-      }, agent.revision, 'system');
+      }, agent.revision);
     } catch {
       console.warn('[chickpea] generated Agent avatar publication deferred');
       return agent;
@@ -8560,7 +8555,7 @@ export class WorkspaceManagementService {
         normalizedHandle: selected,
         ...status,
       },
-    }, current.revision, 'system');
+    }, current.revision);
     const intended = prepared.intendedAfter as CustomAgentConfig;
     prepared.intendedAfter = {
       ...intended,
@@ -8618,7 +8613,7 @@ export class WorkspaceManagementService {
             ...(operation.replacementDefaultAgentId
               ? { replacementDefaultAgentId: operation.replacementDefaultAgentId }
               : {}),
-          }, agentEditor(current, actor.membershipId));
+          });
         }
       } else if (this.stores.restoreAgent) {
         agent = await this.stores.restoreAgent({
@@ -8634,7 +8629,7 @@ export class WorkspaceManagementService {
         agent = await this.stores.config.restoreAgent(
           operation.agentId,
           operation.expectedRevision,
-          expectedCredentialIncarnation, agentEditor(current, actor.membershipId),
+          expectedCredentialIncarnation,
         );
       }
       return mutationForAgent(agent);
@@ -8783,7 +8778,7 @@ export class WorkspaceManagementService {
           channelId,
           previewHash: confirmation.previewHash,
           idempotencyKey: `management:routine:delete:${proposalId}:${operation.itemId}`,
-        }, { kind: 'member', membershipId: actor.membershipId }));
+        }));
       } catch (error) {
         if (error instanceof ManagementError) throw error;
         throw new ManagementError('revision_conflict', 'The routine changed.');
@@ -8826,7 +8821,6 @@ export class WorkspaceManagementService {
       let reference: AgentScheduleReference;
       try {
         reference = await reassignRoutineAgentAuthority({
-          actorMembershipId: actor.membershipId,
           scheduleId: routine.id,
           runsAsMembershipId: actor.membershipId,
           ...(operation.requiredConnectionAccountIds !== undefined
@@ -8856,7 +8850,7 @@ export class WorkspaceManagementService {
             actorClass: 'operator',
             reasonCode: 'authority_reassigned',
             idempotencyKey: `management:schedule-take-over:${reference.authorityReceiptId}`,
-          }, { kind: 'member', membershipId: actor.membershipId })
+          })
         : routine);
     }
     const freshPrepared = await this.prepareItem(actor, operation, proposalId);
@@ -9071,7 +9065,7 @@ export class WorkspaceManagementService {
       }
     }
     await this.stores.prepareAgentUpdate?.(current, patch);
-    const agent = await this.stores.config.updateAgent(agentId, patch, expectedRevision, agentEditor(current, actor.membershipId));
+    const agent = await this.stores.config.updateAgent(agentId, patch, expectedRevision);
     if (!this.stores.reconcileAgentUpdate) return agent;
     try {
       return await this.stores.reconcileAgentUpdate({ actor, previous: current, agent, patch });
@@ -9096,7 +9090,7 @@ export class WorkspaceManagementService {
       const putBack = refusedUpdatePutBack(previous, written, latest, patch);
       if (!putBack) return latest;
       try {
-        return await this.stores.config.updateAgent(previous.id, putBack, latest.revision, 'system');
+        return await this.stores.config.updateAgent(previous.id, putBack, latest.revision);
       } catch (error) {
         if (!(error instanceof AgentRevisionConflictError)) throw error;
         if (attempt === 3) {

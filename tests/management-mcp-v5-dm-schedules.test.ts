@@ -290,7 +290,7 @@ test('when the thread record cannot take the first message, the schedule and the
 test('an Owner may schedule DM work with a member\'s Agent in no Channel once it is open to Owners and Admins', async (t) => {
   const { f, slack, owner } = await harness(t, 'dm-owner-open');
   const research = await f.config.getAgent('agent_research');
-  await f.config.updateAgent(research.id, { unplacedDmAccess: 'creator_and_admins' }, research.revision, 'system');
+  await f.config.updateAgent(research.id, { unplacedDmAccess: 'creator_and_admins' }, research.revision);
   assert.equal(structured(await owner('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'owner-open' })).status, 'done');
   assert.equal(slack.calls.started.length, 1);
 });
@@ -324,10 +324,10 @@ test('save_schedule refuses any DM Slack would not let the caller schedule in, a
 
   // Refused after its first message, here because the Agent was turned off
   // in between: the message goes, and no schedule stays.
-  slack.hooks.afterStart = () => f.config.updateAgent('agent_research', { enabled: false }, undefined, 'system');
+  slack.hooks.afterStart = () => f.config.updateAgent('agent_research', { enabled: false });
   assert.equal((await member('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'turned-off' })).isError, true);
   delete slack.hooks.afterStart;
-  await f.config.updateAgent('agent_research', { enabled: true }, undefined, 'system');
+  await f.config.updateAgent('agent_research', { enabled: true });
   assert.equal(slack.calls.started.length, 1);
   assert.deepEqual(slack.calls.withdrawn, [{ conversationId: `D_${f.member.user.slackUserId}`, threadTs: THREAD_TS }]);
   assert.deepEqual(await f.routines.listRoutines(teamId), []);

@@ -141,7 +141,7 @@ test('private invitation offers only an ephemeral card; Add publishes one select
   assert.equal(f.groups.length, 1, 'replay never republishes');
   await f.add(f.action(setupId, { deliveryId: 'click4', agentId: null }));
   assert.match(String(f.messages().at(-1)!.input.text), /^Added @ops to this private channel\./);
-  await f.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops', 'system');
+  await f.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops');
   await f.add(f.action(setupId, { deliveryId: 'click5' }));
   assert.match(String(f.messages().at(-1)!.input.text), /no longer available/);
   assert.doesNotMatch(String(f.messages().at(-1)!.input.text), /retry|pending/);
@@ -154,7 +154,7 @@ test('Add for an Agent turned off after the card was sent tells the inviter to t
   await f.join();
   const setupId = f.setupId();
   const listed = await f.stores.config.getAgent('agent_ops');
-  await f.stores.config.updateAgent(listed.id, { enabled: false }, listed.revision, 'system');
+  await f.stores.config.updateAgent(listed.id, { enabled: false }, listed.revision);
   await f.add(f.action(setupId));
   assert.equal(String(f.messages().at(-1)!.input.text), 'Ops is off. Turn it on first, then add it to the Channel.');
   assert.deepEqual(await f.stores.config.listAgentChannelGrants('T1', 'C1'), []);
@@ -206,7 +206,7 @@ test('public invitations retain active-grant and welcome-setting gates', async (
   f.state.private = false;
   await f.join();
   assert.deepEqual(f.messages(), []);
-  await f.stores.config.putAgentChannelGrant({ workspaceId: 'T1', channelId: 'C1', agentId: 'agent_ops', status: 'active', createdByMembershipId: f.owner.membership.id }, 0, 'system');
+  await f.stores.config.putAgentChannelGrant({ workspaceId: 'T1', channelId: 'C1', agentId: 'agent_ops', status: 'active', createdByMembershipId: f.owner.membership.id }, 0);
   await f.join('U1', 'EvPublic');
   assert.deepEqual(f.messages().map(({ operation }) => operation), ['chat.postMessage']);
   await f.stores.settings.applySettingsPatch({ set: [{ key: 'slack.behavior.welcomeOnJoin', value: 'false' }] });
@@ -216,7 +216,7 @@ test('public invitations retain active-grant and welcome-setting gates', async (
 
 test('Chickpea joining a public Channel by itself posts nothing; a person inviting it still does', async () => isolated(async (f) => {
   f.state.private = false;
-  await f.stores.config.putAgentChannelGrant({ workspaceId: 'T1', channelId: 'C1', agentId: 'agent_ops', status: 'active', createdByMembershipId: f.owner.membership.id }, 0, 'system');
+  await f.stores.config.putAgentChannelGrant({ workspaceId: 'T1', channelId: 'C1', agentId: 'agent_ops', status: 'active', createdByMembershipId: f.owner.membership.id }, 0);
   await f.join('', 'EvSelfJoin');
   assert.deepEqual(f.messages(), [], 'the Agent being added greets the Channel, not Chickpea');
   await f.join('U1', 'EvInvited');

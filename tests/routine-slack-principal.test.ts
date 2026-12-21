@@ -560,23 +560,23 @@ test('each scheduled read and List call rechecks the runs-as member, the Agent a
     }) as DeliveredMessage, p);
     assert.equal(principal?.origin, 'schedule');
     const grant = { workspaceId: f.admin.binding.slackTeamId, channelId: CHANNEL, agentId: agent.id, createdByMembershipId: f.admin.membership.id, channelLabel: 'reports', status: 'active' as const };
-    await f.config.putAgentChannelGrant(grant, 0, 'system');
+    await f.config.putAgentChannelGrant(grant, 0);
     const lists = () => assertSlackListsAccess(p, principalManagementSignal(principal!), f.config, f.identity);
     const ports = turnSlackReadAuthority(p, principal!, f.config, f.identity, readClient() as never);
     const read = () => authorizeSlackRead(ports, CHANNEL);
     await lists();
     await read();
 
-    await f.config.deleteAgentChannelGrant(grant.workspaceId, CHANNEL, agent.id, 'system');
+    await f.config.deleteAgentChannelGrant(grant.workspaceId, CHANNEL, agent.id);
     await assert.rejects(lists(), /access to this channel/);
     await assert.rejects(read(), (error: unknown) => error instanceof SlackReadError && error.code === 'agent_unavailable');
-    await f.config.putAgentChannelGrant(grant, 0, 'system');
+    await f.config.putAgentChannelGrant(grant, 0);
     await read();
 
-    await f.config.updateAgent(agent.id, { enabled: false }, (await f.config.getAgent(agent.id)).revision, 'system');
+    await f.config.updateAgent(agent.id, { enabled: false }, (await f.config.getAgent(agent.id)).revision);
     await assert.rejects(lists(), /no longer available/);
     await assert.rejects(read(), (error: unknown) => error instanceof SlackReadError && error.code === 'agent_unavailable');
-    await f.config.updateAgent(agent.id, { enabled: true }, (await f.config.getAgent(agent.id)).revision, 'system');
+    await f.config.updateAgent(agent.id, { enabled: true }, (await f.config.getAgent(agent.id)).revision);
     await read();
 
     await f.identity.setMembershipAccessOverlay({ membershipId: f.admin.membership.id, organizationId: f.admin.membership.organizationId, accessStatus: 'suspended' });

@@ -124,7 +124,7 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
   await config.createAgent({ ...agent, id: PUBLIC_AGENT, name: 'Public', editPolicy: 'creator_and_admins' });
   await config.putAgentChannelGrant({
     workspaceId: TEAM, channelId: 'C_PUBLIC001', agentId: PUBLIC_AGENT, status: 'active', createdByMembershipId: owner.membership.id,
-  }, undefined, 'system');
+  });
 
   const principal = (resolution: typeof owner, extra: Partial<AuthPrincipal> = {}): AuthPrincipal => ({
     userId: resolution.user.id, membershipId: resolution.membership.id, organizationId: resolution.membership.organizationId,

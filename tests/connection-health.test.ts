@@ -78,17 +78,17 @@ async function fixture(options: { policy?: PolicyName; ownerKind?: 'team' | 'mem
     ownerKind: personal ? 'member' : 'team', ...(personal ? { ownerMembershipId: CREATOR } : {}),
     createdByMembershipId: CREATOR, providerId: 'tickets', label: 'Tickets', lifecycle: 'ready',
     secretRefId: 'secret_tickets', policy: POLICIES[options.policy ?? 'api'],
-  }, 0, 'system');
-  await saveConnectionAccountSecret(account.secretRefId, 'tickets-key-old', undefined, settings, 'system');
+  }, 0);
+  await saveConnectionAccountSecret(account.secretRefId, 'tickets-key-old', undefined, settings);
   const binding = await config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: account.id, providerId: 'tickets', allowedCapabilities: [], enabled: true,
-  }, 'system');
+  });
   for (const [scheduleId, required] of [['schedule_tickets', [account.id]], ['schedule_digest', []]] as const) {
     await config.putAgentScheduleReference({
       scheduleId, agentId: AGENT, workspaceId: WORKSPACE, channelId: 'C_HEALTH', destinationKind: 'channel',
       destinationBindingDigest: null, createdByMembershipId: CREATOR, runsAsMembershipId: CREATOR,
       authorityReceiptId: `authority_${scheduleId}`, requiredConnectionAccountIds: [...required], state: 'active',
-    }, undefined, 'system');
+    });
   }
   const current = async () => (await config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === account.id)!;
   const schedule = (id = 'schedule_tickets') => config.getAgentScheduleReference(id);
@@ -125,7 +125,7 @@ test('a key saved through the setup page or the Slack key form resumes the sched
     await markConnectionAccountNeedsAttention(f.config, f.account, { code: 'key_rejected', status: 401, at: Date.now() });
     const demoted = await f.current();
     await saveConnectionCredential({ config: f.config, settings: f.settings }, { account: demoted, binding: f.binding },
-      'tickets-key-new', { editor: 'system', surface: 'slack', retired: async () => false });
+      'tickets-key-new', { surface: 'slack', retired: async () => false });
     assert.equal((await f.current()).lifecycle, 'ready');
     assert.equal(await resolveConnectionAccountSecret({ secretRefId: f.account.secretRefId }, undefined, f.settings), 'tickets-key-new');
     const schedule = await f.schedule();
@@ -317,11 +317,11 @@ test('a check that fails to run, or a connection that is not a ready static key,
     assert.equal((await f.current()).lifecycle, 'ready');
     const oauth = await f.config.putConnectionAccount({
       ...await f.current(), policy: { ...POLICIES.mcp_bearer, authMode: 'oauth' },
-    }, (await f.current()).revision, 'system');
+    }, (await f.current()).revision);
     const h = health(f);
     assert.deepEqual(await confirmRejectedCredential(REJECTION, h.dependencies), { kind: 'ignored' });
     assert.deepEqual(h.checks, []);
-    await f.config.putConnectionAccount({ ...oauth, policy: POLICIES.api, lifecycle: 'pending' }, oauth.revision, 'system');
+    await f.config.putConnectionAccount({ ...oauth, policy: POLICIES.api, lifecycle: 'pending' }, oauth.revision);
     assert.deepEqual(await confirmRejectedCredential(REJECTION, h.dependencies), { kind: 'ignored' });
     assert.deepEqual(await confirmRejectedCredential({ ...REJECTION, connectionAccountId: 'connection_missing' }, h.dependencies), { kind: 'ignored' });
     assert.deepEqual(h.checks, []);
@@ -503,7 +503,7 @@ test('the failing turn is told who was asked to replace the key, within Flue\'s 
 test('the DM\'s notification text escapes the connection and Agent names', async () => {
   const f = await fixture();
   try {
-    await f.config.putConnectionAccount({ ...await f.current(), label: 'Tickets <!channel>' }, (await f.current()).revision, 'system');
+    await f.config.putConnectionAccount({ ...await f.current(), label: 'Tickets <!channel>' }, (await f.current()).revision);
     const h = health(f);
     await confirmRejectedCredential(REJECTION, h.dependencies);
     assert.doesNotMatch(h.dms[0]!.message.text, /<!channel>/);
@@ -580,7 +580,7 @@ test('a turn that finds a ready account\'s slot empty is recorded, or turns the 
   const missing = { workspaceId: WORKSPACE, agentId: AGENT, actorMembershipId: CREATOR, connectionAccountId: 'connection_tickets' };
   const f = await fixture();
   try {
-    await tombstoneConnectionAccountSecret(f.account.secretRefId, undefined, f.settings, 'system');
+    await tombstoneConnectionAccountSecret(f.account.secretRefId, undefined, f.settings);
     const recorded = missingKey(f, 'record');
     assert.deepEqual(await confirmMissingCredential(missing, recorded.dependencies), { kind: 'recorded' });
     assert.deepEqual(recorded.events.map(({ event, action, code }) => [event, action, code]), [[KEY_MISSING_EVENT, 'would_demote', 'key_missing']]);
@@ -604,13 +604,13 @@ test('a turn that finds a ready account\'s slot empty is recorded, or turns the 
 
   const shaped = await fixture({ policy: 'mcp_bearer' });
   try {
-    await tombstoneConnectionAccountSecret(shaped.account.secretRefId, undefined, shaped.settings, 'system');
+    await tombstoneConnectionAccountSecret(shaped.account.secretRefId, undefined, shaped.settings);
     const account = await shaped.current();
     // Two keys to an MCP server: a shape this build doesn't send yet. Every API key shape is sendable (U6b-6).
     await shaped.config.putConnectionAccount({
       ...account,
       policy: { ...POLICIES.mcp_bearer, keySending: { kind: 'parts', parts: [{ label: 'Key', query: 'key' }, { label: 'Token', query: 'token' }] } },
-    }, account.revision, 'system');
+    }, account.revision);
     assert.equal(sendsStaticKey((await shaped.current()).policy), false, 'a shape this build does not send');
     assert.deepEqual(await confirmMissingCredential(missing, missingKey(shaped, 'act').dependencies), { kind: 'ignored' });
     assert.equal((await shaped.current()).lifecycle, 'ready');

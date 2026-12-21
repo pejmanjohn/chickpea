@@ -158,7 +158,7 @@ async function grant(f: Fixture, agentId: string, channelId: string, channelLabe
     status: 'active',
     createdByMembershipId: f.owner.membership.id,
     channelLabel,
-  }, undefined, 'system');
+  });
 }
 
 type StoredAccount = Omit<ConnectionAccount, 'revision' | 'updatedAt'>;
@@ -189,7 +189,7 @@ async function bindConnection(
       lifecycle: state.lifecycle ?? 'ready',
     },
     binding: { agentId, connectionAccountId: id, providerId: connection.id, allowedCapabilities: [], enabled: true },
-  }, 'system');
+  });
   return withoutBookkeeping(account);
 }
 
@@ -238,7 +238,7 @@ test('archive and restore previews state the operation and its reach, not field 
       'Archive **Research** (@research). It leaves 2 Channels and stops answering. It can be restored later.',
     ));
 
-    const archived = await f.config.archiveAgent(agent.id, { expectedRevision: agent.revision }, 'system');
+    const archived = await f.config.archiveAgent(agent.id, { expectedRevision: agent.revision });
     const restore = await preview(f, slackContext(f), 'restore', [{
       itemId: 'restore',
       kind: 'restore_agent',
@@ -466,7 +466,7 @@ test('a saved routine preview names its Channel, never the Slack Channel ID', ()
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: f.owner.membership.id,
-    }, undefined, 'system');
+    });
     const unnamed = await propose(f, 'routine-unnamed', [{ ...routine, channelId: 'C0UNNAMED1' }]);
     assert.match(unnamed.markdown, /\*\*Morning triage — Destination\*\*\n> New messages in a Slack Channel\n/);
     assert.doesNotMatch(unnamed.markdown, /C0UNNAMED1/);

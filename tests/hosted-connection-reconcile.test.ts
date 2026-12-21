@@ -110,18 +110,18 @@ async function installation(t: TestContext, installationId: string, accounts: nu
         accountRef: `ca_${installationId}_${index}`, allowedCapabilities: ['gmail.messages.search'],
         providerGeneration: prepared.generation, providerLineage: prepared.lineage,
       },
-    }, 0, 'system');
+    }, 0);
     ids.push(account.id);
   }
   await config.putAgentConnectionBinding({
     agentId: 'agent_shared', connectionAccountId: ids[0]!, providerId: 'google',
     allowedCapabilities: ['gmail.messages.search'], enabled: true,
-  }, 'system');
+  });
   await config.putAgentScheduleReference({
     scheduleId: 'schedule_shared', agentId: 'agent_shared', workspaceId: 'T_SHARED', channelId: 'C_SHARED',
     createdByMembershipId: 'membership_shared', runsAsMembershipId: 'membership_shared',
     authorityReceiptId: 'authority_shared', requiredConnectionAccountIds: [ids[0]!], state: 'active',
-  }, undefined, 'system');
+  });
   const env = scopeInstallationEnv({ ...DEPLOYMENT, COMPOSIO_API_KEY: NEW_KEY }, { installationId });
   const accountsOf = async (): Promise<ConnectionAccount[]> => config.listConnectionAccounts('T_SHARED');
   const schedule = async () => (await config.listAgentScheduleReferences('agent_shared'))[0]!;

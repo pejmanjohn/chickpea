@@ -456,10 +456,6 @@ export async function liveAgentSlackApps(
       });
       await placeInSlack({ reconciler, config, identity }, agentId);
     },
-    ownerMembership: async (team, user) => {
-      const who = await identity.resolveSlackIdentity(team, user);
-      return who?.membership.status === 'active' ? who.membership.id : undefined;
-    },
     memberInSlack: async (membershipId) => {
       const { memberInSlack } = await import('../agent-presence/place-in-slack.ts');
       return memberInSlack(identity, membershipId);

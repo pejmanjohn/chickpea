@@ -1,4 +1,3 @@
-import type { AgentEditor } from '../config/store.ts';
 /**
  * Admin's key form, by the one save rule (management/connection-credential.ts).
  *
@@ -77,7 +76,6 @@ export function awaitsTypedKey(account: ConnectionAccount): boolean {
 }
 
 interface KeyFormInput {
-  editor: AgentEditor;
   stores: ConnectionCredentialStores;
   account: ConnectionAccount;
   binding: AgentConnectionBinding;
@@ -122,7 +120,7 @@ export async function replaceConnectionKey(input: KeyFormInput): Promise<Connect
   // A server URL that holds the secret is saved in the one form it is sent in, as every other save keeps it.
   const replaced = await saveConnectionCredential(stores, entry, await keyAsSaved(check.policy, credential), {
     changes: { policy: check.policy, ...(identity ? { identity } : {}) },
-    editor: input.editor, surface: 'admin',
+    surface: 'admin',
     retired: fence.retired,
   });
   return { replaced: true, account: replaced };
@@ -159,7 +157,7 @@ export async function saveAwaitedKey(input: KeyFormInput): Promise<Exclude<Typed
   const saved = await saveTypedKey(stores, { account, binding }, credential, check.kind === 'works'
     ? { ok: true, changes: { policy: check.policy } }
     : unchecked ? { ok: true } : { ok: false, reason: check.reason, ...(kept ? { changes: { policy: kept } } : {}) },
-  { editor: input.editor, surface: 'admin', retired: fence.retired, now: Date.now() });
+  { surface: 'admin', retired: fence.retired, now: Date.now() });
   if (saved.kind === 'kept') throw new Error('A connection with no working key keeps none');
   return saved;
 }

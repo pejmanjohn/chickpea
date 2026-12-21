@@ -1,4 +1,3 @@
-import type { AgentEditor } from '../config/store.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
@@ -42,7 +41,7 @@ export class MemoryStoreLogic {
       case 'get_agent_memory':
         return { kind: 'agent_memory', memory: this.getAgentMemory(request.agentId) };
       case 'put_agent_memory':
-        return { kind: 'agent_memory', memory: this.putAgentMemory(request.input, request.editor ?? 'unverified') };
+        return { kind: 'agent_memory', memory: this.putAgentMemory(request.input) };
     }
   }
 
@@ -56,7 +55,7 @@ export class MemoryStoreLogic {
       : { agentId, body: '', revision: 0 };
   }
 
-  putAgentMemory(input: PutAgentMemoryInput, _editor: AgentEditor): AgentMemory {
+  putAgentMemory(input: PutAgentMemoryInput): AgentMemory {
     if ((input.idempotencyKey === undefined) !== (input.idempotencyDigest === undefined)) {
       throw new MemoryStateError(
         'memory_idempotency_invalid',

@@ -191,10 +191,7 @@ export interface SettingWrite {
   value: string;
 }
 
-export type AgentSettingsEdit = 'system' | { agentId: string; editor: import('./store.ts').AgentEditor };
-
 export interface SettingsPatch {
-  agentEdit?: AgentSettingsEdit;
   /** `null` is the clone-safe sentinel for an absent setting. */
   expected?: { key: string; value: string | null };
   /** Additional fences for operations whose authority spans related settings. */

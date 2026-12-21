@@ -67,10 +67,10 @@ async function harness(t: TestContext, suffix: string) {
     await f.config.putConnectionAccount({
       ...account, workspaceId: f.workspaceId, createdByMembershipId: f.member.membership.id,
       secretRefId: `secret_${account.id}`, lifecycle: 'ready',
-    } as never, 0, 'system');
+    } as never, 0);
     await f.config.putAgentConnectionBinding({
       agentId: 'agent_ops', connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-    }, 'system');
+    });
   }
   return { f, maya: caller(f, f.member, 'member', suffix), owner: caller(f, f.owner, 'owner', suffix) };
 }
@@ -185,7 +185,7 @@ test('a task change that sends back a connection that isn\'t ready says which on
   structured(await maya('save_schedule', { ...DIGEST, requiredConnections: ['tickets'], idempotencyKey: 'create' }));
   const created = await row(maya);
   const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === 'connection_tickets')!;
-  await f.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' } as ConnectionAccount as never, account.revision, 'system');
+  await f.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' } as ConnectionAccount as never, account.revision);
 
   const refused = errorOf(await maya('save_schedule', {
     ...DIGEST, scheduleId: created.scheduleId, version: created.version, task: 'Summarize urgent tickets.',

@@ -78,7 +78,7 @@ async function confirmationFixture(
         health: 'healthy',
         userGroupId,
       },
-    }, created.revision, 'system');
+    }, created.revision);
   };
   const sprout = await createAgent('agent_confirm_sprout', 'Sprout', SPROUT_GROUP_ID);
   await f.config.ensureWorkspaceInstallation({
@@ -335,7 +335,7 @@ test('a typed "approve" from the requester finds the confirmation, and Cancel le
       skills: [{
         name: 'unslop', description: 'Rewrite plainly.', instructions: 'Preserve this local procedure.', enabled: true,
       }, ...current.skills],
-    }, current.revision, 'system');
+    }, current.revision);
     const { proposalId } = await removeAndAskUndo();
     assert.equal(shouldResolveSlackManagementApproval('approve'), true);
     const typed = await typedApproval(sprout.id, requester);

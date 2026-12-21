@@ -587,7 +587,7 @@ test("the Worker's direct path reads the Agent apps' bots only where an Agent ha
                 botUserId: 'USUPPORTBOT', installedAt: 1, installedBy: 'U1',
               },
             },
-          }, support.revision, 'system');
+          }, support.revision);
         }
         assert.equal((await worker.deliver(worker.event(DM))).status, 200);
         await settled(() => worker.log.includes('rpc:admitSlackTurn') || worker.failures.length > 0);

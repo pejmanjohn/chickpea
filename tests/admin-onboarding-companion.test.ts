@@ -132,10 +132,10 @@ async function teammate(f: ManagementAdapterFixture, id: string, creatorMembersh
   ]) {
     await f.config.putConnectionAccount({
       ...account, workspaceId: TEAM, ownerKind: 'team', createdByMembershipId: creatorMembershipId, secretRefId: `secret_${account.id}`,
-    } as never, 0, 'system');
+    } as never, 0);
     await f.config.putAgentConnectionBinding({
       agentId: id, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-    }, 'system');
+    });
   }
 }
 
@@ -190,7 +190,7 @@ test('the teammate onboarding recorded is shown over an older Agent of the Owner
   assert.deepEqual(companion.connections.map(({ ref }: { ref: string }) => ref).sort(), ['orders-mail', 'orders-shop']);
   assert.ok((await connectForm('orders-shop')).headers.get('location')?.startsWith(`${ORIGIN}/setup/`), 'its Connect button works');
 
-  await f.config.archiveAgent('agent_orders', undefined, 'system');
+  await f.config.archiveAgent('agent_orders');
   assert.equal((await read()).companion.teammate.name, 'Older Agent', 'archived: back to the first by ID');
 });
 

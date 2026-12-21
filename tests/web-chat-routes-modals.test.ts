@@ -244,7 +244,7 @@ test('a submit is refused for a modal the person does not hold: a stale revision
   assert.equal(w.modal.submitted.length, 1, 'only the last reached the handler');
 
   // Another person's modal: the member may chat with the public Agent once they may edit it.
-  await w.config.updateAgent(PUBLIC_AGENT, { editPolicy: 'all_workspace_members' }, (await w.config.getAgent(PUBLIC_AGENT)).revision, 'system');
+  await w.config.updateAgent(PUBLIC_AGENT, { editPolicy: 'all_workspace_members' }, (await w.config.getAgent(PUBLIC_AGENT)).revision);
   const theirs = w.logic.open({
     workspaceId: TEAM, agentId: PUBLIC_AGENT, membershipId: (await w.config.getAgent(PUBLIC_AGENT)).creatorMembershipId!, slackUserId: w.ownerSlackUserId,
   });

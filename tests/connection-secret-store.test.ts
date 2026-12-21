@@ -129,10 +129,10 @@ test('every key a connection secret is stored under is classified, and nothing e
 
 test('a saved secret is written encrypted only, and reads back', async () => {
   const store = encryptedSettingsStore();
-  await saveConnectionAccountSecret(ACCOUNT, 'sk-synthetic-account', undefined, store, 'system');
-  await saveConnectorCredential(API, 'sk-synthetic-api', undefined, store, 'system');
+  await saveConnectionAccountSecret(ACCOUNT, 'sk-synthetic-account', undefined, store);
+  await saveConnectorCredential(API, 'sk-synthetic-api', undefined, store);
   await saveMcpSecrets(MCP, { bearerToken: 'synthetic-bearer', headers: { 'X-Api-Key': 'synthetic-header' } },
-    undefined, store, 'system');
+    undefined, store);
 
   for (const [key, value] of [
     [ACCOUNT_KEY, 'sk-synthetic-account'],
@@ -183,7 +183,7 @@ test('a plaintext secret an earlier release stored still works at runtime and in
 test('replacing a plaintext secret stores the new one encrypted and retires the old row', async () => {
   const store = encryptedSettingsStore();
   await store.raw.setSetting(ACCOUNT_KEY, 'sk-legacy-account');
-  await saveConnectionAccountSecret(ACCOUNT, 'sk-replacement', undefined, store, 'system');
+  await saveConnectionAccountSecret(ACCOUNT, 'sk-replacement', undefined, store);
   const { plaintext, encrypted } = await stored(store, ACCOUNT_KEY);
   assert.equal(plaintext, undefined);
   assert.ok(encrypted);
@@ -198,22 +198,22 @@ test('disconnect and remove delete both forms of a secret', async () => {
   }, `${key} is gone in both forms`);
 
   await both(ACCOUNT_KEY, 'account');
-  await tombstoneConnectionAccountSecret(ACCOUNT, undefined, store, 'system');
+  await tombstoneConnectionAccountSecret(ACCOUNT, undefined, store);
   await gone(ACCOUNT_KEY);
 
   await both(connectorCredentialSettingKey(API), 'api');
-  await clearConnectorCredential(API, undefined, store, 'system');
+  await clearConnectorCredential(API, undefined, store);
   await gone(connectorCredentialSettingKey(API));
 
   await both(mcpBearerSettingKey(MCP), 'bearer');
   await both(mcpHeaderSettingKey(MCP, 'X-Api-Key'), 'header');
-  await deleteMcpSecrets(MCP, ['X-Api-Key'], undefined, store, 'system');
+  await deleteMcpSecrets(MCP, ['X-Api-Key'], undefined, store);
   await gone(mcpBearerSettingKey(MCP));
   await gone(mcpHeaderSettingKey(MCP, 'X-Api-Key'));
 
   const [client, pending, tokens] = mcpOAuthSettingKeys(MCP);
   for (const key of [client, pending, tokens]) await both(key, JSON.stringify({ synthetic: key }));
-  await deleteMcpOAuthSettings(MCP, store, 'system');
+  await deleteMcpOAuthSettings(MCP, store);
   for (const key of [client, pending, tokens]) await gone(key);
 
   // Agent deletion: the cleanup marker names keys, and finishing it removes both forms.
@@ -234,12 +234,12 @@ test('every slot of an account, in both families, is a connection secret, and a 
 
   const store = encryptedSettingsStore();
   for (const key of slots) await shadowed(store, key, `synthetic ${key}`);
-  await tombstoneConnectionAccountSecret(ACCOUNT, undefined, store, 'system');
+  await tombstoneConnectionAccountSecret(ACCOUNT, undefined, store);
   for (const key of slots) {
     assert.deepEqual(await stored(store, key), { plaintext: undefined, encrypted: undefined }, `${key} is gone in both forms`);
   }
   // Deleting a slot that holds nothing is harmless.
-  await tombstoneConnectionAccountSecret(ACCOUNT, undefined, store, 'system');
+  await tombstoneConnectionAccountSecret(ACCOUNT, undefined, store);
 });
 
 test('an encrypted secret wins over a plaintext row, and one that will not open never falls back', async () => {
@@ -255,7 +255,7 @@ test('an encrypted secret wins over a plaintext row, and one that will not open 
 
 test('a revision copied onto another secret\'s key does not open there', async () => {
   const store = encryptedSettingsStore();
-  await saveConnectionAccountSecret(ACCOUNT, 'one', undefined, store, 'system');
+  await saveConnectionAccountSecret(ACCOUNT, 'one', undefined, store);
   const copied = (await store.raw.getEncryptedCredentialRevision(connectionSecretCredentialKey(ACCOUNT_KEY)))!;
   const target = connectionAccountSecretSettingKey('secret_account_two');
   await store.raw.replaceEncryptedCredentialRevision({
@@ -325,7 +325,7 @@ test('an empty secret is no secret, and a large one round-trips in parts', async
 test('a batch read mixes plain settings, encrypted secrets and plaintext secrets', async () => {
   const store = encryptedSettingsStore();
   await store.setSetting('browser.logins.v1', '[]');
-  await saveConnectorCredential(API, 'encrypted-api', undefined, store, 'system');
+  await saveConnectorCredential(API, 'encrypted-api', undefined, store);
   await store.raw.setSetting(ACCOUNT_KEY, 'plaintext-account');
   assert.deepEqual(
     await store.getSettings(['browser.logins.v1', connectorCredentialSettingKey(API), ACCOUNT_KEY, 'missing']),
@@ -335,7 +335,7 @@ test('a batch read mixes plain settings, encrypted secrets and plaintext secrets
 
 test('the deployment env override still wins over a stored secret', async () => {
   const store = encryptedSettingsStore();
-  await saveConnectionAccountSecret(ACCOUNT, 'stored', undefined, store, 'system');
+  await saveConnectionAccountSecret(ACCOUNT, 'stored', undefined, store);
   await withEnv({ [connectionAccountSecretEnvVar(ACCOUNT)]: 'from-env' }, async () => {
     assert.equal(await resolveConnectionAccountSecret({ secretRefId: ACCOUNT }, undefined, store), 'from-env');
   });
@@ -349,7 +349,7 @@ test('without its keyring, a secret is neither saved nor read, while a plaintext
     await raw.setSetting(connectorCredentialSettingKey(API), 'plaintext-api');
     assert.equal(await resolveConnectorCredential(API, undefined, store), 'plaintext-api');
     await assert.rejects(
-      saveConnectionAccountSecret(ACCOUNT, 'value', undefined, store, 'system'),
+      saveConnectionAccountSecret(ACCOUNT, 'value', undefined, store),
       (error) => isCredentialKeyringUnavailable(error),
     );
     assert.equal(await raw.getSetting(ACCOUNT_KEY), undefined, 'nothing is written in the clear instead');
@@ -394,7 +394,7 @@ test('a state store still on the base build gets the same secret writes, fenced,
       connectionSecretCustody(undefined, TEST_CONNECTION_KEYRING),
     );
     logic.setSetting(ACCOUNT_KEY, 'legacy');
-    await saveConnectionAccountSecret(ACCOUNT, 'replacement', undefined, store, 'system');
+    await saveConnectionAccountSecret(ACCOUNT, 'replacement', undefined, store);
     await store.setSetting(tokens, 'tokens-v1');
     const lost = await store.applySettingsPatch({ expected: { key: tokens, value: 'tokens-v0' }, delete: [tokens] });
     const won = await store.applySettingsPatch({
@@ -402,7 +402,7 @@ test('a state store still on the base build gets the same secret writes, fenced,
       set: [{ key: tokens, value: 'tokens-v2' }],
     });
     await store.setSetting(mcpBearerSettingKey(MCP), 'bearer');
-    await deleteMcpSecrets(MCP, [], undefined, store, 'system');
+    await deleteMcpSecrets(MCP, [], undefined, store);
     outcomes.push({
       account: await store.getSetting(ACCOUNT_KEY),
       tokens: await store.getSetting(tokens),
@@ -454,12 +454,12 @@ test('every settings port production hands out keeps connection secrets in custo
 // build wrote, so the old key keeps working.
 test('a plaintext write or delete from an older build drops the encrypted revision, so the latest write wins', async () => {
   const store = encryptedSettingsStore();
-  await saveConnectionAccountSecret(ACCOUNT, 'saved-by-this-build', undefined, store, 'system');
+  await saveConnectionAccountSecret(ACCOUNT, 'saved-by-this-build', undefined, store);
   // The older build's replace and disconnect reach the state store as plain settings calls.
   await store.raw.setSetting(ACCOUNT_KEY, 'replaced-by-older-build');
   assert.deepEqual(await stored(store, ACCOUNT_KEY), { plaintext: 'replaced-by-older-build', encrypted: undefined });
   assert.equal(await resolveConnectionAccountSecret({ secretRefId: ACCOUNT }, undefined, store), 'replaced-by-older-build');
-  await saveConnectionAccountSecret(ACCOUNT, 'saved-again', undefined, store, 'system');
+  await saveConnectionAccountSecret(ACCOUNT, 'saved-again', undefined, store);
   await store.raw.applySettingsPatch({ delete: [ACCOUNT_KEY] });
   assert.deepEqual(await stored(store, ACCOUNT_KEY), { plaintext: undefined, encrypted: undefined });
   assert.equal(await resolveConnectionAccountSecret({ secretRefId: ACCOUNT }, undefined, store), undefined);

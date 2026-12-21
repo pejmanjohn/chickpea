@@ -127,14 +127,14 @@ test('Agent grants are many-to-many and thread routes retain their coordinate', 
       agentId: 'agent_support',
       status: 'active',
       createdByMembershipId: 'membership_owner',
-    }, undefined, 'system');
+    });
     await store.putAgentChannelGrant({
       workspaceId: 'T_PLATFORM',
       channelId: 'C_SHARED',
       agentId: 'agent_sales',
       status: 'active',
       createdByMembershipId: 'membership_owner',
-    }, undefined, 'system');
+    });
 
     assert.deepEqual(
       (await store.listAgentChannelGrants('T_PLATFORM', 'C_SHARED')).map((grant) => grant.agentId),
@@ -178,14 +178,14 @@ test('the designated default Agent cannot be archived without a replacement', as
     });
 
     await assert.rejects(
-      store.archiveAgent('agent_default', undefined, 'system'),
+      store.archiveAgent('agent_default'),
       /replacement default Agent/i,
     );
 
     await store.createAgent(agent('agent_replacement', 'Replacement'));
     const archived = await store.archiveAgent('agent_default', {
       replacementDefaultAgentId: 'agent_replacement',
-    }, 'system');
+    });
 
     assert.equal(archived.lifecycle, 'archived');
     assert.equal(
@@ -209,7 +209,7 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       createdByMembershipId: 'membership_owner',
       channelLabel: 'support',
       channelIsPrivate: false,
-    }, undefined, 'system');
+    });
     const attentionGrant = await store.putAgentChannelGrant({
       workspaceId: 'T_PLATFORM',
       channelId: 'C_ESCALATIONS',
@@ -218,7 +218,7 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       createdByMembershipId: 'membership_admin',
       channelLabel: 'private-escalations',
       channelIsPrivate: true,
-    }, undefined, 'system');
+    });
     const activeSchedule = await store.putAgentScheduleReference({
       scheduleId: 'schedule_active',
       agentId: 'agent_support',
@@ -229,7 +229,7 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       authorityReceiptId: 'receipt_active',
       requiredConnectionAccountIds: [],
       state: 'active',
-    }, undefined, 'system');
+    });
     const alreadyPausedSchedule = await store.putAgentScheduleReference({
       scheduleId: 'schedule_already_paused',
       agentId: 'agent_support',
@@ -240,9 +240,9 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       authorityReceiptId: 'receipt_paused',
       requiredConnectionAccountIds: [],
       state: 'paused',
-    }, undefined, 'system');
+    });
 
-    const archived = await store.archiveAgent('agent_support', undefined, 'system');
+    const archived = await store.archiveAgent('agent_support');
     assert.equal(archived.lifecycle, 'archived');
     assert.deepEqual(await store.listAgentChannelGrants('T_PLATFORM'), []);
     assert.deepEqual(
@@ -261,10 +261,10 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       ],
     );
 
-    const archiveRetry = await store.archiveAgent('agent_support', undefined, 'system');
+    const archiveRetry = await store.archiveAgent('agent_support');
     assert.equal(archiveRetry.revision, archived.revision);
 
-    const restored = await store.restoreAgent('agent_support', undefined, undefined, 'system');
+    const restored = await store.restoreAgent('agent_support');
     assert.equal(restored.lifecycle, 'active');
     assert.deepEqual(
       await store.listAgentChannelGrants('T_PLATFORM'),
@@ -286,7 +286,7 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       ],
     );
 
-    const restoreRetry = await store.restoreAgent('agent_support', undefined, undefined, 'system');
+    const restoreRetry = await store.restoreAgent('agent_support');
     assert.equal(restoreRetry.revision, restored.revision);
   } finally {
     store.close();
@@ -316,14 +316,14 @@ test('connection accounts bind once and schedule references retain creator autho
       },
       secretRefId: 'secret_zendesk',
       lifecycle: 'ready',
-    }, undefined, 'system');
+    });
     const binding = await store.putAgentConnectionBinding({
       agentId: 'agent_support',
       connectionAccountId: account.id,
       providerId: account.providerId,
       allowedCapabilities: [],
       enabled: true,
-    }, 'system');
+    });
     const schedule = await store.putAgentScheduleReference({
       scheduleId: 'schedule_daily_triage',
       agentId: 'agent_support',
@@ -334,7 +334,7 @@ test('connection accounts bind once and schedule references retain creator autho
       authorityReceiptId: 'schedule_authority_owner',
       requiredConnectionAccountIds: [account.id],
       state: 'active',
-    }, undefined, 'system');
+    });
 
     assert.equal(binding.connectionAccountId, account.id);
     assert.deepEqual(
@@ -349,7 +349,7 @@ test('connection accounts bind once and schedule references retain creator autho
       store.putAgentConnectionBinding({
         ...binding,
         agentId: 'agent_sales',
-      }, 'system'),
+      }),
       (error: unknown) => {
         assert.ok(error instanceof ConnectionAccountAlreadyBoundError);
         assert.equal(error.accountId, account.id);
@@ -357,23 +357,23 @@ test('connection accounts bind once and schedule references retain creator autho
         return true;
       },
     );
-    await store.putAgentConnectionBinding({ ...binding, enabled: false }, 'system');
+    await store.putAgentConnectionBinding({ ...binding, enabled: false });
     await assert.rejects(
       store.putAgentConnectionBinding({
         ...binding,
         agentId: 'agent_sales',
-      }, 'system'),
+      }),
       /already belongs to Agent agent_support/,
       'a disabled binding must continue to reserve its connection account',
     );
     const disabled = (await store.getAgentConnectionBindingForAccount(account.id))!;
     assert.equal(
-      await store.putAgentConnectionBindingIfUnchanged(binding, { ...binding, allowedCapabilities: ['GET'] }, 'system'),
+      await store.putAgentConnectionBindingIfUnchanged(binding, { ...binding, allowedCapabilities: ['GET'] }),
       undefined,
       'a binding changed since it was read is not written over',
     );
     assert.deepEqual(await store.getAgentConnectionBindingForAccount(account.id), disabled);
-    const rewritten = await store.putAgentConnectionBindingIfUnchanged(disabled, { ...disabled, allowedCapabilities: ['GET'] }, 'system');
+    const rewritten = await store.putAgentConnectionBindingIfUnchanged(disabled, { ...disabled, allowedCapabilities: ['GET'] });
     assert.deepEqual([rewritten?.allowedCapabilities, rewritten?.enabled], [['GET'], false]);
     assert.equal(schedule.runsAsMembershipId, 'membership_owner');
     assert.deepEqual(schedule.requiredConnectionAccountIds, [account.id]);
@@ -390,7 +390,7 @@ test('connection accounts bind once and schedule references retain creator autho
         authorityReceiptId: schedule.authorityReceiptId,
         requiredConnectionAccountIds: schedule.requiredConnectionAccountIds,
         state: schedule.state,
-      }, schedule.revision, 'system'),
+      }, schedule.revision),
       /reassignment requires a new receipt/,
     );
   } finally {
@@ -425,7 +425,7 @@ test('connection binding ownership is atomic and workspace-scoped', async () => 
       },
       secretRefId: 'secret_race',
       lifecycle: 'ready',
-    }, undefined, 'system');
+    });
     const results = await Promise.allSettled([
       store.putAgentConnectionBinding({
         agentId: 'agent_support',
@@ -433,14 +433,14 @@ test('connection binding ownership is atomic and workspace-scoped', async () => 
         providerId: account.providerId,
         allowedCapabilities: [],
         enabled: true,
-      }, 'system'),
+      }),
       store.putAgentConnectionBinding({
         agentId: 'agent_sales',
         connectionAccountId: account.id,
         providerId: account.providerId,
         allowedCapabilities: [],
         enabled: true,
-      }, 'system'),
+      }),
     ]);
     assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
     const rejection = results.find(({ status }) => status === 'rejected');
@@ -456,7 +456,7 @@ test('connection binding ownership is atomic and workspace-scoped', async () => 
       id: 'connection_foreign_workspace',
       workspaceId: 'T_OTHER',
       secretRefId: 'secret_foreign',
-    }, undefined, 'system');
+    });
     await assert.rejects(
       store.putAgentConnectionBinding({
         agentId: 'agent_support',
@@ -464,7 +464,7 @@ test('connection binding ownership is atomic and workspace-scoped', async () => 
         providerId: foreignAccount.providerId,
         allowedCapabilities: [],
         enabled: true,
-      }, 'system'),
+      }),
       /belongs to workspace T_OTHER, not T_PLATFORM/,
     );
   } finally {
@@ -504,7 +504,7 @@ test('managed remote account references are committed only once', async () => {
           allowedCapabilities: ['gmail.messages.search'],
           enabled: true,
         },
-      }, 'system');
+      });
     await owned('connection_remote_one', 'agent_support');
     await assert.rejects(
       owned('connection_remote_two', 'agent_sales'),
@@ -531,7 +531,7 @@ test('managed remote account references are committed only once', async () => {
       store.putConnectionAccount({
         ...second.account,
         policy: { ...second.account.policy, accountRef: 'ca_remote_once' },
-      }, second.account.revision, 'system'),
+      }, second.account.revision),
       ManagedRemoteAccountAlreadyUsedError,
       'reconnect updates must use the same remote-reference guard as fresh setup',
     );
@@ -608,11 +608,10 @@ test('a stored sign-in may name the member who signed it, and older sign-ins wit
   try {
     const { account: older } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_notion_support', 'agent_support', 'notion', 'ca_notion_support'),
-      'system',
     );
     assert.deepEqual(older.policy.kind === 'managed' && older.policy.signIn,
       { person: 'notion:workspace-1:user-1', accessLane: 'read' });
-    assert.equal((await store.putConnectionAccount({ ...older, label: 'Notion, renamed' }, older.revision, 'system')).revision,
+    assert.equal((await store.putConnectionAccount({ ...older, label: 'Notion, renamed' }, older.revision)).revision,
       older.revision + 1);
 
     const signedBy = (value: unknown) => teamManagedConnection(
@@ -620,9 +619,9 @@ test('a stored sign-in may name the member who signed it, and older sign-ins wit
       { signIn: { person: 'notion:workspace-1:user-1', accessLane: 'read', signedBy: value as string } },
     );
     for (const value of ['', 'membership owner', 'm'.repeat(201), 7]) {
-      await assert.rejects(store.createAgentOwnedConnection(signedBy(value), 'system'), /sign-in is invalid/, JSON.stringify(value));
+      await assert.rejects(store.createAgentOwnedConnection(signedBy(value)), /sign-in is invalid/, JSON.stringify(value));
     }
-    const { account } = await store.createAgentOwnedConnection(signedBy('membership_owner'), 'system');
+    const { account } = await store.createAgentOwnedConnection(signedBy('membership_owner'));
     const [stored] = (await store.listConnectionAccounts('T_PLATFORM')).filter(({ id }) => id === account.id);
     assert.deepEqual(stored?.policy.kind === 'managed' && stored.policy.signIn,
       { person: 'notion:workspace-1:user-1', accessLane: 'read', signedBy: 'membership_owner' });
@@ -636,12 +635,10 @@ test('a sign-in group gains an account only through a join, and only for a conne
   try {
     const { account: notion } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_notion_support', 'agent_support', 'notion', 'ca_notion'),
-      'system',
     );
     await assert.rejects(
       store.createAgentOwnedConnection(
         teamManagedConnection('connection_notion_sales', 'agent_sales', 'notion', 'ca_notion'),
-        'system',
       ),
       ManagedRemoteAccountAlreadyUsedError,
     );
@@ -656,7 +653,7 @@ test('a sign-in group gains an account only through a join, and only for a conne
         members: groupMembers([notion]),
         shared: sharedPolicy(notion),
         join: { ...input, account: { ...input.account, ...account } },
-      }, 'system');
+      });
     };
     for (const [policy, account] of [
       [{ signIn: { person: 'notion:workspace-1:user-2', accessLane: 'read' } }, {}],
@@ -681,7 +678,6 @@ test('a sign-in group gains an account only through a join, and only for a conne
 
     const { account: gmail } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_gmail_support', 'agent_support', 'gmail', 'ca_gmail'),
-      'system',
     );
     await assert.rejects(
       store.applySignInGroup({
@@ -690,7 +686,7 @@ test('a sign-in group gains an account only through a join, and only for a conne
         members: groupMembers([gmail]),
         shared: sharedPolicy(gmail),
         join: teamManagedConnection('connection_gmail_sales', 'agent_sales', 'gmail', 'ca_gmail'),
-      }, 'system'),
+      }),
       ManagedRemoteAccountAlreadyUsedError,
     );
     assert.equal(await store.getAgentConnectionBindingForAccount('connection_gmail_sales'), undefined);
@@ -708,12 +704,10 @@ test('a sign-in group accepts a new member only while every member is already re
   try {
     const { account: notion } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_notion_support', 'agent_support', 'notion', 'ca_notion'),
-      'system',
     );
     // Disconnect in flight: the row waits at needs_attention until the remote account is deleted.
     const disconnecting = await store.putConnectionAccount(
       { ...notion, lifecycle: 'needs_attention' }, notion.revision,
-      'system',
     );
     const join = (lifecycle?: 'ready') => store.applySignInGroup({
       adapterId: 'composio',
@@ -722,7 +716,7 @@ test('a sign-in group accepts a new member only while every member is already re
       shared: sharedPolicy(disconnecting),
       ...(lifecycle ? { lifecycle } : {}),
       join: teamManagedConnection('connection_notion_sales', 'agent_sales', 'notion', 'ca_notion'),
-    }, 'system');
+    });
     await assert.rejects(join(), ManagedSignInGroupConflictError);
     assert.equal(await store.getAgentConnectionBindingForAccount('connection_notion_sales'), undefined);
     assert.deepEqual(
@@ -736,14 +730,14 @@ test('a sign-in group accepts a new member only while every member is already re
       members: groupMembers([disconnecting]),
       shared: sharedPolicy(disconnecting),
       lifecycle: 'ready',
-    }, 'system');
+    });
     const joined = await store.applySignInGroup({
       adapterId: 'composio',
       accountRef: 'ca_notion',
       members: groupMembers([recovered!]),
       shared: sharedPolicy(recovered!),
       join: teamManagedConnection('connection_notion_sales', 'agent_sales', 'notion', 'ca_notion'),
-    }, 'system');
+    });
     assert.deepEqual(joined.map(({ lifecycle }) => lifecycle), ['ready', 'ready']);
   } finally {
     store.close();
@@ -755,13 +749,12 @@ test('one member of a sign-in group changes its own fields but never the fields 
   try {
     const { account: support } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_notion_support', 'agent_support', 'notion', 'ca_notion'),
-      'system',
     );
     const [sales] = (await store.applySignInGroup({
       adapterId: 'composio', accountRef: 'ca_notion',
       members: groupMembers([support]), shared: sharedPolicy(support),
       join: teamManagedConnection('connection_notion_sales', 'agent_sales', 'notion', 'ca_notion'),
-    }, 'system')).filter(({ id }) => id === 'connection_notion_sales');
+    })).filter(({ id }) => id === 'connection_notion_sales');
     if (sales?.policy.kind !== 'managed') throw new Error('expected the joined account');
 
     for (const policy of [
@@ -770,16 +763,16 @@ test('one member of a sign-in group changes its own fields but never the fields 
       { ...sales.policy, providerGeneration: 3 },
     ]) {
       await assert.rejects(
-        store.putConnectionAccount({ ...sales, policy }, sales.revision, 'system'),
+        store.putConnectionAccount({ ...sales, policy }, sales.revision),
         ManagedSignInGroupConflictError,
       );
     }
-    const expired = await store.putConnectionAccount({ ...sales, lifecycle: 'needs_attention' }, sales.revision, 'system');
+    const expired = await store.putConnectionAccount({ ...sales, lifecycle: 'needs_attention' }, sales.revision);
     const renamed = await store.putConnectionAccount({
       ...expired,
       label: 'Notion for sales',
       policy: { ...sales.policy, allowedCapabilities: ['notion.content.search', 'notion.pages.get'] },
-    }, expired.revision, 'system');
+    }, expired.revision);
     assert.equal(renamed.lifecycle, 'needs_attention');
     assert.equal(renamed.label, 'Notion for sales');
     const accounts = await store.listConnectionAccounts('T_PLATFORM');
@@ -800,19 +793,18 @@ test('a sign-in group change applies to every member or to none', async () => {
     });
     const { account: support } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_notion_support', 'agent_support', 'notion', 'ca_notion'),
-      'system',
     );
     const group = await store.applySignInGroup({
       adapterId: 'composio', accountRef: 'ca_notion',
       members: groupMembers([support]), shared: sharedPolicy(support),
       join: teamManagedConnection('connection_notion_sales', 'agent_sales', 'notion', 'ca_notion'),
-    }, 'system');
+    });
     for (const id of ['agent_support', 'agent_sales']) await enroll(store, id);
     const rotation = (members: ReturnType<typeof groupMembers>) => store.applySignInGroup({
       adapterId: 'composio', accountRef: 'ca_notion', members,
       shared: { ...sharedPolicy(support), accountRef: 'ca_notion_rotated' },
       lifecycle: 'ready',
-    }, { kind: 'member', membershipId: 'creator_agent_sales' });
+    });
     const before = await store.listConnectionAccounts('T_PLATFORM');
 
     await assert.rejects(
@@ -845,16 +837,15 @@ test('releasing a shared sign-in revokes one member until only the last referenc
   try {
     const { account: support } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_notion_support', 'agent_support', 'notion', 'ca_notion'),
-      'system',
     );
     const group = await store.applySignInGroup({
       adapterId: 'composio', accountRef: 'ca_notion',
       members: groupMembers([support]), shared: sharedPolicy(support),
       join: teamManagedConnection('connection_notion_sales', 'agent_sales', 'notion', 'ca_notion'),
-    }, 'system');
+    });
 
     const releases = await Promise.all(group.map(({ id, revision }) =>
-      store.releaseSignInReference({ connectionAccountId: id, expectedRevision: revision }, 'system')));
+      store.releaseSignInReference({ connectionAccountId: id, expectedRevision: revision })));
     assert.deepEqual(releases.map(({ kind }) => kind).sort(), ['last_reference', 'released']);
     const released = releases.find((release) => release.kind === 'released');
     assert.equal(released?.kind === 'released' && released.account.lifecycle, 'revoked');
@@ -889,14 +880,14 @@ test('schema startup fails closed instead of choosing among duplicate binding ow
       },
       secretRefId: 'secret_duplicate',
       lifecycle: 'ready',
-    }, undefined, 'system');
+    });
     await store.putAgentConnectionBinding({
       agentId: 'agent_support',
       connectionAccountId: account.id,
       providerId: account.providerId,
       allowedCapabilities: [],
       enabled: true,
-    }, 'system');
+    });
     store.close();
 
     const raw = new DatabaseSync(databasePath);
@@ -1154,32 +1145,32 @@ test('Cloudflare config proxy mirrors Agent platform state without projection ch
         agentId: 'agent_support', connectionAccountId: account.id,
         providerId: account.providerId, allowedCapabilities: [], enabled: true,
       },
-    }, 'system'),
+    }),
     ManagedRemoteAccountAlreadyUsedError,
   );
   await assert.rejects(
     store.applySignInGroup({
       adapterId: 'composio', accountRef: 'ca_shared', members: [],
       shared: { adapterId: 'composio', toolkit: 'notion', principalRef: 'principal', accountRef: 'ca_shared' },
-    }, 'system'),
+    }),
     (error: unknown) => error instanceof ManagedSignInGroupConflictError && error.accountRef === 'ca_shared',
   );
   assert.deepEqual(
-    await store.releaseSignInReference({ connectionAccountId: account.id, expectedRevision: 1 }, 'system'),
+    await store.releaseSignInReference({ connectionAccountId: account.id, expectedRevision: 1 }),
     { kind: 'last_reference' },
   );
   await assert.rejects(
     store.putAgentConnectionBinding({
       agentId: 'agent_sales', connectionAccountId: account.id,
       providerId: account.providerId, allowedCapabilities: [], enabled: true,
-    }, 'system'),
+    }),
     ConnectionAccountAlreadyBoundError,
   );
   const changed = {
     agentId: 'agent_support', connectionAccountId: account.id, providerId: account.providerId,
     allowedCapabilities: [], enabled: true, createdAt: 1, updatedAt: 1,
   };
-  assert.equal(await store.putAgentConnectionBindingIfUnchanged(changed, changed, 'system'), undefined);
+  assert.equal(await store.putAgentConnectionBindingIfUnchanged(changed, changed), undefined);
   assert.deepEqual((await store.listUserAgents()).map(({ id }) => id), ['agent_support']);
   assert.equal((await store.materializeChickpeaAgent()).kind, 'system');
   assert.deepEqual(await store.getWorkspaceModelDefault('T_PLATFORM'), modelDefault);
@@ -1220,30 +1211,28 @@ test('Cloudflare config proxy mirrors Agent platform state without projection ch
     'T_PLATFORM', 'D_OWNER', publicContext.rootTs,
   ), 1);
   assert.deepEqual(await store.listAgentScheduleReferences('agent_support'), [schedule]);
-  assert.equal((await store.archiveAgent('agent_support', undefined, 'system')).lifecycle, 'archived');
-  assert.equal((await store.restoreAgent('agent_support', undefined, undefined, 'system')).lifecycle, 'active');
+  assert.equal((await store.archiveAgent('agent_support', undefined)).lifecycle, 'archived');
+  assert.equal((await store.restoreAgent('agent_support', undefined, undefined)).lifecycle, 'active');
 });
 
 test('a group rotation and release check each bound Agent in the same transaction', async t => {
-  for (const editor of ['system', { kind: 'creator', membershipId: 'creator' }, { kind: 'member', membershipId: 'other' }] as const) {
-    const store = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
-    t.after(() => store.close());
-    for (const id of ['agent_support', 'agent_sales']) await store.createAgent({ ...agent(id, id), creatorMembershipId: 'creator' });
-    const { account } = await store.createAgentOwnedConnection(
-      teamManagedConnection('connection_support', 'agent_support', 'notion', 'ca_one'), 'system');
-    const group = await store.applySignInGroup({
-      adapterId: 'composio', accountRef: 'ca_one', members: groupMembers([account]), shared: sharedPolicy(account),
-      join: teamManagedConnection('connection_sales', 'agent_sales', 'notion', 'ca_one'),
-    }, 'system');
-    await enroll(store, 'agent_support');
-    const rotated = await store.applySignInGroup({
-      adapterId: 'composio', accountRef: 'ca_one', members: groupMembers(group),
-      shared: { ...sharedPolicy(account), accountRef: 'ca_two' },
-    }, editor);
-    assert.ok(savedSubscription(store));
-    await enroll(store, 'agent_support');
-    const released = await store.releaseSignInReference(groupMembers(rotated).find(m => m.connectionAccountId === account.id)!, editor);
-    assert.equal(released.kind, 'released');
-    assert.ok(savedSubscription(store));
-  }
+  const store = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  t.after(() => store.close());
+  for (const id of ['agent_support', 'agent_sales']) await store.createAgent({ ...agent(id, id), creatorMembershipId: 'creator' });
+  const { account } = await store.createAgentOwnedConnection(
+    teamManagedConnection('connection_support', 'agent_support', 'notion', 'ca_one'));
+  const group = await store.applySignInGroup({
+    adapterId: 'composio', accountRef: 'ca_one', members: groupMembers([account]), shared: sharedPolicy(account),
+    join: teamManagedConnection('connection_sales', 'agent_sales', 'notion', 'ca_one'),
+  });
+  await enroll(store, 'agent_support');
+  const rotated = await store.applySignInGroup({
+    adapterId: 'composio', accountRef: 'ca_one', members: groupMembers(group),
+    shared: { ...sharedPolicy(account), accountRef: 'ca_two' },
+  });
+  assert.ok(savedSubscription(store));
+  await enroll(store, 'agent_support');
+  const released = await store.releaseSignInReference(groupMembers(rotated).find(m => m.connectionAccountId === account.id)!);
+  assert.equal(released.kind, 'released');
+  assert.ok(savedSubscription(store));
 });

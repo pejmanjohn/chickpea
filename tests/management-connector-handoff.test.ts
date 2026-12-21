@@ -51,14 +51,14 @@ test('connector setup handoff and snapshot stay locked to the current Slack Agen
     },
     secretRefId: 'secret_personal_drive',
     lifecycle: 'ready',
-  }, undefined, 'system');
+  });
   await f.config.putAgentConnectionBinding({
     agentId: agent.id,
     connectionAccountId: personalDrive.id,
     providerId: personalDrive.providerId,
     allowedCapabilities: ['drive.files.search'],
     enabled: true,
-  }, 'system');
+  });
   const legacyPersonalCalendar = await f.config.putConnectionAccount({
     id: 'connection_personal_calendar_legacy',
     workspaceId: f.admin.binding.slackTeamId,
@@ -77,14 +77,14 @@ test('connector setup handoff and snapshot stay locked to the current Slack Agen
     },
     secretRefId: 'secret_personal_calendar',
     lifecycle: 'ready',
-  }, undefined, 'system');
+  });
   await f.config.putAgentConnectionBinding({
     agentId: agent.id,
     connectionAccountId: legacyPersonalCalendar.id,
     providerId: legacyPersonalCalendar.providerId,
     allowedCapabilities: [],
     enabled: true,
-  }, 'system');
+  });
   const otherMembersGmail = await f.config.putConnectionAccount({
     id: 'connection_other_members_gmail',
     workspaceId: f.admin.binding.slackTeamId,
@@ -103,14 +103,14 @@ test('connector setup handoff and snapshot stay locked to the current Slack Agen
     },
     secretRefId: 'secret_other_gmail',
     lifecycle: 'ready',
-  }, undefined, 'system');
+  });
   await f.config.putAgentConnectionBinding({
     agentId: agent.id,
     connectionAccountId: otherMembersGmail.id,
     providerId: otherMembersGmail.providerId,
     allowedCapabilities: [],
     enabled: true,
-  }, 'system');
+  });
   await f.config.createAgent({
     id: 'agent_sibling', name: 'Sibling', instructions: 'Use separate connections.', enabled: true,
     creatorMembershipId: f.admin.membership.id, editPolicy: 'creator_and_admins',
@@ -126,12 +126,12 @@ test('connector setup handoff and snapshot stay locked to the current Slack Agen
       allowedCapabilities: ['drive.files.search'],
     },
     secretRefId: 'secret_sibling_drive', lifecycle: 'ready',
-  }, undefined, 'system');
+  });
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_sibling', connectionAccountId: siblingAccount.id,
     providerId: siblingAccount.providerId, allowedCapabilities: ['drive.files.search'],
     enabled: true,
-  }, 'system');
+  });
   await f.config.putConnectionAccount({
     id: 'connection_unbound_drive', workspaceId: f.admin.binding.slackTeamId,
     ownerKind: 'member', ownerMembershipId: f.admin.membership.id,
@@ -142,7 +142,7 @@ test('connector setup handoff and snapshot stay locked to the current Slack Agen
       allowedCapabilities: ['drive.files.search'],
     },
     secretRefId: 'secret_unbound_drive', lifecycle: 'ready',
-  }, undefined, 'system');
+  });
   const context: ManagementActorContext = {
     userId: f.admin.user.id,
     membershipId: f.admin.membership.id,
@@ -277,7 +277,7 @@ test('connector setup handoff and snapshot stay locked to the current Slack Agen
       ...personalDrive,
       label: 'Personal Google Drive needs attention',
       lifecycle: 'needs_attention',
-    }, personalDrive.revision, 'system');
+    }, personalDrive.revision);
     const reinspection = await invokeWorkspaceManagementTool({
       service: f.service,
       resolveContext: async () => context,
@@ -302,7 +302,7 @@ test('connector setup handoff and snapshot stay locked to the current Slack Agen
       providerId: refreshedDrive.providerId,
       allowedCapabilities: ['drive.files.search'],
       enabled: false,
-    }, 'system');
+    });
     const bindingReinspection = await invokeWorkspaceManagementTool({
       service: f.service,
       resolveContext: async () => context,

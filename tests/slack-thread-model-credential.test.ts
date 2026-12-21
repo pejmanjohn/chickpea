@@ -103,7 +103,7 @@ for (const [provider, model, funding] of profiles) test(provider === 'openai'
       workspaceId: 'T1', channelId: 'C1', agentId: 'agent_support', status: 'active',
       createdByMembershipId: owner.membership.id, channelLabel: 'support',
       channelIsPrivate: false,
-    }, 0, 'system');
+    }, 0);
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };
     const channel = {
       id: 'C1', name: 'support', is_channel: true, is_private: false, is_member: true, is_archived: false,

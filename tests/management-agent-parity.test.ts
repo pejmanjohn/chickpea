@@ -1278,7 +1278,7 @@ test('one direct create publishes the Slack handle once and replays without dupl
           userGroupId: 'SPAIDMARKETING',
           observedAt: 1_800_000_000_000,
         },
-      }, current.revision, 'system');
+      }, current.revision);
       return { agent };
     },
   });
@@ -1393,7 +1393,7 @@ test('a Channel-origin direct create atomically includes its trusted source-Chan
           userGroupId: 'SPAIDMARKETING',
           observedAt: 1_800_000_000_000,
         },
-      }, current.revision, 'system');
+      }, current.revision);
       return { agent };
     },
     publishAgentChannel: async ({ actor, workspaceId: targetWorkspaceId, channelId: targetChannelId, agentId }) => {
@@ -1405,7 +1405,7 @@ test('a Channel-origin direct create atomically includes its trusted source-Chan
         status: 'active',
         createdByMembershipId: actor.membershipId,
         channelLabel: 'agent-create',
-      }, 0, 'system');
+      }, 0);
       return { agent: await f.config.getAgent(agentId), grant };
     },
   });
@@ -1502,11 +1502,11 @@ test('a Channel-origin create reports the Agent revision its source-Channel publ
         status: 'active',
         createdByMembershipId: actor.membershipId,
         channelLabel: 'agent-revision',
-      }, 0, 'system');
+      }, 0);
       const current = await f.config.getAgent(agentId);
       const agent = await f.config.updateAgent(agentId, {
         slackPresence: { ...current.slackPresence!, observedAt: 1_800_000_000_001 },
-      }, current.revision, 'system');
+      }, current.revision);
       return { agent, grant };
     },
   });
@@ -1603,7 +1603,7 @@ test('an interrupted direct create reconciles the already-published Agent on rep
               userGroupId: 'SRECOVERED',
               observedAt: 1_800_000_000_000,
             },
-          }, created.revision, 'system');
+          }, created.revision);
           throw new Error('Synthetic crash after Slack publication.');
         };
       }
@@ -1676,7 +1676,7 @@ test('direct create recovery does not adopt a concurrently edited Agent with the
           await target.updateAgent(
             created.id,
             { name: 'Concurrent replacement' },
-            created.revision, 'system',
+            created.revision,
           );
           throw new Error('Synthetic crash after a concurrent edit.');
         };
@@ -1824,7 +1824,7 @@ test('change-set proposal preflights the whole set and stales before the first w
         },
       ],
     });
-    await f.config.updateAgent('agent_beta', { description: 'Concurrent Beta.' }, 1, 'system');
+    await f.config.updateAgent('agent_beta', { description: 'Concurrent Beta.' }, 1);
     await assert.rejects(
       () => f.service.confirmWorkspaceChange({ context, proposalId: proposed.proposalId }),
       (error: unknown) => error instanceof ManagementError && error.code === 'revision_conflict',
@@ -2135,7 +2135,7 @@ test('inferred Slack handle collision recovers one Agent with one stable alterna
             health: 'healthy',
             userGroupId: 'S_SUPPORT_TEAM',
           },
-        }, current.revision, 'system'),
+        }, current.revision),
       };
     },
   });
@@ -2187,7 +2187,7 @@ test('a failed inferred-handle recovery reports the created Agent, not a failed 
     if (patch.slackPresence?.requestedHandle === 'support-triage-team') {
       throw new ManagementError('revision_conflict', 'The Agent changed concurrently.');
     }
-    return f.config.updateAgent(agentId, patch, expectedRevision, 'system');
+    return f.config.updateAgent(agentId, patch, expectedRevision);
   };
   let publishCalls = 0;
   const service = new WorkspaceManagementService({
@@ -2303,7 +2303,7 @@ function fakeHandlePublisher(
           health: 'healthy',
           userGroupId: `S_${handle.toUpperCase()}`,
         },
-      }, current.revision, 'system'),
+      }, current.revision),
     };
   };
   return { attempts, publishAgentPresence };
@@ -2459,7 +2459,7 @@ test('a failed return to the requested handle still reports the created Agent', 
     if (patch.slackPresence?.health === 'needs_attention') {
       throw new ManagementError('revision_conflict', 'The Agent changed concurrently.');
     }
-    return f.config.updateAgent(agentId, patch, expectedRevision, 'system');
+    return f.config.updateAgent(agentId, patch, expectedRevision);
   };
   const publisher = fakeHandlePublisher(f, {
     userGroups: new Set(['support']),
@@ -2719,7 +2719,7 @@ test('an abandoned applying change set resumes by reconciling the frozen mutatio
     await f.config.updateAgent(
       agent.id,
       { description: 'Recovered exactly once.' },
-      agent.revision, 'system',
+      agent.revision,
     );
 
     now += 30_001;
@@ -2755,7 +2755,7 @@ async function writeKnowledgeConnection(
   f: Awaited<ReturnType<typeof createManagementAdapterFixture>>,
   agent: CustomAgentConfig,
 ) {
-  const committed = await f.config.updateAgent(agent.id, {}, agent.revision, 'system');
+  const committed = await f.config.updateAgent(agent.id, {}, agent.revision);
   const { account } = await new ConnectionAccountService({ config: f.config, settings: f.settings }).createForAgent({
     principal: {
       userId: f.admin.user.id,
@@ -3136,7 +3136,7 @@ test('a confirmed disable of an Agent with Channel reach keeps its Channel grant
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: f.admin.membership.id,
-    }, undefined, 'system');
+    });
     const proposed = await f.service.proposeWorkspaceChanges({
       context,
       ...authoringProposalMetadata('disable-agent'),
@@ -3411,7 +3411,7 @@ test('recovery returns a truthful partial receipt when authority changes after a
     const appliedFirst = await f.config.updateAgent(
       first.id,
       { description: 'Applied before interruption.' },
-      first.revision, 'system',
+      first.revision,
     );
     await f.management.saveChangeSetProposalProgress(
       proposed.proposalId,
@@ -3681,7 +3681,7 @@ test('confirmation preflights deterministic failures before an earlier item writ
       agentId: second.id,
       status: 'active',
       createdByMembershipId: f.admin.membership.id,
-    }, 0, 'system');
+    }, 0);
     await assert.rejects(
       () => f.service.confirmWorkspaceChange({ context, proposalId: proposed.proposalId }),
       (error: unknown) => error instanceof ManagementError && error.code === 'invalid_request',
@@ -3730,7 +3730,7 @@ test('a full member creates an owned Agent and then publishes it to a Channel', 
       await f.config.updateAgent(
         agentId,
         { lifecycle: 'active', enabled: true },
-        draft.revision, 'system',
+        draft.revision,
       );
       const grant = await f.config.putAgentChannelGrant({
         workspaceId,
@@ -3739,7 +3739,7 @@ test('a full member creates an owned Agent and then publishes it to a Channel', 
         status: 'active',
         createdByMembershipId: actor.membershipId,
         channelLabel: 'support',
-      }, 0, 'system');
+      }, 0);
       return { agent: await f.config.getAgent(agentId), grant };
     },
   });
@@ -3865,7 +3865,7 @@ test('confirmed publication may import a live Slack Channel that is not in Chick
         status: 'active',
         createdByMembershipId: actor.membershipId,
         channelLabel: 'new-in-slack',
-      }, 0, 'system');
+      }, 0);
       return { agent: await f.config.getAgent(agentId), grant };
     },
   });
@@ -3937,7 +3937,7 @@ test('members inspect and mutate only Agents permitted by canEditAgent', async (
     agentId: 'agent_private',
     status: 'active',
     createdByMembershipId: first.membership.id,
-  }, 0, 'system');
+  }, 0);
   const context: ManagementActorContext = {
     userId: second.user.id,
     membershipId: second.membership.id,
@@ -3994,7 +3994,7 @@ test('all-workspace editing does not bypass private Channel use', async () => {
     agentId: agent.id,
     status: 'active',
     createdByMembershipId: creator.membership.id,
-  }, 0, 'system');
+  }, 0);
   const context: ManagementActorContext = {
     userId: editor.user.id,
     membershipId: editor.membership.id,
@@ -4068,7 +4068,7 @@ test('public placement permits use without exposing Agent management', async () 
     agentId: agent.id,
     status: 'active',
     createdByMembershipId: creator.membership.id,
-  }, 0, 'system');
+  }, 0);
   const context: ManagementActorContext = {
     userId: user.user.id,
     membershipId: user.membership.id,
@@ -4133,7 +4133,7 @@ test('an admin manages a private-only Agent without gaining private use', async 
     agentId: agent.id,
     status: 'active',
     createdByMembershipId: creator.membership.id,
-  }, 0, 'system');
+  }, 0);
   const context: ManagementActorContext = {
     userId: f.admin.user.id,
     membershipId: f.admin.membership.id,
@@ -4189,7 +4189,7 @@ test('inspection exposes the Agent Channel grant revision separately from its Ch
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: f.admin.membership.id,
-    }, 0, 'system');
+    }, 0);
 
     const snapshot = await f.service.inspectWorkspace({
       userId: f.admin.user.id,
@@ -4296,7 +4296,7 @@ test('Agent presentation updates preserve avatar and observed Slack state', asyn
           health: 'healthy',
           observedAt: 123_457,
         },
-      }, agent.revision, 'system');
+      }, agent.revision);
     },
   });
   try {
@@ -4373,11 +4373,11 @@ test('a member archives and restores their own Agent directly through the lifecy
       return f.config.archiveAgent(agentId, {
         expectedRevision,
         ...(replacementDefaultAgentId ? { replacementDefaultAgentId } : {}),
-      }, 'system');
+      });
     },
     restoreAgent: async ({ agentId, expectedRevision }) => {
       restores += 1;
-      return f.config.restoreAgent(agentId, expectedRevision, undefined, 'system');
+      return f.config.restoreAgent(agentId, expectedRevision);
     },
   });
   const context: ManagementActorContext = {
@@ -4525,14 +4525,14 @@ test('a Channel publication resumes an interrupted pending Slack reconciliation'
           status: 'pending',
           createdByMembershipId: actor.membershipId,
           channelLabel: 'resume',
-        }, 0, 'system');
+        }, 0);
         throw new AgentPresenceError(
           'slack_unavailable',
           'Slack disconnected after the pending grant was saved.',
           { retryable: true },
         );
       }
-      const grant = await f.config.putAgentChannelGrant({ ...current, status: 'active' }, current.revision, 'system');
+      const grant = await f.config.putAgentChannelGrant({ ...current, status: 'active' }, current.revision);
       return { agent: await f.config.getAgent(agentId), grant };
     },
   });

@@ -10,107 +10,99 @@ import { clearConnectorCredential, saveConnectionAccountSecret, saveConnectorCre
 import { deleteMcpOAuthSettings, saveRegisteredMcpOAuthClientId } from '../src/config/mcp-oauth.ts';
 import { deleteMcpSecrets, saveMcpSecrets } from '../src/config/mcp-secrets.ts';
 import { SettingsStoreLogic } from '../src/config/settings-store.ts';
-import type { AgentEditor } from '../src/config/store.ts';
 import { MemoryStoreLogic } from '../src/memory/store.ts';
 import { promisify } from '../src/state/async-facade.ts';
 import { enroll } from './fixtures/engine-binding.ts';
 import { ADMIN, AGENT, CHANNEL, CREATOR, WORKSPACE, recipeAgent, recipeKit } from './helpers/agent-recipe-setup.ts';
 import { TEST_CONNECTION_KEYRING } from './helpers/connection-secrets.ts';
 
-const editors = ['system', { kind: 'creator', membershipId: CREATOR }, { kind: 'member', membershipId: ADMIN },
-  'unverified'] as const satisfies readonly AgentEditor[];
+test('related writes leave the workspace subscription untouched without an editor', async t => {
+  const { db, config } = recipeKit();
+  t.after(() => db.close());
+  await config.createAgent(recipeAgent());
+  await enroll(config, AGENT);
+  await config.updateAgent(AGENT, { instructions: 'Edited' }, undefined);
+  const check = async <T>(name: string, write: () => Promise<T>) => {
+    const result = await write();
+    assert.ok(savedSubscription(config), name);
+    return result;
+  };
+  const scope = { agentId: AGENT, workspaceId: WORKSPACE, channelId: CHANNEL, createdByMembershipId: CREATOR };
+  await check('model role', () => config.putAgentModelRole({ agentId: AGENT, role: 'image', modelId: 'openai/gpt-image-2.5-flare' }, 0));
+  await check('grant', () => config.putAgentChannelGrant({ ...scope, status: 'active' }, 0));
+  await check('remove grant', () => config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT));
+  const { account, binding } = await check('create account and binding', () => config.createAgentOwnedConnection({
+    account: {
+      id: 'connection_orders', workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: CREATOR,
+      providerId: 'orders', label: 'Orders', policy: { kind: 'api', allowedHosts: ['orders.example.com'],
+        pathPrefixes: ['/'], headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential' },
+      secretRefId: 'secret_orders', lifecycle: 'ready',
+    },
+    binding: { agentId: AGENT, connectionAccountId: 'connection_orders', providerId: 'orders', allowedCapabilities: [], enabled: true },
+  }));
+  await check('account', () => config.putConnectionAccount({ ...account, label: 'New name' }, account.revision));
+  const changed = await check('binding', () => config.putAgentConnectionBinding({ ...binding, enabled: false }));
+  await check('conditional binding', () => config.putAgentConnectionBindingIfUnchanged(changed, binding));
+  const proposed = {
+    ...scope, scheduleId: 'routine_orders', runsAsMembershipId: CREATOR, authorityReceiptId: 'schedule_authority_orders',
+    requiredConnectionAccountIds: [], state: 'active' as const,
+  };
+  const schedule = await config.putAgentScheduleReference(proposed, 0);
+  await check('retire schedule', () => config.retireAgentScheduleReference(schedule.scheduleId));
+  const memory = new MemoryStoreLogic(db);
+  await check('memory', async () => memory.putAgentMemory({ agentId: AGENT, body: 'Remember orders.', expectedRevision: 0 }));
 
-for (const editor of editors) {
-  const label = typeof editor === 'string' ? editor : editor.kind;
-  test('related writes leave funding untouched for ' + label, async t => {
-    const { db, config } = recipeKit();
-    t.after(() => db.close());
-    await config.createAgent(recipeAgent());
-    await enroll(config, AGENT);
-    await config.updateAgent(AGENT, { instructions: 'Edited' }, undefined, { kind: 'member', membershipId: ADMIN });
-    const check = async <T>(name: string, write: () => Promise<T>) => {
-      const result = await write();
-      assert.ok(savedSubscription(config), name);
-      return result;
-    };
-    const scope = { agentId: AGENT, workspaceId: WORKSPACE, channelId: CHANNEL, createdByMembershipId: CREATOR };
-    await check('model role', () => config.putAgentModelRole({ agentId: AGENT, role: 'image', modelId: 'openai/gpt-image-2.5-flare' }, 0, editor));
-    await check('grant', () => config.putAgentChannelGrant({ ...scope, status: 'active' }, 0, editor));
-    await check('remove grant', () => config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT, editor));
-    const { account, binding } = await check('create account and binding', () => config.createAgentOwnedConnection({
-      account: {
-        id: 'connection_orders', workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: CREATOR,
-        providerId: 'orders', label: 'Orders', policy: { kind: 'api', allowedHosts: ['orders.example.com'],
-          pathPrefixes: ['/'], headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential' },
-        secretRefId: 'secret_orders', lifecycle: 'ready',
-      },
-      binding: { agentId: AGENT, connectionAccountId: 'connection_orders', providerId: 'orders', allowedCapabilities: [], enabled: true },
-    }, editor));
-    await check('account', () => config.putConnectionAccount({ ...account, label: 'New name' }, account.revision, editor));
-    const changed = await check('binding', () => config.putAgentConnectionBinding({ ...binding, enabled: false }, editor));
-    await check('conditional binding', () => config.putAgentConnectionBindingIfUnchanged(changed, binding, editor));
-    const proposed = {
-      ...scope, scheduleId: 'routine_orders', runsAsMembershipId: CREATOR, authorityReceiptId: 'schedule_authority_orders',
-      requiredConnectionAccountIds: [], state: 'active' as const,
-    };
-    const schedule = await config.putAgentScheduleReference(proposed, 0, editor);
-    await check('retire schedule', () => config.retireAgentScheduleReference(schedule.scheduleId, editor));
-    const memory = new MemoryStoreLogic(db);
-    await check('memory', async () => memory.putAgentMemory({ agentId: AGENT, body: 'Remember orders.', expectedRevision: 0 }, editor));
-
-    const settings = withConnectionSecretCustody(promisify(new SettingsStoreLogic(db), { close() {} }),
-      connectionSecretCustody(undefined, TEST_CONNECTION_KEYRING));
-    const edit = { agentId: AGENT, editor };
-    const ref = { agentId: AGENT, connectionId: 'orders', credentialRef: 'connection_' + 'a'.repeat(32), credentialBinding: 'test:orders' };
-    await check('account key', () => saveConnectionAccountSecret(account, 'fixture', undefined, settings, edit));
-    const { moveConnectionAccountKey } = await import('../src/config/connection-key-move.ts');
-    assert.ok(account.policy.kind === 'api');
-    const moved = { ...account.policy, hostPaths: [] };
-    await check('move account key', () => moveConnectionAccountKey(account.secretRefId, account.policy, moved, settings, edit));
-    await check('account key delete', () => tombstoneConnectionAccountSecret(account.secretRefId, undefined, settings, edit));
-    await check('API key', () => saveConnectorCredential(ref, 'fixture', undefined, settings, edit));
-    await check('API key delete', () => clearConnectorCredential(ref, undefined, settings, edit));
-    await check('MCP key', () => saveMcpSecrets(ref, { bearerToken: 'fixture' }, undefined, settings, edit));
-    await check('MCP key delete', () => deleteMcpSecrets(ref, [], undefined, settings, edit));
-    const client = { provider: 'google' as const, clientId: 'fixture', clientSecret: 'fixture' };
-    await check('API client', () => saveApiOAuthClient(ref, client, settings, edit));
-    await check('API client copy', () => copyApiOAuthClient(ref, { agentId: AGENT, connectionId: 'other' }, settings, edit));
-    await check('API client replace', () => replaceApiOAuthClient(ref, client, settings, edit));
-    await check('API client delete', () => deleteApiOAuthSettings(ref, settings, edit));
-    await check('custom API client', () => saveCustomApiOAuthClientId(settings, account.id, undefined, 'fixture', edit));
-    await check('MCP client', () => saveRegisteredMcpOAuthClientId(ref, { clientId: 'fixture' }, settings, edit));
-    await check('MCP client delete', () => deleteMcpOAuthSettings(ref, settings, edit));
-    const custom = await import('../src/config/api-oauth-custom.ts');
-    const { publishFencedOAuthState } = await import('../src/config/oauth-shared.ts');
-    await check('OAuth publication', () => publishFencedOAuthState('fixture.token', { accountRevision: 1 }, settings, {
-      agentEdit: edit, parseCurrent: JSON.parse, superseded: () => Error('stale'), unavailable: () => Error('failed'),
-    }));
-    const server = { tokenEndpoint: 'https://orders.example.com/token', authorizationEndpoint: 'https://orders.example.com/auth' };
-    const app = custom.clientCredentialsClient({ clientId: 'fixture', clientSecret: 'fixture', tokenEndpoint: server.tokenEndpoint });
-    const accountId = 'connection_app';
-    const { deleteRevokedConnectionOAuthSettings } = await import('../src/connections/store.ts');
-    const revoked = { ...account, policy: { ...account.policy, authMode: 'oauth' as const } };
-    await check('revoked account cleanup', () => deleteRevokedConnectionOAuthSettings(revoked, undefined, settings, edit));
-    await check('client credentials', () => custom.storeClientCredentialsApp({
-      agentEdit: edit, settings, accountId, expectedClientRaw: null, client: app, retired: async () => false,
-    }));
-    const raw = custom.customApiOAuthClientRaw(app);
-    await check('forget rejected secret', () => custom.forgetCustomApiOAuthClientSecret(settings, accountId, custom.oauthClientBinding(raw), edit));
-    const pending = { ...account, id: 'connection_auth_code', lifecycle: 'pending' as const, policy: {
-      kind: 'api' as const, allowedHosts: ['orders.example.com'], pathPrefixes: ['/'], headerName: 'Authorization',
-      allowedMethods: ['GET'], authMode: 'oauth' as const, oauthProvider: 'custom' as const,
-      oauthGrant: 'authorization_code' as const, oauthServer: server, oauthAttemptId: '4d9f3a2b-0c5e-4f8a-9b7d-2e3f4a5b6c7d',
-    } };
-    const url = await check('authorization start', () => custom.startCustomApiOAuthAuthorization({
-      settings, agentEdit: edit, account: pending, expectedClientRaw: null, server, setupOperationId: 'fixture',
-      client: custom.authorizationCodeClient({ clientId: 'fixture', server, callbackUrl: 'https://orders.example.com/callback' }),
-      retired: async () => false,
-    }));
-    await check('authorization return', () => custom.completeCustomApiOAuthAuthorization({
-      agentEdit: edit, state: url.searchParams.get('state')!, code: 'fixture', iss: null, account: async () => pending,
-    }, { settings, fetchFn: async () => Response.json({ access_token: 'fixture', token_type: 'Bearer' }) }));
-  });
-}
+  const settings = withConnectionSecretCustody(promisify(new SettingsStoreLogic(db), { close() {} }),
+    connectionSecretCustody(undefined, TEST_CONNECTION_KEYRING));
+  const ref = { agentId: AGENT, connectionId: 'orders', credentialRef: 'connection_' + 'a'.repeat(32), credentialBinding: 'test:orders' };
+  await check('account key', () => saveConnectionAccountSecret(account, 'fixture', undefined, settings));
+  const { moveConnectionAccountKey } = await import('../src/config/connection-key-move.ts');
+  assert.ok(account.policy.kind === 'api');
+  const moved = { ...account.policy, hostPaths: [] };
+  await check('move account key', () => moveConnectionAccountKey(account.secretRefId, account.policy, moved, settings));
+  await check('account key delete', () => tombstoneConnectionAccountSecret(account.secretRefId, undefined, settings));
+  await check('API key', () => saveConnectorCredential(ref, 'fixture', undefined, settings));
+  await check('API key delete', () => clearConnectorCredential(ref, undefined, settings));
+  await check('MCP key', () => saveMcpSecrets(ref, { bearerToken: 'fixture' }, undefined, settings));
+  await check('MCP key delete', () => deleteMcpSecrets(ref, [], undefined, settings));
+  const client = { provider: 'google' as const, clientId: 'fixture', clientSecret: 'fixture' };
+  await check('API client', () => saveApiOAuthClient(ref, client, settings));
+  await check('API client copy', () => copyApiOAuthClient(ref, { agentId: AGENT, connectionId: 'other' }, settings));
+  await check('API client replace', () => replaceApiOAuthClient(ref, client, settings));
+  await check('API client delete', () => deleteApiOAuthSettings(ref, settings));
+  await check('custom API client', () => saveCustomApiOAuthClientId(settings, account.id, undefined, 'fixture'));
+  await check('MCP client', () => saveRegisteredMcpOAuthClientId(ref, { clientId: 'fixture' }, settings));
+  await check('MCP client delete', () => deleteMcpOAuthSettings(ref, settings));
+  const custom = await import('../src/config/api-oauth-custom.ts');
+  const { publishFencedOAuthState } = await import('../src/config/oauth-shared.ts');
+  await check('OAuth publication', () => publishFencedOAuthState('fixture.token', { accountRevision: 1 }, settings, {
+    parseCurrent: JSON.parse, superseded: () => Error('stale'), unavailable: () => Error('failed'),
+  }));
+  const server = { tokenEndpoint: 'https://orders.example.com/token', authorizationEndpoint: 'https://orders.example.com/auth' };
+  const app = custom.clientCredentialsClient({ clientId: 'fixture', clientSecret: 'fixture', tokenEndpoint: server.tokenEndpoint });
+  const accountId = 'connection_app';
+  const { deleteRevokedConnectionOAuthSettings } = await import('../src/connections/store.ts');
+  const revoked = { ...account, policy: { ...account.policy, authMode: 'oauth' as const } };
+  await check('revoked account cleanup', () => deleteRevokedConnectionOAuthSettings(revoked, undefined, settings));
+  await check('client credentials', () => custom.storeClientCredentialsApp({
+    settings, accountId, expectedClientRaw: null, client: app, retired: async () => false,
+  }));
+  const raw = custom.customApiOAuthClientRaw(app);
+  await check('forget rejected secret', () => custom.forgetCustomApiOAuthClientSecret(settings, accountId, custom.oauthClientBinding(raw)));
+  const pending = { ...account, id: 'connection_auth_code', lifecycle: 'pending' as const, policy: {
+    kind: 'api' as const, allowedHosts: ['orders.example.com'], pathPrefixes: ['/'], headerName: 'Authorization',
+    allowedMethods: ['GET'], authMode: 'oauth' as const, oauthProvider: 'custom' as const,
+    oauthGrant: 'authorization_code' as const, oauthServer: server, oauthAttemptId: '4d9f3a2b-0c5e-4f8a-9b7d-2e3f4a5b6c7d',
+  } };
+  const url = await check('authorization start', () => custom.startCustomApiOAuthAuthorization({
+    settings, account: pending, expectedClientRaw: null, server, setupOperationId: 'fixture',
+    client: custom.authorizationCodeClient({ clientId: 'fixture', server, callbackUrl: 'https://orders.example.com/callback' }),
+    retired: async () => false,
+  }));
+  await check('authorization return', () => custom.completeCustomApiOAuthAuthorization({
+    state: url.searchParams.get('state')!, code: 'fixture', iss: null, account: async () => pending,
+  }, { settings, fetchFn: async () => Response.json({ access_token: 'fixture', token_type: 'Bearer' }) }));
+});
 
 test('a schedule can move between Agents sharing a workspace subscription', async t => {
   const { config, db } = recipeKit();
@@ -122,11 +114,11 @@ test('a schedule can move between Agents sharing a workspace subscription', asyn
     agentId: AGENT, workspaceId: WORKSPACE, channelId: CHANNEL, createdByMembershipId: CREATOR,
     scheduleId: 'routine_move', runsAsMembershipId: CREATOR, authorityReceiptId: 'schedule_authority_old',
     requiredConnectionAccountIds: [], state: 'active',
-  }, 0, 'system');
+  }, 0);
   await enroll(config, AGENT);
   await enroll(config, other.id);
   const move = () => config.putAgentScheduleReference({ ...original, agentId: other.id, authorityReceiptId: 'schedule_authority_new' },
-    original.revision, { kind: 'member', membershipId: ADMIN });
+    original.revision);
   assert.equal((await move()).agentId, other.id);
   assert.ok(savedSubscription(config));
 });
@@ -137,17 +129,16 @@ test('neither a failed grant nor a successful one writes to funding', async t =>
   await config.createAgent(recipeAgent());
   await enroll(config, AGENT);
   const grant = { workspaceId: WORKSPACE, channelId: CHANNEL, agentId: AGENT, status: 'active' as const, createdByMembershipId: ADMIN };
-  const editor = { kind: 'member' as const, membershipId: ADMIN };
-  await assert.rejects(config.putAgentChannelGrant(grant, 1, editor), /revision/);
+  await assert.rejects(config.putAgentChannelGrant(grant, 1), /revision/);
   assert.ok(savedSubscription(config));
-  await config.putAgentChannelGrant(grant, 0, editor);
+  await config.putAgentChannelGrant(grant, 0);
   assert.equal((await config.listAgentChannelGrants()).length, 1);
   assert.ok(savedSubscription(config));
 });
 
 const source = (file: string) => readFileSync(new URL('../src/' + file + '.ts', import.meta.url), 'utf8');
 
-test('old credential saves have an unverified editor', () => {
-  const worker = source('cloudflare');
-  assert.match(worker, /markApiCredentialReady\(target, editor \?\? 'unverified'\)/);
+test('the credential RPC accepts a save without carrying an editor', () => {
+  assert.match(source('cloudflare'), /markApiCredentialReady\(target\)/);
+  assert.match(source('config/cf-state-proxies'), /stub.configMarkApiCredentialReady\(target\)/);
 });

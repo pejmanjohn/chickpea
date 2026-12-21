@@ -1394,7 +1394,7 @@ test('Meta Ads management setup uses the canonical callback and requires explici
     const reportingAccount = await config.putConnectionAccount({
       ...editingAccount,
       policy: { ...editingAccount.policy, oauthScope: META_ADS_OAUTH_DEFAULT_SCOPE },
-    }, editingAccount.revision, 'system');
+    }, editingAccount.revision);
     assert.equal(reportingAccount.policy.kind, 'mcp');
     if (reportingAccount.policy.kind !== 'mcp') throw new Error('expected MCP');
     const reportingReview = await app.request(`http://localhost/setup/${setupId}?review=1`, {
@@ -1415,7 +1415,7 @@ test('Meta Ads management setup uses the canonical callback and requires explici
     await config.putConnectionAccount({
       ...reportingAccount,
       policy: { ...reportingAccount.policy, oauthScope: META_ADS_OAUTH_MANAGEMENT_SCOPE },
-    }, reportingAccount.revision, 'system');
+    }, reportingAccount.revision);
 
     const saved = await app.request(`http://localhost/setup/${setupId}/mcp/access`, {
       method: 'POST',
@@ -1643,7 +1643,7 @@ test('an API setup cannot cross an Agent delete-recreate race before the ready t
             // Disconnecting tombstones the slot before it marks the account revoked;
             // the setup's credential lands in between.
             const current = await currentAccount(config, issued);
-            await config.putConnectionAccount({ ...current, lifecycle: 'revoked' }, current.revision, 'system');
+            await config.putConnectionAccount({ ...current, lifecycle: 'revoked' }, current.revision);
             assert.equal(await config.deleteAgent(issuedAgent.id, issuedAgent.revision), true);
             const recreated = await config.createAgent(agentInput);
             assert.equal(recreated.revision, issuedAgent.revision);
@@ -1721,8 +1721,8 @@ test('a failed older API setup cannot erase a newer same-incarnation credential'
           if (!raced) {
             raced = true;
             const current = await currentAccount(config, tasks);
-            await config.putConnectionAccount({ ...current, label: 'Tasks renamed' }, current.revision, 'system');
-            await saveConnectionAccountSecret(tasks.secretRefId, 'newer-credential', undefined, settings, 'system');
+            await config.putConnectionAccount({ ...current, label: 'Tasks renamed' }, current.revision);
+            await saveConnectionAccountSecret(tasks.secretRefId, 'newer-credential', undefined, settings);
           }
           return config.putConnectionAccount(...args);
         };
@@ -2387,7 +2387,7 @@ test('a key for a connection that allows no read is used as typed, and the page 
   const f = await claimedTasksSetup('setup-post-only');
   try {
     const current = await currentAccount(f.config, f.tasks);
-    await f.config.putConnectionAccount({ ...current, policy: { ...TASKS_POLICY, allowedMethods: ['POST'] } }, current.revision, 'system');
+    await f.config.putConnectionAccount({ ...current, policy: { ...TASKS_POLICY, allowedMethods: ['POST'] } }, current.revision);
     const saved = await withConnectionNetwork(() => Response.json({}), async (requests) => {
       const response = await postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-post-only' });
       assert.deepEqual(requests, [], 'nothing could be sent');
@@ -2553,7 +2553,7 @@ test('a connection edited after its link was issued refuses the link and sends t
   const f = await claimedTasksSetup('setup-check-path-edited', '/v1/tasks');
   try {
     const current = await currentAccount(f.config, f.tasks);
-    await f.config.putConnectionAccount({ ...current, policy: { ...TASKS_POLICY, pathPrefixes: ['/v2'] } }, current.revision, 'system');
+    await f.config.putConnectionAccount({ ...current, policy: { ...TASKS_POLICY, pathPrefixes: ['/v2'] } }, current.revision);
     const { response, sent } = await completeTasksSetup(f, 'sk-right');
     assert.deepEqual(sent, [], 'neither the stale path nor the new prefix got the key');
     assert.equal(response.status, 422, await response.clone().text());
@@ -2710,7 +2710,7 @@ test('a saved optional MCP key, such as Exa\'s, is replaced on the key page in t
         discoveredTools: [{ name: 'web_search_exa' }], allowedTools: ['web_search_exa'], presetId: 'exa',
       },
     });
-    await saveConnectionAccountSecret(exa.secretRefId, 'old-exa-key', undefined, settings, 'system');
+    await saveConnectionAccountSecret(exa.secretRefId, 'old-exa-key', undefined, settings);
     const service = new WorkspaceManagementService({
       identity, config, management, settings, setupBaseUrl: 'http://localhost', now: () => START,
       randomId: () => 'mcp_optional_key', randomCapability: () => CAPABILITY,
@@ -2776,7 +2776,7 @@ test('an optional-key MCP connection that needs attention, its key gone, is read
       },
     });
     // A removal that failed after retiring the key and before revoking the account leaves it so.
-    const search = await config.putConnectionAccount({ ...created, lifecycle: 'needs_attention' }, created.revision, 'system');
+    const search = await config.putConnectionAccount({ ...created, lifecycle: 'needs_attention' }, created.revision);
     const service = new WorkspaceManagementService({
       identity, config, management, settings, setupBaseUrl: 'http://localhost', now: () => START,
       randomId: () => 'mcp_optional_attention', randomCapability: () => CAPABILITY,
@@ -3502,7 +3502,7 @@ test('invalid replacement input is cleared while the prior provider credential s
 /** An edit that leaves every connection alone, as `update_agent` fixing a Slack handle does. */
 async function editAgentElsewhere(config: SqliteConfigStore, agentId: string): Promise<void> {
   const agent = await config.getAgent(agentId);
-  await config.updateAgent(agentId, { description: 'Tracks the team\'s tasks.' }, agent.revision, 'system');
+  await config.updateAgent(agentId, { description: 'Tracks the team\'s tasks.' }, agent.revision);
 }
 
 test('an MCP key link still saves after an unrelated Agent edit', async () => {
@@ -3598,30 +3598,30 @@ test('an API key link refuses once the connection it writes has changed, and say
   const changes: Array<[string, (f: Awaited<ReturnType<typeof claimedTasksSetup>>) => Promise<void>]> = [
     ['revoked', async (f) => {
       const current = await currentAccount(f.config, f.tasks);
-      await f.config.putConnectionAccount({ ...current, lifecycle: 'revoked' }, current.revision, 'system');
+      await f.config.putConnectionAccount({ ...current, lifecycle: 'revoked' }, current.revision);
     }],
     ['unbound from the Agent', async (f) => {
       const binding = await f.config.getAgentConnectionBindingForAccount(f.tasks.id);
       assert.ok(binding);
-      await f.config.putAgentConnectionBinding({ ...binding, enabled: false }, 'system');
+      await f.config.putAgentConnectionBinding({ ...binding, enabled: false });
     }],
     ['relabeled', async (f) => {
       const current = await currentAccount(f.config, f.tasks);
-      await f.config.putConnectionAccount({ ...current, label: 'Tasks (old)' }, current.revision, 'system');
+      await f.config.putConnectionAccount({ ...current, label: 'Tasks (old)' }, current.revision);
     }],
     ['pointed at another host', async (f) => {
       const current = await currentAccount(f.config, f.tasks);
       await f.config.putConnectionAccount({
         ...current,
         policy: { ...TASKS_POLICY, allowedHosts: ['api.elsewhere.example'] },
-      }, current.revision, 'system');
+      }, current.revision);
     }],
     ['switched to OAuth', async (f) => {
       const current = await currentAccount(f.config, f.tasks);
       await f.config.putConnectionAccount({
         ...current,
         policy: { ...TASKS_POLICY, authMode: 'oauth', oauthProvider: 'google', oauthScopes: ['openid'] },
-      }, current.revision, 'system');
+      }, current.revision);
     }],
   ];
   for (const [name, change] of changes) {
@@ -3644,7 +3644,7 @@ test('an API key link whose connection already changed opens on the out-of-date 
   const f = await claimedTasksSetup('api-pin-stale-on-open');
   try {
     const current = await currentAccount(f.config, f.tasks);
-    await f.config.putConnectionAccount({ ...current, label: 'Tasks (old)' }, current.revision, 'system');
+    await f.config.putConnectionAccount({ ...current, label: 'Tasks (old)' }, current.revision);
     const opened = await f.app.request(`http://localhost/setup/${f.setupId}`, { headers: { cookie: f.cookie } });
     assert.equal(opened.status, 410);
     const html = await opened.text();
@@ -3663,7 +3663,7 @@ test('an API key save that races an unrelated write to its connection can be sub
       if (!raced) {
         raced = true;
         const current = await currentAccount(f.config, f.tasks);
-        await f.config.putConnectionAccount({ ...current }, current.revision, 'system');
+        await f.config.putConnectionAccount({ ...current }, current.revision);
       }
       return Response.json({ data: [] });
     }, async () => postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-raced' }));
@@ -3686,12 +3686,12 @@ test('an API key save that races an unrelated write to its connection can be sub
 test('an API key link refuses an archived or deleted Agent and a requester who no longer manages the connection', async () => {
   const cases: Array<[string, (f: Awaited<ReturnType<typeof tasksSetupStores>>, principal: { role: AuthPrincipal['role'] }) => Promise<void>]> = [
     ['archived', async (f) => {
-      await f.config.archiveAgent(f.agent.id, undefined, 'system');
+      await f.config.archiveAgent(f.agent.id);
     }],
     ['deleted', async (f) => {
       // The store refuses to delete an Agent that still holds a connection.
       const account = await currentAccount(f.config, f.tasks);
-      await f.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
+      await f.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
       const agent = await f.config.getAgent(f.agent.id);
       assert.equal(await f.config.deleteAgent(agent.id, agent.revision), true);
     }],
@@ -3773,7 +3773,7 @@ test('a repository link still pins its Agent revision, because the grant it writ
       authenticatePrincipal: async () => browserPrincipal(owner),
     });
     const cookie = await claimSetup(app, setupId);
-    await config.updateAgent(agent.id, { description: 'Works in acme/app.' }, agent.revision, 'system');
+    await config.updateAgent(agent.id, { description: 'Works in acme/app.' }, agent.revision);
 
     const refused = await postSetupForm(app, setupId, 'authorize', cookie, { organization: 'acme' });
     assert.equal(refused.status, 422, await refused.clone().text());

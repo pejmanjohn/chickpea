@@ -1,3 +1,4 @@
+import { counted } from './helpers/counted.ts';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -30,20 +31,6 @@ import { startPostgresTestCluster, type PostgresTestClusterStart } from './helpe
 
 const ORIGIN = 'https://admin.example';
 const SECRET = Buffer.from(Uint8Array.from({ length: 32 }, (_, index) => index + 11)).toString('base64url');
-
-/** Records every store method called through `target`, by `prefix.method`. */
-function counted<T extends object>(target: T, calls: string[], prefix: string): T {
-  return new Proxy(target, {
-    get(store, property, receiver) {
-      const value = Reflect.get(store, property, receiver) as unknown;
-      if (typeof value !== 'function' || property === 'close') return value;
-      return (...args: unknown[]) => {
-        calls.push(`${prefix}.${String(property)}`);
-        return (value as (...input: unknown[]) => unknown).apply(store, args);
-      };
-    },
-  });
-}
 
 /**
  * A signed-in Owner on the application's request path: its recovery gate,

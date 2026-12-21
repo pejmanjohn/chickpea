@@ -1939,7 +1939,7 @@ test('a runner-mode inbox drain verifies the bot identity beside the admissions 
 });
 
 
-test('a released caller can edit a definition without carrying funding to the next revision', async () => {
+test('Agent edits forward the exact definition arguments and ignore legacy editor arguments', async () => {
   const names = ['configUpdateAgent', 'configArchiveAgent', 'configRestoreAgent', 'configUpdateAgentWithModelRoles'];
   const methods = stateClass.members.filter(member =>
     ts.isMethodDeclaration(member) && names.includes(member.name.getText(source)));
@@ -1949,14 +1949,14 @@ test('a released caller can edit a definition without carrying funding to the ne
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText);
   const probe = new Probe();
-  const config = new Proxy({}, { get: () => (...args: unknown[]) => args.at(-1) });
+  const config = new Proxy({}, { get: () => (...args: unknown[]) => args });
   probe.call = (run: (stores: object) => unknown) => run({ config });
   for (const name of names) {
     const args = name === 'configArchiveAgent' ? ['a', {}] : name === 'configUpdateAgentWithModelRoles'
       ? ['a', {}, [], 1] : name === 'configRestoreAgent' ? ['a', 1, 'old'] : ['a', {}, 1];
-    assert.equal(await probe[name](...args), 'unverified');
+    assert.deepEqual(await probe[name](...args), args);
     const creator = { kind: 'creator', membershipId: 'owner' };
-    assert.equal(await probe[name](...args, creator), creator);
-    await assert.rejects(probe[name](...args, null), /editor required/);
+    assert.deepEqual(await probe[name](...args, creator), args);
+    assert.deepEqual(await probe[name](...args, null), args);
   }
 });

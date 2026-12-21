@@ -64,7 +64,7 @@ function store() {
     roundTrip<P extends AgentSlackPresence>(presence: P): { written: P; read: AgentSlackPresence | undefined } {
       const current = config.getAgent('agent_support');
       const written = { ...presence, avatar: current.slackPresence!.avatar };
-      config.updateAgent('agent_support', { slackPresence: written }, current.revision, 'system');
+      config.updateAgent('agent_support', { slackPresence: written }, current.revision);
       return { written, read: config.getAgent('agent_support').slackPresence };
     },
     close: () => db.close(),
@@ -304,7 +304,7 @@ test('repair and the reconciler never create or rebind a group for an app Agent 
     config.putAgentChannelGrant({
       workspaceId: 'TACME', channelId: 'C1', agentId: 'agent_support', status: 'active',
       createdByMembershipId: 'membership_ada', channelIsPrivate: false,
-    }, 0, 'system');
+    }, 0);
     for (const userGroupId of ['S1', 'SRECREATED']) {
       const result = await repairMentionedAgentUserGroup({
         workspaceId: 'TACME', channelId: 'C1', userGroupId, config: config as never,

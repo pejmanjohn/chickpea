@@ -1,4 +1,3 @@
-import type { AgentEditor } from '../config/store.ts';
 import { tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { isMcpToolReviewRequired } from '../config/mcp-access.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
@@ -34,12 +33,10 @@ export async function markConnectionAccountReady(
   { account, binding }: ConnectionEntry,
   changes: Partial<Pick<ConnectionAccount, 'policy' | 'identity'>>,
   surface: ConnectionReadySurface,
-  editor: AgentEditor,
 ): Promise<ConnectionAccount> {
   const ready = await stores.config.putConnectionAccount(
     { ...account, ...changes, policy: withoutPendingKey(changes.policy ?? account.policy), lifecycle: 'ready' },
     account.revision,
-    editor,
   );
   if (account.lifecycle !== 'ready' &&
       !(ready.policy.kind === 'mcp' && isMcpToolReviewRequired(ready.policy))) {
@@ -74,7 +71,6 @@ export async function saveConnectionCredential(
   entry: ConnectionEntry,
   credential: TypedKey,
   options: {
-    editor: AgentEditor;
     changes?: Partial<Pick<ConnectionAccount, 'policy' | 'identity'>>;
     surface: ConnectionReadySurface;
     retired: () => Promise<boolean | undefined>;
@@ -86,21 +82,21 @@ export async function saveConnectionCredential(
   const { admitKeyWrite, saveKeyWhereChecked, writeAdmittedKey } = await import('./checked-key-write.ts');
   if (entry.account.lifecycle === 'ready') {
     await admitKeyWrite(entry.account, credential, options.retired, options.taken);
-    const ready = await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface, options.editor);
+    const ready = await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
     try {
-      await writeAdmittedKey(stores, entry.account, credential, options.retired, { agentId: entry.binding.agentId, editor: options.editor });
+      await writeAdmittedKey(stores, entry.account, credential, options.retired);
     } catch (error) {
-      await stores.config.putConnectionAccount(entry.account, ready.revision, 'system').catch(() => undefined);
+      await stores.config.putConnectionAccount(entry.account, ready.revision).catch(() => undefined);
       throw error;
     }
     return ready;
   }
-  await saveKeyWhereChecked(stores, entry.account, credential, options.retired, options.taken, { agentId: entry.binding.agentId, editor: options.editor });
+  await saveKeyWhereChecked(stores, entry.account, credential, options.retired, options.taken);
   try {
-    return await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface, options.editor);
+    return await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
   } catch (error) {
     if (await options.retired() === true) {
-      await tombstoneConnectionAccountSecret(secretRefId, stores.platformEnv, stores.settings, 'system');
+      await tombstoneConnectionAccountSecret(secretRefId, stores.platformEnv, stores.settings);
     }
     throw error;
   }

@@ -318,7 +318,7 @@ async function listsMissingScopeTurn(hosted: boolean): Promise<string> {
       const owner = await createSlackOwner(getIdentityStore(env), { teamId: LISTS.workspaceId, userId: LISTS.slackUserId });
       const config = getConfigStore(env);
       await config.createAgent({ id: PLAN.agentId, name: 'Upload', instructions: 'Help', enabled: true, kind: 'user', skills: [], mcpServers: [], apiConnections: [], repositories: [] });
-      await config.putAgentChannelGrant({ workspaceId: LISTS.workspaceId, channelId: LISTS.channelId, agentId: PLAN.agentId, status: 'active', createdByMembershipId: owner.membership.id, channelLabel: 'lists' }, 0, 'system');
+      await config.putAgentChannelGrant({ workspaceId: LISTS.workspaceId, channelId: LISTS.channelId, agentId: PLAN.agentId, status: 'active', createdByMembershipId: owner.membership.id, channelLabel: 'lists' }, 0);
       await config.ensureWorkspaceInstallation({ workspaceId: LISTS.workspaceId, transportMode: 'direct', teamId: LISTS.workspaceId, appId: LISTS.appId, botUserId: LISTS.botUserId });
       const bot = { botToken: 'xoxb-lists-gap', botUserId: LISTS.botUserId, appId: LISTS.appId, teamId: LISTS.workspaceId };
       if (hosted) {

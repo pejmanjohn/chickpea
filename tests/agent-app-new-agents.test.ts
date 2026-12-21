@@ -233,9 +233,9 @@ test('a user-group Agent is added to a Channel as before when the setting is on'
 test('restoring a handle-less Agent with the setting on leaves it not in Slack yet', async (t) => {
   const f = await fixture(t, 'own_app');
   await f.config.createAgent(newAgent('agent_support', 'Support'));
-  await f.reconciler.archive('agent_support', 'system');
+  await f.reconciler.archive('agent_support');
 
-  const restored = await f.reconciler.restore('agent_support', 'system');
+  const restored = await f.reconciler.restore('agent_support');
 
   assert.equal(restored.slackPresence?.errorCode, AWAITING_OWN_APP);
   assert.deepEqual(f.slack.created, []);
@@ -319,7 +319,7 @@ test('a workspace where no Agent has an app record reads no app bots on a Slack 
 
   await config.updateAgent(support.id, {
     slackPresence: { ...support.slackPresence!, app: { state: 'creating', at: NOW, startedBy: 'UOWNER', manifestFingerprint: 'f' } },
-  }, support.revision, 'system');
+  }, support.revision);
   const on = await config.getWorkspaceInstallation(TEAM);
   assert.equal(on?.agentApps, true, 'an app record of any state turns the read back on');
   await listAgentAppBots(counted, on);
@@ -338,7 +338,7 @@ async function waitingCreation(suffix: string) {
         agent: await f.config.updateAgent(agentId, {
           lifecycle: 'active',
           slackPresence: { ...asUserGroup(current.slackPresence), desiredState: 'active', health: 'unpublished', errorCode: AWAITING_OWN_APP },
-        }, current.revision, 'system'),
+        }, current.revision),
       };
     },
   });

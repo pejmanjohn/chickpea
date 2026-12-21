@@ -676,14 +676,14 @@ test('an MCP reconnect signs the same managed account in again, and an unknown a
     },
     secretRefId: 'secret_hubspot_team',
     lifecycle: 'needs_attention',
-  }, undefined, 'system');
+  });
   await h.config.putAgentConnectionBinding({
     agentId: h.agent.id,
     connectionAccountId: account.id,
     providerId: account.providerId,
     allowedCapabilities: capabilities,
     enabled: true,
-  }, 'system');
+  });
   const context = h.mcp(h.owner);
   const prepared = await h.service.prepareConnectorSetup(context, {
     agentId: h.agent.id,
@@ -760,11 +760,11 @@ test('a connect link names whose account it is only when its page fixes that, so
     },
     secretRefId: 'secret_hubspot_team',
     lifecycle: 'needs_attention',
-  }, undefined, 'system');
+  });
   await h.config.putAgentConnectionBinding({
     agentId: h.agent.id, connectionAccountId: account.id, providerId: account.providerId,
     allowedCapabilities: ['hubspot.contacts.search'], enabled: true,
-  }, 'system');
+  });
   const again = await reconnectService(deps, { agentId: h.agent.id, connectionId: account.id });
   assert.equal(again.setup?.owner, 'team');
   const againPage = (await h.page(again.setup!.setupToken!, cookieOf(await h.exchange(again.setup!.url)))).html;
@@ -981,4 +981,20 @@ test('a setup outside the installation\'s organization resolves no workspace', a
   const refused = await h.post(setupId, 'authorize', cookie, { ownerKind: 'member', access: 'read' });
   assert.notEqual(refused.status, 200, await refused.clone().text());
   assert.deepEqual(h.managedAuthorizations, [], 'sign-in never started in another organization\'s workspace');
+});
+
+test('a claimed setup link checks live edit rights before looking up its workspace', async t => {
+  const h = await harness(t, 'revoked-edit');
+  h.as(h.colleague);
+  const prepared = await h.service.prepareConnectorSetup(h.mcp(h.colleague), {
+    agentId: h.agent.id, connector: 'HubSpot', ownerKind: 'member',
+  });
+  const id = prepared.setupOperationId!;
+  const cookie = cookieOf(await h.exchange(prepared.handoffUrl));
+  const current = await h.config.getAgent(h.agent.id);
+  await h.config.updateAgent(current.id, { editPolicy: 'creator_and_admins' }, current.revision);
+  const lookup = t.mock.method(h.identity, 'getOrganization');
+  assert.equal((await h.post(id, 'managed/poll', cookie)).status, 403);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal((await h.management.getSetup(id))?.status, 'pending');
 });

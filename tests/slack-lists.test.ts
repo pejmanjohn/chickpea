@@ -47,7 +47,7 @@ test('current actor and Agent authority is rechecked before resolving a Lists tr
     const plan = { agentId: agent.id, actorMembershipId: f.admin.membership.id };
     const signal: SlackManagementSignal = { agentId: agent.id, workspaceId: f.admin.binding.slackTeamId, channelId: 'CLISTS', threadTs: '1800000000.000001', messageTs: '1800000000.000001', eventId: 'ELISTS', turnJobId: 'turn_lists', slackUserId: f.admin.binding.slackUserId, conversationKind: 'channel' };
     await assert.rejects(assertSlackListsAccess(plan, signal, f.config, f.identity), /access to this channel/);
-    await f.config.putAgentChannelGrant({ workspaceId: signal.workspaceId, channelId: signal.channelId, agentId: agent.id, status: 'active', createdByMembershipId: f.admin.membership.id, channelLabel: 'lists' }, 0, 'system');
+    await f.config.putAgentChannelGrant({ workspaceId: signal.workspaceId, channelId: signal.channelId, agentId: agent.id, status: 'active', createdByMembershipId: f.admin.membership.id, channelLabel: 'lists' }, 0);
     await assertSlackListsAccess(plan, signal, f.config, f.identity);
     await assert.rejects(assertSlackListsAccess({ ...plan, actorMembershipId: f.owner.membership.id }, signal, f.config, f.identity), /active Chickpea access/);
     const noGrant = { getAgent: f.config.getAgent.bind(f.config), listAgentChannelGrants: async () => [] };

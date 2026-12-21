@@ -1,4 +1,3 @@
-import type { AgentEditor } from '../config/store.ts';
 /**
  * The one save rule for a key a person types (saveTypedKey). Its callers load
  * this module only when a key is typed, so Worker startup never pays for it.
@@ -56,7 +55,6 @@ export async function saveTypedKey(
   credential: TypedKey,
   check: TypedKeyCheck,
   options: {
-    editor: AgentEditor;
     surface: ConnectionReadySurface;
     retired: () => Promise<boolean | undefined>;
     /** Asked last before the writes: false once the place the key was typed stopped taking it. */
@@ -73,7 +71,7 @@ export async function saveTypedKey(
       kind: 'ready',
       account: await saveConnectionCredential(stores, entry, saved, {
         ...(check.changes ? { changes: check.changes } : {}),
-        editor: options.editor, surface: options.surface,
+        surface: options.surface,
         retired: options.retired,
         taken: options.taken,
       }),
@@ -84,12 +82,12 @@ export async function saveTypedKey(
   const policy = { ...check.changes?.policy ?? account.policy, pendingKey: pendingConnectionKey(check.reason, options.now) };
   await admitKeyWrite(account, saved, options.retired, options.taken);
   // The account first: a writer that lost the race to it never reaches the slot, and one that won leaves its key there.
-  const pending = await stores.config.putConnectionAccount({ ...account, policy }, account.revision, options.editor);
+  const pending = await stores.config.putConnectionAccount({ ...account, policy }, account.revision);
   try {
-    await writeAdmittedKey(stores, account, saved, options.retired, { agentId: entry.binding.agentId, editor: options.editor });
+    await writeAdmittedKey(stores, account, saved, options.retired);
   } catch (error) {
     // The key was not saved, so the account stops saying it was. An edit since then owns the account, and its write stays.
-    await stores.config.putConnectionAccount(account, pending.revision, 'system').catch(() => undefined);
+    await stores.config.putConnectionAccount(account, pending.revision).catch(() => undefined);
     throw error;
   }
   return { kind: 'pending', account: pending, reason: check.reason };

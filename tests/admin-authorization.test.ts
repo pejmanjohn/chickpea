@@ -144,12 +144,12 @@ test('an Agent editor may take over Runs as but cannot grant another member auth
         allowedCapabilities: ['gmail.messages.search'],
       },
       secretRefId: 'secret_schedule_unavailable', lifecycle: 'needs_attention',
-    }, 0, 'system');
+    }, 0);
     await config.putAgentConnectionBinding({
       agentId: agent.id, connectionAccountId: unavailableConnection.id,
       providerId: unavailableConnection.providerId,
       allowedCapabilities: ['gmail.messages.search'], enabled: true,
-    }, 'system');
+    });
     const reference = await config.putAgentScheduleReference({
       scheduleId: 'schedule_authority',
       agentId: agent.id,
@@ -161,7 +161,7 @@ test('an Agent editor may take over Runs as but cannot grant another member auth
       requiredConnectionAccountIds: [unavailableConnection.id],
       connectionPauseAccountIds: [unavailableConnection.id],
       state: 'needs_attention',
-    }, undefined, 'system');
+    });
     const nextRunAt = Date.now() + 60 * 60_000;
     const savedRoutine = await routines.save({
       actorId: other.resolution.membership.id,
@@ -183,7 +183,7 @@ test('an Agent editor may take over Runs as but cannot grant another member auth
         reservations: [{ windowStart: nextRunAt, count: 1 }],
       },
       idempotencyKey: 'create:schedule_authority',
-    }, 'system');
+    });
     const pausedRoutine = await routines.control({
       routineId: savedRoutine.id,
       expectedVersion: savedRoutine.version,
@@ -192,7 +192,7 @@ test('an Agent editor may take over Runs as but cannot grant another member auth
       actorClass: 'member',
       reasonCode: 'connection_unavailable',
       idempotencyKey: 'pause:schedule_authority',
-    }, 'system');
+    });
     assert.equal(pausedRoutine.state, 'paused');
     const ownerPrincipal: AuthPrincipal = {
       userId: owner.user.id,
@@ -241,7 +241,7 @@ test('an Agent editor may take over Runs as but cannot grant another member auth
     await config.putConnectionAccount({
       ...latestUnavailableConnection,
       lifecycle: 'ready',
-    }, latestUnavailableConnection.revision, 'system');
+    }, latestUnavailableConnection.revision);
     const activeAuthority = await app.request(endpoint, {
       method: 'POST',
       headers,
@@ -266,7 +266,7 @@ test('an Agent editor may take over Runs as but cannot grant another member auth
       actorId: owner.membership.id,
       actorClass: 'operator',
       idempotencyKey: 'resume:before-credential-pause',
-    }, 'system');
+    });
     const credentialPaused = await routines.control({
       routineId: resumedForSystemPause.id,
       expectedVersion: resumedForSystemPause.version,
@@ -275,7 +275,7 @@ test('an Agent editor may take over Runs as but cannot grant another member auth
       actorClass: 'system',
       reasonCode: 'credential_unavailable',
       idempotencyKey: 'pause:credential-unavailable',
-    }, 'system');
+    });
     assert.equal(credentialPaused.state, 'paused');
     const repairedCredentialPause = await app.request(endpoint, {
       method: 'POST',

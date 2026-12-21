@@ -51,7 +51,7 @@ test('the shared schedule command replays save and immediate run effects once', 
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: owner.membership.id,
-    }, undefined, 'system');
+    });
     const dependencies = {
       routines,
       config,
@@ -168,7 +168,7 @@ test('authority failure leaves a durable safe routine state', async () => {
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: owner.membership.id,
-    }, undefined, 'system');
+    });
     await assert.rejects(
       executeSlackScheduleCommand({
         kind: 'save', saveSurface: 'slack', requiredConnectionAccountIds: [],
@@ -279,7 +279,7 @@ test('a direct schedule retry activates the saved pending routine without report
           authorityReceiptId: 'receipt_direct_retry',
           requiredConnectionAccountIds: [],
           state: 'active',
-        }, 0, 'system');
+        }, 0);
       },
     };
 

@@ -116,10 +116,10 @@ async function fixture() {
     const account = await config.putConnectionAccount({
       id: `connection_${providerId}`, workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: CREATOR,
       providerId, label: providerId, lifecycle, secretRefId: `secret_${providerId}`, policy,
-    }, 0, 'system');
+    }, 0);
     await config.putAgentConnectionBinding({
       agentId: AGENT, connectionAccountId: account.id, providerId, allowedCapabilities: [], enabled: true,
-    }, 'system');
+    });
     return account;
   };
   const current = async (id: string) => (await config.listConnectionAccounts(WORKSPACE)).find((account) => account.id === id)!;
@@ -133,7 +133,7 @@ test('one API connection\'s empty slot drops only that connection, reported as k
   const f = await fixture();
   try {
     const tickets = await f.add('tickets', keyed('tickets.example.com'));
-    await saveConnectionAccountSecret(tickets.secretRefId, 'synthetic-tickets-key', undefined, f.settings, 'system');
+    await saveConnectionAccountSecret(tickets.secretRefId, 'synthetic-tickets-key', undefined, f.settings);
     const billing = await f.add('billing', keyed('billing.example.com'));
     const maps = await f.add('maps', scopedQueryKeyed('maps.example.com'));
     await f.settings.setSetting(connectionAccountKeySlotSettingKey(maps.secretRefId, 1), 'synthetic-maps-key');
@@ -192,7 +192,7 @@ test('a stored custom sign-in by either grant mounts with its token only, and a 
       oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c',
     });
     const tickets = await f.add('tickets', keyed('tickets.example.com'));
-    await saveConnectionAccountSecret(tickets.secretRefId, 'synthetic-tickets-key', undefined, f.settings, 'system');
+    await saveConnectionAccountSecret(tickets.secretRefId, 'synthetic-tickets-key', undefined, f.settings);
     const ledger = await f.add('ledger', signIn('ledger.example.com', 'authorization_code'));
     const shipping = await f.add('shipping', signIn('shipping.example.com', 'client_credentials'));
     for (const account of [ledger, shipping]) {
@@ -254,7 +254,7 @@ test('a stored custom sign-in by either grant mounts with its token only, and a 
     // The connection moves after the turn mounted it: the turn's token is never given for the old route (U8-2 delta N3).
     const current = (await f.config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === shipping.id)!;
     if (current.policy.kind !== 'api') throw new Error('API account expected');
-    await f.config.putConnectionAccount({ ...current, policy: { ...current.policy, allowedHosts: ['elsewhere.example.com'] } }, current.revision, 'system');
+    await f.config.putConnectionAccount({ ...current, policy: { ...current.policy, allowedHosts: ['elsewhere.example.com'] } }, current.revision);
     await assert.rejects(mounted.connectors[0]!.token!.current(), (error: Error & { failure?: string }) => error.failure === 'not_usable');
   } finally { f.close(); }
 });
@@ -313,16 +313,16 @@ test('every account write keeps the new fields beside legacy fields that still s
   const f = await fixture();
   try {
     const automations = await f.add('automations', UNSENT_MCP);
-    const demoted = await f.config.putConnectionAccount({ ...automations, lifecycle: 'needs_attention' }, automations.revision, 'system');
+    const demoted = await f.config.putConnectionAccount({ ...automations, lifecycle: 'needs_attention' }, automations.revision);
     assert.deepEqual(demoted.policy.kind === 'mcp' && demoted.policy.keySending, MCP_PARTS);
     const { credentialHeaderName: _h, credentialValuePrefix: _p, credentialOptional: _o, ...oauth } = UNSENT_MCP;
     const switched = await switchConnectionAccountToSignIn(f.config, demoted, {
       ...oauth, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [],
-    }, demoted.revision, 'system');
+    }, demoted.revision);
     assert.equal(switched.policy.kind === 'mcp' && switched.policy.keySending, undefined);
 
     const maps = await f.add('maps', queryKeyed('maps.example.com'));
-    const moved = await f.config.putConnectionAccount({ ...maps, policy: { ...queryKeyed('maps.example.com'), headerName: 'X-Maps-Key' } }, maps.revision, 'system');
+    const moved = await f.config.putConnectionAccount({ ...maps, policy: { ...queryKeyed('maps.example.com'), headerName: 'X-Maps-Key' } }, maps.revision);
     assert.equal(moved.policy.kind === 'api' && moved.policy.keySending, undefined, 'a legacy writer moved the header');
   } finally { f.close(); }
 });
@@ -338,7 +338,7 @@ test('a v2 shape is refused while the environment overrides the legacy slot, and
     );
     const legacy = await f.add('maps', keyed('maps.example.com'));
     assert.equal(await resolveConnectionAccountSecret(legacy, undefined, f.settings), 'synthetic-override');
-    await saveConnectionAccountSecret(legacy.secretRefId, 'synthetic-legacy-key', undefined, f.settings, 'system');
+    await saveConnectionAccountSecret(legacy.secretRefId, 'synthetic-legacy-key', undefined, f.settings);
     const v2 = { ...legacy, policy: queryKeyed('maps.example.com') };
     assert.equal(await resolveConnectionAccountSecret(v2, undefined, f.settings), undefined,
       'neither the override nor .credential answers for a policy whose keys live in the v2 slots');
@@ -364,7 +364,7 @@ test('a key typed for a shape this build does not send is never saved, checked o
     // A check's changes never make a stored v2 policy savable, even if they name a legacy one.
     const { keySending: _v2, ...legacy } = UNSENT_MCP;
     for (const check of [{ ok: false as const, reason }, { ok: true as const }, { ok: true as const, changes: { policy: legacy } }]) {
-      await assert.rejects(saveTypedKey(stores, { account: maps, binding: binding! }, 'synthetic-typed-key', check, { editor: 'system', ...options }),
+      await assert.rejects(saveTypedKey(stores, { account: maps, binding: binding! }, 'synthetic-typed-key', check, { ...options }),
         ConnectionKeyShapeUnsupportedError);
     }
     assert.deepEqual(await slotValues(f.settings, maps.secretRefId), [undefined, undefined, undefined, undefined, undefined]);
@@ -376,11 +376,11 @@ test('a key typed for a shape this build does not send is never saved, checked o
     const weatherBinding = (await f.config.listAgentConnectionBindings(AGENT)).find(({ connectionAccountId }) => connectionAccountId === weather.id)!;
     const { keySending: _weatherV2, ...weatherLegacy } = weatherPolicy;
     await assert.rejects(saveTypedKey(stores, { account: weather, binding: weatherBinding }, 'synthetic-typed-key',
-      { ok: true, changes: { policy: weatherLegacy } }, { editor: 'system', ...options }), ConnectionKeyShapeUnsupportedError);
+      { ok: true, changes: { policy: weatherLegacy } }, { ...options }), ConnectionKeyShapeUnsupportedError);
     assert.deepEqual(await f.current(weather.id), weather, 'the ready account is as it was');
 
     // The slot write itself refuses, for every caller: Replace key, the catalog replacement, the typed save.
-    await assert.rejects(saveKeyWhereChecked(stores, maps, 'synthetic-typed-key', async () => false, undefined, 'system'), ConnectionKeyShapeUnsupportedError);
+    await assert.rejects(saveKeyWhereChecked(stores, maps, 'synthetic-typed-key', async () => false), ConnectionKeyShapeUnsupportedError);
     const service = new ConnectionAccountService({ config: f.config, settings: f.settings });
     await assert.rejects(service.setCredentialForAgent({
       principal: owner(), agentId: AGENT, connectionAccountId: maps.id, expectedRevision: maps.revision, credential: 'synthetic-typed-key',
@@ -427,17 +427,17 @@ test('a row already in the v2 slots can still be turned off while the override i
   try {
     const maps = await f.add('maps', queryKeyed('maps.example.com'));
     process.env[variable] = 'synthetic-override';
-    const demoted = await f.config.putConnectionAccount({ ...maps, lifecycle: 'needs_attention' }, maps.revision, 'system');
+    const demoted = await f.config.putConnectionAccount({ ...maps, lifecycle: 'needs_attention' }, maps.revision);
     assert.equal(demoted.lifecycle, 'needs_attention');
     assert.deepEqual(demoted.policy.kind === 'api' && demoted.policy.keySending, QUERY_KEY);
     delete process.env[variable];
 
     console.warn = (line: unknown) => { warnings.push(String(line)); };
-    await f.config.putConnectionAccount({ ...demoted, policy: { ...queryKeyed('maps.example.com'), headerName: 'X-Maps-Key' } }, demoted.revision, 'system');
+    await f.config.putConnectionAccount({ ...demoted, policy: { ...queryKeyed('maps.example.com'), headerName: 'X-Maps-Key' } }, demoted.revision);
     const automations = await f.add('automations', UNSENT_MCP);
     await switchConnectionAccountToSignIn(f.config, automations, {
       ...UNSENT_MCP, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [],
-    }, automations.revision, 'system');
+    }, automations.revision);
     console.warn = warn;
     assert.deepEqual(warnings.map((line) => JSON.parse(line)), [
       { event: 'chickpea.key_sending.dropped', connectionAccountId: maps.id, lifecycle: 'needs_attention' },

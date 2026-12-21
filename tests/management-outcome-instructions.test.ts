@@ -29,7 +29,7 @@ test('a refused delete tells the model why over MCP', () => withFixture('outcome
     status: 'active',
     createdByMembershipId: f.owner.membership.id,
     channelLabel: 'launch',
-  }, undefined, 'system');
+  });
   const refused = await applyOverMcp(f, 'delete-reached', [{
     itemId: 'delete',
     kind: 'delete_agent',

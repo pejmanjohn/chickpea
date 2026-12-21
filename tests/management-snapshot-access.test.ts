@@ -103,7 +103,7 @@ async function grant(f: ManagementAdapterFixture, agentId: string, channelId: st
     agentId,
     status: 'active',
     createdByMembershipId: f.owner.membership.id,
-  }, undefined, 'system');
+  });
 }
 
 function slackFacts(
@@ -254,7 +254,7 @@ test('a call that changed more than the confirmed item offers no undo, as an imm
 test('forgetting an Agent\'s memory over MCP can be undone', () =>
   withFixture('memory-undo', async (f) => {
     const agent = await createAgent(f, 'agent_memory');
-    const saved = await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Refunds go to account 99.' }, 'system');
+    const saved = await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Refunds go to account 99.' });
     const forgotten = await apply(f, mcp(f.owner), 'forget', [{
       itemId: 'forget',
       kind: 'update_agent_memory',
@@ -423,7 +423,7 @@ test('inspection shows which Agents answer in group DMs and which have their own
     await createAgent(f, 'agent_creator_only');
     const off = await createAgent(f, 'agent_off');
     await grant(f, off.id, 'C_PUBLIC');
-    await f.config.updateAgent(off.id, { enabled: false }, off.revision, 'system');
+    await f.config.updateAgent(off.id, { enabled: false }, off.revision);
     const unverified = await createAgent(f, 'agent_unverified');
     await grant(f, unverified.id, 'C_UNKNOWN');
     const created = await createAgent(f, 'agent_desk');
@@ -436,7 +436,7 @@ test('inspection shows which Agents answer in group DMs and which have their own
           botUserId: 'U_DESK', installedAt: 1, installedBy: f.owner.binding.slackUserId,
         },
       },
-    }, created.revision, 'system');
+    }, created.revision);
 
     const snapshot = await inspect(f, mcp(f.owner));
     const byId = new Map(snapshot.agents.map((agent) => [agent.id, agent]));

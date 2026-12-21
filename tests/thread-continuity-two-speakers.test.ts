@@ -41,7 +41,7 @@ async function fixture() {
   await f.config.putAgentChannelGrant({
     workspaceId, channelId: CHANNEL, agentId: agent.id,
     createdByMembershipId: f.admin.membership.id, status: 'active',
-  }, undefined, 'system');
+  });
   const assignment: ResolvedAssignment = {
     workspaceId, channelId: CHANNEL, agentId: agent.id, agent,
     runtimeContract: 'chickpea-v1', ownerIncarnation: 1,
@@ -189,7 +189,7 @@ test('an Agent answering after the Agents a message mentioned before it reads th
 test('a second speaker continues the thread transcript with only what it lacks', async () => {
   const t = await fixture();
   try {
-    await t.f.memory.putAgentMemory({ agentId: t.agentId, body: 'Invoices live in the Finance folder.', expectedRevision: 0 }, 'system');
+    await t.f.memory.putAgentMemory({ agentId: t.agentId, body: 'Invoices live in the Finance folder.', expectedRevision: 0 });
     t.rows.push({ ts: THREAD_TS, user: t.alice.userId, text: 'Kickoff: Q3 vendor invoices', thread_ts: THREAD_TS });
     const first = await t.speak(t.alice, '1800000100.000002', 'Which vendor sent the late invoice?');
     // Carol talks in the thread without addressing the Agent.
@@ -226,7 +226,7 @@ test('a memory write between turns keeps the transcript and sends the new memory
   try {
     t.rows.push({ ts: THREAD_TS, user: t.alice.userId, text: 'Kickoff', thread_ts: THREAD_TS });
     const first = await t.speak(t.alice, '1800000100.000002', 'Remember that invoices are due Fridays.');
-    await t.f.memory.putAgentMemory({ agentId: t.agentId, body: 'Invoices are due Fridays.', expectedRevision: 0 }, 'system');
+    await t.f.memory.putAgentMemory({ agentId: t.agentId, body: 'Invoices are due Fridays.', expectedRevision: 0 });
     const second = await t.speak(t.alice, '1800000100.000005', 'When are invoices due?');
     assert.equal(second.instanceId, first.instanceId);
     assert.notEqual(second.plan.memoryEpoch, first.plan.memoryEpoch);
