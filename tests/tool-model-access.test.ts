@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { normalizeContext } from '@earendil-works/pi-ai';
 
+import { createSlackTurnInput, serializeSlackTurnInput, slackTurnSubmissionId, useAgentObjectStorageForTests, writeStagedTurnInput } from '../src/agents/turn-input.ts';
+import { nativeEngineInterceptor } from '../src/agents/native-engine-gate.ts';
+import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
+import { sqlStorage } from './helpers/agent-object-sql.ts';
 import { prepareCodingModel } from '../src/agents/coding-worker.ts';
 import { prepareCodingWorker } from '../src/agents/coding-worker-task.ts';
 import {
@@ -57,7 +61,7 @@ type Provider = keyof typeof models;
 type Funding = 'standalone' | 'customer' | 'platform';
 const imageId = 'openai/gpt-image-2.5-flare';
 
-async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, providers: Provider[]) {
+async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, providers: Provider[], trace?: string[]) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 10, 15) });
   const { config, settings, usage } = lane.stores;
   const calls: string[] = [];
@@ -85,6 +89,9 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
   const rpc = new Proxy({}, {
     get: (_, method: string) => method === 'then' ? undefined : (arg: never) => {
       calls.push(method);
+      trace?.push('state.' + method);
+      if (trace && method === 'stateReadBatch') trace.push(...(arg as StateRead[]).map(r => 'batch.' + r.method));
+      if (method === 'slackFlueObservationMatch') return Promise.resolve({ ok: true, value: { turnJobId: 'reply' } });
       if (method === 'stateReadBatch') {
         const reads: StateRead[] = arg;
         return answerStateReads(reads, rollout.missing ? { ...owner, configModelConnection: undefined } : owner);
@@ -101,14 +108,20 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
     TAG_STATE: { getByName: () => rpc } };
   const env = (funding === 'standalone' ? bindings : scopeInstallationEnv({
     ...bindings, CHICKPEA_TENANCY: 'installation',
+    ...(trace && { ENGINE: { idFromName: String, get() { trace.push('companion'); assert.fail(); } } }),
   }, { installationId: 'inst_' + '1'.repeat(32) })) as unknown as PlatformEnv;
-  configureInstallationAdmission(async () => 'admitted');
-  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
-    funding: async () => funding === 'platform' ? 'platform' : 'customer',
-    admit: async () => 'admitted', charge: async () => {},
+  configureInstallationAdmission(async () => { trace?.push('admission'); return 'admitted'; });
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED,
+    funding: async () => { trace?.push('funding'); return funding === 'platform' ? 'platform' : 'customer'; },
+    admit: async (_, __, stage) => { trace?.push('admit.' + stage); return 'admitted'; },
+    charge: async () => { trace?.push('charge'); },
+    postFee: async () => { trace?.push('postFee'); return NO_RUN_FEES.postFee(); },
+    creditBack: async () => { trace?.push('creditBack'); return NO_RUN_FEES.creditBack(); },
+    admitTask: async () => { trace?.push('admitTask'); return NO_RUN_FEES.admitTask(); },
   });
-  configureModelRequestRecorder(async () => {});
+  configureModelRequestRecorder(async () => { trace?.push('record'); });
   configureModelAccessResolver({ async resolve(grant, scope) {
+    trace?.push('resolve');
     resolved.push(grant.providerId);
     references.push(grant.credentialRefId);
     return grant.fundingSource === 'platform' ? { apiKey: 'fixture' } : installationModelAccessResolver.resolve(grant, scope);
@@ -136,7 +149,9 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
     const fixture = SLACK_FIXTURES[3]!;
     const turn = lane.turn(fixture);
     const model = models[reply];
-    const credential = await resolveModelCredentialAttribution(model, env, settings, undefined, { registerUsage: false });
+    const credential = await resolveModelCredentialAttribution(model, env, trace ? new CfSettingsStore(rpc) : settings,
+      undefined, { registerUsage: false });
+    if (trace) assert.deepEqual(calls.splice(0), funding === 'customer' ? ['modelCredentialRead'] : []);
     assert.ok(credential);
     const assignment = { ...await lane.assignment(READY_AGENT, fixture.place), model, modelCredential: credential };
     const codingModel = models[coding];
@@ -226,6 +241,69 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
       }));
   }
   return { freeze, image, delegate, calls, resolved, references, sent, storage, env, rollout, rpc };
+}
+
+async function reply(t: TestContext, env: PlatformEnv, plan: RuntimePlanV2, trace: string[]) {
+  const instanceId = deriveRuntimePlanInstanceId(plan);
+  const submissionId = await slackTurnSubmissionId(instanceId, 'reply');
+  const context = { agentName: 'chickpea-slack-v2', instanceId, submissionId };
+  const sql = sqlStorage();
+  t.after(() => { useAgentObjectStorageForTests(undefined); sql.db.close(); });
+  writeStagedTurnInput(sql, serializeSlackTurnInput(createSlackTurnInput({
+    turnJobId: 'reply', instanceId, submissionId, runtimePlan: plan,
+    observation: { generation: 'reply', harnessRevision: plan.harnessRevision,
+      workCorrelation: { runId: 'run', runExecutionId: 'execution', mode: 'observe' } },
+  })), 1);
+  useAgentObjectStorageForTests(() => ({ env, storage: { sql: {
+    exec(query: string, ...args: unknown[]) { trace.push('staged'); return sql.exec(query, ...args); },
+  } } }));
+  const work = createWorkModelInvocationInterceptor({
+    resolveTarget: async () => (await import('../src/config/state-backend.ts')).getSlackStateStore(env)
+      .matchFlueObservation!(instanceId, submissionId),
+  });
+  const run = createModelAccessInterceptor({
+    lookup: attempt => lookupAttemptModelAccess(attempt, async () => env),
+    installationGrants: async () => assert.fail(),
+  });
+  const op = { type: 'agent', operationId: 'reply', operationKind: 'prompt' } as const;
+  const { model, sent } = scriptedProvider([answers], { providerId: 'openai' });
+  await withCloudflareUserAgent(() => work(op, context, () => run(op, context, () =>
+    nativeEngineInterceptor(op, context, async () => {
+      const response = await registeredPiProvider('openai')!.streamSimple({ ...model, id: plan.model.split('/')[1]! },
+        normalizeContext({ messages: [{ role: 'user', content: 'check', timestamp: 1 }] }), {}).result();
+      assert.equal(response.stopReason, 'stop', response.errorMessage);
+    }))));
+  assert.equal(sent.length, 1);
+}
+
+for (const funding of ['customer', 'platform'] as const) {
+  test('hosted ' + funding + ' request call order', async t => {
+    await withRunPlanLane(lane => withEnv({
+      OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, OPENROUTER_API_KEY: undefined,
+      GEMINI_API_KEY: undefined, LOCAL_STUB_URL: undefined,
+    }, async () => {
+      const trace: string[] = [];
+      const { freeze, image, delegate, env, sent } = await tools(t, lane, funding, ['openai'], trace);
+      trace.length = 0;
+      const plan = await freeze('openai');
+      assert.equal(plan.modelRoute?.payer, funding === 'customer' ? 'workspace-key' : 'platform-credit');
+      await reply(t, env, plan, trace);
+      const key = funding === 'customer';
+      const read = key ? ['state.modelCredentialRead'] : [];
+      const settle = key ? ['record'] : ['record', 'charge'];
+      const batch = ['settingGetMany', 'configGetAgent', 'configGetWorkspaceInstallation', 'memoryExecute',
+        'configGetAgentModelRole', 'configGetWorkspaceModelRole', 'configListSlackPublicContext',
+        'configListAgentChannelGrants', ...Array(4).fill('modelCredentialRead'), 'configModelConnection',
+        'configModelConnection', 'settingGetMany', 'settingGetMany'].map(method => 'batch.' + method);
+      assert.deepEqual(trace.splice(0), ['funding', ...read, 'state.stateReadBatch', ...batch, ...Array(6).fill('staged'),
+        'state.slackFlueObservationMatch', 'admission', 'resolve', ...read, 'postFee', ...key ? [] : ['admit.start'], ...settle]);
+      assert.ok((await image(plan)).ok);
+      assert.deepEqual(trace.splice(0), ['funding', ...read, 'resolve', ...read, ...settle]);
+      await delegate(plan, 'task');
+      assert.deepEqual(trace, ['resolve', ...read, 'funding', ...read, ...settle]);
+      assert.deepEqual(sent, ['image', 'openai']);
+    }), { sharedStore: true });
+  });
 }
 
 for (const live of [true, false]) test('a companion and no frozen choice preserve key reads with a ' +

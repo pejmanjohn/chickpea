@@ -33,6 +33,7 @@ import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
 import { runThreadRunnerAlarm } from '../src/slack/thread-runner-loop.ts';
 import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { routeFor } from '../src/config/model-routing.ts';
 import { ConfigStoreLogic } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
@@ -314,10 +315,25 @@ test('a native plan, early start or ambiguous assignment still needs cleanup', a
   assert.deepEqual(linkLog(f), Array(4).fill('release-unclaimed'));
 });
 
-for (const ending of ['Stop', 'fold', 'failed handoff'] as const) {
-  test('a key turn with a companion makes no calls on ' + ending, async t => {
-    const f = fixture(t);
+function standardTurn(t: TestContext, payer: 'standalone' | 'workspace-key' | 'platform-credit') {
+  const f = fixture(t);
+  if (payer === 'standalone') {
     keyAssignment(f);
+    return f;
+  }
+  const route = routeFor('anthropic', payer);
+  assert.ok(route);
+  f.job.assignment.modelRoute = route;
+  f.env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, { installationId: 'tenant' });
+  const get = t.mock.method(f.env.ENGINE, 'get');
+  t.after(() => assert.equal(get.mock.callCount(), 0));
+  return f;
+}
+
+const standardPayers = ['standalone', 'workspace-key', 'platform-credit'] as const;
+for (const payer of standardPayers) for (const ending of ['Stop', 'fold', 'failed handoff'] as const) {
+  test(payer + ' with a companion makes no calls on ' + ending, async t => {
+    const f = standardTurn(t, payer);
     const h = handoff(t, f);
     if (ending === 'failed handoff') h.runner.admit = async () => ({ refused: true });
     await h.admit();
@@ -474,10 +490,10 @@ for (const informationOnly of [false, true]) {
   });
 }
 
-for (const key of [false, true]) for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as const) {
-  test((key ? 'key' : 'subscription') + ' runner cleanup on ' + outcome, async t => {
-    const f = fixture(t);
-    if (key) keyAssignment(f);
+for (const payer of ['subscription', ...standardPayers] as const) for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as const) {
+  test(payer + ' runner cleanup on ' + outcome, async t => {
+    const key = payer !== 'subscription';
+    const f = key ? standardTurn(t, payer) : fixture(t);
     await f.prepare();
     const db = openStateDb(':memory:');
     t.after(() => db.close());
