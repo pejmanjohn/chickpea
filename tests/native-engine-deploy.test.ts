@@ -1021,3 +1021,30 @@ test('retired switches and storage keys cannot be provisioned, verified or silen
   h.state.keepRing = true;
   await assert.rejects(h.run('park'), /removal unconfirmed/);
 });
+
+test('park continues to the next stale slot and disables routes after one PUT fails', async t => {
+  const h = harness(t);
+  const first = 'CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE', next = 'CHICKPEA_CREDENTIAL_KEY_ENGINE_NEXT';
+  h.state.ring = [first, next];
+  h.state.failedKey = first;
+  await assert.rejects(h.run('park'), /403/);
+  assert.deepEqual(h.state.puts, [secret, first, next]);
+  assert.deepEqual(h.state.vars, inert);
+  assert.equal(h.mutations.at(-1), '/workers/scripts/' + name + '/settings');
+});
+
+test('remove-main-secret permits only exact retired engine slots alongside dedicated secrets', async t => {
+  const h = harness(t);
+  const prefix = 'CHICKPEA_CREDENTIAL_KEY_';
+  for (const suffix of ['CURRENT_ID', 'FIXTURE', 'ENGINE_', 'ENGINE_a', 'ENGINE_' + 'A'.repeat(58), 'ENGINE_A/OTHER']) {
+    await assert.rejects(h.run('remove-main-secret', '--secret', prefix + suffix), /Usage/);
+  }
+  assert.deepEqual(h.mutations, []);
+  h.state.mainKey = prefix + 'ENGINE_FIXTURE_2';
+  h.state.leftover = true;
+  await h.run('remove-main-secret', '--secret', h.state.mainKey);
+  assert.deepEqual(h.mutations, ['/workers/scripts/' + lane + '/secrets/' + h.state.mainKey]);
+  assert.equal(h.state.leftover, false);
+  await h.run('--help');
+  assert.match(String(h.output.at(-1)), /Let running turns finish before deploying either Worker/);
+});

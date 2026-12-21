@@ -31,6 +31,7 @@ const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', C
 const commands = ['deploy', 'park', 'delete', 'remove-main-secret'];
 const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret [--secret NAME]
 Deploy with npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine
+Let running turns finish before deploying either Worker.
 Supply CHICKPEA_ENGINE_TRANSPORT_KEY in CHICKPEA_DEPLOY_SECRETS_FILE on both deployments.
 Teardown in order. Park, deploy main without CHICKPEA_DEPLOY_NATIVE_ENGINE or CHICKPEA_NATIVE_ENGINES,
 remove the transport secret from unbound main, then delete from this branch. Only then switch to a named branch at origin/main, restamp and restore the lane.
@@ -392,7 +393,8 @@ export async function nativeEngineCommand(args, {
   const plan = command === 'plan';
   const remove = command === 'remove-main-secret';
   const explicitRemoval = remove && args.length === 3 && flag === '--secret' &&
-    [secret, 'NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH'].includes(file);
+    ([secret, 'NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH'].includes(file) ||
+      /^CHICKPEA_CREDENTIAL_KEY_ENGINE_[A-Z0-9_]{1,57}$/.test(file));
   const removal = explicitRemoval ? file : secret;
   const mutating = commands.includes(command);
   requireState((mutating || plan || command === 'verify') && (args.length === 1 || explicitRemoval), usage);
