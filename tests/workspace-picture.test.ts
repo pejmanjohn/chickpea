@@ -16,6 +16,8 @@ import { imageCapabilityForResolution, resolveAgentModelForRole } from '../src/c
 import { bindEngineEnv, configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
+import { TurnReads } from '../src/config/turn-read-batch.ts';
+import { withTurnReads } from '../src/config/turn-reads.ts';
 import { keyCandidate, loadConnection, saveConnection, workspaceScope } from '../src/config/workspace-connection-record.ts';
 import { resolveImageProvider } from '../src/images/provider.ts';
 import { createImageArtifactTool, type ImageArtifactResult } from '../src/sandbox/image-tool.ts';
@@ -232,10 +234,34 @@ test('a subscription selected alongside a key mounts one output without size, qu
   }));
 });
 
+test('a batched tool choice and a native OpenAI reply both reuse the selection already read', async t => {
+  const f = await fixture(t);
+  await f.ports.config.putWorkspaceModelRole({ workspaceId: f.turn.workspaceId, role: 'image', modelId });
+  const reads = t.mock.method(f.stores.config, 'getModelConnection');
+  const freeze = (model: string) => freezeRuntimePlanForTurn({
+    turn: f.turn, assignment: { ...f.assignment, model, agent: { ...f.assignment.agent, model } },
+    configStore: f.ports.config, settingsStore: f.ports.settings, platformEnv: f.env, memoryEpoch: Promise.resolve(1),
+    resolveRunPlan: input => resolveAgentRunPlan({ ...input, resolvedModel: input.resolvedModel ?? { runtimeModel: model } }),
+  });
+  await withEnv({ OPENAI_API_KEY: 'fixture' }, () => withCloudflareUserAgent(async () => {
+    const batch = new TurnReads(Promise.resolve(undefined));
+    t.mock.method(batch, 'hasModelSelections', async () => true);
+    const ordinary = await withTurnReads(batch, () => freeze(f.plan.model));
+    assert.equal(ordinary.decision.runtimePlan.toolSelections?.openai, null);
+    assert.deepEqual(ordinary.decision.runtimePlan.imageCapability, f.plan.imageCapability);
+    assert.deepEqual(reads.mock.calls.map(call => call.arguments[0]), ['anthropic', 'anthropic', 'openai']);
+    reads.mock.resetCalls();
+    const native = await freeze('openai/gpt-6.1-terra');
+    assert.equal(native.decision.runtimePlan.toolSelections, undefined);
+    assert.deepEqual(native.decision.runtimePlan.imageCapability, f.plan.imageCapability);
+    assert.deepEqual(reads.mock.calls.map(call => call.arguments[0]), ['openai']);
+  }));
+});
+
 test('a stale size on a subscription generation with a key present delivers the applied dimensions', async t => {
   const f = await fixture(t);
   const role = await withEnv({ OPENAI_API_KEY: 'fixture' }, () => withCloudflareUserAgent(() => resolveAgentModelForRole({
-    role: 'image', agent: { id: f.plan.agentId, kind: 'user' }, workspaceRole: { modelId }, env: f.env, settings: f.stores.settings,
+    role: 'image', agent: { id: f.plan.agentId, kind: 'user' }, workspaceRole: { modelId }, env: f.env, settings: f.ports.settings,
   })));
   const { tool, run, staged } = pictureTool(f, imageCapabilityForResolution(role));
   assert.ok(Object.hasOwn(tool.input.entries, 'size'));
@@ -245,7 +271,24 @@ test('a stale size on a subscription generation with a key present delivers the 
   assert.equal(f.counters.keys, 0);
   assert.ok(result.attached, JSON.stringify(result));
   assert.equal(result.appliedSize, '1x1');
+  assert.equal(result.requestedQuality, 'auto');
   assert.equal(Buffer.from(staged[0]!).toString('base64'), pixel);
+});
+
+test('a subscription background mismatch after correction refuses once and logs only output facts', async t => {
+  const f = await fixture(t);
+  const { run, staged } = pictureTool(f, undefined);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const result = await run({ prompt: 'Private fixture prompt', size: '1024x1024', background: 'transparent' });
+  assert.deepEqual(f.copies.map(call => call.request.background), ['transparent', 'transparent']);
+  assert.equal(f.copies[1]!.request.inputs.length, 1);
+  assert.ok(!result.attached && result.reason === 'unavailable');
+  assert.equal(result.detail, 'output_requirements_not_met');
+  assert.equal(staged.length, 0);
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments), [[{
+    event: 'chickpea.image.output_requirements_not_met', requirement: 'background', path: 'subscription',
+    requestedSize: '1024x1024', appliedSize: '1x1', requestedBackground: 'transparent', transparent: false,
+  }]]);
 });
 
 test('a different reply provider generates and edits exactly like stock Codex with one customer usage row per send', async t => {
