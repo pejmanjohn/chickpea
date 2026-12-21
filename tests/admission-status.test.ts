@@ -537,3 +537,31 @@ test('no re-admission overtakes a first hand-off that waits for its status', asy
     } finally { h.close(); }
   });
 });
+
+test('a pending Slack status releases the first hand-off at 1.5 seconds', async t => {
+  await withLane(async lane => {
+    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    const h = handoffStore(lane.config, { landing: late.promise }, started.resolve);
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    try {
+      h.presentations.putSnapshot(presentation);
+      const first = h.probe.admitSlackTurn({ turnJob: job });
+      await started.promise;
+      t.mock.timers.tick(1499);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus']);
+      t.mock.timers.tick(1);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit']);
+      assert.equal(h.payload().admissionStatus?.waitedMs, 1500);
+      assert.equal(h.payload().admissionStatus?.shownAt, undefined);
+      assert.equal((await first).ok, true);
+    } finally {
+      late.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      h.close();
+    }
+  });
+});

@@ -13,3 +13,13 @@ export function releasedSettlement(value: FlueSettlementCheckpointV1) {
   }
   return value;
 }
+
+// 803d7fb1 agents/runtime-plan.ts:1017,2450. Keep the released field gate
+// in front of the real validators (including the revision check).
+export function releasedPlan(value: unknown) {
+  for (const key of Object.keys(value as object)) {
+    if (key === 'modelRoute' || key === 'toolSelections') {
+      throw new Error(`Runtime plan runtime plan has unknown field ${key}.`);
+    }
+  }
+}

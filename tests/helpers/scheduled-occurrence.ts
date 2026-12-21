@@ -147,6 +147,8 @@ export async function scheduledOccurrence(input: Parameters<typeof saveScheduled
  */
 export async function runScheduledOccurrence(store: RoutineStore, input: {
   routineId?: string;
+  modelRoute?: RuntimePlanV2['modelRoute'];
+  admit?: (data: unknown) => void;
   runsAs?: RunsAs;
   speaker?: RoutineRuntimeAccess['speaker'];
   revisions?: (revisions: RoutineRevision[]) => RoutineRevision[];
@@ -170,6 +172,7 @@ export async function runScheduledOccurrence(store: RoutineStore, input: {
   const handle: AgentInstanceHandle = {
     id: 'routineagent_scheduled',
     async dispatch(request) {
+      input.admit?.(request.initialData);
       dispatches.push(request as (typeof dispatches)[number]);
       return receipt;
     },
@@ -181,6 +184,7 @@ export async function runScheduledOccurrence(store: RoutineStore, input: {
   };
   const config = {
     workspaceId: SCHEDULED_WORKSPACE, channelId: SCHEDULED_CHANNEL, agentId: AGENT.id, agent: AGENT, model: AGENT.model,
+    ...(input.modelRoute ? { modelRoute: input.modelRoute } : {}),
     provider: 'anthropic', instructions: AGENT.instructions, modelAttribution: { source: 'pinned', providerId: 'anthropic' },
   } as unknown as EffectiveSlackConfig;
   const rewrite = input.revisions;
