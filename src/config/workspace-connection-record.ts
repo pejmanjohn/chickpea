@@ -8,7 +8,7 @@ import { digest, positive, uuid, validSeal } from './codex-record.ts';
 import { engineInstallation } from './engine-credential.ts';
 import { engineEnv } from './installation-admission.ts';
 import { requireInstallationScope } from './installation-scope.ts';
-import { modelCredentialSettingKeys } from './model-credential-settings.ts';
+import { workspaceKeyEvidence } from './model-credential-refs.ts';
 import type { EncryptedCredentialRevision, SettingsStoreLogic } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
@@ -66,41 +66,9 @@ export function workspaceSealContext(scope: ConnectionScope, part: Part, generat
 }
 
 export function keyCandidate(store: ConnectionStore, scope: ConnectionScope, selection: string | null = null): Connection['key'] {
-  const { vendor } = scope;
-  const { settings, env } = store;
-  const keys = modelCredentialSettingKeys(vendor);
-  const hosted = !!requireInstallationScope(env);
-  const variable = (name: string) => {
-    const key = vendor.toUpperCase() + '_' + name;
-    const value = env[key] ?? process.env[key];
-    return typeof value === 'string' ? value.trim() : '';
-  };
-  const endpointPolicyId = digest(vendor, hosted ? '' : variable('BASE_URL'));
-  const environment = !hosted && variable('API_KEY');
-  const source = environment ? 'env' : 'stored';
-  let ref: string;
-  let version: string;
-  if (environment) {
-    ref = 'cred_' + vendor + '_environment';
-    version = variable('CREDENTIAL_EPOCH');
-  } else {
-    const [reference, epoch, active, from] = settings.getSettings([keys.credentialRefId, keys.version, keys.active, keys.activeFrom]);
-    const legacy = [reference, epoch, active, from].every(value => value === undefined);
-    if (!legacy && (!reference || !/^[\w-]{1,128}$/.test(reference) || !epoch || !positive(Number(epoch)) ||
-        !/^\d+$/.test(from ?? '') || active !== 'true')) return;
-    ref = reference ?? 'legacy_' + vendor;
-    version = epoch ?? 'legacy';
-    if (hosted) {
-      const row = settings.getEncryptedCredentialRevision(keys.envelope);
-      if (legacy || !row || row.revision !== 'v' + version || row.contextId !== ref || !validSeal(row.envelope) ||
-          !Object.hasOwn(loadCredentialKeyring(env).keys, row.envelope.keyId)) return;
-    } else if (!settings.getSetting(keys.apiKey)?.trim()) return;
-  }
-  // Older standalone stores and deployments need a change detector even
-  // before they have a version. Never expose it through the Admin API.
-  const revision = digest(scope.installationId, scope.workspaceId, vendor, ref, version,
-    hosted ? null : environment || settings.getSetting(keys.apiKey)?.trim());
-  return { source, ref, revision, generation: digest(source, revision, endpointPolicyId, selection), endpointPolicyId };
+  const key = workspaceKeyEvidence(store.settings, store.env, scope);
+  if (!key) return;
+  return { ...key, generation: digest(key.source, key.revision, key.endpointPolicyId, selection) };
 }
 
 export function sameScope(a: ConnectionScope, b: ConnectionScope) {

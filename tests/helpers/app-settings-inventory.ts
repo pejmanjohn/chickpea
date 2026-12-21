@@ -51,6 +51,7 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
   'src/config/setting-string-set.ts': [],
   'src/config/settings-store.ts': ['provider.'],
   'src/config/store.ts': ['slack.gateway.'],
+  'src/config/workspace-connection-record.ts': ['provider.'],
   'src/connections/composio-setup.ts': ['managed.composio.'],
   'src/connections/file-handles.ts': ['browser_recordings:v1:index'],
   'src/connections/managed-authorization.ts': ['connections.managed.authorization.'],

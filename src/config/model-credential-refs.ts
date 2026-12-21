@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
   deploymentServesManyInstallations,
@@ -6,7 +6,7 @@ import {
   requireInstallationScope,
 } from './installation-scope.ts';
 import { providerPrefix } from './model-access.ts';
-import { modelCredentialSettingKeys } from './model-credential-settings.ts';
+import { modelCredentialRevision, modelCredentialSettingKeys } from './model-credential-settings.ts';
 import { installationFunding, platformCredentialRefId, platformFundsProvider } from './platform-funding.ts';
 import {
   isProviderKeyId,
@@ -20,6 +20,7 @@ import {
   type ModelCredentialRecord,
   type ModelCredentialStore,
   type SettingsStore,
+  type SettingsStoreLogic,
 } from './settings-store.ts';
 import { getSettingsStore, getUsageStore, type PlatformEnv } from './state-backend.ts';
 import type { ModelCredentialAttribution } from './types.ts';
@@ -644,6 +645,51 @@ export async function readStoredModelCredentials(
     }
   });
   return credentials;
+}
+
+// Synchronous, inside the connection owner's comparison transaction. Never
+// create metadata on a compatibility read or expose the key to the caller.
+export function workspaceKeyEvidence(settings: SettingsStoreLogic, env: PlatformEnv,
+  { vendor, installationId, workspaceId }: { vendor: ProviderKeyId; installationId: string; workspaceId: string }) {
+  const keys = modelCredentialSettingKeys(vendor);
+  const hosted = requireInstallationScope(env);
+  if (hosted && hosted.installationId !== installationId) return;
+  const variable = (name: string) => {
+    const value = env[name] ?? process.env[name];
+    return typeof value === 'string' ? value.trim() : '';
+  };
+  const fingerprint = (...data: unknown[]) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  const endpointPolicyId = fingerprint(vendor, hosted ? '' : variable(ENV_PREFIXES[vendor] + '_BASE_URL'));
+  const environment = !hosted && variable(ENV_KEY_NAMES[vendor]);
+  const source = environment ? 'env' as const : 'stored' as const;
+  let ref: string;
+  let version: string;
+  let material: string | null = null;
+  if (environment) {
+    ref = environmentCredentialRefId(vendor);
+    version = variable(ENV_PREFIXES[vendor] + '_CREDENTIAL_EPOCH');
+    material = environment;
+  } else {
+    const [reference, epoch, active, from] = settings.getSettings([keys.credentialRefId, keys.version, keys.active, keys.activeFrom]);
+    const legacy = [reference, epoch, active, from].every(value => value === undefined);
+    if (!legacy && (!reference || !/^[\w-]{1,128}$/.test(reference) || positiveEpoch(epoch) === null ||
+        nonNegativeInteger(from) === null || active !== 'true')) return;
+    ref = reference ?? 'legacy_' + vendor;
+    version = epoch ?? 'legacy';
+    if (hosted) {
+      const row = settings.getEncryptedCredentialRevision(keys.envelope);
+      if (legacy || !row || row.revision !== modelCredentialRevision(Number(version)) || row.contextId !== ref ||
+          row.envelope.version !== 1 || row.envelope.algorithm !== 'AES-GCM-256' ||
+          !/^[\w-]{16}$/.test(row.envelope.nonce) || !/^[\w-]{24,32768}$/.test(row.envelope.ciphertext) ||
+          !Object.hasOwn(loadCredentialKeyring(env).keys, row.envelope.keyId)) return;
+    } else {
+      material = settings.getSetting(keys.apiKey)?.trim() ?? null;
+      if (!material) return;
+    }
+  }
+  // Detect changes even on legacy installations without a rotation epoch.
+  const revision = fingerprint(installationId, workspaceId, vendor, ref, version, material);
+  return { source, ref, revision, endpointPolicyId };
 }
 
 /** The reference a deployment environment key is attributed under. */
