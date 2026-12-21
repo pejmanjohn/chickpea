@@ -1243,10 +1243,22 @@ test('gateway inbox admission prepares the engine once during the alarm hand-off
       onAdmitted?.();
     },
   });
+  const scope = { installation: 'synthetic_installation', connection: 'a'.repeat(64) };
   const env = Object.assign(probe.env, {
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId, ownerMembershipId, engine: 'claude-code' }]),
+    TAG_STATE: { getByName: () => ({ async engineScope(engine: string) {
+      assert.equal(engine, 'claude-code');
+      return { ok: true, value: scope };
+    } }) },
     ENGINE: { idFromName: String, get: () => ({
-      async engineLink({ op }: { op: string }) { calls.push(op); return { ok: true }; },
+      async engineLink(call: import('../src/sandbox/native/engine-contract.ts').EngineLinkCall) {
+        assert.equal(call.op, 'prepare');
+        assert.equal(call.deploymentId, scope.installation);
+        assert.equal(call.turn.connection, scope.connection);
+        assert.ok(!('source' in call));
+        calls.push(call.op);
+        return { ok: true };
+      },
     }) },
   });
   useOfflineEngineLaneForTests(env);
