@@ -4,7 +4,9 @@ import { createHmac } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
-import { configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
+import { configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
+import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
+import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { digest } from '../src/config/codex-record.ts';
 import { workspaceKeyEvidence } from '../src/config/model-credential-refs.ts';
@@ -31,23 +33,23 @@ const jwt = (account = accountId) => 'fabricated.' + Buffer.from(JSON.stringify(
 const tokens = () => ({ access_token: jwt(), id_token: jwt(), refresh_token: 'fabricated_refresh', expires_in: 600 });
 const hosted = (installationId: string) => scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
 
-async function fixture(t: TestContext, tenancy = false) {
+async function fixture(t: TestContext, tenancy = false, installationId = 'synthetic_installation',
+  ring = generateCredentialKeyring('fixture')) {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   t.mock.getter(Object.getPrototypeOf(navigator), 'userAgent', () => 'Cloudflare-Workers');
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network'); });
   const storage = new FakeObjectStorage();
   const db = new DoSqlStateDb(storage.asDurableObjectStorage());
-  const ring = generateCredentialKeyring('fixture');
   const env: Record<string, unknown> = {
-    ...(tenancy && hosted('synthetic_installation')),
+    ...(tenancy && hosted(installationId)),
     CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: ring.currentKeyId,
     [workerCredentialKeySlot(ring.currentKeyId)]: ring.keys[ring.currentKeyId],
   };
   const stores = buildTagStateStores(db, env, { gatewayLeaseOwner: 'test' });
   const { identity, settings } = localGatewayAppStores(stores);
   const organizationId = tenancy ? 'synthetic_org' : 'org_oss';
-  if (tenancy) stores.installationBinding.bind({ organizationId, installationId: 'synthetic_installation' });
+  if (tenancy) stores.installationBinding.bind({ organizationId, installationId });
   const owner = (await createSlackOwner(identity, { organizationId })).membership;
   const member = stores.identity.provisionSlackMember({ slackTeamId: 'T12345678', slackUserId: 'U22222222' }).resolution.membership;
   const change = (update: { role?: 'admin' | 'member'; status?: 'removed' }) => stores.identity.updateMembershipAuthority({
@@ -80,13 +82,16 @@ async function fixture(t: TestContext, tenancy = false) {
     return request.url.endsWith('/oauth/token') ? issuer.exchange() : issuer.poll();
   };
   const requests: ConnectionRequest[] = [];
+  const hooks = { beforeOwner() {}, afterOwner() {} };
   env.TAG_STATE = { getByName: () => ({ async workspaceConnection(req: ConnectionRequest) {
     requests.push(req);
-    return { ok: true, value: await workspaceConnection(state, req, send) };
+    hooks.beforeOwner();
+    const value = await workspaceConnection(state, req, send);
+    hooks.afterOwner();
+    return { ok: true, value };
   } }) };
-  const app = createAdminRoutes({ settings, identity: authority.identity, authService: {
-    async authenticateRequest() { return { ...actor }; },
-  } });
+  const authenticate = t.mock.fn(async () => ({ ...actor }));
+  const app = createAdminRoutes({ settings, identity: authority.identity, authService: { authenticateRequest: authenticate } });
   const request = async (vendor: Vendor, method: string, suffix = '', body?: object, status = 200) => {
     const response = await app.request('http://localhost/admin/api/providers/' + vendor + '/connection' + suffix, {
       method, headers: { origin: 'http://localhost', 'content-type': 'application/json' },
@@ -121,7 +126,7 @@ async function fixture(t: TestContext, tenancy = false) {
   });
   t.after(() => storage.database.close());
   return { stores, state, storage, request, claude, start, device, connect, actor, admin, member: principal(member), change,
-    read, advance, row, saveKey, calls, issuer, requests, ring, send };
+    read, advance, row, saveKey, calls, issuer, requests, ring, send, hooks, authenticate };
 }
 
 test('absent record permits only key-compatible legacy state, never a legacy subscription or unknown method', async t => {
@@ -271,33 +276,227 @@ test('a failed replacement leaves the shared sign-in available after the connect
   assert.ok(readWorkspaceConnection(f.state, 'openai', before).envelope);
 });
 
-for (const enrolled of [false, true]) test('hosted connection routes and signed owner actions refuse with enrollment ' + enrolled, async t => {
+function funding(t: TestContext, source: () => 'platform' | 'customer' = () => 'customer') {
+  const read = t.mock.fn(async (_id: string) => source());
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: read,
+    admit: async () => assert.fail(), charge: async () => assert.fail() });
+  t.after(() => resetPlatformFundingForTests());
+  return read;
+}
+
+for (const mode of ['absent', 'off', 'throwing', 'other installation', 'other provider', 'enabled']) {
+  test('hosted connection routes and signed owner actions with enrollment ' + mode, async t => {
+    const f = await fixture(t, true);
+    configureWorkspaceSubscriptionEnrollment(mode === 'absent' ? undefined : async (id, vendor) => {
+      if (mode === 'throwing') throw new Error('offline');
+      return mode === 'enabled' || mode === 'other installation' && id === 'other' ||
+        mode === 'other provider' && vendor === 'openai';
+    });
+    t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+    const { membershipId, userId, organizationId } = f.actor;
+    const actor = { membershipId, userId, organizationId, installationId: 'synthetic_installation', session: digest('session') };
+    for (const vendor of ['openai', 'anthropic'] as const) {
+      for (const kind of ['start', 'poll', 'cancel', 'complete']) {
+        await f.request(vendor, 'POST', '/device/' + kind, {}, 404);
+      }
+      if (vendor === 'anthropic' && mode === 'enabled') continue;
+      for (const method of ['GET', 'PUT', 'DELETE']) {
+        await f.request(vendor, method, '', method === 'GET' ? undefined : { expectedRevision: null }, 404);
+      }
+      await f.request(vendor, 'PUT', '/subscription', { token, expectedRevision: null }, 404);
+      for (const kind of ['status', 'prepare', 'connect', 'start', 'select', 'disconnect', 'poll', 'cancel', 'complete'] as const) {
+        const action = { actor, kind, vendor, expectedRevision: null, attemptId: crypto.randomUUID(),
+          method: 'api_key' } as ConnectionRequest['action'];
+        assert.deepEqual(await workspaceConnection(f.state, attestConnectionAction(f.state.env, action), f.send),
+          { error: 'forbidden' });
+      }
+    }
+    assert.equal(f.authenticate.mock.callCount(), 0);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
+    const foreign = { ...f.state, env: { ...f.state.env, ...hosted('other_installation') } };
+    assert.equal(readWorkspaceConnection(foreign, 'anthropic').state, 'unavailable');
+  });
+}
+
+test('a cold hosted Admin and owner can connect Claude, choose either method and disconnect only with live permission', async t => {
   const f = await fixture(t, true);
-  configureWorkspaceSubscriptionEnrollment(async () => enrolled);
+  const read = funding(t);
+  const reader = t.mock.fn(async (id: string, provider: Vendor) =>
+    id === 'synthetic_installation' && provider === 'anthropic');
+  configureWorkspaceSubscriptionEnrollment(reader);
   t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
-  for (const provider of ['anthropic', 'openai'] as const) {
-    assert.equal(await workspaceSubscriptionEnabled(f.state.env, provider), enrolled);
+  f.hooks.beforeOwner = () => configureWorkspaceSubscriptionEnrollment(reader);
+  assert.equal((await f.request('anthropic', 'GET')).revision, null);
+  assert.equal(reader.mock.callCount(), 2);
+  const connected = await f.claude();
+  assert.equal(connected.method, 'subscription');
+  assert.equal(connected.state, 'active');
+  const current = f.read('anthropic');
+  assert.ok(current.usable);
+  assert.equal(await renewWorkspaceSubscription(f.state, current, f.send, 'forced'), 'stale');
+  const credentialRefId = 'fabricated_key_reference';
+  const envelope = await encryptModelProviderKeyEnvelope(f.ring, { purpose: 'model_provider_key',
+    installationId: current.installationId, providerId: 'anthropic', credentialRefId, credentialVersion: 1 }, 'fabricated_key');
+  assert.ok(f.state.settings.publishModelCredential({ providerId: 'anthropic', credentialRefId,
+    expectedVersion: 0, version: 1, activeFrom: Date.now(), envelope }));
+  const key = await f.request('anthropic', 'PUT', '', { method: 'api_key', expectedRevision: connected.revision });
+  assert.equal(f.read('anthropic').method, 'api_key');
+  assert.equal(read.mock.callCount(), 1);
+  const again = await f.request('anthropic', 'PUT', '', { method: 'subscription', expectedRevision: key.revision });
+  assert.equal(f.read('anthropic').generation, current.generation);
+  assert.equal((await f.request('anthropic', 'GET')).method, 'subscription');
+  await f.request('anthropic', 'DELETE', '', { expectedRevision: again.revision });
+  assert.equal(f.row('access', 'anthropic'), undefined);
+  assert.equal(f.read('anthropic').method, null);
+  assert.deepEqual(read.mock.calls.map(call => call.arguments), [[current.installationId], [current.installationId]]);
+  assert.deepEqual(f.calls, []);
+  Object.assign(f.actor, f.admin);
+  f.change({ role: 'member' });
+  await f.request('anthropic', 'GET', '', undefined, 403);
+});
+
+test('a disabled switch hides the routes at 30 seconds and blocks a signed owner action independently', async t => {
+  const f = await fixture(t, true);
+  let enabled = true;
+  resetInstallationAdmissionForTests({ now: () => Date.now() });
+  configureWorkspaceSubscriptionEnrollment(async () => enabled);
+  t.after(() => resetInstallationAdmissionForTests());
+  await f.request('anthropic', 'GET');
+  enabled = false;
+  f.advance(29_999);
+  await f.request('anthropic', 'GET');
+  const fresh = f.requests.at(-1)!;
+  f.advance(1);
+  await f.request('anthropic', 'GET', '', undefined, 404);
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(await workspaceConnection(f.state, fresh), { error: 'forbidden' });
+});
+
+for (const step of ['prepare', 'intake seal', 'funding', 'intake open', 'access seal']) {
+  test('a switch expiring during ' + step + ' prevents the next hosted step', async t => {
+    const f = await fixture(t, true);
+    let now = 0;
+    const off = () => { now = 30_000; };
+    resetInstallationAdmissionForTests({ now: () => now });
+    configureWorkspaceSubscriptionEnrollment(async () => !now);
+    t.after(() => resetInstallationAdmissionForTests());
+    if (step === 'prepare') f.hooks.afterOwner = off;
+    funding(t, () => { if (step === 'funding') off(); return 'customer'; });
+    const seal = crypto.subtle.encrypt.bind(crypto.subtle);
+    const open = crypto.subtle.decrypt.bind(crypto.subtle);
+    let seals = 0;
+    t.mock.method(crypto.subtle, 'encrypt', async (...args: Parameters<typeof seal>) => {
+      const result = await seal(...args);
+      seals++;
+      if (step === (seals === 1 ? 'intake seal' : 'access seal')) off();
+      return result;
+    });
+    const decrypt = t.mock.method(crypto.subtle, 'decrypt', async (...args: Parameters<typeof open>) => {
+      const result = await open(...args);
+      if (step === 'intake open') off();
+      return result;
+    });
+    await f.claude(null, 404);
+    assert.equal(f.requests.length, step === 'prepare' || step === 'intake seal' ? 1 : 2);
+    assert.equal(decrypt.mock.callCount(), step === 'access seal' || step === 'intake open' ? 1 : 0);
+    assert.equal(seals, step === 'prepare' ? 0 : step === 'access seal' ? 2 : 1);
+    assert.equal(f.row('access', 'anthropic'), undefined);
+  });
+}
+
+test('platform funding refuses both subscription actions with one read each and no state change', async t => {
+  const f = await fixture(t, true);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  let platform = true;
+  const read = funding(t, () => platform ? 'platform' : 'customer');
+  await f.claude(null, 409);
+  assert.equal(f.row('access', 'anthropic'), undefined);
+  platform = false;
+  const { revision } = await f.claude();
+  const current = f.read('anthropic');
+  platform = true;
+  await f.request('anthropic', 'PUT', '', { expectedRevision: revision, method: 'subscription' }, 409);
+  assert.deepEqual(f.read('anthropic'), current);
+  assert.equal(read.mock.callCount(), 3);
+  configurePlatformFunding(undefined);
+  await f.claude(revision, 503);
+  funding(t, () => { throw new Error('offline'); });
+  await f.request('anthropic', 'PUT', '', { expectedRevision: revision, method: 'subscription' }, 503);
+  assert.deepEqual(f.read('anthropic'), current);
+  await f.request('anthropic', 'DELETE', '', { expectedRevision: revision });
+});
+
+test('the owner compares the persistent installation binding even when the scoped env and actor agree', async t => {
+  const f = await fixture(t, true);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  await f.request('anthropic', 'GET');
+  f.state.db.run("UPDATE installation_binding SET installation_id = 'other_installation'");
+  assert.deepEqual(await workspaceConnection(f.state, f.requests[0]!), { error: 'forbidden' });
+});
+
+test('same-root installations reject foreign assertions, copied rows and even the original authenticated context', async t => {
+  const a = await fixture(t, true);
+  const b = await fixture(t, true, 'other_installation', a.ring);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  funding(t);
+  const { revision } = await a.claude();
+  const current = a.read('anthropic');
+  const row = a.row('access', 'anthropic')!;
+  await a.request('anthropic', 'GET');
+  const assertion = a.requests.at(-1)!;
+  const other = await b.claude();
+  const change = attestConnectionAction(a.state.env, { ...assertion.action, kind: 'disconnect', expectedRevision: other.revision });
+  for (const request of [assertion, change]) {
+    assert.deepEqual(await workspaceConnection(b.state, request), { error: 'forbidden' });
   }
-  const attempt = { attemptId: crypto.randomUUID(), revision: null };
-  for (const method of ['GET', 'PUT', 'DELETE']) {
-    await f.request('openai', method, '', method === 'GET' ? undefined : { expectedRevision: null }, 404);
+  assert.equal(b.read('anthropic').revision, other.revision);
+  const key = record.setting('anthropic');
+  const raw = a.state.settings.getSetting(key)!;
+  b.state.db.transaction(() => {
+    b.state.settings.setSetting(key, raw);
+    record.putPart(b.state, 'anthropic', 'access', row.contextId, row.revision, row.envelope, b.row('access', 'anthropic')!.revision);
+  });
+  assert.equal(b.read('anthropic').usable, false);
+  await b.request('anthropic', 'GET', '', undefined, 403);
+  await b.request('anthropic', 'DELETE', '', { expectedRevision: revision }, 403);
+  assert.equal(b.state.settings.getSetting(key), raw);
+  const copied = b.row('access', 'anthropic')!.envelope;
+  const context = workspaceSealContext(current, 'access', row.contextId, row.revision);
+  assert.deepEqual(await decryptSlackSecretEnvelope(workspaceRing(a.ring, 'access', a.state.env), context, copied), { token });
+  for (const env of [b.state.env, {}]) {
+    await assert.rejects(decryptSlackSecretEnvelope(workspaceRing(b.ring, 'access', env), context, copied));
   }
-  await f.claude(null, 404);
-  await f.start(null, 404);
-  for (const action of ['poll', 'complete', 'cancel']) await f.device(action, attempt, 404);
-  assert.equal(f.requests.length, 0);
-  const { membershipId, userId, organizationId } = f.actor;
-  const actor = { membershipId, userId, organizationId, installationId: 'synthetic_installation', session: digest('session') };
-  for (const kind of ['status', 'prepare', 'connect', 'start', 'select', 'disconnect', 'poll', 'cancel', 'complete'] as const) {
-    const vendor = kind === 'prepare' || kind === 'connect' ? 'anthropic' : 'openai';
-    const action = { actor, kind, vendor, expectedRevision: null, attemptId: attempt.attemptId,
-      method: 'api_key' } as ConnectionRequest['action'];
-    assert.deepEqual(await workspaceConnection(f.state, attestConnectionAction(f.state.env, action), f.send), { error: 'forbidden' });
+  assert.deepEqual(a.read('anthropic'), current);
+});
+
+test('unknown or missing hosted key versions and foreign intake scope refuse before any decrypt', async t => {
+  const f = await fixture(t, true);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  funding(t);
+  await f.claude();
+  const action = f.requests.at(-1)!.action;
+  assert.ok(action.kind === 'connect');
+  const key = record.setting('anthropic');
+  const stored = JSON.parse(f.state.settings.getSetting(key)!);
+  const decrypt = t.mock.method(crypto.subtle, 'decrypt');
+  const submit = (edit: object) => workspaceConnection(f.state, attestConnectionAction(f.state.env,
+    { ...action, expectedRevision: stored.revision, ...edit }));
+  assert.equal(stored.subscription.keyVersion, 1);
+  for (const keyVersion of [undefined, 99]) {
+    assert.deepEqual(await submit({ keyVersion }), { error: 'conflict' });
+    stored.subscription.keyVersion = keyVersion;
+    f.state.settings.setSetting(key, JSON.stringify(stored));
+    assert.equal(f.read('anthropic').usable, false);
+    assert.deepEqual(await submit({}), { error: 'forbidden' });
   }
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
-  const foreign = { ...f.state, env: { ...f.state.env, ...hosted('other_installation') } };
-  assert.equal(readWorkspaceConnection(foreign, 'anthropic').state, 'unavailable');
+  assert.deepEqual(await submit({ scope: { ...action.scope, installationId: 'other' } }), { error: 'conflict' });
+  assert.equal(decrypt.mock.callCount(), 0);
 });
 
 test('plan limits never persist or suppress a request, even with extreme times', async t => {

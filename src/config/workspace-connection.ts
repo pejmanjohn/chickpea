@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { permissionForRole } from '../auth/permissions.ts';
+import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import { membershipAccessIsActive } from '../identity/access.ts';
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
 import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope, type SlackSecretEnvelope } from '../slack/secret-envelope.ts';
@@ -8,7 +9,9 @@ import { AuthorizationFailed, exchangeDevice, pollDevice, requestDevice, verific
 import { digest, uuid, validSeal } from './codex-record.ts';
 import { validClaudeToken } from './engine-credential.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import { workspaceStateKey } from './workspace-credential-keys.ts';
+import { engineEnrolled, workspaceSubscriptionEnabled } from './installation-admission.ts';
+import { subscriptionFunding } from './platform-funding.ts';
+import { HOSTED_KEY_VERSION, workspaceStateKey } from './workspace-credential-keys.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import {
   baseGeneration, connectionView, credential, emptyConnection, keyCandidate, loadConnection, putPart, removePart, sameScope,
@@ -21,7 +24,7 @@ export type ConnectionAction = { actor: Actor; vendor: Vendor } & (
   | { kind: 'status' }
   | ({ expectedRevision: string | null } & (
     | { kind: 'prepare' | 'disconnect' | 'start' }
-    | { kind: 'connect'; scope: ConnectionScope; revision: string; envelope: SlackSecretEnvelope }
+    | { kind: 'connect'; keyVersion?: typeof HOSTED_KEY_VERSION; scope: ConnectionScope; revision: string; envelope: SlackSecretEnvelope }
     | { kind: 'select'; method: 'api_key' | 'subscription' }
     | { kind: 'poll' | 'cancel' | 'complete'; attemptId: string }
   ))
@@ -52,12 +55,19 @@ class Refused extends Error {
 }
 
 function authorize(store: ConnectionStore, { action, proof, authenticatedAt }: ConnectionRequest) {
-  if (deploymentServesManyInstallations(store.env)) throw new Refused('forbidden');
   const { actor, vendor } = action;
+  const hosted = deploymentServesManyInstallations(store.env);
+  if (hosted && (vendor !== 'anthropic' || !engineEnrolled(store.env, { engine: 'claude-code' }))) throw new Refused('forbidden');
   const age = Date.now() - authenticatedAt;
   if (!Number.isSafeInteger(age) || age < -1000 || age >= 30_000 || !/^[a-f0-9]{64}$/.test(proof) ||
       !timingSafeEqual(Buffer.from(proof), Buffer.from(attestConnectionAction(store.env, action, authenticatedAt).proof))) {
     throw new Refused('forbidden');
+  }
+  if (hosted) {
+    const bound = InstallationBindingLogic.read(store.db);
+    if (!bound || bound.installationId !== actor.installationId || bound.organizationId !== actor.organizationId) {
+      throw new Refused('forbidden');
+    }
   }
   const { identity } = store;
   const member = identity.getMembership(actor.membershipId);
@@ -79,6 +89,11 @@ Promise<ConnectionResult> {
   try {
     const request = assertion.action;
     const { vendor, actor, kind } = request;
+    const hosted = deploymentServesManyInstallations(store.env);
+    const requireEnrollment = async () => {
+      if (vendor !== 'anthropic' || !await workspaceSubscriptionEnabled(store.env, vendor)) throw new Refused('forbidden');
+    };
+    if (hosted) await requireEnrollment();
     const scope = authorize(store, assertion);
     const session = digest(scope, actor.membershipId, actor.userId, actor.session);
     let expected = request.kind === 'status' ? null : request.expectedRevision;
@@ -88,6 +103,8 @@ Promise<ConnectionResult> {
         if (!sameScope(scope, authorize(store, assertion))) throw new Refused('forbidden');
         let expired: string | undefined;
         const c = loadConnection(store, scope, id => { expired = id; });
+        // A foreign or unversioned hosted control is never a repair target.
+        if (hosted && c.damaged) throw new Refused('forbidden');
         // Commit expiry cleanup even when refusing the expired or stale action.
         if (kind !== 'status' && c.revision !== expected) return new Refused('conflict');
         if (expired && 'attemptId' in request && expired === request.attemptId) return new Refused('authorization_expired');
@@ -138,6 +155,11 @@ Promise<ConnectionResult> {
       delete c.subscription;
       return select(c, null);
     });
+    if (hosted && (kind === 'connect' || kind === 'select' && request.method === 'subscription')) {
+      const funding = await subscriptionFunding(store.env);
+      await requireEnrollment();
+      if (funding !== 'customer') throw new Refused(funding === 'platform' ? 'conflict' : 'unavailable');
+    }
     if (kind === 'select') return transaction(c => {
       if (request.method === 'api_key') {
         if (c.key && isDeepStrictEqual(c.key, keyCandidate(store, scope))) return status(c);
@@ -159,13 +181,15 @@ Promise<ConnectionResult> {
         encryptSlackSecretEnvelope(workspaceRing(ring, part, store.env), workspaceSealContext(scope, part, generation, revision), value);
       const access = await seal('access', vendor === 'anthropic' ? { token: fields.token! } : { ...common, accessToken: fields.accessToken! });
       const refresh = vendor === 'openai' ? await seal('refresh', { ...common, refreshToken: fields.refreshToken! }) : undefined;
+      if (hosted) await requireEnrollment();
       return transaction(c => {
         if (pending) compare(c, pending);
         if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) throw new Refused('authorization_expired');
         const prior = c.subscription?.revision ?? null;
         putPart(store, vendor, 'access', generation, revision, access, prior);
         if (refresh) putPart(store, vendor, 'refresh', generation, revision, refresh, prior);
-        c.subscription = { generation, revision, expiresAt, accessProof: sealProof(scope, 'access', generation, revision, expiresAt, access),
+        c.subscription = { ...(hosted && { keyVersion: HOSTED_KEY_VERSION }), generation, revision, expiresAt,
+          accessProof: sealProof(scope, 'access', generation, revision, expiresAt, access),
           ...(refresh && { refreshProof: sealProof(scope, 'refresh', generation, revision, expiresAt, refresh) }) };
         return select(c, 'subscription');
       });
@@ -173,9 +197,14 @@ Promise<ConnectionResult> {
     if (vendor === 'anthropic') {
       if (kind === 'prepare') return transaction(() => ({ scope }));
       if (kind !== 'connect' || !sameScope(scope, request.scope) || !uuid.test(request.revision) ||
+          request.keyVersion !== (hosted ? HOSTED_KEY_VERSION : undefined) ||
           !validSeal(request.envelope)) throw new Refused('conflict');
+      // Check the live scope, control version and revision before opening intake,
+      // then compare them again at commit after both asynchronous operations.
+      if (hosted) transaction(() => undefined);
       const fields = await decryptSlackSecretEnvelope(pendingRing,
         intakeContext(scope, actor.session, request.expectedRevision, request.revision), request.envelope);
+      if (hosted) await requireEnrollment();
       if (!validClaudeToken(fields.token)) throw new Refused('conflict');
       return await activate(fields);
     }

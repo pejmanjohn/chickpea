@@ -520,6 +520,7 @@ import {
   installationScopeOf,
   requireInstallationScope,
 } from '../config/installation-scope.ts';
+import { workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
 import { cloudflareBuildSource } from '../config/runtime-target.ts';
 import type { AgentSnapshotStore } from '../config/snapshot-store.ts';
 import type { RuntimeDrainStatus } from '../config/state-rpc.ts';
@@ -2185,7 +2186,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const path = canonicalRoutePath(c.req.path);
     if (/^\/admin\/api\/providers\/[^/]+\/connection(?:\/|$)/.test(path)) {
       c.header('Cache-Control', 'no-store');
-      if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation') return c.json({ error: 'not_found' }, 404);
+      if (deploymentServesManyInstallations(c.env)) {
+        const connection = '/admin/api/providers/anthropic/connection';
+        const allowed = path === connection && ['GET', 'PUT', 'DELETE'].includes(c.req.method) ||
+          path === connection + '/subscription' && c.req.method === 'PUT';
+        if (!allowed || !await workspaceSubscriptionEnabled(c.env, 'anthropic')) return c.json({ error: 'not_found' }, 404);
+      }
     }
     if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation' &&
         (standaloneOnlyRoute(c.req.method, c.req.path) ||

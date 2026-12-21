@@ -43,15 +43,20 @@ export class InstallationBindingLogic {
 
   get(): InstallationIdentity | undefined {
     if (this.bound) return this.bound;
-    const row = this.db.get(
+    this.bound = InstallationBindingLogic.read(this.db);
+    return this.bound;
+  }
+
+  /** Read the binding in the same transaction as an independently authorized action. */
+  static read(db: StateDb): InstallationIdentity | undefined {
+    const row = db.get(
       "SELECT organization_id, installation_id FROM installation_binding WHERE binding_key = 'installation'",
     );
     if (!row) return undefined;
-    this.bound = Object.freeze({
+    return Object.freeze({
       organizationId: String(row.organization_id),
       installationId: String(row.installation_id),
     });
-    return this.bound;
   }
 
   /** Idempotent for the same IDs; a store is never rebound to others. */

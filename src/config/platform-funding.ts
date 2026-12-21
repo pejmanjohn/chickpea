@@ -291,6 +291,13 @@ export function credentialFundingSource(
   return credential.credentialRefId === platformCredentialRefId(credential.providerId) ? 'platform' : 'customer';
 }
 
+// A new subscription selection needs an affirmative answer. The run path's
+// customer fallback on a failed funding read is intentionally separate.
+export async function subscriptionFunding(env: PlatformEnv) {
+  const id = requireInstallationScope(env)?.installationId;
+  return id ? port?.funding(id) : undefined;
+}
+
 /**
  * The funding an installation's runs freeze. A port that cannot answer leaves
  * the installation on its own key, so an outage never blocks an installation
