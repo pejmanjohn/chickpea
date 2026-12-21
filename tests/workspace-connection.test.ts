@@ -154,7 +154,7 @@ test('Claude connects and replaces by revision, switches explicitly and disconne
   const entitled = readWorkspaceConnection(f.state, 'anthropic', old);
   assert.ok(entitled.envelope);
   const context = workspaceSealContext(old, 'access', old.generation!, old.accessRevision!);
-  const ring = workspaceRing(f.ring, 'access');
+  const ring = workspaceRing(f.ring, 'access', f.state.env);
   assert.deepEqual(await decryptSlackSecretEnvelope(ring, context, entitled.envelope), { token });
   await assert.rejects(decryptSlackSecretEnvelope(ring, { ...context, identityId: 'foreign' }, entitled.envelope));
   await f.claude(null, 409);
@@ -466,8 +466,8 @@ test('refresh-only rotation preserves access and requires the state-only key', a
   const next = f.row('refresh')!;
   assert.notDeepEqual(next.envelope, previous?.envelope);
   const context = workspaceSealContext(before, 'refresh', next.contextId, next.revision);
-  await assert.rejects(decryptSlackSecretEnvelope(workspaceRing(f.ring, 'access'), context, next.envelope));
-  const fields = await decryptSlackSecretEnvelope(workspaceRing(f.ring, 'refresh'), context, next.envelope);
+  await assert.rejects(decryptSlackSecretEnvelope(workspaceRing(f.ring, 'access', f.state.env), context, next.envelope));
+  const fields = await decryptSlackSecretEnvelope(workspaceRing(f.ring, 'refresh', f.state.env), context, next.envelope);
   assert.equal(fields.refreshToken, 'fabricated_rotated');
 });
 
@@ -651,7 +651,7 @@ test('a raw root or access-only signature cannot attest a browser action', async
   const f = await fixture(t);
   await f.request('openai', 'GET');
   const proof = f.requests[0]!;
-  for (const ring of [f.ring, workspaceRing(f.ring, 'access')]) {
+  for (const ring of [f.ring, workspaceRing(f.ring, 'access', f.state.env)]) {
     const signature = createHmac('sha256', Buffer.from(ring.keys[ring.currentKeyId]!, 'base64url'))
       .update(JSON.stringify(['workspace-connection-request-v1', proof.authenticatedAt, proof.action])).digest('hex');
     assert.deepEqual(await workspaceConnection(f.state, { ...proof, proof: signature }), { error: 'forbidden' });
@@ -750,7 +750,7 @@ test('switching to a key during refresh preserves rotation and retirement leaves
   }), 'renewed');
   assert.equal(f.read().method, 'api_key');
   const next = f.row('refresh')!;
-  const fields = await decryptSlackSecretEnvelope(workspaceRing(f.ring, 'refresh'),
+  const fields = await decryptSlackSecretEnvelope(workspaceRing(f.ring, 'refresh', f.state.env),
     workspaceSealContext(old, 'refresh', next.contextId, next.revision), next.envelope);
   assert.equal(fields.refreshToken, 'fabricated_rotated');
   await f.request('openai', 'PUT', '', { method: 'subscription', expectedRevision: f.read().revision });
@@ -893,7 +893,7 @@ test('transport binds only current workspace access, independently of the storag
   const transport = { CHICKPEA_ENGINE_TRANSPORT_KEY: Buffer.alloc(32, 7).toString('base64url') };
   Object.assign(f.state.env, transport);
   const ring = transportRing(transport);
-  const storage = workspaceRing({ currentKeyId: 'fixture', keys: { fixture: transport.CHICKPEA_ENGINE_TRANSPORT_KEY } }, 'access');
+  const storage = workspaceRing({ currentKeyId: 'fixture', keys: { fixture: transport.CHICKPEA_ENGINE_TRANSPORT_KEY } }, 'access', {});
   assert.equal(new Set([transport.CHICKPEA_ENGINE_TRANSPORT_KEY, ring.keys.transport_v1,
     ring.proof.toString('base64url'), storage.keys.fixture]).size, 4);
   const source = await issueSource(f.state, bound);
@@ -915,7 +915,7 @@ test('transport binds only current workspace access, independently of the storag
     assert.equal(verifySource(transport, other), false);
     await assert.rejects(openTransport(transport, other));
   }
-  for (const key of [f.ring, workspaceRing(f.ring, 'access'), workspaceRing(f.ring, 'refresh'), workspaceRing(f.ring, 'pending')]) {
+  for (const key of [f.ring, workspaceRing(f.ring, 'access', f.state.env), workspaceRing(f.ring, 'refresh', f.state.env), workspaceRing(f.ring, 'pending', f.state.env)]) {
     const wrong = { CHICKPEA_ENGINE_TRANSPORT_KEY: key.keys[key.currentKeyId] };
     assert.equal(verifySource(wrong, source), false);
     await assert.rejects(openTransport(wrong, source));
@@ -1066,7 +1066,7 @@ for (const value of [undefined, null]) for (const omitted of ['refresh_token', '
     const answer = { ...tokens(), refresh_token: 'fabricated_new', [omitted]: value };
     assert.equal(await renewWorkspaceSubscription(f.state, before, async () => Response.json(answer)), 'renewed');
     const row = f.row('refresh')!;
-    const fields = await decryptSlackSecretEnvelope(workspaceRing(f.ring, 'refresh'),
+    const fields = await decryptSlackSecretEnvelope(workspaceRing(f.ring, 'refresh', f.state.env),
       workspaceSealContext(before, 'refresh', row.contextId, row.revision), row.envelope);
     assert.equal(fields.refreshToken, omitted === 'refresh_token' ? tokens().refresh_token : 'fabricated_new');
     assert.equal(fields.expiresAt, String(f.read().expiresAt));
@@ -1302,4 +1302,41 @@ test('device code with an interrupted response stream discloses nothing', async 
   await f.start(null, 503);
   assert.equal(f.row('pending'), undefined);
   assert.equal(f.read().usable, false);
+});
+
+test('the standalone Claude control and envelope from f84dd12d7 still open unchanged', async t => {
+  const { default: { control, envelope } } = await import('./fixtures/standalone-claude.json', { with: { type: 'json' } });
+  const { GATEWAY_DEPLOYMENT_IDENTITY_SETTING } = await import('../src/slack/gateway/identity.ts');
+  const f = await fixture(t);
+  const { settings, db, env } = f.state;
+  env.CHICKPEA_CREDENTIAL_KEY_FIXTURE = Buffer.alloc(32, 9).toString('base64url');
+  settings.setSetting(GATEWAY_DEPLOYMENT_IDENTITY_SETTING, JSON.stringify({ version: 1, deploymentId: control.installationId }));
+  db.run('UPDATE identity_organizations SET slack_team_id = ?', control.workspaceId);
+  const raw = JSON.stringify(control);
+  const { generation, revision } = control.subscription;
+  db.transaction(() => {
+    settings.setSetting(record.setting('anthropic'), raw);
+    record.putPart(f.state, 'anthropic', 'access', generation, revision,
+      envelope as import('../src/slack/secret-envelope.ts').SlackSecretEnvelope, null);
+  });
+  const current = readWorkspaceConnection(f.state, 'anthropic', f.read('anthropic'));
+  assert.ok(current.usable && current.envelope);
+  const ring = workspaceRing({ currentKeyId: 'fixture', keys: { fixture: env.CHICKPEA_CREDENTIAL_KEY_FIXTURE as string } }, 'access', env);
+  assert.deepEqual(await decryptSlackSecretEnvelope(ring,
+    workspaceSealContext(current, 'access', generation, revision), current.envelope),
+  { token: 'sk-ant-oat01-' + 'synthetic'.repeat(5) });
+  assert.equal(settings.getSetting(record.setting('anthropic')), raw);
+  assert.deepEqual(current.envelope, envelope);
+});
+
+test('each hosted purpose derives distinct keys from the verified installation and the same root slot', async () => {
+  const { workspaceKey } = await import('../src/config/workspace-credential-keys.ts');
+  const root = Buffer.alloc(32, 9).toString('base64url');
+  const keys = new Set<string>();
+  for (const purpose of ['access', 'refresh', 'pending', 'browser-assertion'] as const) {
+    for (const env of [hosted('one'), hosted('two'), {}]) keys.add(workspaceKey(root, purpose, env).toString('hex'));
+    assert.throws(() => workspaceKey(root, purpose, { CHICKPEA_TENANCY: 'installation' }), /installation/i);
+  }
+  assert.equal(keys.size, 12);
+  assert.deepEqual(workspaceKey(root, 'key-revision', hosted('one')), workspaceKey(root, 'key-revision', {}));
 });

@@ -1,6 +1,7 @@
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
 import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope } from '../slack/secret-envelope.ts';
 import { refreshCodex } from './codex-protocol.ts';
+import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { digest } from './codex-record.ts';
 import {
   connectionView, loadConnection, matchesBinding, putPart, retireSubscription, sameScope, saveConnection, sealProof, subscriptionPair,
@@ -14,7 +15,7 @@ type Outcome = 'renewed' | 'retired' | 'stale' | 'paced' | 'transient' | 'lost' 
 // waiting and again before a send, including when another caller won.
 export async function renewWorkspaceSubscription(store: ConnectionStore, expected: ConnectionBinding,
   send: typeof fetch = fetch, mode: 'due' | 'forced' = 'due'): Promise<Outcome> {
-  if (expected.vendor !== 'openai' || expected.method !== 'subscription') return 'stale';
+  if (deploymentServesManyInstallations(store.env) || expected.vendor !== 'openai' || expected.method !== 'subscription') return 'stale';
   const live = (electing: boolean) => {
     const c = loadConnection(store, workspaceScope(store, 'openai'));
     const active = c.subscription;
@@ -56,7 +57,7 @@ export async function renewWorkspaceSubscription(store: ConnectionStore, expecte
   };
   const attempt = async () => {
     const ring = loadCredentialKeyring(store.env);
-    const renewal = workspaceRing(ring, 'refresh');
+    const renewal = workspaceRing(ring, 'refresh', store.env);
     const fields = await decryptSlackSecretEnvelope(renewal,
       workspaceSealContext(expected, 'refresh', generation, revision), refresh.envelope);
     const { accountId, refreshToken } = fields;
@@ -68,7 +69,7 @@ export async function renewWorkspaceSubscription(store: ConnectionStore, expecte
     const next = result.access ? crypto.randomUUID() : revision;
     const expiry = result.access?.expiresAt ?? expiresAt;
     const common = { accountId, expiresAt: String(expiry) };
-    const access = result.access && await encryptSlackSecretEnvelope(workspaceRing(ring, 'access'),
+    const access = result.access && await encryptSlackSecretEnvelope(workspaceRing(ring, 'access', store.env),
       workspaceSealContext(expected, 'access', generation, next), { ...common, accessToken: result.access.accessToken });
     const rotated = await encryptSlackSecretEnvelope(renewal, workspaceSealContext(expected, 'refresh', generation, next),
       { ...common, refreshToken: result.refreshToken });

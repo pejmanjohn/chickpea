@@ -32,7 +32,7 @@ export type ConnectionAction = { actor: Actor; vendor: Vendor } & (
 export type ConnectionRequest = { action: ConnectionAction; authenticatedAt: number; proof: string };
 export function attestConnectionAction(env: PlatformEnv, action: ConnectionAction, authenticatedAt = Date.now()): ConnectionRequest {
   const ring = loadCredentialKeyring(env);
-  const proof = createHmac('sha256', workspaceStateKey(ring, 'browser-assertion'))
+  const proof = createHmac('sha256', workspaceStateKey(ring, 'browser-assertion', env))
     .update(JSON.stringify(['workspace-connection-request-v1', authenticatedAt, action])).digest('hex');
   return { action, authenticatedAt, proof };
 }
@@ -149,14 +149,14 @@ Promise<ConnectionResult> {
     });
 
     const ring = loadCredentialKeyring(store.env);
-    const pendingRing = workspaceRing(ring, 'pending');
+    const pendingRing = workspaceRing(ring, 'pending', store.env);
     const activate = async (fields: Record<string, string>, pending?: Pending) => {
       const generation = crypto.randomUUID();
       const revision = crypto.randomUUID();
       const expiresAt = vendor === 'openai' ? Number(fields.expiresAt) : null;
       const common = { accountId: fields.accountId!, expiresAt: String(expiresAt) };
       const seal = (part: 'access' | 'refresh', value: Record<string, string>) =>
-        encryptSlackSecretEnvelope(workspaceRing(ring, part), workspaceSealContext(scope, part, generation, revision), value);
+        encryptSlackSecretEnvelope(workspaceRing(ring, part, store.env), workspaceSealContext(scope, part, generation, revision), value);
       const access = await seal('access', vendor === 'anthropic' ? { token: fields.token! } : { ...common, accessToken: fields.accessToken! });
       const refresh = vendor === 'openai' ? await seal('refresh', { ...common, refreshToken: fields.refreshToken! }) : undefined;
       return transaction(c => {

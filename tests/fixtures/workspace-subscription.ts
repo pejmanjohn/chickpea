@@ -27,7 +27,7 @@ export async function seedSubscription(db: StateDb, vendor: Vendor, lifetime = 1
   const generation = crypto.randomUUID(), revision = crypto.randomUUID();
   const expiresAt = vendor === 'openai' ? Date.now() + lifetime : null;
   const seal = (part: 'access' | 'refresh', fields: Record<string, string>) =>
-    encryptSlackSecretEnvelope(workspaceRing(ring, part), workspaceSealContext(scope, part, generation, revision), fields);
+    encryptSlackSecretEnvelope(workspaceRing(ring, part, workspaceEnv), workspaceSealContext(scope, part, generation, revision), fields);
   const common = { accountId: syntheticAccount, expiresAt: String(expiresAt) };
   const access = await seal('access', expiresAt ? { ...common, accessToken: syntheticAccess(expiresAt) } :
     { token: 'sk-ant-oat01-' + 'synthetic'.repeat(5) });

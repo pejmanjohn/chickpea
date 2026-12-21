@@ -80,7 +80,7 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
       const { scope } = result;
       if (scope.vendor !== vendor || (actor.installationId && scope.installationId !== actor.installationId)) return unavailable();
       const revision = crypto.randomUUID();
-      const envelope = await encryptSlackSecretEnvelope(workspaceRing(loadCredentialKeyring(env), 'pending'),
+      const envelope = await encryptSlackSecretEnvelope(workspaceRing(loadCredentialKeyring(env), 'pending', env),
         intakeContext(scope, actor.session, expectedRevision, revision), { token });
       return respond(await execute(env, { vendor, actor, kind: 'connect', expectedRevision, scope, revision, envelope }));
     }

@@ -9,7 +9,7 @@ import { engineEnv } from './installation-admission.ts';
 import { requireInstallationScope } from './installation-scope.ts';
 import { workspaceKeyEvidence } from './model-credential-refs.ts';
 import type { EncryptedCredentialRevision, SettingsStoreLogic } from './settings-store.ts';
-import { workspaceKey } from './workspace-credential-keys.ts';
+import { HOSTED_KEY_VERSION, workspaceKey } from './workspace-credential-keys.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
 export type Vendor = 'anthropic' | 'openai';
@@ -27,6 +27,7 @@ const schema = v.strictObject({
   })),
   retired: v.optional(v.literal(true)),
   subscription: v.optional(v.strictObject({
+    keyVersion: v.optional(v.literal(HOSTED_KEY_VERSION)),
     generation: id, revision: id, expiresAt: v.nullable(time), accessProof: hash, refreshProof: v.optional(hash),
     lastAttempt: v.optional(time), lease: v.optional(v.strictObject({
       id, deadline: time, generation: id, revision: id,
@@ -55,9 +56,9 @@ export function workspaceScope(store: ConnectionStore, vendor: Vendor): Connecti
 
 // Derive disjoint keys so an access-only consumer never needs a state key.
 // Preserve slot IDs for the existing credential inventory.
-export function workspaceRing(ring: CredentialKeyring, part: Part): CredentialKeyring {
+export function workspaceRing(ring: CredentialKeyring, part: Part, env: PlatformEnv): CredentialKeyring {
   return { currentKeyId: ring.currentKeyId, keys: Object.fromEntries(Object.entries(ring.keys).map(([keyId, secret]) =>
-    [keyId, workspaceKey(secret, part).toString('base64url')])) };
+    [keyId, workspaceKey(secret, part, env).toString('base64url')])) };
 }
 
 export function workspaceSealContext(scope: ConnectionScope, part: Part, generation: string, revision: string) {
@@ -196,6 +197,10 @@ export function sealProof(scope: ConnectionScope, part: 'access' | 'refresh', ge
 export function subscriptionPair(store: ConnectionStore, c: Connection) {
   const active = c.subscription;
   if (!active) return;
+  const hosted = requireInstallationScope(store.env);
+  if (hosted && hosted.installationId !== c.installationId) return;
+  const version = hosted && c.vendor === 'anthropic' ? HOSTED_KEY_VERSION : undefined;
+  if (active.keyVersion !== version) return;
   const access = store.settings.getEncryptedCredentialRevision(credential(c.vendor, 'access'));
   const refresh = store.settings.getEncryptedCredentialRevision(credential(c.vendor, 'refresh'));
   const valid = (part: 'access' | 'refresh', row: EncryptedCredentialRevision | undefined, proof: string | undefined) =>

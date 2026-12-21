@@ -711,7 +711,7 @@ export function workspaceKeyEvidence(settings: SettingsStoreLogic, env: Platform
   }
   // Detect changes even on legacy installations without a rotation epoch.
   // State-only evidence. Never expose this revision through the Admin API.
-  const revision = createHmac('sha256', workspaceStateKey(loadCredentialKeyring(env), 'key-revision'))
+  const revision = createHmac('sha256', workspaceStateKey(loadCredentialKeyring(env), 'key-revision', env))
     .update(JSON.stringify([installationId, workspaceId, vendor, ref, version, material])).digest('hex');
   return { source, ref, revision, endpointPolicyId };
 }

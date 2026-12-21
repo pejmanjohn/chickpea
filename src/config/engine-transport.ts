@@ -17,7 +17,7 @@ export async function issueSource(store: ConnectionStore, expected: ConnectionBi
   const read = () => readWorkspaceConnection(store, vendor, expected);
   const current = read();
   if (!current.usable || !current.envelope) throw new Error('invalid_engine_binding');
-  const fields = await decryptSlackSecretEnvelope(workspaceRing(loadCredentialKeyring(store.env), 'access'),
+  const fields = await decryptSlackSecretEnvelope(workspaceRing(loadCredentialKeyring(store.env), 'access', store.env),
     workspaceSealContext(current, 'access', generation, revision), current.envelope);
   const expiresAt = current.expiresAt ?? null;
   if (expiresAt === null ? !fields.token || Object.keys(fields).length !== 1 :

@@ -1,0 +1,23 @@
+{
+  "control": {
+    "version": 2,
+    "installationId": "deployment_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "workspaceId": "synthetic_workspace",
+    "vendor": "anthropic",
+    "revision": "1aaa2613-7dd8-48ce-9d74-7332d04aaa1c",
+    "method": "subscription",
+    "subscription": {
+      "generation": "f521b83b-f707-4c3e-bf94-ba3740c03478",
+      "revision": "db7fc270-0394-4b51-8230-58ba12ce1b7f",
+      "expiresAt": null,
+      "accessProof": "e22f7b2d83834fa6645288c85fa4c7ca7b3101294759a23d95a324d7db639da8"
+    }
+  },
+  "envelope": {
+    "version": 1,
+    "algorithm": "AES-GCM-256",
+    "keyId": "fixture",
+    "nonce": "FeAKKDXM-B0hpLdu",
+    "ciphertext": "Hny6FTlrjkSa5J7xeW2deYUiODUi1ty8-MO_8UjZABDj_e_7WBQbUkpami8cYEFpRdkH71jCQChQNwq7JAGANCcH1iN2R4QpfyD6LvxIcDKcTysFQw4"
+  }
+}
