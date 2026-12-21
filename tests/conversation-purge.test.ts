@@ -81,7 +81,7 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
       'conversation; a change made in a chat stays the Agent\'s, as for a DM.',
     tables: [
       'app_encrypted_credential_revisions', 'config_agent_archive_snapshots', 'config_agent_channel_grants',
-      'config_agent_connection_bindings', 'config_agent_deletion_receipts', 'config_agent_funding',
+      'config_agent_connection_bindings', 'config_agent_deletion_receipts',
       'config_agent_model_roles', 'config_agents',
       'config_channels', 'config_chickpea_cutovers', 'config_connection_accounts', 'config_meta',
       'config_workspace_installations', 'config_workspace_model_defaults', 'config_workspace_model_roles',

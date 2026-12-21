@@ -699,15 +699,12 @@ export interface RefreshGatewayClaimSetupInput {
 
 /** Routine changes made inside the Agent transaction. */
 export interface AgentRoutineDeletion {
-  agentSchedulesBusy(agentId: string): boolean;
   deleteAgentRoutines(agentId: string): void;
   /** Removes the routines the Agent's unresolved recipe start staged and never activated; returns their IDs. */
   deleteAgentWaitingRoutines(agentId: string): string[];
 }
 
 export const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available to this member.';
-
-export class UnboundScheduleError extends Error {}
 
 export class ConfigStoreLogic {
   async getModelConnections(env?: import('./state-backend.ts').PlatformEnv) {
@@ -3834,20 +3831,6 @@ export class ConfigStoreLogic {
     );
     this.installChickpeaRoutingExtensions();
     this.installModelRoleExtensions();
-    // A portable Agent definition carries no authority to spend. Only the
-    // original Agent keeps its choice through archive and restore.
-    this.db.exec(
-      `CREATE TABLE IF NOT EXISTS config_agent_funding (
-        agent_id TEXT NOT NULL PRIMARY KEY REFERENCES config_agents(id) ON DELETE CASCADE,
-        credential_incarnation TEXT NOT NULL,
-        engine_id TEXT NOT NULL,
-        model_pin TEXT NOT NULL,
-        owner_membership_id TEXT NOT NULL,
-        agent_revision INTEGER NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      )`,
-    );
     // Create's replay record for a recipe (agent-recipe-store.ts). It names an
     // Agent and no recipe, and outlives the Agent's deletion and archive.
     this.db.exec(

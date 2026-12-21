@@ -1442,11 +1442,6 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
   writeSchedules(config);
   writeAgentChanges(config);
   writeRecipeAgent(config);
-  // The release generator also runs this scenario against pre-funding stores.
-  if (db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'config_agent_funding'")) {
-    db.run("INSERT INTO config_agent_funding SELECT id, credential_incarnation, 'claude-code', ?, ?, revision, 1, 1 FROM config_agents WHERE id = ?",
-      'anthropic/claude-sonnet-4-5', OWNER, RESEARCHER);
-  }
   for (const key of [...LEGACY_SECRET_KEYS, ...CURRENT_SECRET_KEYS]) {
     settings.setSetting(key, JSON.stringify({ synthetic: key }));
   }

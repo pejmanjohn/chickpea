@@ -1,3 +1,4 @@
+import { installLegacyAgentFunding } from './helpers/legacy-agent-funding.ts';
 import { AGENT, recipeAgent } from './helpers/agent-recipe-setup.ts';
 import { unusedEngineBinding } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
@@ -866,6 +867,7 @@ test('an inert historical row cannot prevent preview admission, replay or model 
   const request = { ...admission(installation, { agentId: AGENT }), newPracticeId: 'pv_first' };
   assert.equal(testRuns.admit(request, NOON).kind, 'admitted');
   const choice = { engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-6' };
+  installLegacyAgentFunding(config.db);
   config.db.run(`INSERT INTO config_agent_funding
     (agent_id, credential_incarnation, engine_id, model_pin, owner_membership_id, agent_revision, created_at, updated_at)
     SELECT id, credential_incarnation, ?, ?, creator_membership_id, revision, ?, ? FROM config_agents WHERE id = ?`,

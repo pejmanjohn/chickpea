@@ -1,3 +1,4 @@
+import { installLegacyAgentFunding } from './helpers/legacy-agent-funding.ts';
 import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -27,11 +28,19 @@ async function setup(t: import('node:test').TestContext) {
 }
 
 function legacy(store: ConfigStoreLogic) {
+  installLegacyAgentFunding(store.db);
   store.db.run(`INSERT INTO config_agent_funding
     SELECT id, credential_incarnation, 'claude-code', 'anthropic/claude-sonnet-4-5',
       creator_membership_id, revision, 1, 1 FROM config_agents WHERE id = ?`, AGENT);
   return store.db.get('SELECT * FROM config_agent_funding');
 }
+
+test('a fresh installation has no per-Agent funding table', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  install(db);
+  assert.equal(db.get("SELECT 1 FROM sqlite_master WHERE name = 'config_agent_funding'"), undefined);
+});
 
 test('the prior release upgrades before access with existing Agents and no personal selection', () => {
   const db = openStateDb(':memory:');
@@ -40,9 +49,9 @@ test('the prior release upgrades before access with existing Agents and no perso
   const store = install(db);
   const agents = store.listAgents();
   assert.ok(agents.length > 1);
-  assert.equal(db.get('SELECT * FROM config_agent_funding'), undefined);
+  assert.equal(db.get("SELECT 1 FROM sqlite_master WHERE name = 'config_agent_funding'"), undefined);
   db.close();
-  assert.ok(contract.tables.config_agent_funding >= 2);
+  assert.equal('config_agent_funding' in contract.tables, false);
   assert.ok(contract.tables.config_agents > 4);
 });
 

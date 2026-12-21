@@ -3377,15 +3377,6 @@ export class RoutineStoreLogic {
     return value === 'public' || value === 'private' ? value : 'unknown';
   }
 
-  agentSchedulesBusy(agentId: string): boolean {
-    // A DM can move while an occurrence is still running on its previous Agent.
-    return !!this.db.get(`SELECT 1 FROM routine_runs r
-        LEFT JOIN config_agent_schedule_references s ON s.schedule_id = r.routine_id
-        WHERE r.status IN ('admitting', 'running') AND (s.agent_id = ? OR r.resolved_agent_id = ?) LIMIT 1`,
-        agentId, agentId);
-  }
-
-
   /**
    * Deletes the live routines of an Agent that is itself being deleted. It runs
    * inside the caller's transaction, and the caller then removes the Agent's

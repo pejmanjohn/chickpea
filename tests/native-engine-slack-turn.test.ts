@@ -3702,8 +3702,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             const before = await currentAgent();
             const account = await ordersAccount();
             const memory = await lane.stores.memory.getAgentMemory(AGENT);
-            const funding = () => lane.db.get('SELECT * FROM config_agent_funding WHERE agent_id = ?', AGENT);
+            const funding = () => savedSubscription(config, engine);
             const original = funding();
+            assert.ok(original);
             const memberReply = async () => {
               const other = await say({ user: MEMBER, text: 'Check the latest instructions.', mode: engine === 'codex' ? 'answer' : 'plain-text' });
               assert.deepEqual(other.finals, [[PUBLIC_CHANNEL, other.root, 'OK']]);
