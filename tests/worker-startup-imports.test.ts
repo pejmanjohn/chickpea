@@ -242,3 +242,16 @@ test('the container daemon cannot load the grant, a vendor policy or the code th
   }
   assert.equal(graph.get('src/config/engine-credential-outbound.ts'), undefined);
 });
+
+test('transport opening is companion-only and resealing is state-owner-only', () => {
+  const state = 'src/config/engine-transport.ts';
+  const outbound = 'src/config/engine-transport-outbound.ts';
+  const daemon = reachable(['src/sandbox/native/daemon.ts'], true);
+  assert.equal(daemon.get(state), undefined);
+  assert.equal(daemon.get(outbound), undefined);
+  assert.equal(reachable(workerEntries(), true).get(outbound), undefined);
+  assert.equal(reachable(['src/sandbox/native/engine-worker.ts'], true).get(state), undefined);
+  for (const entry of ['src/admin/routes.ts', 'src/slack/run-turn.ts', 'src/agents/slack-thread.ts']) {
+    assert.equal(reachable([entry], true).get(state), undefined);
+  }
+});

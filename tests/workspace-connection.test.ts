@@ -872,3 +872,49 @@ test('an administrator can cancel while the starting browser is still waiting fo
   assert.equal(f.row('pending'), undefined);
   assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
 });
+
+test('transport binds only current workspace access, independently of the storage ring', async t => {
+  const { issueSource } = await import('../src/config/engine-transport.ts');
+  const { openTransport } = await import('../src/config/engine-transport-outbound.ts');
+  const { validSource, verifySource, bindingDigest } = await import('../src/sandbox/native/engine-source-contract.ts');
+  const f = await fixture(t);
+  await f.connect();
+  const bound = f.read();
+  await assert.rejects(issueSource(f.state, bound));
+  const transport = { CHICKPEA_ENGINE_TRANSPORT_KEY: Buffer.alloc(32, 7).toString('base64url') };
+  Object.assign(f.state.env, transport);
+  const source = await issueSource(f.state, bound);
+  assert.ok(validSource(source));
+  assert.ok(verifySource(transport, source));
+  assert.equal(source.bindingDigest, (await issueSource(f.state, bound)).bindingDigest);
+  assert.notEqual(source.accessEnvelope.ciphertext, f.row('access')?.envelope.ciphertext);
+  assert.deepEqual(await openTransport(transport, source), { accessToken: jwt(), accountId, expiresAt: bound.expiresAt });
+  assert.doesNotMatch(JSON.stringify(source), /fabricated|refreshToken|accessToken/);
+  for (const invalid of [undefined, {}, { ...source, source: 'member' }, { ...source, source: 'operator' },
+    { ...source, version: 0 }, { ...source, extra: true }, { ...source, accessEnvelope: undefined }]) {
+    assert.equal(validSource(invalid), false);
+  }
+  for (const patch of [{ installationId: 'other' }, { workspaceId: 'other' }, { provider: 'anthropic' as const,
+    ref: 'workspace_subscription.anthropic.access', expiresAt: null }, { generation: crypto.randomUUID() },
+    { revision: crypto.randomUUID() }, { ref: 'other' }, { expiresAt: bound.expiresAt! + 1 }]) {
+    const other = { ...source, ...patch };
+    other.bindingDigest = bindingDigest(other);
+    assert.equal(verifySource(transport, other), false);
+    await assert.rejects(openTransport(transport, other));
+  }
+  for (const key of [f.ring, workspaceRing(f.ring, 'access'), workspaceRing(f.ring, 'refresh'), workspaceRing(f.ring, 'pending')]) {
+    const wrong = { CHICKPEA_ENGINE_TRANSPORT_KEY: key.keys[key.currentKeyId] };
+    assert.equal(verifySource(wrong, source), false);
+    await assert.rejects(openTransport(wrong, source));
+  }
+  const rotated = { CHICKPEA_ENGINE_TRANSPORT_KEY: Buffer.alloc(32, 8).toString('base64url') };
+  Object.assign(f.state.env, rotated);
+  assert.ok(verifySource(rotated, await issueSource(f.state, bound)));
+  await f.connect(bound.revision);
+  await assert.rejects(issueSource(f.state, bound));
+  const replacement = f.read();
+  await f.request('openai', 'DELETE', '', { expectedRevision: replacement.revision });
+  await assert.rejects(issueSource(f.state, replacement));
+  f.advance(600_000);
+  await assert.rejects(openTransport(transport, source));
+});
