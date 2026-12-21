@@ -1,5 +1,4 @@
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
-import { engineBound } from '../config/installation-admission.ts';
+import { engineBound, standaloneEngineDeployment } from '../config/installation-admission.ts';
 import { parseModelRoute } from '../config/model-route-record.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { engineTimingOrigin } from '../sandbox/native/engine-clock.ts';
@@ -19,7 +18,7 @@ export async function prepareAtHandoff(
   env: PlatformEnv, job: PendingTurnJob, firstHandoff: boolean, web: boolean,
   instanceId: string | undefined, jobs: Pick<TurnJobStoreLogic, 'queuedBehind'>,
 ): Promise<void> {
-  if (job.assignment.modelRoute?.payer !== 'workspace-subscription' || deploymentServesManyInstallations(env)) return;
+  if (job.assignment.modelRoute?.payer !== 'workspace-subscription' || !standaloneEngineDeployment(env)) return;
   // Snapshot queue order in the same synchronous turn as assignRunner.
   const origin = engineTimingOrigin();
   const queuedBehind = firstHandoff && !web && !!instanceId && jobs.queuedBehind(job.id);

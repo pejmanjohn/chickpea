@@ -1,10 +1,10 @@
-import { enginesConfigured } from '../../config/installation-admission.ts';
+import { enginesConfigured, standaloneEngineDeployment } from '../../config/installation-admission.ts';
 import { returned } from '../../observability/handoff-timing.ts';
 import { randomUUID } from 'node:crypto';
 import { engineRouteFor } from '../../agents/engine-route.ts';
 import { deriveSlackTurnInstanceId } from '../../agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../../agents/turn-input.ts';
-import { deploymentServesManyInstallations, installationOwnershipOf } from '../../config/installation-scope.ts';
+import { installationOwnershipOf } from '../../config/installation-scope.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import type { PendingTurnJob } from '../../slack/turn-jobs.ts';
@@ -68,7 +68,7 @@ export async function preparePrediction(
       console.info({ event: 'chickpea.native_engine.handoff', turnRef, outcome });
     } catch { /* Logging cannot interrupt the prepare request. */ }
   };
-  if (deploymentServesManyInstallations(env)) return record('binding');
+  if (!standaloneEngineDeployment(env)) return record('binding');
   const cutoff = origin.anchorMs + 15_000;
   const timing = new EngineTiming(origin);
   const finish = timing.start('link', 'prepare', 0);

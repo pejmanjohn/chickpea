@@ -282,11 +282,16 @@ export function enginesConfigured(env: unknown): env is EngineEnv {
   return enrollment ? !!enrollment.routes.length && engineBound(env) : nativeEnginesConfigured(env);
 }
 
+// Like engineEnrollment, treat an invalid tenancy declaration as no route.
+export function standaloneEngineDeployment(env: unknown): boolean {
+  try { return !deploymentServesManyInstallations(env as PlatformEnv | undefined); }
+  catch { return false; }
+}
+
 // Enrollment describes capability only. A hosted operation must not even
 // read the staged native input or look up a scheduled engine occurrence.
 export function standaloneEnginesConfigured(env: unknown): env is EngineEnv {
-  try { return !deploymentServesManyInstallations(env as PlatformEnv | undefined) && nativeEnginesConfigured(env); }
-  catch { return false; }
+  return standaloneEngineDeployment(env) && nativeEnginesConfigured(env);
 }
 
 // The state owner binds its own database. No request or serialized funding
