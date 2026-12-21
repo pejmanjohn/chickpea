@@ -5,9 +5,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 
 import { prepareExecution } from '../src/sandbox/native/daemon.ts';
+import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
 import { engineHost } from '../src/sandbox/native/engine-host.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
@@ -37,7 +38,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
   const job = (expiresAt?: number) => ({ ...jobFor(expiresAt), harness: engine, fundingId: isCodex ? 'openai/' : 'anthropic/',
     model: (isCodex ? 'openai/' : 'anthropic/') + ref.apiModel });
 
-  test(engine + ' attaches between the first grant check and spend without losing the request', async t => {
+  async function early(t: TestContext) {
     const f = setup(t);
     Object.assign(f.deps, { fullSeat: () => true });
     f.container.state.holdTools = true;
@@ -49,37 +50,115 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const renewed = await sealSource(source);
     assert.equal(renewed.bindingDigest, source.bindingDigest);
     assert.notEqual(scopeOf(renewed).seal, scopeOf(source).seal);
+    const consumer = crypto.randomUUID();
+    const attach = () => f.link({ ...claim, consumer, source: renewed });
+    const operations: string[] = [];
+    const outbound = (after: (call: EngineEgressCall, result: EngineEgressResult) => Promise<void>) => ({
+      ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      ENGINE: { idFromString: String, get: () => ({
+        async engineEgress(call: EngineEgressCall) {
+          operations.push(call.op);
+          const result = await f.rawEgress(call);
+          await after(call, result);
+          return result;
+        },
+      }) },
+    });
+    return { f, placeholder, source, consumer, attach, claim, operations, outbound };
+  }
 
+  test(engine + ' attaches between the first grant check and spend without losing the request', async t => {
+    const { f, placeholder, source, consumer, attach, operations, outbound } = await early(t);
     const sent: number[] = [];
     const handler = engineOutbound({ now: Date.now, async fetch() {
       sent.push(f.grant()!.spent);
       return new Response(isCodex ? sse({ type: 'response.completed', response: { id: 'resp', status: 'completed',
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }) :
+        usage: { input_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1, total_tokens: 2 } } }) :
         sse({ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 1 } } }) +
         sse({ type: 'message_delta', usage: { output_tokens: 1 } }));
     } });
-    const consumer = crypto.randomUUID();
-    const env = {
-      ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
-      ENGINE: { idFromString: String, get: () => ({
-        async engineEgress(call: Parameters<typeof f.rawEgress>[0]) {
-          const result = await f.rawEgress(call);
-          if (call.op === 'check' && !f.grant()?.consumer) {
-            assert.ok(result.allow && result.seq === 1 && result.seal === scopeOf(source).seal);
-            assert.ok((await f.link({ ...claim, consumer, source: renewed })).ok);
-          }
-          return result;
-        },
-      }) },
-    };
+    const env = outbound(async (call, result) => {
+      if (call.op === 'check' && !f.grant()?.consumer) {
+        assert.ok(result.allow && result.seq === 1 && result.seal === scopeOf(source).seal);
+        assert.ok((await attach()).ok);
+      }
+    });
     const send = () => handler((isCodex ? responses : anthropic)(placeholder), env, { containerId: owner, engine });
     const reply = await send();
     await reply.text();
     assert.equal(f.grant()?.consumer, consumer);
     assert.deepEqual([reply.status, sent, f.grant()?.spent], [200, [1], 1]);
     assert.equal(f.grant()?.report?.state, 'final');
+    assert.deepEqual(operations.filter(op => op !== 'report'), ['check', 'spend', 'spend']);
     assert.equal((await send()).status, 520);
     assert.deepEqual(sent, [1]);
+  });
+
+  test(engine + ' consumes at most once when two first requests cross the same attach', async t => {
+    const { f, placeholder, attach, outbound } = await early(t);
+    const ready = Promise.withResolvers<void>();
+    let checks = 0, sent = 0;
+    const env = outbound(async call => {
+      if (call.op !== 'check') return;
+      if (++checks === 2) {
+        const result = await attach();
+        ready.resolve();
+        assert.ok(result.ok);
+      }
+      await ready.promise;
+    });
+    const handler = engineOutbound({ now: Date.now, async fetch() { sent++; return new Response(null, { status: 204 }); } });
+    const send = () => handler((isCodex ? responses : anthropic)(placeholder), env, { containerId: owner, engine });
+    const replies = await Promise.all([send(), send()]);
+    assert.deepEqual(replies.map(r => r.status).sort(), [204, 520]);
+    assert.deepEqual([sent, f.grant()?.spent], [1, 1]);
+  });
+
+  if (isCodex) for (const at of ['check', 'sync']) test('catalog attach during ' + at + ' preserves the one reservation and challenge', async t => {
+    const { f, placeholder, attach, operations, outbound } = await early(t);
+    const sync = f.storage.sync.bind(f.storage);
+    f.storage.sync = async () => {
+      await sync();
+      if (at === 'sync' && f.grant()?.modelsRead && !f.grant()?.consumer) assert.ok((await attach()).ok);
+    };
+    const env = outbound(async call => {
+      if (at === 'check' && call.op === 'check') assert.ok((await attach()).ok);
+    });
+    let sent = 0;
+    const handler = engineOutbound({ now: Date.now, async fetch() {
+      sent++;
+      return Response.json({ error: { type: 'authentication_error' } }, { status: 401 });
+    } });
+    const reply = await handler(new Request(base + 'codex/models?client_version=0.179.0', {
+      headers: { ...headers, authorization: 'Bearer ' + placeholder },
+    }), env, { containerId: owner, engine });
+    assert.equal(reply.status, 401);
+    assert.deepEqual(operations, ['check', 'models', ...(at === 'check' ? ['models'] : []), 'listRenewal']);
+    assert.ok(f.grant()?.consumer);
+    assert.equal(f.grant()?.listRejected, f.grant()?.bindingDigest);
+    assert.deepEqual([sent, f.grant()?.spent, f.grant()?.source], [1, 0, undefined]);
+  });
+
+  for (const fence of ['stop', 'disconnect', 'expiry', 'lost refusal', 'lost commit']) test(engine + ' refuses a racing spend after ' + fence, async t => {
+    const { f, placeholder, attach, consumer, claim, outbound } = await early(t);
+    let attempts = 0, sent = 0;
+    const env = outbound(async (call, result) => {
+      if (call.op === 'check') assert.ok((await attach()).ok);
+      if (call.op !== 'spend') return;
+      attempts++;
+      if (fence === 'lost commit' && result.allow) throw new Error('Lost spend response.');
+      if (attempts !== 1) return;
+      assert.ok(!result.allow && result.resealed);
+      if (fence === 'stop') assert.ok((await f.link({ op: 'exchange', consumer,
+        request: { job: claim.request.job, command: { kind: 'stop' } } })).ok);
+      if (fence === 'disconnect') f.deps.allowed = () => false;
+      if (fence === 'expiry') f.clock.now = f.grant()!.source!.authorizedAt + 15_000;
+      if (fence === 'lost refusal') throw new Error('Lost grant response.');
+    });
+    const handler = engineOutbound({ now: Date.now, async fetch() { sent++; return new Response(); } });
+    const reply = await handler((isCodex ? responses : anthropic)(placeholder), env, { containerId: owner, engine });
+    assert.deepEqual([reply.status, attempts, sent, f.grant()?.spent],
+      [520, fence === 'lost refusal' ? 1 : 2, 0, Number(fence === 'lost commit')]);
   });
 
   test(engine + ' parks, claims, calls a tool, accounts twice and revokes on terminal erase', async t => {

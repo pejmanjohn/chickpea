@@ -587,7 +587,7 @@ export class EngineState {
         throw error;
       });
       spend?.(result.allow ? 'ok' : 'refused');
-      if (!result.allow) return deny;
+      if (!result.allow) return result;
       if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
@@ -884,8 +884,10 @@ export class EngineState {
               if (current.phase !== 'active' || current.epoch !== epoch || !this.valid(current) ||
                   !same(current.grant.job, job) || current.grant.cancelAt || current.grant.session === 'erased' ||
                   current.grant.consumer && current.grant.consumer !== call.consumer) return false;
-              // Only the first live attach can renew an unspent speculative permit.
+              // A reserved catalog read owns its seal through sync and any
+              // challenge. Skip a rewrap, but honor an actual access rotation.
               if (!current.grant.consumer && call.source && current.grant.source && !current.grant.spentSeq &&
+                  (!current.grant.modelsRead || call.source.bindingDigest !== current.grant.bindingDigest) &&
                   !refreshSource(current.grant, call.source, next.source!.revision)) return false;
               current.grant.consumer = call.consumer!;
               sourceRevision = current.grant.source?.revision;

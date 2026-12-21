@@ -115,7 +115,8 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
   if (grant.version !== 1) {
     if (call.op !== 'report' || grant.deploymentId !== call.deploymentId || call.seal || call.bindingDigest || call.report.refusal) return deny;
   } else if (call.op !== 'check' && (call.deploymentId !== grant.deploymentId ||
-      call.bindingDigest !== grant.bindingDigest || call.seal !== grant.seal)) return deny;
+      call.bindingDigest !== grant.bindingDigest ||
+      (call.op === 'report' || call.op === 'listRenewal') && call.seal !== grant.seal)) return deny;
   // The harness may still ask for its local catalog miss. It gets no reservation or source.
   if (grant.listRejected && call.op !== 'report') return call.op === 'check' && grant.version === 1 && grant.catalog
     ? { allow: true, seq: 0 } : deny;
@@ -160,12 +161,18 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
   }
   if (!hasModelPermit(grant) || call.seq !== grant.permittedSeq || now < source.authorizedAt - 1000 ||
       now >= source.authorizedAt + 15_000 || source.expiresAt !== null && source.expiresAt <= now) return deny;
+  if (call.op !== 'models' && (call.op !== 'spend' || call.model !== grant.turn.apiModel)) return deny;
+  if (call.seal !== grant.seal) {
+    // The first consumer can rewrap the same access revision between check
+    // and reservation. Return only the new seal, before consuming anything.
+    return call.seq === 1 && grant.attachBy && grant.consumer
+      ? { allow: false, resealed: { v: 1, seal: grant.seal } } : deny;
+  }
   if (call.op === 'models') {
     if (!modelList || !grant.catalog || grant.modelsRead || !epoch) return deny;
     grant.modelsRead = { epoch, seq: call.seq, seal: grant.seal };
     return { allow: true, seq: call.seq, ...scope, source, listEpoch: epoch };
   }
-  if (call.op !== 'spend' || call.model !== grant.turn.apiModel) return deny;
   grant.spentSeq = grant.permittedSeq;
   grant.spent++;
   if (grant.catalog) grant.report = { seq: grant.spentSeq, responseId: '', state: 'started',

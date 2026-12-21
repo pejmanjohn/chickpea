@@ -63,13 +63,23 @@ async function answer(
   if (!deploymentId || !bindingDigest || !seal || arrival.source || !arrival.seq) return denied('denied_grant');
   const authority = { deploymentId, bindingDigest, seal };
   const scoped = (answer: Arrival) => answer.installationId === installationId && answer.deploymentId === deploymentId &&
-    answer.bindingDigest === bindingDigest && answer.seal === seal && answer.seq === arrival.seq;
+    answer.bindingDigest === bindingDigest && answer.seal === authority.seal && answer.seq === arrival.seq;
   const matches = (answer: Arrival) => validSource(answer.source) && answer.source.provider + '/' === provider &&
     answer.source.installationId === deploymentId && answer.source.bindingDigest === bindingDigest &&
-    envelopeDigest(answer.source) === seal;
+    envelopeDigest(answer.source) === authority.seal;
+  // Only a pre-consumption refusal for this exact binding can replace the
+  // seal. Never replay a lost RPC, change credit, or repeat a vendor request.
+  const reserve = async (operation: { op: 'models' } | { op: 'spend'; model: string }) => {
+    const attempt = () => stub.engineEgress({ ...operation, placeholder, seq: arrival.seq, ...authority });
+    const result = await attempt();
+    if (result.allow || result.resealed?.v !== 1 || arrival.seq !== 1 || result.resealed.seal === seal ||
+        request.signal.aborted || Date.now() >= until) return result;
+    authority.seal = result.resealed.seal;
+    return attempt();
+  };
   if ('read' in checked) {
     if (!arrival.binding) return denied('denied_grant');
-    const reserved = await stub.engineEgress({ op: 'models', placeholder, seq: arrival.seq, ...authority });
+    const reserved = await reserve({ op: 'models' });
     if (!reserved.allow) return localReply(arrival.seq);
     const { source, listEpoch: epoch } = reserved;
     if (!scoped(reserved) || !source || !epoch || !matches(reserved) || request.signal.aborted ||
@@ -82,7 +92,7 @@ async function answer(
     return checked.read({ env, deps, reserved: { ...reserved, source }, renew });
   }
   const spend = await timing.measure('provider', 'grant_spend',
-    () => stub.engineEgress({ op: 'spend', placeholder, ...authority, model: checked.model, seq: arrival.seq }), result => !result.allow);
+    () => reserve({ op: 'spend', model: checked.model }), result => !result.allow);
   if (!spend.allow || !scoped(spend)) return denied('denied_grant');
   timing.refs = spend.timing ?? timing.refs;
   let latest: UsageReport | undefined;
