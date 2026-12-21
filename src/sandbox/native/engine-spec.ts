@@ -1,36 +1,85 @@
-import { pins } from './engine-routes.ts';
 import * as v from 'valibot';
-import type { EngineId } from './engine-driver.ts';
 
-// Shared registry data. Keep process imports in the daemon and credentials in egress.
-export const specs = {
-  'claude-code': {
-    ...pins['claude-code'], provider: 'anthropic/', reserved: /^cp_/, api: 'anthropic-messages',
-    placeholder: 'claude-oauth', prefix: 'sk-ant-oat01-cpe-', fixedTools: false,
-    requiredBinding: undefined,
-  },
-  codex: {
-    ...pins.codex, provider: 'openai/', api: 'openai-codex-responses',
-    reserved: /^(mcp__|cp_|message_user$|exec_command$|shell_command$)/,
-    placeholder: 'codex-chatgpt', prefix: 'cpe-codex-', fixedTools: true,
-    requiredBinding: 'NATIVE_ENGINE_CODEX_AUTH',
-  },
-} as const satisfies Record<EngineId, object>;
-// Check names only. Credential getters may run only at the authorized send.
-export function codexOperatorConfigured(env: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED?: string }) {
-  return env.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED === 'on' &&
-    Object.hasOwn(env, specs.codex.requiredBinding) && !Object.hasOwn(env, 'CHICKPEA_ENGINE_MEMBER_KEY_ID') &&
-    !Object.getOwnPropertyNames(env).some(key => key.startsWith('CHICKPEA_CREDENTIAL_KEY_'));
+// Data only. This table is also used during synchronous admission and by the
+// image verifier. Executable projections are isolated by runtime.
+const ROOT = '/opt/chickpea/engine';
+export const CLAUDE_VERSION = '2.1.345';
+export const CODEX_VERSION = '0.179.0';
+export const CODEX_BINARY = ROOT + '/codex/bin/codex';
+export const CLAUDE_BINARY = ROOT + '/claude/claude';
+
+export interface EngineSpec {
+  pattern: RegExp;
+  lane: string;
+  provider: string;
+  api: string;
+  reserved: RegExp;
+  prefix: string;
+  placeholder: string;
+  binary: string;
+  version: string;
+  fixedTools: boolean;
+  pictures: false | 'standard' | 'extended';
+  /** The advertised order is part of the existing header. */
+  followUpOrder?: number;
+  hosted: boolean;
+  explicitPayer: boolean;
+  modelList: boolean;
+  failureTelemetry: boolean;
 }
 
+export const specs = {
+  'claude-code': {
+    pattern: /^anthropic\/claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/, lane: 'anthropic_api_key',
+    provider: 'anthropic/', reserved: /^cp_/, api: 'anthropic-messages',
+    binary: CLAUDE_BINARY, version: CLAUDE_VERSION,
+    placeholder: 'claude-oauth', prefix: 'sk-ant-oat01-cpe-', fixedTools: false,
+    pictures: 'standard', followUpOrder: 2, hosted: true, explicitPayer: false, modelList: false, failureTelemetry: false,
+  },
+  // Picker-visible slugs in Codex 0.179.0. The installation catalog still
+  // decides which subscription models may run. Keep 5.5 for frozen plans.
+  codex: {
+    pattern: /^openai\/gpt-(?:5\.5|5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:terra|sol)|6\.2-(?:sol|astra)|6\.3-astra)$/,
+    lane: 'openai_subscription',
+    provider: 'openai/', api: 'openai-codex-responses',
+    reserved: /^(mcp__|cp_|message_user$|exec_command$|shell_command$)/,
+    binary: CODEX_BINARY, version: CODEX_VERSION,
+    placeholder: 'codex-chatgpt', prefix: 'cpe-codex-', fixedTools: true,
+    pictures: 'extended', followUpOrder: 1, hosted: false, explicitPayer: true, modelList: true, failureTelemetry: true,
+  },
+} as const satisfies Record<string, EngineSpec>;
+
+export type EngineId = keyof typeof specs;
 export const engineIds = Object.keys(specs) as EngineId[];
 export const engineId = v.picklist(engineIds);
-export const legacyEngine: EngineId = 'claude-code';
-export function selected(turn: { engine?: EngineId }) { return turn.engine ?? legacyEngine; }
+
+export function engineSpec(id: unknown): EngineSpec | undefined {
+  return typeof id === 'string' && Object.hasOwn(specs, id) ? specs[id as EngineId] : undefined;
+}
+
+/** Only for decoding old records or messages that carry no engine. */
+export function decodeEngine(record: { engine?: EngineId }): EngineId {
+  return record.engine ?? 'claude-code';
+}
+
+/** Preserve the omission in records read by older peers. */
+export function encodeEngine(engine: EngineId) {
+  return engine === decodeEngine({}) ? {} : { engine };
+}
 
 export function validPlaceholder(engine: EngineId, value: string) {
   const { prefix } = specs[engine];
   return value.startsWith(prefix) && /^[a-f0-9]{32}$/.test(value.slice(prefix.length));
 }
 
-export { parseEngineRoutes as companionRoutes } from './engine-routes.ts';
+const text = v.pipe(v.string(), v.nonEmpty());
+const route = v.strictObject({ agentId: text, engine: engineId, ownerMembershipId: text });
+export type EngineRoute = Readonly<v.InferOutput<typeof route>>;
+const routes = v.pipe(v.array(route), v.check(list => new Set(list.map(r => r.agentId)).size === list.length));
+
+export function parseEngineRoutes(raw: unknown): readonly EngineRoute[] {
+  try { return v.parse(routes, typeof raw === 'string' ? JSON.parse(raw) : raw); }
+  catch { return []; }
+}
+
+export { parseEngineRoutes as companionRoutes };

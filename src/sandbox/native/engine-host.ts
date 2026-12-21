@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { is } from 'valibot';
 
 import { connectEngine } from './engine-connection.ts';
-import { selected, specs } from './engine-spec.ts';
+import { decodeEngine, specs } from './engine-spec.ts';
 import { engineSandboxId, isOccurrenceRef, occurrenceRef, type OccurrenceId } from './engine-config.ts';
 import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
@@ -249,7 +249,7 @@ function createHost(
 
   function jobFor(turn: EngineTurnRef, expiresAt = Date.now() + ENGINE_TURN_MAX_MS, submissionId: string = randomUUID()) {
     return {
-      hostId: id, harness: selected(turn), model: specs[selected(turn)].provider + turn.apiModel, fundingId: turn.ownerMembershipId,
+      hostId: id, harness: decodeEngine(turn), model: specs[decodeEngine(turn)].provider + turn.apiModel, fundingId: turn.ownerMembershipId,
       instanceId: turn.instanceId, submissionId, generation: 1, expiresAt,
     };
   }
@@ -261,7 +261,7 @@ function createHost(
     async prepare(turn, readyBy = Date.now() + 15_000) {
       if (releasing || owner || turn.turnJobId !== turnJobId) return { ok: false, reason: 'no_grant' };
       prediction ??= { turn, first: jobFor(turn) };
-      return link({ op: 'prepare', engine: selected(turn), turn, readyBy });
+      return link({ op: 'prepare', engine: decodeEngine(turn), turn, readyBy });
     },
     open(turn, expiresAt, trace, early) {
       timing ??= trace;
@@ -301,7 +301,7 @@ function createHost(
         get followUp() { return followUp; },
         get media() { return maxImageBytes > 0; },
         get maxImageBytes() { return maxImageBytes; },
-        job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[selected(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
+        job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[decodeEngine(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },

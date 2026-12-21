@@ -12,7 +12,7 @@ import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { engineSandboxId, isOccurrenceRef } from '../sandbox/native/engine-config.ts';
 import { connectEngine } from '../sandbox/native/engine-connection.ts';
 import type { EngineJob, EngineTurnRef } from '../sandbox/native/engine-contract.ts';
-import { legacyEngine, specs } from '../sandbox/native/engine-spec.ts';
+import { encodeEngine, specs } from '../sandbox/native/engine-spec.ts';
 import type { PromptSlackAgentInput } from './flue-dispatch.ts';
 
 // The engine enforces the state deadline. Allow its existing five-second
@@ -32,7 +32,7 @@ function identity(env: PromptSlackAgentInput['env'], plan: RuntimePlanV2, turnJo
   const { engine } = plan.runtimeModelRoute;
   const turn: EngineTurnRef = {
     turnJobId, instanceId, flueSubmissionId, agentId: plan.agentId, ownerMembershipId: plan.actorMembershipId,
-    ...(engine === legacyEngine ? {} : { engine }), apiModel: plan.model.slice(specs[engine].provider.length),
+    ...encodeEngine(engine), apiModel: plan.model.slice(specs[engine].provider.length),
   };
   const hostId = engineSandboxId(turnJobId, requireInstallationScope(env)?.installationId);
   function job(early: EarlyReference): EngineJob {

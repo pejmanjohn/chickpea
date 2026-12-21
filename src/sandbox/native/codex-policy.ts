@@ -1,9 +1,9 @@
 import { engineUntil } from './engine-config.ts';
-import { codexMemberRing } from './codex-member.ts';
+import { codexMemberRing, codexOperatorConfigured } from './codex-member.ts';
 import { RejectedCodexExpiry, openCodexForOutboundOnly } from '../../config/engine-credential-outbound.ts';
 import { listSeal } from './engine-rejection.ts';
 import { containerRef, validRefs } from './engine-timing.ts';
-import { codexOperatorConfigured, validPlaceholder } from './engine-spec.ts';
+import { validPlaceholder } from './engine-spec.ts';
 import {
   denied, json, localReply, modelRequest, readCapped, refusalClass, UPSTREAM_ERROR_BODY,
   type Arrival, type EngineOutboundDeps, type OutboundEnv, type OutboundPolicy, type Outcome, type ReadContext,

@@ -14,7 +14,7 @@ import {
   type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
   type Claim, type Prepare, type Spare, type EngineGrant, MAX_TURN_MODEL_REQUESTS,
 } from './engine-contract.ts';
-import { selected, validPlaceholder } from './engine-spec.ts';
+import { decodeEngine, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import type { PageResult } from './pdf-page.ts';
 import { placeholder, authorizeEgress, matchesMemberSource, refreshMember, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
@@ -412,7 +412,7 @@ export class EngineState {
       const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
       if (Buffer.byteLength(JSON.stringify(call)) > (visual ? MAX_ENGINE_MEDIA_LINK_BYTES : MAX_ENGINE_LINK_BYTES)) return refuse('unavailable');
       if (call.op === 'prepare') {
-        if (isOccurrenceRef(call.turn.turnJobId) || call.engine !== selected(call.turn) || !allowed(call.turn) ||
+        if (isOccurrenceRef(call.turn.turnJobId) || call.engine !== decodeEngine(call.turn) || !allowed(call.turn) ||
             (!call.probe && call.readyBy <= now()) || now() >= until) return refuse('no_grant');
         if (call.probe) {
           const slot = await store.read();
@@ -504,7 +504,7 @@ export class EngineState {
       if (call.occurrenceReport) result.occurrenceReport = 1;
       const pageBoot = this.pageBoot;
       // Earlier v5 daemons advertise only Claude's picture limit.
-      if (selected(call.turn) === 'codex' && !this.instance?.codexImages) {
+      if (decodeEngine(call.turn) === 'codex' && !this.instance?.codexImages) {
         if (!call.occurrenceReport) pageWithheld(pageBoot ? 'codex_images' : 'daemon');
         return result;
       }
@@ -531,7 +531,7 @@ export class EngineState {
       const call = v.parse(engineEgressCall, raw);
       if (call.installationId !== store.installationId) return deny;
       const decide = (slot: Slot): EngineEgressResult => {
-        if (!live(slot) || !validPlaceholder(selected('turn' in slot ? slot.turn : slot.grant.turn), call.placeholder)) return deny;
+        if (!live(slot) || !validPlaceholder(decodeEngine('turn' in slot ? slot.turn : slot.grant.turn), call.placeholder)) return deny;
         const local = { allow: true, seq: 0, ...(call.installationId ? { installationId: call.installationId } : {}) } as const;
         // Startup GETs are local only. Zero cannot authorize a POST.
         // The active row can be readable while activate still awaits storage.sync().
@@ -700,7 +700,7 @@ export class EngineState {
       if (info?.labels.epoch !== slot.epoch || info.image !== slot.image) return;
       const reply = await this.post(slot.key, { v: ENGINE_DAEMON_PROTOCOL, kind: 'probe', nonce: proof.nonce }, end);
       if (!reply) return 'unreachable' as const;
-      if (reply.boot === proof.boot && reply.timing && (slot.phase === 'blank' ? slot.engine : selected(slot.turn)) === 'codex') {
+      if (reply.boot === proof.boot && reply.timing && (slot.phase === 'blank' ? slot.engine : decodeEngine(slot.turn)) === 'codex') {
         if (this.instance?.epoch === slot.epoch) this.instance.timing.observeDaemon(reply.timing, true);
         else {
           const refs = { turnRef: opaqueTurnRef(slot.epoch)!, launchRef: slot.epoch };
@@ -1207,7 +1207,7 @@ export class EngineState {
     if (initial && (container.running || await container.inspect())) throw new Error('Unclaimed instance.');
     if (!initial && !container.running) throw new Error('Lost instance.');
     await this.bootFence(slot);
-    const handler = outbound(slot.phase === 'blank' ? slot.engine : selected('turn' in slot ? slot.turn : slot.grant.turn));
+    const handler = outbound(slot.phase === 'blank' ? slot.engine : decodeEngine('turn' in slot ? slot.turn : slot.grant.turn));
     // The entrypoint may spawn immediately. Both routes must be installed
     // before start, with general Internet access still disabled.
     // Both registrations always target this object's handler. A late

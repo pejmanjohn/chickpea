@@ -1,4 +1,4 @@
-import { selected, specs, legacyEngine } from '../sandbox/native/engine-spec.ts';
+import { decodeEngine, specs, encodeEngine } from '../sandbox/native/engine-spec.ts';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import {
   engineAuthorityRequest, type ScopedEngineDecision, type EngineAuthorityDecision, type EngineAuthorityRequest,
@@ -129,11 +129,11 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const timing = new MainTiming();
   let launches = 0;
   let releasing: Promise<boolean> | undefined;
-  const engine = selected(plan.runtimeModelRoute?.source === 'native_engine' ? plan.runtimeModelRoute : {});
+  const engine = decodeEngine(plan.runtimeModelRoute?.source === 'native_engine' ? plan.runtimeModelRoute : {});
   const spec = specs[engine];
   const reference = (ownerMembershipId: string) => ({
     turnJobId, instanceId, flueSubmissionId: submissionId, agentId: plan.agentId,
-    ownerMembershipId, ...(engine === legacyEngine ? {} : { engine }), apiModel: plan.model.slice(spec.provider.length),
+    ownerMembershipId, ...encodeEngine(engine), apiModel: plan.model.slice(spec.provider.length),
   });
   const release = () => {
     if (releasing) return releasing;

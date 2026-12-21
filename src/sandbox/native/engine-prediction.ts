@@ -11,7 +11,7 @@ import type { PendingTurnJob } from '../../slack/turn-jobs.ts';
 import type { engineTimingOrigin } from './engine-clock.ts';
 import { type EngineRoute } from './engine-routes.ts';
 import type { EngineTurnRef } from './engine-contract.ts';
-import { engineIds, legacyEngine, selected, specs } from './engine-spec.ts';
+import { engineIds, encodeEngine, decodeEngine, specs } from './engine-spec.ts';
 import { engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { connectEngine } from './engine-connection.ts';
 import { EngineTiming } from './engine-timing.ts';
@@ -53,7 +53,7 @@ export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
   if (!f.actor || f.actor !== f.creator || f.actor !== route.ownerMembershipId) return 'owner';
   if (!turnJobId || isOccurrenceRef(turnJobId) || !instanceId || !flueSubmissionId) return 'reference';
   return { turnJobId, instanceId, flueSubmissionId, agentId, ownerMembershipId: f.actor,
-    ...(route.engine === legacyEngine ? {} : { engine: route.engine }), apiModel: model.slice(provider.length) };
+    ...encodeEngine(route.engine), apiModel: model.slice(provider.length) };
 }
 
 export async function preparePrediction(
@@ -92,7 +92,7 @@ export async function preparePrediction(
     const target = connectEngine(env, engineSandboxId(job.id, installationOwnershipOf(env)?.installationId));
     dispatched = timing.now();
     const sent = Date.now();
-    const request = target.engineLink({ op: 'prepare', engine: selected(predicted), turn: predicted, readyBy: cutoff });
+    const request = target.engineLink({ op: 'prepare', engine: decodeEngine(predicted), turn: predicted, readyBy: cutoff });
     void request.then(() => returned(job.id, 'engine_prepare', sent, Date.now(), true),
       () => returned(job.id, 'engine_prepare', sent, Date.now(), false));
     record('requested');
@@ -125,7 +125,7 @@ export async function releasePrediction(
     unclaimedOnly: !stop,
     turn: {
       turnJobId: job.id, instanceId, flueSubmissionId,
-      agentId, ownerMembershipId, ...(engine === legacyEngine ? {} : { engine }), apiModel: model.slice(specs[engine].provider.length),
+      agentId, ownerMembershipId, ...encodeEngine(engine), apiModel: model.slice(specs[engine].provider.length),
     },
   });
 }

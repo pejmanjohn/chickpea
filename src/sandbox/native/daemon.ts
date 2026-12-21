@@ -8,7 +8,7 @@ import * as v from 'valibot';
 
 import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV, trustContainerCA } from './engine-bootstrap.ts';
 import type { PracticeJob } from '../../state/native-practice-port.ts';
-import { legacyEngine } from './engine-spec.ts';
+import { decodeEngine, engineIds, engineSpec } from './engine-spec.ts';
 import {
   bootPreparation, MAX_PAGE_PDF_BYTES, pagePdf, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
@@ -22,6 +22,9 @@ import {
   MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, MAX_ENGINE_RESULT_LENGTH, PracticeWorker,
   type EngineLinkRequest, type WorkerExecution,
 } from './practice-worker.ts';
+
+const followUpHeader = engineIds.filter(id => engineSpec(id)?.followUpOrder !== undefined)
+  .sort((a, b) => engineSpec(a)!.followUpOrder! - engineSpec(b)!.followUpOrder!).join(' ');
 
 export interface DaemonOptions {
   boot: string;
@@ -144,7 +147,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
 
   async function prepare(message: Extract<DaemonRequest, { kind: 'prepare' | 'restore' }>): Promise<DaemonOutput> {
     const { engine, launch } = message;
-    if (engine !== (initial?.engine ?? legacyEngine)) return refuse('invalid');
+    if (engine !== decodeEngine(initial ?? {})) return refuse('invalid');
     let entry: EngineEntry;
     try { entry = engineEntry(engine); } catch { return refuse('invalid'); }
     if (message.kind === 'restore' && (message.request.job.harness !== engine ||
@@ -391,7 +394,7 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
       // Old companions validate the JSON envelope strictly and ignore HTTP headers.
       res.writeHead(status, {
         'content-type': 'application/json', [ENGINE_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
-        [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES, [FOLLOW_UP_HEADER]: 'codex claude-code',
+        [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES, [FOLLOW_UP_HEADER]: followUpHeader,
         [THREAD_HISTORY_HEADER]: '1', [PDF_PAGE_HEADER]: '1',
       }).end(JSON.stringify(reply));
     })().catch(() => {
@@ -430,7 +433,7 @@ export function engineLaunches(
 }
 
 export async function prepareExecution(launch: DriverLaunch & EngineLaunch, entry: EngineEntry): Promise<WorkerExecution> {
-  if (launch.restore?.length && entry.coldRestore) return entry.coldRestore(launch);
+  if (launch.restore?.length && entry.driver.coldRestore) return entry.driver.coldRestore(launch);
   const { restore, fileCheck, ...processOnly } = launch;
   const prepared = await entry.driver.prepare(processOnly);
   if (prepared.state !== 'parked') throw new Error('Lost prepared process.');

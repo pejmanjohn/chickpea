@@ -1,7 +1,7 @@
 import { companionEnrollment } from '../../config/installation-admission.ts';
 import { rejectionId } from './engine-rejection.ts';
 import { EngineTiming, type TimingRefs } from './engine-timing.ts';
-import { legacyEngine } from './engine-spec.ts';
+import { decodeEngine } from './engine-spec.ts';
 import { policies } from './engine-policies.ts';
 import {
   denied, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
@@ -23,7 +23,7 @@ function owner(props: unknown, registry: Policies) {
   const installationId: unknown = scoped ? Object.getOwnPropertyDescriptor(props, 'installationId')?.value : undefined;
   if (scoped && (!explicit || typeof installationId !== 'string' || !installationId)) return;
   if (Reflect.ownKeys(props).length !== (scoped ? 3 : explicit ? 2 : 1)) return;
-  const engine: unknown = explicit ? Object.getOwnPropertyDescriptor(props, 'engine')?.value : legacyEngine;
+  const engine: unknown = explicit ? Object.getOwnPropertyDescriptor(props, 'engine')?.value : decodeEngine({});
   if (typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && typeof engine === 'string' && Object.hasOwn(registry, engine)) return {
     containerId: id, engine, ...(typeof installationId === 'string' ? { installationId } : {}),
   };

@@ -15,7 +15,7 @@ import { joinThinkingBudget, splitThinkingBudget } from './engine-link-budget.ts
 import { placeholder } from './engine-grant.ts';
 import { binding, FULL, QUIET, RETRY, retryDelay, slotName, ticket, type Forward, type PoolAction, type PoolEngine, type PoolOwner, type Ticket, type Vacancy } from './engine-pool.ts';
 import { MAX_ENGINE_IMAGE_BYTES, readProgress } from './practice-worker.ts';
-import { engineId, selected } from './engine-spec.ts';
+import { engineId, decodeEngine } from './engine-spec.ts';
 import { KEY, type EngineStorage } from './engine-store.ts';
 import { EngineTiming } from './engine-timing.ts';
 
@@ -117,7 +117,7 @@ export class SpareRouter {
 
   allows(turn: EngineTurnRef) {
     return this.route?.kind === 'bound' && this.route.bound.ref === engineSandboxId(turn.turnJobId, this.deps.store.installationId) &&
-      this.route.bound.ticket.owner === engineOwnerId(turn.ownerMembershipId, this.deps.store.installationId) && this.route.bound.ticket.engine === selected(turn);
+      this.route.bound.ticket.owner === engineOwnerId(turn.ownerMembershipId, this.deps.store.installationId) && this.route.bound.ticket.engine === decodeEngine(turn);
   }
 
   private async choose(call: EngineLinkCall) {
@@ -130,7 +130,7 @@ export class SpareRouter {
     const { turn, engine } = prepare;
     const { now, until } = this.deps;
     const ref = engineSandboxId(turn.turnJobId, this.deps.store.installationId);
-    if (!this.io.here(ref) || !this.io.eligible(turn) || engine !== selected(turn)) return;
+    if (!this.io.here(ref) || !this.io.eligible(turn) || engine !== decodeEngine(turn)) return;
     if (!route) {
       if (now() >= Math.min(until, prepare.readyBy)) return;
       prepare.readyBy = Math.min(until, prepare.readyBy, now() + 15_000);
@@ -342,7 +342,7 @@ export class SpareRouter {
       return true;
     }
     const prepare = v.parse(engineLinkCall, action.prepare);
-    if (prepare.op !== 'prepare' || isOccurrenceRef(prepare.turn.turnJobId) || prepare.engine !== ticket.engine || selected(prepare.turn) !== ticket.engine ||
+    if (prepare.op !== 'prepare' || isOccurrenceRef(prepare.turn.turnJobId) || prepare.engine !== ticket.engine || decodeEngine(prepare.turn) !== ticket.engine ||
         engineOwnerId(prepare.turn.ownerMembershipId, prepare.installationId) !== ticket.owner || engineSandboxId(prepare.turn.turnJobId, prepare.installationId) !== ref ||
         !this.io.eligible(prepare.turn) || route?.kind !== 'blank' || !isDeepStrictEqual(ticket, route.ticket)) return false;
     const actual = await this.io.owner(ticket.owner).inspectSlot(ticket);
@@ -445,7 +445,7 @@ export class SpareRouter {
           this.route = undefined;
           return;
         }
-        if (!this.io.here(engineSandboxId(turn.turnJobId, this.deps.store.installationId)) || !this.io.eligible(turn) || engine !== selected(turn)) {
+        if (!this.io.here(engineSandboxId(turn.turnJobId, this.deps.store.installationId)) || !this.io.eligible(turn) || engine !== decodeEngine(turn)) {
           return this.save(route, end);
         }
         await this.save(route, Math.min(end, now() + retryDelay(readyBy, now())));

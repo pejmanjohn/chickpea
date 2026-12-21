@@ -8,7 +8,8 @@ import { prewarm, query, type Options, type Query, type SDKUserMessage, type Spa
 
 import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredCall, type RestoredFileCheck } from './daemon-protocol.ts';
-import { BUNDLE, CLAUDE_BINARY, CLAUDE_VERSION, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
+import { CLAUDE_BINARY, CLAUDE_VERSION } from './engine-spec.ts';
+import { BUNDLE, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
 import { EngineTiming } from './engine-timing.ts';
 import { startMcpBridge } from './mcp-bridge.ts';
@@ -241,7 +242,7 @@ function processFor(launch: DriverLaunch) {
 
   async function verify() {
     const pid = live().pid!;
-    await timing.measure('cli', 'privilege_check', () => whileRunning((launch.verify ?? verifyCli)(pid)));
+    await timing.measure('cli', 'privilege_check', () => whileRunning(launch.verify ? launch.verify(pid) : verifyCli(pid, undefined, undefined, CLAUDE_BINARY)));
     live();
   }
 
@@ -587,7 +588,7 @@ function processFor(launch: DriverLaunch) {
 }
 
 export const claudeCodeDriver: EngineDriver = {
-  id: 'claude-code',
+  id: 'claude-code', coldRestore: claudeCodeExecution,
   async prepare(launch) {
     if ('restore' in launch || 'fileCheck' in launch) throw new Error('Restore requires a cold launch.');
     const process = processFor(launch);

@@ -1,3 +1,4 @@
+import { decodeEngine } from './engine-spec.ts';
 import type { EngineTurnRef } from './engine-contract.ts';
 import { engineBound, enginesConfigured, engineEnrolled } from '../../config/installation-admission.ts';
 import { installationScopeOfObjectName, requireInstallationScope } from '../../config/installation-scope.ts';
@@ -31,7 +32,7 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
       if (input.op === 'prepare' || input.op === 'claim' ||
           input.op === 'exchange' && ['start', 'permit', 'result'].includes(input.request.command.kind)) {
         const turn = input.op === 'exchange' ? active : input.turn;
-        if (installationId ? !turn || !engineEnrolled(env, { ...turn, engine: turn.engine ?? 'claude-code' }) : !enginesConfigured(env)) {
+        if (installationId ? !turn || !engineEnrolled(env, { ...turn, engine: decodeEngine(turn) }) : !enginesConfigured(env)) {
           return { ok: false, reason: 'no_grant' };
         }
       }

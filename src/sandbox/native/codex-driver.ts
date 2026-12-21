@@ -5,7 +5,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import { codexMethods, knownMethod } from './codex-methods.ts';
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
-import { CODEX_BINARY, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
+import { CODEX_BINARY } from './engine-spec.ts';
+import { DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
 import type { CodexFailure, CodexReason } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, ToolFailure, type EngineReadResult } from './practice-worker.ts';

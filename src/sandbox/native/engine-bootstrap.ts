@@ -3,11 +3,9 @@ import { X509Certificate } from 'node:crypto';
 import { lstatSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 
+import { decodeEngine, engineIds, specs } from './engine-spec.ts';
+
 const ROOT = '/opt/chickpea/engine';
-export const CLAUDE_VERSION = '2.1.345';
-export const CODEX_VERSION = '0.179.0';
-export const CODEX_BINARY = ROOT + '/codex/bin/codex';
-export const CLAUDE_BINARY = ROOT + '/claude/claude';
 export const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 export const BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
 const SYSTEM = '/etc/ssl/certs/ca-certificates.system.crt';
@@ -38,7 +36,7 @@ export function checkImage(
 ) {
   if (platform !== 'linux' || uid !== 0) throw new Error('Expected a root daemon on Linux.');
   const marker = ROOT + '/image-id';
-  for (const file of [marker, PDF_HELPER, ROOT + '/daemon.mjs', CLAUDE_BINARY, CODEX_BINARY, SETPRIV, KILL, '/usr/bin/stat', SYSTEM]) {
+  for (const file of [marker, PDF_HELPER, ROOT + '/daemon.mjs', ...engineIds.map(id => specs[id].binary), SETPRIV, KILL, '/usr/bin/stat', SYSTEM]) {
     let path = '';
     for (const part of file.slice(1).split('/')) {
       path += '/' + part;
@@ -114,7 +112,7 @@ function executable(path: string) {
 }
 
 export async function verifyCli(
-  pid: number, identity = executable, read = (path: string) => readFileSync(path, 'utf8'), binary = CLAUDE_BINARY,
+  pid: number, identity = executable, read = (path: string) => readFileSync(path, 'utf8'), binary: string = specs[decodeEngine({})].binary,
 ) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Missing CLI process.');
   const proc = '/proc/' + pid;

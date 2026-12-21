@@ -1,10 +1,12 @@
 import type { spawn } from 'node:child_process';
 
 import type { PrivateTurn } from '../../agents/native-practice.ts';
-import type { RequestPermit } from './practice-worker.ts';
+import type { EngineLaunch } from './daemon-protocol.ts';
+import type { EngineId } from './engine-spec.ts';
+import type { RequestPermit, WorkerExecution } from './practice-worker.ts';
 import type { EngineTiming } from './engine-timing.ts';
 
-export type EngineId = 'claude-code' | 'codex';
+export type { EngineId } from './engine-spec.ts';
 
 /** Process-only inputs. No turn, restore data, tool callbacks or permit here. */
 export interface DriverLaunch {
@@ -44,7 +46,8 @@ export interface PreparedProcess {
   dispose(): Promise<void>;
 }
 
-export interface EngineDriver {
-  readonly id: EngineId;
+export interface EngineDriver<Id extends string = EngineId> {
+  readonly id: Id;
+  coldRestore?(launch: DriverLaunch & EngineLaunch): WorkerExecution;
   prepare(launch: DriverLaunch): Promise<PreparedProcess>;
 }

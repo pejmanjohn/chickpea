@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 
+import { engineSpec } from './engine-spec.ts';
 import { threadHistory } from './thread-history.ts';
 import type { PrivateTurn } from '../../agents/native-practice.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
@@ -92,7 +93,7 @@ const engineResult = v.pipe(v.strictObject({
 }), v.check(command => !(command.images && command.error)));
 export const engineLinkRequest = v.pipe(v.strictObject({
   job: identity, command: v.variant('kind', [...commands, enginePermit, engineResult]),
-}), v.check(({ job, command }) => command.kind !== 'result' || !command.images || job.harness === 'claude-code' || job.harness === 'codex'));
+}), v.check(({ job, command }) => command.kind !== 'result' || !command.images || !!engineSpec(job.harness)?.pictures));
 
 export type EngineImage = v.InferOutput<typeof engineImage>;
 export type EngineReadResult = { output: string; images?: EngineImage[] };

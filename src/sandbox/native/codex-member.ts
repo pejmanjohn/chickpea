@@ -1,5 +1,12 @@
 import { loadWorkerCredentialKeyring } from '../../slack/worker-credential-keyring.ts';
 
+// Check names only. Credential getters may run only at the authorized send.
+export function codexOperatorConfigured(env: { CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED?: string }) {
+  return env.CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED === 'on' &&
+    Object.hasOwn(env, 'NATIVE_ENGINE_CODEX_AUTH') && !Object.hasOwn(env, 'CHICKPEA_ENGINE_MEMBER_KEY_ID') &&
+    !Object.getOwnPropertyNames(env).some(key => key.startsWith('CHICKPEA_CREDENTIAL_KEY_'));
+}
+
 // Routing and launch admission check binding names. Readiness also loads and
 // validates the companion's single key and compares its current ID with main's
 // selector. It neither compares key bytes across Workers nor opens an envelope.

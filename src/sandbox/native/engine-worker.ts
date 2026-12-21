@@ -1,9 +1,9 @@
-import { codexMemberConfigured, codexMemberRing } from './codex-member.ts';
+import { codexMemberConfigured, codexMemberRing, codexOperatorConfigured } from './codex-member.ts';
 import { companionEnrollment } from '../../config/installation-admission.ts';
 import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
-import { codexOperatorConfigured, companionRoutes, selected } from './engine-spec.ts';
+import { companionRoutes, decodeEngine } from './engine-spec.ts';
 import { codexPayment, joinThinkingBudget } from './engine-link-budget.ts';
 import { SpareRouter } from './engine-spare.ts';
 import type { Forward, PoolAction, PoolEngine, PoolOwner, Vacancy } from './engine-pool.ts';
@@ -66,7 +66,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       return routes(engine).some(r => r.engine === engine && engineOwnerId(r.ownerMembershipId, installationId) === owner);
     };
     const eligible = (turn: EngineTurnRef) => {
-      const engine = selected(turn);
+      const engine = decodeEngine(turn);
       return routes(engine).some(r => r.engine === engine && r.agentId === turn.agentId && r.ownerMembershipId === turn.ownerMembershipId);
     };
     const deps: EngineDeps = {

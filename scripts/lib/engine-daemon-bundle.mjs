@@ -17,14 +17,14 @@ export function bundleEngineDaemon(sourceRoot, packageRoot = sourceRoot) {
   const manifest = read(join(directory, 'manifest.json'));
   const recipe = readFileSync(join(sourceRoot, 'engine-image/Dockerfile'), 'utf8');
   const version = recipe.match(/claude-code-linux-x64-([\d.]+)\.tgz /)?.[1];
-  const bootstrap = readFileSync(join(sourceRoot, 'src/sandbox/native/engine-bootstrap.ts'), 'utf8');
-  const pin = bootstrap.match(/^export const CLAUDE_VERSION = '([\d.]+)';$/m)?.[1];
+  const spec = readFileSync(join(sourceRoot, 'src/sandbox/native/engine-spec.ts'), 'utf8');
+  const pin = spec.match(/^export const CLAUDE_VERSION = '([\d.]+)';$/m)?.[1];
   const checksum = recipe.match(/"([a-f0-9]{64})  \/opt\/chickpea\/engine\/claude\/claude"/)?.[1];
   if (!version || version !== pin || !checksum || pkg.version !== read(join(sourceRoot, 'package.json')).dependencies[sdk] ||
       pkg.claudeCodeVersion !== version || manifest.version !== version || manifest.platforms['linux-x64'].checksum !== checksum) {
     throw new Error('Claude Agent SDK and pinned image CLI disagree.');
   }
-  const codex = bootstrap.match(/^export const CODEX_VERSION = '([\d.]+)';$/m)?.[1];
+  const codex = spec.match(/^export const CODEX_VERSION = '([\d.]+)';$/m)?.[1];
   if (!codex || codex !== recipe.match(/codex-([\d.]+)-linux-x64\.tgz /)?.[1]) {
     throw new Error('Codex registry and pinned image CLI disagree.');
   }

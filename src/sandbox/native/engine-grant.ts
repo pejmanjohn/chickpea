@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { ENGINE_DAEMON_PROTOCOL, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
-import { selected, specs } from './engine-spec.ts';
+import { decodeEngine, specs } from './engine-spec.ts';
 import { catalogDigest } from './codex-outbound.ts';
 import { engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import {
@@ -15,18 +15,18 @@ import {
 export const ENGINE_GRANT_MAX_MS = ENGINE_TURN_MAX_MS + 5_000;
 
 export function matchesRoute(turn: EngineTurnRef, job: EngineJob, installationId?: string) {
-  return job.hostId === engineSandboxId(turn.turnJobId, installationId) && job.generation === 1 && job.harness === selected(turn) &&
+  return job.hostId === engineSandboxId(turn.turnJobId, installationId) && job.generation === 1 && job.harness === decodeEngine(turn) &&
     job.instanceId === turn.instanceId && job.fundingId === turn.ownerMembershipId &&
-    /^[a-zA-Z0-9._-]+$/.test(turn.apiModel) && job.model === specs[selected(turn)].provider + turn.apiModel;
+    /^[a-zA-Z0-9._-]+$/.test(turn.apiModel) && job.model === specs[decodeEngine(turn)].provider + turn.apiModel;
 }
 
 export function same<T extends EngineJob | EngineTurnRef>(left: T, right: T) {
-  if ('turnJobId' in left && 'turnJobId' in right && selected(left) !== selected(right)) return false;
+  if ('turnJobId' in left && 'turnJobId' in right && decodeEngine(left) !== decodeEngine(right)) return false;
   return (Object.keys(left) as (keyof T)[]).every(key => key === 'engine' || left[key] === right[key]);
 }
 
 export function placeholder(turn: Pick<EngineTurnRef, 'engine'>) {
-  return specs[selected(turn)].prefix + randomBytes(16).toString('hex');
+  return specs[decodeEngine(turn)].prefix + randomBytes(16).toString('hex');
 }
 
 function sourceId({ scope, contextId }: EngineMember) {
@@ -64,11 +64,11 @@ export function launchGrant(
   if (!matchesRoute(turn, job, call.installationId) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
   const { effort, maxOutputTokens, maxThinkingTokens } = call.request.command.turn;
   const { installationId, deploymentId } = call;
-  if (installationId && (deploymentId || selected(turn) !== 'claude-code' || !call.member)) return 'no_grant';
+  if (installationId && (deploymentId || decodeEngine(turn) !== 'claude-code' || !call.member)) return 'no_grant';
   if (call.member && (installationId || deploymentId) && call.member.scope.installationId !== (installationId ?? deploymentId)) return 'no_grant';
   if (previous && (previous.installationId !== installationId || previous.deploymentId && deploymentId && previous.deploymentId !== deploymentId)) return 'no_grant';
   const source = call.member && sourceId(call.member);
-  if (call.member && (call.member.scope.membershipId !== turn.ownerMembershipId || selected(turn) !== call.member.scope.engine ||
+  if (call.member && (call.member.scope.membershipId !== turn.ownerMembershipId || decodeEngine(turn) !== call.member.scope.engine ||
       call.member.scope.engine === 'codex' && !deploymentId ||
       call.member.expectedRevision !== undefined)) return 'no_grant';
   if (previous && previous.source !== source) return 'no_grant';
@@ -94,10 +94,10 @@ export function launchGrant(
     ...(installationId ? { installationId } : {}), ...(standalone ? { deploymentId: standalone } : {}),
     turn, first: previous?.first ?? job, job, launchDigest: digest, expiresAt, session: 'open',
     launches: (previous?.launches ?? 0) + 1, spent: previous?.spent ?? 0, spentSeq: 0, permittedSeq: 0,
-    ...(!call.member && !installationId && selected(turn) === 'codex' ? { codexOperator: true as const } : {}),
+    ...(!call.member && !installationId && decodeEngine(turn) === 'codex' ? { codexOperator: true as const } : {}),
     ...(call.member && source ? { member: call.member, source } : {}),
     placeholder: placeholder(turn),
-    ...(specs[selected(turn)].fixedTools ? { catalog: {
+    ...(specs[decodeEngine(turn)].fixedTools ? { catalog: {
       digest: catalogDigest(call.request.command.turn.reads), effort: effort ?? 'medium',
     } } : effort ? { claude: {
       effort, maxOutputTokens: maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS,
@@ -108,7 +108,7 @@ export function launchGrant(
 
 export function prepareMessage(call: Claim, grant: EngineGrant): DaemonRequest {
   const launch = { placeholder: grant.placeholder, maxModelRequests: Math.max(1, MAX_TURN_MODEL_REQUESTS - grant.spent) };
-  const engine = selected(grant.turn);
+  const engine = decodeEngine(grant.turn);
   if (!call.restore?.length) return { v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine, launch };
   return {
     v: ENGINE_DAEMON_PROTOCOL, kind: 'restore', engine, request: call.request,
@@ -149,7 +149,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
     grant.report = report;
     return { allow: true, seq: report.seq };
   }
-  const codex = selected(grant.turn) === 'codex';
+  const codex = decodeEngine(grant.turn) === 'codex';
   const operator = codex && !grant.source;
   if (codex && grant.installationId || (codex && !!grant.source) !== !!call.acceptsCodexMember) return deny;
   if (codex && grant.member && (grant.member.scope.engine !== 'codex' ||

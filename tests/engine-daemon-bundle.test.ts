@@ -61,7 +61,7 @@ test('the daemon build refuses a different SDK CLI version or x64 checksum', t =
 test('the daemon build checks the CLI version used for both registry and transcripts', t => {
   const dir = mkdtempSync(join(tmpdir(), 'chickpea-engine-pin-'));
   t.after(() => rmSync(dir, { recursive: true }));
-  for (const name of ['package.json', 'engine-image/Dockerfile', 'src/sandbox/native/engine-bootstrap.ts']) {
+  for (const name of ['package.json', 'engine-image/Dockerfile', 'src/sandbox/native/engine-spec.ts']) {
     mkdirSync(join(dir, name, '..'), { recursive: true });
     const source = readFileSync(join(root, name), 'utf8');
     writeFileSync(join(dir, name), source.replace(/CLAUDE_VERSION = '[^']+'/, "CLAUDE_VERSION = '0'"));
