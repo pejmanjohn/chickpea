@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
+import * as v from 'valibot';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { engineAuthorityRequest, type PictureAuthority } from '../src/config/engine-authority.ts';
@@ -16,6 +17,8 @@ import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { keyCandidate, loadConnection, saveConnection, workspaceScope } from '../src/config/workspace-connection-record.ts';
 import { resolveImageProvider } from '../src/images/provider.ts';
+import { createImageArtifactTool, type ImageArtifactResult } from '../src/sandbox/image-tool.ts';
+import { buildThreadImageInventory } from '../src/slack/thread-images.ts';
 import { codexUserAgent } from '../src/sandbox/native/codex-outbound.ts';
 import { pictureAddress, pictureDigest, type PictureCall, type PictureReply, type PictureRequest } from '../src/sandbox/native/picture-contract.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
@@ -176,6 +179,47 @@ async function fixture(t: TestContext) {
   return { calls, control, counters, requests, copies, answers, worker, storage, recorded, view, selected, store, stores, subject, plan, planWithIncarnation, rpc,
     env, issue, resolve, client, maintenance, switchToKey };
 }
+
+function pictureTool(f: Awaited<ReturnType<typeof fixture>>, capability: typeof f.plan.imageCapability) {
+  const staged: Uint8Array[] = [];
+  const tool = createImageArtifactTool({
+    ...capability, acceptsImageInput: true,
+    inventory: buildThreadImageInventory({ threadRecords: [], conversationKey: 'picture' }),
+    reserveImageCall: () => ({ ok: true, remaining: 1 }),
+    async resolveTransport() { return { maxBytes: 8 * 1024 * 1024 }; },
+    async resolveClient() { return { ok: true, client: await f.client() }; },
+    async createImageReader() { return assert.fail('unexpected reference'); },
+    async stageArtifact({ bytes }) {
+      assert.ok(bytes instanceof Uint8Array);
+      staged.push(bytes);
+      return { attached: true, byteLength: bytes.length };
+    },
+  });
+  async function run(input: object) {
+    const result = await (tool.run as (args: unknown) => Promise<{ output: ImageArtifactResult }>)({
+      data: v.parse(tool.input, input), toolCallId: 'picture',
+      step: { do: (_name: string, fn: () => unknown) => fn() },
+    });
+    return result.output;
+  }
+  return { tool, staged, run };
+}
+
+test('a stale size on a subscription generation with a key present delivers the applied dimensions', async t => {
+  const f = await fixture(t);
+  const role = await withEnv({ OPENAI_API_KEY: 'fixture' }, () => withCloudflareUserAgent(() => resolveAgentModelForRole({
+    role: 'image', agent: { id: f.plan.agentId, kind: 'user' }, workspaceRole: { modelId }, env: f.env, settings: f.stores.settings,
+  })));
+  const { tool, run, staged } = pictureTool(f, imageCapabilityForResolution(role));
+  assert.ok(Object.hasOwn(tool.input.entries, 'size'));
+  const result = await run({ prompt: generation.prompt, size: '1024x1024', quality: 'high' });
+  assert.equal(f.answers[0]?.ok, true);
+  assert.deepEqual(await f.requests[0]!.json(), generate.body);
+  assert.equal(f.counters.keys, 0);
+  assert.ok(result.attached, JSON.stringify(result));
+  assert.equal(result.appliedSize, '1x1');
+  assert.equal(Buffer.from(staged[0]!).toString('base64'), pixel);
+});
 
 test('a different reply provider generates and edits exactly like stock Codex with one customer usage row per send', async t => {
   const f = await fixture(t);
