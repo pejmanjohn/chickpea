@@ -1626,7 +1626,11 @@ export class CfConfigStore implements ConfigStore {
     return readVia(this.stub, 'configModelConnection', [vendor], stub => withStoreFallback(
       'configModelConnection',
       () => stub.configModelConnection(vendor),
-      async () => {
+      async (reason, error) => {
+        // Only an owner that predates the method takes the settings path. The
+        // settings alone cannot say a subscription is usable, so any other
+        // rejection keeps the caller's reconnect and retry.
+        if (reason !== 'method_missing') throw error;
         const { selectionFromSettings, selectionKeys } = await import('./model-selection-rpc.ts');
         const result = await rpcResultVia(this.stub, 'settingGetMany', fresh => fresh.settingGetMany(selectionKeys(vendor)));
         return selectionFromSettings(vendor, result);

@@ -222,6 +222,21 @@ test('Workspace default reads expose live inheritance health and exclude drafts 
     assert.deepEqual(await mixed.json(), expected);
     assert.deepEqual(calls, ['configModelConnection', 'settingGetMany']);
 
+    // A current owner that rejects for another reason is not an older owner:
+    // the saved settings are never read in its place.
+    calls.length = 0;
+    const failing = {
+      ...owner,
+      async configModelConnection() {
+        calls.push('configModelConnection');
+        throw new Error('The store rejected the call.');
+      },
+    };
+    const rejected = await withCloudflareUserAgent(async () => app.request('/admin/api/workspace-model-default',
+      { headers: auth() }, { TAG_STATE: { getByName: () => failing } }));
+    assert.equal(rejected.status, 500);
+    assert.deepEqual(calls, ['configModelConnection']);
+
     await settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, FAKE_PROVIDER_KEYS.openai);
     const removal = await app.request('/admin/api/providers/openai/key', {
       method: 'DELETE',
