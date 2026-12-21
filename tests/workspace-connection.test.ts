@@ -4,6 +4,7 @@ import { createHmac } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
+import { configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { digest } from '../src/config/codex-record.ts';
 import { workspaceKeyEvidence } from '../src/config/model-credential-refs.ts';
@@ -270,8 +271,13 @@ test('a failed replacement leaves the shared sign-in available after the connect
   assert.ok(readWorkspaceConnection(f.state, 'openai', before).envelope);
 });
 
-test('installation tenancy refuses every route before RPC and every owner action before vendor or settings access', async t => {
+for (const enrolled of [false, true]) test('hosted connection routes and signed owner actions refuse with enrollment ' + enrolled, async t => {
   const f = await fixture(t, true);
+  configureWorkspaceSubscriptionEnrollment(async () => enrolled);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  for (const provider of ['anthropic', 'openai'] as const) {
+    assert.equal(await workspaceSubscriptionEnabled(f.state.env, provider), enrolled);
+  }
   const attempt = { attemptId: crypto.randomUUID(), revision: null };
   for (const method of ['GET', 'PUT', 'DELETE']) {
     await f.request('openai', method, '', method === 'GET' ? undefined : { expectedRevision: null }, 404);
@@ -283,7 +289,8 @@ test('installation tenancy refuses every route before RPC and every owner action
   const { membershipId, userId, organizationId } = f.actor;
   const actor = { membershipId, userId, organizationId, installationId: 'synthetic_installation', session: digest('session') };
   for (const kind of ['status', 'prepare', 'connect', 'start', 'select', 'disconnect', 'poll', 'cancel', 'complete'] as const) {
-    const action = { actor, kind, vendor: 'openai', expectedRevision: null, attemptId: attempt.attemptId,
+    const vendor = kind === 'prepare' || kind === 'connect' ? 'anthropic' : 'openai';
+    const action = { actor, kind, vendor, expectedRevision: null, attemptId: attempt.attemptId,
       method: 'api_key' } as ConnectionRequest['action'];
     assert.deepEqual(await workspaceConnection(f.state, attestConnectionAction(f.state.env, action), f.send), { error: 'forbidden' });
   }

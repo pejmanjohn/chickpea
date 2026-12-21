@@ -15,6 +15,7 @@ import { submissionDigests } from '../src/agents/submission-digest.ts';
 import { createSlackTurnInput, type SlackTurnInput } from '../src/agents/turn-input.ts';
 import * as authority from '../src/config/engine-authority.ts';
 import {
+  configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled,
   configureInstallationAdmission, INSTALLATION_ADMISSION_TTL_MS, InstallationNotAdmittedError,
   isInstallationRefusal, resetInstallationAdmissionForTests, type InstallationAdmission,
 } from '../src/config/installation-admission.ts';
@@ -383,8 +384,10 @@ test('boot can exercise the same attempt and permit authority without a companio
   assert.deepEqual(f.seen.reads, [installationId, installationId]);
 });
 
-test('an injected opener cannot bypass the default enrollment gate', async t => {
+test('an enrolled hosted attempt passes through without reading staged engine input or opening', async t => {
   const { env, staged } = fixture(t, 'claude-code');
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
   const { instanceId, submissionId, turnJobId } = staged;
   assert.ok(submissionId);
   const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
@@ -393,9 +396,32 @@ test('an injected opener cannot bypass the default enrollment gate', async t => 
     workCorrelation: { runId: 'run_a', runExecutionId: 'execution_a', mode: 'observe' },
   }) });
   const native = createNativeEngineInterceptor({
-    env: () => env, staged: () => assert.fail('read an unenrolled plan'), open: () => assert.fail('opened'),
+    env: () => env, staged: () => assert.fail('read a hosted plan'), open: () => assert.fail('opened'),
   });
   const next = t.mock.fn(async () => {});
   await work(operation, context, () => native(operation, context, next));
   assert.equal(next.mock.callCount(), 1);
+});
+
+
+test('enrolled early start stages normally without probing, reserving or claiming', async t => {
+  const f = fixture(t, 'claude-code');
+  f.install();
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  assert.ok(await workspaceSubscriptionEnabled(f.env, 'anthropic'));
+  const get = t.mock.fn(() => assert.fail('unexpected probe'));
+  const env = { ...f.env, CF_VERSION_METADATA: { id: 'build' }, ENGINE: { idFromName: String, get } };
+  const staged = createSlackTurnInput(f.staged);
+  const body = { instructions: 'Answer.', tools: [], user: 'Order?', signals: { harness: 'claude-code', model: f.model, effort: null } };
+  const now = Date.now();
+  staged.shadow = { reason: 'static_if_same_build', renderMs: 1, lastInputAt: now, digests: submissionDigests(body) };
+  const input = { env, state: {}, firstStart: { runner: true, person: true, attempt: 1, stopped: () => false } } as unknown as PromptSlackAgentInput;
+  const stage = t.mock.fn(async () => 'build');
+  await stageAndStart(input, staged, f.staged.runtimePlan, body, true, stage,
+    { attachBy: now + 10_000, expiresAt: now + 120_000 });
+  assert.deepEqual(f.seen.reads, [installationId]);
+  assert.equal(stage.mock.callCount(), 1);
+  assert.equal(get.mock.callCount(), 0);
+  assert.equal(input.pendingStart, undefined);
+  assert.equal(staged.early, undefined);
 });

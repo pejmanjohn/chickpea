@@ -11,6 +11,7 @@ import { verifySource } from '../src/config/engine-transport-keys.ts';
 import { configureModelAccessResolver, configureModelRequestRecorder, resetModelAccessForTests } from '../src/config/model-access.ts';
 import { routeFor } from '../src/config/model-routing.ts';
 import { imageCapabilityForResolution, resolveAgentModelForRole } from '../src/config/model-policy.ts';
+import { configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { keyCandidate, loadConnection, saveConnection, workspaceScope } from '../src/config/workspace-connection-record.ts';
@@ -376,6 +377,27 @@ test('a subscription switch between pictures fences the old client and cannot fa
     assert.equal(f.counters.keys, 1);
     assert.equal(f.copies.length, 1);
   });
+});
+
+test('hosted picture resolution and authority stay shut with an enrolled, usable subscription', async t => {
+  const f = await fixture(t);
+  const env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' },
+    { installationId: f.selected.installationId });
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  assert.ok(await workspaceSubscriptionEnabled(env, 'openai'));
+  const { usablePictureSubscription } = await import('../src/images/provider.ts');
+  await withCloudflareUserAgent(async () => {
+    assert.ok(await usablePictureSubscription(f.selected, f.env));
+    assert.equal(await usablePictureSubscription(f.selected, env), false);
+  });
+  const request = { v: 1 as const, subject: f.subject,
+    selectionRevision: f.selected.revision!, requestDigest: pictureDigest(picture) };
+  assert.ok(await authorizePicture(f.stores, f.env, request));
+  assert.equal(await authorizePicture(f.stores, env, request), null);
+  assert.deepEqual(await f.resolve(env), missing);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.copies, []);
 });
 
 test('no companion, older peer, shared tenancy, failed read and unavailable selection all fail closed', async t => {

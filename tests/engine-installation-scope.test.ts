@@ -13,7 +13,7 @@ import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { slotName } from '../src/sandbox/native/engine-pool.ts';
 import { installedEngines } from '../src/config/model-routing.ts';
-import { workspaceSource, transport } from './fixtures/workspace-source.ts';
+import { workspaceSource, transport, scopeOf } from './fixtures/workspace-source.ts';
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
@@ -140,17 +140,21 @@ test('enrollment requires an environment even when tenancy is undeclared', () =>
 });
 
 for (const engine of ['codex', 'claude-code'] as const) {
-test(engine + ' on a shared deployment cannot enroll, start, spend or select a seat', async t => {
+for (const enrolled of [false, true]) test(engine + ' hosted claim, permit, spend, report and spares stay shut with enrollment ' + enrolled, async t => {
   const l = hosted(t, engine);
   const env = l.scoped('a');
+  const provider = engine === 'codex' ? 'openai' : 'anthropic';
+  enrollment.configureWorkspaceSubscriptionEnrollment(async id => id === (enrolled ? 'a' : 'b'));
+  t.after(() => enrollment.configureWorkspaceSubscriptionEnrollment(undefined));
+  assert.equal(await enrollment.workspaceSubscriptionEnabled(l.scoped('b'), provider), !enrolled);
+  assert.equal(await enrollment.workspaceSubscriptionEnabled(env, provider), enrolled);
   const owner = l.payer('a');
   const target = l.object(l.ref('a'));
   const { launchGrant, placeholder } = await import('../src/sandbox/native/engine-grant.ts');
-  const { createModelAccessInterceptor, modelAccessRequest } = await import('../src/config/model-access.ts');
-  assert.equal(enrollment.engineEnrolled(env, route(engine)), false);
-  assert.equal(enrollment.enginesConfigured(env), false);
-  assert.equal(installedEngines(env)[0], undefined);
-  assert.deepEqual(enrollment.companionEnrollment('installation', 'a')?.routes, []);
+  const { createModelAccessInterceptor, engineCatalogAttempt, modelAccessRequest } = await import('../src/config/model-access.ts');
+  assert.equal(enrollment.engineEnrolled(env, route(engine)), enrolled);
+  assert.equal(enrollment.enginesConfigured(env), enrolled);
+  assert.deepEqual(enrollment.companionEnrollment('installation', 'a')?.routes, enrolled ? [route(engine)] : []);
   await assert.rejects(async () => l.owner(owner).pop(owner, l.ref('a'), engine, Date.now() + 5000));
   await assert.rejects(async () => l.owner(owner).claim(l.ref('a'), Date.now() + 5000, 3, randomUUID()));
   const host = engineHost(env, turn.turnJobId);
@@ -175,13 +179,23 @@ test(engine + ' on a shared deployment cannot enroll, start, spend or select a s
     turn: { ...l.subject, installation: 'a', connection: sourceGeneration(source) } };
   assert.equal(host.authorizeSource!(source), false);
   assert.equal((await target.engineLink(injected)).ok, false);
+  assert.equal(launchGrant(injected, 'key', session.job.expiresAt), 'no_grant');
+  const permit = { op: 'exchange', installationId: 'a', deploymentId: 'a', expectedRevision: source.revision,
+    source, request: { job: session.job, command: { kind: 'permit', seq: 1 } } } as const;
+  assert.equal((await target.engineLink(permit)).ok, false);
+  const address = { installationId: 'a', placeholder: placeholder(l.subject), ...scopeOf(source) };
+  const read = t.mock.method(l.fixtures.get(l.ref('a'))!.storage, 'get');
+  assert.deepEqual(await target.engineEgress({ ...address, op: 'spend', model: l.subject.apiModel, seq: 1 }), { allow: false });
+  assert.deepEqual(await target.engineEgress({ ...address, op: 'report', report: {
+    seq: 1, state: 'final', responseId: 'fixture', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+  } }), { allow: false });
+  assert.equal(read.mock.callCount(), 0);
   assert.equal((await target.engineEgress({ op: 'check', installationId: 'a', placeholder: placeholder(l.subject) })).allow, false);
   assert.equal((await target.spare({ op: 'vacant', installationId: 'b' })).ok, false);
   assert.equal((await target.spare({ op: 'vacant', installationId: 'a' })).ok, true);
   assert.equal(l.fixtures.get(l.ref('a'))!.container.calls.started.length, 0);
-  if (engine !== 'codex') return;
   const intercept = createModelAccessInterceptor({
-    lookup: async () => ({ env, engineModel: 'codex/' + binding.model, agentId: turn.agentId, ownerMembershipId: 'member_owner' }),
+    lookup: async () => ({ env, engineModel: engine + '/' + l.subject.apiModel, agentId: turn.agentId, ownerMembershipId: 'member_owner' }),
     installationGrants: async () => assert.fail('workspace model'),
   });
   enrollment.configureInstallationAdmission(async () => 'admitted');
@@ -190,7 +204,8 @@ test(engine + ' on a shared deployment cannot enroll, start, spend or select a s
   const context = { instanceId: 'i', submissionId: 's', agentName: 'chickpea-slack-v2' };
   const operation = { type: 'agent', operationId: 'op', operationKind: 'prompt' } as const;
   await intercept(operation, context, async () => {
-    assert.throws(() => modelAccessRequest('codex', { provider: 'codex', id: binding.model } as never, undefined));
+    assert.deepEqual(engineCatalogAttempt(), { env, model: undefined });
+    assert.throws(() => modelAccessRequest(engine, { provider: engine, id: l.subject.apiModel } as never, undefined));
     await assert.rejects(intercept({ type: 'model', turnId: 't' }, context, next));
   });
   assert.equal(next.mock.callCount(), 0);

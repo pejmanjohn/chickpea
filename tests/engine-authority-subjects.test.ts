@@ -193,3 +193,43 @@ for (const engine of ['claude-code', 'codex'] as const) {
     });
   }
 }
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' enrollment cannot authorize a matching hosted plan, issue access or reseal it', async t => {
+    const { bindEngineEnv, configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } =
+      await import('../src/config/installation-admission.ts');
+    const { scopeInstallationEnv } = await import('../src/config/installation-scope.ts');
+    const { installedEngines, matchesConnection } = await import('../src/config/model-routing.ts');
+    const { engineAccess, EngineReplyRefused, liveEngineModel, engineRouteFor } = await import('../src/agents/engine-route.ts');
+    const { authorizeEngineSource, engineScope } = await import('../src/config/engine-source.ts');
+    const { issueSource } = await import('../src/config/engine-transport.ts');
+    const { readWorkspaceConnection } = await import('../src/config/workspace-connection-record.ts');
+    const f = await fixture(t, true, engine);
+    const { stores, db, plan, slack } = f;
+    const route = plan.modelRoute!;
+    const provider = engine === 'codex' ? 'openai' : 'anthropic';
+    const installationId = route.connection!.installationId;
+    assert.equal(checkEngineAuthority(stores, slack, f.env), 'allowed');
+    assert.ok(engineAccess(f.env, plan, slack.submissionId));
+    const env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, { installationId });
+    bindEngineEnv(db, env);
+    const view = stores.turnJobs.runnerView(slack.turnJobId);
+    const hosted = { ...plan, installation: { version: 1 as const, installationId } };
+    view.job!.runtimePlan = hosted;
+    t.mock.method(stores.turnJobs, 'runnerView', () => view);
+    configureWorkspaceSubscriptionEnrollment(async () => true);
+    t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+    assert.ok(await workspaceSubscriptionEnabled(env, provider));
+    assert.deepEqual(installedEngines(env), [{ engine }]);
+    const store = { db, env, identity: stores.identity, settings: stores.settings };
+    const current = readWorkspaceConnection(store, provider);
+    assert.ok(current.usable && matchesConnection(route, current));
+    assert.equal(engineRouteFor(env, plan.agentId, plan.model), undefined);
+    assert.deepEqual(liveEngineModel(env, hosted), { model: plan.model });
+    assert.throws(() => engineAccess(env, hosted, slack.submissionId), EngineReplyRefused);
+    assert.equal(checkEngineAuthority(stores, slack, env), 'route_changed');
+    assert.equal(engineScope(stores, env, engine), null);
+    assert.equal(await authorizeEngineSource(stores, env, slack), 'route_changed');
+    await assert.rejects(issueSource(store, current), /invalid_engine_binding/);
+  });
+}

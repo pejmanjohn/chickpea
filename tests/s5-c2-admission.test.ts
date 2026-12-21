@@ -33,6 +33,7 @@ import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
 import { runThreadRunnerAlarm } from '../src/slack/thread-runner-loop.ts';
 import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
+import { configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { routeFor } from '../src/config/model-routing.ts';
 import { ConfigStoreLogic } from '../src/config/store.ts';
@@ -325,6 +326,12 @@ function standardTurn(t: TestContext, payer: 'standalone' | 'workspace-key' | 'p
   assert.ok(route);
   f.job.assignment.modelRoute = route;
   f.env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, { installationId: 'tenant' });
+  const reader = t.mock.fn(async () => false);
+  configureWorkspaceSubscriptionEnrollment(reader);
+  t.after(() => {
+    configureWorkspaceSubscriptionEnrollment(undefined);
+    assert.equal(reader.mock.callCount(), 0);
+  });
   const get = t.mock.method(f.env.ENGINE, 'get');
   t.after(() => assert.equal(get.mock.callCount(), 0));
   return f;
@@ -859,4 +866,21 @@ test('the prepare path leaves demand-only modules unloaded', () => {
   for (const name of ['engine-host', 'practice-worker', 'daemon-protocol']) {
     assert.equal(graph.has('src/sandbox/native/' + name + '.ts'), false, name);
   }
+});
+
+test('enrolled hosted handoff skips queue reads and direct prediction refuses before addressing a companion', async t => {
+  const { engineTimingOrigin } = await import('../src/sandbox/native/engine-clock.ts');
+  const { preparePrediction } = await import('../src/sandbox/native/engine-prediction.ts');
+  const f = fixture(t);
+  const env = scopeInstallationEnv({ ...f.env, CHICKPEA_TENANCY: 'installation' }, { installationId: 'deployment' });
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
+  const get = t.mock.method(env.ENGINE, 'get');
+  await prepareAtHandoff(env, f.job, true, false, f.instanceId, { queuedBehind: () => assert.fail('queue read') });
+  assert.deepEqual(f.decisions, []);
+  await preparePrediction(env, f.job, model, { ...facts, instanceId: f.instanceId }, engineTimingOrigin());
+  assert.deepEqual(f.decisions, [decision('binding')]);
+  assert.equal(get.mock.callCount(), 0);
+  assert.deepEqual(f.calls, []);
 });
