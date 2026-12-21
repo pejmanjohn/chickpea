@@ -549,17 +549,25 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     covered: 'external engine namespace, scoped to the routed installation',
     sites: ['const stub = env.ENGINE.get(env.ENGINE.idFromName(id));'],
   },
+  'sandbox/native/engine-store.ts': {
+    covered: 'external engine namespace, compare the local object ID with its scoped name and the canonical installation owner',
+    sites: [
+      'if (id.name !== undefined && (!named || namespace.idFromName(id.name).toString() !== id.toString())) throw wrong();',
+      'if (owner && namespace.idFromName(engineOwnerId(installationId, installationId)).toString() !== id.toString()) throw wrong();',
+    ],
+  },
   'sandbox/native/engine-worker.ts': {
-    covered: 'external engine namespace, installation-qualified turn, owner and slot names under installation tenancy',
+    covered: 'external engine namespace, installation-qualified turn and owner, compare the link host to this object ID, standalone slots only',
     sites: [
       'const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;',
       'owner: name => env.ENGINE_OWNER.getByName(name),',
       'storage: ctx.storage, here, configured, eligible, engine: name => env.ENGINE.getByName(name),',
       'owner: name => env.ENGINE_OWNER.getByName(name),',
+      "if (!host || this.env.ENGINE.idFromName(host).toString() !== this.ctx.id.toString()) { if (call.op === 'render') pageRefused('route');",
     ],
   },
   'sandbox/native/engine-owner.ts': {
-    covered: 'external engine namespace, installation-qualified turn, owner and slot names under installation tenancy',
+    covered: 'external engine namespace, all spare and vacancy calls are standalone only',
     sites: [
       "const checks = targets.map(name => this.env.ENGINE.getByName(name).spare(vacant));",
       'const result = await this.env.ENGINE.getByName(slotName(ticket)).spare(action);',
