@@ -10,11 +10,11 @@ const positive = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 export const ENGINE_MAX_OUTPUT_TOKENS = 128_000;
 export const MAX_LINK_RESULT_LENGTH = 32_000;
 export const MAX_ENGINE_MESSAGES_BYTES = 10 * 1024 * 1024 + 256 * 1024;
-export const MAX_CODEX_TEXT_BYTES = 3 * 1024 * 1024;
+export const MAX_RESPONSES_TEXT_BYTES = 3 * 1024 * 1024;
 // Reserve 1 MiB for the CLI's prompt, catalog and messages, then 64 KiB
 // within the shared replay budget for the latest call's arguments and receipt.
 const framingBytes = 1024 * 1024;
-export const MAX_ENGINE_HISTORY_BYTES = Math.min(MAX_ENGINE_MESSAGES_BYTES, MAX_CODEX_TEXT_BYTES) - framingBytes;
+export const MAX_ENGINE_HISTORY_BYTES = Math.min(MAX_ENGINE_MESSAGES_BYTES, MAX_RESPONSES_TEXT_BYTES) - framingBytes;
 /** The schema's bound. A worker takes more than MAX_LINK_RESULT_LENGTH only when it is built to. */
 export const MAX_ENGINE_RESULT_LENGTH = MAX_ENGINE_HISTORY_BYTES - 64 * 1024;
 // Repeated polls carry a bounded snapshot. The terminal answer supplies any remainder.
@@ -50,19 +50,19 @@ export const linkRequest = v.strictObject({ job: identity, command: v.variant('k
 
 export const ENGINE_CALL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 export const ENGINE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
-// A read returns one original up to Slack's per-file limit. Claude Code
+// A read returns one original up to Slack's per-file limit. The Messages client
 // converts large pictures before sending them on the separate Messages path.
 export const MAX_ENGINE_RESULT_IMAGES = 1;
 export const MAX_ENGINE_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_ENGINE_LINK_BYTES = 16 * 1024 * 1024;
 export const MAX_IMAGE_BASE64 = 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3);
-// Codex can replay the entire original, including an 8 MiB JPEG.
-export const MAX_CODEX_RESPONSES_BYTES = MAX_CODEX_TEXT_BYTES + MAX_IMAGE_BASE64;
+// The Responses client can replay the entire original, including an 8 MiB JPEG.
+export const MAX_RESPONSES_BYTES = MAX_RESPONSES_TEXT_BYTES + MAX_IMAGE_BASE64;
 // The original Messages allowance plus four 1 MiB base64-encoded pictures,
 // independent of the size of a file handed to the CLI. The longest
 // compact wrapper (JPEG or WebP), including its preceding comma, is 80 bytes.
 const pictureBytes = 4 * (1_398_104 + 80);
-export const MAX_CLAUDE_PICTURE_HISTORY_BYTES = Math.min(
+export const MAX_MESSAGES_PICTURE_HISTORY_BYTES = Math.min(
   MAX_ENGINE_MESSAGES_BYTES - MAX_ENGINE_HISTORY_BYTES, 2 * 1024 * 1024 + pictureBytes,
 ) - framingBytes;
 // Keep the full text and catalog budget, with room for each encoded image and its JSON wrapper.

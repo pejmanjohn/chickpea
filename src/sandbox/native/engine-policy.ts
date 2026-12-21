@@ -1,4 +1,4 @@
-import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
+import type { Claim, EngineEgressCall, EngineEgressResult, EngineGrant, EngineReport } from './engine-contract.ts';
 import type { EngineTiming, TimingRefs } from './engine-timing.ts';
 
 export interface EngineOutboundDeps {
@@ -64,6 +64,12 @@ interface Identified {
 }
 
 export interface OutboundPolicy {
+  binding?(turn: Claim['request']['command']['turn']): Pick<EngineGrant, 'claude' | 'catalog'>;
+  payer?: {
+    member(env: object): boolean;
+    operator(env: Pick<OutboundEnv, 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED'>): boolean;
+    ready(env: object, selector: string): boolean;
+  };
   path(url: string): string | undefined;
   identify(request: Request): Identified | Outcome | undefined;
   consent?(env: OutboundEnv, standalone: boolean): Consent;

@@ -15,7 +15,7 @@ import { joinThinkingBudget, splitThinkingBudget } from './engine-link-budget.ts
 import { placeholder } from './engine-grant.ts';
 import { binding, FULL, QUIET, RETRY, retryDelay, slotName, ticket, type Forward, type PoolAction, type PoolEngine, type PoolOwner, type Ticket, type Vacancy } from './engine-pool.ts';
 import { MAX_ENGINE_IMAGE_BYTES, readProgress } from './practice-worker.ts';
-import { engineId, decodeEngine } from './engine-spec.ts';
+import { engineId, decodeEngine, engineSpec } from './engine-spec.ts';
 import { KEY, type EngineStorage } from './engine-store.ts';
 import { EngineTiming } from './engine-timing.ts';
 
@@ -173,7 +173,7 @@ export class SpareRouter {
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
       op: 'forward', pdfPage: true, history: true, followUp: true, media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare,
       ...splitThinkingBudget(call),
-      ...(bound.ticket.engine === 'codex' ? { codexMedia: true } : {}), ...(retry ? { retry: true } : {}),
+      ...(engineSpec(bound.ticket.engine)?.pictures === 'extended' ? { codexMedia: true } : {}), ...(retry ? { retry: true } : {}),
     });
     let result: EngineLinkResult;
     // Main can replay through a reconstructed relay without the hop's
@@ -252,7 +252,7 @@ export class SpareRouter {
       // An older relay passes claim replies through but rejects pictures on the way back.
       if (result.ok && !action.history) delete result.history;
       if (result.ok && !action.followUp) delete result.followUp;
-      if (result.ok && (action.media !== true || (slot.engine === 'codex' && action.codexMedia !== true))) delete result.media;
+      if (result.ok && (action.media !== true || (engineSpec(slot.engine)?.pictures === 'extended' && action.codexMedia !== true))) delete result.media;
       if (result.ok && result.pageBoot && (action.pdfPage !== true || !result.media)) {
         delete result.pageBoot;
         pageWithheld('relay');

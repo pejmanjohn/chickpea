@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { codexMethods, type CodexMethod } from './codex-methods.ts';
+import { codecFor, failurePhases, type Failure, type Method, type Reason } from './engine-telemetry.ts';
 import { clock, type engineTimingOrigin } from './engine-clock.ts';
 
 /** Private timing only. No free-form labels or attributes. */
@@ -9,28 +9,8 @@ const daemonPhases = [
   'first_stdout', 'first_answer', 'exit', 'close', 'prepared', 'claimed', 'bridge_attached', 'input_released',
   'boot_prepare', 'empty_bridge', 'catalog_refresh', 'catalog_status', 'catalog_fallback', 'app_initialize', 'thread_start', 'first_answer_delta',
   // Append only. The daemon sends phase indices and old readers ignore an unknown snapshot.
-  'codex_invalid_request', 'codex_params', 'codex_internal', 'codex_model', 'codex_auth', 'codex_limit',
-  'codex_connection', 'codex_context', 'codex_sandbox', 'codex_warning', 'codex_turn', 'codex_protocol',
+  ...failurePhases,
 ] as const;
-export type CodexFailure = Extract<typeof daemonPhases[number], `codex_${string}`>;
-// Append only, like daemonPhases. The method indices follow the pinned fixture.
-const codexReasons = [
-  'tool_output', 'usage', 'breakdown', 'count', 'cache_count', 'window', 'decision', 'moderation',
-  'presentation', 'display', 'catalog', 'sweep', 'running', 'erase', 'binary', 'spawn',
-  'process', 'write', 'shutdown', 'tool_call', 'proof', 'pending', 'timeout', 'rpc_id',
-  'rpc_error', 'result', 'version', 'thread_reply', 'sandbox', 'thread_id', 'started', 'start_reply',
-  'turn_id', 'permit_limit', 'permit', 'call_id', 'arguments', 'tool_lost', 'mixed', 'method',
-  'unknown', 'refused', 'envelope', 'params', 'info_thread', 'info_turn', 'error_event', 'warning',
-  'config', 'remote', 'announcement', 'thread', 'thread_turn', 'start_event', 'turn_start', 'done',
-  'completion', 'turn_error', 'answer', 'turn', 'metadata', 'batch', 'delta', 'delta_id',
-  'item', 'dynamic', 'answer_start', 'item_id', 'answer_done', 'item_type', 'unhandled', 'closed',
-  'child', 'stdin', 'stdout', 'eof', 'buffer', 'frame', 'model', 'restore_id',
-  'restore_duplicate', 'restore_file', 'run', 'catalog_update', 'retool', 'prepare', 'consumed', 'lost',
-  'claim', 'dispose', 'isolation', 'tool', 'thread_start', 'announced_id', 'json', 'receive',
-  'other',
-] as const;
-export type CodexReason = typeof codexReasons[number];
-const methods: (CodexMethod | 'other')[] = ['other', ...Object.keys(codexMethods) as CodexMethod[]];
 const FAILURE_TAG = 1000;
 const phases = [
   ...daemonPhases,
@@ -57,8 +37,8 @@ export interface EngineSpan {
   outcome: Outcome;
   count?: number;
   ageMs?: number;
-  reason?: 'fill_failed' | 'evicted' | 'proof_lost' | 'expired' | 'owner_drop' | 'prediction_lost' | 'gone' | CodexReason;
-  method?: CodexMethod | 'other';
+  reason?: 'fill_failed' | 'evicted' | 'proof_lost' | 'expired' | 'owner_drop' | 'prediction_lost' | 'gone' | Reason;
+  method?: Method;
   instance?: 'standard-1' | 'standard-2' | 'standard-4' | 'custom-4-2';
 }
 // An off-route request must not touch the grant. Join its refusal to the
@@ -116,15 +96,15 @@ export class EngineTiming {
     };
   }
 
-  codexFailure(phase: CodexFailure, reason: CodexReason, method?: CodexMethod | 'other') {
+  driverFailure(phase: Failure, reason: Reason, method?: Method) {
     const at = this.now();
     // Retain the failure even if a long sequence of tool calls filled the trace.
     if (this.spans.length === LIMIT) { this.spans.pop(); this.dropped++; }
     this.spans.push({ name: 'cli', phase, startMs: at, endMs: at, outcome: 'error', reason, ...(method && { method }) });
   }
 
-  get hasCodexFailure() {
-    return this.spans.some(span => span.phase.startsWith('codex_') && span.outcome === 'error');
+  get hasDriverFailure() {
+    return this.spans.some(span => codecFor(span.phase) && span.outcome === 'error');
   }
 
   sync<T>(name: EngineSpan['name'], phase: Phase, run: () => T, instance?: EngineSpan['instance']): T {
@@ -164,9 +144,10 @@ export class EngineTiming {
       const index = daemonPhases.findIndex(phase => phase === span.phase);
       // A tagged failure is always instantaneous and always an error. Use
       // its two redundant slots for the site and optional method indices.
-      if (span.phase.startsWith('codex_') && span.reason) {
-        return [FAILURE_TAG + index, span.startMs, codexReasons.indexOf(span.reason as CodexReason),
-          span.method ? methods.indexOf(span.method) + 1 : 0];
+      const codec = codecFor(span.phase);
+      if (codec && span.reason) {
+        return [FAILURE_TAG + index, span.startMs, codec.reasons.indexOf(span.reason as Reason),
+          span.method ? codec.methods.indexOf(span.method) + 1 : 0];
       }
       return [index, span.startMs, span.endMs, outcomes.indexOf(span.outcome)];
     })];
@@ -196,9 +177,10 @@ function daemonSpans(data: number[]) {
     const fourth = data[i + 3]!;
     if (index >= FAILURE_TAG) {
       const phase = daemonPhases[index - FAILURE_TAG];
-      const reason = codexReasons[third];
-      const method = methods[fourth - 1];
-      if (!phase?.startsWith('codex_') || !reason || (fourth && !method)) return;
+      const codec = codecFor(phase);
+      const reason = codec?.reasons[third];
+      const method = codec?.methods[fourth - 1];
+      if (!phase || !reason || (fourth && !method)) return;
       spans.push({ name: 'cli', phase, startMs, endMs: startMs, outcome: 'error', reason, ...(method && { method }) });
       continue;
     }
@@ -206,7 +188,7 @@ function daemonSpans(data: number[]) {
     const outcome = outcomes[fourth];
     if (!phase || !outcome || third < startMs) return;
     spans.push({ name: phase === 'listening' || phase === 'ca_trust' ? 'boot' : 'cli', phase, startMs, endMs: third, outcome,
-      ...(phase.startsWith('codex_') && outcome === 'error' ? { reason: 'other' as const } : {}) });
+      ...(codecFor(phase) && outcome === 'error' ? { reason: 'other' as const } : {}) });
   }
   return spans;
 }
@@ -218,13 +200,12 @@ export function emitDaemonTiming(refs: TimingRefs, data: number[]) {
 
 // Report a failed turn on the poll that observes it, even when the later
 // container teardown trace is unavailable. No CLI text crosses the boundary.
-export function emitCodexFailure({ turnRef, launchRef }: TimingRefs, data: number[], previous?: number[]) {
+export function emitDriverFailure({ turnRef, launchRef }: TimingRefs, data: number[], previous?: number[]) {
   const failure = (snapshot: number[]) => daemonSpans(snapshot)?.findLast(
-    span => span.phase.startsWith('codex_') && span.outcome === 'error');
+    span => codecFor(span.phase) && span.outcome === 'error');
   const latest = failure(data);
   if (!latest || previous && previous[0] === data[0] && failure(previous)?.startMs === latest.startMs) return;
-  const { phase: errorCode, reason, method } = latest;
-  try { console.warn({ event: 'chickpea.codex.failure', turnRef, launchRef, errorCode, reason, ...(method && { method }) }); }
+  try { codecFor(latest.phase)!.failure({ turnRef, launchRef }, latest); }
   catch { /* Timing never gates a turn. */ }
   return true;
 }

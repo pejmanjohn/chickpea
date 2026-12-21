@@ -23,8 +23,10 @@ import {
   type EngineLinkRequest, type WorkerExecution,
 } from './practice-worker.ts';
 
-const followUpHeader = engineIds.filter(id => engineSpec(id)?.followUpOrder !== undefined)
-  .sort((a, b) => engineSpec(a)!.followUpOrder! - engineSpec(b)!.followUpOrder!).join(' ');
+const followUpHeader = engineIds.flatMap(id => {
+  const order = engineSpec(id)?.followUpOrder;
+  return order === undefined ? [] : [{ id, order }];
+}).sort((a, b) => a.order - b.order).map(({ id }) => id).join(' ');
 
 export interface DaemonOptions {
   boot: string;
@@ -82,7 +84,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
   }
   const refuse = (error: DaemonError): DaemonOutput => ({
     status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: false, error,
-      ...(options.timing?.hasCodexFailure ? { timing: options.timing.snapshot() } : {}) },
+      ...(options.timing?.hasDriverFailure ? { timing: options.timing.snapshot() } : {}) },
   });
 
   async function receive(current: Session, request: EngineLinkRequest): Promise<Reply> {
@@ -147,7 +149,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
 
   async function prepare(message: Extract<DaemonRequest, { kind: 'prepare' | 'restore' }>): Promise<DaemonOutput> {
     const { engine, launch } = message;
-    if (engine !== decodeEngine(initial ?? {})) return refuse('invalid');
+    if (engine !== decodeEngine(initial)) return refuse('invalid');
     let entry: EngineEntry;
     try { entry = engineEntry(engine); } catch { return refuse('invalid'); }
     if (message.kind === 'restore' && (message.request.job.harness !== engine ||

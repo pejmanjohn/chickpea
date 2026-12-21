@@ -2,7 +2,7 @@ import { companionEnrollment } from '../../config/installation-admission.ts';
 import { rejectionId } from './engine-rejection.ts';
 import { EngineTiming, type TimingRefs } from './engine-timing.ts';
 import { decodeEngine } from './engine-spec.ts';
-import { policies } from './engine-policies.ts';
+import { companion } from './engine-policies.ts';
 import {
   denied, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
   type Arrival, type OutboundPolicy, type Outcome, type UsageReport,
@@ -13,7 +13,7 @@ export { decideEngineEgress, usageScanner, type EngineEgressDecision } from './e
 export { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 export type { EngineOutboundDeps } from './engine-policy.ts';
 
-type Policies = Readonly<Record<string, OutboundPolicy>>;
+type Policies = Readonly<Record<string, { policy: OutboundPolicy }>>;
 
 function owner(props: unknown, registry: Policies) {
   if (!isRecord(props) || Object.getPrototypeOf(props) !== Object.prototype) return;
@@ -23,7 +23,7 @@ function owner(props: unknown, registry: Policies) {
   const installationId: unknown = scoped ? Object.getOwnPropertyDescriptor(props, 'installationId')?.value : undefined;
   if (scoped && (!explicit || typeof installationId !== 'string' || !installationId)) return;
   if (Reflect.ownKeys(props).length !== (scoped ? 3 : explicit ? 2 : 1)) return;
-  const engine: unknown = explicit ? Object.getOwnPropertyDescriptor(props, 'engine')?.value : decodeEngine({});
+  const engine: unknown = explicit ? Object.getOwnPropertyDescriptor(props, 'engine')?.value : decodeEngine();
   if (typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && typeof engine === 'string' && Object.hasOwn(registry, engine)) return {
     containerId: id, engine, ...(typeof installationId === 'string' ? { installationId } : {}),
   };
@@ -47,7 +47,7 @@ async function answer(
   const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
   if (enrollment && !enrollment.routes.some(route => route.engine === engine)) return denied('denied_request');
   const scope = installationId ? { installationId } : {};
-  const policy = registry[engine]!;
+  const { policy } = registry[engine]!;
   const consent = policy.consent?.(env, !enrollment) ?? {};
   const decision = policy.identify(request);
   if (!decision) return denied('denied_request');
@@ -172,10 +172,10 @@ async function answer(
 
 const LOGGED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 
-export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = policies) {
+export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = companion) {
   // Keep recognized path labels even on a request with invalid owner props.
   const loggedPath = (url: string) => {
-    for (const policy of Object.values(registry)) {
+    for (const { policy } of Object.values(registry)) {
       const label = policy.path(url);
       if (label) return label;
     }
@@ -195,7 +195,7 @@ export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = po
     if (outcome.decision !== 'forwarded' || !outcome.response.body) timing.end();
     if (target && (outcome.decision === 'denied_request' || outcome.decision === 'denied_grant' || outcome.decision === 'failed')) {
       try {
-        registry[target.engine]!.failure?.(outcome.reason ?? outcome.decision, loggedPath(request.url), target.containerId, timing.refs);
+        registry[target.engine]!.policy.failure?.(outcome.reason ?? outcome.decision, loggedPath(request.url), target.containerId, timing.refs);
       } catch { /* Timing never gates a turn. */ }
     }
     // Only policy-filtered fields belong here. Never log headers or body text.

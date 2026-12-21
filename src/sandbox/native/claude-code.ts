@@ -242,7 +242,10 @@ function processFor(launch: DriverLaunch) {
 
   async function verify() {
     const pid = live().pid!;
-    await timing.measure('cli', 'privilege_check', () => whileRunning(launch.verify ? launch.verify(pid) : verifyCli(pid, undefined, undefined, CLAUDE_BINARY)));
+    await timing.measure('cli', 'privilege_check', () => {
+      const verifyProcess = launch.verify ?? ((id: number) => verifyCli(id, undefined, undefined, CLAUDE_BINARY));
+      return whileRunning(verifyProcess(pid));
+    });
     live();
   }
 
@@ -376,7 +379,7 @@ function processFor(launch: DriverLaunch) {
       const model = modelName(turn.model);
       turn.signal.throwIfAborted();
       const message = async () => turn.history
-        ? (await import('./thread-history.ts')).claudeHistory(turn.history) + turn.message : turn.message;
+        ? (await import('./claude-history.ts')).claudeHistory(turn.history) + turn.message : turn.message;
       const system = turn.instructions + '\n\n' + TOOL_INSTRUCTION;
       if (restore?.length) {
         setup();

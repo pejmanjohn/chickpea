@@ -112,7 +112,7 @@ function executable(path: string) {
 }
 
 export async function verifyCli(
-  pid: number, identity = executable, read = (path: string) => readFileSync(path, 'utf8'), binary: string = specs[decodeEngine({})].binary,
+  pid: number, identity = executable, read = (path: string) => readFileSync(path, 'utf8'), binary: string = specs[decodeEngine()].binary,
 ) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Missing CLI process.');
   const proc = '/proc/' + pid;

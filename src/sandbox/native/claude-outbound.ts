@@ -364,6 +364,12 @@ function countedAs(headers: Headers): Counted | undefined {
 const refused = (reason: Refusal): Outcome => ({ response: new Response('Origin is disallowed', { status: 520 }), decision: 'denied_content', reason });
 
 export const messagesPolicy: OutboundPolicy = {
+  binding({ effort, maxOutputTokens, maxThinkingTokens }) {
+    return effort ? { claude: {
+      effort, maxOutputTokens: maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS,
+      ...(maxThinkingTokens !== undefined ? { maxThinkingTokens } : {}),
+    } } : {};
+  },
   path(url) {
     const { pathname } = new URL(url);
     return pathname === '/v1/messages' || pathname === '/api/claude_code/policy_limits' ? pathname : undefined;

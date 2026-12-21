@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { setImmediate, setTimeout as wait } from 'node:timers/promises';
 
 import { CODEX_BINARY, codexDriver, type CodexTurn } from '../src/sandbox/native/codex-driver.ts';
-import { EngineTiming, emitCodexFailure, emitDaemonTiming } from '../src/sandbox/native/engine-timing.ts';
+import { EngineTiming, emitDriverFailure, emitDaemonTiming } from '../src/sandbox/native/engine-timing.ts';
 import { DROP, SETPRIV } from '../src/sandbox/native/engine-bootstrap.ts';
 import type { DriverLaunch } from '../src/sandbox/native/engine-driver.ts';
 import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
@@ -162,7 +162,7 @@ for (const failure of ['stop', 'permit', 'tool_call', 'permit_limit']) {
     assert.deepEqual(f.frames().filter(m => m.result).map(m => m.id), drained ? [3, 2, 1] : [3]);
     assert.equal(permits, drained ? 4 : failure === 'tool_call' ? 2 : 3);
     const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: '11111111-1111-4111-b111-111111111111' };
-    emitCodexFailure(refs, timing.snapshot());
+    emitDriverFailure(refs, timing.snapshot());
     assert.deepEqual(warn.mock.calls.map(c => c.arguments[0]), failure === 'stop' ? [] : [
       { event: 'chickpea.codex.failure', ...refs, errorCode: 'codex_protocol', reason: failure },
     ]);
@@ -391,7 +391,7 @@ for (const [mode, reason, site, method] of [
   const info = t.mock.method(console, 'info', () => {});
   const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: '11111111-1111-4111-b111-111111111111' };
   emitDaemonTiming(refs, timing.snapshot());
-  emitCodexFailure(refs, timing.snapshot());
+  emitDriverFailure(refs, timing.snapshot());
   const detail = { reason: site, ...(method ? { method } : {}) };
   assert.deepEqual(warn.mock.calls.at(-1)!.arguments, [{ event: 'chickpea.codex.failure', ...refs, errorCode: reason, ...detail }]);
   const span = info.mock.calls[0]!.arguments[0].spans.find((s: { phase: string }) => s.phase === reason);

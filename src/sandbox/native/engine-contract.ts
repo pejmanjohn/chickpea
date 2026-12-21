@@ -14,19 +14,19 @@ const job = linkRequest.entries.job;
 
 const turnRef = v.strictObject({
   turnJobId: text, instanceId: text, flueSubmissionId: text, agentId: text, ownerMembershipId: text,
-  /** Legacy records without an engine belong to Claude Code. */
+  /** Legacy records without an engine use the original harness. */
   engine: v.exactOptional(engineId),
   apiModel: text,
 });
 
 const revision = v.pipe(v.string(), v.uuid());
-const claudeMember = v.strictObject({
+const bearerMember = v.strictObject({
   scope: v.strictObject({ installationId: text, membershipId: text, engine: v.literal('claude-code') }),
   contextId: revision, revision, authorizedAt: count, expectedRevision: v.exactOptional(revision),
   envelope: v.strictObject({ version: v.literal(1), algorithm: v.literal('AES-GCM-256'), keyId: text, nonce: text, ciphertext: text }),
 });
 const coordinate = v.pipe(text, v.maxLength(256));
-const codexMember = v.strictObject({
+const expiringMember = v.strictObject({
   scope: v.strictObject({ installationId: coordinate, membershipId: coordinate, engine: v.literal('codex') }),
   contextId: revision, revision, authorizedAt: count, expiresAt: count, expectedRevision: v.exactOptional(revision),
   envelope: v.strictObject({
@@ -35,7 +35,7 @@ const codexMember = v.strictObject({
     nonce: v.pipe(text, v.regex(/^[\w-]{16}$/)), ciphertext: v.pipe(text, v.regex(/^[\w-]{24,16384}$/)),
   }),
 });
-const member = v.union([claudeMember, codexMember]);
+const member = v.union([bearerMember, expiringMember]);
 export type EngineMember = v.InferOutput<typeof member>;
 
 const report = v.strictObject({
@@ -100,14 +100,14 @@ export const engineLinkCall = v.variant('op', [
 
 const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const epoch = v.pipe(v.string(), v.uuid());
-const codexConsent = {
+const payerConsent = {
   acceptsCodexOperator: v.exactOptional(v.literal(true)),
   acceptsCodexMember: v.exactOptional(v.literal(true)),
 };
 export const engineEgressCall = v.variant('op', [
-  v.strictObject({ ...installation, op: v.literal('check'), ...codexConsent, placeholder: enginePlaceholder }),
-  v.strictObject({ ...installation, op: v.literal('spend'), ...codexConsent, acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
-  v.strictObject({ ...installation, op: v.literal('models'), ...codexConsent, placeholder: enginePlaceholder, seq: count }),
+  v.strictObject({ ...installation, op: v.literal('check'), ...payerConsent, placeholder: enginePlaceholder }),
+  v.strictObject({ ...installation, op: v.literal('spend'), ...payerConsent, acceptsMember: v.exactOptional(v.literal(true)), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
+  v.strictObject({ ...installation, op: v.literal('models'), ...payerConsent, placeholder: enginePlaceholder, seq: count }),
   v.strictObject({ op: v.literal('listRejected'), placeholder: enginePlaceholder, deploymentId: coordinate,
     acceptsCodexMember: v.literal(true), epoch, seq: count, seal: hex, ...hosted }),
   v.strictObject({ ...installation, op: v.literal('report'), placeholder: enginePlaceholder, report }),
@@ -115,7 +115,7 @@ export const engineEgressCall = v.variant('op', [
 
 const grant = v.strictObject({
   ...installation,
-  // Pre-switch grants remain readable for cleanup but cannot authorize Codex.
+  // Pre-switch grants remain readable for cleanup but cannot authorize an explicit payer.
   codexOperator: v.exactOptional(v.literal(true)),
   modelsRead: v.exactOptional(v.union([v.literal(true), v.strictObject({ epoch, seq: count, seal: hex })])),
   listRejected: v.exactOptional(hex),

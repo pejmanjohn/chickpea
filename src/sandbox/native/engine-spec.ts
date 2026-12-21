@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import type { codecs } from './engine-telemetry.ts';
 
 // Data only. This table is also used during synchronous admission and by the
 // image verifier. Executable projections are isolated by runtime.
@@ -25,7 +26,7 @@ export interface EngineSpec {
   hosted: boolean;
   explicitPayer: boolean;
   modelList: boolean;
-  failureTelemetry: boolean;
+  failureTelemetry: keyof typeof codecs | undefined;
 }
 
 export const specs = {
@@ -34,7 +35,7 @@ export const specs = {
     provider: 'anthropic/', reserved: /^cp_/, api: 'anthropic-messages',
     binary: CLAUDE_BINARY, version: CLAUDE_VERSION,
     placeholder: 'claude-oauth', prefix: 'sk-ant-oat01-cpe-', fixedTools: false,
-    pictures: 'standard', followUpOrder: 2, hosted: true, explicitPayer: false, modelList: false, failureTelemetry: false,
+    pictures: 'standard', followUpOrder: 2, hosted: true, explicitPayer: false, modelList: false, failureTelemetry: undefined,
   },
   // Picker-visible slugs in Codex 0.179.0. The installation catalog still
   // decides which subscription models may run. Keep 5.5 for frozen plans.
@@ -45,9 +46,18 @@ export const specs = {
     reserved: /^(mcp__|cp_|message_user$|exec_command$|shell_command$)/,
     binary: CODEX_BINARY, version: CODEX_VERSION,
     placeholder: 'codex-chatgpt', prefix: 'cpe-codex-', fixedTools: true,
-    pictures: 'extended', followUpOrder: 1, hosted: false, explicitPayer: true, modelList: true, failureTelemetry: true,
+    pictures: 'extended', followUpOrder: 1, hosted: false, explicitPayer: true, modelList: true, failureTelemetry: 'appServer',
   },
 } as const satisfies Record<string, EngineSpec>;
+
+// Each runtime links only its own implementations. Require a complete table
+// at compile time without making the daemon import Worker credentials.
+export function registerHarnesses<Id extends string, Entries extends Record<Id, object>>(
+  table: Record<Id, EngineSpec>, implementations: Entries,
+): { [K in Id]: EngineSpec & Entries[K] } {
+  const ids = Object.keys(table) as Id[];
+  return Object.fromEntries(ids.map(id => [id, { ...table[id], ...implementations[id] }])) as { [K in Id]: EngineSpec & Entries[K] };
+}
 
 export type EngineId = keyof typeof specs;
 export const engineIds = Object.keys(specs) as EngineId[];
@@ -58,13 +68,13 @@ export function engineSpec(id: unknown): EngineSpec | undefined {
 }
 
 /** Only for decoding old records or messages that carry no engine. */
-export function decodeEngine(record: { engine?: EngineId }): EngineId {
-  return record.engine ?? 'claude-code';
+export function decodeEngine(record?: { engine?: EngineId }): EngineId {
+  return record?.engine ?? 'claude-code';
 }
 
 /** Preserve the omission in records read by older peers. */
 export function encodeEngine(engine: EngineId) {
-  return engine === decodeEngine({}) ? {} : { engine };
+  return engine === decodeEngine() ? {} : { engine };
 }
 
 export function validPlaceholder(engine: EngineId, value: string) {

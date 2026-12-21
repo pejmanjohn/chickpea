@@ -12,7 +12,7 @@ import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnve
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { MAX_PREVIOUS_ANSWER_LENGTH, MAX_RESTORED_CALLS, type RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 import {
-  MAX_CLAUDE_PICTURE_HISTORY_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_ENGINE_RESULT_LENGTH, MAX_IMAGE_BASE64,
+  MAX_MESSAGES_PICTURE_HISTORY_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_ENGINE_RESULT_LENGTH, MAX_IMAGE_BASE64,
   MAX_LINK_RESULT_LENGTH, readProgress, type EngineImage, type EngineLinkRequest, type LinkRequest,
 } from '../sandbox/native/practice-worker.ts';
 import type { UploadIntake, UploadProjection } from '../slack/engine-uploads.ts';
@@ -510,7 +510,7 @@ export class SlackHarnessTurn {
     const pictures = this.pictureReplayBytes + replayBytes(picture, harness);
     const callBytes = Buffer.byteLength(JSON.stringify({ ...pending, output: JSON.stringify(receipt) }));
     if (harness === 'codex' ? pictures > MAX_IMAGE_BASE64
-      : pictures + session.completedBytes + callBytes > MAX_CLAUDE_PICTURE_HISTORY_BYTES) return 'full';
+      : pictures + session.completedBytes + callBytes > MAX_MESSAGES_PICTURE_HISTORY_BYTES) return 'full';
     pending.picture = picture;
     return 'attached';
   }

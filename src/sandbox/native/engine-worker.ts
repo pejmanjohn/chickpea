@@ -1,10 +1,10 @@
-import { codexMemberConfigured, codexMemberRing, codexOperatorConfigured } from './codex-member.ts';
+import { memberReadiness, companion } from './engine-policies.ts';
 import { companionEnrollment } from '../../config/installation-admission.ts';
 import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
 import { companionRoutes, decodeEngine } from './engine-spec.ts';
-import { codexPayment, joinThinkingBudget } from './engine-link-budget.ts';
+import { requiresPayer, joinThinkingBudget } from './engine-link-budget.ts';
 import { SpareRouter } from './engine-spare.ts';
 import type { Forward, PoolAction, PoolEngine, PoolOwner, Vacancy } from './engine-pool.ts';
 import type { EngineId } from './engine-driver.ts';
@@ -37,6 +37,12 @@ interface CompanionEnv {
   NATIVE_ENGINE_CLAUDE_TOKEN?: string;
 }
 
+function payerConfigured(call: EngineLinkCall, env: CompanionEnv, member: boolean) {
+  if (call.op !== 'claim' && call.op !== 'exchange') return false;
+  const payer = companion[call.request.job.harness as EngineId]?.policy.payer;
+  return !!payer && (member ? payer.member(env) : payer.operator(env));
+}
+
 interface EngineContext extends DurableObjectState {
   waitUntil(promise: Promise<unknown>): void;
   container: EngineContainer;
@@ -60,7 +66,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const routes = (engine: EngineId) => {
       const enrollment = companionEnrollment(env.CHICKPEA_TENANCY, installationId);
       if (enrollment) return enrollment.routes;
-      return engine !== 'codex' || codexOperatorConfigured(env) || codexMemberConfigured(env) ? standalone : [];
+      const payer = companion[engine].policy.payer;
+      return !payer || payer.operator(env) || payer.member(env) ? standalone : [];
     };
     const configured = ({ engine, owner }: { engine: EngineId; owner: string }) => {
       return routes(engine).some(r => r.engine === engine && engineOwnerId(r.ownerMembershipId, installationId) === owner);
@@ -95,8 +102,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   async codexMemberReady(owner: string, selector: string) {
     const env = this.env;
     if (this.#installationId || env.CHICKPEA_TENANCY !== 'standalone' || engineUntil(env.CHICKPEA_ENGINE_UNTIL) <= Date.now() ||
-        !companionRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex' && route.ownerMembershipId === owner)) return false;
-    try { return codexMemberRing(env).currentKeyId === selector; }
+        !companionRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => companion[route.engine].policy.payer === memberReadiness.codexMemberReady && route.ownerMembershipId === owner)) return false;
+    try { return memberReadiness.codexMemberReady.ready(env, selector); }
     catch { return false; }
   }
 
@@ -105,11 +112,11 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     try { call = joinThinkingBudget(input, maxThinkingTokens, member, deploymentId); }
     catch {
       if (input?.op === 'render') pageRefused('invalid');
-      if (input?.op === 'claim' && !input.occurrenceReport && codexPayment(input)) pageWithheld('relay');
+      if (input?.op === 'claim' && !input.occurrenceReport && requiresPayer(input)) pageWithheld('relay');
       return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
     }
-    if (codexPayment(call) && (this.#installationId || this.env.CHICKPEA_TENANCY !== 'standalone' ||
-        !(member ? codexMemberConfigured(this.env) : codexOperatorConfigured(this.env)))) {
+    if (requiresPayer(call) && (this.#installationId || this.env.CHICKPEA_TENANCY !== 'standalone' ||
+        !payerConfigured(call, this.env, !!member))) {
       if (call.op === 'claim' && !call.occurrenceReport) pageWithheld('relay');
       return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
     }
@@ -120,8 +127,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     });
   }
   async spare(action: PoolAction | Forward | Vacancy) {
-    if (action.op === 'forward' && codexPayment(action.call) &&
-        !(action.member ? codexMemberConfigured(this.env) : codexOperatorConfigured(this.env))) {
+    if (action.op === 'forward' && requiresPayer(action.call) &&
+        !payerConfigured(action.call, this.env, !!action.member)) {
       return { ok: false, reason: 'no_grant' } as const;
     }
     return this.#router?.spare(action) ?? { ok: false, reason: 'unavailable' } as const;

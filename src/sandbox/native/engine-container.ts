@@ -1,20 +1,21 @@
 import { listSeal } from './engine-rejection.ts';
-import { codexPayment } from './engine-link-budget.ts';
+import { requiresPayer } from './engine-link-budget.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { engineTimingOrigin } from './engine-clock.ts';
-import { containerRef, EngineTiming, emitCodexFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
+import { containerRef, EngineTiming, emitDriverFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedBytes, readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
-  type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
+  type EngineJob, type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
   type Claim, type Prepare, type Spare, type EngineGrant, MAX_TURN_MODEL_REQUESTS,
 } from './engine-contract.ts';
-import { decodeEngine, validPlaceholder } from './engine-spec.ts';
+import { telemetry, type Telemetry } from './engine-telemetry.ts';
+import { decodeEngine, engineSpec, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import type { PageResult } from './pdf-page.ts';
 import { placeholder, authorizeEgress, matchesMemberSource, refreshMember, hasModelPermit, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
@@ -198,18 +199,21 @@ class CompanionTiming extends EngineTiming {
     this.refs = { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: this.occurrence ? randomUUID() : first };
   }
 
-  codexLaunch(id: string, containerId?: string) {
+  launch(job: EngineJob, containerId?: string) {
+    const hook = telemetry(job.harness);
+    if (!hook) return;
+    const id = job.submissionId;
     // A check spanning a replacement must not inherit the next launch's refs.
     this.refs = { turnRef: this.refs.turnRef, launchRef: this.occurrence ? randomUUID() : id };
     this.reported = false;
     if (containerId) {
-      try { console.info({ event: 'chickpea.codex.launch', ...this.refs, containerRef: containerRef(containerId) }); }
+      try { hook.launch(this.refs, containerRef(containerId)); }
       catch { /* Timing never gates a turn. */ }
     }
   }
 
-  observeDaemon(data: number[], codex: boolean) {
-    if (codex && emitCodexFailure(this.refs, data, this.daemon)) {
+  observeDaemon(data: number[], hook: Telemetry | undefined) {
+    if (hook && emitDriverFailure(this.refs, data, this.daemon)) {
       // Destruction may be deferred past eviction or retried by an alarm.
       emitDaemonTiming(this.refs, data);
       this.reported = true;
@@ -217,11 +221,12 @@ class CompanionTiming extends EngineTiming {
     this.daemon = data;
   }
 
-  unavailable() {
-    if (this.reported) return;
+  unavailable(engine: string) {
+    const hook = telemetry(engine);
+    if (!hook || this.reported) return;
     this.reported = true;
     try {
-      console.warn({ event: 'chickpea.codex.failure', ...this.refs, errorCode: 'codex_connection', reason: 'daemon_unavailable' });
+      hook.unavailable(this.refs);
     } catch { /* Timing never gates a turn. */ }
   }
 
@@ -270,7 +275,7 @@ export class EngineState {
   private pageRead: { epoch: string; seq: number; page: number; submissionId: string } | undefined;
   private readSeen: string | undefined;
   private historyBoot: string | undefined;
-  private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number; codexImages?: boolean; followUp?: string } | undefined;
+  private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number; extendedImages?: boolean; followUp?: string } | undefined;
   private joined?: { epoch: string; boot: string; nonce: string };
   private pending?: { epoch: string; boot: string; message: Delivery; prediction?: Claim };
   private poll?: AbortController;
@@ -406,7 +411,7 @@ export class EngineState {
         const member = call.member;
         if (member.authorizedAt > now() + 1_000 || member.scope.engine !== call.request.job.harness ||
             member.scope.membershipId !== call.request.job.fundingId) return refuse('no_grant');
-        if ('expiresAt' in member && (!codexPayment(call) || member.scope.installationId !== call.deploymentId ||
+        if ('expiresAt' in member && (!requiresPayer(call) || member.scope.installationId !== call.deploymentId ||
             member.expiresAt <= now() || member.authorizedAt + 15_000 <= now())) return refuse('no_grant');
       }
       const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
@@ -498,13 +503,15 @@ export class EngineState {
         opening = undefined;
         return this.command(call, at, joined, timing, slot.phase === 'parked' ? slot.epoch : undefined);
       });
-      if (result.ok && !call.member && codexPayment(call)) result.codexOperator = true;
+      if (result.ok && !call.member && requiresPayer(call)) result.codexOperator = true;
       if (result.ok && call.member) result.member = true;
       if (call.op !== 'claim' || !result.ok) return result;
       if (call.occurrenceReport) result.occurrenceReport = 1;
       const pageBoot = this.pageBoot;
-      // Earlier v5 daemons advertise only Claude's picture limit.
-      if (decodeEngine(call.turn) === 'codex' && !this.instance?.codexImages) {
+      // Earlier v5 daemons advertise only the original picture limit.
+      const pictures = engineSpec(decodeEngine(call.turn))?.pictures;
+      if (!pictures) return result;
+      if (pictures === 'extended' && !this.instance?.extendedImages) {
         if (!call.occurrenceReport) pageWithheld(pageBoot ? 'codex_images' : 'daemon');
         return result;
       }
@@ -539,7 +546,7 @@ export class EngineState {
         if (call.op === 'check' && startup && this.instance?.epoch === slot.epoch && container.running && this.valid(slot) &&
             constantTimeTextEqual('turn' in slot ? slot.placeholder : slot.grant.placeholder, call.placeholder)) return local;
         if (slot.phase !== 'active' || !container.running || !this.valid(slot)) return deny;
-        // Codex refreshes the catalog during tools. Even after eviction the
+        // A client may refresh the catalog during tools. Even after eviction the
         // durable grant can identify a local read, never authorize a forward.
         if (call.op === 'check' && slot.grant.catalog &&
             (!hasModelPermit(slot.grant) || slot.grant.modelsRead && this.verified !== slot.epoch)) {
@@ -548,7 +555,7 @@ export class EngineState {
         if (call.op !== 'report' && this.verified !== slot.epoch) return deny;
         const result = authorizeEgress(slot.grant, call, this.deps.now(), slot.epoch);
         if (!result.allow) return result;
-        if (slot.grant.member?.scope.engine === 'codex' || slot.grant.turn.engine === 'codex' && slot.grant.source) {
+        if (engineSpec(slot.grant.member?.scope.engine)?.explicitPayer || engineSpec(slot.grant.turn.engine)?.explicitPayer && slot.grant.source) {
           return { ...result, deploymentId: slot.grant.deploymentId!, ownerMembershipId: slot.grant.turn.ownerMembershipId };
         }
         if (call.installationId) return { ...result, installationId: call.installationId, ownerMembershipId: slot.grant.turn.ownerMembershipId };
@@ -700,11 +707,12 @@ export class EngineState {
       if (info?.labels.epoch !== slot.epoch || info.image !== slot.image) return;
       const reply = await this.post(slot.key, { v: ENGINE_DAEMON_PROTOCOL, kind: 'probe', nonce: proof.nonce }, end);
       if (!reply) return 'unreachable' as const;
-      if (reply.boot === proof.boot && reply.timing && (slot.phase === 'blank' ? slot.engine : decodeEngine(slot.turn)) === 'codex') {
-        if (this.instance?.epoch === slot.epoch) this.instance.timing.observeDaemon(reply.timing, true);
+      const hook = telemetry(slot.phase === 'blank' ? slot.engine : decodeEngine(slot.turn));
+      if (reply.boot === proof.boot && reply.timing && hook) {
+        if (this.instance?.epoch === slot.epoch) this.instance.timing.observeDaemon(reply.timing, hook);
         else {
           const refs = { turnRef: opaqueTurnRef(slot.epoch)!, launchRef: slot.epoch };
-          emitCodexFailure(refs, reply.timing);
+          emitDriverFailure(refs, reply.timing);
           emitDaemonTiming(refs, reply.timing);
         }
       }
@@ -722,7 +730,7 @@ export class EngineState {
     const end = this.deps.now() + PROOF_MS;
     const reply = await timing.measure('link', message.kind === 'restore' ? 'daemon_restore' : 'daemon_prepare',
       () => this.observe(slot, boot, message, end, slot.phase === 'blank' ? slot.signal : undefined), result => !result?.ok);
-    if (reply?.boot === boot && reply.timing) timing.observeDaemon(reply.timing, 'engine' in message && message.engine === 'codex');
+    if (reply?.boot === boot && reply.timing) timing.observeDaemon(reply.timing, 'engine' in message ? telemetry(message.engine) : undefined);
     if (!reply?.ok || reply.boot !== boot) throw new Error('Unverified process.');
     const { nonce } = v.parse(verifiedProcess, reply.reply);
     timing.start('boot', 'parked_verified')();
@@ -775,7 +783,7 @@ export class EngineState {
       return this.prepared(proof.boot);
     } catch {
       parked('error');
-      if (call.engine === 'codex') timing.unavailable();
+      timing.unavailable(call.engine);
       // No input has been delivered. A joined demand may still use its
       // cold launch after confirmed destruction. Never undo a Stop fence.
       await store.change(record => {
@@ -877,7 +885,7 @@ export class EngineState {
           record.slot = binding;
         });
         slot = binding;
-        if (job.harness === 'codex') timing.codexLaunch(job.submissionId, this.deps.containerId);
+        timing.launch(job, this.deps.containerId);
       } else {
         if (!fresh || slot.phase !== 'binding') throw new Error('Lost boot.');
         grant = slot.grant;
@@ -889,8 +897,8 @@ export class EngineState {
       proof = await this.prove(slot, boot, preparation, timing);
     }
     if (!same(grant.job, job)) throw new Error('Lost claim.');
-    timing.received(grant.first.submissionId, at, job.harness === 'codex' ? job.submissionId : grant.first.submissionId);
-    if (job.harness === 'codex' && !call.replaces) timing.codexLaunch(job.submissionId, this.deps.containerId);
+    timing.received(grant.first.submissionId, at, telemetry(job.harness) ? job.submissionId : grant.first.submissionId);
+    if (!call.replaces) timing.launch(job, this.deps.containerId);
     // Serialize the potentially large projection during the owner RPC.
     // No daemon I/O until promotion, activation, sync and the final fence.
     const [, body] = await together(
@@ -1000,7 +1008,7 @@ export class EngineState {
     if (this.instance?.epoch !== epoch) {
       if (!('grant' in slot)) return refuse('lost');
       const timing = new CompanionTiming(slot.grant.turn, slot.grant.first.submissionId);
-      if (slot.grant.job.harness === 'codex') timing.codexLaunch(slot.grant.job.submissionId, this.deps.containerId);
+      timing.launch(slot.grant.job, this.deps.containerId);
       this.instance = { epoch, timing };
     }
     const { timing } = this.instance;
@@ -1038,7 +1046,7 @@ export class EngineState {
         if (slot.grant.cancelAt && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (slot.grant.attachBy && !slot.grant.consumer && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (call.release && (!ownsGrant(call.release, slot.grant) || slot.grant.session !== 'stopping')) return refuse('no_grant');
-        if (command.kind === 'permit' && job.harness === 'codex' && !matchesMemberSource(slot.grant, call.member)) return refuse('no_grant');
+        if (command.kind === 'permit' && engineSpec(job.harness)?.explicitPayer && !matchesMemberSource(slot.grant, call.member)) return refuse('no_grant');
         if (command.kind === 'permit' && command.seq === 1 && slot.grant.permittedSeq === 1 && slot.grant.session === 'open') {
           // Reconnection may replay the confirmation after a lost reply. It
           // can only read status, never change credit or send a second claim.
@@ -1068,7 +1076,7 @@ export class EngineState {
       let reply = await timing.measure('link', message.kind === 'claim' ? 'daemon_claim' : `daemon_${command.kind}`,
         () => this.observe(active, active.boot, message, Math.min(cleanupBy, now() + (cleanup ? DAEMON_CLEANUP_MS : 8_000)), poll?.signal),
         response => !response?.ok);
-      if (reply?.boot === active.boot && reply.timing) timing.observeDaemon(reply.timing, job.harness === 'codex');
+      if (reply?.boot === active.boot && reply.timing) timing.observeDaemon(reply.timing, telemetry(job.harness));
       if (poll?.signal.aborted) return refuse('no_grant');
       // Only this boot can attest that it rejected the exact first claim
       // before begin. A timeout remains ambiguous and goes to status below.
@@ -1094,11 +1102,11 @@ export class EngineState {
         // lost. Recover from its exact session without replaying input.
         reply = await this.post(active.key, { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0,
           request: { job, command: { kind: 'poll' } } }, Math.min(deadline(active), this.deps.until, now() + 8_000));
-        if (reply?.boot === active.boot && reply.timing) timing.observeDaemon(reply.timing, job.harness === 'codex');
+        if (reply?.boot === active.boot && reply.timing) timing.observeDaemon(reply.timing, telemetry(job.harness));
       }
       if (!reply?.ok || reply.boot !== active.boot) throw new Error('Lost session.');
       const progress = readProgress(job, reply.reply);
-      if (job.harness === 'codex' && progress.kind === 'stopped' && active.grant.session === 'open') timing.unavailable();
+      if (progress.kind === 'stopped' && active.grant.session === 'open') timing.unavailable(job.harness);
       if (progress.kind === 'read') {
         await store.change(({ slot }) => {
           if (slot.phase !== 'active' || slot.epoch !== epoch || !same(slot.grant.job, job)) throw new Error('Lost session.');
@@ -1175,7 +1183,7 @@ export class EngineState {
         ...(followUp ? { followUp: true } : {}), ...observations(current.grant) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
-      if (job.harness === 'codex' && command.kind !== 'stop' && command.kind !== 'erase') timing.unavailable();
+      if (command.kind !== 'stop' && command.kind !== 'erase') timing.unavailable(job.harness);
       // A lost cleanup reply is ambiguous. The synced cancellation alarm
       // can retry these idempotent commands without reopening spend.
       if (slot.phase === 'active' && slot.grant.cancelAt && container.running &&
@@ -1317,7 +1325,7 @@ export class EngineState {
       instance.maxImageBytes = MAX_ENGINE_IMAGE_BYTES;
     }
     if (instance && Number(response.headers.get(CODEX_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {
-      instance.codexImages = true;
+      instance.extendedImages = true;
     }
     return reply;
   }

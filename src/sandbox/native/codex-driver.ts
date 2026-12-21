@@ -8,7 +8,7 @@ import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
 import { CODEX_BINARY } from './engine-spec.ts';
 import { DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
-import type { CodexFailure, CodexReason } from './engine-timing.ts';
+import type { CodexFailure, CodexReason } from './codex-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, ToolFailure, type EngineReadResult } from './practice-worker.ts';
 
 export { CODEX_BINARY, codexMethods };
@@ -145,7 +145,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   function record(reason: CodexReason, code: CodexFailure = 'codex_protocol', method?: unknown) {
     if (recorded) return;
     recorded = true;
-    timing?.codexFailure(code, reason, method === undefined ? undefined : knownMethod(method) ? method : 'other');
+    timing?.driverFailure(code, reason, method === undefined ? undefined : knownMethod(method) ? method : 'other');
   }
   function fault(reason: CodexReason, message: string) {
     record(reason);
@@ -526,7 +526,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       await verify();
       if (input.history || items.length) {
         // Reserve the restored IDs first. Neither set can be reused by a live call.
-        const earlier = input.history ? (await import('./thread-history.ts')).codexHistory(input.history, calls) : [];
+        const earlier = input.history ? (await import('./codex-history.ts')).codexHistory(input.history, calls) : [];
         await request('thread/inject_items', { threadId, items: earlier.concat(items) });
         await verify();
       }

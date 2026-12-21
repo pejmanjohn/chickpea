@@ -1,8 +1,9 @@
+import { engineSpec } from './engine-spec.ts';
 import type { EngineLinkCall, EngineMember } from './engine-contract.ts';
 
-export function codexPayment(input: EngineLinkCall) {
+export function requiresPayer(input: EngineLinkCall) {
   return input?.installationId === undefined && (input?.op === 'claim' ||
-    input?.op === 'exchange' && input.request?.command?.kind === 'permit') && input.request?.job?.harness === 'codex';
+    input?.op === 'exchange' && input.request?.command?.kind === 'permit') && !!engineSpec(input.request?.job?.harness)?.explicitPayer;
 }
 
 // Older companions reject extra projection keys, but ignore a trailing RPC
@@ -18,7 +19,7 @@ export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCa
   // Unlike a budget, a payer cannot be ignored. An old peer must reject
   // the projection before a parked claim can spend its first permit.
   const call = member ? Object.assign(rest, { requiresMember: true }) :
-    codexPayment(input) ? Object.assign(rest, { requiresCodexOperator: true }) : input;
+    requiresPayer(input) ? Object.assign(rest, { requiresCodexOperator: true }) : input;
   const extra = member ? { member } : {};
   if (call.op !== 'claim') return { call, ...extra };
   const { command } = call.request;
@@ -31,7 +32,7 @@ export function splitThinkingBudget(input: EngineLinkCall): { call: EngineLinkCa
 export function joinThinkingBudget(input: EngineLinkCall, maxThinkingTokens?: number, member?: EngineMember, deploymentId?: string): EngineLinkCall {
   if (deploymentId !== undefined) input = { ...input, deploymentId };
   if (input && 'member' in input) throw new Error('Invalid engine link.');
-  if (codexPayment(input) && !member) {
+  if (requiresPayer(input) && !member) {
     if (!('requiresCodexOperator' in input) || input.requiresCodexOperator !== true || 'requiresMember' in input) throw new Error('Invalid engine link.');
     const { requiresCodexOperator: _, ...rest } = input;
     input = rest;
@@ -41,7 +42,7 @@ export function joinThinkingBudget(input: EngineLinkCall, maxThinkingTokens?: nu
     if (!input || 'requiresCodexOperator' in input || !('requiresMember' in input) || input.requiresMember !== true ||
         (input.op !== 'claim' && input.op !== 'exchange')) throw new Error('Invalid engine link.');
     if (member.scope.engine !== input.request?.job?.harness || member.scope.membershipId !== input.request?.job?.fundingId ||
-        member.scope.engine === 'codex' && (!codexPayment(input) || member.scope.installationId !== deploymentId)) {
+        engineSpec(member.scope.engine)?.explicitPayer && (!requiresPayer(input) || member.scope.installationId !== deploymentId)) {
       throw new Error('Invalid engine member.');
     }
     const { requiresMember: _, ...rest } = input;

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import * as v from 'valibot';
 
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { engineImage, MAX_CODEX_RESPONSES_BYTES, MAX_CODEX_TEXT_BYTES } from './practice-worker.ts';
+import { engineImage, MAX_RESPONSES_BYTES, MAX_RESPONSES_TEXT_BYTES } from './practice-worker.ts';
 import type { EngineReport } from './engine-contract.ts';
 
 const BASE = 'https://chatgpt.com/backend-api/';
@@ -274,7 +274,7 @@ async function readBody(request: Request) {
     const { value, done } = await reader.read();
     if (done) return { text: body + decoder.decode(), size };
     size += value.byteLength;
-    if (size > MAX_CODEX_RESPONSES_BYTES) {
+    if (size > MAX_RESPONSES_BYTES) {
       void reader.cancel().catch(() => {});
       return;
     }
@@ -325,9 +325,9 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
     if (raw === undefined) return { kind: 'deny', reason: 'body_size' };
     let parsed: unknown;
     try { parsed = JSON.parse(raw.text); }
-    catch { return { kind: 'deny', reason: raw.size > MAX_CODEX_TEXT_BYTES ? 'body_size' : 'body_syntax' }; }
+    catch { return { kind: 'deny', reason: raw.size > MAX_RESPONSES_TEXT_BYTES ? 'body_size' : 'body_syntax' }; }
     if (!bounded(parsed, 0, raw)) return { kind: 'deny', reason: 'body_syntax' };
-    if (raw.size > MAX_CODEX_TEXT_BYTES) return { kind: 'deny', reason: 'body_size' };
+    if (raw.size > MAX_RESPONSES_TEXT_BYTES) return { kind: 'deny', reason: 'body_size' };
     const lite = headers.get(LITE) === 'true';
     const checked = v.safeParse(lite ? liteShape : bodyShape, parsed, { abortEarly: true });
     if (!checked.success || checked.output.model !== model || checked.output.reasoning.effort !== effort) {

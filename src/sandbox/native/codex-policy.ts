@@ -1,5 +1,5 @@
 import { engineUntil } from './engine-config.ts';
-import { codexMemberRing, codexOperatorConfigured } from './codex-member.ts';
+import { codexMemberConfigured, codexMemberRing, codexOperatorConfigured } from './codex-member.ts';
 import { RejectedCodexExpiry, openCodexForOutboundOnly } from '../../config/engine-credential-outbound.ts';
 import { listSeal } from './engine-rejection.ts';
 import { containerRef, validRefs } from './engine-timing.ts';
@@ -9,7 +9,7 @@ import {
   type Arrival, type EngineOutboundDeps, type OutboundEnv, type OutboundPolicy, type Outcome, type ReadContext,
 } from './engine-policy.ts';
 import { codexAuth } from './codex-auth.ts';
-import { codexEndpoint, codexPathLabel, decideCodexEgress, codexUsageScanner, type CodexDecision } from './codex-outbound.ts';
+import { catalogDigest, codexEndpoint, codexPathLabel, decideCodexEgress, codexUsageScanner, type CodexDecision } from './codex-outbound.ts';
 
 type ModelList = Extract<CodexDecision, { kind: 'models' }>;
 
@@ -106,6 +106,12 @@ async function readModels(
 }
 
 export const responsesPolicy: OutboundPolicy = {
+  binding: ({ reads, effort }) => ({ catalog: { digest: catalogDigest(reads), effort: effort ?? 'medium' } }),
+  payer: {
+    member: codexMemberConfigured,
+    operator: codexOperatorConfigured,
+    ready: (env, selector) => codexMemberRing(env).currentKeyId === selector,
+  },
   path(url) {
     const label = codexPathLabel(url);
     return label === 'other' ? undefined : label;

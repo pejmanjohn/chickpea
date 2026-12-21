@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { codexHistory } from '../src/sandbox/native/thread-history.ts';
+import { codexHistory } from '../src/sandbox/native/codex-history.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { catalogDigest, codexUsageScanner, decideCodexEgress, type CodexUsage } from '../src/sandbox/native/codex-outbound.ts';
 

@@ -3,9 +3,11 @@ import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { pins } from '../sandbox/native/engine-routes.ts';
-import { claudeHistory, codexHistory, type HistoryItem, type ThreadHistory } from '../sandbox/native/thread-history.ts';
+import { claudeHistory } from '../sandbox/native/claude-history.ts';
+import { codexHistory } from '../sandbox/native/codex-history.ts';
+import type { HistoryItem, ThreadHistory } from '../sandbox/native/thread-history.ts';
 import {
-  MAX_ENGINE_MESSAGES_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_CODEX_TEXT_BYTES, MAX_CLAUDE_PICTURE_HISTORY_BYTES,
+  MAX_ENGINE_MESSAGES_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_RESPONSES_TEXT_BYTES, MAX_MESSAGES_PICTURE_HISTORY_BYTES,
   type LinkRequest,
 } from '../sandbox/native/practice-worker.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
@@ -136,8 +138,8 @@ export function engineRoom(job: HistoryRoute, turn: Start, restored?: Replay, hi
     (restored ? bytes(restored.fileCheck ?? {}) + restored.completed.length * 256 : 0);
   // Codex counts image bytes separately. Keep room for the rest of the
   // current job. Claude shares its allowance between pictures and results.
-  const wire = codex ? MAX_CODEX_TEXT_BYTES - Math.max(0, MAX_ENGINE_HISTORY_BYTES - replay)
-    : MAX_ENGINE_MESSAGES_BYTES - MAX_CLAUDE_PICTURE_HISTORY_BYTES;
+  const wire = codex ? MAX_RESPONSES_TEXT_BYTES - Math.max(0, MAX_ENGINE_HISTORY_BYTES - replay)
+    : MAX_ENGINE_MESSAGES_BYTES - MAX_MESSAGES_PICTURE_HISTORY_BYTES;
   const room = Math.min(wire, MAX_ENGINE_LINK_BYTES) - fixed;
   const tokens = Math.floor(window * (codex ? 0.9 : 1)) - output - Math.ceil(fixed / 3);
   return { room, tokens };

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { is } from 'valibot';
 
 import { connectEngine } from './engine-connection.ts';
-import { decodeEngine, specs } from './engine-spec.ts';
+import { decodeEngine, engineSpec, specs } from './engine-spec.ts';
 import { engineSandboxId, isOccurrenceRef, occurrenceRef, type OccurrenceId } from './engine-config.ts';
 import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
@@ -145,12 +145,12 @@ function createHost(
   let revision: string | undefined;
 
   function authorizeSource(member?: EngineMember, scope = member?.scope.installationId) {
-    if (member && (member.scope.installationId !== scope || installationId && member.scope.engine === 'codex')) return false;
+    if (member && (member.scope.installationId !== scope || installationId && engineSpec(member.scope.engine)?.hosted === false)) return false;
     if (installationId ? installationId !== scope : deploymentId && deploymentId !== scope) return false;
     if (source !== undefined && (source?.contextId !== member?.contextId ||
         source?.scope.engine !== member?.scope.engine || source?.scope.installationId !== member?.scope.installationId || source?.scope.membershipId !== member?.scope.membershipId)) return false;
     if (!installationId) deploymentId = scope;
-    // Rotation leaves an existing Codex launch on the access it claimed.
+    // Rotation leaves an existing launch on the access it claimed.
     // Only the fresh authority time changes. Reconnects failed the G check above.
     if (revision && source && member && 'expiresAt' in source && member.revision !== source.revision) {
       source = { ...source, authorizedAt: member.authorizedAt };
