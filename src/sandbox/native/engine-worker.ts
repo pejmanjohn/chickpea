@@ -119,7 +119,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
     }
     if (this.#installationId) {
-      const host = call.op === 'render' ? call.job?.hostId : call.op === 'release' ? call.first?.hostId : call.request?.job?.hostId;
+      const host = 'request' in call ? call.request?.job?.hostId :
+        call.op === 'render' ? call.job?.hostId : call.op === 'release' ? call.first?.hostId : undefined;
       if (!host || this.env.ENGINE.idFromName(host).toString() !== this.ctx.id.toString()) {
         if (call.op === 'render') pageRefused('route');
         return Promise.resolve({ ok: false, reason: 'no_grant' } as const);

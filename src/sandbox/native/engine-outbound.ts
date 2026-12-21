@@ -1,6 +1,7 @@
 import { envelopeDigest, validSource } from './engine-source-contract.ts';
 import { EngineTiming, type TimingRefs } from './engine-timing.ts';
-import { decodeEngine } from './engine-spec.ts';
+import { scopeInstallationEnv } from '../../config/installation-scope.ts';
+import { companionRoutes, decodeEngine, expiringSubscription } from './engine-spec.ts';
 import { companion } from './engine-policies.ts';
 import {
   denied, localReply, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
@@ -43,8 +44,12 @@ async function answer(
   const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
   if (!target || Date.now() >= until) return denied('denied_request');
   const { engine, containerId, installationId } = target;
-  if (env.CHICKPEA_TENANCY !== 'standalone' || installationId !== undefined) return denied('denied_request');
   const { policy, provider } = registry[engine]!;
+  if (env.CHICKPEA_TENANCY === 'installation') {
+    if (!installationId || provider === expiringSubscription + '/' ||
+        !companionRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === engine)) return denied('denied_request');
+  } else if (env.CHICKPEA_TENANCY !== 'standalone' || installationId !== undefined) return denied('denied_request');
+  const installation = installationId ? { installationId } : {};
   const decision = policy.identify(request);
   if (!decision) return denied('denied_request');
   if ('response' in decision) return decision;
@@ -54,18 +59,19 @@ async function answer(
   const stub = env.ENGINE.get(id);
   // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
-    () => stub.engineEgress({ op: 'check', placeholder }, decision.local), result => !result.allow);
+    () => stub.engineEgress({ op: 'check', placeholder, ...installation }, decision.local), result => !result.allow);
   if (arrival.allow && (decision.local || policy.traceCheck)) timing.refs = arrival.timing;
   if (!arrival.allow || arrival.installationId !== installationId || (!arrival.seq && !decision.local)) return denied('denied_grant');
   const { deploymentId, bindingDigest, seal } = arrival;
   const checked = await decision.validate(arrival, timing);
   if ('response' in checked) return checked;
-  if (!deploymentId || !bindingDigest || !seal || arrival.source || !arrival.seq) return denied('denied_grant');
-  const authority = { deploymentId, bindingDigest, seal };
+  if (!deploymentId || installationId && deploymentId !== installationId || !bindingDigest || !seal || arrival.source || !arrival.seq) return denied('denied_grant');
+  const authority = { deploymentId, bindingDigest, seal, ...installation };
   const scoped = (answer: Arrival) => answer.installationId === installationId && answer.deploymentId === deploymentId &&
     answer.bindingDigest === bindingDigest && answer.seal === authority.seal && answer.seq === arrival.seq;
-  const matches = (answer: Arrival) => validSource(answer.source) && answer.source.provider + '/' === provider &&
-    answer.source.installationId === deploymentId && answer.source.bindingDigest === bindingDigest &&
+  const matches = (answer: Arrival) => answer.source?.installationId === deploymentId &&
+    (!installationId || answer.source.expiresAt === null) && validSource(answer.source) &&
+    answer.source.provider + '/' === provider && answer.source.bindingDigest === bindingDigest &&
     envelopeDigest(answer.source) === authority.seal;
   // Only a pre-consumption refusal for this exact binding can replace the
   // seal. Never replay a lost RPC, change credit, or repeat a vendor request.
@@ -123,7 +129,13 @@ async function answer(
     state: 'unknown', responseId: '', refusal: { v: 1, kind, id: bindingDigest },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   });
-  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, source), response => !response.ok)
+  // The object installed these props and acknowledged them at both check
+  // and spend. Never select a decryption key from the returned source.
+  const transport = installationId ? scopeInstallationEnv({
+    ENGINE: env.ENGINE, CHICKPEA_TENANCY: env.CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL: env.CHICKPEA_ENGINE_UNTIL,
+    ...(env.CHICKPEA_ENGINE_TRANSPORT_KEY ? { CHICKPEA_ENGINE_TRANSPORT_KEY: env.CHICKPEA_ENGINE_TRANSPORT_KEY } : {}),
+  }, { installationId }) : env;
+  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(transport, deps, source), response => !response.ok)
     .catch(async error => { await interrupted(); throw error; });
   if (upstream.ok && !upstream.body) await interrupted();
   const headersAt = timing.now();

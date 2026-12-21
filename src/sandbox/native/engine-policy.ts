@@ -9,6 +9,7 @@ export interface EngineOutboundDeps {
 
 export interface OutboundEnv {
   CHICKPEA_ENGINE_TRANSPORT_KEY?: string;
+  CHICKPEA_NATIVE_ENGINES?: string;
   ENGINE: {
     idFromString(id: string): { toString(): string };
     get(id: { toString(): string }): { engineEgress(call: EngineEgressCall, local?: boolean): Promise<EngineEgressResult> };

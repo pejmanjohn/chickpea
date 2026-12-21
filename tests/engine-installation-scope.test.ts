@@ -181,7 +181,7 @@ for (const enrolled of [false, true]) test(engine + ' refuses a standalone seal 
     containerId: String(id(l.ref('a'))), engine, installationId: 'a',
   });
   assert.equal(response.status, 520);
-  assert.equal(get.mock.callCount(), 0);
+  assert.equal(get.mock.callCount(), engine === 'codex' ? 0 : 1);
   assert.deepEqual(l.sends, []);
   const source = await workspaceSource(provider, 'a', 'fixture', selected && {
     workspaceId: selected.workspaceId, generation: selected.generation!, revision: selected.accessRevision!,
@@ -651,4 +651,116 @@ test('hosted permit and spend cannot cross active objects in either direction', 
     assert.ok((await local.target.engineEgress(local.spend())).allow);
     assert.equal((await local.target.engineEgress(local.spend())).allow, false);
   }
+});
+
+test('hosted Claude intercept checks, spends once and returns the durable report on link after an ID wake', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const handler = a.f.container.calls.https[0] as unknown as { fetch(request: Request): Promise<Response> };
+  const restored = l.wake(a.ref);
+  await l.settle();
+  const calls = t.mock.method(restored, 'engineEgress');
+  const response = await handler.fetch(l.post(a.spend().placeholder));
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(calls.mock.calls.map(({ arguments: [call] }) => [call.op, call.installationId]),
+    ['check', 'spend', 'report', 'report'].map(op => [op, 'a']));
+  assert.deepEqual(l.sends, [true]);
+  assert.equal(a.f.container.calls.started.length, 1);
+  const replay = await restored.engineLink(a.permit);
+  assert.ok(replay.ok);
+  assert.equal(replay.spent, 1);
+  assert.deepEqual(replay.report, { state: 'final', seq: 1, responseId: 'msg',
+    usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } });
+  assert.equal((await handler.fetch(l.post(a.spend().placeholder))).status, 520);
+  assert.equal(l.sends.length, 1);
+});
+
+test('an ID wake between check and spend proves the same daemon boot and session', async t => {
+  for (const reboot of [false, true]) {
+    const l = hosted(t, 'claude-code');
+    const a = demand(l, 'a', await hostedSource('a'));
+    await a.start();
+    const spend = a.spend();
+    const check = { op: 'check' as const, installationId: 'a', placeholder: spend.placeholder };
+    assert.ok((await a.target.engineEgress(check)).allow);
+    if (reboot) a.f.container.rebootWithSameKey();
+    const restored = l.wake(a.ref);
+    await l.settle();
+    assert.equal((await restored.engineEgress(spend)).allow, !reboot);
+    assert.equal(a.f.grant()?.spent, reboot ? 0 : 1);
+    assert.equal(a.f.container.calls.started.length, 1);
+  }
+});
+
+test('outbound rejects foreign props at the object and independently requires an exact check acknowledgement', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const request = () => l.post(a.spend().placeholder);
+  const read = t.mock.method(a.f.storage, 'get');
+  assert.equal((await l.outbound(request(), l.env, { ...a.props, installationId: 'b' })).status, 520);
+  assert.equal(read.mock.callCount(), 0);
+  const get = t.mock.method(l.env.ENGINE, 'get');
+  const { installationId: _, ...unscoped } = a.props;
+  assert.equal((await l.outbound(request(), l.env, unscoped)).status, 520);
+  const until = l.env.CHICKPEA_ENGINE_UNTIL;
+  l.env.CHICKPEA_ENGINE_UNTIL = String(Date.now());
+  assert.equal((await l.outbound(request(), l.env, a.props)).status, 520);
+  l.env.CHICKPEA_ENGINE_UNTIL = until;
+  assert.equal(get.mock.callCount(), 0);
+  const egress = a.target.engineEgress.bind(a.target);
+  for (const patch of [{ installationId: 'b' }, { deploymentId: 'b' }]) {
+    const calls = t.mock.method(a.target, 'engineEgress', async (call: Parameters<typeof egress>[0]) => {
+      const answer = await egress(call);
+      return call.op === 'check' ? { ...answer, ...patch } : answer;
+    });
+    assert.equal((await l.outbound(request(), l.env, a.props)).status, 520);
+    assert.equal(calls.mock.callCount(), 1);
+    calls.mock.restore();
+  }
+  assert.equal(a.f.grant()?.spent, 0);
+  assert.equal(l.sends.length, 0);
+});
+
+test('outbound refuses a crossed spend acknowledgement before sending', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const egress = a.target.engineEgress.bind(a.target);
+  t.mock.method(a.target, 'engineEgress', async (call: Parameters<typeof egress>[0]) => {
+    const answer = await egress(call);
+    return call.op === 'spend' ? { ...answer, installationId: 'b' } : answer;
+  });
+  assert.equal((await l.outbound(l.post(a.spend().placeholder), l.env, a.props)).status, 520);
+  assert.equal(a.f.grant()?.spent, 1);
+  assert.equal(l.sends.length, 0);
+});
+
+test('hosted teardown keeps the alarm through a lost owner release without any vacancy RPC', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const owner = l.owner(l.payer('a'));
+  const storage = l.seats.get(l.payer('a'))!;
+  const get = t.mock.method(l.env.ENGINE, 'getByName');
+  const release = t.mock.method(owner, 'release', async () => { throw new Error('lost'); });
+  const job = a.claim.request.job;
+  const result = await a.target.engineLink({ op: 'release', installationId: 'a', turn: a.claim.turn,
+    first: job, opened: [job.submissionId] });
+  assert.ok(result.ok);
+  await l.settle();
+  assert.ok(release.mock.callCount());
+  release.mock.restore();
+  assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'closing');
+  const now = Math.max(storage.alarm!, a.f.storage.alarm!) + 1;
+  t.mock.method(Date, 'now', () => now);
+  await storage.fire(() => l.wakeOwner(l.payer('a')).alarm());
+  assert.equal(get.mock.callCount(), 0);
+  assert.equal((storage.value as Map<string, unknown>).size, 1);
+  await a.f.storage.fire(() => l.wake(a.ref).alarm());
+  await l.settle();
+  assert.equal(storage.value, undefined);
+  assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
 });

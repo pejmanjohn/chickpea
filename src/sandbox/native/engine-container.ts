@@ -555,11 +555,38 @@ export class EngineState {
 
   get timingRefs() { return this.instance?.timing.refs; }
 
+  private async reattach(slot: Extract<Slot, { phase: 'active' }>, timing: CompanionTiming) {
+    // The durable commit can precede delivery of claim. A matching
+    // daemon boot alone does not prove that it consumed this launch.
+    await this.boot(slot, undefined, timing);
+    const attached = await this.post(slot.key, {
+      v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0,
+      request: { job: slot.grant.job, command: { kind: 'attach' } },
+    }, Math.min(deadline(slot), this.deps.now() + 8_000));
+    if (!attached?.ok || attached.boot !== slot.boot || readProgress(slot.grant.job, attached.reply).kind !== 'attached') {
+      throw new Error('Lost claimed session.');
+    }
+    this.verified = slot.epoch;
+  }
+
   async egress(raw: EngineEgressCall): Promise<EngineEgressResult> {
     const { store, container } = this.deps;
     try {
       const call = v.parse(engineEgressCall, raw);
       if (call.installationId !== store.installationId) return deny;
+      // Hosted outbound can wake a fresh isolate before main reconnects.
+      // Prove the running session without replaying a launch or a permit.
+      if (store.installationId && !this.instance && (call.op === 'check' || call.op === 'spend')) {
+        await this.serial(async () => {
+          if (this.instance) return;
+          const slot = await store.read();
+          if (slot.phase !== 'active' || !container.running || !this.valid(slot) ||
+              slot.grant.session !== 'open' || !constantTimeTextEqual(slot.grant.placeholder, call.placeholder)) return;
+          const timing = new CompanionTiming(slot.grant.turn, slot.grant.first.submissionId);
+          await this.reattach(slot, timing);
+          this.instance = { epoch: slot.epoch, timing };
+        });
+      }
       const decide = (slot: Slot): EngineEgressResult => {
         if (!live(slot) || !validPlaceholder(decodeEngine('turn' in slot ? slot.turn : slot.grant.turn), call.placeholder)) return deny;
         const local = { allow: true, seq: 0, ...(call.installationId ? { installationId: call.installationId } : {}) } as const;
@@ -685,7 +712,7 @@ export class EngineState {
       await release().catch(release);
       return true;
     } catch {
-      // Expiry in the owner is the backstop, including eviction here.
+      // Standalone owners probe on expiry. Hosted teardown keeps its alarm.
       console.warn({ event: 'chickpea.native_engine.release_unconfirmed' });
       return false;
     }
@@ -1044,19 +1071,7 @@ export class EngineState {
     if (poll) this.poll = poll;
     try {
       let message: DaemonRequest | Delivery;
-      if (slot.phase === 'active' && this.verified !== epoch) {
-        // The durable commit can precede delivery of claim. A matching
-        // daemon boot alone does not prove that it consumed this launch.
-        await this.boot(slot, undefined, timing);
-        const attached = await this.post(slot.key, {
-          v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0,
-          request: { job: slot.grant.job, command: { kind: 'attach' } },
-        }, Math.min(deadline(slot), now() + 8_000));
-        if (!attached?.ok || attached.boot !== slot.boot || readProgress(slot.grant.job, attached.reply).kind !== 'attached') {
-          throw new Error('Lost claimed session.');
-        }
-        this.verified = epoch;
-      }
+      if (slot.phase === 'active' && this.verified !== epoch) await this.reattach(slot, timing);
       if (slot.phase === 'binding' && call.op === 'exchange' && pending?.epoch === epoch &&
           command.kind === 'permit' && command.seq === 1 && same(slot.grant.job, job)) {
         if (!refreshSource(slot.grant, call.source, call.expectedRevision)) return refuse('no_grant');
@@ -1573,6 +1588,9 @@ export class EngineState {
         await container.destroy();
       }
       if (container.running || await container.inspect() !== null) return false;
+      // Hosted owners cannot probe vacancy. Keep the closing fence and
+      // retry alarm until the owner acknowledges this exact epoch.
+      if (store.installationId && !slot.seatReturned && !await this.returnClaim(slot.claim, epoch)) return false;
       const outcome = await store.change(record => {
         if (record.slot.phase === 'draining' && record.slot.epoch === epoch) {
           record.slot = { phase: 'cold', turn: { turnJobId: record.slot.turn.turnJobId },
@@ -1591,7 +1609,7 @@ export class EngineState {
       // replaces it atomically even when another turn is waiting at cap.
       const transferring = outcome === 'cold' && slot.phase === 'draining' && [...this.demands].some(turn =>
         turn.turnJobId === slot.turn.turnJobId && engineOwnerId(turn.installation!, store.installationId) === slot.claim.owner);
-      if (destroyed && !transferring && !slot.seatReturned) await this.returnClaim(slot.claim, epoch);
+      if (!store.installationId && destroyed && !transferring && !slot.seatReturned) await this.returnClaim(slot.claim, epoch);
       return destroyed;
     } catch {
       return false;
