@@ -35,7 +35,7 @@ import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
 import type { ModelCredentialStore } from '../src/config/settings-store.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import type { ConfigStoreLogic } from '../src/config/store.ts';
-import { setting } from '../src/config/workspace-connection-record.ts';
+import { keyCandidate, saveConnection, setting, workspaceScope } from '../src/config/workspace-connection-record.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import { answerStateReads } from '../src/config/turn-read-batch.ts';
 import { withTurnReads, type StateRead } from '../src/config/turn-reads.ts';
@@ -280,7 +280,8 @@ async function reply(t: TestContext, env: PlatformEnv, plan: RuntimePlanV2, trac
 
 // Each request must keep the pre-enrollment trace even if a
 // subscription already warmed this isolate. Include the contents of the batch.
-for (const mode of ['absent', 'off', 'other provider', 'other installation', 'this provider', 'connected Claude'] as const)
+for (const mode of ['absent', 'off', 'other provider', 'other installation', 'this provider', 'connected Claude',
+  'Anthropic key', 'Anthropic disconnected', 'reply provider key'] as const)
 for (const funding of ['customer', 'platform'] as const) {
   test('hosted ' + funding + ' request call order with enrollment ' + mode, async t => {
     await withRunPlanLane(lane => withEnv({
@@ -290,26 +291,52 @@ for (const funding of ['customer', 'platform'] as const) {
       const trace: string[] = [];
       const { freeze, image, delegate, env, sent } = await tools(t, lane, funding, ['openai'], trace);
       if (mode !== 'absent') {
+        const enrolled = mode === 'this provider' || mode === 'reply provider key' ? 'openai' :
+          mode === 'other installation' || mode === 'off' ? undefined : 'anthropic';
         configureWorkspaceSubscriptionEnrollment(async (id, provider) => {
           trace.push('enrollment.' + provider);
-          if (mode === 'this provider') return provider === 'openai';
-          return mode === 'other provider' || mode === 'connected Claude' ? provider === 'anthropic' : mode === 'other installation' && id === 'other';
+          return provider === enrolled || mode === 'other installation' && id === 'other';
         });
-        if (mode === 'this provider') assert.ok(await workspaceSubscriptionEnabled(env, 'openai'));
-        if (mode === 'other provider' || mode === 'connected Claude') assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
-        if (mode === 'connected Claude') {
+        if (enrolled) assert.ok(await workspaceSubscriptionEnabled(env, enrolled));
+        if (mode === 'connected Claude' || mode === 'Anthropic key' || mode === 'Anthropic disconnected' ||
+            mode === 'reply provider key') {
           const { buildTagStateStores } = await import('../src/state/tag-state-stores.ts');
           const db = (lane.stores.config as unknown as ConfigStoreLogic).db;
           const { identity, settings } = buildTagStateStores(db, env, { gatewayLeaseOwner: 'fixture' });
-          const { current } = await seedHostedClaude({ db, env, identity, settings });
-          assert.deepEqual(await lane.stores.config.getModelConnection('anthropic', env), current);
+          const store = { db, env, identity, settings };
+          if (mode === 'connected Claude') {
+            const { current } = await seedHostedClaude(store);
+            assert.deepEqual(await lane.stores.config.getModelConnection('anthropic', env), current);
+          } else {
+            const vendor = mode === 'reply provider key' ? 'openai' : 'anthropic';
+            const disconnected = mode === 'Anthropic disconnected';
+            if (!disconnected && (vendor !== 'openai' || funding !== 'customer')) {
+              await rotateInstallationModelCredential(vendor, { kind: 'save', apiKey: 'fixture' },
+                { env, settings: lane.stores.settings, usage: lane.stores.usage });
+            }
+            const revision = crypto.randomUUID();
+            db.transaction(() => {
+              const scope = workspaceScope(store, vendor);
+              const key = disconnected ? undefined : keyCandidate(store, scope);
+              if (!disconnected) assert.ok(key);
+              // Include a persisted disconnected choice even though hosted DELETE now clears it.
+              saveConnection(store, { version: 2, ...scope, revision, method: key ? 'api_key' : null, key });
+            });
+            const selected = await lane.stores.config.getModelConnection(vendor, env);
+            assert.equal(selected.revision, revision);
+            assert.equal(selected.state, disconnected ? 'disconnected' : 'active');
+          }
         }
         if (mode === 'other installation') assert.ok(await workspaceSubscriptionEnabled(
           scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'other' }), 'openai'));
       }
       trace.length = 0;
       const plan = await freeze('openai');
-      if (mode === 'connected Claude') assert.equal(plan.toolSelections?.anthropic, null);
+      if (mode === 'connected Claude' || mode === 'Anthropic disconnected') assert.equal(plan.toolSelections?.anthropic, null);
+      if (mode === 'Anthropic key' || mode === 'reply provider key') {
+        const selection = plan.toolSelections?.[mode === 'Anthropic key' ? 'anthropic' : 'openai'];
+        assert.ok(selection && selection !== 'implicit' && selection.selectionRevision);
+      }
       assert.equal(plan.modelRoute?.payer, funding === 'customer' ? 'workspace-key' : 'platform-credit');
       const hooks = registerHooks({
         resolve(specifier, context, next) {
