@@ -1,6 +1,7 @@
 import { decryptSlackSecretEnvelope } from '../slack/secret-envelope.ts';
 import { codexAuth, codexClaims } from '../sandbox/native/codex-auth.ts';
-import { transportContext, transportRing, validSource, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
+import { transportContext, transportRing } from './engine-transport-keys.ts';
+import { validSource, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
 
 // Only the trusted outbound handler may call this, after durable consumption.
 export async function openTransport(env: unknown, source: ClaimSource) {

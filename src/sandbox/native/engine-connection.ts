@@ -43,14 +43,17 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
       if (!result.ok) return result;
       if (result.installationId !== installationId || source && (result.sourceVersion !== 1 ||
           result.bindingDigest !== source.bindingDigest)) return { ok: false, reason: 'unavailable' };
-      const rejected = result.listRejected ?? (result.report?.refusal?.kind === 'rejected' ? result.report.refusal.id : undefined);
-      if (input.op !== 'render' && rejected && rejected !== acknowledged) {
+      const refusal = result.report?.refusal;
+      const renewal = result.listRenewal ?? (refusal?.kind === 'renew' ? refusal.id : undefined);
+      const digest = renewal ?? (refusal?.kind === 'rejected' ? refusal.id : undefined);
+      if (input.op !== 'render' && digest && digest !== acknowledged) {
         const turn = 'turn' in input ? input.turn : active;
         if (!turn) return deny;
         const { tagStateStub } = await import('../../config/state-rpc.ts');
-        const saved = await tagStateStub(env).engineRejected(decodeEngine(turn), rejected);
+        const state = tagStateStub(env);
+        const saved = renewal ? await state.engineRenew(renewal) : await state.engineRejected(decodeEngine(turn), digest);
         if (!saved.ok) throw new Error('Engine authority unavailable.');
-        acknowledged = rejected;
+        acknowledged = digest;
       }
       return result;
     },

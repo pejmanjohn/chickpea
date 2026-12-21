@@ -1,5 +1,6 @@
 import { claudeSource, codexSource, scopeOf, transport } from './workspace-source.ts';
-import { sourceGeneration, transportProof, transportRing, type ClaimSource } from '../../src/sandbox/native/engine-source-contract.ts';
+import { transportProof, transportRing } from '../../src/config/engine-transport-keys.ts';
+import { sourceGeneration, type ClaimSource } from '../../src/sandbox/native/engine-source-contract.ts';
 import { decodeEngine } from '../../src/sandbox/native/engine-spec.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';

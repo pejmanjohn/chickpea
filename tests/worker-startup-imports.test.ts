@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { importGraph, reachable, workerEntries } from './helpers/import-graph.ts';
+import { directImporters, importGraph, reachable, workerEntries } from './helpers/import-graph.ts';
 // @ts-expect-error Build tooling JavaScript helper.
 import { compareSizes, exportCommit, formatGrowth, growthFailure, growthLine, growthPlan, short } from '../scripts/lib/budget-growth.mjs';
 
@@ -251,6 +251,12 @@ test('transport opening is companion-only and resealing is state-owner-only', ()
   assert.equal(daemon.get(outbound), undefined);
   assert.equal(reachable(workerEntries(), true).get(outbound), undefined);
   assert.equal(reachable(['src/sandbox/native/engine-worker.ts'], true).get(state), undefined);
+  const primitives = 'src/config/engine-transport-keys.ts';
+  assert.deepEqual(directImporters(state), ['src/config/engine-source.ts']);
+  assert.deepEqual(directImporters('src/config/engine-source.ts'), ['src/cloudflare.ts']);
+  assert.deepEqual(directImporters(outbound), ['src/sandbox/native/claude-outbound.ts', 'src/sandbox/native/codex-policy.ts']);
+  assert.deepEqual(directImporters(primitives), [state, outbound, 'src/sandbox/native/engine-worker.ts'].sort());
+  assert.equal(daemon.get(primitives), undefined);
   for (const entry of ['src/admin/routes.ts', 'src/slack/run-turn.ts', 'src/agents/slack-thread.ts']) {
     assert.equal(reachable([entry], true).get(state), undefined);
   }

@@ -1,3 +1,4 @@
+import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { specs, type EngineId } from '../sandbox/native/engine-spec.ts';
 import { bindingDigest, sourceGeneration } from '../sandbox/native/engine-source-contract.ts';
@@ -14,7 +15,8 @@ import { issueSource } from './engine-transport.ts';
 const day = 86_400_000;
 type Subject = Parameters<typeof checkEngineAuthority>[1];
 type Options = { fetch?: typeof fetch; waitUntil?(task: Promise<void>): void };
-const running = new Map<string, Promise<void>>();
+type RenewalOutcome = Awaited<ReturnType<typeof renewWorkspaceSubscription>>;
+const running = new Map<string, Promise<RenewalOutcome>>();
 
 function storeFor(stores: TagStateStores, env: PlatformEnv): ConnectionStore {
   return { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
@@ -41,34 +43,54 @@ export function engineScope(stores: TagStateStores, env: PlatformEnv, engine: En
   return view ? { installation: view.installationId, connection: sourceGeneration(identity(view)) } : null;
 }
 
-async function renew(store: ConnectionStore, initial: ConnectionView, by: number, options: Options, live: () => boolean) {
+function logRenewal(outcome: RenewalOutcome | 'waited' | 'proceeded_on_current', turnJobId?: string) {
+  console.info({ event: 'chickpea.native_engine.renewal', outcome, ...(turnJobId && { turnRef: opaqueTurnRef(turnJobId) }) });
+}
+
+function renew(store: ConnectionStore, initial: ConnectionView, options: Options, live: () => boolean,
+  gate?: { by: number; turnJobId: string }) {
   const key = sourceGeneration(identity(initial));
-  const timeout = Promise.withResolvers<void>();
-  const ms = Math.min(45_000, by - 2000 - Date.now());
-  if (ms <= 0) return;
-  const timer = setTimeout(timeout.resolve, ms);
-  try {
-    let task = running.get(key);
-    if (task && initial.expiresAt! > Date.now() + 165 * 60_000) return;
-    if (!task) {
-      const send: typeof fetch = (input, init) => {
-        if (!live()) throw new Error('invalid_engine_authority');
-        return (options.fetch ?? fetch)(input, init);
-      };
-      task = renewWorkspaceSubscription(store, initial, send).then(async outcome => {
-        if (outcome !== 'busy' || initial.expiresAt! > Date.now() + 165 * 60_000) return;
-        // Another isolate owns the lease. Never replay a refresh on its behalf.
-        for (let remaining = ms; remaining > 0 && Date.now() < by - 2000 && live(); remaining -= 250) {
-          const current = readWorkspaceConnection(store, initial.vendor);
-          if (!sameConnectionGeneration(current, initial) || current.accessRevision !== initial.accessRevision) break;
-          await new Promise(resolve => setTimeout(resolve, 250));
-        }
-      }).finally(() => running.delete(key));
-      running.set(key, task);
-      options.waitUntil?.(task);
+  const ms = gate ? Math.min(45_000, gate.by - 2000 - Date.now()) : 0;
+  if (gate && ms <= 0) return logRenewal('proceeded_on_current', gate.turnJobId);
+  const inFlight = running.get(key);
+  const comfortable = initial.expiresAt! > Date.now() + 165 * 60_000;
+  if (inFlight && (!gate || comfortable)) return logRenewal('proceeded_on_current', gate?.turnJobId);
+  const send: typeof fetch = (input, init) => {
+    if (!live()) throw new Error('invalid_engine_authority');
+    return (options.fetch ?? fetch)(input, init);
+  };
+  const task = inFlight ?? renewWorkspaceSubscription(store, initial, send, gate ? 'due' : 'forced')
+    .catch(() => 'lost' as const).finally(() => running.delete(key));
+  if (!inFlight) running.set(key, task);
+  const observed = task.then(async outcome => {
+    logRenewal(inFlight ? 'waited' : outcome, gate?.turnJobId);
+    if (!gate || outcome !== 'busy' || comfortable) return;
+    // Another isolate owns the lease. Never replay a refresh on its behalf.
+    for (let remaining = ms; remaining > 0 && Date.now() < gate.by - 2000 && live(); remaining -= 250) {
+      const current = readWorkspaceConnection(store, initial.vendor);
+      if (!sameConnectionGeneration(current, initial) || current.accessRevision !== initial.accessRevision) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
     }
-    await Promise.race([task, timeout.promise]);
-  } finally { clearTimeout(timer); }
+  });
+  options.waitUntil?.(observed);
+  if (!gate) return;
+  const timeout = Promise.withResolvers<void>();
+  const timer = setTimeout(timeout.resolve, ms);
+  return Promise.race([observed, timeout.promise]).finally(() => clearTimeout(timer));
+}
+
+// A challenge ends this launch. Only a permanent refresh failure can retire the pair.
+export function requestEngineRenewal(stores: TagStateStores, env: PlatformEnv, id: string,
+  options: Options & Required<Pick<Options, 'waitUntil'>>) {
+  const store = storeFor(stores, env);
+  const current = () => {
+    const view = subscription(store, 'codex');
+    return view && bindingDigest(identity(view)) === id ? view : undefined;
+  };
+  const initial = current();
+  if (!initial) return false;
+  renew(store, initial, options, () => !!current());
+  return true;
 }
 
 export async function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject,
@@ -90,7 +112,9 @@ export async function authorizeEngineSource(stores: TagStateStores, env: Platfor
     };
     const due = by && initial.expiresAt && initial.expiresAt <= Date.now() + day;
     if (by && (!Number.isSafeInteger(by) || by <= Date.now())) return 'turn_ended';
-    if (due && by) await renew(store, initial, by, options, live);
+    if (due && by) await renew(store, initial, options, live, {
+      by, turnJobId: subject.kind === 'occurrence' ? subject.occurrenceId : subject.turnJobId,
+    });
     const current = decide();
     if (typeof current === 'string') return current;
     if (!sameConnectionGeneration(current, initial) || !current.usable ||
@@ -139,10 +163,6 @@ export async function authorizeEarlySource(stores: TagStateStores, env: Platform
 export async function rejectEngineCredential(stores: TagStateStores, env: PlatformEnv, engine: EngineId, id: string) {
   const store = storeFor(stores, env);
   const current = subscription(store, engine);
-  if (!current || bindingDigest(identity(current)) !== id) return false;
-  if (current.expiresAt && current.expiresAt <= Date.now()) {
-    await renewWorkspaceSubscription(store, current);
-    return false;
-  }
+  if (!current || current.vendor !== 'anthropic' || bindingDigest(identity(current)) !== id) return false;
   return connectionOutcome(store, current, { kind: 'rejected' });
 }

@@ -105,13 +105,13 @@ function observerDigest(turn: EngineTurnRef, first: EngineGrant['first'], last: 
 }
 
 function observations({ report, listRejected }: Pick<EngineGrant, 'report' | 'listRejected'>) {
-  return { ...(report ? { report } : {}), ...(listRejected ? { listRejected } : {}) };
+  return { ...(report ? { report } : {}), ...(listRejected ? { listRenewal: listRejected } : {}) };
 }
 
 function observed(grant: EngineGrant) {
   const { spent, report, listRejected, turn, first, job, consumer } = grant;
   const scope = grant.version === 1 ? { deploymentId: turn.installation!, connection: turn.connection! } : {};
-  return report || listRejected ? { spent, ...scope, ...observations(grant),
+  return report || listRejected ? { spent, ...scope, ...(report && { report }), ...(listRejected && { listRejected }),
     observer: observerDigest(turn, first, job.submissionId, consumer) } : { spent, ...scope };
 }
 
@@ -1439,8 +1439,8 @@ export class EngineState {
       }
       const erased = await send('erase');
       if (!erased.ok || !erased.released) return refuse('lost');
-      return consumer ? { ok: true, ...(erased.listRejected ? { listRejected: erased.listRejected } : {}) }
-        : { ok: true, spent: erased.spent!, ...observations(erased) };
+      return consumer ? { ok: true, ...(erased.listRenewal ? { listRenewal: erased.listRenewal } : {}) }
+        : { ok: true, spent: erased.spent!, ...(erased.report && { report: erased.report }), ...(erased.listRenewal && { listRenewal: erased.listRenewal }) };
     });
   }
 

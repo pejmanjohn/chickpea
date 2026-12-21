@@ -2346,3 +2346,13 @@ for (const strip of ['seal', 'acknowledgement']) test('Codex relay refuses a str
   assert.equal(calls, 1);
   assert.equal(acknowledged, strip === 'acknowledgement');
 });
+
+test('a blank checks startup scope before local egress and a stopped object checks vacancy scope', async t => {
+  const { l, s, f } = await parked(t);
+  const check = { op: 'check' as const, placeholder: f.container.launches[0]!.placeholder };
+  assert.deepEqual(await s.engineEgress(check, true), { allow: true, seq: 0 });
+  assert.equal((await s.engineEgress({ ...check, installationId: 'other' }, true)).allow, false);
+  const stopped = l.engine(engineSandboxId('stopped'));
+  assert.ok((await stopped.spare({ op: 'vacant' })).ok);
+  assert.equal((await stopped.spare({ op: 'vacant', installationId: 'other' })).ok, false);
+});

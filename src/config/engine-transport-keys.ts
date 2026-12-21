@@ -1,0 +1,34 @@
+import { createHmac, hkdfSync } from 'node:crypto';
+import { constantTimeTextEqual } from '../security/constant-time.ts';
+import { envelopeDigest, validSource, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
+
+const keyId = 'transport_v1';
+type Identity = Pick<ClaimSource, 'installationId' | 'workspaceId' | 'provider' | 'ref' | 'generation' | 'revision'>;
+
+export function transportRing(env: unknown) {
+  const key = (env as Record<string, unknown>)?.CHICKPEA_ENGINE_TRANSPORT_KEY;
+  if (typeof key !== 'string' || !/^[\w-]{43}$/.test(key) || Buffer.from(key, 'base64url').toString('base64url') !== key) {
+    throw new Error('invalid_engine_transport');
+  }
+  const derive = (purpose: 'seal' | 'proof') =>
+    Buffer.from(hkdfSync('sha256', Buffer.from(key, 'base64url'), 'engine_transport.v1', purpose, 32));
+  return { currentKeyId: keyId, keys: { [keyId]: derive('seal').toString('base64url') }, proof: derive('proof') };
+}
+
+export function transportContext(s: Identity) {
+  return { purpose: 'workspace_subscription', identityClass: 'workspace_installation', identityId: s.installationId,
+    teamId: s.workspaceId, appId: JSON.stringify([s.provider, 'subscription', s.ref]),
+    deploymentId: s.generation, revision: s.revision } as const;
+}
+
+// Confirm matching transport slots at claim without opening the access payload.
+export function transportProof(ring: ReturnType<typeof transportRing>, source: Omit<ClaimSource, 'proof'>) {
+  return createHmac('sha256', ring.proof)
+    .update(JSON.stringify(['engine-transport-v1', envelopeDigest(source), source.authorizedAt])).digest('hex');
+}
+
+export function verifySource(env: unknown, value: unknown): value is ClaimSource {
+  try {
+    return validSource(value) && constantTimeTextEqual(value.proof, transportProof(transportRing(env), value));
+  } catch { return false; }
+}

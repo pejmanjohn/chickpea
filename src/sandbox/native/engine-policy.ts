@@ -28,7 +28,7 @@ export interface ReadContext {
   env: OutboundEnv;
   deps: EngineOutboundDeps;
   reserved: Arrival & { source: ClaimSource };
-  reject(): Promise<void>;
+  renew(): Promise<void>;
 }
 
 type Read = { read(context: ReadContext): Promise<Outcome> };
@@ -67,7 +67,7 @@ export interface OutboundPolicy {
   interrupted?(latest: UsageReport | undefined): UsageReport | undefined;
   metadata?(headers: Headers): Metadata;
   refusal(response: Response, limits?: Limits): Promise<{
-    fields: RefusalClass; rejected: boolean; exhausted: boolean;
+    fields: RefusalClass; rejected?: boolean; renew?: boolean; exhausted: boolean;
   }>;
   retryAfter?(headers: Headers): string | null;
   responseHeaders(headers: Headers): Headers;
@@ -139,11 +139,11 @@ export async function readCapped(body: ReadableStream<Uint8Array> | null, limit:
 
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 
-/** Classify only bounded error JSON. A member rejection cannot wait on a stalled stream. */
-export async function refusalClass(body: Response['body'], member401: boolean,
+/** Classify only bounded error JSON. An authentication challenge cannot wait on a stalled stream. */
+export async function refusalClass(body: Response['body'], challenge: boolean,
   fields: (error: Record<string, unknown>) => RefusalClass | Promise<RefusalClass>): Promise<RefusalClass> {
   try {
-    const bytes = await readCapped(body, MAX_ERROR_BODY_BYTES, member401);
+    const bytes = await readCapped(body, MAX_ERROR_BODY_BYTES, challenge);
     const parsed: unknown = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : undefined;
     const error = isRecord(parsed) ? parsed.error : undefined;
     if (!isRecord(error)) return {};

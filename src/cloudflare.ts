@@ -2009,6 +2009,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call(stores => engineScope(stores, this.env as PlatformEnv, engine));
   }
 
+  async engineRenew(id: string) {
+    const { requestEngineRenewal } = await import('./config/engine-source.ts');
+    return this.call(stores => requestEngineRenewal(stores, this.env as PlatformEnv, id, {
+      waitUntil: task => (this.ctx as DurableObjectState & { waitUntil(task: Promise<void>): void }).waitUntil(task),
+    }));
+  }
+
   async engineRejected(engine: Parameters<TagStateRpc['engineRejected']>[0], id: string) {
     const { rejectEngineCredential } = await import('./config/engine-source.ts');
     const result = this.call(stores => stores);

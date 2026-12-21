@@ -25,8 +25,9 @@ async function codexCredential(env: OutboundEnv, source: ClaimSource) {
 
 // The one catalog reservation never creates a spend or usage report.
 async function codexModels(
-  decision: ModelList, env: OutboundEnv, deps: EngineOutboundDeps, { seq, source }: { seq: number; source: ClaimSource }, reject: () => Promise<void>,
+  decision: ModelList, env: OutboundEnv, deps: EngineOutboundDeps, { seq, source }: { seq: number; source: ClaimSource }, renew: () => Promise<void>, signal: AbortSignal,
 ): Promise<Outcome> {
+  checkWindow(env, signal, source);
   const credential = await codexCredential(env, source);
   const rebuilt = decision.rebuild(credential);
   checkWindow(env, rebuilt.signal, source);
@@ -35,7 +36,7 @@ async function codexModels(
     // The CLI can stop after this read without ever making a model request.
     if (upstream.status === 401) {
       const parsed = await classify(upstream.body, true);
-      if (parsed.errorType !== 'usage_limit_reached') await reject();
+      if (parsed.errorType !== 'usage_limit_reached') await renew();
     } else await upstream.body?.cancel();
     return { decision: 'upstream_refused', response: json(upstream.status >= 400 ? upstream.status : 502, UPSTREAM_ERROR_BODY), seq };
   }
@@ -67,7 +68,7 @@ export const responsesPolicy: OutboundPolicy = {
       }), result => result.kind === 'deny');
       if (decision.kind === 'local') return localReply(arrival.seq);
       if (decision.kind === 'deny') return denied('denied_request', decision.reason);
-      if (decision.kind === 'models') return { read: ({ env, deps, reserved, reject }) => codexModels(decision, env, deps, reserved, reject) };
+      if (decision.kind === 'models') return { read: ({ env, deps, reserved, renew }) => codexModels(decision, env, deps, reserved, renew, request.signal) };
       return modelRequest(decision.model, (env, source) => {
         checkWindow(env, request.signal, source);
         return codexCredential(env, source);
@@ -85,12 +86,12 @@ export const responsesPolicy: OutboundPolicy = {
   },
   async refusal({ status, body }) {
     const parsed = await classify(body, status === 401);
-    const rejected = status === 401 && parsed.errorType !== 'usage_limit_reached';
+    const renew = status === 401 && parsed.errorType !== 'usage_limit_reached';
     const exhausted = status === 429 && parsed.errorType === 'usage_limit_reached';
     const fields = { ...parsed, errorType:
       ['invalid_request_error', 'authentication_error', 'permission_error', 'rate_limit_error', 'server_error']
         .find(type => type === parsed.errorType) ?? 'other' };
-    return { fields, rejected, exhausted };
+    return { fields, renew, exhausted };
   },
   responseHeaders: () => new Headers({ 'content-type': 'text/event-stream' }),
   pipeOptions: request => ({ signal: request.signal }),

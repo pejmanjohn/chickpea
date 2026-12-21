@@ -60,8 +60,7 @@ async function answer(
   const { deploymentId, bindingDigest, seal } = arrival;
   const checked = await decision.validate(arrival, timing);
   if ('response' in checked) return checked;
-  if (!deploymentId || !bindingDigest || !seal || arrival.source || !arrival.seq ||
-      Date.now() >= until || request.signal.aborted) return denied('denied_grant');
+  if (!deploymentId || !bindingDigest || !seal || arrival.source || !arrival.seq) return denied('denied_grant');
   const authority = { deploymentId, bindingDigest, seal };
   const scoped = (answer: Arrival) => answer.installationId === installationId && answer.deploymentId === deploymentId &&
     answer.bindingDigest === bindingDigest && answer.seal === seal && answer.seq === arrival.seq;
@@ -75,12 +74,12 @@ async function answer(
     const { source, listEpoch: epoch } = reserved;
     if (!scoped(reserved) || !source || !epoch || !matches(reserved) || request.signal.aborted ||
         Date.now() >= until) return denied('denied_grant');
-    const reject = async () => {
-      const call = { op: 'listRejected' as const, placeholder, ...authority, seq: reserved.seq, epoch };
+    const renew = async () => {
+      const call = { op: 'listRenewal' as const, placeholder, ...authority, seq: reserved.seq, epoch };
       try { await stub.engineEgress(call); }
       catch { await env.ENGINE.get(id).engineEgress(call).catch(() => {}); }
     };
-    return checked.read({ env, deps, reserved: { ...reserved, source }, reject });
+    return checked.read({ env, deps, reserved: { ...reserved, source }, renew });
   }
   const spend = await timing.measure('provider', 'grant_spend',
     () => stub.engineEgress({ op: 'spend', placeholder, ...authority, model: checked.model, seq: arrival.seq }), result => !result.allow);
@@ -110,8 +109,8 @@ async function answer(
     await interrupted();
     return denied('denied_grant');
   }
-  const rejectedReport = () => storeReport({
-    state: 'unknown', responseId: '', refusal: { v: 1, kind: 'rejected', id: bindingDigest },
+  const challengeReport = (kind: 'rejected' | 'renew') => storeReport({
+    state: 'unknown', responseId: '', refusal: { v: 1, kind, id: bindingDigest },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   });
   const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps, source), response => !response.ok)
@@ -124,14 +123,14 @@ async function answer(
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
     // A rejected credential must not wait on a possibly stalled error stream.
-    const { fields, rejected, exhausted } = await policy.refusal(upstream, sent.limits);
-    if (rejected) {
-      await rejectedReport();
+    const { fields, rejected, renew, exhausted } = await policy.refusal(upstream, sent.limits);
+    if (rejected || renew) {
+      await challengeReport(renew ? 'renew' : 'rejected');
     } else if (spend.occurrenceReport === 1 && exhausted) {
       await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
     } else await interrupted();
-    if (status === 401) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
+    if (rejected) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
     const passable = status >= 300 && status <= 599 && status !== 304 ? status : 502;
     const retryAfter = policy.retryAfter?.(upstream.headers);
     return {

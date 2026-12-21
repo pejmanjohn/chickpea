@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { authorizeEngineSource, rejectEngineCredential } from '../src/config/engine-source.ts';
+import { authorizeEngineSource, rejectEngineCredential, requestEngineRenewal } from '../src/config/engine-source.ts';
 import { joinThinkingBudget } from '../src/sandbox/native/engine-link-budget.ts';
 import { fakeClefEnv } from './helpers/fake-clef.ts';
 import { authorizeEgress } from '../src/sandbox/native/engine-grant.ts';
@@ -423,6 +423,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
       const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
       let stateEntries = 0;
       let rotations = 0;
+      const renewalTasks: Promise<void>[] = [];
+      let forcedPosts = 0;
       const memberChecks: EngineAuthorityRequest[] = [];
       const setVariable = (present: boolean) => {
         laneEnv = {
@@ -445,6 +447,12 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             async engineScope(engine: 'claude-code' | 'codex') {
               return { ok: true, value: await withCloudflareUserAgent(async () =>
                 (await import('../src/config/engine-source.ts')).engineScope(state, laneEnv!, engine)) };
+            },
+            async engineRenew(id: string) {
+              return { ok: true, value: await withCloudflareUserAgent(async () => requestEngineRenewal(state, laneEnv!, id, {
+                waitUntil(task) { renewalTasks.push(task); },
+                async fetch() { forcedPosts++; return new Response(null, { status: 503 }); },
+              })) };
             },
             async engineRejected(engine: 'claude-code' | 'codex', id: string) {
               return { ok: true, value: await withCloudflareUserAgent(() => rejectEngineCredential(state, laneEnv!, engine, id)) };
@@ -1766,7 +1774,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           const turn = await say({ user: MEMBER, text: 'Check order 43.' });
           assert.deepEqual([turn.launches, turn.finals], [[], []]);
         });
-        await t.test('a rejected Codex catalog ends the workspace connection before any model request', async t => {
+        await t.test('a Codex catalog challenge stops the launch and paces renewal without signing out', async t => {
           const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
           const { removePart, setting, credential } = await import('../src/config/workspace-connection-record.ts');
           const { transport: companion } = await import('./fixtures/workspace-source.ts');
@@ -1801,21 +1809,25 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           };
           const other = await say({ user: MEMBER, text: 'Check order 43.' });
           assert.deepEqual([other.launches, other.finals, requests], [[], [], []]);
-          for (const launches of [1, 0]) {
+          for (const attempt of [1, 2]) {
             const turn = await say({ user: OWNER, text: 'Check order 43.' });
             assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-            assert.equal(turn.launches.length, launches);
+            assert.equal(turn.launches.length, 1);
             // The failed Agent step still records an error, without vendor usage.
             assert.deepEqual(turn.replyRows.map(row => [row.outcome, row.id, row.input, row.output, row.cached, row.written]),
-              launches ? [['error', null, 0, 0, 0, 0]] : []);
+              [['error', null, 0, 0, 0, 0]]);
             assert.equal(rotations, 1);
             assert.ok(memberChecks.length > 1 && memberChecks[0]!.claimBy);
             assert.ok(memberChecks.slice(1).every(request => !('claimBy' in request)));
-            assert.deepEqual(requests, ['GET']);
-            assert.deepEqual(statuses, [401, 404]);
+            await Promise.all(renewalTasks);
+            assert.equal(renewalTasks.length, attempt);
+            assert.equal(forcedPosts, 0);
+            assert.deepEqual(requests, Array(attempt).fill('GET'));
+            assert.deepEqual(statuses, Array(attempt).fill([401, 404]).flat());
             assert.equal(standIn.seen.spends, before);
-            assert.equal(state.config.turnFunding(AGENT).kind, 'unavailable');
-            assert.equal(state.settings.getEncryptedCredentialRevision(credential('openai', 'access')), undefined);
+            assert.equal(state.config.turnFunding(AGENT).kind, 'engine');
+            assert.ok(state.settings.getEncryptedCredentialRevision(credential('openai', 'access')));
+            memberChecks.length = 0;
           }
         });
         setVariable(true);

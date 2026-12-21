@@ -29,6 +29,7 @@ const report = v.strictObject({
   responseId: v.pipe(v.string(), v.maxLength(128)),
   refusal: v.exactOptional(v.variant('kind', [
     v.strictObject({ v: v.literal(1), kind: v.literal('plan_limit') }),
+    v.strictObject({ v: v.literal(1), kind: v.literal('renew'), id: hex }),
     v.strictObject({ v: v.literal(1), kind: v.literal('rejected'), id: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)) }),
   ])),
   state: v.picklist(['started', 'final', 'unknown']),
@@ -107,7 +108,7 @@ export const engineEgressCall = v.variant('op', [
   v.strictObject({ ...installation, op: v.literal('check'), placeholder: enginePlaceholder }),
   v.strictObject({ ...scope, op: v.literal('spend'), placeholder: enginePlaceholder, model: v.string(), seq: count }),
   v.strictObject({ ...scope, op: v.literal('models'), placeholder: enginePlaceholder, seq: count }),
-  v.strictObject({ ...scope, op: v.literal('listRejected'), placeholder: enginePlaceholder, epoch, seq: count }),
+  v.strictObject({ ...scope, op: v.literal('listRenewal'), placeholder: enginePlaceholder, epoch, seq: count }),
   v.strictObject({ ...installation, op: v.literal('report'), placeholder: enginePlaceholder, report,
     bindingDigest: v.exactOptional(hex), seal: v.exactOptional(hex) }),
 ]);
@@ -209,7 +210,7 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; installationId?: string; sourceVersion?: 1; bindingDigest?: string; sourceRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport; listRejected?: string }
+  | { ok: true; installationId?: string; sourceVersion?: 1; bindingDigest?: string; sourceRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport; listRenewal?: string }
   | { ok: false; reason: EngineLinkRefusal; pendingCleanup?: true };
 export type EngineEgressResult = { allow: true; listEpoch?: string; installationId?: string; deploymentId?: string; bindingDigest?: string; seal?: string; seq: number; source?: ClaimSource; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 

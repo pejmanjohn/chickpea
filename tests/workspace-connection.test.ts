@@ -1,3 +1,4 @@
+import { refreshCodex } from '../src/config/codex-protocol.ts';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
@@ -876,13 +877,18 @@ test('an administrator can cancel while the starting browser is still waiting fo
 test('transport binds only current workspace access, independently of the storage ring', async t => {
   const { issueSource } = await import('../src/config/engine-transport.ts');
   const { openTransport } = await import('../src/config/engine-transport-outbound.ts');
-  const { validSource, verifySource, bindingDigest } = await import('../src/sandbox/native/engine-source-contract.ts');
+  const { verifySource, transportRing } = await import('../src/config/engine-transport-keys.ts');
+  const { validSource, bindingDigest } = await import('../src/sandbox/native/engine-source-contract.ts');
   const f = await fixture(t);
   await f.connect();
   const bound = f.read();
   await assert.rejects(issueSource(f.state, bound));
   const transport = { CHICKPEA_ENGINE_TRANSPORT_KEY: Buffer.alloc(32, 7).toString('base64url') };
   Object.assign(f.state.env, transport);
+  const ring = transportRing(transport);
+  const storage = workspaceRing({ currentKeyId: 'fixture', keys: { fixture: transport.CHICKPEA_ENGINE_TRANSPORT_KEY } }, 'access');
+  assert.equal(new Set([transport.CHICKPEA_ENGINE_TRANSPORT_KEY, ring.keys.transport_v1,
+    ring.proof.toString('base64url'), storage.keys.fixture]).size, 4);
   const source = await issueSource(f.state, bound);
   assert.ok(validSource(source));
   assert.ok(verifySource(transport, source));
@@ -919,34 +925,374 @@ test('transport binds only current workspace access, independently of the storag
   await assert.rejects(openTransport(transport, source));
 });
 
-test('the state owner applies only the exact live rejection and renews an expired rejection', async t => {
+
+test('only an exact Claude rejection retires a workspace from the container path', async t => {
   const { rejectEngineCredential } = await import('../src/config/engine-source.ts');
   const { issueSource } = await import('../src/config/engine-transport.ts');
   const f = await fixture(t);
   const { env } = f.state;
   env.CHICKPEA_ENGINE_TRANSPORT_KEY = Buffer.alloc(32, 7).toString('base64url');
-  const reject = (id: string) => rejectEngineCredential(f.stores, env, 'codex', id);
-  await f.connect();
-  const old = await issueSource(f.state, f.read());
-  await f.connect(old.selectionRevision);
-  const replacement = f.read();
+  await f.claude();
+  const old = await issueSource(f.state, f.read('anthropic'));
+  await f.claude(old.selectionRevision);
+  const current = await issueSource(f.state, f.read('anthropic'));
+  const reject = (id: string) => rejectEngineCredential(f.stores, env, 'claude-code', id);
   assert.equal(await reject(old.bindingDigest), false);
-  const selected = await issueSource(f.state, replacement);
-  assert.ok(f.read().usable);
-  assert.equal(await renewWorkspaceSubscription(f.state, replacement, f.send), 'renewed');
-  assert.equal(await reject(selected.bindingDigest), false);
-  const renewed = await issueSource(f.state, f.read());
-  assert.equal(renewed.generation, selected.generation);
-  assert.notEqual(renewed.revision, selected.revision);
-  f.advance(renewed.expiresAt! - Date.now());
-  const before = f.calls.length;
-  t.mock.method(globalThis, 'fetch', f.send);
-  assert.equal(await reject(renewed.bindingDigest), false);
-  assert.equal(f.calls.length, before + 1);
-  assert.ok(f.read().usable);
-  const active = await issueSource(f.state, f.read());
-  assert.equal(await reject(active.bindingDigest), true);
+  assert.ok(f.read('anthropic').usable);
+  assert.equal(await reject(current.bindingDigest), true);
+  assert.equal(f.row('access', 'anthropic'), undefined);
+  assert.equal(await reject(current.bindingDigest), false);
+});
+
+for (const result of ['transient', 'success', 'permanent', 'expired']) {
+  test('a ChatGPT challenge requests one paced background renewal — ' + result, async t => {
+    const { requestEngineRenewal, rejectEngineCredential } = await import('../src/config/engine-source.ts');
+    const { issueSource } = await import('../src/config/engine-transport.ts');
+    const f = await fixture(t);
+    const { env } = f.state;
+    env.CHICKPEA_ENGINE_TRANSPORT_KEY = Buffer.alloc(32, 7).toString('base64url');
+    const logs = t.mock.method(console, 'info', () => {});
+    const long = () => 'fabricated.' + Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 172800,
+      'https://api.openai.com/auth': { chatgpt_account_id: accountId } })).toString('base64url') + '.unsigned';
+    f.issuer.exchange = async () => Response.json({ ...tokens(), access_token: long(), expires_in: 172800 });
+    await f.connect();
+    const old = await issueSource(f.state, f.read());
+    await f.connect(old.selectionRevision);
+    const source = await issueSource(f.state, f.read());
+    const before = [f.row('access'), f.row('refresh')];
+    const tasks: Promise<void>[] = [];
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Response>();
+    let posts = 0;
+    const challenge = (id: string) => requestEngineRenewal(f.stores, env, id, {
+      waitUntil(task) { tasks.push(task); },
+      async fetch() { posts++; started.resolve(); return pending.promise; },
+    });
+    assert.equal(challenge(old.bindingDigest), false);
+    assert.equal(await rejectEngineCredential(f.stores, env, 'codex', source.bindingDigest), false);
+    assert.equal(tasks.length, 0);
+    assert.ok(f.read().usable);
+    if (result === 'expired') f.advance(source.expiresAt! - Date.now());
+    assert.equal(challenge(source.bindingDigest), true);
+    assert.equal(tasks.length, 1);
+    await started.promise;
+    assert.equal(challenge(source.bindingDigest), true);
+    assert.deepEqual([f.row('access'), f.row('refresh')], before);
+    pending.resolve(result === 'transient' ? new Response(null, { status: 503 }) : result === 'permanent'
+      ? new Response(null, { status: 401 }) : Response.json({ ...tokens(), access_token: long() }));
+    await Promise.all(tasks);
+    assert.equal(posts, 1);
+    if (result === 'permanent') {
+      assert.equal(f.read().state, 'retired');
+      assert.deepEqual([f.row('access'), f.row('refresh')], [undefined, undefined]);
+    } else {
+      assert.ok(f.read().usable);
+      const current = await issueSource(f.state, f.read());
+      assert.equal(current.generation, source.generation);
+      if (result === 'transient') assert.deepEqual([f.row('access'), f.row('refresh')], before);
+      else {
+        assert.notEqual(current.revision, source.revision);
+        assert.equal(f.row('refresh')?.revision, current.revision);
+        assert.equal(challenge(source.bindingDigest), false);
+      }
+      f.advance(59_999);
+      assert.equal(challenge(current.bindingDigest), true);
+      await Promise.all(tasks);
+      assert.equal(posts, 1);
+      await f.request('openai', 'DELETE', '', { expectedRevision: current.selectionRevision });
+      assert.equal(challenge(current.bindingDigest), false);
+    }
+    const events = logs.mock.calls.map(call => call.arguments[0]).filter(item => item?.event === 'chickpea.native_engine.renewal');
+    assert.deepEqual(events.map(e => e.outcome), ['proceeded_on_current', result === 'permanent' ? 'retired' :
+      result === 'transient' ? 'transient' : 'renewed', ...(result === 'permanent' ? [] : ['paced'])]);
+    for (const event of events) assert.deepEqual(Object.keys(event).sort(), ['event', 'outcome']);
+  });
+}
+
+const refreshed = (fields = {}) => Response.json({ ...tokens(), ...fields });
+const issuerError = (status: number, error: unknown) => Response.json({ error }, { status });
+const withExpiry = (exp: unknown) => 'fabricated.' + Buffer.from(JSON.stringify({
+  'https://api.openai.com/auth': { chatgpt_account_id: accountId }, exp,
+})).toString('base64url') + '.unsigned';
+
+for (const [name, reply, outcome, reason] of [
+  ['network', () => { throw new Error('fabricated'); }, 'transient', 'network'],
+  ['307', () => Response.redirect('https://example.invalid', 307), 'transient', 'redirect'],
+  ['followed', () => Object.defineProperty(refreshed(), 'redirected', { value: true }), 'transient', 'redirect'],
+  ['busy', () => issuerError(429, 'busy'), 'transient', 'client'],
+  ['outage', () => issuerError(503, 'refresh_token_reused'), 'transient', 'server'],
+  ['unknown', () => issuerError(400, 'unknown'), 'transient', 'client'],
+  ['malformed', () => new Response('fabricated'), 'transient', 'invalid'],
+  ['oversized', () => refreshed({ padding: ' '.repeat(65536) }), 'transient', 'invalid'],
+  ['no account', () => refreshed({ access_token: 'var.e30.sig' }), 'transient', 'invalid'],
+  ['unsafe', () => refreshed({ access_token: jwt() + '?' }), 'transient', 'invalid'],
+  ['string exp', () => refreshed({ access_token: withExpiry(String(Date.now())) }), 'transient', 'invalid'],
+  ['past exp', () => refreshed({ access_token: withExpiry(1) }), 'transient', 'invalid'],
+  ['empty refresh', () => refreshed({ refresh_token: '' }), 'transient', 'invalid'],
+  ['401', () => new Response('fabricated', { status: 401 }), 'retired', 'unauthorized'],
+  ['grant', () => issuerError(400, 'INVALID_GRANT'), 'retired', 'grant'],
+  ['expired', () => issuerError(400, { code: 'refresh_token_expired' }), 'retired', 'expired'],
+  ['reused', () => Response.json({ code: 'refresh_token_reused' }, { status: 400 }), 'retired', 'reused'],
+  ['invalidated', () => issuerError(400, 'refresh_token_invalidated'), 'retired', 'invalidated'],
+  ['403', () => issuerError(403, { code: 'refresh_token_reused' }), 'retired', 'reused'],
+  ['409', () => Response.json({ code: 'refresh_token_expired' }, { status: 409 }), 'retired', 'expired'],
+  ['410', () => issuerError(410, 'refresh_token_invalidated'), 'retired', 'invalidated'],
+  ['429', () => issuerError(429, 'invalid_grant'), 'retired', 'grant'],
+] as const) test('refresh answer ' + name + ' is ' + outcome, async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const view = f.read(), pair = [f.row('access'), f.row('refresh')];
+  const send = async () => reply();
+  assert.deepEqual(await refreshCodex(send, Date.now() + 45000, accountId, 'fabricated'), { outcome, class: reason });
+  assert.equal(await renewWorkspaceSubscription(f.state, view, send), outcome);
+  assert.deepEqual([f.row('access'), f.row('refresh')], outcome === 'retired' ? [undefined, undefined] : pair);
+  assert.equal(f.read().usable, outcome === 'transient');
+  f.advance(59999);
+  assert.equal(await renewWorkspaceSubscription(f.state, view, f.send), outcome === 'retired' ? 'stale' : 'paced');
+});
+
+for (const value of [undefined, null]) for (const omitted of ['refresh_token', 'access_token']) {
+  test('rotation omits ' + omitted + ' as ' + value, async t => {
+    const f = await fixture(t);
+    await f.connect();
+    const before = f.read(), access = f.row('access');
+    const answer = { ...tokens(), refresh_token: 'fabricated_new', [omitted]: value };
+    assert.equal(await renewWorkspaceSubscription(f.state, before, async () => Response.json(answer)), 'renewed');
+    const row = f.row('refresh')!;
+    const fields = await decryptSlackSecretEnvelope(workspaceRing(f.ring, 'refresh'),
+      workspaceSealContext(before, 'refresh', row.contextId, row.revision), row.envelope);
+    assert.equal(fields.refreshToken, omitted === 'refresh_token' ? tokens().refresh_token : 'fabricated_new');
+    assert.equal(fields.expiresAt, String(f.read().expiresAt));
+    if (omitted === 'access_token') {
+      assert.deepEqual(f.row('access'), access);
+      assert.equal(f.read().expiresAt, before.expiresAt);
+    } else assert.notEqual(f.read().accessRevision, before.accessRevision);
+  });
+}
+
+for (const phase of ['headers', 'body']) test('refresh deadline bounds ' + phase, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  let signal: AbortSignal | undefined;
+  const result = refreshCodex(async (_, init) => {
+    signal = init!.signal!;
+    return phase === 'headers' ? new Promise<Response>(() => {}) : new Response(new ReadableStream());
+  }, Date.now() + 45000, accountId, 'fabricated');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(44999);
+  assert.equal(signal?.aborted, false);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await result, { outcome: 'transient', class: 'timeout' });
+  assert.equal(signal?.aborted, true);
+});
+
+test('refresh completed at the deadline commits before abort', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const before = f.read();
+  assert.equal(await renewWorkspaceSubscription(f.state, before, async () => {
+    f.advance(45000);
+    return refreshed();
+  }), 'renewed');
+  assert.notEqual(f.read().accessRevision, before.accessRevision);
+});
+
+test('twenty paced failures across expiry preserve the pair', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const view = f.read(), pair = [f.row('access'), f.row('refresh')];
+  let sends = 0;
+  const send = async () => { sends++; return issuerError(500, 'outage'); };
+  for (let i = 0; i < 20; i++) {
+    assert.equal(await renewWorkspaceSubscription(f.state, view, send), 'transient');
+    f.advance(59999);
+    assert.equal(await renewWorkspaceSubscription(f.state, view, send), 'paced');
+    assert.deepEqual([f.row('access'), f.row('refresh')], pair);
+    f.advance(1);
+  }
+  assert.equal(sends, 20);
   assert.equal(f.read().usable, false);
-  assert.equal(f.row('access'), undefined);
-  assert.equal(await reject(active.bindingDigest), false);
+});
+
+for (const failures of [1, 2, 3]) test('conditional commit retries identical pair ' + failures, async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const before = f.read(), pair = [f.row('access'), f.row('refresh')];
+  const store = f.state.settings, write = store.replaceEncryptedCredentialRevisionInTransaction.bind(store);
+  const attempts: Parameters<typeof write>[0][] = [];
+  t.mock.method(store, 'replaceEncryptedCredentialRevisionInTransaction', (input: Parameters<typeof write>[0]) => {
+    attempts.push(structuredClone(input));
+    if (input.key.endsWith('.refresh') && attempts.length <= 2 * failures) throw new Error('fixture');
+    return write(input);
+  });
+  const sends = f.calls.length;
+  assert.equal(await renewWorkspaceSubscription(f.state, before, f.send), failures === 3 ? 'lost' : 'renewed');
+  assert.equal(f.calls.length, sends + 1);
+  assert.equal(attempts.length, 2 * Math.min(failures + 1, 3));
+  for (const [i, input] of attempts.entries()) assert.deepEqual(input, attempts[i % 2]);
+  if (failures === 3) assert.deepEqual([f.row('access'), f.row('refresh')], pair);
+  else assert.equal(f.read().accessRevision, attempts[0]!.revision);
+  assert.equal(await renewWorkspaceSubscription(f.state, f.read(), f.send), 'paced');
+});
+
+for (const field of ['generation', 'revision', 'deadline']) test('invalid lease denies election ' + field, async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const view = f.read(), name = record.setting('openai');
+  const c = JSON.parse(f.state.settings.getSetting(name)!);
+  const lastAttempt = Date.now() - 60001;
+  Object.assign(c.subscription, { lastAttempt, lease: { generation: view.generation, revision: view.accessRevision,
+    id: crypto.randomUUID(), deadline: lastAttempt + 45000, [field]: field === 'deadline' ? lastAttempt + 45001 : crypto.randomUUID() } });
+  f.state.settings.setSetting(name, JSON.stringify(c));
+  const sends = f.calls.length;
+  assert.equal(await renewWorkspaceSubscription(f.state, view, f.send), 'stale');
+  assert.equal(f.calls.length, sends);
+});
+
+for (const change of ['reconnect', 'rejection']) test('renewal fenced by ' + change, async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const before = f.read();
+  let expected;
+  assert.equal(await renewWorkspaceSubscription(f.state, before, async () => {
+    if (change === 'reconnect') await f.connect(before.revision);
+    else connectionOutcome(f.state, before, { kind: 'rejected' });
+    expected = f.read();
+    return refreshed();
+  }), 'stale');
+  assert.deepEqual(f.read(), expected);
+  assert.equal(f.read().usable, change === 'reconnect');
+});
+
+for (const status of [403, 404]) test('device poll waits on ' + status, async t => {
+  const f = await fixture(t), a = await f.start();
+  f.advance();
+  const ready = f.issuer.poll;
+  f.issuer.poll = async () => new Response('fabricated', { status });
+  assert.equal((await f.device('poll', a, 202)).nextPollAt, Date.now() + 2000);
+  assert.equal(f.calls.length, 2);
+  f.issuer.poll = ready;
+  f.advance();
+  await f.device('poll', a);
+  await f.device('complete', a);
+  assert.ok(f.read().usable);
+});
+
+for (const interval of [undefined, '0', '60', '61']) test('device usercode interval ' + interval, async t => {
+  const f = await fixture(t);
+  f.issuer.start = async () => Response.json({ device_auth_id: 'fabricated', usercode: 'DISPLAY', interval });
+  if (interval === '61') {
+    await f.start(null, 502);
+    assert.equal(f.row('pending'), undefined);
+    return;
+  }
+  const a = await f.start();
+  assert.equal(a.userCode, 'DISPLAY');
+  assert.equal(a.nextPollAt, Date.now() + (Number(interval) || 5) * 1000);
+});
+
+for (const stage of ['start', 'poll', 'exchange'] as const) {
+  for (const [name, reply] of [
+    ['redirect', () => Response.redirect('https://example.invalid/fabricated', 307)],
+    ['oversized', () => new Response(JSON.stringify({ ...tokens(), padding: ' '.repeat(65536) }))],
+    ['truncated', () => new Response('{"private":"fabricated"')],
+    ['non-object', () => Response.json(['fabricated'])],
+  ] as const) test('device refuses ' + stage + ' ' + name, async t => {
+    const f = await fixture(t);
+    f.issuer[stage] = async () => reply();
+    if (stage === 'start') await f.start(null, 502);
+    else {
+      const a = await f.start();
+      f.advance();
+      await f.device('poll', a, 502);
+    }
+    assert.equal(f.calls.length, stage === 'start' ? 1 : stage === 'poll' ? 2 : 3);
+    assert.deepEqual([f.row('access'), f.row('refresh'), f.row('pending')], [undefined, undefined, undefined]);
+  });
+
+  test('device stalls at ' + stage + ' and cannot publish late', async t => {
+    const f = await fixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const began = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const success = await f.issuer[stage]();
+    f.issuer[stage] = async () => new Response(new ReadableStream({ start: began.resolve }));
+    const a = stage === 'start' ? null : await f.start();
+    f.advance();
+    const result = a ? f.device('poll', a, stage === 'poll' ? 202 : 503) : f.start(null, 503);
+    const body = await began.promise;
+    f.advance(10000);
+    t.mock.timers.tick(10000);
+    await result;
+    body.enqueue(new Uint8Array(await success.arrayBuffer()));
+    body.close();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(f.row('access'), undefined);
+    assert.equal(f.row('refresh'), undefined);
+    if (stage === 'poll') {
+      assert.equal(f.calls.length, 2);
+      await f.device('complete', a, 409);
+    } else assert.equal(f.row('pending'), undefined);
+  });
+}
+
+for (const [name, overrides] of [
+  ['identity', () => ({ id_token: jwt('other') })],
+  ['type', () => ({ token_type: 'Other' })],
+  ['synthetic', () => ({ access_token: jwt('synthetic-account'), id_token: jwt('synthetic-account') })],
+  ['placeholder', () => ({ access_token: 'cpe-codex-' + jwt() })],
+] as const) test('device rejects exchange ' + name, async t => {
+  const f = await fixture(t);
+  const { revision } = await f.connect();
+  const before = [f.read(), f.row('access'), f.row('refresh')];
+  const a = await f.start(revision);
+  f.advance();
+  f.issuer.exchange = async () => refreshed(overrides());
+  await f.device('poll', a, 502);
+  assert.equal(f.row('pending'), undefined);
+  assert.deepEqual([f.read(), f.row('access'), f.row('refresh')], before);
+});
+
+for (const seconds of [123, 7200]) test('device expiry capped by issuer and token ' + seconds, async t => {
+  const f = await fixture(t);
+  f.issuer.exchange = async () => refreshed({ expires_in: seconds });
+  await f.connect();
+  assert.equal(f.read().expiresAt, Math.min(Date.now() + seconds * 1000, (Math.floor(Date.now() / 1000) + 3600) * 1000));
+});
+
+for (const change of ['clock', 'expiry mirror', 'disconnect']) test('before refresh send recheck ' + change, async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const key = record.setting('openai');
+  const data = () => JSON.parse(f.state.settings.getSetting(key)!);
+  if (change === 'expiry mirror') {
+    const c = data(), s = c.subscription;
+    s.expiresAt--;
+    for (const part of ['access', 'refresh'] as const) {
+      s[part + 'Proof'] = record.sealProof(c, part, s.generation, s.revision, s.expiresAt, f.row(part)!.envelope);
+    }
+    f.state.settings.setSetting(key, JSON.stringify(c));
+  }
+  const initial = f.read();
+  assert.ok(initial.usable);
+  const sends = f.calls.length;
+  const task = renewWorkspaceSubscription(f.state, initial, f.send, 'forced');
+  assert.ok(data().subscription.lease);
+  if (change === 'clock') f.advance(45000);
+  if (change === 'disconnect') {
+    const request = attestConnectionAction(f.state.env, { actor: f.requests[0]!.action.actor,
+      kind: 'disconnect', vendor: 'openai', expectedRevision: initial.revision });
+    assert.ok('status' in await workspaceConnection(f.state, request, f.send));
+  }
+  assert.equal(await task, change === 'disconnect' ? 'stale' : 'transient');
+  assert.equal(f.calls.length, sends);
+  assert.equal(data().subscription?.lease, undefined);
+});
+
+test('device code with an interrupted response stream discloses nothing', async t => {
+  const f = await fixture(t);
+  f.issuer.start = async () => new Response(new ReadableStream({
+    start(controller) { controller.error(new Error('fabricated')); },
+  }));
+  await f.start(null, 503);
+  assert.equal(f.row('pending'), undefined);
+  assert.equal(f.read().usable, false);
 });

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { bindingDigest, transportContext, transportRing, transportProof, envelopeDigest, type ClaimSource } from '../../src/sandbox/native/engine-source-contract.ts';
+import { transportContext, transportRing, transportProof } from '../../src/config/engine-transport-keys.ts';
+import { bindingDigest, envelopeDigest, type ClaimSource } from '../../src/sandbox/native/engine-source-contract.ts';
 import { encryptSlackSecretEnvelope } from '../../src/slack/secret-envelope.ts';
 
 export const transport = { CHICKPEA_ENGINE_TRANSPORT_KEY: Buffer.alloc(32, 7).toString('base64url') };

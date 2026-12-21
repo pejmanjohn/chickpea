@@ -1,4 +1,4 @@
-import { transportProof, transportRing } from '../../src/sandbox/native/engine-source-contract.ts';
+import { transportProof, transportRing } from '../../src/config/engine-transport-keys.ts';
 import { scopeOf, transport } from '../fixtures/workspace-source.ts';
 import { fixtureLauncher } from '../fixtures/claude-code/launcher.ts';
 import assert from 'node:assert/strict';

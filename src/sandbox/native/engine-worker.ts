@@ -1,4 +1,4 @@
-import { verifySource } from './engine-source-contract.ts';
+import { verifySource } from '../../config/engine-transport-keys.ts';
 import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';

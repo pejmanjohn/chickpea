@@ -1,6 +1,7 @@
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
 import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope } from '../slack/secret-envelope.ts';
-import { bindingDigest, transportContext, transportProof, transportRing, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
+import { transportContext, transportProof, transportRing } from './engine-transport-keys.ts';
+import { bindingDigest, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { readWorkspaceConnection, workspaceRing, workspaceSealContext, type ConnectionBinding, type ConnectionStore } from './workspace-connection-record.ts';
 

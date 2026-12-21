@@ -13,7 +13,7 @@ type Outcome = 'renewed' | 'retired' | 'stale' | 'paced' | 'transient' | 'lost' 
 // Renewal is maintenance, never admission. Re-read the live binding after
 // waiting and again before a send, including when another caller won.
 export async function renewWorkspaceSubscription(store: ConnectionStore, expected: ConnectionBinding,
-  send: typeof fetch = fetch): Promise<Outcome> {
+  send: typeof fetch = fetch, mode: 'due' | 'forced' = 'due'): Promise<Outcome> {
   if (expected.vendor !== 'openai' || expected.method !== 'subscription') return 'stale';
   const live = (electing: boolean) => {
     const c = loadConnection(store, workspaceScope(store, 'openai'));
@@ -32,7 +32,7 @@ export async function renewWorkspaceSubscription(store: ConnectionStore, expecte
     const { c, active, refresh } = record;
     const { generation, revision, lease, lastAttempt, expiresAt } = active;
     const now = Date.now();
-    if (!expiresAt || expiresAt > now + 86_400_000) return 'current';
+    if (!expiresAt || mode === 'due' && expiresAt > now + 86_400_000) return 'current';
     if (lease) {
       if (lease.generation !== generation || lease.revision !== revision || !lastAttempt ||
           lease.deadline !== lastAttempt + lifetime) return 'stale';

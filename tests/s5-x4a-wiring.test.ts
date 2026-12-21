@@ -1,4 +1,4 @@
-import { claudeSource, transport, accessToken, codexSource } from './fixtures/workspace-source.ts';
+import { scopeOf, claudeSource, transport, accessToken, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -511,4 +511,97 @@ test('a stored Codex grant from before the operator switch cannot authorize a li
   assert.equal((await f.egress({ op: 'check', placeholder: grant.placeholder })).allow, false);
   assert.equal((await f.egress({ op: 'spend', placeholder: grant.placeholder, model: binding.model, seq: 1 })).allow, false);
   assert.equal(f.grant()?.spent, 0);
+});
+
+async function credited(t: Parameters<typeof setup>[0], claude = false) {
+  const f = setup(t);
+  f.container.state.holdTools = true;
+  if (claude) await f.started();
+  else {
+    const job = { ...jobFor(), harness: 'codex', fundingId: 'openai/', model: 'openai/' + binding.model };
+    const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
+    assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
+  }
+  const { placeholder, source, permittedSeq } = f.grant()!;
+  assert.ok(source);
+  return { f, source, scope: { placeholder, seq: permittedSeq, ...scopeOf(source) } };
+}
+
+test('list reservation closes at exactly 15 seconds on the object clock', async t => {
+  const { f, scope, source } = await credited(t);
+  f.clock.now = source.authorizedAt + 15000;
+  assert.equal((await f.rawEgress({ op: 'models', ...scope })).allow, false);
+  assert.equal(f.grant()?.modelsRead, undefined);
+  f.clock.now--;
+  assert.ok((await f.rawEgress({ op: 'models', ...scope })).allow);
+});
+
+for (const op of ['models', 'spend']) test('credit ages out during storage sync for ' + op, async t => {
+  const { f, scope, source } = await credited(t);
+  const sync = f.storage.sync.bind(f.storage);
+  let now = source.authorizedAt, reads = 0, sends = 0;
+  t.mock.method(Date, 'now', () => now);
+  f.storage.sync = async () => {
+    await sync();
+    if (f.grant()?.modelsRead || f.grant()?.spent) now = source.authorizedAt + 15000;
+  };
+  const request = op === 'models' ? new Request(base + 'codex/models?client_version=0.179.0', {
+    headers: { ...headers, authorization: 'Bearer ' + scope.placeholder },
+  }) : responses(scope.placeholder);
+  const send = engineOutbound({ now: Date.now, async fetch() { sends++; return new Response(); } });
+  const reply = await send(request, {
+    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.rawEgress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    get CHICKPEA_ENGINE_TRANSPORT_KEY() { reads++; return transport.CHICKPEA_ENGINE_TRANSPORT_KEY; },
+  }, { containerId: owner, engine: 'codex' });
+  assert.equal(reply.status, 520);
+  assert.deepEqual([reads, sends], [0, 0]);
+  assert.equal(f.grant()?.spent, op === 'models' ? 0 : 1);
+  assert.equal(!!f.grant()?.modelsRead, op === 'models');
+});
+
+for (const change of ['dropped', 'replaced']) test('seal ' + change + ' during spend sync cannot leave the object', async t => {
+  const { f, scope } = await credited(t);
+  const sync = f.storage.sync.bind(f.storage);
+  f.storage.sync = async () => {
+    await sync();
+    const grant = f.grant()!;
+    if (!grant.spent) return;
+    if (change === 'dropped') delete grant.source;
+    else grant.source!.accessEnvelope = claudeSource.accessEnvelope;
+  };
+  assert.deepEqual(await f.rawEgress({ op: 'spend', model: binding.model, ...scope }), { allow: false });
+  assert.equal(f.grant()?.spent, 1);
+});
+
+test('list renewal requires the reserved epoch, permit, binding and seal', async t => {
+  const { f, scope } = await credited(t);
+  const list = await f.rawEgress({ op: 'models', ...scope });
+  assert.ok(list.allow && list.listEpoch);
+  const call = { op: 'listRenewal' as const, ...scope, epoch: list.listEpoch };
+  for (const patch of [{ epoch: crypto.randomUUID() }, { seq: call.seq + 1 }, { placeholder: call.placeholder + 'x' },
+    { seal: 'a'.repeat(64) }, { bindingDigest: 'b'.repeat(64) }]) {
+    assert.equal((await f.rawEgress({ ...call, ...patch })).allow, false);
+    assert.equal(f.grant()?.listRejected, undefined);
+    assert.ok(f.grant()?.source);
+  }
+  assert.ok((await f.rawEgress(call)).allow);
+  assert.equal(f.grant()?.listRejected, scope.bindingDigest);
+  assert.equal(f.grant()?.source, undefined);
+  assert.equal((await f.rawEgress(call)).allow, false);
+});
+
+for (const claude of [false, true]) test('forged challenge rejected for ' + (claude ? 'Claude' : 'Codex'), async t => {
+  const { f, scope } = await credited(t, claude);
+  assert.ok((await f.rawEgress({ op: 'spend', model: claude ? turn.apiModel : binding.model, ...scope })).allow);
+  const { seq, ...authority } = scope;
+  const report = (kind: 'rejected' | 'renew', id: string) => f.rawEgress({ op: 'report', ...authority,
+    report: { seq, state: 'unknown', responseId: '', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      refusal: { v: 1, kind, id } } });
+  const valid = claude ? 'rejected' : 'renew';
+  assert.equal((await report(valid, 'b'.repeat(64))).allow, false);
+  assert.equal((await report(claude ? 'renew' : 'rejected', scope.bindingDigest)).allow, false);
+  assert.ok(f.grant()?.source);
+  assert.ok((await report(valid, scope.bindingDigest)).allow);
+  assert.equal(f.grant()?.source, undefined);
 });

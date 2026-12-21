@@ -2,7 +2,7 @@ import { sourceGeneration, envelopeDigest, validSource, type ClaimSource } from 
 import { createHmac, randomBytes } from 'node:crypto';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { ENGINE_DAEMON_PROTOCOL, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
-import { decodeEngine, specs } from './engine-spec.ts';
+import { decodeEngine, expiringSubscription, specs } from './engine-spec.ts';
 import { companion } from './engine-policies.ts';
 import { engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import {
@@ -123,7 +123,8 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
     const { report } = call;
     const prior = grant.report;
     if (report.seq !== grant.spentSeq) return deny;
-    if (report.refusal?.kind === 'rejected') {
+    if (report.refusal?.kind === 'rejected' || report.refusal?.kind === 'renew') {
+      if ((report.refusal.kind === 'renew') !== (specs[decodeEngine(grant.turn)].provider === expiringSubscription + '/')) return deny;
       // A list refusal can drop the seal while this model request is in flight.
       const expected = grant.source ? grant.bindingDigest : grant.listRejected;
       if (!expected || report.refusal.id !== expected) return deny;
@@ -144,7 +145,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
       envelopeDigest(source) !== grant.seal) return deny;
   const scope = { deploymentId: source.installationId, bindingDigest: source.bindingDigest, seal: grant.seal };
   const { modelList } = specs[decodeEngine(grant.turn)];
-  if (call.op === 'listRejected') {
+  if (call.op === 'listRenewal') {
     const read = grant.modelsRead;
     if (!modelList || !read || read === true || epoch !== call.epoch || read.epoch !== epoch ||
         read.seq !== call.seq || grant.permittedSeq !== call.seq || read.seal !== call.seal) return deny;

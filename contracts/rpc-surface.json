@@ -3038,6 +3038,20 @@
             ]
           }
         },
+        "engineRenew": {
+          "params": [
+            {
+              "name": "id",
+              "type": "string"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "boolean"
+            ]
+          }
+        },
         "engineScope": {
           "params": [
             {

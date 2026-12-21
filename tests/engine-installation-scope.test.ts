@@ -328,3 +328,52 @@ test('each crossed render leaves one companion refusal before the page handler',
   assert.deepEqual(l.renders, []);
   assert.equal(l.seats.size, 0);
 });
+
+test('a crossed record is fenced even when the claim, grant and job are local', async t => {
+  const { EngineStore } = await import('../src/sandbox/native/engine-store.ts');
+  const f = setup(t);
+  f.container.state.holdTools = true;
+  await f.started();
+  const store = new EngineStore(f.storage);
+  const local = await store.read();
+  assert.ok('claim' in local && 'grant' in local && local.grant.source);
+  const original = f.storage.value;
+  f.storage.value = { ...structuredClone(original as object), installationId: 'other' };
+  await assert.rejects(store.read(), /Wrong engine installation/);
+  f.storage.value = original;
+  assert.deepEqual(await store.read(), local);
+});
+
+test('early dispatch, independent release and later consumption use one installation address', async t => {
+  const { stageAndStart, releaseEarly } = await import('../src/slack/early-engine.ts');
+  const { submissionDigests } = await import('../src/agents/submission-digest.ts');
+  const { plan } = await fixture(t);
+  const source = await workspaceSource();
+  const body = { instructions: 'Reply.', user: 'Order?', tools: [], signals: { harness: 'claude-code', model: plan.model, effort: null } };
+  const calls: [string, string][] = [];
+  const env = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: JSON.stringify([route('claude-code')]),
+    CF_VERSION_METADATA: { id: 'build' },
+    ENGINE: { idFromName: String, get: (name: string) => ({ async engineLink(call: { op: string }) {
+      calls.push([name, call.op]);
+      return { ok: true, found: 'parked', sourceVersion: 1, bindingDigest: source.bindingDigest };
+    } }) },
+    TAG_STATE: { getByName: () => ({
+      engineScope: async () => ({ ok: true, value: { installation: source.installationId, connection: sourceGeneration(source) } }),
+      engineStart: async ({ early }: { early: unknown }) => ({ ok: true, value: { early, source } }),
+    }) },
+  };
+  const runtimePlan = { ...plan, agentId: turn.agentId, actorMembershipId: 'member_owner' };
+  const input = { env, state: {}, firstStart: { runner: true, creator: true, person: true, attempt: 1, stopped: () => false } } as unknown as Parameters<typeof stageAndStart>[0];
+  const ids = { turnJobId: turn.turnJobId, instanceId: turn.instanceId, submissionId: turn.flueSubmissionId };
+  const staged = { ...ids, runtimePlan, shadow: { reason: 'static_if_same_build', lastInputAt: Date.now(),
+    renderMs: 1, digests: submissionDigests(body) } } as Parameters<typeof stageAndStart>[1];
+  try {
+    await stageAndStart(input, staged, runtimePlan, body, true, async build => build, { attachBy: Date.now() + 10000, expiresAt: Date.now() + 60000 });
+    assert.ok(staged.early);
+    await assert.rejects(releaseEarly(hosted(t, 'claude-code').scoped('other'), runtimePlan, { ...ids, early: staged.early }, 'stop'));
+    await releaseEarly(env, runtimePlan, { ...ids, early: staged.early }, 'stop');
+    const consumer = engineHost(env, turn.turnJobId).open(turn);
+    assert.equal(consumer.job.hostId, engineSandboxId(turn.turnJobId));
+    assert.deepEqual(calls, ['prepare', 'claim', 'release'].map(op => [consumer.job.hostId, op]));
+  } finally { input.pendingStart?.finish(); }
+});

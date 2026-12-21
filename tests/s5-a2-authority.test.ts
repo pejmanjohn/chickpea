@@ -4,7 +4,10 @@ import { test, type TestContext } from 'node:test';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { engineStepRefusal, liveEngineAuthority } from '../src/agents/engine-turn.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import { checkEngineAuthority, type EngineAuthorityRequest } from '../src/config/engine-authority.ts';
+import { seedSubscription, syntheticAccess } from './fixtures/workspace-subscription.ts';
+import { authorizeEngineSource } from '../src/config/engine-source.ts';
+import { setting } from '../src/config/workspace-connection-record.ts';
+import { engineAuthorityRequest, checkEngineAuthority, type EngineAuthorityRequest } from '../src/config/engine-authority.ts';
 import { resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
@@ -13,7 +16,7 @@ import { workspaceEnv, unusedEngineBinding, useOfflineEngineLaneForTests } from 
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
-async function fixture(t: TestContext, early = false, engine: 'codex' | 'claude-code' = 'claude-code') {
+async function fixture(t: TestContext, early = false, engine: 'codex' | 'claude-code' = 'claude-code', lifetime?: number) {
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture' });
@@ -32,6 +35,7 @@ async function fixture(t: TestContext, early = false, engine: 'codex' | 'claude-
     creatorMembershipId: actorMembershipId, lifecycle: 'active', model,
     skills: [], mcpServers: [], apiConnections: [], repositories: [],
   });
+  if (lifetime !== undefined) await seedSubscription(db, 'openai', lifetime);
   await (await import('./fixtures/engine-binding.ts')).enroll(ports.config, agentId, model, engine);
   agent = config.getAgent(agentId);
   Object.assign(assignment, { agent, agentId, model });
@@ -430,4 +434,94 @@ test('standalone early dispatch uses the stored installation', async t => {
     await stageAndStart(launch, staged, runtimePlan, body, true, async build => build, envelope.engineBounds);
     assert.deepEqual(claims, [installationId]);
   } finally { launch.pendingStart?.finish(); }
+});
+
+async function renewalGate(t: TestContext, lifetime: number) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const { stores, env, context, runtimePlan, actorMembershipId, queued } = await fixture(t, false, 'codex', lifetime);
+  t.mock.getter(Object.getPrototypeOf(navigator), 'userAgent', () => 'Cloudflare-Workers');
+  const log = t.mock.method(console, 'info', () => {});
+  const request = engineAuthorityRequest(context, runtimePlan, actorMembershipId);
+  const tasks: Promise<void>[] = [];
+  const sent = Promise.withResolvers<void>();
+  let sends = 0;
+  const start = (reply: () => Promise<Response> = async () => new Response(null, { status: 503 }), bound = 15000) =>
+    authorizeEngineSource(stores, env, { ...request, claimBy: Date.now() + bound }, true, {
+      waitUntil(task) { tasks.push(task); },
+      async fetch() { sends++; sent.resolve(); return reply(); },
+    });
+  const read = () => JSON.parse(stores.settings.getSetting(setting('openai'))!).subscription;
+  const settle = () => stores.turnJobs.markError(queued.id);
+  const outcomes = () => log.mock.calls.map(c => c.arguments[0]).filter(v => v?.event === 'chickpea.native_engine.renewal')
+    .map(v => {
+      assert.deepEqual(Object.keys(v).sort(), ['event', 'outcome', 'turnRef']);
+      assert.notEqual(v.turnRef, queued.id);
+      return v.outcome;
+    });
+  return { start, tasks, sent: sent.promise, read, settle, outcomes, stores, sends: () => sends };
+}
+
+test('claim above a day needs no renewal write, timer or request', async t => {
+  const f = await renewalGate(t, 86_400_001);
+  const writes = t.mock.method(f.stores.settings, 'setSetting');
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const grant = await f.start();
+  assert.ok(typeof grant === 'object' && grant.kind === 'workspace');
+  assert.deepEqual([writes.mock.callCount(), timers.mock.callCount(), f.tasks.length, f.sends()], [0, 0, 0, 0]);
+  assert.deepEqual(f.outcomes(), []);
+});
+
+for (const extra of [-1, 0, 1]) test('claim margin after a transient renewal ' + extra, async t => {
+  const f = await renewalGate(t, 300000 + extra);
+  const before = f.read();
+  const grant = await f.start();
+  if (extra > 0) assert.ok(typeof grant === 'object' && grant.source.revision === before.revision);
+  else assert.equal(grant, 'route_changed');
+  assert.equal(f.sends(), 1);
+  assert.deepEqual(f.outcomes(), ['transient']);
+});
+
+test('claim reserves two seconds while a slow renewal continues', async t => {
+  const f = await renewalGate(t, 600000);
+  assert.equal(typeof await f.start(undefined, 2000), 'object');
+  assert.equal(f.sends(), 0);
+  const pending = Promise.withResolvers<Response>();
+  let ready = false;
+  const claim = f.start(() => pending.promise).then(result => { ready = true; return result; });
+  await f.sent;
+  t.mock.timers.tick(12999);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(ready, false);
+  t.mock.timers.tick(1);
+  assert.equal(typeof await claim, 'object');
+  assert.equal(f.tasks.length, 1);
+  pending.resolve(new Response(null, { status: 503 }));
+  await Promise.all(f.tasks);
+  assert.deepEqual(f.outcomes(), ['proceeded_on_current', 'transient']);
+});
+
+test('above 165 minutes a concurrent start proceeds immediately', async t => {
+  const f = await renewalGate(t, 165 * 60000 + 1);
+  const pending = Promise.withResolvers<Response>();
+  const first = f.start(() => pending.promise);
+  await f.sent;
+  assert.equal(typeof await f.start(), 'object');
+  assert.equal(f.sends(), 1);
+  pending.resolve(new Response(null, { status: 503 }));
+  await first;
+  assert.deepEqual(f.outcomes(), ['proceeded_on_current', 'transient']);
+});
+
+for (const when of ['before', 'during']) test('settlement ' + when + ' refresh fences authority', async t => {
+  const f = await renewalGate(t, 600000);
+  const revision = f.read().revision;
+  const claim = f.start(async () => {
+    f.settle();
+    return Response.json({ access_token: syntheticAccess(Date.now() + 86400000) });
+  });
+  if (when === 'before') f.settle();
+  assert.equal(await claim, 'turn_ended');
+  assert.equal(f.sends(), when === 'before' ? 0 : 1);
+  assert.equal(f.read().revision !== revision, when === 'during');
+  assert.equal(f.read().lease, undefined);
 });
