@@ -172,6 +172,7 @@ export async function runScheduledOccurrence(store: RoutineStore, input: {
   const handle: AgentInstanceHandle = {
     id: 'routineagent_scheduled',
     async dispatch(request) {
+      assert.ok(typeof request !== 'string');
       input.admit?.(request.initialData);
       dispatches.push(request as (typeof dispatches)[number]);
       return receipt;

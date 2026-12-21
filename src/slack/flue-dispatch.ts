@@ -474,10 +474,12 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     );
   }
   input.state.dispatchEnvelope = envelope;
+  let creation = envelope.initialData;
   if (!input.state.dispatchReceipt && input.runtimePlan) {
     const lastInputAt = Date.now();
     const { stageTurnInputForDispatch } = await import('./stage-turn.ts');
-    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt, fresh);
+    const previous = await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt, fresh);
+    if (creation && previous) creation = previous;
   }
   const agent = input.handle ? undefined : await slackThreadAgent();
   let handle = input.handle ?? slackThreadAgentHandle(agent!, envelope);
@@ -494,11 +496,20 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     };
     let admitted: DispatchReceipt;
     try {
-      admitted = await submit({
-        message: envelope.message,
-        ...(envelope.initialData ? { initialData: envelope.initialData } : {}),
-        idempotencyKey: envelope.idempotencyKey,
-      });
+      const request = { message: envelope.message, idempotencyKey: envelope.idempotencyKey };
+      try {
+        admitted = await submit({ ...request, ...(creation ? { initialData: creation } : {}) });
+      } catch (error) {
+        // A lost receipt followed by an Agent upgrade can leave the previous
+        // creation shape under this key. Flue adopts only a deep-equal replay.
+        if (fresh || !(error instanceof SubmissionConflictError) || !creation ||
+            creation !== envelope.initialData || !input.runtimePlan ||
+            creation.harnessRevision !== input.runtimePlan.harnessRevision) throw error;
+        const { implicitPlanForLegacyReader } = await import('../agents/runtime-plan.ts');
+        const previous = implicitPlanForLegacyReader(input.runtimePlan);
+        if (!previous) throw error;
+        admitted = await submit({ ...request, initialData: previous });
+      }
     } catch (error) {
       if (error instanceof WebTurnUnstaged) throw error;
       if (input.state.earlyEngine) throw new AgentPromptFailure('agent');

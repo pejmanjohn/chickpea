@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FlueError, type AgentInstanceHandle } from '@flue/runtime';
 
-import { compileRuntimePlanV2, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { compileRuntimePlanV2, deriveRuntimePlanInstanceId, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { parseRoutineExecutionInitialData } from '../src/agents/routine-execution-data.ts';
 import { stageSlackTurnInputOnAgentObject, writeStagedTurnInput } from '../src/agents/turn-input.ts';
 import { routeFor } from '../src/config/model-routing.ts';
 import { SqliteRoutineStore } from '../src/routines/store.ts';
-import { promptSlackThreadAgent, type SlackFlueDispatchState } from '../src/slack/flue-dispatch.ts';
+import { stageTurnInputForDispatch } from '../src/slack/stage-turn.ts';
+import { AgentPromptFailure, promptSlackThreadAgent, type SlackFlueDispatchState } from '../src/slack/flue-dispatch.ts';
 import { portsForBegin } from '../src/slack/legacy-turn-store.ts';
 import type { TurnExecutionPorts } from '../src/slack/turn-executor.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
@@ -91,6 +92,7 @@ for (const [peers, oldOwner, oldAgent] of [
       const handle: AgentInstanceHandle = {
         id: instanceId,
         async dispatch(request) {
+          assert.ok(typeof request !== 'string');
           if (kind === 'web') {
             if (oldAgent) releasedPlan(request.initialData);
             parseRuntimePlanV2(request.initialData);
@@ -148,6 +150,20 @@ test('a denied, committed or subscription choice cannot be projected onto the re
       store.enqueueInTransaction(job);
       await assert.rejects(async () => rows.freezeRuntimePlan(job.id, plan), /unknown field|lacks engine/);
       assert.equal(store.getFrozenRuntimePlan(job.id), undefined);
+      const instanceId = deriveRuntimePlanInstanceId(plan);
+      let calls = 0;
+      await assert.rejects(stageTurnInputForDispatch({
+        state: {} as SlackFlueDispatchState, turnId: job.id, message: job.turn.text,
+        conversationKey: plan.conversation.continuityKey, requestedModel: plan.model,
+        async stageTurnInput(input) {
+          calls++;
+          releasedPlan(input.runtimePlan);
+        },
+      }, { schemaVersion: 1, agentName: 'chickpea-slack-v2', instanceId, uid: 'existing',
+        message: { kind: 'user', body: job.turn.text }, idempotencyKey: job.id },
+      plan, { generation: job.id }, undefined, Date.now()),
+      error => error instanceof AgentPromptFailure && error.retryable && error.status === 503);
+      assert.equal(calls, 1);
     } finally { db.close(); }
   }
 });

@@ -677,6 +677,23 @@ export function compileRuntimePlan(
   return parseRuntimePlanV2(plan, { legacyArtifactThread: 'none' });
 }
 
+/**
+ * Recompile only the policy the pre-routing reader already applied. A null
+ * tool choice denies a key. A binding pins one. Neither means implicit.
+ * Keep the admitted credential (including platform funding) and every other
+ * input to the old policy hash. Never re-sign an unvalidated plan.
+ */
+export function implicitPlanForLegacyReader(plan: RuntimePlanV2): RuntimePlanV2 | undefined {
+  const { modelRoute, toolSelections, ...previous } = plan;
+  if (!modelRoute || modelRoute.harness !== 'standard' ||
+      (modelRoute.payer !== 'workspace-key' && modelRoute.payer !== 'platform-credit') ||
+      modelRoute.connection || modelRoute.incarnation || plan.runtimeModelRoute?.source === 'native_engine' ||
+      plan.codingWorkspace?.codingModel?.modelUnavailable ||
+      (toolSelections && (toolSelections.anthropic !== 'implicit' || toolSelections.openai !== 'implicit'))) return;
+  parseRuntimePlanV2(plan, { legacyArtifactThread: 'none' });
+  return { ...previous, harnessRevision: computeHarnessRevision(previous) };
+}
+
 /** Whether a plan's run may use the requester's own connections; a plan from before V4 may. */
 export function runtimePlanUsesPersonalAccess(plan: Pick<RuntimePlanV2, 'usesPersonalAccess'>): boolean {
   return plan.usesPersonalAccess !== false;

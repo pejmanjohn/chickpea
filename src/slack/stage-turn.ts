@@ -5,7 +5,7 @@ import {
   slackTurnSubmissionId,
   stageSlackTurnInputOnAgentObject,
 } from '../agents/turn-input.ts';
-import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import { implicitPlanForLegacyReader, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { TurnEnvelopeV1 } from '../agents/turn-envelope.ts';
 import type { FlueDispatchEnvelopeV1, FlueTurnObservationV1 } from './turn-job-types.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from './bounded-agent-observation.ts';
@@ -29,7 +29,7 @@ export async function stageTurnInputForDispatch(
   turnEnvelope: TurnEnvelopeV1 | undefined,
   lastInputAt: number,
   fresh = false,
-): Promise<void> {
+): Promise<RuntimePlanV2 | void> {
   const turnInput = createSlackTurnInput({
     turnJobId: envelope.idempotencyKey,
     instanceId: envelope.instanceId,
@@ -85,5 +85,18 @@ export async function stageTurnInputForDispatch(
     const { stageAndStart } = await import('./early-engine.ts');
     return stageAndStart(input, turnInput, runtimePlan, body, fresh, stage, envelope.engineBounds);
   }
-  await stage();
+  try {
+    await stage();
+  } catch (error) {
+    // On the released Agent this exact strict-reader refusal precedes the
+    // first SQLite write. Never replay an ambiguous stage or a native start.
+    if (!(error instanceof AgentPromptFailure) || !(error.cause instanceof Error) ||
+        !/^Runtime plan runtime plan has unknown field (modelRoute|toolSelections)\.$/.test(error.cause.message)) throw error;
+    const previous = implicitPlanForLegacyReader(runtimePlan);
+    if (!previous || (envelope.initialData && envelope.initialData.harnessRevision !== runtimePlan.harnessRevision)) throw error;
+    turnInput.runtimePlan = previous;
+    if (turnInput.observation) turnInput.observation.harnessRevision = previous.harnessRevision;
+    await stage();
+    return previous;
+  }
 }
