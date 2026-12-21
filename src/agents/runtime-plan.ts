@@ -1,4 +1,4 @@
-import { parseModelRoute } from '../config/model-route-record.ts';
+import { parseModelRoute, parseToolSelections, type FrozenToolSelections } from '../config/model-route-record.ts';
 import { engines } from '../sandbox/native/engine-routes.ts';
 import { createHash } from 'node:crypto';
 
@@ -298,6 +298,8 @@ export interface RuntimePlanV2 {
   /** Safe hosted-catalog inputs needed to register that route in a cold isolate. */
   runtimeModelRoute?: FrozenRuntimeModelRoute;
   modelRoute?: import('../config/model-route-record.ts').FrozenModelRoute;
+  /** Worker tools use the provider selections of their delegating turn. */
+  toolSelections?: FrozenToolSelections;
   model: string;
   /** Reasoning effort frozen with `model`; absent runs the model's standard level. */
   effort?: ModelEffort;
@@ -433,6 +435,7 @@ export interface RuntimePlanWebsiteLoginV1 {
 }
 
 export interface CompileRuntimePlanV2Input {
+  toolSelections?: FrozenToolSelections;
   turn: NormalizedSlackTurn;
   assignment: ResolvedAssignment;
   /** The admitting installation, from the scoped env (`installationOwnershipOf`). */
@@ -610,6 +613,7 @@ export function compileRuntimePlan(
     conversation,
     runtimeModel: input.runtimeModel ?? requireFrozenModel(input.assignment),
     ...(input.runtimeModelRoute ? { runtimeModelRoute: input.runtimeModelRoute } : {}),
+    ...(input.toolSelections ? { toolSelections: input.toolSelections } : {}),
     ...(input.assignment.modelRoute ? { modelRoute: input.assignment.modelRoute } : {}),
     model: requireFrozenModel(input.assignment),
     ...(input.assignment.effort ? { effort: input.assignment.effort } : {}),
@@ -1048,7 +1052,7 @@ export function parseRuntimePlanV2(
     'handoffContext',
     'conversation',
     'runtimeModel',
-    'runtimeModelRoute', 'modelRoute',
+    'runtimeModelRoute', 'modelRoute', 'toolSelections',
     'model',
     'effort',
     'imageCapability',
@@ -1084,7 +1088,7 @@ export function parseRuntimePlanV2(
     'ownerIncarnation',
     'handoffContext',
     'runtimeModel',
-    'runtimeModelRoute', 'modelRoute',
+    'runtimeModelRoute', 'modelRoute', 'toolSelections',
     'effort',
     'imageCapability',
     'browserCapability',
@@ -1337,6 +1341,7 @@ export function parseRuntimePlanV2(
     ...(runtimeModel ? { runtimeModel } : {}),
     ...(runtimeModelRoute ? { runtimeModelRoute } : {}),
     ...(modelRoute ? { modelRoute } : {}),
+    ...(record.toolSelections === undefined ? {} : { toolSelections: parseToolSelections(record.toolSelections) }),
     model,
     ...(effort ? { effort } : {}),
     ...(imageCapability ? { imageCapability } : {}),
@@ -1669,6 +1674,7 @@ function computeHarnessRevision(plan: HarnessRevisionInput): string {
       ...(plan.codingWorkspace ? { codingWorkspace: plan.codingWorkspace } : {}),
       ...(plan.websiteLogins ? { websiteLogins: plan.websiteLogins } : {}),
       ...(plan.modelAttribution ? { modelAttribution: plan.modelAttribution } : {}),
+      ...(plan.toolSelections ? { toolSelections: plan.toolSelections } : {}),
       ...(plan.modelRoute ? { modelRoute: plan.modelRoute } : {}),
       ...(plan.modelCredential ? { modelCredential: plan.modelCredential } : {}),
       instructions: plan.instructions,

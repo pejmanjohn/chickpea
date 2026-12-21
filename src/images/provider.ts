@@ -29,6 +29,7 @@ export type ImageProviderResolution =
   | { ok: false; reason: 'unsupported' | 'unknown-model' | 'misconfigured'; detail: string };
 
 export interface ImageProviderOptions {
+  toolSelections?: import('../config/model-route-record.ts').FrozenToolSelections | undefined;
   /** Test seam; production callers take the catalog endpoint and global fetch. */
   baseUrl?: string;
   fetchImpl?: typeof fetch;
@@ -74,8 +75,11 @@ export async function resolveImageProvider(
   if (profile.authMethod === 'subscription' && !openAiSubscriptionAvailable()) {
     return { ok: false, reason: 'misconfigured', detail: 'unsupported_runtime' };
   }
-  const { stateModelRoute } = await import('../config/model-routing.ts');
-  const route = await stateModelRoute(modelId, env);
+  const { stateModelRoute, toolModelRoute } = await import('../config/model-routing.ts');
+  const selections = profile.authMethod === 'subscription' ? undefined : options.toolSelections;
+  const route = selections
+    ? await toolModelRoute(providerId, selections, env)
+    : await stateModelRoute(modelId, env);
   if (route?.harness !== 'standard') return { ok: false, reason: 'misconfigured', detail: 'missing_api_key' };
   if (profile.authMethod === 'subscription') {
     if (!store) {
@@ -123,6 +127,7 @@ export async function resolveImageProvider(
     grant,
     env,
     model: profile.model,
+    ...(selections ? { modelRoute: route } : {}),
     defaultBaseUrl: options.baseUrl ?? profile.baseUrl,
     ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
   };

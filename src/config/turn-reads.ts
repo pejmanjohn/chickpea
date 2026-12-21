@@ -11,6 +11,7 @@ export interface StateRead {
 /** A runner turn's reads, answered from one batch where they can be (turn-read-batch.ts). */
 export interface TurnReadScope {
   read<T>(method: string, args: readonly unknown[], send: () => Promise<StateRpcResult<T>>): Promise<StateRpcResult<T>>;
+  hasModelSelections?(): Promise<boolean>;
   sent(method: string, op: string | undefined): void;
   close(): void;
 }

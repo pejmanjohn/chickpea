@@ -1,3 +1,4 @@
+import type { FrozenToolSelections } from './model-route-record.ts';
 import type { FrozenModelRoute, ModelConnection, Vendor } from './model-routing.ts';
 /**
  * Core's model access for one installation: the default resolver and the
@@ -223,16 +224,19 @@ export async function installationModelAccessGrants(
   env: PlatformEnv | undefined,
   runId: string,
   settings: SettingsStore = getSettingsStore(env),
+  frozen?: FrozenToolSelections,
 ): Promise<ModelAccessGrant[]> {
   requireNoDeploymentModelKeys(env);
   if (deploymentServesManyInstallations(env)) return [];
   const installationId = modelAccessInstallationId(env);
-  const selections = new Map<Vendor, ModelConnection>();
-  const credentials = await currentInstallationCredentials(MODEL_ACCESS_PROVIDER_IDS, env, settings, false, selections);
+  const selections = frozen ? undefined : new Map<Vendor, ModelConnection>();
+  const credentials = await currentInstallationCredentials(MODEL_ACCESS_PROVIDER_IDS, env, settings, false, selections, frozen);
   const { routeFor } = await import('./model-routing.ts');
-  for (const [vendor, choice] of selections) {
-    if (choice.method !== 'api_key' || !choice.usable || !routeFor(vendor, 'workspace-key', env) ||
-        (choice.ref && choice.ref !== credentials.get(vendor)?.credentialRefId)) credentials.delete(vendor);
+  for (const vendor of ['anthropic', 'openai'] as const) {
+    const live = selections?.get(vendor);
+    const choice = frozen ? frozen[vendor] : live?.method === 'api_key' && live.usable ? live : null;
+    if (!choice || !routeFor(vendor, 'workspace-key', env) ||
+        (choice !== 'implicit' && choice.ref && choice.ref !== credentials.get(vendor)?.credentialRefId)) credentials.delete(vendor);
   }
   return [...credentials].map(([providerId, credential]) => Object.freeze({
     installationId,
@@ -275,6 +279,7 @@ async function currentInstallationCredentials(
   settings: SettingsStore,
   storedOnly = false,
   selections?: Map<Vendor, ModelConnection>,
+  frozen?: FrozenToolSelections,
 ): Promise<Map<ModelAccessProviderId, InstallationCredential>> {
   const credentials = new Map<ModelAccessProviderId, InstallationCredential>();
   const localStub = providerIds.includes('local-stub') ? localStubBaseUrl(env) : undefined;
@@ -288,8 +293,11 @@ async function currentInstallationCredentials(
   }
   const storedIds: ProviderKeyId[] = [];
   for (const providerId of providerIds.filter(isProviderKeyId)) {
+    const selected = providerId === 'openai' || providerId === 'anthropic' ? frozen?.[providerId] : undefined;
+    if (selected === null) continue;
+    const useStored = selected && selected !== 'implicit' && selected.ref !== environmentCredentialRefId(providerId);
     const environmentKey = process.env[PROVIDER_KEY_ENV_VARS[providerId]];
-    if (!storedOnly && environmentKey && trimmedNonEmpty(environmentKey)) {
+    if (!storedOnly && !useStored && environmentKey && trimmedNonEmpty(environmentKey)) {
       credentials.set(providerId, withBaseUrl(providerId, env, {
         credentialRefId: environmentCredentialRefId(providerId),
         version: environmentCredentialVersion(providerId),

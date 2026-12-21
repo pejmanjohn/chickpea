@@ -129,6 +129,14 @@ export class TurnReads implements TurnReadScope {
     }, () => undefined);
   }
 
+  /** Let the runner take both answers before slower plan work can expire the batch. */
+  async hasModelSelections(): Promise<boolean> {
+    await this.prefetched;
+    return this.open && this.now() - this.openedAt <= TURN_READS_MAX_AGE_MS &&
+      ['anthropic', 'openai'].every(vendor =>
+        this.credentials.has(readKey({ method: 'configModelConnection', args: [vendor] })));
+  }
+
   async read<T>(
     method: string,
     args: readonly unknown[],

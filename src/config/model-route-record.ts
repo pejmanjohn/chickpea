@@ -38,6 +38,17 @@ export function parseRouteOverlay(raw: unknown) {
 const binding = v.strictObject({
   installationId: text, workspaceId: text, ref: text, generation: text, selectionRevision: v.nullable(text), endpointPolicyId: text,
 });
+// null denies Worker keys, including for an unusable subscription. Only
+// an affirmative implicit key selection may omit its connection binding.
+const toolSelection = v.nullable(v.union([v.literal('implicit'), binding]));
+const toolSelections = v.strictObject({
+  version: v.literal(1), anthropic: toolSelection, openai: toolSelection,
+});
+export interface FrozenToolSelections extends v.InferOutput<typeof toolSelections> {}
+export function parseToolSelections(value: unknown): FrozenToolSelections {
+  return v.parse(toolSelections, value);
+}
+
 const schema = v.strictObject({
   ...row.entries, version: v.literal(1), tableRevision: text, modelsPolicyId: text, sendPolicyId: text,
   connection: v.exactOptional(binding), incarnation: v.exactOptional(text),

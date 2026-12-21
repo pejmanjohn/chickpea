@@ -63,6 +63,7 @@ async function routedParts(lane: TestRunLane): Promise<AgentRunPlanParts> {
 /** A DM turn's plan from the same parts, with a request that selects and leaves a choice, and a front desk. */
 function slackPlan(lane: TestRunLane, parts: AgentRunPlanParts): RuntimePlanV2 {
   return compileAgentRunPlan(parts, {
+    toolSelections: { version: 1, anthropic: null, openai: null },
     turn: lane.turn, installation: INSTALLATION, instructions: 'Answer.', memoryEpoch: 7,
     frontDesk: { agents: [{ id: 'agent_test_run', name: 'Orders' }] },
     request: {
@@ -131,7 +132,7 @@ test('a test run compiles the same Agent as V5 on its own coordinate, narrowed t
     assert.deepEqual(plan.apiConnections[0]?.allowedMethods, ['GET', 'POST'], 'GET-only is enforced at the tool');
     assert.deepEqual(plan.connectionAccountIds, [API_ACCOUNT, MANAGED_ACCOUNT, MCP_ACCOUNT].sort());
     for (const absent of ['frontDesk', 'handoffContext', 'browserCapability', 'websiteLogins',
-      'imageCapability', 'connectionSelections'] as const) {
+      'imageCapability', 'connectionSelections', 'toolSelections'] as const) {
       assert.equal(plan[absent], undefined, absent);
     }
     assert.deepEqual([plan.connectionAuthorizations, plan.connectionChoices], [[], []]);

@@ -2607,6 +2607,7 @@ async function resolveRuntimePlanImageClient(
       envelope.imageModelId,
       env,
       new TurnSettingsView(settings, envelope),
+      { toolSelections: plan.toolSelections },
     );
     if (frozen.ok) return { ok: true, client: frozen.client };
   }
@@ -2630,7 +2631,7 @@ async function resolveRuntimePlanImageClient(
   } catch {
     return { ok: false, reason: 'misconfigured' };
   }
-  const provider = await resolveImageProvider(modelId, env, settings);
+  const provider = await resolveImageProvider(modelId, env, settings, { toolSelections: plan.toolSelections });
   return provider.ok ? { ok: true, client: provider.client } : { ok: false, reason: 'misconfigured' };
 }
 

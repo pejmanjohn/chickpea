@@ -167,7 +167,7 @@ async function maxParts(actorMembershipId: string, env?: PlatformEnv): Promise<A
 
 /** Every top-level key a run plan can carry; the type fails to compile when the plan gains one. */
 export const EVERY_PLAN_KEY: Record<keyof RuntimePlanV2, true> = {
-  modelRoute: true,
+  modelRoute: true, toolSelections: true,
   schemaVersion: true, continuityPolicy: true, agentId: true, installation: true, actorMembershipId: true,
   connectionAccountIds: true, usesPersonalAccess: true, connectionSelections: true, connectionAuthorizations: true,
   connectionChoices: true, teamReconnects: true, personalReconnects: true, frontDesk: true, configurationRevision: true, ownerIncarnation: true,

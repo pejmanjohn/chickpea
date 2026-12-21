@@ -1,3 +1,4 @@
+import { parseToolSelections, type FrozenToolSelections } from '../config/model-route-record.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import {
   codingWorkerInstanceId,
@@ -18,8 +19,8 @@ import { keyedSubmissionId, type TurnInputSql } from './turn-input.ts';
  * The binding is staged per instance. The instance ID is a digest of the
  * binding, so a staged binding that hashes to the instance reading it is the
  * one the coordinator dispatched; the first write stays, as Flue keeps the
- * first `initialData`. The delegating run and its Agent are staged per
- * submission, since one worker serves tasks from many runs.
+ * first `initialData`. The delegating run, its Agent and its provider choices
+ * are staged per submission, since one worker serves tasks from many runs.
  */
 
 const STAGED_BINDING_TABLE = 'chickpea_coding_worker_binding';
@@ -74,15 +75,32 @@ function ensureStagedRunTable(sql: TurnInputSql): void {
       submission_id TEXT PRIMARY KEY,
       run_id TEXT NOT NULL,
       agent_id TEXT NOT NULL,
+      tools_json TEXT,
       staged_at INTEGER NOT NULL
     )`,
   );
+  if (!sql.exec(`PRAGMA table_info(${STAGED_RUN_TABLE})`).toArray().some(row => row.name === 'tools_json')) {
+    sql.exec(`ALTER TABLE ${STAGED_RUN_TABLE} ADD COLUMN tools_json TEXT`);
+  }
 }
 
 /** The run a coding worker's submission works for, and the Agent that run belongs to. */
 export interface StagedCodingWorkerRun {
   readonly runId: string;
   readonly agentId: string;
+  readonly tools?: CodingWorkerToolsV1;
+}
+
+export interface CodingWorkerToolsV1 {
+  readonly version: 1;
+  /** Standalone has no staged binding to identify the requested provider. */
+  readonly provider: string;
+  readonly selections: FrozenToolSelections;
+}
+
+function parseWorkerTools({ version, provider, selections }: CodingWorkerToolsV1): CodingWorkerToolsV1 {
+  if (version !== 1 || !isStorableRequestText(provider)) throw new Error('Invalid coding provider selection.');
+  return { version, provider, selections: parseToolSelections(selections) };
 }
 
 export function writeStagedCodingWorkerRun(
@@ -91,28 +109,32 @@ export function writeStagedCodingWorkerRun(
   runId: unknown,
   agentId: unknown,
   now: number,
+  tools?: CodingWorkerToolsV1,
 ): void {
   if (!isStorableRequestText(submissionId) || !isStorableRequestText(runId) || !isStorableRequestText(agentId)) {
     throw new Error('A staged coding worker run needs a submission ID, a run ID and an Agent ID of at most 256 bytes.');
   }
+  const toolsJson = tools === undefined ? null : JSON.stringify(parseWorkerTools(tools));
   ensureStagedRunTable(sql);
   sql.exec(`DELETE FROM ${STAGED_RUN_TABLE} WHERE staged_at < ?`, now - STAGED_RUN_RETENTION_MS);
   sql.exec(
-    `INSERT INTO ${STAGED_RUN_TABLE} (submission_id, run_id, agent_id, staged_at) VALUES (?, ?, ?, ?)
+    `INSERT INTO ${STAGED_RUN_TABLE} (submission_id, run_id, agent_id, staged_at, tools_json) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(submission_id) DO NOTHING`,
-    submissionId, runId, agentId, now,
+    submissionId, runId, agentId, now, toolsJson,
   );
 }
 
 export function readStagedCodingWorkerRunFrom(sql: TurnInputSql, submissionId: string): StagedCodingWorkerRun | undefined {
   ensureStagedRunTable(sql);
   const row = sql.exec(
-    `SELECT run_id, agent_id FROM ${STAGED_RUN_TABLE} WHERE submission_id = ?`,
+    `SELECT run_id, agent_id, tools_json FROM ${STAGED_RUN_TABLE} WHERE submission_id = ?`,
     submissionId,
   ).toArray()[0];
-  return typeof row?.run_id === 'string' && typeof row.agent_id === 'string'
-    ? { runId: row.run_id, agentId: row.agent_id }
-    : undefined;
+  if (typeof row?.run_id !== 'string' || typeof row.agent_id !== 'string') return;
+  return {
+    runId: row.run_id, agentId: row.agent_id,
+    ...(row.tools_json === null ? {} : { tools: parseWorkerTools(JSON.parse(String(row.tools_json))) }),
+  };
 }
 
 interface WorkerObjectInstance {
@@ -137,8 +159,8 @@ export const codingWorkerCloudflareExtension = {
         writeStagedCodingWorkerBinding(this.ctx.storage.sql, json, Date.now());
       }
 
-      chickpeaStageCodingWorkerRun(submissionId: string, runId: string, agentId: string): void {
-        writeStagedCodingWorkerRun(this.ctx.storage.sql, submissionId, runId, agentId, Date.now());
+      chickpeaStageCodingWorkerRun(submissionId: string, runId: string, agentId: string, tools?: CodingWorkerToolsV1): void {
+        writeStagedCodingWorkerRun(this.ctx.storage.sql, submissionId, runId, agentId, Date.now(), tools);
       }
     },
   [FLUE_CLOUDFLARE_EXTENSION_BRAND]: true as const,
@@ -147,7 +169,7 @@ export const codingWorkerCloudflareExtension = {
 interface WorkerObjectStub {
   setName?(name: string): Promise<void>;
   chickpeaStageCodingWorkerBinding(json: string): Promise<void>;
-  chickpeaStageCodingWorkerRun(submissionId: string, runId: string, agentId: string): Promise<void>;
+  chickpeaStageCodingWorkerRun(submissionId: string, runId: string, agentId: string, tools?: CodingWorkerToolsV1): Promise<void>;
 }
 
 interface WorkerObjectNamespace {
@@ -190,7 +212,7 @@ export async function stageCodingWorkerRun(
   run: StagedCodingWorkerRun,
 ): Promise<void> {
   await (await workerObject(env, bindingName, instanceId))
-    .chickpeaStageCodingWorkerRun(submissionId, run.runId, run.agentId);
+    .chickpeaStageCodingWorkerRun(submissionId, run.runId, run.agentId, run.tools);
 }
 
 /** The binding staged in this worker's own object (Cloudflare only). */

@@ -3,7 +3,7 @@ import { init, useAgentFinish, useDelivery, type AgentInstanceHandle, type Agent
 
 import type { CodingWorkerClient, CodingWorkerReply } from '../sandbox/coding-worker-client.ts';
 import { CHICKPEA_RESPONSE_METADATA_KEY, parseChickpeaResponseMetadata } from '../usage/response-metadata.ts';
-import { currentModelAccessRunId } from '../config/model-access.ts';
+import { currentModelAccessRunId, providerPrefix } from '../config/model-access.ts';
 import { currentRequestEnvelopeText } from '../memory/tool-policy.ts';
 import {
   agentObjectBindingName,
@@ -143,7 +143,7 @@ function runtimePlanWorkspaceTaskOptions(input: RuntimePlanWorkspaceTaskToolInpu
     prepareWorker: async (instanceId, binding, taskKey) => {
       const runId = currentModelAccessRunId();
       if (!runId) throw new Error('No run is in scope to delegate a coding task from.');
-      await prepareCodingWorker(instanceId, binding, { taskKey, runId });
+      await prepareCodingWorker(instanceId, binding, { taskKey, runId, toolSelections: input.plan.toolSelections });
     },
     client: cloudflareCodingWorkerClient(),
     responseState: () => responseState(currentWorkspaceRegistry()),
@@ -185,7 +185,7 @@ function threadCodingTaskRecords(conversationKey: () => string): CodingTaskRecor
 export async function prepareCodingWorker(
   instanceId: string,
   binding: CodingWorkerBinding,
-  delegation: { taskKey: string; runId: string },
+  delegation: { taskKey: string; runId: string; toolSelections?: RuntimePlanV2['toolSelections'] },
   dependencies: {
     env?: () => Promise<Record<string, unknown>>;
     record?: typeof recordWorkspaceObject;
@@ -204,7 +204,12 @@ export async function prepareCodingWorker(
     bindingName,
     instanceId,
     await codingWorkerSubmissionId(instanceId, delegation.taskKey),
-    { runId: delegation.runId, agentId: binding.agentId },
+    {
+      runId: delegation.runId, agentId: binding.agentId,
+      ...(delegation.toolSelections ? {
+        tools: { version: 1, provider: providerPrefix(binding.codingModel.model), selections: delegation.toolSelections },
+      } : {}),
+    },
   );
 }
 

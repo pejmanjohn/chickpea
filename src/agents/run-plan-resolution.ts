@@ -60,6 +60,7 @@ import {
 import { webSearchConfigured } from '../web/exa.ts';
 
 export interface AgentRunPlanRequest {
+  toolSelections?: RuntimePlanV2['toolSelections'];
   /** The Agent as assigned to the place, with its effort and model credential. */
   assignment: ResolvedAssignment;
   /** The canonical model the run uses. */
@@ -109,7 +110,7 @@ export interface AgentRunPlanParts {
 /** What a conversation adds; `request` is what a request selected from the connections. */
 export type AgentRunConversation =
   Pick<CompileRuntimePlanV2Input, 'turn' | 'installation' | 'instructions' | 'memoryEpoch' |
-    'frontDesk' | 'artifactThreadTs'> & { request?: ConnectionRequestResolution };
+    'frontDesk' | 'artifactThreadTs' | 'toolSelections'> & { request?: ConnectionRequestResolution };
 
 export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<AgentRunPlanParts> {
   const { assignment, env, settings } = input;
@@ -159,6 +160,7 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
         ...(env ? { env } : {}),
         resolveModel,
         agentCredential: assignment.modelCredential ?? null,
+        toolSelections: input.toolSelections,
       })
     : undefined;
   return {
@@ -253,6 +255,7 @@ export async function resolveCodingWorkspaceDecision(
 
 /** Freeze the coding model for a run that has a coding workspace. */
 export async function freezeCodingModelForTurn(input: {
+  toolSelections?: RuntimePlanV2['toolSelections'];
   workspaceId: string;
   agent: { id: string; kind: ResolvedAssignment['agent']['kind'] };
   reader: ModelRoleReader;
@@ -315,8 +318,8 @@ async function resolveCodingModelRoute(input: Parameters<typeof freezeCodingMode
       const { workspaceVendor, workerSelection } = await import('../config/model-routing.ts');
       const vendor = canonicalModel.split('/')[0]!;
       if (workspaceVendor(vendor)) {
-        const view = await workerSelection(vendor, input.env, input.settings);
-        if (view.method !== 'api_key' || !view.usable) {
+        const live = input.toolSelections ? undefined : await workerSelection(vendor, input.env, input.settings);
+        if (live ? live.method !== 'api_key' || !live.usable : !input.toolSelections?.[vendor]) {
           modelUnavailable = true;
           return { runtimeModel: canonicalModel };
         }

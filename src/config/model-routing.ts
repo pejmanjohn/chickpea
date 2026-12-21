@@ -10,7 +10,7 @@ import { PROVIDER_KEY_IDS } from './provider-key-ids.ts';
 import { credentialFundingSource, installationFunding } from './platform-funding.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 
-import { defaults, parseRouteOverlay, registered, row, workspaceVendor, type Payer, type FrozenModelRoute } from './model-route-record.ts';
+import { defaults, parseRouteOverlay, registered, row, workspaceVendor, type Payer, type FrozenToolSelections, type FrozenModelRoute } from './model-route-record.ts';
 
 export type { Vendor };
 export type ModelConnection = Omit<ConnectionView, 'envelope'>;
@@ -92,6 +92,29 @@ export async function readSelection(config: Reader, vendor: Vendor, env?: Platfo
     if (view?.vendor === vendor && typeof view.usable === 'boolean') return view;
   } catch { /* An unreadable selection, including an older owner, lets the job retry. */ }
   throw await selectionFailure(vendor);
+}
+
+/** The two selections already in the runner's batch, without subscription details. */
+export async function freezeToolSelections(config: Reader, env?: PlatformEnv): Promise<FrozenToolSelections> {
+  const select = async (vendor: Vendor) => {
+    const view = await readSelection(config, vendor, env);
+    if (view.method !== 'api_key' || !view.usable) return null;
+    if (view.revision === null) return 'implicit' as const;
+    return connectionBinding(view) ?? null;
+  };
+  const [anthropic, openai] = await Promise.all([select('anthropic'), select('openai')]);
+  return { version: 1, anthropic, openai };
+}
+
+/** A tool keeps its own provider and funding, even when the reply uses another. */
+export async function toolModelRoute(vendor: Vendor, selections: FrozenToolSelections, env?: PlatformEnv,
+  funding?: 'customer' | 'platform') {
+  const selected = selections[vendor];
+  if (!selected) return;
+  const platform = (funding ?? await installationFunding(env)) === 'platform';
+  const route = routeFor(vendor, platform ? 'platform-credit' : 'workspace-key', env);
+  if (route && !platform && selected !== 'implicit') route.connection = selected;
+  return route;
 }
 
 export async function resolveModelRoute(model: string, config: Reader, env?: PlatformEnv, frozen?: FrozenModelRoute,

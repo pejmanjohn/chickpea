@@ -15,6 +15,7 @@ import { compileAgentRunPlan, resolveAgentRunPlan } from '../agents/run-plan-res
 import { agentTeammateHandles } from '../config/effective-config.ts';
 import { slackTenantInstructions } from '../agents/shared-prefix-layout.ts';
 import { CHICKPEA_AGENT_NAME } from '../config/agent-id.ts';
+import { turnReads } from '../config/turn-reads.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import {
   getConfigStore,
@@ -3420,7 +3421,7 @@ export async function freezeRuntimePlanForTurn(input: {
   if (!canonicalModel) {
     throw new Error('Runtime plan compilation requires a frozen model.');
   }
-  const { routeAssignment } = await import('../config/model-routing.ts');
+  const { routeAssignment, freezeToolSelections } = await import('../config/model-routing.ts');
   const assignment = await routeAssignment({ ...input.assignment, model: canonicalModel }, configStore, input.platformEnv);
   const route = assignment.modelRoute;
   if (!route || assignment.modelUnavailable) {
@@ -3429,10 +3430,13 @@ export async function freezeRuntimePlanForTurn(input: {
   const engine = route.harness !== 'standard' ? {
     resolvedModel: (await import('../agents/engine-route.ts')).engineRuntimeModel({ engine: route.harness }, canonicalModel),
   } : undefined;
+  const selections = !engine && await turnReads()?.hasModelSelections?.()
+    ? await freezeToolSelections(configStore, input.platformEnv) : undefined;
   const [parts, previous] = await Promise.all([
     (input.resolveRunPlan ?? resolveAgentRunPlan)({
       assignment,
       model: canonicalModel,
+      ...(selections ? { toolSelections: selections } : {}),
       workspaceId: input.turn.workspaceId,
       ...(input.turn.actorMembershipId
         ? { connections: { actorMembershipId: input.turn.actorMembershipId, config: configStore } }
@@ -3458,6 +3462,8 @@ export async function freezeRuntimePlanForTurn(input: {
     previous.conversation.threadTs === input.turn.threadTs;
   const frontDesk = compileFrontDeskPlan(input.turn, input.assignment);
   const candidate = compileAgentRunPlan(parts, {
+    ...(!engine && (parts.imageCapability.filled || parts.codingWorkspace || parts.directCodingWorkspace)
+      ? { toolSelections: selections ?? await freezeToolSelections(configStore, input.platformEnv) } : {}),
     ...(installation ? { installation } : {}),
     turn: input.turn,
     // The constant guidance opens the agent's system prompt in code

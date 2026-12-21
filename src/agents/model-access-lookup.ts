@@ -30,6 +30,7 @@
  *
  * Routine intent has no persisted Agent binding. Refuse it until one exists.
  */
+import { workspaceVendor } from '../config/model-route-record.ts';
 import { enginesConfigured } from '../config/installation-admission.ts';
 import type { FlueExecutionContext } from '@flue/runtime';
 
@@ -88,7 +89,7 @@ import { currentFlueObservationContext } from '../work/model-invocation.ts';
 
 export const modelAccessInterceptor = createModelAccessInterceptor({
   lookup: (context) => lookupAttemptModelAccess(context),
-  installationGrants: installationModelAccessGrants,
+  installationGrants: (env, runId, selections) => installationModelAccessGrants(env, runId, undefined, selections),
 });
 
 /**
@@ -126,13 +127,21 @@ export async function lookupAttemptModelAccess(
       break;
     case CHICKPEA_CODING_WORKER_AGENT_NAME: {
       const staged = submissionId ? await stagedCodingWorkerRun(submissionId) : undefined;
-      if (!deploymentServesManyInstallations(env)) return staged ? { env, ...staged } : { env };
+      const tools = staged?.tools;
+      if (tools && workspaceVendor(tools.provider) && !tools.selections[tools.provider]) {
+        throw providerSetupRequired(tools.provider);
+      }
+      if (!deploymentServesManyInstallations(env)) return staged ? {
+        env, runId: staged.runId, agentId: staged.agentId,
+        ...(tools ? { toolSelections: tools.selections } : {}),
+      } : { env };
       if (!instanceId) break;
       const access = await codingWorkerModelAccess(
         await stagedCodingWorkerBinding(instanceId),
         instanceId,
         staged?.runId ?? submissionId ?? instanceId,
         env,
+        tools?.selections,
       );
       if (!staged) console.warn('[chickpea] coding worker submission has no staged run', { submissionId, instanceId });
       return access;
@@ -200,6 +209,7 @@ async function codingWorkerModelAccess(
   instanceId: string,
   runId: string,
   env: PlatformEnv | undefined,
+  selections?: RuntimePlanV2['toolSelections'],
 ): Promise<AttemptModelAccess> {
   if (!binding) {
     throw new ModelAccessError('scope_missing', 'No staged binding binds model access for this coding worker.');
@@ -210,8 +220,17 @@ async function codingWorkerModelAccess(
   if (codingWorkerInstallationId(instanceId) !== binding.installation.installationId) {
     throw new ModelAccessError('installation_mismatch', 'The coding worker binding belongs to another installation.');
   }
-  return runModelAccess(
+  const provider = providerPrefix(binding.codingModel.model);
+  // Only a binding without a credential needs a route before grant creation.
+  let modelRoute;
+  if (!binding.modelCredential && selections && workspaceVendor(provider)) {
+    const { toolModelRoute } = await import('../config/model-routing.ts');
+    modelRoute = await toolModelRoute(provider, selections, env);
+    if (!modelRoute) throw providerSetupRequired(provider);
+  }
+  const access = await runModelAccess(
     {
+      modelRoute,
       installation: binding.installation,
       runtimeModel: binding.codingModel.runtimeModel,
       credential: binding.modelCredential,
@@ -220,6 +239,8 @@ async function codingWorkerModelAccess(
     runId,
     env,
   );
+  if (modelRoute) return { ...access, modelRoute };
+  return selections ? { ...access, toolSelections: selections } : access;
 }
 
 async function runModelAccess(
