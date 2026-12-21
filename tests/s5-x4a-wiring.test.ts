@@ -1,4 +1,4 @@
-import { scopeOf, claudeSource, transport, accessToken, codexSource } from './fixtures/workspace-source.ts';
+import { sealSource, scopeOf, claudeSource, transport, accessToken, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -36,6 +36,51 @@ for (const engine of ['claude-code', 'codex'] as const) {
   const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: mounted } };
   const job = (expiresAt?: number) => ({ ...jobFor(expiresAt), harness: engine, fundingId: isCodex ? 'openai/' : 'anthropic/',
     model: (isCodex ? 'openai/' : 'anthropic/') + ref.apiModel });
+
+  test(engine + ' attaches between the first grant check and spend without losing the request', async t => {
+    const f = setup(t);
+    Object.assign(f.deps, { fullSeat: () => true });
+    f.container.state.holdTools = true;
+    assert.ok((await f.link({ op: 'prepare', turn: ref, engine, readyBy: f.clock.now + 15_000 })).ok);
+    const claim = { op: 'claim' as const, turn: ref, request: { job: job(), command }, attachBy: f.clock.now + 10_000 };
+    assert.ok((await f.link(claim)).ok);
+    const { placeholder, source } = f.grant()!;
+    assert.ok(source);
+    const renewed = await sealSource(source);
+    assert.equal(renewed.bindingDigest, source.bindingDigest);
+    assert.notEqual(scopeOf(renewed).seal, scopeOf(source).seal);
+
+    const sent: number[] = [];
+    const handler = engineOutbound({ now: Date.now, async fetch() {
+      sent.push(f.grant()!.spent);
+      return new Response(isCodex ? sse({ type: 'response.completed', response: { id: 'resp', status: 'completed',
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }) :
+        sse({ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 1 } } }) +
+        sse({ type: 'message_delta', usage: { output_tokens: 1 } }));
+    } });
+    const consumer = crypto.randomUUID();
+    const env = {
+      ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      ENGINE: { idFromString: String, get: () => ({
+        async engineEgress(call: Parameters<typeof f.rawEgress>[0]) {
+          const result = await f.rawEgress(call);
+          if (call.op === 'check' && !f.grant()?.consumer) {
+            assert.ok(result.allow && result.seq === 1 && result.seal === scopeOf(source).seal);
+            assert.ok((await f.link({ ...claim, consumer, source: renewed })).ok);
+          }
+          return result;
+        },
+      }) },
+    };
+    const send = () => handler((isCodex ? responses : anthropic)(placeholder), env, { containerId: owner, engine });
+    const reply = await send();
+    await reply.text();
+    assert.equal(f.grant()?.consumer, consumer);
+    assert.deepEqual([reply.status, sent, f.grant()?.spent], [200, [1], 1]);
+    assert.equal(f.grant()?.report?.state, 'final');
+    assert.equal((await send()).status, 520);
+    assert.deepEqual(sent, [1]);
+  });
 
   test(engine + ' parks, claims, calls a tool, accounts twice and revokes on terminal erase', async t => {
     const dir = mkdtempSync(join(tmpdir(), 'engine-wiring-'));

@@ -14,6 +14,12 @@ export const accessToken = 'fabricated.' + Buffer.from(JSON.stringify({
 export async function workspaceSource(provider: ClaimSource['provider'] = 'anthropic', id = installation, token = 'fixture') {
   const identity = { installationId: id, workspaceId: 'synthetic_workspace', provider, ref: 'workspace_subscription.' + provider + '.access',
     generation: randomUUID(), revision: randomUUID(), selectionRevision: randomUUID() };
+  return sealSource(identity, token);
+}
+
+export async function sealSource(identity: Pick<ClaimSource, 'installationId' | 'workspaceId' | 'provider' | 'ref' |
+  'generation' | 'revision' | 'selectionRevision'>, token = 'fixture') {
+  const { provider } = identity;
   const ring = transportRing(transport);
   const accessEnvelope = await encryptSlackSecretEnvelope(ring, transportContext(identity), provider === 'anthropic'
     ? { token } : { accountId, accessToken, expiresAt: String(expiresAt) });
