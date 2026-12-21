@@ -4793,6 +4793,30 @@
             ]
           }
         },
+        "workspaceConnection": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#ConnectionRequest"
+            }
+          ],
+          "returns": {
+            "union": [
+              {
+                "object": {
+                  "error": "#StateRpcError",
+                  "ok": "false"
+                }
+              },
+              {
+                "object": {
+                  "ok": "true",
+                  "value": "#ConnectionResult"
+                }
+              }
+            ]
+          }
+        },
         "workspaceManagementInvoke": {
           "params": [
             {
@@ -4925,6 +4949,20 @@
         "\"waiting\"",
         "\"writing\""
       ]
+    },
+    "Actor": {
+      "object": {
+        "installationId": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "membershipId": "string",
+        "organizationId": "string",
+        "session": "string",
+        "userId": "string"
+      }
     },
     "ActorName": {
       "object": {
@@ -8836,6 +8874,91 @@
         "providerId": "string"
       }
     },
+    "ConnectionAction": {
+      "union": [
+        {
+          "object": {
+            "actor": "#Actor",
+            "attemptId": "string",
+            "expectedRevision": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": {
+              "union": [
+                "\"cancel\"",
+                "\"complete\"",
+                "\"poll\""
+              ]
+            },
+            "vendor": "#Vendor"
+          }
+        },
+        {
+          "object": {
+            "actor": "#Actor",
+            "envelope": "#SlackSecretEnvelope",
+            "expectedRevision": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": "\"connect\"",
+            "revision": "string",
+            "scope": "#ConnectionScope",
+            "vendor": "#Vendor"
+          }
+        },
+        {
+          "object": {
+            "actor": "#Actor",
+            "expectedRevision": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": "\"select\"",
+            "method": {
+              "union": [
+                "\"api_key\"",
+                "\"subscription\""
+              ]
+            },
+            "vendor": "#Vendor"
+          }
+        },
+        {
+          "object": {
+            "actor": "#Actor",
+            "expectedRevision": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": {
+              "union": [
+                "\"disconnect\"",
+                "\"prepare\"",
+                "\"start\""
+              ]
+            },
+            "vendor": "#Vendor"
+          }
+        },
+        {
+          "object": {
+            "actor": "#Actor",
+            "kind": "\"status\"",
+            "vendor": "#Vendor"
+          }
+        }
+      ]
+    },
     "ConnectionAttention": {
       "object": {
         "at": "number",
@@ -8874,6 +8997,71 @@
           "array": "string"
         },
         "queryParam?": "string"
+      }
+    },
+    "ConnectionRequest": {
+      "object": {
+        "action": "#ConnectionAction",
+        "authenticatedAt": "number",
+        "proof": "string"
+      }
+    },
+    "ConnectionResult": {
+      "union": [
+        {
+          "object": {
+            "error": "#Failure"
+          }
+        },
+        {
+          "object": {
+            "scope": "#ConnectionScope"
+          }
+        },
+        {
+          "object": {
+            "status": {
+              "object": {
+                "attemptId?": "string",
+                "expiresAt?": "number",
+                "method": {
+                  "union": [
+                    "\"api_key\"",
+                    "\"subscription\"",
+                    "null"
+                  ]
+                },
+                "nextPollAt?": "number",
+                "pending": "boolean",
+                "ready?": "boolean",
+                "revision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "state": {
+                  "union": [
+                    "\"active\"",
+                    "\"disconnected\"",
+                    "\"limited\"",
+                    "\"retired\"",
+                    "\"unavailable\""
+                  ]
+                },
+                "userCode?": "string",
+                "verificationUri?": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ConnectionScope": {
+      "object": {
+        "installationId": "string",
+        "vendor": "#Vendor",
+        "workspaceId": "string"
       }
     },
     "ConnectorQuotaReservation": {
@@ -10146,6 +10334,15 @@
         "expectedRotationEpoch": "number",
         "setupId": "string"
       }
+    },
+    "Failure": {
+      "union": [
+        "\"authorization_expired\"",
+        "\"authorization_failed\"",
+        "\"conflict\"",
+        "\"forbidden\"",
+        "\"unavailable\""
+      ]
     },
     "FinalizeRunDeliveryInput": {
       "object": {
@@ -28944,6 +29141,12 @@
         "requestedHandle": "string",
         "userGroupId?": "string"
       }
+    },
+    "Vendor": {
+      "union": [
+        "\"anthropic\"",
+        "\"openai\""
+      ]
     },
     "WebBrowserReply": {
       "object": {

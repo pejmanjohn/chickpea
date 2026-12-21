@@ -26,7 +26,7 @@ import type {
 import type { GatewayWorkspaceBinding } from '../../src/slack/gateway/protocol.ts';
 import type { StateDb } from '../../src/state/state-db.ts';
 
-export interface ConfigStorageStores { memberConnections: boolean; config: ConfigStoreLogic; settings: SettingsStoreLogic }
+export interface ConfigStorageStores { workspaceConnections: boolean; memberConnections: boolean; config: ConfigStoreLogic; settings: SettingsStoreLogic }
 /** Opens one source tree's config and settings stores over a database. Each call constructs new store instances, so the config store's start-time installs run again (as on a Worker restart). */
 export type ConfigStorageKit = (db: StateDb) => ConfigStorageStores;
 
@@ -1458,6 +1458,19 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
     settings.setSetting(key, JSON.stringify({ synthetic: key }));
   }
   for (const [key, value] of CUSTOM_SIGN_IN_RECORDS) settings.setSetting(key, value);
+  if (stores.workspaceConnections) {
+    for (const vendor of ['anthropic', 'openai']) {
+      settings.setSetting('provider.' + vendor + '.connection', JSON.stringify({
+        version: 1, installationId: 'synthetic_installation', workspaceId: 'synthetic_workspace', vendor,
+        revision: 'ebf8d654-d49f-4116-b289-036cc2f1ff25', method: 'subscription',
+        subscription: {
+          generation: '73398570-352a-42e5-bbf6-9d155254b28e', revision: '6098f317-f2d2-4abb-9964-19b471ea391d',
+          accessProof: 'a'.repeat(64), expiresAt: vendor === 'openai' ? SCENARIO_NOW + DAY : null,
+          ...(vendor === 'openai' && { refreshProof: 'b'.repeat(64), lastAttempt: SCENARIO_NOW }),
+        },
+      }));
+    }
+  }
   if (stores.memberConnections) {
     const generation = '73398570-352a-42e5-bbf6-9d155254b28e';
     const revision = 'ebf8d654-d49f-4116-b289-036cc2f1ff25';

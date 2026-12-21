@@ -29,7 +29,7 @@ export interface SlackSecretEnvelopeContext {
   identityClass: SlackCredentialIdentityClass;
   appId: string;
   teamId: string | null;
-  purpose: SlackCredentialPurpose | 'engine_subscription';
+  purpose: SlackCredentialPurpose | 'engine_subscription' | 'workspace_subscription';
   revision: string;
 }
 

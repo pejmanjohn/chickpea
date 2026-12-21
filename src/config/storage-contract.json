@@ -56,6 +56,8 @@
     "connector.*": 3,
     "engine_subscription_state.*": 4,
     "mcp.*": 4,
+    "provider.anthropic.connection": 1,
+    "provider.openai.connection": 1,
     "slack.agent_apps.v1": 1,
     "slack.gateway.binding.v1": 1,
     "slack.gateway.claim.v1": 1,
@@ -63,6 +65,7 @@
     "website_login_state.*": 1
   },
   "credentialPurposes": {
-    "engine_subscription": 7
+    "engine_subscription": 7,
+    "workspace_subscription": 1
   }
 }

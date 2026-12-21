@@ -1,0 +1,273 @@
+import { isDeepStrictEqual } from 'node:util';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { permissionForRole } from '../auth/permissions.ts';
+import { membershipAccessIsActive } from '../identity/access.ts';
+import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
+import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope, type SlackSecretEnvelope } from '../slack/secret-envelope.ts';
+import { AuthorizationFailed, exchangeDevice, pollDevice, requestDevice, verificationUri } from './codex-protocol.ts';
+import { digest, uuid, validSeal } from './codex-record.ts';
+import { validClaudeToken } from './engine-credential.ts';
+import type { PlatformEnv } from './state-backend.ts';
+import { requireInstallationScope } from './installation-scope.ts';
+import {
+  baseGeneration, connectionView, credential, keyCandidate, loadConnection, putPart, removePart, sameScope,
+  saveConnection, sealProof, workspaceRing, workspaceScope, workspaceSealContext,
+  type Connection, type ConnectionScope, type ConnectionStore, type Vendor,
+} from './workspace-connection-record.ts';
+
+type Actor = { membershipId: string; userId: string; organizationId: string; session: string; installationId: string | null };
+export type ConnectionAction = { actor: Actor; vendor: Vendor } & (
+  | { kind: 'status' }
+  | ({ expectedRevision: string | null } & (
+    | { kind: 'prepare' | 'disconnect' | 'start' }
+    | { kind: 'connect'; scope: ConnectionScope; revision: string; envelope: SlackSecretEnvelope }
+    | { kind: 'select'; method: 'api_key' | 'subscription' }
+    | { kind: 'poll' | 'cancel' | 'complete'; attemptId: string }
+  ))
+);
+// Better Auth owns browser sessions outside the installation database. Carry
+// its per-request decision to the state owner, bound to the exact action.
+// The owner checks this short-lived proof and the current directory together.
+export type ConnectionRequest = { action: ConnectionAction; authenticatedAt: number; proof: string };
+export function attestConnectionAction(env: PlatformEnv, action: ConnectionAction, authenticatedAt = Date.now()): ConnectionRequest {
+  const ring = loadCredentialKeyring(env);
+  const proof = createHmac('sha256', Buffer.from(ring.keys[ring.currentKeyId]!, 'base64url'))
+    .update(JSON.stringify(['workspace-connection-request-v1', authenticatedAt, action])).digest('hex');
+  return { action, authenticatedAt, proof };
+}
+
+type Failure = 'forbidden' | 'conflict' | 'unavailable' | 'authorization_expired' | 'authorization_failed';
+export type ConnectionResult =
+  | { error: Failure }
+  | { scope: ConnectionScope }
+  | { status: {
+    method: Connection['method']; revision: string | null; state: ReturnType<typeof connectionView>['state'];
+    pending: boolean; ready?: boolean; nextPollAt?: number; expiresAt?: number;
+    attemptId?: string; userCode?: string; verificationUri?: string;
+  } };
+
+class Refused extends Error {
+  constructor(readonly code: Failure) { super(code); }
+}
+
+function authorize(store: ConnectionStore, { action, proof, authenticatedAt }: ConnectionRequest) {
+  const { actor, vendor } = action;
+  const age = Date.now() - authenticatedAt;
+  if (!Number.isSafeInteger(age) || age < -1000 || age >= 30_000 || !/^[a-f0-9]{64}$/.test(proof) ||
+      !timingSafeEqual(Buffer.from(proof), Buffer.from(attestConnectionAction(store.env, action, authenticatedAt).proof))) {
+    throw new Refused('forbidden');
+  }
+  const { identity } = store;
+  const member = identity.getMembership(actor.membershipId);
+  if (!member || member.organizationId !== actor.organizationId || member.userId !== actor.userId ||
+      identity.getOrganization()?.id !== member.organizationId || !permissionForRole(member.role).has('admin.configure') ||
+      !membershipAccessIsActive(member, identity.getMembershipAccessOverlay(member.id)) ||
+      !/^[a-f0-9]{64}$/.test(actor.session) ||
+      actor.installationId !== (requireInstallationScope(store.env)?.installationId ?? null)) throw new Refused('forbidden');
+  try { return workspaceScope(store, vendor); } catch { throw new Refused('forbidden'); }
+}
+
+export function intakeContext(scope: ConnectionScope, session: string, expected: string | null, revision: string) {
+  return workspaceSealContext(scope, 'pending', digest('intake', session, expected), revision);
+}
+
+type Pending = NonNullable<Connection['pending']>;
+export async function workspaceConnection(store: ConnectionStore, assertion: ConnectionRequest, send: typeof fetch = fetch):
+Promise<ConnectionResult> {
+  try {
+    const request = assertion.action;
+    const { vendor, actor, kind } = request;
+    const scope = authorize(store, assertion);
+    const session = digest(scope, actor.membershipId, actor.userId, actor.session);
+    const transaction = <T>(action: (c: Connection) => T) => store.db.transaction(() => {
+      if (!sameScope(scope, authorize(store, assertion))) throw new Refused('forbidden');
+      const c = loadConnection(store, scope);
+      if (request.kind !== 'status' && c.revision !== request.expectedRevision) throw new Refused('conflict');
+      return action(c);
+    });
+    const status = (c: Connection): ConnectionResult => {
+      const { method, revision, state } = connectionView(store, c);
+      return { status: { method, revision, state, pending: !!c.pending && c.pending.deadline > Date.now() } };
+    };
+    const save = (c: Connection) => {
+      saveConnection(store, c);
+      return status(c);
+    };
+    const clearPending = (c: Connection) => {
+      removePart(store, vendor, 'pending');
+      delete c.pending;
+    };
+    const select = (c: Connection, method: Connection['method']) => {
+      clearPending(c);
+      c.method = method;
+      c.revision = crypto.randomUUID();
+      delete c.retired;
+      if (method === 'api_key') {
+        const key = keyCandidate(store, scope, c.revision);
+        if (!key) throw new Refused('conflict');
+        c.key = key;
+      } else delete c.key;
+      if (c.subscription) delete c.subscription.lease;
+      return save(c);
+    };
+    if (kind === 'status') return transaction(status);
+    if (kind === 'disconnect') return transaction(c => {
+      removePart(store, vendor, 'access');
+      removePart(store, vendor, 'refresh');
+      delete c.subscription;
+      return select(c, null);
+    });
+    if (kind === 'select') return transaction(c => {
+      if (request.method === 'api_key') {
+        if (c.revision && c.key && connectionView(store, c).usable) return status(c);
+      } else if (request.method === 'subscription') {
+        if (!connectionView(store, { ...c, method: 'subscription' }).usable) throw new Refused('conflict');
+        if (c.method === 'subscription') return status(c);
+      } else throw new Refused('conflict');
+      return select(c, request.method);
+    });
+
+    const ring = loadCredentialKeyring(store.env);
+    const pendingRing = workspaceRing(ring, 'pending');
+    const activate = async (fields: Record<string, string>, pending?: Pending) => {
+      const generation = crypto.randomUUID();
+      const revision = crypto.randomUUID();
+      const expiresAt = vendor === 'openai' ? Number(fields.expiresAt) : null;
+      const common = { accountId: fields.accountId!, expiresAt: String(expiresAt) };
+      const seal = (part: 'access' | 'refresh', value: Record<string, string>) =>
+        encryptSlackSecretEnvelope(workspaceRing(ring, part), workspaceSealContext(scope, part, generation, revision), value);
+      const access = await seal('access', vendor === 'anthropic' ? { token: fields.token! } : { ...common, accessToken: fields.accessToken! });
+      const refresh = vendor === 'openai' ? await seal('refresh', { ...common, refreshToken: fields.refreshToken! }) : undefined;
+      return transaction(c => {
+        if (pending) compare(c, pending);
+        if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) throw new Refused('authorization_expired');
+        const prior = c.subscription?.revision ?? null;
+        putPart(store, vendor, 'access', generation, revision, access, prior);
+        if (refresh) putPart(store, vendor, 'refresh', generation, revision, refresh, prior);
+        c.subscription = { generation, revision, expiresAt, accessProof: sealProof(scope, 'access', generation, revision, expiresAt, access),
+          ...(refresh && { refreshProof: sealProof(scope, 'refresh', generation, revision, expiresAt, refresh) }) };
+        return select(c, 'subscription');
+      });
+    };
+    if (vendor === 'anthropic') {
+      if (kind === 'prepare') return transaction(() => ({ scope }));
+      if (kind !== 'connect' || !sameScope(scope, request.scope) || !uuid.test(request.revision) ||
+          !validSeal(request.envelope)) throw new Refused('conflict');
+      const fields = await decryptSlackSecretEnvelope(pendingRing,
+        intakeContext(scope, actor.session, request.expectedRevision, request.revision), request.envelope);
+      if (!validClaudeToken(fields.token)) throw new Refused('conflict');
+      return await activate(fields);
+    }
+
+    function compare(c: Connection, p: Pending) {
+      if (p.session !== session || !isDeepStrictEqual(c.pending, p)) throw new Refused('conflict');
+      if (p.deadline <= Date.now()) throw new Refused('authorization_expired');
+      if (p.seal) {
+        const row = store.settings.getEncryptedCredentialRevision(credential(vendor, 'pending'));
+        if (!row || digest(row.revision, row.envelope) !== p.seal) throw new Refused('conflict');
+      }
+    }
+
+    const publish = async (p: Pending, phase: 'waiting' | 'ready', fields: Record<string, string>, interval: number) => {
+      const revision = crypto.randomUUID();
+      const envelope = await encryptSlackSecretEnvelope(pendingRing, workspaceSealContext(scope, 'pending', p.attemptId, revision),
+        { ...fields, session, base: p.baseG ?? 'none', phase, deadline: String(p.deadline) });
+      return transaction(c => {
+        compare(c, p);
+        const old = store.settings.getEncryptedCredentialRevision(credential(vendor, 'pending'));
+        putPart(store, vendor, 'pending', p.attemptId, revision, envelope, old?.revision ?? null);
+        const nextPollAt = Math.min(Date.now() + interval, p.deadline);
+        c.pending = { ...p, interval, nextPollAt, seal: digest(revision, envelope), phase };
+        const result = save(c);
+        if ('status' in result) Object.assign(result.status, phase === 'ready' ? { ready: true } :
+          { attemptId: p.attemptId, userCode: fields.userCode, verificationUri, nextPollAt, expiresAt: p.deadline });
+        return result;
+      });
+    };
+    const abandon = (p: Pending) => transaction(c => { compare(c, p); clearPending(c); return save(c); });
+    if (kind === 'start') {
+      const p = transaction(c => {
+        const now = Date.now();
+        if (c.pending && c.pending.deadline > now) throw new Refused('conflict');
+        clearPending(c);
+        const deadline = now + 900_000;
+        c.pending = { attemptId: crypto.randomUUID(), baseG: baseGeneration(c), session, deadline, interval: 5000,
+          nextPollAt: deadline, operation: crypto.randomUUID(), phase: 'starting' };
+        saveConnection(store, c);
+        return c.pending;
+      });
+      try {
+        const { deviceAuthId, userCode, interval } = await requestDevice(send, p.deadline);
+        return await publish(p, 'waiting', { deviceAuthId, userCode }, interval);
+      } catch (error) {
+        abandon(p);
+        throw error;
+      }
+    }
+    if (kind !== 'cancel' && kind !== 'poll' && kind !== 'complete') throw new Refused('conflict');
+    const inspected = transaction(c => {
+      const p = c.pending;
+      if (!p || p.attemptId !== request.attemptId) throw new Refused('conflict');
+      if (p.session !== session) throw new Refused('forbidden');
+      compare(c, p);
+      if (kind === 'cancel') { clearPending(c); return { result: save(c) }; }
+      const row = store.settings.getEncryptedCredentialRevision(credential(vendor, 'pending'));
+      if (!row || row.contextId !== p.attemptId) throw new Refused('conflict');
+      if (kind === 'complete') {
+        if (p.phase !== 'ready') throw new Refused('conflict');
+      } else {
+        if (p.phase === 'ready') {
+          const result = status(c);
+          if ('status' in result) result.status.ready = true;
+          return { result };
+        }
+        if (p.phase === 'exchanging') throw new Refused('conflict');
+        if (p.nextPollAt > Date.now()) {
+          const result = status(c);
+          if ('status' in result) result.status.nextPollAt = p.nextPollAt;
+          return { result };
+        }
+        p.phase = 'polling';
+        p.operation = crypto.randomUUID();
+        p.nextPollAt = Math.min(p.deadline, Date.now() + Math.max(10_000, p.interval));
+        saveConnection(store, c);
+      }
+      return { row, p };
+    });
+    if ('result' in inspected) return inspected.result!;
+    const { p, row } = inspected;
+    const fields = await decryptSlackSecretEnvelope(pendingRing, workspaceSealContext(scope, 'pending', p.attemptId, row.revision), row.envelope);
+    if (fields.session !== session || fields.base !== (p.baseG ?? 'none') || fields.deadline !== String(p.deadline) ||
+        fields.phase !== (kind === 'complete' ? 'ready' : 'waiting')) throw new Refused('conflict');
+    if (kind === 'complete') return await activate(fields, p);
+    transaction(c => compare(c, p));
+    const grant = await pollDevice(send, p.nextPollAt, fields.deviceAuthId!, fields.userCode!).catch(error => {
+      if (error instanceof AuthorizationFailed) { abandon(p); throw error; }
+      return undefined;
+    });
+    if (!grant) return transaction(c => {
+      compare(c, p);
+      const nextPollAt = Math.min(Date.now() + p.interval, p.deadline);
+      c.pending = { ...p, phase: 'waiting', nextPollAt };
+      const result = save(c);
+      if ('status' in result) result.status.nextPollAt = nextPollAt;
+      return result;
+    });
+    // Never replay an exchange with an uncertain outcome.
+    const exchanging = transaction(c => {
+      compare(c, p);
+      c.pending = { ...p, phase: 'exchanging' };
+      saveConnection(store, c);
+      return c.pending;
+    });
+    try {
+      const pair = await exchangeDevice(send, p.deadline, grant);
+      return await publish(exchanging, 'ready', { ...pair, expiresAt: String(pair.expiresAt) }, p.interval);
+    } catch (error) {
+      abandon(exchanging);
+      throw error;
+    }
+  } catch (error) {
+    return { error: error instanceof Refused ? error.code : error instanceof AuthorizationFailed ? 'authorization_failed' : 'unavailable' };
+  }
+}

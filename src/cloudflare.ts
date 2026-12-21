@@ -2263,6 +2263,15 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.settings.mergeSettingStringSet(key, values));
   }
 
+  async workspaceConnection(request: Parameters<TagStateRpc['workspaceConnection']>[0]) {
+    const { workspaceConnection } = await import('./config/workspace-connection.ts');
+    const state = this.call(stores => stores);
+    if (!state.ok) return state;
+    const { config, identity, settings } = state.value;
+    const value = await workspaceConnection({ db: config.db, identity, settings, env: this.env as PlatformEnv }, request);
+    return { ok: true as const, value };
+  }
+
   async codexConnection(request: Parameters<TagStateRpc['codexConnection']>[0]) {
     const { codexConnection } = await import('./config/codex-connection.ts');
     return this.call(stores => codexConnection(stores.config.db, stores, this.env as PlatformEnv, request));

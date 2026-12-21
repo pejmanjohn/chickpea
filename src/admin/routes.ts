@@ -8204,6 +8204,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   });
 
+  const providerConnection = async (c: Context) =>
+    (await import('./workspace-connection.ts')).providerConnection(c, principalByContext.get(c));
+  app.on(['GET', 'PUT', 'DELETE'], '/admin/api/providers/:id/connection', providerConnection);
+  app.put('/admin/api/providers/:id/connection/subscription', providerConnection);
+  app.post('/admin/api/providers/:id/connection/device/:action', providerConnection);
+
   app.post('/admin/api/providers/:id/key', async (c) => {
     const id = c.req.param('id');
     if (!isProviderKeyId(id)) {
