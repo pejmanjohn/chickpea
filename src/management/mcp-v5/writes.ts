@@ -793,10 +793,7 @@ async function scheduleChange(
   const result = await applyChange(deps, context, {
     tool,
     args: input,
-    operations: async () => {
-      const found = await readSchedule(deps, context, input.scheduleId, input.version);
-      return [operation(found)];
-    },
+    operations: async () => [operation(await readSchedule(deps, context, input.scheduleId, input.version))],
   });
   return changeResult(deps, context, result, { summary });
 }
@@ -841,7 +838,6 @@ export async function runScheduleNow(deps: FiveZeroDeps, input: In<typeof schema
   return scheduleChange(deps, 'run_schedule_now', input, ({ workspaceId, schedule }) => ({
     itemId: 'run_schedule_now',
     kind: 'run_routine',
-    runNow: { v: 1, version: schedule.version },
     workspaceId,
     ...scheduleChannel(schedule),
     routineId: schedule.id,

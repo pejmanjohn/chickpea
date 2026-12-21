@@ -618,9 +618,17 @@ for (const method of ['api_key', 'subscription']) test(method + ' delayed Slack 
       signal: { ...signal, turnJobId }, context, dependencies, operation: { kind: 'run_routine', itemId: 'run', routineId: routine.id,
         workspaceId: f.workspaceId, channelId: 'G_ROOM' },
     });
+    // The previous writer stored a version but excluded it from the retry digest.
+    const reserve = f.management.reserveRequest.bind(f.management);
+    const legacy = t.mock.method(f.management, 'reserveRequest', (input: Parameters<typeof reserve>[0]) => {
+      const op = input.operations[0]!;
+      assert.equal('runNow' in op, false);
+      return reserve({ ...input, operations: [Object.assign({}, op, { runNow: { v: 1, version: routine.version } })] });
+    }, { times: 1 });
     const failure = t.mock.method(f.service, 'applyWorkspaceChanges', async () => { throw new Error('temporary'); });
     const pending = await invoke();
     failure.mock.restore();
+    legacy.mock.restore();
     assert.equal(pending.outcome, 'pending', JSON.stringify(pending));
     await f.routines.control({ routineId: routine.id, expectedVersion: routine.version,
       actorClass: 'member', actorId: f.owner.user.id, action: 'pause', idempotencyKey: 'pause:test' }, 'system');
@@ -633,15 +641,10 @@ for (const method of ['api_key', 'subscription']) test(method + ' delayed Slack 
     assert.equal(first.routineVersion, routine.version + 1);
     assert.equal((await f.routines.listRuns()).length, 1);
     await f.routines.transitionRun({ occurrenceId: first.id, from: ['queued'], to: 'cancelled', at: now });
-    // An older reservation has no version, even if the exact same actor retries on the new build.
-    const reserve = f.management.reserveRequest.bind(f.management);
-    const legacy = t.mock.method(f.management, 'reserveRequest', (input: Parameters<typeof reserve>[0]) => {
-      const op = input.operations[0];
-      if (op?.kind === 'run_routine') delete op.runNow;
-      return reserve(input);
-    }, { times: 1 });
+    const ordinary = t.mock.method(f.management, 'reserveRequest');
     assert.equal((await invoke('turn_OLD')).outcome, 'applied');
-    legacy.mock.restore();
+    for (const call of ordinary.mock.calls) assert.equal('runNow' in call.arguments[0].operations[0]!, false);
+    ordinary.mock.restore();
     const runs = await f.routines.listRuns();
     assert.equal(runs.length, 2);
     const second = runs.find(run => run.id !== first.id)!;

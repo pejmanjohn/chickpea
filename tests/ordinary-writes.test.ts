@@ -74,6 +74,20 @@ test('ordinary management writes use the original store calls', () =>
         'config.listAgentChannelGrants', 'config.getAgentScheduleReference', 'config.listConnectionAccounts',
         'config.listAgentConnectionBindings', 'config.putAgentScheduleReference',
       ]);
+      const [routine] = await f.routines.listRoutines(f.workspaceId, channel);
+      await write({ itemId: 'run', kind: 'run_routine', workspaceId: f.workspaceId,
+        channelId: channel, routineId: routine!.id }, [
+        'identity.getOrganization', 'routines.getRoutine', 'config.getChannel',
+        'config.getAgentScheduleReference', 'config.getAgent', 'management.saveRequestProgress',
+        'identity.getOrganization', 'routines.getRoutine', 'config.getChannel',
+        'config.getAgentScheduleReference', 'config.getAgent', 'routines.getRoutine',
+        'config.getAgentScheduleReference', 'config.getAgent', 'config.listAgentChannelGrants',
+        'identity.getOrganization', 'identity.getMembership', 'identity.getMembershipAccessOverlay',
+        'identity.getUser', 'identity.resolveSlackIdentity', 'config.listConnectionAccounts',
+        'config.listAgentConnectionBindings', 'config.getWorkspaceInstallation', 'config.getWorkspaceModelDefault',
+        // Workspace routing still checks which provider connection to use.
+        'config.getModelConnection', 'routines.createOccurrence',
+      ]);
     } finally {
       memory.close();
     }

@@ -91,7 +91,6 @@ export type SlackScheduleCommand =
   | {
       kind: 'run';
       actorMembershipId?: string;
-      expectedVersion?: number;
       actionKey: string;
       itemId: string;
       actorUserId: string;

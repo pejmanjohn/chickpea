@@ -144,7 +144,13 @@ export function validateManagementOperations(
     }
     seen.add(operation.itemId);
   }
-  return [...operations];
+  // Pending Slack actions from an earlier writer carry a version that was
+  // excluded from their reservation digest. Replays must keep that identity.
+  return operations.map(operation => {
+    if (operation.kind !== 'run_routine' || !('runNow' in operation)) return operation;
+    const { runNow: _, ...request } = operation;
+    return request;
+  });
 }
 
 /**
@@ -206,15 +212,6 @@ function operationAgentIds(operation: ManagementOperation): string[] {
     default:
       return [];
   }
-}
-
-/** A retry names the same request even after the schedule changes. The reservation keeps its first version. */
-export function managementRequestDigest(operations: readonly ManagementOperation[]): string {
-  return managementOperationDigest(operations.map(operation => {
-    if (operation.kind !== 'run_routine') return operation;
-    const { runNow, ...request } = operation;
-    return request;
-  }));
 }
 
 export function managementOperationDigest(operations: readonly ManagementOperation[]): string {

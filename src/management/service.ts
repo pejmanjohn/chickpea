@@ -232,7 +232,6 @@ import {
   managementApprovalScopeKey,
   managementActorOriginKey,
   managementOperationDigest,
-  managementRequestDigest,
   managementOriginKey,
   assertValidRepositoryGrants,
   managementIdempotencyScope,
@@ -3427,7 +3426,6 @@ export class WorkspaceManagementService {
     );
     const storageIdempotencyKey = managementStorageIdempotencyKey(actor, input.idempotencyKey);
     const at = this.now();
-    await this.bindRunVersions(operations);
     const reservation = await this.stores.management.reserveRequest({
       operationId: input.operationId ?? `management_${this.randomId()}`,
       organizationId: actor.organizationId,
@@ -3435,7 +3433,7 @@ export class WorkspaceManagementService {
       actorMembershipId: actor.membershipId,
       originKey: managementActorOriginKey(actor),
       idempotencyKey: storageIdempotencyKey,
-      digest: managementRequestDigest(operations),
+      digest: managementOperationDigest(operations),
       operations,
       at,
     });
@@ -3992,7 +3990,6 @@ export class WorkspaceManagementService {
       );
     }
     const operations = requestedOperations;
-    await this.bindRunVersions(operations);
     const proposal = await this.createChangeSet(actor, operations, {
       idempotencyKey: input.idempotencyKey,
       guideVersion: input.guideVersion,
@@ -6806,15 +6803,6 @@ export class WorkspaceManagementService {
     }
   }
 
-  private async bindRunVersions(operations: ManagementOperation[]) {
-    if (!this.stores.routines) return;
-    for (const [i, op] of operations.entries()) {
-      if (op.kind !== 'run_routine' || op.runNow) continue;
-      const routine = await this.stores.routines.getRoutine(op.routineId);
-      if (routine) operations[i] = { ...op, runNow: { v: 1, version: routine.version } };
-    }
-  }
-
   async preflightScheduleAction(context: ManagementActorContext, operation: ManagementRoutineOperation) {
     const actor = await this.requireLiveActor(context, { cleanupRetention: false });
     if (await this.actingAgentOperationHandoff(actor, operation)) return;
@@ -7510,7 +7498,6 @@ export class WorkspaceManagementService {
       return {
         kind: 'run',
         actorMembershipId: actor.membershipId,
-        ...(operation.runNow?.v === 1 ? { expectedVersion: operation.runNow.version } : {}),
         actionKey: mutationId,
         itemId: operation.itemId,
         actorUserId: actor.userId,

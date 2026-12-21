@@ -1382,27 +1382,6 @@
             {
               "name": "change",
               "type": "#SignInGroupChange"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -1430,11 +1409,6 @@
                   "replacementDefaultAgentId?": "string"
                 }
               }
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": "#AgentEditor"
             }
           ],
           "returns": {
@@ -1473,27 +1447,6 @@
             {
               "name": "input",
               "type": "#AgentOwnedConnectionInput"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -1540,27 +1493,6 @@
             {
               "name": "agentId",
               "type": "string"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2096,27 +2028,6 @@
             {
               "name": "target",
               "type": "#ApiCredentialTarget"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2202,27 +2113,6 @@
               "name": "expectedRevision",
               "optional": true,
               "type": "number"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2237,27 +2127,6 @@
             {
               "name": "input",
               "type": "#AgentConnectionBindingInput"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2276,27 +2145,6 @@
             {
               "name": "next",
               "type": "#AgentConnectionBindingInput"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2321,27 +2169,6 @@
               "name": "expectedRevision",
               "optional": true,
               "type": "number"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2361,27 +2188,6 @@
               "name": "expectedRevision",
               "optional": true,
               "type": "number"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2439,27 +2245,6 @@
               "name": "expectedRevision",
               "optional": true,
               "type": "number"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2581,27 +2366,6 @@
                   "expectedRevision": "number"
                 }
               }
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2626,11 +2390,6 @@
               "name": "expectedCredentialIncarnation",
               "optional": true,
               "type": "string"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": "#AgentEditor"
             }
           ],
           "returns": {
@@ -2659,27 +2418,6 @@
             {
               "name": "scheduleId",
               "type": "string"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": {
-                "union": [
-                  "\"system\"",
-                  "\"unverified\"",
-                  {
-                    "object": {
-                      "kind": {
-                        "union": [
-                          "\"creator\"",
-                          "\"member\""
-                        ]
-                      },
-                      "membershipId": "string"
-                    }
-                  }
-                ]
-              }
             }
           ],
           "returns": {
@@ -2765,11 +2503,6 @@
               "name": "expectedRevision",
               "optional": true,
               "type": "number"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": "#AgentEditor"
             }
           ],
           "returns": {
@@ -2799,11 +2532,6 @@
               "name": "expectedRevision",
               "optional": true,
               "type": "number"
-            },
-            {
-              "name": "editor",
-              "optional": true,
-              "type": "#AgentEditor"
             }
           ],
           "returns": {
@@ -5886,23 +5614,6 @@
         "credentialIncarnation": "string"
       }
     },
-    "AgentEditor": {
-      "union": [
-        "\"system\"",
-        "\"unverified\"",
-        {
-          "object": {
-            "kind": {
-              "union": [
-                "\"creator\"",
-                "\"member\""
-              ]
-            },
-            "membershipId": "string"
-          }
-        }
-      ]
-    },
     "AgentKind": {
       "union": [
         "\"system\"",
@@ -8408,23 +8119,6 @@
         {
           "object": {
             "agentId": "string",
-            "editor?": {
-              "union": [
-                "\"system\"",
-                "\"unverified\"",
-                {
-                  "object": {
-                    "kind": {
-                      "union": [
-                        "\"creator\"",
-                        "\"member\""
-                      ]
-                    },
-                    "membershipId": "string"
-                  }
-                }
-              ]
-            },
             "expectedRevision": "number",
             "kind": "\"update_pending_setup\"",
             "pendingSetup": {
@@ -9537,17 +9231,6 @@
     },
     "CredentialSettingsPatch": {
       "object": {
-        "agentEdit?": {
-          "union": [
-            "\"system\"",
-            {
-              "object": {
-                "agentId": "string",
-                "editor": "#AgentEditor"
-              }
-            }
-          ]
-        },
         "delete?": {
           "array": "string"
         },
@@ -14129,12 +13812,6 @@
             "itemId": "string",
             "kind": "\"run_routine\"",
             "routineId": "string",
-            "runNow?": {
-              "object": {
-                "v": "1",
-                "version": "number"
-              }
-            },
             "workspaceId": "string"
           }
         },
@@ -14550,12 +14227,6 @@
                 "itemId": "string",
                 "kind": "\"run_routine\"",
                 "routineId": "string",
-                "runNow?": {
-                  "object": {
-                    "v": "1",
-                    "version": "number"
-                  }
-                },
                 "workspaceId": "string"
               }
             },
@@ -15711,23 +15382,6 @@
         },
         {
           "object": {
-            "editor?": {
-              "union": [
-                "\"system\"",
-                "\"unverified\"",
-                {
-                  "object": {
-                    "kind": {
-                      "union": [
-                        "\"creator\"",
-                        "\"member\""
-                      ]
-                    },
-                    "membershipId": "string"
-                  }
-                }
-              ]
-            },
             "input": "#PutAgentMemoryInput",
             "kind": "\"put_agent_memory\""
           }
@@ -19712,92 +19366,7 @@
         },
         {
           "object": {
-            "editor?": {
-              "union": [
-                "\"system\"",
-                "\"unverified\"",
-                {
-                  "object": {
-                    "kind": {
-                      "union": [
-                        "\"creator\"",
-                        "\"member\""
-                      ]
-                    },
-                    "membershipId": "string"
-                  }
-                }
-              ]
-            },
-            "input": "#ConfirmRoutineInput",
-            "kind": "\"confirm\""
-          }
-        },
-        {
-          "object": {
-            "editor?": {
-              "union": [
-                "\"system\"",
-                "\"unverified\"",
-                {
-                  "object": {
-                    "kind": {
-                      "union": [
-                        "\"creator\"",
-                        "\"member\""
-                      ]
-                    },
-                    "membershipId": "string"
-                  }
-                }
-              ]
-            },
-            "input": "#SaveRoutineInput",
-            "kind": "\"save\""
-          }
-        },
-        {
-          "object": {
-            "editor?": {
-              "union": [
-                "\"system\"",
-                "\"unverified\"",
-                {
-                  "object": {
-                    "kind": {
-                      "union": [
-                        "\"creator\"",
-                        "\"member\""
-                      ]
-                    },
-                    "membershipId": "string"
-                  }
-                }
-              ]
-            },
-            "input": "#ActivateDirectRoutineInput",
-            "kind": "\"activate_direct_routine\""
-          }
-        },
-        {
-          "object": {
-            "editor?": {
-              "union": [
-                "\"system\"",
-                "\"unverified\"",
-                {
-                  "object": {
-                    "kind": {
-                      "union": [
-                        "\"creator\"",
-                        "\"member\""
-                      ]
-                    },
-                    "membershipId": "string"
-                  }
-                }
-              ]
-            },
+            "editor?": "\"system\"",
             "input": "#ControlRoutineInput",
             "kind": "\"control\""
           }
@@ -19880,6 +19449,24 @@
           "object": {
             "input": "#CancelRoutineConfirmationInput",
             "kind": "\"cancel_confirmation\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ConfirmRoutineInput",
+            "kind": "\"confirm\""
+          }
+        },
+        {
+          "object": {
+            "input": "#SaveRoutineInput",
+            "kind": "\"save\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ActivateDirectRoutineInput",
+            "kind": "\"activate_direct_routine\""
           }
         },
         {
@@ -22202,17 +21789,6 @@
     },
     "SettingsPatch": {
       "object": {
-        "agentEdit?": {
-          "union": [
-            "\"system\"",
-            {
-              "object": {
-                "agentId": "string",
-                "editor": "#AgentEditor"
-              }
-            }
-          ]
-        },
         "delete?": {
           "array": "string"
         },
@@ -22379,16 +21955,6 @@
       "object": {
         "accountRef": "string",
         "adapterId": "string",
-        "editor?": {
-          "union": [
-            "\"system\"",
-            {
-              "object": {
-                "membershipId": "string"
-              }
-            }
-          ]
-        },
         "join?": "#AgentOwnedConnectionInput",
         "lifecycle?": {
           "union": [

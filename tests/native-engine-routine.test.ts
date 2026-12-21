@@ -289,7 +289,7 @@ for (const scenario of cases) {
     if (scenario === 'manual') {
       const result = await executeSlackScheduleCommand({
         kind: 'run', actionKey: 'fixture', itemId: 'run', actorUserId: OWNER, actorMembershipId: payer,
-        expectedVersion: routine.version, routineId,
+        routineId,
       }, { config, routines: store, identity: lane.stores.identity, env, schedulingAvailable: true });
       assert.ok(result.effect === 'run_queued');
       occurrenceId = result.runId;

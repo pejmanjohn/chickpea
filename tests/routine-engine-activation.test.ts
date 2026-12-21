@@ -26,7 +26,8 @@ async function setup(t: TestContext) {
   const marker = (id: string) => JSON.parse(String(f.db.get('SELECT engine_run_json FROM routine_runs WHERE id = ?', id)?.engine_run_json));
   const run = (actorMembershipId = CREATOR, expectedVersion = 1) => executeSlackScheduleCommand({
     kind: 'run', actionKey: 'manual', itemId: 'run', actorUserId: actorMembershipId, actorMembershipId,
-    routineId: routine.id, expectedVersion,
+    // Older callers supplied a version. It never selects the queued revision.
+    routineId: routine.id, ...{ expectedVersion },
   }, { config: f.config, routines: f.routines, identity: f.dependencies.identity,
     schedulingAvailable: true, env: undefined, now: () => START });
   return { ...f, routine, due, marker, run };
@@ -65,6 +66,7 @@ test('Run now binds its requester and saved principal, even on a pause', async t
     action: 'pause', idempotencyKey: 'pause:own' }, 'system');
   const first = await f.run(CREATOR, 1); // A stale card still runs the saved version.
   assert.ok(first.effect === 'run_queued');
+  assert.equal((await f.routines.getRun(first.runId))?.routineVersion, paused.version);
   assert.deepEqual(f.marker(first.runId), { v: 2, agentId: AGENT, runsAsMembershipId: CREATOR, requesterMembershipId: CREATOR });
   assert.deepEqual(await f.run(CREATOR, paused.version), first);
   await assert.rejects(f.run(ADMIN, paused.version), /not available/);

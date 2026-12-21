@@ -321,7 +321,6 @@ async function executeRoutineCommand(
     await executeSlackScheduleCommand({
       kind: 'run',
       actorMembershipId: turn.actorMembershipId!,
-      expectedVersion: routine.version,
       actionKey: turn.eventId,
       itemId: `run:${routine.id}`,
       actorUserId: turn.userId,

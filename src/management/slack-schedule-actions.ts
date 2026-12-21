@@ -16,7 +16,7 @@ import {
 } from '../routines/types.ts';
 import {
   managementActorOriginKey,
-  managementRequestDigest,
+  managementOperationDigest,
   managementStorageIdempotencyKey,
   validateManagementOperations,
 } from './contracts.ts';
@@ -48,8 +48,7 @@ type ScheduleSave = Extract<ManagementOperation, { kind: 'save_routine' }>;
 type ScheduleFields = 'name' | 'description' | 'taskText' | 'schedule' | 'timezone' | 'outputPolicy';
 export type SlackScheduleToolOperation =
   | (Omit<ScheduleSave, ScheduleFields> & { [K in ScheduleFields]?: ScheduleSave[K] | undefined })
-  | Extract<SlackScheduleManagementOperation, { kind: 'control_routine' }>
-  | Omit<Extract<SlackScheduleManagementOperation, { kind: 'run_routine' }>, 'runNow'>;
+  | Exclude<SlackScheduleManagementOperation, { kind: 'save_routine' }>;
 
 export type SlackScheduleActionOutcome =
   | RoutineScheduleActionResult
@@ -91,7 +90,7 @@ export async function invokeSlackScheduleAction(input: {
       };
     }
   }
-  const digest = managementRequestDigest([validated]);
+  const digest = managementOperationDigest([validated]);
   const actionId = scheduleActionId(input.signal.turnJobId, digest);
   const publicIdempotencyKey = `schedule-action:${actionId}`;
   if (startedWithoutPerson({ origin: slackManagementOrigin(input.signal) })) {
@@ -212,7 +211,6 @@ async function bindScheduleOperationToRequester(
       throw new ManagementError('invalid_request', 'The scheduled work was not found.');
     }
   }
-  if (operation.kind === 'run_routine') return { ...operation, runNow: { v: 1, version: previous!.version } };
   if (operation.kind !== 'save_routine') return operation;
   // The save refuses a changed task without a connection choice, but only
   // after the action is recorded. An edit of the current version is checked

@@ -305,7 +305,6 @@ export type ManagementOperation =
     })
   | (ManagementOperationBase & {
       kind: 'run_routine';
-      runNow?: { v: 1; version: number };
       workspaceId: string;
       channelId?: string;
       routineId: string;
