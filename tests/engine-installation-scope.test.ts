@@ -18,7 +18,9 @@ import { hostedClaude, hostedSource, transportEnv } from './fixtures/hosted-clau
 import { workspaceSource, transport, scopeOf } from './fixtures/workspace-source.ts';
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
-import { setup, startCommand, turn } from './fixtures/engine-container.ts';
+import { authorizeEgress, launchGrant, matchesSource } from '../src/sandbox/native/engine-grant.ts';
+import { EngineStore } from '../src/sandbox/native/engine-store.ts';
+import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { frozenSubscription } from './fixtures/engine-binding.ts';
 import { EngineMemory } from './fixtures/engine-storage.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
@@ -46,14 +48,14 @@ function hosted(t: TestContext, engine: NativeEngineId) {
   const seats = new Map<string, EngineMemory>();
   const engines = new Map<string, InstanceType<typeof NativeEngine>>();
   const fixtures = new Map<string, ReturnType<typeof setup>>();
-  const sends: string[] = [];
+  const sends: boolean[] = [];
   const names = new Map<string, string>();
   const renders: string[] = [];
   const ready = Promise.withResolvers<void>();
   t.after(() => ready.resolve());
   const outbound = engineOutbound({ now: Date.now, async fetch(input, init) {
     const auth = new Headers(input instanceof Request ? input.headers : init?.headers);
-    sends.push(auth.get('authorization')!);
+    sends.push(auth.get('authorization') === 'Bearer fixture');
     const events = codex ? [{ type: 'response.completed', response: { id: 'resp_1', status: 'completed',
       usage: { input_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens: 2, total_tokens: 3 } } }] : [
       { type: 'message_start', message: { id: 'msg', usage: { input_tokens: 1 } } },
@@ -189,17 +191,16 @@ for (const enrolled of [false, true]) test(engine + ' refuses a standalone seal 
     turn: { ...l.subject, installation: 'a', connection: sourceGeneration(source) } };
   assert.equal(host.authorizeSource!(source), false);
   assert.equal((await target.engineLink(injected)).ok, false);
-  assert.equal(launchGrant(injected, 'key', session.job.expiresAt), 'no_grant');
+  assert.equal(typeof launchGrant(injected, 'key', session.job.expiresAt) === 'string', engine === 'codex');
   const permit = { op: 'exchange', installationId: 'a', deploymentId: 'a', expectedRevision: source.revision,
     source, request: { job: session.job, command: { kind: 'permit', seq: 1 } } } as const;
   assert.equal((await target.engineLink(permit)).ok, false);
   const address = { installationId: 'a', placeholder: placeholder(l.subject), ...scopeOf(source) };
-  const read = t.mock.method(l.fixtures.get(l.ref('a'))!.storage, 'get');
   assert.deepEqual(await target.engineEgress({ ...address, op: 'spend', model: l.subject.apiModel, seq: 1 }), { allow: false });
   assert.deepEqual(await target.engineEgress({ ...address, op: 'report', report: {
     seq: 1, state: 'final', responseId: 'fixture', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
   } }), { allow: false });
-  assert.equal(read.mock.callCount(), 0);
+  assert.equal(l.fixtures.get(l.ref('a'))!.storage.writes, 0);
   assert.equal((await target.engineEgress({ op: 'check', installationId: 'a', placeholder: placeholder(l.subject) })).allow, false);
   assert.equal((await target.spare({ op: 'vacant', installationId: 'b' })).ok, false);
   assert.equal((await target.spare({ op: 'vacant', installationId: 'a' })).ok, false);
@@ -510,4 +511,144 @@ test('hosted refuses spare admission, slot operations, relays and vacancy even w
   assert.equal((await spare.spare({ op: 'vacant', installationId: 'a' })).ok, false);
   assert.equal(l.seats.get(owner)!.writes, 0);
   assert.equal(l.fixtures.get(name)!.storage.writes, 0);
+});
+
+function demand(l: ReturnType<typeof hosted>, installationId: string, source: Awaited<ReturnType<typeof hostedSource>>) {
+  const { job } = engineHost(l.scoped(installationId), turn.turnJobId).open(l.subject);
+  const scope = { installationId, deploymentId: installationId, source };
+  const claim = { op: 'claim' as const, ...scope, request: { job, command: l.command },
+    turn: { ...l.subject, installation: installationId, connection: sourceGeneration(source) } };
+  const permit = { op: 'exchange' as const, ...scope, expectedRevision: source.revision,
+    request: { job, command: { kind: 'permit' as const, seq: 1 } } };
+  const ref = l.ref(installationId);
+  const target = l.object(ref);
+  const f = l.fixtures.get(ref)!;
+  const props = { containerId: String(id(ref)), engine: l.subject.engine, installationId };
+  const spend = () => ({ op: 'spend' as const, installationId, ...scopeOf(source), seq: 1,
+    model: l.subject.apiModel, placeholder: f.grant()!.placeholder });
+  async function start() {
+    for (const call of [claim, permit]) {
+      const result = await target.engineLink(call);
+      assert.ok(result.ok, call.op);
+      assert.equal(result.installationId, installationId);
+      assert.equal(result.sourceVersion, 1);
+      assert.equal(result.bindingDigest, source.bindingDigest);
+    }
+  }
+  return { claim, permit, target, ref, f, props, spend, start };
+}
+
+test('link compares source installation to object before cryptography or work storage', async t => {
+  const l = hosted(t, 'claude-code');
+  const source = await hostedSource('a');
+  const b = demand(l, 'b', source);
+  const read = t.mock.method(b.f.storage, 'get');
+  let touched = 0;
+  Object.defineProperty(source, 'proof', { get() { touched++; return '0'.repeat(64); } });
+  for (const call of [b.claim, b.permit]) assert.equal((await b.target.engineLink(call)).ok, false);
+  assert.equal(touched, 0);
+  assert.equal(read.mock.callCount() + b.f.storage.writes + l.seats.size, 0);
+});
+
+test('grant independently binds a source and stored grant to one installation', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  const expires = a.claim.request.job.expiresAt;
+  const grant = launchGrant(a.claim, 'fixture', expires);
+  assert.ok(typeof grant !== 'string');
+  assert.equal(grant.installationId, 'a');
+  const foreign = demand(l, 'b', await hostedSource('b')).claim;
+  const crossed = { ...foreign, installationId: 'a', request: a.claim.request };
+  assert.ok(launchGrant(crossed, 'fixture', expires) === 'no_grant');
+  assert.equal(matchesSource({ ...grant, installationId: 'b' }, grant.source), false);
+  const check = { op: 'check' as const, installationId: 'b', placeholder: grant.placeholder };
+  assert.equal(authorizeEgress(grant, check).allow, false);
+  assert.equal(authorizeEgress({ ...grant, installationId: 'b' }, check).allow, false);
+});
+
+test('hosted link refuses crossed installations, seal domains, turns, providers and unconfigured engines', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  const b = demand(l, 'b', await hostedSource('b'));
+  for (const [local, other] of [[a, b], [b, a]] as const) {
+    const { installationId } = local.claim;
+    for (const call of [other.claim, other.permit,
+      { ...local.claim, turn: { ...local.claim.turn, installation: other.claim.installationId } },
+      { ...local.claim, deploymentId: other.claim.installationId },
+      { ...local.claim, attachBy: Date.now() + 5000 },
+      demand(l, installationId, await hostedSource(installationId, other.claim.installationId)).claim,
+      demand(l, installationId, await workspaceSource('anthropic', installationId)).claim,
+      demand(l, installationId, await hostedSource(installationId, installationId, 'openai')).claim,
+    ]) assert.equal((await local.target.engineLink(call)).ok, false);
+    assert.equal(local.f.storage.writes + local.f.container.calls.started.length, 0);
+  }
+  for (const list of ['[]', 'invalid', JSON.stringify([route('codex')])]) {
+    const other = hosted(t, 'claude-code');
+    other.env.CHICKPEA_NATIVE_ENGINES = list;
+    assert.equal((await other.object(a.ref).engineLink(a.claim)).ok, false);
+    assert.equal(other.seats.size, 0);
+  }
+  const codex = hosted(t, 'codex');
+  const expiring = demand(codex, 'a', await hostedSource('a', 'a', 'openai'));
+  assert.ok(verifySource(transportEnv('a'), expiring.claim.source));
+  assert.equal((await expiring.target.engineLink(expiring.claim)).ok, false);
+  assert.equal(codex.seats.size, 0);
+  const mismatch = demand(codex, 'a', a.claim.source);
+  assert.equal((await mismatch.target.engineLink(mismatch.claim)).ok, false);
+  const standalone = hosted(t, 'claude-code');
+  standalone.env.CHICKPEA_TENANCY = 'standalone';
+  const job = jobFor();
+  const { installationId: _, ...claim } = a.claim;
+  const target = standalone.object(job.hostId);
+  assert.equal((await target.engineLink({ ...claim, request: { job, command: l.command } })).ok, false);
+  assert.equal(standalone.seats.size, 0);
+});
+
+test('store rejects foreign ownership, source, turn, grant and owner on read and change', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const store = new EngineStore(a.f.storage, 'a');
+  const b = await hostedSource('b');
+  for (const mutate of [
+    (slot: Active) => { slot.grant.installationId = 'b'; },
+    (slot: Active) => { slot.grant.source = b; },
+    (slot: Active) => { slot.grant.turn.installation = 'b'; },
+    (slot: Active) => { slot.grant.deploymentId = 'b'; },
+    (slot: Active) => { slot.claim.owner = l.payer('b'); },
+    (slot: Active) => { slot.grant.first.hostId = l.ref('b'); },
+  ]) {
+    const slot = await store.read();
+    assert.ok(slot.phase === 'active');
+    await assert.rejects(store.change(record => {
+      assert.ok(record.slot.phase === 'active');
+      mutate(record.slot);
+    }), /Wrong engine installation/);
+    const saved = a.f.storage.value;
+    mutate(slot);
+    a.f.storage.value = { version: 2, installationId: 'a', slot };
+    await assert.rejects(store.read(), /Wrong engine installation/);
+    a.f.storage.value = saved;
+  }
+  await store.clear();
+  assert.equal(a.f.storage.alarm, null);
+  assert.ok(l.wake(a.ref));
+});
+type Active = Extract<Awaited<ReturnType<EngineStore['read']>>, { phase: 'active' }>;
+
+test('hosted permit and spend cannot cross active objects in either direction', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  const b = demand(l, 'b', await hostedSource('b'));
+  await a.start();
+  await b.start();
+  for (const [local, other] of [[a, b], [b, a]] as const) {
+    assert.equal((await local.target.engineLink(other.permit)).ok, false);
+    assert.equal((await local.target.engineLink({ ...local.permit, source: other.permit.source })).ok, false);
+    assert.equal((await local.target.engineEgress(other.spend())).allow, false);
+    assert.equal((await local.target.engineEgress({ ...local.spend(), installationId: other.claim.installationId })).allow, false);
+    assert.equal(local.f.grant()?.spent, 0);
+    assert.ok((await local.target.engineEgress(local.spend())).allow);
+    assert.equal((await local.target.engineEgress(local.spend())).allow, false);
+  }
 });

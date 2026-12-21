@@ -29,7 +29,9 @@ export function placeholder(turn: Pick<EngineTurnRef, 'engine'>) {
 }
 
 export function matchesSource(grant: EngineGrant, source?: ClaimSource) {
-  return grant.version === 1 && validSource(source) && grant.deploymentId === source.installationId &&
+  return grant.version === 1 && (!grant.installationId ||
+    grant.installationId === source?.installationId && source.expiresAt === null) &&
+    validSource(source) && grant.deploymentId === source.installationId &&
     grant.generationDigest === sourceGeneration(source) && grant.turn.connection === grant.generationDigest &&
     grant.turn.installation === source.installationId && specs[decodeEngine(grant.turn)].provider === source.provider + '/';
 }
@@ -62,7 +64,8 @@ export function launchGrant(
   const engine = decodeEngine(turn);
   const spec = companion[engine];
   const { installationId, deploymentId, source } = call;
-  if (installationId || !validSource(source) || source.installationId !== deploymentId ||
+  if (installationId && (installationId !== source?.installationId || source.expiresAt !== null) ||
+      !validSource(source) || source.installationId !== deploymentId ||
       turn.installation !== deploymentId || turn.connection !== sourceGeneration(source) ||
       spec.provider !== source.provider + '/') return 'no_grant';
   if (previous && (previous.installationId !== installationId || previous.deploymentId !== deploymentId ||
@@ -82,6 +85,7 @@ export function launchGrant(
   } else if (replaces) return 'no_grant';
   return {
     ...(call.attachBy ? { attachBy: call.attachBy, ...(call.consumer ? { consumer: call.consumer } : {}) } : {}),
+    ...(installationId ? { installationId } : {}),
     version: 1, deploymentId, source, generationDigest: sourceGeneration(source),
     bindingDigest: source.bindingDigest, seal: envelopeDigest(source),
     turn, first: previous?.first ?? job, job, launchDigest: digest, expiresAt, session: 'open',
@@ -111,6 +115,10 @@ export function hasModelPermit(grant: EngineGrant) {
 export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now = Date.now(), epoch?: string): EngineEgressResult {
   const deny = { allow: false } as const;
   if (call.installationId !== grant.installationId || call.deploymentId && call.deploymentId !== grant.deploymentId) return deny;
+  if (grant.installationId && (grant.version !== 1 || grant.deploymentId !== grant.installationId ||
+      grant.turn.installation !== grant.installationId || grant.source && (grant.source.installationId !== grant.installationId ||
+        grant.source.expiresAt !== null))) return deny;
+  const installation = grant.installationId ? { installationId: grant.installationId } : {};
   if (grant.session !== 'open' || grant.report?.refusal || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
   if (grant.version !== 1) {
     if (call.op !== 'report' || grant.deploymentId !== call.deploymentId || call.seal || call.bindingDigest || call.report.refusal) return deny;
@@ -139,12 +147,12 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
     if (report.refusal) delete grant.source;
     grant.report = report;
     if (grant.version !== 1) return { allow: true, seq: report.seq };
-    return { allow: true, seq: report.seq, deploymentId: grant.deploymentId!, bindingDigest: grant.bindingDigest, seal: grant.seal };
+    return { allow: true, seq: report.seq, ...installation, deploymentId: grant.deploymentId!, bindingDigest: grant.bindingDigest, seal: grant.seal };
   }
   const source = grant.source;
-  if (grant.installationId || !source || !matchesSource(grant, source) || source.bindingDigest !== grant.bindingDigest ||
+  if (!source || !matchesSource(grant, source) || source.bindingDigest !== grant.bindingDigest ||
       envelopeDigest(source) !== grant.seal) return deny;
-  const scope = { deploymentId: source.installationId, bindingDigest: source.bindingDigest, seal: grant.seal };
+  const scope = { ...installation, deploymentId: source.installationId, bindingDigest: source.bindingDigest, seal: grant.seal };
   const { modelList } = specs[decodeEngine(grant.turn)];
   if (call.op === 'listRenewal') {
     const read = grant.modelsRead;

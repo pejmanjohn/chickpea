@@ -81,14 +81,18 @@ export class EngineStore {
   private parse(value: unknown) {
     const record = v.parse(engineRecord, value);
     if (record.slot.phase === 'absent') return record;
-    if (record.installationId !== this.installationId ||
+    if (this.installationId && 'grant' in record.slot && (
+        record.slot.grant.version !== 1 || record.slot.grant.deploymentId !== this.installationId ||
+        record.slot.grant.first.hostId !== record.slot.grant.job.hostId ||
+        record.slot.grant.source && record.slot.grant.source.expiresAt !== null) ||
+        record.installationId !== this.installationId ||
         'claim' in record.slot && (installationScopeOfObjectName(record.slot.claim.owner)?.installationId !== this.installationId ||
           installationScopeOfObjectName(record.slot.claim.ref)?.installationId !== this.installationId) ||
         'grant' in record.slot && (record.slot.grant.installationId !== this.installationId ||
           installationScopeOfObjectName(record.slot.grant.job.hostId)?.installationId !== this.installationId ||
-          record.slot.grant.version === 1 && (this.installationId || !record.slot.grant.deploymentId ||
+          record.slot.grant.version === 1 && (!record.slot.grant.deploymentId ||
             record.slot.grant.turn.installation !== record.slot.grant.deploymentId ||
-            record.slot.claim.owner !== engineOwnerId(record.slot.grant.deploymentId) ||
+            record.slot.claim.owner !== engineOwnerId(record.slot.grant.deploymentId, this.installationId) ||
             record.slot.claim.ref !== record.slot.grant.job.hostId ||
             record.slot.grant.source && record.slot.grant.source.installationId !== record.slot.grant.deploymentId))) {
       throw new Error('Wrong engine installation.');
@@ -133,7 +137,10 @@ export class EngineStore {
       const result = decide(record);
       if (isDeepStrictEqual(before, record)) return { result, changed: false };
       if (record.slot.phase === 'absent') throw new Error('Use clear to remove an engine record.');
-      if (this.installationId) record.installationId = this.installationId;
+      if (this.installationId) {
+        record.installationId ??= this.installationId;
+        this.parse(record);
+      }
       await tx.put(KEY, record);
       await tx.setAlarm(alarmTime(record.slot));
       return { result, changed: true };

@@ -1,7 +1,7 @@
 import { collectPicture, deniedPicture, sendPicture } from './engine-policies.ts';
 import type { PictureCall, PictureReply, PictureRpc } from './picture-contract.ts';
 import { verifySource } from '../../config/engine-transport-keys.ts';
-import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
+import { installationScopeOfObjectName, scopeInstallationEnv } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
 import { companionRoutes, decodeEngine, specs } from './engine-spec.ts';
@@ -55,7 +55,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const containerId = ctx.id.toString();
     const installationId = this.#installationId = env.CHICKPEA_TENANCY === 'installation'
       ? companionInstallation(ctx, env.ENGINE) : undefined;
-    const standalone = env.CHICKPEA_TENANCY === 'standalone' && !installationId ? companionRoutes(env.CHICKPEA_NATIVE_ENGINES) : [];
+    const routes = env.CHICKPEA_TENANCY === 'standalone' || installationId ? companionRoutes(env.CHICKPEA_NATIVE_ENGINES) : [];
     const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;
     if (!installationId && installationScopeOfObjectName(ctx.id.name)) throw new Error('Wrong engine address.');
     if (!ctx.id.name && env.CHICKPEA_TENANCY === 'standalone') this.#unnamedStorage = ctx.storage;
@@ -64,10 +64,10 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       return;
     }
     const configured = ({ engine, provider }: { engine: EngineId; provider?: string; owner: string }) => {
-      return provider === specs[engine].provider && standalone.some(route => route.engine === engine);
+      return provider === specs[engine].provider && routes.some(route => route.engine === engine);
     };
-    const eligible = (turn: EngineTurnRef) => !!turn.installation &&
-      standalone.some(({ engine }) => engine === decodeEngine(turn) &&
+    const eligible = (turn: EngineTurnRef) => !!turn.installation && (!installationId || turn.installation === installationId) &&
+      routes.some(({ engine }) => engine === decodeEngine(turn) &&
         specs[engine].pattern.test(specs[engine].provider + turn.apiModel));
     const deps: EngineDeps = {
       instance: engineInstance(env.CHICKPEA_ENGINE_INSTANCE ??
@@ -85,7 +85,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       fullSeat: epoch => !!this.#router?.fullSeat(epoch),
     };
     this.#state = new EngineState(deps);
-    if (env.ENGINE?.getByName) this.#router = new SpareRouter({
+    if (!installationId && env.ENGINE?.getByName) this.#router = new SpareRouter({
       storage: ctx.storage, here, configured, eligible, engine: name => env.ENGINE.getByName(name),
       owner: name => env.ENGINE_OWNER.getByName(name),
     }, deps, this.#state);
@@ -97,12 +97,33 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     return sendPicture(this.env, this.#pictures.storage, this.#pictures.here, call);
   }
 
+  #verified(call: EngineLinkCall) {
+    const installationId = this.#installationId;
+    if (!installationId) return !('source' in call) ||
+      this.env.CHICKPEA_TENANCY === 'standalone' && verifySource(this.env, call.source);
+    if (call.installationId !== installationId || call.op === 'prepare') return false;
+    if (!('source' in call)) return true;
+    // Reject a crossed source before schema validation hashes its binding.
+    if (call.source?.installationId !== installationId || call.source.expiresAt !== null ||
+        call.deploymentId !== installationId || call.op === 'claim' && call.turn?.installation !== installationId) return false;
+    return verifySource(scopeInstallationEnv({
+      CHICKPEA_TENANCY: this.env.CHICKPEA_TENANCY,
+      CHICKPEA_ENGINE_TRANSPORT_KEY: this.env.CHICKPEA_ENGINE_TRANSPORT_KEY,
+    }, { installationId }), call.source);
+  }
+
   engineLink(input: EngineLinkCall, maxThinkingTokens?: number) {
     const call = joinThinkingBudget(input, maxThinkingTokens);
-    if (!this.#state || arguments.length > 2 || !call || 'source' in call &&
-        (this.env.CHICKPEA_TENANCY !== 'standalone' || !verifySource(this.env, call.source))) {
-      if (call?.op === 'render') pageRefused('invalid');
+    if (!this.#state || arguments.length > 2 || !call || !this.#verified(call)) {
+      if (call?.op === 'render') pageRefused(arguments.length > 2 || !this.#installationId ? 'invalid' : 'route');
       return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
+    }
+    if (this.#installationId) {
+      const host = call.op === 'render' ? call.job?.hostId : call.op === 'release' ? call.first?.hostId : call.request?.job?.hostId;
+      if (!host || this.env.ENGINE.idFromName(host).toString() !== this.ctx.id.toString()) {
+        if (call.op === 'render') pageRefused('route');
+        return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
+      }
     }
     return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => {
       // EngineState.link never throws, so a render lost here failed in the router or its relay hop.
@@ -123,7 +144,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   }
   async engineEgress(call: EngineEgressCall, local = false) {
     const installationId = this.#installationId;
-    if (!this.#state || installationId || call?.installationId !== installationId) return { allow: false } as const;
+    if (!this.#state || call?.installationId !== installationId) return { allow: false } as const;
     if (local && this.#router?.startup(call)) return { allow: true, seq: 0, ...(installationId ? { installationId } : {}) } as const;
     // Outbound runs in a different invocation. Return only opaque correlation
     // with an allowed check or spend, without another RPC or storage read.

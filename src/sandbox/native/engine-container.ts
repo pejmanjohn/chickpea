@@ -397,7 +397,10 @@ export class EngineState {
 
   async link(raw: EngineLinkCall): Promise<EngineLinkResult> {
     const { installationId } = this.deps.store;
-    if (raw?.installationId !== installationId || installationId && raw.deploymentId) {
+    if (raw?.installationId !== installationId || installationId && (
+        raw.op === 'prepare' || raw.deploymentId !== undefined && raw.deploymentId !== installationId ||
+        'source' in raw && raw.source?.installationId !== installationId ||
+        'turn' in raw && raw.turn?.installation !== undefined && raw.turn.installation !== installationId)) {
       if (raw?.op === 'render') pageRefused('invalid');
       return refuse('no_grant');
     }

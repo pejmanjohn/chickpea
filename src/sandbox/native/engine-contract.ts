@@ -96,7 +96,9 @@ export const engineLinkCall = v.pipe(linkProjection, v.check(call => {
   if (call.op !== 'claim' && call.op !== 'exchange') return true;
   if (call.op === 'exchange' && call.request.command.kind !== 'permit') return !call.source && !call.expectedRevision;
   const source = call.source;
-  if (!source || call.installationId || call.deploymentId !== source.installationId ||
+  if (!source || call.deploymentId !== source.installationId ||
+      call.installationId && (call.installationId !== source.installationId || source.expiresAt !== null ||
+        call.op === 'claim' && call.attachBy !== undefined) ||
       !call.request.job.model.startsWith(source.provider + '/')) return false;
   return call.op === 'claim' ? call.turn.installation === source.installationId && call.turn.connection === sourceGeneration(source)
     : !!call.expectedRevision;
