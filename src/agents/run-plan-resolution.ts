@@ -60,6 +60,7 @@ import {
 import { webSearchConfigured } from '../web/exa.ts';
 
 export interface AgentRunPlanRequest {
+  imageSelection?: ModelRoleReader['getModelConnection'];
   toolSelections?: RuntimePlanV2['toolSelections'];
   /** The Agent as assigned to the place, with its effort and model credential. */
   assignment: ResolvedAssignment;
@@ -130,7 +131,8 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
         : undefined,
       input.resolvedModel ? undefined : resolveModel(assignment.agentId, input.model, { settings, ...(env ? { env } : {}) }),
       resolveAgentModelRoleFromStore({
-        frozenImageKey: !!input.toolSelections?.openai,
+        imageSelection: input.imageSelection,
+        frozenImageKey: input.toolSelections?.openai === null ? null : !!input.toolSelections?.openai,
         role: 'image',
         workspaceId: input.workspaceId,
         agent: { id: assignment.agent.id, kind: assignment.agent.kind },

@@ -1,4 +1,4 @@
-import { resolveAgentModel as fallbackAgentModel } from '../config/model-policy.ts';
+import { resolveAgentModel as fallbackAgentModel, workspacePictureCapability } from '../config/model-policy.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
 import { conversationThreadImageInventory } from './thread-images.ts';
 import { canViewSlackPictures, retainThreadFiles, threadFileManifest } from './thread-files.ts';
@@ -3427,7 +3427,17 @@ export async function freezeRuntimePlanForTurn(input: {
     throw new Error('Runtime plan compilation requires a frozen model.');
   }
   const { routeAssignment, freezeToolSelections } = await import('../config/model-routing.ts');
-  const assignment = await routeAssignment({ ...input.assignment, model: canonicalModel }, configStore, input.platformEnv);
+  // Keep the OpenAI view already read for routing or tool selection. A null
+  // frozen choice alone cannot distinguish a subscription from a missing key.
+  let openai: import('../config/model-routing.ts').ModelConnection | undefined;
+  const choices: Pick<ConfigStore, 'getModelConnection'> = {
+    async getModelConnection(vendor, env) {
+      const view = await configStore.getModelConnection(vendor, env);
+      if (vendor === 'openai') openai = view;
+      return view;
+    },
+  };
+  const assignment = await routeAssignment({ ...input.assignment, model: canonicalModel }, choices, input.platformEnv);
   const route = assignment.modelRoute;
   if (!route || assignment.modelUnavailable) {
     throw (await import('../config/installation-model-access.ts')).providerSetupRequired(canonicalModel.split('/')[0]!, true);
@@ -3436,7 +3446,8 @@ export async function freezeRuntimePlanForTurn(input: {
     resolvedModel: (await import('../agents/engine-route.ts')).engineRuntimeModel({ engine: route.harness }, canonicalModel),
   } : undefined;
   const selections = !engine && await turnReads()?.hasModelSelections?.()
-    ? await freezeToolSelections(configStore, input.platformEnv) : undefined;
+    ? await freezeToolSelections(choices, input.platformEnv) : undefined;
+  const imageSelection = selections?.openai === null ? openai : undefined;
   const [parts, previous] = await Promise.all([
     (input.resolveRunPlan ?? resolveAgentRunPlan)({
       assignment,
@@ -3449,6 +3460,7 @@ export async function freezeRuntimePlanForTurn(input: {
       env: input.platformEnv,
       settings: input.settingsStore ?? getSettingsStore(input.platformEnv),
       roles: configStore,
+      ...(imageSelection && { imageSelection: async () => imageSelection }),
       ...engine,
     }),
     input.turn.actorMembershipId
@@ -3466,9 +3478,18 @@ export async function freezeRuntimePlanForTurn(input: {
     previous.conversation.channelId === input.turn.channelId &&
     previous.conversation.threadTs === input.turn.threadTs;
   const frontDesk = compileFrontDeskPlan(input.turn, input.assignment);
+  const toolSelections = !engine && (parts.imageCapability.filled || parts.codingWorkspace || parts.directCodingWorkspace)
+    ? selections ?? await freezeToolSelections(choices, input.platformEnv) : undefined;
+  // Without a batch, tool choices arrive after role resolution. A native
+  // OpenAI reply also has a selection, even though it freezes no tool keys.
+  if (!selections && parts.imageCapability.filled && openai?.method === 'subscription') {
+    const { pictureCompanion, usablePictureSubscription } = await import('../images/provider.ts');
+    if (pictureCompanion(input.platformEnv) && await usablePictureSubscription(openai, input.platformEnv)) {
+      parts.imageCapability = workspacePictureCapability();
+    }
+  }
   const candidate = compileAgentRunPlan(parts, {
-    ...(!engine && (parts.imageCapability.filled || parts.codingWorkspace || parts.directCodingWorkspace)
-      ? { toolSelections: selections ?? await freezeToolSelections(configStore, input.platformEnv) } : {}),
+    ...(toolSelections ? { toolSelections } : {}),
     ...(installation ? { installation } : {}),
     turn: input.turn,
     // The constant guidance opens the agent's system prompt in code

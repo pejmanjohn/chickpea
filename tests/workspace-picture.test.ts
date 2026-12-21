@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
 import * as v from 'valibot';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
+import { resolveAgentRunPlan } from '../src/agents/run-plan-resolution.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { engineAuthorityRequest, type PictureAuthority } from '../src/config/engine-authority.ts';
 import { authorizePicture, requestEngineRenewal } from '../src/config/engine-source.ts';
@@ -18,6 +19,7 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { keyCandidate, loadConnection, saveConnection, workspaceScope } from '../src/config/workspace-connection-record.ts';
 import { resolveImageProvider } from '../src/images/provider.ts';
 import { createImageArtifactTool, type ImageArtifactResult } from '../src/sandbox/image-tool.ts';
+import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import { buildThreadImageInventory } from '../src/slack/thread-images.ts';
 import { codexUserAgent } from '../src/sandbox/native/codex-outbound.ts';
 import { pictureAddress, pictureDigest, type PictureCall, type PictureReply, type PictureRequest } from '../src/sandbox/native/picture-contract.ts';
@@ -177,6 +179,7 @@ async function fixture(t: TestContext) {
     return result.client;
   };
   return { calls, control, counters, requests, copies, answers, worker, storage, recorded, view, selected, store, stores, subject, plan, planWithIncarnation, rpc,
+    ports, turn, assignment,
     env, issue, resolve, client, maintenance, switchToKey };
 }
 
@@ -204,6 +207,30 @@ function pictureTool(f: Awaited<ReturnType<typeof fixture>>, capability: typeof 
   }
   return { tool, staged, run };
 }
+
+test('a subscription selected alongside a key mounts one output without size, quality or background', async t => {
+  const f = await fixture(t);
+  const { workspaceId } = f.turn;
+  await f.ports.config.putWorkspaceModelRole({ workspaceId, role: 'image', modelId });
+  await withEnv({ OPENAI_API_KEY: 'fixture' }, () => withCloudflareUserAgent(async () => {
+    const parts = await resolveAgentRunPlan({
+      assignment: f.assignment, workspaceId, model: f.plan.model, resolvedModel: { runtimeModel: f.plan.model },
+      env: f.env, settings: f.ports.settings, roles: f.ports.config, toolSelections: selections,
+    });
+    assert.deepEqual(parts.imageCapability, f.plan.imageCapability);
+    const { tool } = pictureTool(f, parts.imageCapability);
+    for (const name of ['size', 'quality', 'background']) assert.equal(Object.hasOwn(tool.input.entries, name), false);
+    assert.equal(v.safeParse(tool.input, { prompt: generation.prompt, count: 2 }).success, false);
+    // Without a prefetched batch the tool selection freezes after the role resolves.
+    const { decision } = await freezeRuntimePlanForTurn({
+      turn: f.turn, assignment: f.assignment, configStore: f.ports.config, settingsStore: f.ports.settings,
+      platformEnv: f.env, memoryEpoch: Promise.resolve(1),
+      resolveRunPlan: input => resolveAgentRunPlan({ ...input, resolvedModel: { runtimeModel: f.plan.model } }),
+    });
+    assert.equal(decision.runtimePlan.toolSelections?.openai, null);
+    assert.deepEqual(decision.runtimePlan.imageCapability, f.plan.imageCapability);
+  }));
+});
 
 test('a stale size on a subscription generation with a key present delivers the applied dimensions', async t => {
   const f = await fixture(t);

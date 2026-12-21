@@ -244,7 +244,8 @@ export interface ModelRoleReader {
 }
 
 export interface ResolveAgentModelForRoleInput {
-  frozenImageKey?: boolean;
+  /** null denies a key. An absent choice keeps the existing key-first lookup. */
+  frozenImageKey?: boolean | null | undefined;
   imageSelection?: ModelRoleReader['getModelConnection'];
   role: NonChatModelRole;
   agent: Pick<CustomAgentConfig, 'id'> & Pick<CustomAgentConfig, 'kind'>;
@@ -297,6 +298,9 @@ async function roleProviderUnavailable(
   modelId: string,
 ): Promise<ModelProviderUnavailableReason | undefined> {
   const imageProfile = input.role === 'image' ? findImageModel(modelId) : undefined;
+  if (imageProfile?.authMethod === 'api_key' && input.frozenImageKey === null && pictureCompanion(input.env)) {
+    return 'credential_missing';
+  }
   if (imageProfile?.authMethod === 'subscription') {
     // The provider-wide seam cannot make a Node-only subscription lane appear
     // on Cloudflare or bypass its own connection status.
@@ -315,11 +319,13 @@ async function roleProviderUnavailable(
 
 /** Read both role rows, then resolve. The store is the only role authority. */
 export async function resolveAgentModelRoleFromStore(input: {
-  frozenImageKey?: boolean;
+  /** null denies a key. An absent choice keeps the existing key-first lookup. */
+  frozenImageKey?: boolean | null | undefined;
   role: NonChatModelRole;
   workspaceId: string;
   agent: Pick<CustomAgentConfig, 'id' | 'kind'>;
   reader: ModelRoleReader;
+  imageSelection?: ModelRoleReader['getModelConnection'];
   env?: PlatformEnv;
   settings?: SettingsStore;
   hasProviderCredential?: (providerId: string) => Promise<boolean>;
@@ -329,8 +335,8 @@ export async function resolveAgentModelRoleFromStore(input: {
     input.reader.getWorkspaceModelRole(input.workspaceId, input.role),
   ]);
   return resolveAgentModelForRole({
-    frozenImageKey: !!input.frozenImageKey,
-    imageSelection: input.reader.getModelConnection?.bind(input.reader),
+    frozenImageKey: input.frozenImageKey,
+    imageSelection: input.imageSelection ?? input.reader.getModelConnection?.bind(input.reader),
     role: input.role,
     agent: input.agent,
     ...(agentRole ? { agentRole } : {}),
@@ -355,9 +361,7 @@ export function imageCapabilityForResolution(
   if ('unset' in resolution) {
     return { role: 'image', filled: false, acceptsImageInput: false };
   }
-  if (resolution.workspacePicture) {
-    return { role: 'image', filled: true, acceptsImageInput: true, maxOutputsPerCall: 1, supportsOutputControls: false };
-  }
+  if (resolution.workspacePicture) return workspacePictureCapability();
   const profile = findImageModel(resolution.modelId);
   return {
     role: 'image',
@@ -371,6 +375,10 @@ export function imageCapabilityForResolution(
       ? { supportsOutputControls: false }
       : {}),
   };
+}
+
+export function workspacePictureCapability(): RuntimePlanImageCapabilityV3 {
+  return { role: 'image', filled: true, acceptsImageInput: true, maxOutputsPerCall: 1, supportsOutputControls: false };
 }
 
 /** The Agent's own frozen chat route: the coding role's fallback. */
