@@ -471,7 +471,7 @@ export class RoutineStoreLogic {
       case 'list_runs':
         return { kind: 'runs', runs: this.listRuns(request.filter, engines) };
       case 'claim_due_schedules':
-        return { kind: 'due_claims', batch: this.claimDueSchedules(request.input, engines) };
+        return { kind: 'due_claims', batch: this.claimDueSchedules(request.input) };
       case 'start_admission':
         return { kind: 'admission', admission: this.startAdmissionAttempt(request.input) };
       case 'record_admission_receipt':
@@ -1853,13 +1853,9 @@ export class RoutineStoreLogic {
     );
   }
 
-  claimDueSchedules(input: ClaimDueRoutinesInput, _engines = true): RoutineDueClaimBatch {
+  claimDueSchedules(input: ClaimDueRoutinesInput): RoutineDueClaimBatch {
     validateDueClaimInput(input);
     return this.db.transaction(() => {
-      // The previous format bound the execution to a personal credential.
-      this.db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
-          admission_owner = NULL, admission_lease_until = NULL WHERE status = 'queued' AND engine_run_json IS NOT NULL
-          AND CASE WHEN json_valid(engine_run_json) THEN json_extract(engine_run_json, '$.v') IS NOT 2 ELSE 1 END`, input.now);
       const limit = Math.min(input.limit, ROUTINE_LIMITS.dueClaimsPerHeartbeat);
       const candidates = this.db.all(
         `SELECT * FROM routines
@@ -1867,12 +1863,26 @@ export class RoutineStoreLogic {
          ORDER BY next_run_at, id LIMIT ?`, input.now, limit);
       const runs: RoutineRun[] = [];
       let deferredCount = 0;
-      let activeCount = Number(
-        this.db.get(
-          `SELECT COUNT(*) AS count FROM routine_runs
-           WHERE status IN ('queued', 'admitting', 'running')`,
-        )?.count ?? 0,
+      // Check the same active rows we count for capacity. A personal or unreadable
+      // marker must not consume a slot, cause an overlap or reach admission.
+      const active = this.db.get(
+        `SELECT COUNT(*) AS count,
+           group_concat(id) FILTER (WHERE status = 'queued' AND engine_run_json IS NOT NULL
+             AND CASE WHEN json_valid(engine_run_json) THEN json_extract(engine_run_json, '$.v') IS NOT 2 ELSE 1 END
+           ) AS obsolete
+         FROM routine_runs WHERE status IN ('queued', 'admitting', 'running')`,
       );
+      let activeCount = Number(active?.count ?? 0);
+      // Opaque occurrence IDs cannot contain commas.
+      if (typeof active?.obsolete === 'string') {
+        for (const id of active.obsolete.split(',')) {
+          activeCount -= this.db.run(
+            `UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
+               admission_owner = NULL, admission_lease_until = NULL WHERE id = ? AND status = 'queued'`,
+            input.now, id,
+          ).changes;
+        }
+      }
       for (const candidate of candidates) {
         const routine = rowToRoutine(candidate as unknown as RoutineRow);
         const due = this.dueSlots(routine, input.now);
