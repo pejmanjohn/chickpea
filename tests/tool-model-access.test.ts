@@ -44,6 +44,7 @@ import { loadCredentialKeyring } from '../src/slack/credential-keyring.ts';
 import { isRetryableDependencyFailure } from '../src/slack/transport/types.ts';
 import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
+import { missingMethodError } from './helpers/mixed-build.ts';
 import { withEnv } from './helpers/env.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
@@ -62,7 +63,7 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
   const resolved: string[] = [];
   const references: string[] = [];
   const sent: string[] = [];
-  const rollout = { missing: false, live: false, slow: false };
+  const rollout = { missing: false, broken: false, live: false, slow: false };
   const owner = {
     async configModelConnection(vendor: Provider) {
       return { ok: true, value: await config.getModelConnection(vendor, env) };
@@ -71,6 +72,9 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
       return { ok: true, value: await settings.getSetting(key) ?? null };
     },
     async settingGetMany(keys: string[]) {
+      if (rollout.broken && keys.includes(setting('openai'))) {
+        return { ok: false, error: { code: 'internal', message: 'unavailable' } };
+      }
       return { ok: true, value: (await settings.getSettings(keys)).map(value => value ?? null) };
     },
     async modelCredentialRead(id: Provider) {
@@ -82,9 +86,9 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
       calls.push(method);
       if (method === 'stateReadBatch') {
         const reads: StateRead[] = arg;
-        return answerStateReads(reads, owner).then(results => results.map((row, i) =>
-          rollout.missing && reads[i]?.method === 'configModelConnection' && reads[i]?.args[0] === 'openai' ? null : row));
+        return answerStateReads(reads, rollout.missing ? { ...owner, configModelConnection: undefined } : owner);
       }
+      if (rollout.missing && method === 'configModelConnection') throw missingMethodError(method);
       if (rollout.live && method === 'configModelConnection') return owner.configModelConnection(arg);
       if (method === 'settingGet' || method === 'settingGetMany' || method === 'modelCredentialRead') return owner[method](arg);
       throw new Error('Unexpected state call: ' + method);
@@ -269,8 +273,10 @@ function withBothKeys(t: TestContext, run: (probe: Awaited<ReturnType<typeof too
   }), { sharedStore: true });
 }
 
-test('standalone tools with two saved keys keep the original credential reads', async t => {
-  await withBothKeys(t, async ({ freeze, image, delegate, calls, resolved, sent }) => {
+for (const missing of [false, true]) test('standalone tools with two saved keys keep the original credential reads on ' +
+  (missing ? 'an older owner' : 'a current owner'), async t => {
+  await withBothKeys(t, async ({ freeze, image, delegate, calls, resolved, sent, rollout }) => {
+    rollout.missing = missing;
     await withEnv({ OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined }, async () => {
       const plan = await freeze('anthropic', 'openai');
       assert.equal((await image(plan)).ok, true);
@@ -356,14 +362,35 @@ for (const vendor of ['openai', 'anthropic'] as const) {
   });
 }
 
-test('an older owner missing the other provider defers the freeze and retries against the current choice', async t => {
+test('an older owner keeps the key turn, image and coding calls and denies a subscription after a switch', async t => {
   await withBothKeys(t, async ({ freeze, delegate, image, resolved, calls, sent, rollout }, { stores }) => {
     rollout.missing = true;
+    const plan = await freeze('anthropic', 'openai');
+    assert.equal(plan.modelRoute?.payer, 'workspace-key');
+    assert.equal((await image(plan)).ok, true);
+    assert.deepEqual(calls.splice(0), []);
+    await delegate(plan, 'task');
+    assert.deepEqual(calls.splice(0), ['settingGetMany']);
+    assert.deepEqual(sent.splice(0), ['image', 'openai']);
+    assert.deepEqual(resolved.splice(0), ['openai', 'anthropic', 'openai']);
+
+    await seedSubscription((stores.config as unknown as ConfigStoreLogic).db, 'openai');
+    const next = await freeze('anthropic', 'openai');
+    assert.equal((await image(next)).ok, false);
+    await assert.rejects(delegate(next, 'switched'), RuntimeModelReadinessError);
+    assert.deepEqual({ resolved, calls, sent }, { resolved: [], calls: [], sent: [] });
+  });
+});
+
+test('an older owner failing the settings read defers the freeze and retries against the current choice', async t => {
+  await withBothKeys(t, async ({ freeze, delegate, image, resolved, calls, sent, rollout }, { stores }) => {
+    rollout.missing = true;
+    rollout.broken = true;
     await assert.rejects(freeze('anthropic', 'openai'), error =>
       error instanceof ModelSelectionReadError && error.transient && isRetryableDependencyFailure(error));
-    assert.deepEqual(calls.splice(0), ['stateReadBatch', 'configModelConnection']);
+    assert.deepEqual(calls.splice(0), ['stateReadBatch', 'configModelConnection', 'settingGetMany']);
     await seedSubscription((stores.config as unknown as ConfigStoreLogic).db, 'openai');
-    rollout.missing = false;
+    rollout.broken = false;
     const plan = await freeze('anthropic', 'openai');
     assert.equal((await image(plan)).ok, false);
     await assert.rejects(delegate(plan, 'retry'), RuntimeModelReadinessError);

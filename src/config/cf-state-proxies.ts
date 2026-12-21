@@ -1609,10 +1609,11 @@ export class CfConfigStore implements ConfigStore {
   }
 
   async getModelConnections() {
+    const { readSelectionBatch } = await import('./model-selection-rpc.ts');
     const vendors = ['anthropic', 'openai'] as const;
     const reads = vendors.map(vendor => ({ method: 'configModelConnection', args: [vendor] }));
     const results = await rpcVia(this.stub, 'stateReadBatch', async stub =>
-      ({ ok: true, value: await stub.stateReadBatch(reads) }));
+      ({ ok: true, value: await readSelectionBatch(stub, reads) }));
     const answers: Partial<Record<Vendor, ModelConnection>> = {};
     vendors.forEach((vendor, i) => {
       const result = results[i];
@@ -1622,7 +1623,15 @@ export class CfConfigStore implements ConfigStore {
   }
 
   async getModelConnection(vendor: Vendor): Promise<ModelConnection> {
-    return readVia(this.stub, 'configModelConnection', [vendor], stub => stub.configModelConnection(vendor));
+    return readVia(this.stub, 'configModelConnection', [vendor], stub => withStoreFallback(
+      'configModelConnection',
+      () => stub.configModelConnection(vendor),
+      async () => {
+        const { selectionFromSettings, selectionKeys } = await import('./model-selection-rpc.ts');
+        const result = await rpcResultVia(this.stub, 'settingGetMany', fresh => fresh.settingGetMany(selectionKeys(vendor)));
+        return selectionFromSettings(vendor, result);
+      },
+    ));
   }
 
   async getAgent(agentId: string): Promise<CustomAgentConfig> {

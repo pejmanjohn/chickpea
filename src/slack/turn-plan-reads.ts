@@ -7,6 +7,7 @@ import { WEBSITE_LOGINS_SETTING, websiteLoginStateKey } from '../browser/logins.
 import { BROWSER_SETTING_KEYS } from '../browser/settings.ts';
 import { GITHUB_SETTING_KEYS } from '../config/github-app.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { readSelectionBatch } from '../config/model-selection-rpc.ts';
 import { providerPrefix } from '../config/model-access.ts';
 import { isProviderKeyId, PROVIDER_KEY_IDS } from '../config/provider-key-ids.ts';
 import { PROVIDER_KEY_SETTING_KEYS } from '../config/provider-keys.ts';
@@ -206,7 +207,7 @@ export function prefetchTurnReads(
     if (held && !missing.length) {
       return reads.map((read, index) => [read, held[index] ?? null] as const);
     }
-    const fresh = await timedStateRpc('stateReadBatch', tagStateStub(env).stateReadBatch(missing));
+    const fresh = await timedStateRpc('stateReadBatch', readSelectionBatch(tagStateStub(env), missing));
     if (!Array.isArray(fresh)) return;
     let next = 0;
     return reads.map((read, i) => [read, held?.[i] ?? fresh[next++] ?? null] as const);

@@ -651,7 +651,7 @@ test('a runner validates every carried read against begin and refreshes only sta
     else if (change === 'agent' || change === 'missing') assert.deepEqual(calls, [['configGetAgent']]);
     else if (change === 'binary') assert.deepEqual(calls, [['memoryExecute']]);
     else if (change === 'grant') assert.deepEqual(calls, [['configListAgentChannelGrants']]);
-    else assert.deepEqual(calls, [turnPlanReads(job, env).map(read => read.method)], change);
+    else assert.deepEqual(calls, [[...turnPlanReads(job, env).map(read => read.method), 'settingGetMany', 'settingGetMany']], change);
   }
 });
 
@@ -746,5 +746,89 @@ test("the first attempt's judge can check both providers without leaving the run
       }
     }));
     assert.deepEqual(log, ['stateReadBatch']);
+  });
+});
+
+test('an older owner answers Slack admission in one batch and rejects unreadable selections', async () => {
+  const { readSelection, resolveModelRoute } = await import('../src/config/model-routing.ts');
+  const { ModelSelectionReadError } = await import('../src/config/installation-model-access.ts');
+  const calls: string[] = [];
+  let pair: unknown = [null, null];
+  const stub = loggingStub({
+    settingGetMany: async () => okAnswer(pair),
+  }, calls);
+  const config = new CfConfigStore(stub);
+  const admitted = await config.getModelConnections();
+  assert.equal(admitted.anthropic?.method, 'api_key');
+  assert.equal(admitted.openai?.method, 'api_key');
+  assert.deepEqual(calls.splice(0), ['stateReadBatch']);
+
+  const old = new CfConfigStore({
+    async configModelConnection() { throw missingMethodError('configModelConnection'); },
+    settingGetMany: stub.settingGetMany,
+  } as unknown as TagStateRpc);
+  pair = [null, 'subscription'];
+  assert.equal((await readSelection(old, 'anthropic')).method, 'subscription');
+  assert.equal(await resolveModelRoute('anthropic/claude-sonnet-5-5', old), undefined);
+  for (const invalid of [[], [null], [null, undefined], [null, 0]]) {
+    pair = invalid;
+    await assert.rejects(readSelection(old, 'anthropic'), ModelSelectionReadError);
+  }
+  const partial = new CfConfigStore(loggingStub({
+    settingGetMany: async (keys: string[]) => okAnswer(keys[0] === 'provider.openai.connection' ? [] : [null, null]),
+  }, []));
+  const selections = await partial.getModelConnections();
+  assert.equal(selections.anthropic?.method, 'api_key');
+  assert.equal(selections.openai, undefined);
+  const failed = new CfConfigStore({
+    async configModelConnection() { return { ok: false, error: { code: 'internal', message: 'unavailable' } }; },
+    settingGetMany: stub.settingGetMany,
+  } as unknown as TagStateRpc);
+  pair = [null, null];
+  await assert.rejects(readSelection(failed, 'openai'), ModelSelectionReadError);
+});
+
+test('a key turn answers once through an older owner in the original batch', async () => {
+  const { runTurn } = await import('../src/slack/run-turn.ts');
+  const { routeFor } = await import('../src/config/model-routing.ts');
+  await withRunPlanLane(async lane => {
+    const fixture = SLACK_FIXTURES[0]!;
+    const turn = lane.turn(fixture);
+    turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
+    const model = 'anthropic/claude-sonnet-5-5';
+    await lane.stores.config.updateAgent(READY_AGENT, { model } as never, undefined, 'system');
+    await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'fixture' },
+      { env: {}, settings: lane.stores.settings, usage: lane.stores.usage });
+    const assignment = await lane.assignment(READY_AGENT, fixture.place);
+    const route = routeFor(model.split('/')[0]!, 'workspace-key');
+    assert.ok(route);
+    assignment.modelRoute = route;
+    const job = { id: 'answer', turn, assignment } as PendingTurnJob;
+    const calls: string[] = [];
+    const owner = laneAnswers(lane.stores);
+    delete owner.configModelConnection;
+    const stub = loggingStub(owner, calls);
+    const env = { TAG_STATE: { getByName: () => stub } };
+    const ok = async () => ({ ok: true, ts: '1800000000.000002', messages: [] });
+    const client = {
+      apiCall: ok, assistant: { threads: { setStatus: ok, setTitle: ok } },
+      reactions: { add: ok, remove: ok }, conversations: { replies: ok, history: ok },
+      chat: { postMessage: ok, update: ok, startStream: ok, stopStream: ok },
+    };
+    const events: string[] = [];
+    await withTurnReads(prefetchTurnReads(env, job), () => runTurn(turn, assignment, env, {
+      turnId: job.id, client: client as never, publicUrl: null, usageRecordingEnabled: false,
+      appStores: { ...lane.stores, config: new CfConfigStore(stub), settings: new CfSettingsStore(stub) },
+      agentPrompt: async () => {
+        events.push('answer');
+        return { text: 'Done.', requestedModel: model, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' };
+      },
+      onDelivered: async () => { events.push('delivered'); },
+    }));
+    assert.deepEqual(events, ['answer', 'delivered'], JSON.stringify(calls));
+    assert.deepEqual(calls, [
+      'stateReadBatch', 'configGetAgent', 'configGetWorkspaceInstallation',
+      'configGetAgent', 'configGetWorkspaceInstallation', 'settingGet',
+    ]);
   });
 });

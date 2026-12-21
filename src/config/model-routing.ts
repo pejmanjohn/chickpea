@@ -90,7 +90,7 @@ export async function readSelection(config: Reader, vendor: Vendor, env?: Platfo
   try {
     const view = await config.getModelConnection(vendor, routingEnv(env));
     if (view?.vendor === vendor && typeof view.usable === 'boolean') return view;
-  } catch { /* An unreadable selection, including an older owner, lets the job retry. */ }
+  } catch { /* An unreadable selection lets the job retry. */ }
   throw await selectionFailure(vendor);
 }
 
