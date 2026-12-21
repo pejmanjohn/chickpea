@@ -13,7 +13,8 @@ import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { slotName } from '../src/sandbox/native/engine-pool.ts';
 import { installedEngines } from '../src/config/model-routing.ts';
-import { hostedClaude } from './fixtures/hosted-claude.ts';
+import { transportRing, verifySource } from '../src/config/engine-transport-keys.ts';
+import { hostedClaude, hostedSource, transportEnv } from './fixtures/hosted-claude.ts';
 import { workspaceSource, transport, scopeOf } from './fixtures/workspace-source.ts';
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
@@ -402,4 +403,35 @@ test('early dispatch, independent release and later consumption use one installa
     assert.equal(consumer.job.hostId, engineSandboxId(turn.turnJobId));
     assert.deepEqual(calls, ['prepare', 'claim', 'release'].map(op => [consumer.job.hostId, op]));
   } finally { input.pendingStart?.finish(); }
+});
+
+test('transport seal and proof match fixed standalone and hosted HKDF vectors', () => {
+  // SHA-256 fingerprints of independently derived bytes, in seal, proof order.
+  const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const vector = (env: unknown) => {
+    const ring = transportRing(env);
+    assert.equal(ring.currentKeyId, 'transport_v1');
+    return [digest(Buffer.from(ring.keys.transport_v1, 'base64url')), digest(ring.proof)];
+  };
+  assert.deepEqual(vector(transport), [
+    'cabbebd7f3096171fab79a4875e7dacb9c1007ec4141ce65e4602e00e02cf5f3',
+    'b0ab1540e2745e2d12468e23b4a22b9986cbb0909cbe698f492c880048682aaf',
+  ]);
+  assert.deepEqual(vector(transportEnv('a')), [
+    '004738ad889daf8f10a0508ebbb68aa84e51f89a8b3fb861c46ecdfa0a962002',
+    'efe6e640a857aa142b0a04e48ad5bb38cc973d65e2a79fca6a35288b3ce079c6',
+  ]);
+  assert.deepEqual(vector(transportEnv('b')), [
+    '07decded98fabb757bddaaad8f5c17cda27d4ef243499e0f98de136b6aa675f2',
+    'f6fee1288665b99d204acb7c97aa16c6526a54ab5db1c2680d710cdd878ad70b',
+  ]);
+  assert.throws(() => transportRing({ ...transport, ...many }));
+});
+
+test('transport derives from the object scope even when the message names another key owner', async () => {
+  const source = await hostedSource('b');
+  assert.ok(verifySource(transportEnv('b'), source));
+  assert.equal(verifySource(transportEnv('a'), source), false);
+  assert.equal(verifySource(transport, source), false);
+  assert.equal(verifySource(transportEnv('b'), await workspaceSource('anthropic', 'b')), false);
 });

@@ -19,9 +19,8 @@ export async function workspaceSource(provider: ClaimSource['provider'] = 'anthr
 }
 
 export async function sealSource(identity: Pick<ClaimSource, 'installationId' | 'workspaceId' | 'provider' | 'ref' |
-  'generation' | 'revision' | 'selectionRevision'>, token = 'fixture') {
+  'generation' | 'revision' | 'selectionRevision'>, token = 'fixture', ring = transportRing(transport)) {
   const { provider } = identity;
-  const ring = transportRing(transport);
   const accessEnvelope = await encryptSlackSecretEnvelope(ring, transportContext(identity), provider === 'anthropic'
     ? { token } : { accountId, accessToken, expiresAt: String(expiresAt) });
   const source = { ...identity, version: 1, source: 'workspace-subscription', bindingDigest: bindingDigest(identity),

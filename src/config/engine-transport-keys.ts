@@ -1,4 +1,5 @@
 import { createHmac, hkdfSync } from 'node:crypto';
+import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import { constantTimeTextEqual } from '../security/constant-time.ts';
 import { envelopeDigest, validSource, type ClaimSource, type PictureSource } from '../sandbox/native/engine-source-contract.ts';
 
@@ -10,8 +11,15 @@ export function transportRing(env: unknown) {
   if (typeof key !== 'string' || !/^[\w-]{43}$/.test(key) || Buffer.from(key, 'base64url').toString('base64url') !== key) {
     throw new Error('invalid_engine_transport');
   }
-  const derive = (purpose: 'seal' | 'proof') =>
-    Buffer.from(hkdfSync('sha256', Buffer.from(key, 'base64url'), 'engine_transport.v1', purpose, 32));
+  // The caller binds a verified local scope. The source only contributes AAD.
+  const platform = env as Record<string, unknown> | undefined;
+  const hosted = deploymentServesManyInstallations(platform);
+  const installationId = hosted ? requireInstallationScope(platform)?.installationId : undefined;
+  if (hosted && !installationId) throw new Error('invalid_engine_transport');
+  const derive = (purpose: 'seal' | 'proof') => installationId
+    ? Buffer.from(hkdfSync('sha256', Buffer.from(key, 'base64url'), 'engine_transport.hosted.v1',
+      JSON.stringify([installationId, purpose]), 32))
+    : Buffer.from(hkdfSync('sha256', Buffer.from(key, 'base64url'), 'engine_transport.v1', purpose, 32));
   return { currentKeyId: keyId, keys: { [keyId]: derive('seal').toString('base64url') }, proof: derive('proof') };
 }
 

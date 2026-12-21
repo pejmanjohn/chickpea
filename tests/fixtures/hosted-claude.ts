@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { requireInstallationScope } from '../../src/config/installation-scope.ts';
+import { transportRing } from '../../src/config/engine-transport-keys.ts';
+import { sealSource, transport } from './workspace-source.ts';
+import { requireInstallationScope, scopeInstallationEnv } from '../../src/config/installation-scope.ts';
 import type { PlatformEnv } from '../../src/config/state-backend.ts';
 import {
   credential, putPart, readWorkspaceConnection, saveConnection, sealProof, workspaceRing,
@@ -61,4 +63,15 @@ export async function hostedClaude(t: TestContext, scoped: PlatformEnv, workspac
   const key = await withCloudflareUserAgent(async () => readWorkspaceConnection(store, 'anthropic'));
   assert.ok(key.usable && key.method === 'api_key');
   return { ...await seedHostedClaude(store), stores, env };
+}
+
+// Synthetic issuer. Keep the key owner independent so tests can cross a seal.
+export function transportEnv(installationId: string) {
+  return scopeInstallationEnv({ ...transport, CHICKPEA_TENANCY: 'installation' }, { installationId });
+}
+
+export function hostedSource(installationId: string, keyOwner = installationId, provider: 'anthropic' | 'openai' = 'anthropic') {
+  return sealSource({ installationId, workspaceId: 'synthetic_workspace', provider,
+    ref: 'workspace_subscription.' + provider + '.access', generation: crypto.randomUUID(),
+    revision: crypto.randomUUID(), selectionRevision: crypto.randomUUID() }, 'fixture', transportRing(transportEnv(keyOwner)));
 }
