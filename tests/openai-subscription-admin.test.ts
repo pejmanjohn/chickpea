@@ -524,7 +524,7 @@ test('a stored Subscription selection remains explicit across summaries, models,
   assert.match(JSON.stringify(await afterDelete.json()), /"activeAuthMethod":"subscription"/);
 });
 
-test('subscription-only readiness supports workspace defaults and onboarding model selection', async (t) => {
+test('legacy subscription alone requires workspace model repair while onboarding still lists its models', async (t) => {
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const settings = new SqliteSettingsStore(':memory:');
   t.after(() => { config.close(); settings.close(); });
@@ -565,7 +565,12 @@ test('subscription-only readiness supports workspace defaults and onboarding mod
   assert.equal(workspaceDefault.status, 200);
   assert.deepEqual((await workspaceDefault.json() as {
     workspaceDefault: { health: unknown };
-  }).workspaceDefault.health, { status: 'ready', providerId: 'openai' });
+  }).workspaceDefault.health, {
+    status: 'repair_required', providerId: 'openai', code: 'provider_unavailable', repairPath: '/admin/settings/providers',
+  });
+  const readiness = await app.request('/admin/api/models/readiness?modelId=openai%2Fgpt-5.6-sol', { headers: auth() });
+  assert.equal(readiness.status, 200);
+  assert.deepEqual(await readiness.json(), { modelId: 'openai/gpt-5.6-sol', unavailable: 'credential_missing' });
 
   const selected = await app.request('/admin/api/onboarding/provider', {
     method: 'POST',
