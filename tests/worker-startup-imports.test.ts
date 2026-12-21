@@ -228,7 +228,17 @@ test('a change adds at most its allowance to Worker startup over its merge base'
 
 test('the main Worker cannot load the companion grant or provider token swap, even lazily', () => {
   const graph = reachable(workerEntries(), true);
-  for (const module of ['engine-worker', 'engine-container', 'engine-grant', 'engine-outbound']) {
+  for (const module of ['engine-worker', 'engine-container', 'engine-grant', 'engine-outbound',
+    'engine-policies', 'claude-outbound', 'codex-policy']) {
     assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
   }
+  assert.equal(graph.get('src/config/engine-credential-outbound.ts'), undefined);
+});
+
+test('the container daemon cannot load the grant, a vendor policy or the code that opens a credential', () => {
+  const graph = reachable(['src/sandbox/native/daemon.ts'], true);
+  for (const module of ['engine-policies', 'claude-outbound', 'codex-policy', 'codex-member', 'engine-grant', 'engine-outbound']) {
+    assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
+  }
+  assert.equal(graph.get('src/config/engine-credential-outbound.ts'), undefined);
 });
