@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { GATEWAY_DEPLOYMENT_IDENTITY_SETTING } from '../src/slack/gateway/identity.ts';
 import { processGatewaySlackEnvelope } from '../src/channels/slack.ts';
 import {
   createInstallationModelAccessResolver,
@@ -18,6 +22,7 @@ import {
 import { closeNodeStateStores, resolveStores } from '../src/config/state-backend.ts';
 import type { GatewayDeploymentClient } from '../src/slack/gateway/client.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
+import { workspaceEnv } from './fixtures/workspace-subscription.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
 const OWNER = {
@@ -30,13 +35,16 @@ test('a key removed and saved again serves the next turn of an older thread; the
   const dbKeys = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
   const envKeys = [...dbKeys, 'OPENAI_API_KEY'] as const;
   const previousEnv = envKeys.map((key) => process.env[key]);
-  for (const key of dbKeys) process.env[key] = ':memory:';
+  const dir = mkdtempSync(join(tmpdir(), 'thread-credential-'));
+  for (const key of dbKeys) process.env[key] = join(dir, 'state.db');
   // The key saved in Admin, not a deployment key, is the credential.
   delete process.env.OPENAI_API_KEY;
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   closeNodeStateStores();
   const stores = resolveStores();
   try {
+    await stores.settings.setSetting(GATEWAY_DEPLOYMENT_IDENTITY_SETTING,
+      JSON.stringify({ version: 1, deploymentId: 'deployment_' + 'x'.repeat(32) }));
     const owner = await createSlackOwner(stores.identity, { teamId: 'T1', userId: 'U1' });
     await stores.config.createAgent({
       id: 'agent_support', name: 'support', instructions: '', enabled: true, lifecycle: 'active',
@@ -90,7 +98,7 @@ test('a key removed and saved again serves the next turn of an older thread; the
         ...(threadTs ? { thread_ts: threadTs } : {}),
         text: '<!subteam^SSUPPORT|@support> Hello there.',
       },
-    }, undefined, gateway, {
+    }, workspaceEnv, gateway, {
       stores,
       enqueueTurn: async (job) => { jobs.push(job); return { ok: true, value: null }; },
     });
@@ -132,6 +140,7 @@ test('a key removed and saved again serves the next turn of an older thread; the
     else Reflect.deleteProperty(globalThis, 'navigator');
     invalidateProviderKeyCache();
     closeNodeStateStores();
+    rmSync(dir, { recursive: true, force: true });
     envKeys.forEach((key, index) => {
       if (previousEnv[index] === undefined) delete process.env[key];
       else process.env[key] = previousEnv[index];

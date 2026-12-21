@@ -19,7 +19,7 @@ import { specs } from '../src/sandbox/native/engine-spec.ts';
 import { currentMessageOnlyContext } from '../src/slack/thread-context.ts';
 import { assembleSlackPrompt } from '../src/slack/web-client-context.ts';
 import type { FlueDispatchEnvelopeV1 } from '../src/slack/turn-job-types.ts';
-import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { frozenSubscription, unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { preloadManagedConnectionDetails } from '../src/connections/catalog/index.ts';
 import { withEnv } from './helpers/env.ts';
 import { AGENT, withTestRunLane } from './helpers/test-run-lane.ts';
@@ -82,7 +82,8 @@ test('first native submission against independent Flue messages and the harness 
           const withMemory = name === 'memory' || name === 'held-memory';
           const input: CompileRuntimePlanV2Input = {
             turn, assignment: {
-              workspaceId, channelId, agentId: AGENT.id, model: canonical, agent: { ...AGENT, model: canonical, repositories: [] },
+              workspaceId, channelId, agentId: AGENT.id, modelRoute: frozenSubscription(workspaceId, engine),
+              model: canonical, agent: { ...AGENT, model: canonical, repositories: [] },
             },
             instructions: 'Answer in Slack.', memoryEpoch: withMemory ? 3 : 1,
             runtimeModel: engine + '/' + modelId, runtimeModelRoute: { source: 'native_engine', engine },
@@ -174,7 +175,7 @@ test('first native submission against independent Flue messages and the harness 
             const reason = (overrides: Partial<CompileRuntimePlanV2Input>) =>
               shadowSubmission(compileRuntimePlanV2({ ...input, ...overrides }), held, {}, now).reason;
             const codex = compileRuntimePlanV2({
-              ...input, assignment: { ...input.assignment, model: 'openai/gpt-5.5', effort: 'max' },
+              ...input, assignment: { ...input.assignment, modelRoute: frozenSubscription(workspaceId, 'codex'), model: 'openai/gpt-5.5', effort: 'max' },
               runtimeModel: 'codex/gpt-5.5', runtimeModelRoute: { source: 'native_engine', engine: 'codex' },
             });
             const projected = renderSubmission({

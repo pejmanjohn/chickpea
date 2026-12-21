@@ -3454,7 +3454,8 @@ test('scheduled envelopes freeze file delivery to the saved destination, never t
   }
 });
 
-test('a routine with a coding workspace freezes the coding model its role resolves', async () => {
+test('a routine with a coding workspace freezes the coding model its role resolves', async t => {
+  (await import('./helpers/key-connection.ts')).keyConnection(t);
   const roleReader = (modelId?: string) => ({
     async getWorkspaceModelRole(workspaceId: string, role: NonChatModelRole) {
       return role === 'coding' && modelId

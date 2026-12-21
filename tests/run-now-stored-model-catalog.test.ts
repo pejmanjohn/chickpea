@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { keyConnection } from './helpers/key-connection.ts';
 
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import type { SettingsStore } from '../src/config/settings-store.ts';
@@ -58,7 +59,7 @@ function catalogBytes(revision: number, canonicals: string[]): Uint8Array {
  * follows.
  */
 async function withHostedOnlyDefaultRoutine(
-  suffix: string,
+  t: TestContext, suffix: string,
   run: (f: Fixture, routine: RoutineDefinition, env: PlatformEnv, settings: SettingsStore) => Promise<void>,
 ): Promise<void> {
   resetModelCatalogActivationForTests();
@@ -70,6 +71,7 @@ async function withHostedOnlyDefaultRoutine(
         bytes: catalogBytes(9, [HOSTED_MODEL]), checkedAt: 1, nextRefreshAt: 2,
       });
       await withFixture(suffix, async (f) => {
+        keyConnection(t, undefined, () => f.workspaceId);
         await f.config.putWorkspaceModelDefault({
           workspaceId: f.workspaceId, modelId: HOSTED_MODEL, provenance: 'admin_selected',
           lastChangedByMembershipId: f.owner.membership.id,
@@ -92,8 +94,8 @@ async function withHostedOnlyDefaultRoutine(
 // Agent's schedule tool) resolved the routine's authority with no installation,
 // so on Cloud it refused a Workspace default that only the installation's
 // stored hosted catalog lists, while scheduled runs of the same routine passed.
-test('a management run now passes a Workspace default only the stored hosted catalog lists', () =>
-  withHostedOnlyDefaultRoutine('run-now-management', async (f, routine, env, settings) => {
+test('a management run now passes a Workspace default only the stored hosted catalog lists', t =>
+  withHostedOnlyDefaultRoutine(t, 'run-now-management', async (f, routine, env, settings) => {
     const service = createLiveWorkspaceManagementService(env, {
       identity: f.identity,
       settings,
@@ -124,8 +126,8 @@ test('a management run now passes a Workspace default only the stored hosted cat
 
 // Guard: the exact `!routines run` resolves authority itself, with the turn's
 // env, before it queues the run. It passed before the fix; this keeps it so.
-test('a Slack `!routines run` passes a Workspace default only the stored hosted catalog lists', () =>
-  withHostedOnlyDefaultRoutine('run-now-slack', async (f, routine, env) => {
+test('a Slack `!routines run` passes a Workspace default only the stored hosted catalog lists', t =>
+  withHostedOnlyDefaultRoutine(t, 'run-now-slack', async (f, routine, env) => {
     const reply = await handleRoutineSlackRequest({
       workspaceId: f.workspaceId, channelId: 'G_ROOM', eventId: 'Ev_run_now_slack',
       text: `!routines run ${routine.id}`, userId: OWNER_SLACK_USER,

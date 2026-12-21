@@ -195,6 +195,8 @@ test('classifier failures use quiet owned-thread and written guaranteed fallback
 });
 
 async function subscriptionClassifier(t: TestContext) {
+  // This tests the legacy adapter directly with injected settings, outside workspace admission.
+  (await import('./helpers/key-connection.ts')).keyConnection(t);
   const settings = new SqliteSettingsStore(':memory:');
   await saveOpenAiAuthMethod(settings, 'subscription');
   await commitOpenAiSubscriptionCredentials({

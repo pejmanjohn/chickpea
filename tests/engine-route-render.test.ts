@@ -9,7 +9,7 @@ import { createArtifactReceiptAccumulator } from '../src/slack/artifact-receipts
 import { buildRuntimePlanActivityContext, compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { createRuntimePlanArtifactTools, prepareRuntimePlanModel, runtimePlanWorkspaceToolsMounted } from '../src/agents/slack-thread.ts';
 import type { CustomAgentConfig, ResolvedAssignment } from '../src/config/types.ts';
-import { unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { frozenSubscription, unusedEngineBinding } from './fixtures/engine-binding.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 
@@ -24,6 +24,7 @@ const agent: CustomAgentConfig = {
 
 function plan(model: string, native: boolean): RuntimePlanV2 {
   const assignment: ResolvedAssignment = { workspaceId: 'T_RENDER', channelId: 'C_RENDER', agentId: AGENT_ID, model, agent };
+  if (native) assignment.modelRoute = frozenSubscription(assignment.workspaceId, 'claude-code');
   const turn: NormalizedSlackTurn = {
     workspaceId: 'T_RENDER', channelId: 'C_RENDER', eventId: 'Ev_RENDER', text: 'Hello', userId: 'U_OWNER',
     actorMembershipId: OWNER, messageTs: '100.001', threadTs: '100.001', source: 'app_mention',
@@ -80,8 +81,12 @@ async function render(current: RuntimePlanV2, variables: Record<string, string>)
 // variable changes after admission (or a native plan resolving an Anthropic
 // key it does not have), and a Pi turn gaining an engine check, a state read,
 // or a failure because of the variable.
-test('the render accepts a native plan only while its Agent keeps the same engine, and a Pi plan as before', async () => {
+test('the render requires the frozen client to remain installed, and accepts a Pi plan as before', async () => {
   const native = plan(ANTHROPIC, true);
+  const { modelRoute, ...legacy } = native;
+  assert.ok(modelRoute);
+  assert.deepEqual((await render(legacy, VARIABLES[0]![1])).outcome,
+    { error: 'Runtime model route changed after this Slack turn was admitted.' });
   const pi = plan('local-stub/canary', false);
   const piBaseline = await render(pi, {});
   assert.deepEqual(piBaseline.outcome, { model: 'local-stub/canary' });

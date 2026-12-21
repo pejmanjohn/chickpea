@@ -16,6 +16,7 @@ export function fixtureKeyring() {
   };
 }
 
+import type { FrozenModelRoute } from '../../src/config/model-route-record.ts';
 import { useOfflineEngineLaneForTests as setEngineLane } from '../../src/agents/engine-route.ts';
 
 import { seedSubscription, workspaceEnv } from './workspace-subscription.ts';
@@ -29,6 +30,18 @@ export const unusedEngineBinding = {
   idFromName() { throw new Error('Unexpected engine lookup.'); },
   get() { throw new Error('Unexpected engine RPC.'); },
 };
+
+// Plans built by render-only tests have no live state owner or transport.
+export function frozenSubscription(workspaceId: string, harness: 'claude-code' | 'codex'): FrozenModelRoute {
+  const provider = harness === 'codex' ? 'openai' : 'anthropic';
+  return {
+    version: 1, provider, harness, payer: 'workspace-subscription',
+    tableRevision: '1/' + provider + '/workspace-subscription/' + harness,
+    modelsPolicyId: provider + '.catalog.v1', sendPolicyId: harness + '.v1',
+    connection: { installationId: 'deployment', workspaceId, generation: 'fixture',
+      selectionRevision: 'selection', ref: 'access', endpointPolicyId: provider + '.subscription.v1' },
+  };
+}
 
 export function routeForEnrollment(_agentId: string, _ownerMembershipId: string, engine = 'claude-code') {
   const env = { ...workspaceEnv, ENGINE: unusedEngineBinding,

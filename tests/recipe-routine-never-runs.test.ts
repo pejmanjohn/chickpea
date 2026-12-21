@@ -234,7 +234,7 @@ test('a DM routine in the same state is still listed, as it was', () => {
 });
 
 for (const stage of ['save', 'activate']) {
-  test('recipe ' + stage + ' refuses a funding change since the previous step', async t => {
+  test('recipe ' + stage + ' accepts a workspace connection change without bypassing activation', async t => {
     const kit = recipeKit();
     t.after(() => kit.db.close());
     await kit.create();
@@ -250,10 +250,10 @@ for (const stage of ['save', 'activate']) {
     const save = () => kit.routines.saveRecipeRoutineInactive({ ...step, workspaceId: recipeTeam, actorUserId: 'user_test' });
     if (stage === 'activate') assert.equal((await save()).outcome, 'saved');
     await enroll(kit.config, recipeId);
-    const before = kit.allRoutines();
-    const result = stage === 'save' ? await save() : await kit.routines.activateRecipeRoutine(step);
-    assert.deepEqual(result, { outcome: 'refused', reason: 'scheduling_unavailable' });
-    assert.deepEqual(kit.allRoutines(), before);
+    if (stage === 'save') assert.equal((await save()).outcome, 'saved');
+    assert.equal((await kit.routines.getRoutine(routineId))?.state, 'pending_authority');
     assert.deepEqual(kit.references(), []);
+    assert.equal((await kit.routines.activateRecipeRoutine(step)).outcome, 'activated');
+    assert.equal(kit.references().length, 1);
   });
 }

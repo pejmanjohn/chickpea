@@ -7,14 +7,14 @@
 
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, parseEnv } from 'node:util';
 
 import { configureModelAccessResolver } from '../src/config/model-access.ts';
 import { approvalChangeSummary } from '../src/management/slack-approval.ts';
-import { SqliteSettingsStore } from '../src/config/settings-store.ts';
+import { closeNodeStateStores, getConfigStore, getSettingsStore } from '../src/config/state-backend.ts';
 import { bootstrapRuntimeProviders } from '../src/runtime-bootstrap.ts';
 import {
   classifySlackManagementApproval,
@@ -358,8 +358,15 @@ async function main() {
   const corpus = JSON.parse(readFileSync(CORPUS_PATH, 'utf8'));
   const counts = validateCorpus(corpus);
   bootstrapRuntimeProviders();
-  const settings = new SqliteSettingsStore(':memory:');
+  // The evaluator has its own synthetic installation. Its environment keys must
+  // pass the same workspace connection read as every other classifier call.
+  process.env.SLACK_STATE_DB_PATH = process.env.TAG_DB_PATH = ':memory:';
+  const directory = mkdtempSync(join(tmpdir(), 'approval-evaluation-'));
+  process.env.CHICKPEA_CREDENTIAL_KEYRING_PATH = join(directory, 'ring.json');
   try {
+    const settings = getSettingsStore();
+    const { workspaceIdentity } = await import('../tests/fixtures/engine-binding.ts');
+    await workspaceIdentity(getConfigStore(), 'T_EVALUATOR');
     if (options.live) {
       const report = await runLive(corpus, options, settings);
       if (!report.gate.passed) process.exitCode = 1;
@@ -374,7 +381,8 @@ async function main() {
       passed: true,
     }, null, 2)}\n`);
   } finally {
-    settings.close();
+    closeNodeStateStores();
+    rmSync(directory, { recursive: true, force: true });
   }
 }
 
