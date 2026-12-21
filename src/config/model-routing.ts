@@ -1,5 +1,6 @@
 import * as v from 'valibot';
-import { engineBound, engineEnrollment } from './installation-admission.ts';
+import { deploymentServesManyInstallations } from './installation-scope.ts';
+import { engineBound, engineEnrollment, workspaceSubscriptionEnabled } from './installation-admission.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import type { ConfigStore } from './store.ts';
@@ -124,6 +125,14 @@ export async function resolveModelRoute(model: string, config: Reader, env?: Pla
   const payer = frozen?.payer ?? (view?.method === 'subscription' ? 'workspace-subscription'
     : !PROVIDER_KEY_IDS.some(id => id === provider) ? 'deployment-binding'
     : (grantedFunding ?? await installationFunding(env)) === 'platform' ? 'platform-credit' : 'workspace-key');
+  if (payer === 'workspace-subscription' && deploymentServesManyInstallations(env)) {
+    // Expose the installed capability to scoped checks, but do not admit a
+    // hosted subscription plan or advertise readiness until execution opens.
+    if (workspaceVendor(provider) && (!frozen || frozen.provider === provider)) {
+      await workspaceSubscriptionEnabled(env, provider);
+    }
+    return;
+  }
   const route = frozen ?? routeFor(provider, payer, env);
   if (!route || route.provider !== provider || !validateFrozenRoute(route, env)) return;
   if (view) {

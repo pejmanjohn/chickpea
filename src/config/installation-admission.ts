@@ -14,6 +14,7 @@
  * check configured refuses, as the model resolver does, and says so loudly:
  * the host installs one once, at module scope, and proves it is there.
  */
+import { subscriptionProviders } from '../sandbox/native/engine-spec.ts';
 import { nativeEnginesConfigured, type EngineRoute } from '../sandbox/native/engine-routes.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { errorChainIncludes } from './error-chain.ts';
@@ -177,8 +178,60 @@ function logAtMostEachMinute(event: string, level: 'error' | 'warn'): void {
 
 export function resetInstallationAdmissionForTests(options: { now?: () => number } = {}): void {
   configureInstallationAdmission(undefined);
+  configureWorkspaceSubscriptionEnrollment(undefined);
   clock = options.now ?? Date.now;
   loggedAt.clear();
+}
+
+type Provider = typeof subscriptionProviders[number];
+const subscriptionEngines = { anthropic: 'claude-code', openai: 'codex' } as const satisfies Record<Provider, EngineRoute['engine']>;
+export type WorkspaceSubscriptionReader = (installationId: string, provider: Provider) => Promise<boolean>;
+
+let reader: WorkspaceSubscriptionReader | undefined;
+const decisions = new Map<string, { enabled: boolean; at: number }>();
+const reads = new Map<string, Promise<boolean>>();
+
+/** Installed once by the composing host in each isolate, independently of admission. */
+export function configureWorkspaceSubscriptionEnrollment(next: WorkspaceSubscriptionReader | undefined) {
+  reader = next;
+  decisions.clear();
+  reads.clear();
+}
+
+function cachedDecision(key: string) {
+  const entry = decisions.get(key);
+  if (entry && clock() - entry.at < INSTALLATION_ADMISSION_TTL_MS) return entry.enabled;
+}
+
+/** Only call for the requested subscription, never for every provider in a selection batch. */
+export async function workspaceSubscriptionEnabled(env: PlatformEnv | undefined, provider: Provider): Promise<boolean> {
+  const current = reader;
+  if (!current || !subscriptionProviders.includes(provider)) return false;
+  let installationId: string | undefined;
+  try { installationId = requireInstallationScope(env)?.installationId; }
+  catch { return false; }
+  if (!installationId) return false;
+  const key = installationId + '/' + provider;
+  const cached = cachedDecision(key);
+  if (cached !== undefined) return cached;
+  const pendingRead = reads.get(key);
+  if (pendingRead) return pendingRead;
+  const read = Promise.resolve().then(() => current(installationId, provider))
+    .then(answer => answer === true, () => false)
+    .then(enabled => {
+      // Replacing the reader invalidates even a pending read by the same function.
+      if (reads.get(key) !== read) return false;
+      reads.delete(key);
+      decisions.delete(key);
+      decisions.set(key, { enabled, at: clock() });
+      if (decisions.size > MAX_CACHED_INSTALLATIONS * subscriptionProviders.length) {
+        const oldest = decisions.keys().next();
+        if (!oldest.done) decisions.delete(oldest.value);
+      }
+      return enabled;
+    });
+  reads.set(key, read);
+  return read;
 }
 
 interface EngineEnrollment {
@@ -187,9 +240,13 @@ interface EngineEnrollment {
 export function engineEnrollment(env: PlatformEnv | undefined): EngineEnrollment | undefined {
   try {
     if (!deploymentServesManyInstallations(env)) return;
-    // Workspace sign-in is unavailable on shared deployments.
-    requireInstallationScope(env);
-    return { routes: [] };
+    // Synchronous consumers never start a read or inherit another request's scope.
+    const id = requireInstallationScope(env)?.installationId;
+    const routes: EngineRoute[] = [];
+    if (id && reader) for (const provider of subscriptionProviders) {
+      if (cachedDecision(id + '/' + provider)) routes.push({ engine: subscriptionEngines[provider] });
+    }
+    return { routes };
   } catch {
     return { routes: [] };
   }
@@ -199,7 +256,8 @@ export function engineEnrollment(env: PlatformEnv | undefined): EngineEnrollment
 export function companionEnrollment(tenancy: string | undefined, installationId?: string): EngineEnrollment | undefined {
   if (tenancy === 'standalone' && installationId === undefined) return;
   if (tenancy !== 'installation' || !installationId) return { routes: [] };
-  return engineEnrollment(scopeInstallationEnv({ CHICKPEA_TENANCY: tenancy }, { installationId }));
+  try { return engineEnrollment(scopeInstallationEnv({ CHICKPEA_TENANCY: tenancy }, { installationId })); }
+  catch { return { routes: [] }; }
 }
 
 export function engineEnrolled(env: PlatformEnv | undefined, subject: Partial<EngineRoute> = {}) {
@@ -222,6 +280,13 @@ export function engineBound(env: unknown): env is EngineEnv {
 export function enginesConfigured(env: unknown): env is EngineEnv {
   const enrollment = engineEnrollment(env as PlatformEnv | undefined);
   return enrollment ? !!enrollment.routes.length && engineBound(env) : nativeEnginesConfigured(env);
+}
+
+// Enrollment describes capability only. A hosted operation must not even
+// read the staged native input or look up a scheduled engine occurrence.
+export function standaloneEnginesConfigured(env: unknown): env is EngineEnv {
+  try { return !deploymentServesManyInstallations(env as PlatformEnv | undefined) && nativeEnginesConfigured(env); }
+  catch { return false; }
 }
 
 // The state owner binds its own database. No request or serialized funding

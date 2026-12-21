@@ -7,7 +7,7 @@ import {
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
 import { noteStoppedPrompt } from '../observability/prompt.ts';
-import { enginesConfigured, InstallationNotAdmittedError } from '../config/installation-admission.ts';
+import { standaloneEnginesConfigured, InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
 import { engineCatalogAttempt, currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
@@ -231,7 +231,7 @@ export interface EngineInterceptorDependencies {
  * configured, and nothing but the staged plan for a Pi turn.
  */
 export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDependencies> = {}): FlueExecutionInterceptor {
-  const { env = agentObjectEnv, configured = enginesConfigured, staged = readStagedSlackTurnInput, open = openEngineTurn } = given;
+  const { env = agentObjectEnv, configured = standaloneEnginesConfigured, staged = readStagedSlackTurnInput, open = openEngineTurn } = given;
   return async (operation, context, next) => {
     const platformEnv = env();
     if (!configured(platformEnv)) return next();

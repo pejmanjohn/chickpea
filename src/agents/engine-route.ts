@@ -1,3 +1,4 @@
+import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { installedEngines, validateFrozenRoute } from '../config/model-routing.ts';
 export { useOfflineEngineLaneForTests } from '../config/model-routing.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
@@ -12,6 +13,7 @@ export type FrozenEngineRoute = Extract<FrozenRuntimeModelRoute, { source: 'nati
 type Unavailable = 'invalid_variable' | 'model_mismatch';
 
 export function engineRouteFor(env: PlatformEnv | undefined, _agentId: string, canonicalModel: string): EngineRoute | undefined {
+  if (deploymentServesManyInstallations(env)) return;
   const routes = installedEngines(env);
   if (env?.CHICKPEA_NATIVE_ENGINES && !parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES).length) return unavailable('invalid_variable');
   return routes.find(r => pins[r.engine].pattern.test(canonicalModel) &&
@@ -43,6 +45,7 @@ export function liveEngineModel(
   env: PlatformEnv | undefined,
   plan: Pick<RuntimePlanV2, 'modelRoute' | 'model'>,
 ): ResolvedRuntimeModel {
+  if (deploymentServesManyInstallations(env)) return { model: plan.model };
   const route = installedEngines(env).find(r => r.engine === plan.modelRoute?.harness && pins[r.engine].pattern.test(plan.model));
   return { model: route ? engineRuntimeModel(route, plan.model).runtimeModel : plan.model };
 }
@@ -66,6 +69,7 @@ export class EngineReplyRefused extends Error {
 }
 
 export function engineAccess(env: PlatformEnv | undefined, plan: RuntimePlanV2, runId: string) {
+  if (deploymentServesManyInstallations(env)) throw new EngineReplyRefused();
   const frozen = plan.modelRoute;
   const route = installedEngines(env).find(r => r.engine === frozen?.harness && pins[r.engine].pattern.test(plan.model));
   if (!route || engineRouteRefusal(route, plan) || !frozen?.connection || frozen.harness !== route.engine ||

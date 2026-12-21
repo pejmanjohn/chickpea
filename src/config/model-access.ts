@@ -31,7 +31,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionContext, FlueExecutionInterceptor, FlueObservation, LlmTurnPurpose } from '@flue/runtime';
 
-import { engineEnrolled, requireInstallationAdmitted } from './installation-admission.ts';
+import { requireInstallationAdmitted } from './installation-admission.ts';
 import { deploymentServesManyInstallations, installationScopeOf } from './installation-scope.ts';
 import {
   admitRunTask,
@@ -238,16 +238,10 @@ export type ModelRequestRecorder = (record: ModelRequestRecord, env: PlatformEnv
 const RECORD_BUDGET_MS = 2_000;
 
 const cells = new AsyncLocalStorage<ModelAccessCell>();
-export function engineCatalogAttempt() {
+export function engineCatalogAttempt(): { env: PlatformEnv | undefined; model: string | undefined } | undefined {
   const cell = cells.getStore();
-  if (cell?.hosted) return { env: cell.env, model: enrolledEngine(cell) ? cell.engineModel : undefined };
-}
-
-function enrolledEngine(cell: ModelAccessCell) {
-  const engine = cell.engineModel?.split('/')[0];
-  const agentId = cell.attribution.agentId;
-  return (engine === 'codex' || engine === 'claude-code') && !!agentId &&
-    engineEnrolled(cell.env, { engine });
+  // Hosted enrollment grants neither catalog visibility nor model access.
+  if (cell?.hosted) return { env: cell.env, model: undefined };
 }
 
 export const scheduledEngineTurn = () => cells.getStore()?.occurrence;
@@ -381,7 +375,7 @@ export function createModelAccessInterceptor(
   return async (operation, context, next) => {
     if (operation.type === 'model') {
       const cell = cells.getStore();
-      if (!cell || (cell.hosted && cell.bound.size === 0 && !enrolledEngine(cell))) {
+      if (!cell || (cell.hosted && cell.bound.size === 0)) {
         throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
       }
       if (!cell.compactionTurns.delete(operation.turnId)) return next();
@@ -801,7 +795,7 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
     throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
   }
   const providerId = modelAccessProviderId(registeredId);
-  if (!providerId && cell.hosted && !enrolledEngine(cell)) throw providerNotOffered(registeredId);
+  if (!providerId && cell.hosted) throw providerNotOffered(registeredId);
   const bound = providerId ? cell.bound.get(providerId) : undefined;
   if (providerId && !bound) {
     throw new ModelAccessError(

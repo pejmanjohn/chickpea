@@ -18,7 +18,7 @@ import { CHICKPEA_CODING_WORKER_AGENT_NAME } from '../src/agents/names.ts';
 import { deriveRuntimePlanInstanceId, frozenModelCredential, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { TurnEnvelopeContext } from '../src/agents/turn-envelope.ts';
 import { CfConfigStore, CfSettingsStore } from '../src/config/cf-state-proxies.ts';
-import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
+import { configureInstallationAdmission, configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
 import {
   ModelSelectionReadError, RuntimeModelReadinessError, installationModelAccessGrants, installationModelAccessResolver,
 } from '../src/config/installation-model-access.ts';
@@ -271,19 +271,31 @@ async function reply(t: TestContext, env: PlatformEnv, plan: RuntimePlanV2, trac
     nativeEngineInterceptor(op, context, async () => {
       const response = await registeredPiProvider('openai')!.streamSimple({ ...model, id: plan.model.split('/')[1]! },
         normalizeContext({ messages: [{ role: 'user', content: 'check', timestamp: 1 }] }), {}).result();
-      assert.equal(response.stopReason, 'stop', response.errorMessage);
+      assert.equal(response.stopReason, 'stop', response.errorMessage ?? 'hosted reply');
     }))));
   assert.equal(sent.length, 1);
 }
 
+// Each request must keep the pre-enrollment trace even if a different
+// subscription already warmed this isolate. Include the contents of the batch.
+for (const mode of ['absent', 'off', 'other provider', 'other installation'] as const)
 for (const funding of ['customer', 'platform'] as const) {
-  test('hosted ' + funding + ' request call order', async t => {
+  test('hosted ' + funding + ' request call order with enrollment ' + mode, async t => {
     await withRunPlanLane(lane => withEnv({
       OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, OPENROUTER_API_KEY: undefined,
       GEMINI_API_KEY: undefined, LOCAL_STUB_URL: undefined,
     }, async () => {
       const trace: string[] = [];
       const { freeze, image, delegate, env, sent } = await tools(t, lane, funding, ['openai'], trace);
+      if (mode !== 'absent') {
+        configureWorkspaceSubscriptionEnrollment(async (id, provider) => {
+          trace.push('enrollment.' + provider);
+          return mode === 'other provider' ? provider === 'anthropic' : mode === 'other installation' && id === 'other';
+        });
+        if (mode === 'other provider') assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
+        if (mode === 'other installation') assert.ok(await workspaceSubscriptionEnabled(
+          scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'other' }), 'openai'));
+      }
       trace.length = 0;
       const plan = await freeze('openai');
       assert.equal(plan.modelRoute?.payer, funding === 'customer' ? 'workspace-key' : 'platform-credit');
@@ -296,7 +308,7 @@ for (const funding of ['customer', 'platform'] as const) {
         'configListAgentChannelGrants', ...Array(4).fill('modelCredentialRead'), 'configModelConnection',
         'configModelConnection', 'settingGetMany', 'settingGetMany'].map(method => 'batch.' + method);
       assert.deepEqual(trace.splice(0), ['funding', ...read, 'state.stateReadBatch', ...batch, ...Array(6).fill('staged'),
-        'state.slackFlueObservationMatch', 'admission', 'resolve', ...read, 'postFee', ...key ? [] : ['admit.start'], ...settle]);
+        'state.slackFlueObservationMatch', 'admission', 'resolve', ...read, 'postFee', ...(key ? [] : ['admit.start']), ...settle]);
       assert.ok((await image(plan)).ok);
       assert.deepEqual(trace.splice(0), ['funding', ...read, 'resolve', ...read, ...settle]);
       await delegate(plan, 'task');

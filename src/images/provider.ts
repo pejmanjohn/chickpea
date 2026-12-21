@@ -44,7 +44,7 @@ export function pictureCompanion(env?: PlatformEnv): env is PlatformEnv {
 }
 
 export async function usablePictureSubscription(view: ModelConnection, env: PlatformEnv) {
-  return view.vendor === 'openai' && view.method === 'subscription' && view.usable && !!view.revision &&
+  return !deploymentServesManyInstallations(env) && view.vendor === 'openai' && view.method === 'subscription' && view.usable && !!view.revision &&
     !!view.installationId && !!view.workspaceId && !!view.generation && !!view.accessRevision &&
     view.ref === 'workspace_subscription.openai.access' && view.endpointPolicyId === 'openai.subscription.v1' &&
     !!view.expiresAt && view.expiresAt > Date.now() &&
