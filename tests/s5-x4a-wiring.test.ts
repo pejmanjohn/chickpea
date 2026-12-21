@@ -38,11 +38,11 @@ for (const engine of ['claude-code', 'codex'] as const) {
   const job = (expiresAt?: number) => ({ ...jobFor(expiresAt), harness: engine, fundingId: isCodex ? 'openai/' : 'anthropic/',
     model: (isCodex ? 'openai/' : 'anthropic/') + ref.apiModel });
 
-  async function early(t: TestContext) {
+  async function early(t: TestContext, lifetime = 15_000) {
     const f = setup(t);
     Object.assign(f.deps, { fullSeat: () => true });
     f.container.state.holdTools = true;
-    assert.ok((await f.link({ op: 'prepare', turn: ref, engine, readyBy: f.clock.now + 15_000 })).ok);
+    assert.ok((await f.link({ op: 'prepare', turn: ref, engine, readyBy: f.clock.now + lifetime })).ok);
     const claim = { op: 'claim' as const, turn: ref, request: { job: job(), command }, attachBy: f.clock.now + 10_000 };
     assert.ok((await f.link(claim)).ok);
     const { placeholder, source } = f.grant()!;
@@ -139,8 +139,43 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.deepEqual([sent, f.grant()?.spent, f.grant()?.source], [1, 0, undefined]);
   });
 
-  for (const fence of ['stop', 'disconnect', 'expiry', 'lost refusal', 'lost commit']) test(engine + ' refuses a racing spend after ' + fence, async t => {
-    const { f, placeholder, attach, consumer, claim, outbound } = await early(t);
+  if (isCodex) test('a reserved catalog read does not pin a superseded access revision on attach', async t => {
+    const { f, placeholder, source, claim, consumer } = await early(t);
+    const original = { placeholder, seq: 1, ...scopeOf(source) };
+    assert.ok((await f.rawEgress({ op: 'models', ...original })).allow);
+    const rotated = await sealSource({ ...source, revision: crypto.randomUUID() });
+    assert.notEqual(rotated.bindingDigest, source.bindingDigest);
+    assert.ok((await f.link({ ...claim, consumer, source: rotated })).ok);
+    assert.equal(f.grant()?.bindingDigest, rotated.bindingDigest);
+    assert.equal(f.grant()?.seal, scopeOf(rotated).seal);
+    const spend = { op: 'spend' as const, model: ref.apiModel, ...original };
+    assert.deepEqual(await f.rawEgress(spend), { allow: false });
+    assert.equal(f.grant()?.spent, 0);
+    assert.ok((await f.rawEgress({ ...spend, ...scopeOf(rotated) })).allow);
+  });
+
+  for (const fence of ['abort', 'outbound deadline']) test(engine + ' leaves the permit unspent on ' + fence + ' after the hint', async t => {
+    const { f, placeholder, attach, operations, outbound } = await early(t);
+    const controller = new AbortController();
+    let sent = 0, hinted = false;
+    const env = outbound(async (call, result) => {
+      if (call.op === 'check') assert.ok((await attach()).ok);
+      if (call.op !== 'spend' || result.allow || !result.resealed) return;
+      hinted = true;
+      if (fence === 'abort') controller.abort();
+      else t.mock.method(Date, 'now', () => f.deps.until + 1);
+    });
+    const handler = engineOutbound({ now: Date.now, async fetch() { sent++; return new Response(); } });
+    const request = new Request((isCodex ? responses : anthropic)(placeholder), { signal: controller.signal });
+    const reply = await handler(request, env, { containerId: owner, engine });
+    assert.ok(hinted);
+    assert.deepEqual(operations, ['check', 'spend']);
+    assert.deepEqual([reply.status, sent, f.grant()?.spent, f.grant()?.spentSeq], [520, 0, 0, 0]);
+  });
+
+  for (const fence of ['stop', 'disconnect', 'grant expiry', 'lost refusal', 'lost commit']) test(engine + ' refuses a racing spend after ' + fence, async t => {
+    const { f, placeholder, attach, consumer, claim, outbound } = await early(t, 12_000);
+    if (fence === 'grant expiry') assert.ok(f.grant()!.expiresAt < f.grant()!.source!.authorizedAt + 15_000);
     let attempts = 0, sent = 0;
     const env = outbound(async (call, result) => {
       if (call.op === 'check') assert.ok((await attach()).ok);
@@ -152,7 +187,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       if (fence === 'stop') assert.ok((await f.link({ op: 'exchange', consumer,
         request: { job: claim.request.job, command: { kind: 'stop' } } })).ok);
       if (fence === 'disconnect') f.deps.allowed = () => false;
-      if (fence === 'expiry') f.clock.now = f.grant()!.source!.authorizedAt + 15_000;
+      if (fence === 'grant expiry') f.clock.now = f.grant()!.expiresAt;
       if (fence === 'lost refusal') throw new Error('Lost grant response.');
     });
     const handler = engineOutbound({ now: Date.now, async fetch() { sent++; return new Response(); } });
