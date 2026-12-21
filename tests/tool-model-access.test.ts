@@ -48,6 +48,7 @@ import type { PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import { prefetchTurnReads } from '../src/slack/turn-plan-reads.ts';
 import { loadCredentialKeyring } from '../src/slack/credential-keyring.ts';
 import { isRetryableDependencyFailure } from '../src/slack/transport/types.ts';
+import { seedHostedClaude } from './fixtures/hosted-claude.ts';
 import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { missingMethodError } from './helpers/mixed-build.ts';
@@ -279,7 +280,7 @@ async function reply(t: TestContext, env: PlatformEnv, plan: RuntimePlanV2, trac
 
 // Each request must keep the pre-enrollment trace even if a
 // subscription already warmed this isolate. Include the contents of the batch.
-for (const mode of ['absent', 'off', 'other provider', 'other installation', 'this provider'] as const)
+for (const mode of ['absent', 'off', 'other provider', 'other installation', 'this provider', 'connected Claude'] as const)
 for (const funding of ['customer', 'platform'] as const) {
   test('hosted ' + funding + ' request call order with enrollment ' + mode, async t => {
     await withRunPlanLane(lane => withEnv({
@@ -292,15 +293,23 @@ for (const funding of ['customer', 'platform'] as const) {
         configureWorkspaceSubscriptionEnrollment(async (id, provider) => {
           trace.push('enrollment.' + provider);
           if (mode === 'this provider') return provider === 'openai';
-          return mode === 'other provider' ? provider === 'anthropic' : mode === 'other installation' && id === 'other';
+          return mode === 'other provider' || mode === 'connected Claude' ? provider === 'anthropic' : mode === 'other installation' && id === 'other';
         });
         if (mode === 'this provider') assert.ok(await workspaceSubscriptionEnabled(env, 'openai'));
-        if (mode === 'other provider') assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
+        if (mode === 'other provider' || mode === 'connected Claude') assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
+        if (mode === 'connected Claude') {
+          const { buildTagStateStores } = await import('../src/state/tag-state-stores.ts');
+          const db = (lane.stores.config as unknown as ConfigStoreLogic).db;
+          const { identity, settings } = buildTagStateStores(db, env, { gatewayLeaseOwner: 'fixture' });
+          const { current } = await seedHostedClaude({ db, env, identity, settings });
+          assert.deepEqual(await lane.stores.config.getModelConnection('anthropic', env), current);
+        }
         if (mode === 'other installation') assert.ok(await workspaceSubscriptionEnabled(
           scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'other' }), 'openai'));
       }
       trace.length = 0;
       const plan = await freeze('openai');
+      if (mode === 'connected Claude') assert.equal(plan.toolSelections?.anthropic, null);
       assert.equal(plan.modelRoute?.payer, funding === 'customer' ? 'workspace-key' : 'platform-credit');
       const hooks = registerHooks({
         resolve(specifier, context, next) {

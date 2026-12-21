@@ -1,3 +1,4 @@
+import { hostedClaude } from './fixtures/hosted-claude.ts';
 import { claudeSource } from './fixtures/workspace-source.ts';
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 const scope = { installation: claudeSource.installationId, connection: sourceGeneration(claudeSource) };
@@ -884,6 +885,8 @@ test('enrolled hosted handoff skips queue reads and direct prediction refuses be
   configureWorkspaceSubscriptionEnrollment(async () => true);
   t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
   assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
+  const { binding } = await hostedClaude(t, env, f.job.turn.workspaceId);
+  f.job.assignment.modelRoute!.connection = binding;
   const get = t.mock.method(env.ENGINE, 'get');
   await prepareAtHandoff(env, f.job, true, false, f.instanceId, { queuedBehind: () => assert.fail('queue read') });
   assert.deepEqual(f.decisions, []);

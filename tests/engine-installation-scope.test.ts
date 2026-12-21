@@ -13,6 +13,7 @@ import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { slotName } from '../src/sandbox/native/engine-pool.ts';
 import { installedEngines } from '../src/config/model-routing.ts';
+import { hostedClaude } from './fixtures/hosted-claude.ts';
 import { workspaceSource, transport, scopeOf } from './fixtures/workspace-source.ts';
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
@@ -149,6 +150,7 @@ for (const enrolled of [false, true]) test(engine + ' hosted claim, permit, spen
   t.after(() => enrollment.configureWorkspaceSubscriptionEnrollment(undefined));
   assert.equal(await enrollment.workspaceSubscriptionEnabled(l.scoped('b'), provider), !enrolled);
   assert.equal(await enrollment.workspaceSubscriptionEnabled(env, provider), enrolled);
+  const selected = enrolled && provider === 'anthropic' ? (await hostedClaude(t, env, 'synthetic_workspace')).current : undefined;
   const owner = l.payer('a');
   const target = l.object(l.ref('a'));
   const { launchGrant, placeholder } = await import('../src/sandbox/native/engine-grant.ts');
@@ -175,7 +177,10 @@ for (const enrolled of [false, true]) test(engine + ' hosted claim, permit, spen
   assert.equal(response.status, 520);
   assert.equal(get.mock.callCount(), 0);
   assert.deepEqual(l.sends, []);
-  const source = await workspaceSource(engine === 'codex' ? 'openai' : 'anthropic', 'a');
+  const source = await workspaceSource(provider, 'a', 'fixture', selected && {
+    workspaceId: selected.workspaceId, generation: selected.generation!, revision: selected.accessRevision!,
+    selectionRevision: selected.revision!,
+  });
   const injected = { ...claim, deploymentId: 'a', source,
     turn: { ...l.subject, installation: 'a', connection: sourceGeneration(source) } };
   assert.equal(host.authorizeSource!(source), false);

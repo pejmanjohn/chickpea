@@ -32,7 +32,8 @@ import type { NativeEngineId } from '../src/sandbox/native/engine-routes.ts';
 import { stageAndStart } from '../src/slack/early-engine.ts';
 import type { PromptSlackAgentInput } from '../src/slack/flue-dispatch.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
-import { unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { hostedClaude } from './fixtures/hosted-claude.ts';
+import { frozenSubscription, unusedEngineBinding } from './fixtures/engine-binding.ts';
 import { setup } from './fixtures/engine-container.ts';
 
 const messagesRequest = JSON.parse(readFileSync(new URL('./fixtures/claude-code/h0-messages-request.json', import.meta.url), 'utf8'));
@@ -43,8 +44,9 @@ const ownerMembershipId = 'member_owner';
 const turnJobId = 'msg:C_ENGINE:100.000001';
 const submissionId = 'submission_engine';
 const installationId = 'inst_a';
+const workspaceId = 'T_ENGINE';
 
-function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
+function fixture(t: TestContext, engine: NativeEngineId, standalone = false, modelRoute?: ReturnType<typeof frozenSubscription>) {
   const route = { agentId, ownerMembershipId, engine };
   const lane = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: route.engine }]), ENGINE: unusedEngineBinding };
   const env = standalone ? lane : scopeInstallationEnv({ ...lane, CHICKPEA_TENANCY: 'installation' }, { installationId });
@@ -53,11 +55,11 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false) {
   const installation = installationOwnershipOf(env);
   const plan = compileRuntimePlanV2({
     ...(installation ? { installation } : {}),
-    assignment: { workspaceId: 'T_ENGINE', channelId: 'C_ENGINE', agentId, model, agent: {
+    assignment: { ...(modelRoute && { modelRoute }), workspaceId, channelId: 'C_ENGINE', agentId, model, agent: {
       id: agentId, kind: 'user', revision: 1, name: 'Sprout', enabled: true, instructions: 'Answer.',
       skills: [], mcpServers: [], apiConnections: [], repositories: [],
     } },
-    turn: { workspaceId: 'T_ENGINE', channelId: 'C_ENGINE', eventId: 'Ev_ENGINE', text: 'Order?', userId: 'U_OWNER',
+    turn: { workspaceId, channelId: 'C_ENGINE', eventId: 'Ev_ENGINE', text: 'Order?', userId: 'U_OWNER',
       actorMembershipId: ownerMembershipId, messageTs: '100.000001', threadTs: '100.000001',
       source: 'app_mention', contextMode: 'thread', channelType: 'channel' },
     memoryEpoch: 1, instructions: 'Answer.', ...engineRuntimeModel(route, model),
@@ -405,7 +407,9 @@ test('an enrolled hosted attempt passes through without reading staged engine in
 
 
 test('enrolled early start stages normally without probing, reserving or claiming', async t => {
-  const f = fixture(t, 'claude-code');
+  const scoped = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
+  const { binding } = await hostedClaude(t, scoped, workspaceId);
+  const f = fixture(t, 'claude-code', false, { ...frozenSubscription(workspaceId, 'claude-code'), connection: binding });
   f.install();
   configureWorkspaceSubscriptionEnrollment(async () => true);
   assert.ok(await workspaceSubscriptionEnabled(f.env, 'anthropic'));

@@ -11,7 +11,7 @@ import { verifySource } from '../src/config/engine-transport-keys.ts';
 import { configureModelAccessResolver, configureModelRequestRecorder, resetModelAccessForTests } from '../src/config/model-access.ts';
 import { routeFor } from '../src/config/model-routing.ts';
 import { imageCapabilityForResolution, resolveAgentModelForRole } from '../src/config/model-policy.ts';
-import { configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
+import { bindEngineEnv, configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { keyCandidate, loadConnection, saveConnection, workspaceScope } from '../src/config/workspace-connection-record.ts';
@@ -21,6 +21,7 @@ import { pictureAddress, pictureDigest, type PictureCall, type PictureReply, typ
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import type { ModelRequestRecord } from '../src/usage/model-requests.ts';
+import { seedHostedClaude } from './fixtures/hosted-claude.ts';
 import { fixtureKeyring } from './fixtures/engine-binding.ts';
 import { EngineMemory } from './fixtures/engine-storage.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
@@ -393,8 +394,22 @@ test('hosted picture resolution and authority stay shut with an enrolled, usable
   });
   const request = { v: 1 as const, subject: f.subject,
     selectionRevision: f.selected.revision!, requestDigest: pictureDigest(picture) };
-  assert.ok(await authorizePicture(f.stores, f.env, request));
+  const source = await authorizePicture(f.stores, f.env, request);
+  assert.ok(source);
+  bindEngineEnv(f.store.db, env);
+  const { current } = await seedHostedClaude({ ...f.store, env });
+  const { renewWorkspaceSubscription } = await import('../src/config/workspace-renewal.ts');
+  assert.equal(await renewWorkspaceSubscription({ ...f.store, env }, f.selected, fetch, 'forced'), 'stale');
+  assert.ok(await workspaceSubscriptionEnabled(env, 'anthropic'));
+  assert.equal(await usablePictureSubscription(current, env), false);
   assert.equal(await authorizePicture(f.stores, env, request), null);
+  const { sendPicture } = await import('../src/sandbox/native/codex-picture.ts');
+  const storage = new EngineMemory();
+  const read = t.mock.method(storage, 'get');
+  assert.deepEqual(await sendPicture({ CHICKPEA_TENANCY: 'installation',
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'codex' }]), CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    ...workspaceEnv }, storage, () => true, { v: 1, source, request: picture }), denied);
+  assert.equal(read.mock.callCount(), 0);
   assert.deepEqual(await f.resolve(env), missing);
   assert.deepEqual(f.requests, []);
   assert.deepEqual(f.copies, []);

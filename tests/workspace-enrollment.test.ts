@@ -9,6 +9,7 @@ import {
   freezeToolSelections, installedEngines, resolveModelRoute, routeFor, type ModelConnection, type Vendor,
 } from '../src/config/model-routing.ts';
 import { frozenSubscription, unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { hostedClaude } from './fixtures/hosted-claude.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 
 const model = 'anthropic/claude-sonnet-4-6';
@@ -224,29 +225,27 @@ test('a missing hosted occurrence makes no native fallback read even with a warm
 
 async function warmSelection(t: TestContext, workspaceId: string) {
   clock(t);
-  const frozen = frozenSubscription(workspaceId, 'claude-code');
-  const connection = frozen.connection!;
-  const view: ModelConnection = { ...connection, vendor: 'anthropic', revision: connection.selectionRevision,
-    method: 'subscription', accessRevision: 'access', state: 'active', usable: true };
-  const getModelConnection = t.mock.fn(async (vendor: Vendor) => {
-    assert.equal(vendor, view.vendor);
-    return view;
-  });
-  const env = scopeInstallationEnv({ ...many, TAG_STATE: { getByName: () => ({
+  const selection = await hostedClaude(t, scoped('deployment'), workspaceId);
+  const { current: view, stores, binding: connection } = selection;
+  const getModelConnection = t.mock.fn(async (vendor: Vendor) => stores.config.getModelConnection(vendor, selection.env));
+  const env = { ...selection.env, TAG_STATE: { getByName: () => ({
     async configModelConnection(vendor: Vendor) { return { ok: true, value: await getModelConnection(vendor) }; },
-  }) } }, { installationId: connection.installationId });
+  }) } };
   configure(async (id, provider) => id === connection.installationId && provider === view.vendor);
   assert.ok(await enabled(env, view.vendor));
   await withCloudflareUserAgent(async () => {
     assert.deepEqual(installedEngines(env), [claude]);
+    assert.deepEqual(await getModelConnection('anthropic'), view);
     const standalone = { ...bindings, CHICKPEA_NATIVE_ENGINES: JSON.stringify([claude]) };
     assert.equal((await resolveModelRoute(model, { getModelConnection }, standalone))?.harness, 'claude-code');
   });
   getModelConnection.mock.resetCalls();
-  return { env, getModelConnection };
+  const decrypt = t.mock.method(crypto.subtle, 'decrypt');
+  t.after(() => assert.equal(decrypt.mock.callCount(), 0, 'no saved key or subscription opened'));
+  return { env, getModelConnection, stores };
 }
 
-async function readiness(t: TestContext, env: typeof a) {
+async function readiness(t: TestContext, env: import('../src/config/state-backend.ts').PlatformEnv) {
   const { SqliteSettingsStore } = await import('../src/config/settings-store.ts');
   const { resolveModelReadiness } = await import('../src/config/model-readiness.ts');
   const settings = new SqliteSettingsStore(':memory:');
@@ -261,6 +260,23 @@ test('a warm hosted subscription is missing credentials for readiness', async t 
   const { check } = await readiness(t, env);
   assert.deepEqual(await withCloudflareUserAgent(() => check(model)), { unavailable: 'credential_missing' });
   assert.equal(getModelConnection.mock.callCount(), 1);
+});
+
+test('hosted model choices and key grants exclude a selected Claude subscription despite a saved key', async t => {
+  const { localGatewayAppStores } = await import('../src/state/tag-state-stores.ts');
+  const { createManagementModelSources } = await import('../src/management/model-sources.ts');
+  const { installationModelAccessGrant } = await import('../src/config/installation-model-access.ts');
+  const { listInstallationModelProviders } = await import('../src/config/provider-keys.ts');
+  const { env, stores } = await warmSelection(t, 'workspace');
+  const { settings } = localGatewayAppStores(stores);
+  await withCloudflareUserAgent(async () => {
+    const providers = await listInstallationModelProviders(env, settings);
+    assert.ok(providers.some(provider => provider.id === 'anthropic' && provider.configured));
+    const choices = await createManagementModelSources({ env, settings }).availability();
+    assert.equal(choices.catalog.chat.some(choice => choice.id.startsWith('anthropic/')), false);
+    assert.equal(choices.providers.some(p => p.access === 'chatgpt_plan'), false);
+    assert.equal(await installationModelAccessGrant('anthropic', env, 'run', settings), undefined);
+  });
 });
 
 async function setupRequired(action: () => Promise<unknown>) {

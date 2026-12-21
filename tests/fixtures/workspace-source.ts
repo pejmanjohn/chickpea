@@ -11,9 +11,10 @@ export const accessToken = 'fabricated.' + Buffer.from(JSON.stringify({
   exp: Math.ceil(expiresAt / 1000), 'https://api.openai.com/auth': { chatgpt_account_id: accountId },
 })).toString('base64url') + '.unsigned';
 
-export async function workspaceSource(provider: ClaimSource['provider'] = 'anthropic', id = installation, token = 'fixture') {
+export async function workspaceSource(provider: ClaimSource['provider'] = 'anthropic', id = installation, token = 'fixture',
+  selected?: Pick<ClaimSource, 'generation' | 'revision' | 'selectionRevision' | 'workspaceId'>) {
   const identity = { installationId: id, workspaceId: 'synthetic_workspace', provider, ref: 'workspace_subscription.' + provider + '.access',
-    generation: randomUUID(), revision: randomUUID(), selectionRevision: randomUUID() };
+    generation: randomUUID(), revision: randomUUID(), selectionRevision: randomUUID(), ...selected };
   return sealSource(identity, token);
 }
 

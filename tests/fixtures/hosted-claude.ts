@@ -8,8 +8,8 @@ import {
 } from '../../src/config/workspace-connection-record.ts';
 import { encryptModelProviderKeyEnvelope, encryptSlackSecretEnvelope } from '../../src/slack/secret-envelope.ts';
 import { loadWorkerCredentialKeyring } from '../../src/slack/worker-credential-keyring.ts';
-import { openStateDb } from '../../src/state/node-state-db.ts';
-import type { StateDb } from '../../src/state/state-db.ts';
+import { DoSqlStateDb } from '../../src/state/do-state-db.ts';
+import { FakeObjectStorage } from '../helpers/installation-objects.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../../src/state/tag-state-stores.ts';
 import { withCloudflareUserAgent } from '../helpers/cloudflare-target.ts';
 import { createSlackOwner } from '../helpers/slack-owner.ts';
@@ -40,17 +40,18 @@ export async function seedHostedClaude(store: ConnectionStore) {
     ref: current.ref, endpointPolicyId: current.endpointPolicyId } };
 }
 
-export async function hostedClaude(t: TestContext, scoped: PlatformEnv, workspaceId: string, existing?: StateDb) {
+export async function hostedClaude(t: TestContext, scoped: PlatformEnv, workspaceId: string) {
   const env = { ...workspaceEnv, ...scoped };
   const { installationId } = requireInstallationScope(env)!;
-  const db = existing ?? openStateDb(':memory:');
-  if (!existing) t.after(() => db.close());
+  const storage = new FakeObjectStorage();
+  t.after(() => storage.database.close());
+  const db = new DoSqlStateDb(storage.asDurableObjectStorage());
   const stores = buildTagStateStores(db, env, { gatewayLeaseOwner: 'fixture' });
   const organizationId = 'synthetic_org';
   stores.installationBinding.bind({ organizationId, installationId });
   await createSlackOwner(localGatewayAppStores(stores).identity, { organizationId, teamId: workspaceId });
   const { identity, settings } = stores;
-  const credentialRefId = 'saved_key';
+  const credentialRefId = 'fabricated_key_reference';
   const envelope = await encryptModelProviderKeyEnvelope(loadWorkerCredentialKeyring(env), {
     purpose: 'model_provider_key', installationId, providerId: 'anthropic', credentialRefId, credentialVersion: 1,
   }, 'fabricated_key');
