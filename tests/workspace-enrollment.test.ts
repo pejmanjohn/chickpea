@@ -11,6 +11,7 @@ import {
 import { frozenSubscription, unusedEngineBinding } from './fixtures/engine-binding.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 
+const model = 'anthropic/claude-sonnet-4-6';
 const claude = { engine: 'claude-code' } as const;
 const codex = { engine: 'codex' } as const;
 const bindings = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([codex]), ENGINE: unusedEngineBinding };
@@ -168,7 +169,6 @@ test('replacing a reader invalidates pending results and cached answers', async 
 
 test('only the requested subscription warms enrollment, never a key, an unrelated selection or a failed read', async t => {
   clock(t);
-  const model = 'anthropic/claude-sonnet-4-6';
   const calls: string[] = [];
   configure(async (id, provider) => { calls.push(id + '/' + provider); return id === 'a'; });
   const frozen = frozenSubscription('workspace', 'claude-code');
@@ -220,4 +220,115 @@ test('a missing hosted occurrence makes no native fallback read even with a warm
     }, async () => env), { code: 'scope_missing' });
   });
   assert.deepEqual(calls, ['find_running_agent_dispatch']);
+});
+
+async function warmSelection(t: TestContext, workspaceId: string) {
+  clock(t);
+  const frozen = frozenSubscription(workspaceId, 'claude-code');
+  const connection = frozen.connection!;
+  const view: ModelConnection = { ...connection, vendor: 'anthropic', revision: connection.selectionRevision,
+    method: 'subscription', accessRevision: 'access', state: 'active', usable: true };
+  const getModelConnection = t.mock.fn(async (vendor: Vendor) => {
+    assert.equal(vendor, view.vendor);
+    return view;
+  });
+  const env = scopeInstallationEnv({ ...many, TAG_STATE: { getByName: () => ({
+    async configModelConnection(vendor: Vendor) { return { ok: true, value: await getModelConnection(vendor) }; },
+  }) } }, { installationId: connection.installationId });
+  configure(async (id, provider) => id === connection.installationId && provider === view.vendor);
+  assert.ok(await enabled(env, view.vendor));
+  await withCloudflareUserAgent(async () => {
+    assert.deepEqual(installedEngines(env), [claude]);
+    const standalone = { ...bindings, CHICKPEA_NATIVE_ENGINES: JSON.stringify([claude]) };
+    assert.equal((await resolveModelRoute(model, { getModelConnection }, standalone))?.harness, 'claude-code');
+  });
+  getModelConnection.mock.resetCalls();
+  return { env, getModelConnection };
+}
+
+async function readiness(t: TestContext, env: typeof a) {
+  const { SqliteSettingsStore } = await import('../src/config/settings-store.ts');
+  const { resolveModelReadiness } = await import('../src/config/model-readiness.ts');
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => settings.close());
+  const check = await withCloudflareUserAgent(() =>
+    resolveModelReadiness({ settings, env, runtimeProviders: [], funding: 'customer' }));
+  return { check, settings };
+}
+
+test('a warm hosted subscription is missing credentials for readiness', async t => {
+  const { env, getModelConnection } = await warmSelection(t, 'workspace');
+  const { check } = await readiness(t, env);
+  assert.deepEqual(await withCloudflareUserAgent(() => check(model)), { unavailable: 'credential_missing' });
+  assert.equal(getModelConnection.mock.callCount(), 1);
+});
+
+async function setupRequired(action: () => Promise<unknown>) {
+  const { ModelRouteUnavailableError } = await import('../src/config/installation-model-access.ts');
+  await assert.rejects(withCloudflareUserAgent(action), error => error instanceof ModelRouteUnavailableError &&
+    error.status === 'provider_setup_required' && error.providerId === 'anthropic');
+}
+
+for (const surface of ['Slack', 'web']) test(surface + ' cannot freeze a warm hosted subscription plan', async t => {
+  const { turnJob } = await import('./fixtures/state-db/maintenance.ts');
+  const { mintWebConversationId } = await import('../src/slack/web-conversation-id.ts');
+  const { freezeRuntimePlanForTurn } = await import('../src/slack/run-turn.ts');
+  const { getConfigStore } = await import('../src/config/state-backend.ts');
+  const { routeAssignment } = await import('../src/config/model-routing.ts');
+  const { turn, assignment } = turnJob('subscription');
+  assignment.model = model;
+  if (surface === 'web') {
+    assignment.channelId = turn.channelId = mintWebConversationId();
+    turn.source = 'dm_message';
+    turn.channelType = 'im';
+  }
+  const { env, getModelConnection } = await warmSelection(t, turn.workspaceId);
+  await setupRequired(() => freezeRuntimePlanForTurn({
+    turn, assignment, platformEnv: env, memoryEpoch: Promise.resolve(1), persist: () => assert.fail('plan persisted'),
+  }));
+  const routed = await withCloudflareUserAgent(() => routeAssignment(assignment, getConfigStore(env), env));
+  assert.equal(routed.modelUnavailable, true);
+  assert.equal(routed.modelRoute, undefined);
+  assert.equal(getModelConnection.mock.callCount(), 2);
+});
+
+test('live schedule authority refuses a warm hosted subscription before building an engine plan', async t => {
+  const { scheduleKit } = await import('./helpers/funded-schedule.ts');
+  const { WORKSPACE, AGENT } = await import('./helpers/agent-recipe-setup.ts');
+  const { resolveRoutineAgentAuthority } = await import('../src/routines/agent-authority.ts');
+  const { config, add, join, dependencies, db } = await scheduleKit();
+  t.after(() => db.close());
+  await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', runtimeContract: 'chickpea-v1' });
+  const routine = await add();
+  await join();
+  await config.updateAgent(AGENT, { model }, (await config.getAgent(AGENT)).revision, 'system');
+  const { env, getModelConnection } = await warmSelection(t, WORKSPACE);
+  const { settings } = await readiness(t, env);
+  await setupRequired(() => resolveRoutineAgentAuthority(routine, env, {
+    config: Object.assign(Object.create(config), { getModelConnection }), identity: dependencies.identity, settings,
+  }));
+  assert.equal(getModelConnection.mock.callCount(), 1);
+});
+
+test('a management run marks a warm hosted subscription unavailable and builds no native plan', async t => {
+  const { authorityFixture, createAgent, mcp } = await import('./helpers/management-authority-fixture.ts');
+  const { readAgentRun, resolveAgentRun } = await import('../src/management/mcp-v5/agent-run.ts');
+  const f = await authorityFixture('subscription');
+  t.after(() => f.close());
+  const agent = await createAgent(f, f.owner, 'agent_check', { model });
+  const reading = await readAgentRun({ service: f.service, context: async () => mcp(f.owner) }, { agentId: agent.id });
+  const { env, getModelConnection } = await warmSelection(t, f.workspaceId);
+  const { settings, check } = await readiness(t, env);
+  const stores = { ...reading.stores, env, settings, modelReadiness: async () => check,
+    config: Object.assign(Object.create(f.config), { getModelConnection }) };
+  const run = await withCloudflareUserAgent(() => resolveAgentRun({ ...reading, stores }));
+  assert.equal(run.model.model, model);
+  assert.equal(run.model.canRun, false);
+  assert.equal(run.model.unavailable, 'credential_missing');
+  assert.equal(run.assignment?.modelUnavailable, true);
+  assert.equal(run.assignment?.modelRoute, undefined);
+  assert.ok(run.plan);
+  assert.equal(run.plan.modelRoute, undefined);
+  assert.notEqual(run.plan.runtimeModelRoute?.source, 'native_engine');
+  assert.equal(getModelConnection.mock.callCount(), 2);
 });
