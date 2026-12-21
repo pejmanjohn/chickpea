@@ -23,6 +23,7 @@ import { presentationToolPolicyInterceptor, observePresentationToolPolicy } from
 import { observeResponseMetadata, responseMetadataInterceptor } from '../src/usage/response-metadata.ts';
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
+import { renderRoutineDelivery } from '../src/routines/delivery.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { executeSlackScheduleCommand } from '../src/routines/slack-command.ts';
 import { resolveRoutineRuntimeAccess } from '../src/routines/runtime.ts';
@@ -636,6 +637,15 @@ for (const scenario of cases) {
         assert.equal(posts()[0]!.body.channel, channelId);
         if (direct) assert.equal(posts()[0]!.body.thread_ts, destination!.threadTs);
         assert.match(JSON.stringify(posts()), /The total is 42/);
+      }
+      if (scenario === 'channel' || scenario === 'direct Codex') {
+        const ordinaryPost = renderRoutineDelivery(submit.args.message, {
+          agentId: AGENT, agentName: 'Sprout', modelLabel: model,
+        });
+        const footer = ordinaryPost.blocks!.at(-1)!;
+        assert.equal(footer.type, 'context');
+        assert.equal(footer.elements[0]?.text, `Sprout | ${model} | Scheduled`);
+        assert.deepEqual((posts()[0]!.body.blocks as unknown[]).at(-1), footer);
       }
       if (scenario === 'memory save') assert.equal(state.memory.getAgentMemory(AGENT).body, '42');
       if (scenario.startsWith('edited before claim')) {

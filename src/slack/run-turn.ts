@@ -1584,12 +1584,6 @@ async function runTurnAttempt(
   } = prepared;
   deliveryLifecycle = workLifecycle;
   const engineRoute = runtimePlanDecision?.runtimePlan.runtimeModelRoute;
-  if (engineRoute?.source === 'native_engine') {
-    // The frozen plan names the engine, whatever the lane's variable says by now.
-    const engineLabel = replyFooterModelLabel({ agentModel: resolvedModel, codingWorkerRan: false, engine: engineRoute.engine });
-    presenter.setFooterModelLabel(engineLabel);
-    agentViewPresentation?.setFooterModelLabel(engineLabel);
-  }
   const reviewRunId = options.runId ?? options.turnId;
   // Asked now so the answer overlaps the context reads; awaited where the Agent is prompted.
   const reviewStarting = reviewRunId !== undefined && runtimePlanDecision &&

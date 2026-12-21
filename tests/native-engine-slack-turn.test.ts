@@ -10,6 +10,7 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import { CfSlackStateStore } from '../src/config/cf-state-proxies.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import { deriveSlackTurnInstanceId } from '../src/agents/runtime-plan.ts';
+import { renderSlackReplyFooterBlock, replyFooterModelLabel } from '../src/slack/message-format.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { localSlackPresentationStatePort } from '../src/slack/presentation-state-port.ts';
 import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
@@ -96,8 +97,16 @@ import { AGENT, BOT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, everyRow, withLane, ty
 const MODEL_ID = 'claude-sonnet-5-5';
 const AGENT_MODEL = `anthropic/${MODEL_ID}`;
 const READ = `mcp__${MCP_ACCOUNT}__${MCP_TOOLS.read}`;
-const PI_FOOTER = `Sprout | ${AGENT_MODEL} | <https://chickpea.example/admin/agents/agent_sprout|Configure>`;
-const ENGINE_FOOTER = `Sprout | ${AGENT_MODEL} · via Claude Code | <https://chickpea.example/admin/agents/agent_sprout|Configure>`;
+
+function ordinaryFooter(agentModel: string) {
+  return renderSlackReplyFooterBlock({
+    agentName: 'Sprout', agentId: AGENT, publicUrl: 'https://chickpea.example',
+    modelLabel: replyFooterModelLabel({ agentModel, codingWorkerRan: false }),
+  }).elements[0]!.text;
+}
+
+const REPLY_FOOTER = ordinaryFooter(AGENT_MODEL);
+const CODEX_FOOTER = ordinaryFooter('openai/gpt-6.1-terra');
 
 // One purple pixel and a private text chunk. Neither goes in the fake CLI's report.
 function pictureFixture() {
@@ -948,7 +957,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           mixedThread = turn.root;
           piInstance = turn.instance;
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 42 is packed.']]);
-          assert.equal(turn.footer, PI_FOOTER);
+          assert.equal(turn.footer, `Sprout | ${AGENT_MODEL} | <https://chickpea.example/admin/agents/agent_sprout|Configure>`);
           assert.ok(resolutions > 0, 'the ordinary control resolves its key');
           assert.deepEqual([turn.link, turn.launches.length, standIn.hosted()], [[], 0, false], 'the engine object was never addressed');
           assert.deepEqual(turn.reads, [MCP_TOOLS.read]);
@@ -1056,7 +1065,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           mixed = undefined;
           assert.equal(checkpoints, 3);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, mixedThread, 'Order 43: due Thursday']]);
-          assert.equal(turn.footer, ENGINE_FOOTER);
+          assert.equal(turn.footer, REPLY_FOOTER);
           assert.equal(pi.replies.length, 3, 'no Pi step answered this turn');
           assert.deepEqual([resolutions, pi.requests], [0, []]);
           assert.ok(piInstance && turn.instance === piInstance, 'both turns ran in the thread\'s one Flue instance');
@@ -1074,7 +1083,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         let nativeThread = '';
         const firstRaw = 'ships Tuesday from dock 7';
 
-        await t.test('one read tool call then an answer: one reply in the thread, the engine footer, one tool call, engine usage rows', async () => {
+        await t.test('one read tool call then an answer: one reply in the thread, the ordinary footer, one tool call, engine usage rows', async () => {
           orders.answers.push(firstRaw);
           const turn = await say({ user: OWNER, text: 'Where is order 43?' });
           checkTiming(turn.timing, true);
@@ -1111,7 +1120,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             }
           }
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Order 43: ${firstRaw}`]]);
-          assert.equal(turn.footer, ENGINE_FOOTER);
+          assert.equal(turn.footer, REPLY_FOOTER);
           assert.deepEqual(turn.reads, [MCP_TOOLS.read], 'one tool call reached the connection, through Flue');
           assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'erase']);
           assert.equal(turn.reports.length, 2);
@@ -1642,7 +1651,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.equal(turn.replyRows.length, mode === 'tool' ? 2 : 1);
             for (const row of turn.replyRows) assert.deepEqual([row.provider, row.model], ['codex', 'gpt-6.1-terra']);
             assert.equal(turn.turnRow.credential, null);
-            assert.match(turn.footer!, /via Codex/);
+            assert.equal(turn.footer, CODEX_FOOTER);
             assert.equal(resolutions, 0);
           });
         }
@@ -1703,6 +1712,10 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               const results = frames.filter(frame => 'result' in frame);
               assert.equal(standIn.seen.spends - before, interrupted ? 1 : 2);
               assert.deepEqual(turn.reports.map(r => r.seq), interrupted ? [1] : [1, 7]);
+              if (path === 'Stop') {
+                assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
+                assert.equal(turn.footer, CODEX_FOOTER);
+              }
               if (interrupted) {
                 assert.deepEqual(turn.link.slice(-3), ['stop', 'erase', 'release']);
                 assert.deepEqual(results, [{ id: 3, result: {
@@ -1893,6 +1906,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           assert.deepEqual(turn.traces.map(t => t.process).sort(), ['companion', 'daemon', 'main']);
           assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'daemon_stop')));
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
+          assert.equal(turn.footer, REPLY_FOOTER);
           assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'stop', 'erase', 'release']);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'the request cut by the stop is recorded as stopped');
           assert.deepEqual(turn.turnRow, { status: 'interrupted', ...ENGINE_TURN });
@@ -2116,9 +2130,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'authorize_prefix')));
               assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
               assert.equal(turn.traces.flatMap(t => t.spans).filter(s => s.phase === 'first_answer_delta').length, 1);
-              assert.equal(turn.footer, ENGINE_FOOTER);
+              assert.equal(turn.footer, REPLY_FOOTER);
               const wire = lane.wire(turn.mark);
-              assert.equal(wire.filter(w => JSON.stringify(w.body.blocks)?.includes(ENGINE_FOOTER)).length, 1);
+              assert.equal(wire.filter(w => JSON.stringify(w.body.blocks)?.includes(REPLY_FOOTER)).length, 1);
               if (mode === 'host-tool') {
                 const start = wire.find(w => w.method === 'chat.startStream')!;
                 assert.deepEqual(wire.filter(w => w.method === 'chat.delete' && w.ok).map(w => w.body.ts), [start.responseTs]);
@@ -3291,7 +3305,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               }
               if (fault === 'lost-spare') assert.ok(seen.events.includes('released'));
               assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-              assert.equal(turn.footer, ENGINE_FOOTER);
+              assert.equal(turn.footer, REPLY_FOOTER);
               assert.equal(seen.consumers.size, Number(fault === 'vendor-error'));
               assert.equal(seen.spends, fault === 'armed' || fault === 'refused' ? 0 : fault === 'vendor-error' ? 2 : 1);
               if (fault === 'dispatch' || fault === 'lost-spare') {
@@ -3327,7 +3341,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
               assert.deepEqual([seen.spends, seen.released], [fault === 'stage' ? 0 : 1, 1]);
               const refused = !!seen.drift || fault === 'stage';
               assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, refused ? AGENT_FAILURE_TEXT : 'OK']]);
-              if (refused) assert.equal(turn.footer, ENGINE_FOOTER);
+              if (refused) assert.equal(turn.footer, REPLY_FOOTER);
               if (seen.drift) assert.deepEqual(turn.replyRows.map(r => [r.provider, r.outcome]), [['claude-code', 'error']]);
               assert.equal(turn.reports.length, fault === 'stage' ? 0 : 1);
               assert.equal(turn.launches.length, 1);
