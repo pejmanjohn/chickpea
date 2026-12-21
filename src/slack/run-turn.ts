@@ -735,7 +735,12 @@ async function runTurnAttempt(
     options.runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source === 'native_engine';
   const discardPrediction = async () => {
     if (!options.turnId || !platformEnv?.ENGINE) return;
-    const task = releaseAdmission(platformEnv, { id: options.turnId, turn, assignment }).catch(() => undefined);
+    const task = releaseAdmission(platformEnv, {
+      id: options.turnId, turn, assignment,
+      ...(options.runtimePlanDecision ? { runtimePlan: options.runtimePlanDecision.runtimePlan } : {}),
+      ...(options.flueDispatch?.dispatchEnvelope ? { dispatchEnvelope: options.flueDispatch.dispatchEnvelope } : {}),
+      earlyEngine: options.flueDispatch?.earlyEngine,
+    }).catch(() => undefined);
     if (options.engineBackground) options.engineBackground(task);
     else await task;
   };

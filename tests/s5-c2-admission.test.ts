@@ -33,6 +33,7 @@ import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
 import { runThreadRunnerAlarm } from '../src/slack/thread-runner-loop.ts';
 import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
+import { routeFor } from '../src/config/model-routing.ts';
 import { ConfigStoreLogic } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
@@ -274,6 +275,67 @@ test('an ordinary key turn never prepares even when a companion is installed', a
   assert.deepEqual(f.calls, []);
 });
 
+function keyAssignment(f: Fixture) {
+  const key = routeFor('anthropic', 'workspace-key');
+  assert.ok(key);
+  f.job.assignment.modelRoute = key;
+}
+
+function linkLog(f: Fixture) {
+  return f.calls.map(call => call.op === 'release' && call.unclaimedOnly ? 'release-unclaimed' : call.op);
+}
+
+test('a stored prediction survives a switch to a key and a store restart', async t => {
+  const f = fixture(t);
+  const h = handoff(t, f);
+  await h.admit();
+  await Promise.all(h.tasks);
+  assert.equal(await f.phase(), 'parked');
+  keyAssignment(f);
+  f.env.CHICKPEA_NATIVE_ENGINES = '[]';
+  await releaseStoredAdmission(f.env, new TurnJobStoreLogic(h.db), f.job.id, false);
+  assert.deepEqual(linkLog(f), ['prepare', 'release-unclaimed']);
+  await f.gone();
+});
+
+test('a native plan, early start or ambiguous assignment still needs cleanup', async t => {
+  const f = fixture(t);
+  const { assignment, turn } = f.job;
+  const runtimePlan = compileRuntimePlanV2({
+    turn, assignment, instructions: 'Help.', memoryEpoch: 1, ...engineRuntimeModel(route, model),
+  });
+  keyAssignment(f);
+  await releaseAdmission(f.env, { ...f.job, runtimePlan });
+  await releaseAdmission(f.env, { ...f.job, earlyEngine: true });
+  assignment.modelRoute!.provider = 'openai';
+  await releaseAdmission(f.env, f.job);
+  delete assignment.modelRoute;
+  await releaseAdmission(f.env, f.job);
+  assert.deepEqual(linkLog(f), Array(4).fill('release-unclaimed'));
+});
+
+for (const ending of ['Stop', 'fold', 'failed handoff'] as const) {
+  test('a key turn with a companion makes no calls on ' + ending, async t => {
+    const f = fixture(t);
+    keyAssignment(f);
+    const h = handoff(t, f);
+    if (ending === 'failed handoff') h.runner.admit = async () => ({ refused: true });
+    await h.admit();
+    await Promise.all(h.tasks);
+    if (ending === 'Stop') {
+      await h.restart().deliverStopNotices();
+      assert.equal(h.events.at(-1), 'stop');
+    } else if (ending === 'fold') {
+      discardFolded(f.env, h.turnJobs, 'head', {
+        messages: [{ turnJobId, userId: f.job.turn.userId, messageTs: f.job.turn.messageTs, text: 'More' }],
+        requesterText: '',
+      }, task => h.tasks.push(task));
+    }
+    await Promise.all(h.tasks);
+    assert.deepEqual(linkLog(f), []);
+  });
+}
+
 for (const failure of [false, true]) {
   test('runner and acknowledgment do not wait for a ' + (failure ? 'disconnected' : 'pending') + ' prepare', { timeout: 3000 }, async t => {
     const f = fixture(t);
@@ -387,6 +449,7 @@ for (const dispatch of [false, true]) {
     await Promise.all(h.tasks);
     assert.equal(h.events.at(-1), 'stop');
     await f.gone('retired');
+    assert.deepEqual(linkLog(f), ['prepare', 'release']);
     await assert.rejects(f.claim(), { reason: 'no_grant' });
   });
 }
@@ -407,13 +470,14 @@ for (const informationOnly of [false, true]) {
     await Promise.all(tasks);
     await f.gone();
     assert.deepEqual(seen, [turnJobId]);
-    assert.equal(f.calls.length, 2);
+    assert.deepEqual(linkLog(f), ['prepare', 'release-unclaimed']);
   });
 }
 
-for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as const) {
-  test('the runner discards unclaimed work on ' + outcome, async t => {
+for (const key of [false, true]) for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as const) {
+  test((key ? 'key' : 'subscription') + ' runner cleanup on ' + outcome, async t => {
     const f = fixture(t);
+    if (key) keyAssignment(f);
     await f.prepare();
     const db = openStateDb(':memory:');
     t.after(() => db.close());
@@ -439,7 +503,8 @@ for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as c
     assert.equal(executed, outcome !== 'held');
     assert.equal(tasks.length, 1);
     await Promise.all(tasks);
-    await f.gone();
+    assert.deepEqual(linkLog(f), key ? [] : ['prepare', 'release-unclaimed']);
+    if (!key) await f.gone();
   });
 }
 
@@ -635,9 +700,10 @@ test('discard racing an owner reservation cannot prevent a valid cold claim', as
   assert.equal(f.grant()?.permittedSeq, 1);
 });
 
-for (const shortcut of ['approval', 'reaction'] as const) {
-  test('a later ' + shortcut + ' ends locally and discards the parked launch', async t => {
+for (const key of [false, true]) for (const shortcut of ['approval', 'reaction'] as const) {
+  test((key ? 'key' : 'subscription') + ' cleanup before dispatch on ' + shortcut, async t => {
     const f = fixture(t);
+    if (key) keyAssignment(f);
     await f.prepare();
     const ok = async () => ({ ok: true, ts: '1800000000.000002', messages: [] });
     let answered = false;
@@ -650,7 +716,7 @@ for (const shortcut of ['approval', 'reaction'] as const) {
     if (shortcut === 'approval') turn.managementApprovalProposalId = 'proposal';
     else turn.interactionIntent = { disposition: 'react_only', reason: 'pure_ack', target: 'trigger', reaction: 'seen' };
     const runtimePlan = compileRuntimePlanV2({
-      turn, assignment, instructions: 'Help.', memoryEpoch: 1, ...engineRuntimeModel(route, model),
+      turn, assignment, instructions: 'Help.', memoryEpoch: 1, ...(!key ? engineRuntimeModel(route, model) : {}),
     });
     const tasks: Promise<void>[] = [];
     const { recipeKit, recipeAgent } = await import('./helpers/agent-recipe-setup.ts');
@@ -670,7 +736,8 @@ for (const shortcut of ['approval', 'reaction'] as const) {
     assert.ok(answered);
     assert.ok(tasks.length);
     await Promise.all(tasks);
-    await f.gone();
+    assert.deepEqual(linkLog(f), key ? [] : ['prepare', 'release-unclaimed']);
+    if (!key) await f.gone();
   });
 }
 
@@ -718,6 +785,7 @@ test('production hand-off and harness share one launch, with start and permit ch
   } finally {
     await operation.close();
   }
+  assert.deepEqual(linkLog(f), ['prepare', 'claim', 'exchange', 'exchange', 'exchange', 'release']);
   assert.ok(f.traces.some(trace => trace.process === 'main' && trace.spans.some(span => span.phase === 'claim_parked')));
 });
 

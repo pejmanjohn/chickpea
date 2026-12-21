@@ -1,10 +1,13 @@
 import { engineBound } from '../config/installation-admission.ts';
+import { parseModelRoute } from '../config/model-route-record.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { engineTimingOrigin } from '../sandbox/native/engine-clock.ts';
 import type { TurnFoldClaim } from './turn-job-types.ts';
 import type { PendingTurnJob, TurnJobStoreLogic } from './turn-jobs.ts';
 
-type AdmissionJob = Pick<PendingTurnJob, 'id' | 'turn' | 'assignment'>;
+type AdmissionJob = Pick<PendingTurnJob, 'id' | 'turn' | 'assignment' | 'runtimePlan' | 'dispatchEnvelope'> & {
+  earlyEngine?: PendingTurnJob['earlyEngine'] | boolean;
+};
 
 function effectiveModel({ assignment }: AdmissionJob) {
   return assignment.model ?? (assignment.runtimeContract === 'chickpea-v1' ? undefined : assignment.agent.model);
@@ -23,9 +26,27 @@ export async function prepareAtHandoff(
   await preparePrediction(env, job, effectiveModel(job), { firstHandoff, web, instanceId, queuedBehind }, origin);
 }
 
+// The assignment stored at enqueue is also the prediction record: only its
+// subscription route can prepare at handoff. Never consult today's selection.
+function workerOnly(job: AdmissionJob) {
+  const { assignment, runtimePlan, dispatchEnvelope } = job;
+  if (job.earlyEngine || (dispatchEnvelope?.schemaVersion === 2 && dispatchEnvelope.engineBounds)) return false;
+  for (const plan of [runtimePlan, dispatchEnvelope?.initialData]) {
+    if (plan?.runtimeModelRoute?.source === 'native_engine' || plan?.modelRoute?.payer === 'workspace-subscription') return false;
+  }
+  const model = effectiveModel(job);
+  if (!model || !assignment.modelRoute || assignment.modelRoute.payer === 'workspace-subscription') return false;
+  try {
+    return parseModelRoute(assignment.modelRoute, model).harness === 'standard';
+  } catch {
+    // Legacy or inconsistent records cannot rule out a parked launch.
+    return false;
+  }
+}
+
 /** Rebuild the admission reference even after eviction. Never reuse a demand host's submission id. */
 export async function releaseAdmission(env: PlatformEnv | undefined, job: AdmissionJob, stop = false): Promise<void> {
-  if (!engineBound(env)) return;
+  if (!engineBound(env) || workerOnly(job)) return;
   const { releasePrediction } = await import('../sandbox/native/engine-prediction.ts');
   await releasePrediction(env, job, effectiveModel(job), stop);
 }

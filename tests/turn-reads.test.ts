@@ -808,7 +808,13 @@ test('a key turn answers once through an older owner in the original batch', asy
     const owner = laneAnswers(lane.stores);
     delete owner.configModelConnection;
     const stub = loggingStub(owner, calls);
-    const env = { TAG_STATE: { getByName: () => stub } };
+    const companion: string[] = [];
+    const env = {
+      TAG_STATE: { getByName: () => stub },
+      ENGINE: { idFromName: String, get: () => ({
+        async engineLink({ op }: { op: string }) { companion.push(op); return { ok: true }; },
+      }) },
+    };
     const ok = async () => ({ ok: true, ts: '1800000000.000002', messages: [] });
     const client = {
       apiCall: ok, assistant: { threads: { setStatus: ok, setTitle: ok } },
@@ -830,5 +836,6 @@ test('a key turn answers once through an older owner in the original batch', asy
       'stateReadBatch', 'configGetAgent', 'configGetWorkspaceInstallation',
       'configGetAgent', 'configGetWorkspaceInstallation', 'settingGet',
     ]);
+    assert.deepEqual(companion, []);
   });
 });
