@@ -103,8 +103,13 @@ Promise<ConnectionResult> {
         if (!sameScope(scope, authorize(store, assertion))) throw new Refused('forbidden');
         let expired: string | undefined;
         const c = loadConnection(store, scope, id => { expired = id; });
-        // A foreign or unversioned hosted control is never a repair target.
-        if (hosted && c.damaged) throw new Refused('forbidden');
+        if (hosted && c.damaged) {
+          // Status cannot expose a repair revision. An explicit null can
+          // discard damaged local rows only, never a healthy replacement.
+          if (kind !== 'disconnect') throw new Refused('forbidden');
+          if (expected !== null && expected !== c.revision) throw new Refused('conflict');
+          return action(c);
+        }
         // Commit expiry cleanup even when refusing the expired or stale action.
         if (kind !== 'status' && c.revision !== expected) return new Refused('conflict');
         if (expired && 'attemptId' in request && expired === request.attemptId) return new Refused('authorization_expired');
@@ -152,6 +157,11 @@ Promise<ConnectionResult> {
     if (kind === 'disconnect') return transaction(c => {
       removePart(store, vendor, 'access');
       removePart(store, vendor, 'refresh');
+      if (hosted) {
+        // Restore the implicit selection, including platform credit.
+        removePart(store, vendor, 'pending');
+        return save(emptyConnection(scope, null));
+      }
       delete c.subscription;
       return select(c, null);
     });

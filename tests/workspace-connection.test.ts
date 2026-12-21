@@ -9,6 +9,7 @@ import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/c
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { digest } from '../src/config/codex-record.ts';
+import { resolveModelRoute } from '../src/config/model-routing.ts';
 import { workspaceKeyEvidence } from '../src/config/model-credential-refs.ts';
 import * as record from '../src/config/workspace-connection-record.ts';
 import { objectHostFunctions } from '../src/state/object-host.ts';
@@ -174,7 +175,9 @@ test('Claude connects and replaces by revision, switches explicitly and disconne
   assert.equal(f.read('anthropic').usable, true);
   const again = await f.request('anthropic', 'PUT', '', { method: 'subscription', expectedRevision: selected.revision });
   assert.equal(f.read('anthropic').method, 'subscription');
-  await f.request('anthropic', 'DELETE', '', { expectedRevision: again.revision });
+  const disconnected = await f.request('anthropic', 'DELETE', '', { expectedRevision: again.revision });
+  assert.ok(disconnected.revision && disconnected.revision !== again.revision);
+  assert.equal(f.read('anthropic').revision, disconnected.revision);
   assert.equal(f.read('anthropic').usable, false);
   assert.equal(f.read('anthropic').method, null);
   assert.equal(f.row('access', 'anthropic'), undefined);
@@ -320,6 +323,79 @@ for (const mode of ['absent', 'off', 'throwing', 'other installation', 'other pr
   });
 }
 
+async function saveHostedKey(f: Awaited<ReturnType<typeof fixture>>) {
+  const credentialRefId = 'fabricated_key_reference';
+  const { installationId } = record.workspaceScope(f.state, 'anthropic');
+  const envelope = await encryptModelProviderKeyEnvelope(f.ring, { purpose: 'model_provider_key',
+    installationId, providerId: 'anthropic', credentialRefId, credentialVersion: 1 }, 'fabricated_key');
+  assert.ok(f.state.settings.publishModelCredential({ providerId: 'anthropic', credentialRefId,
+    expectedVersion: 0, version: 1, activeFrom: Date.now(), envelope }));
+}
+
+for (const payer of ['platform', 'customer'] as const) {
+  test('hosted disconnect restores the original Anthropic route for ' + payer, async t => {
+    const f = await fixture(t, true);
+    configureWorkspaceSubscriptionEnrollment(async () => true);
+    t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+    let source: 'customer' | 'platform' = payer;
+    funding(t, () => source);
+    if (payer === 'customer') await saveHostedKey(f);
+    const route = () => resolveModelRoute('anthropic/claude-sonnet-4-6', f.stores.config, f.state.env);
+    const before = await route();
+    assert.equal(before?.payer, payer === 'platform' ? 'platform-credit' : 'workspace-key');
+    const disconnect = async (expectedRevision: string | null) => {
+      const result = await f.request('anthropic', 'DELETE', '', { expectedRevision });
+      assert.equal(result.revision, null);
+      assert.equal(f.state.settings.getSetting(record.setting('anthropic')), undefined);
+      for (const part of ['access', 'refresh', 'pending']) assert.equal(f.row(part, 'anthropic'), undefined);
+    };
+    await disconnect(null);
+    assert.deepEqual(await route(), before);
+    source = 'customer';
+    const { revision } = await f.claude();
+    source = payer;
+    await f.request('anthropic', 'DELETE', '', { expectedRevision: null }, 409);
+    assert.equal(await route(), undefined);
+    await disconnect(revision);
+    assert.deepEqual(await route(), before);
+    f.state.settings.setSetting('provider.anthropic.authMethod', 'subscription');
+    await disconnect(null);
+    assert.equal(f.read('anthropic').state, 'unavailable');
+    assert.equal(await route(), undefined);
+  });
+}
+
+test('only disconnect can clear a hosted control after its sealing slot retires', async t => {
+  const f = await fixture(t, true);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  funding(t);
+  const { revision } = await f.claude();
+  const access = f.row('access', 'anthropic')!;
+  const replacement = generateCredentialKeyring('replacement');
+  delete f.state.env[workerCredentialKeySlot(f.ring.currentKeyId)];
+  f.state.env.CHICKPEA_CREDENTIAL_KEY_CURRENT_ID = replacement.currentKeyId;
+  f.state.env[workerCredentialKeySlot(replacement.currentKeyId)] = replacement.keys[replacement.currentKeyId];
+  const key = record.setting('anthropic');
+  const raw = f.state.settings.getSetting(key);
+  assert.equal(f.read('anthropic').state, 'needs_reconnect');
+  await f.request('anthropic', 'GET', '', undefined, 403);
+  await f.claude(revision, 403);
+  for (const method of ['subscription', 'api_key']) {
+    await f.request('anthropic', 'PUT', '', { method, expectedRevision: revision }, 403);
+  }
+  assert.equal(f.state.settings.getSetting(key), raw);
+  assert.deepEqual(f.row('access', 'anthropic'), access);
+  f.state.db.transaction(() => {
+    record.putPart(f.state, 'openai', 'access', access.contextId, access.revision, access.envelope, null);
+  });
+  const other = f.row('access');
+  await f.request('anthropic', 'DELETE', '', { expectedRevision: null });
+  assert.equal(f.state.settings.getSetting(key), undefined);
+  for (const part of ['access', 'refresh', 'pending']) assert.equal(f.row(part, 'anthropic'), undefined);
+  assert.deepEqual(f.row('access'), other);
+});
+
 test('a cold hosted Admin and owner can connect Claude, choose either method and disconnect only with live permission', async t => {
   const f = await fixture(t, true);
   const read = funding(t);
@@ -336,11 +412,7 @@ test('a cold hosted Admin and owner can connect Claude, choose either method and
   const current = f.read('anthropic');
   assert.ok(current.usable);
   assert.equal(await renewWorkspaceSubscription(f.state, current, f.send, 'forced'), 'stale');
-  const credentialRefId = 'fabricated_key_reference';
-  const envelope = await encryptModelProviderKeyEnvelope(f.ring, { purpose: 'model_provider_key',
-    installationId: current.installationId, providerId: 'anthropic', credentialRefId, credentialVersion: 1 }, 'fabricated_key');
-  assert.ok(f.state.settings.publishModelCredential({ providerId: 'anthropic', credentialRefId,
-    expectedVersion: 0, version: 1, activeFrom: Date.now(), envelope }));
+  await saveHostedKey(f);
   const key = await f.request('anthropic', 'PUT', '', { method: 'api_key', expectedRevision: connected.revision });
   assert.equal(f.read('anthropic').method, 'api_key');
   assert.equal(read.mock.callCount(), 1);
@@ -349,7 +421,7 @@ test('a cold hosted Admin and owner can connect Claude, choose either method and
   assert.equal((await f.request('anthropic', 'GET')).method, 'subscription');
   await f.request('anthropic', 'DELETE', '', { expectedRevision: again.revision });
   assert.equal(f.row('access', 'anthropic'), undefined);
-  assert.equal(f.read('anthropic').method, null);
+  assert.equal(f.read('anthropic').method, 'api_key');
   assert.deepEqual(read.mock.calls.map(call => call.arguments), [[current.installationId], [current.installationId]]);
   assert.deepEqual(f.calls, []);
   Object.assign(f.actor, f.admin);
@@ -478,7 +550,8 @@ test('same-root installations reject foreign assertions, copied rows and even th
   });
   assert.equal(b.read('anthropic').usable, false);
   await b.request('anthropic', 'GET', '', undefined, 403);
-  await b.request('anthropic', 'DELETE', '', { expectedRevision: revision }, 403);
+  await b.request('anthropic', 'DELETE', '', { expectedRevision: revision }, 409);
+  assert.equal(record.subscriptionPair(b.state, JSON.parse(raw)), undefined);
   assert.equal(b.state.settings.getSetting(key), raw);
   const copied = b.row('access', 'anthropic')!.envelope;
   const context = workspaceSealContext(current, 'access', row.contextId, row.revision);
@@ -486,6 +559,13 @@ test('same-root installations reject foreign assertions, copied rows and even th
   for (const env of [b.state.env, {}]) {
     await assert.rejects(decryptSlackSecretEnvelope(workspaceRing(b.ring, 'access', env), context, copied));
   }
+  b.state.db.transaction(() => {
+    for (const part of ['pending', 'refresh'] as const) {
+      record.putPart(b.state, 'anthropic', part, row.contextId, crypto.randomUUID(), row.envelope, null);
+    }
+  });
+  await b.request('anthropic', 'DELETE', '', { expectedRevision: b.read('anthropic').revision });
+  for (const part of ['access', 'refresh', 'pending']) assert.equal(b.row(part, 'anthropic'), undefined);
   assert.deepEqual(a.read('anthropic'), current);
 });
 
