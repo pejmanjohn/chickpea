@@ -113,6 +113,8 @@ export async function installation(input: Scenario) {
       if (released) throw missingMethodError('configModelConnection');
       return ok(await config.getModelConnection(vendor, env));
     },
+    configListAgentConnectionBindings: () => ok([]),
+    configListConnectionAccounts: () => ok([]),
     configGetAgentModelRole: () => ok(null),
     configGetWorkspaceModelRole(workspaceId: string, role: string) {
       const modelId = role === 'coding' ? models.openai : input.image ? 'openai/gpt-image-2.5-flare' : undefined;
@@ -121,13 +123,14 @@ export async function installation(input: Scenario) {
   };
   let batches = 0;
   let released = false;
+  let answer = answerStateReads;
   const rpc = { ...owner, stateReadBatch(reads: StateRead[]) {
     batches++;
-    return answerStateReads(reads, released ? { ...owner, configModelConnection: undefined } : owner);
+    return answer(reads, released ? { ...owner, configModelConnection: undefined } : owner);
   } } as unknown as TagStateRpc;
   const settingsStore = new CfSettingsStore(rpc);
   const configStore = new CfConfigStore(rpc);
-  async function compile(scenario: Scenario, modelRoute?: RuntimePlanV2['modelRoute']): Promise<RuntimePlanV2> {
+  async function compile(scenario: Scenario, modelRoute?: RuntimePlanV2['modelRoute'], actorMembershipId?: string): Promise<RuntimePlanV2> {
     const { surface, coding } = scenario;
     input = scenario;
     const model = models[reply];
@@ -136,6 +139,7 @@ export async function installation(input: Scenario) {
     const turn: NormalizedSlackTurn = {
       workspaceId: 'workspace', channelId: surface === 'web' ? 'Dweb_abcdefghijklmnop' : surface === 'dm' ? 'Ddirect' : 'Cchannel',
       eventId: 'event', text: 'Summarize.', userId: 'requester', messageTs: '1793440000.000200', threadTs: '1793440000.000100',
+      ...(actorMembershipId ? { actorMembershipId } : {}),
       contextMode: 'thread', source: surface === 'channel' ? 'app_mention' : 'dm_message',
     };
     const agent = { id: 'agent_example', kind: 'user' as const, revision: 1, name: 'Example', instructions: 'Answer.',
@@ -190,7 +194,7 @@ export async function installation(input: Scenario) {
     assert.equal(!!decision.runtimePlan.codingWorkspace, coding);
     return decision.runtimePlan;
   }
-  return { db, env, configStore, compile, useReleasedOwner() { released = true; } };
+  return { db, env, configStore, compile, useReleasedOwner(reader = answerStateReads) { released = true; answer = reader; } };
 }
 
 export function scenarioName(s: Scenario) {

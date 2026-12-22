@@ -5,17 +5,24 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { MemoryStoreLogic } from '../src/memory/store.ts';
+import { executeSlackMemoryUpdate } from '../src/management/slack-memory-actions.ts';
+import { routeFor } from '../src/config/model-routing.ts';
+import { sealTurnEnvelope } from '../src/agents/turn-envelope.ts';
+import { sha256Hex } from '../src/security/digest.ts';
+import { turnSelections } from '../src/agents/turn-selections.ts';
 import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { installation, withCompiler, type Scenario } from './fixtures/released-plans/compiler.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
-import { releasedPlan, releasedSettlement } from './helpers/mixed-build.ts';
+import { releasedFields, releasedPlan, releasedSettlement } from './helpers/mixed-build.ts';
 
 // The ordinary suite uses the generated field gates. Point RELEASED_SOURCE at an
 // archive to also reopen both SQLite files with that revision's own readers.
 async function build(root?: string) {
   const src = root ? pathToFileURL(join(root, 'src') + '/') : new URL('../src/', import.meta.url);
   return {
+    batch: await import(new URL('config/turn-read-batch.ts', src).href) as typeof import('../src/config/turn-read-batch.ts'),
     jobs: await import(new URL('slack/turn-jobs.ts', src).href) as typeof import('../src/slack/turn-jobs.ts'),
     db: await import(new URL('state/node-state-db.ts', src).href) as typeof import('../src/state/node-state-db.ts'),
     agent: await import(new URL('agents/turn-input.ts', src).href) as typeof import('../src/agents/turn-input.ts'),
@@ -41,30 +48,49 @@ async function answer(state: ReturnType<typeof open>, plan: RuntimePlanV2, index
   const id = 'turn' + index;
   const events: string[] = [];
   const turn = { workspaceId, channelId, eventId: id, text: index ? 'Remember this and send a file.' : 'Summarize.',
+    ...(plan.actorMembershipId && { actorMembershipId: plan.actorMembershipId }),
     userId: 'requester', messageTs: stamp(index), threadTs, contextMode: 'thread' as const,
     source: channelId.startsWith('D') ? 'dm_message' as const : 'app_mention' as const };
   const configured = { id: plan.agentId, kind: 'user' as const, revision: 1, name: 'Example', instructions: 'Answer.',
     enabled: true, skills: [], mcpServers: [], apiConnections: [], repositories: [] };
+  const provider = plan.model.split('/')[0]!;
+  const modelRoute = routeFor(provider, provider === 'cloudflare-workers-ai' ? 'deployment-binding' :
+    plan.modelCredential?.fundingSource === 'platform' ? 'platform-credit' : 'workspace-key');
   rows.enqueueInTransaction({ id, evtKey: id, msgKey: id, turn,
-    assignment: { workspaceId, channelId, agentId: configured.id, agent: configured, model: plan.model } });
+    assignment: { workspaceId, channelId, agentId: configured.id, agent: configured, model: plan.model, ...(modelRoute && index < 2 ? { modelRoute } : {}) } });
   events.push('freeze');
   if (check) releasedPlan(plan);
   const { runtimePlan, instanceId } = rows.freezeRuntimePlan(id, plan);
+  assert.deepEqual(runtimePlan, plan);
   const submissionId = await runner.agent.slackTurnSubmissionId(instanceId, id);
+  class Base {
+    ctx = { storage: { sql } };
+    constructor(_ctx: unknown, readonly env: unknown) {}
+  }
+  const Agent = agent.agent.slackThreadCloudflareExtension.base(Base) as unknown as new (
+    ctx: unknown, env: unknown,
+  ) => { chickpeaStageTurnInput(json: string, ...args: unknown[]): Promise<void> };
+  const object = new Agent({ id: { name: instanceId } }, plan.installation ? { CHICKPEA_TENANCY: 'installation' } : {});
   const env = { AGENT: { idFromName: () => instanceId, get: () => ({
-    async chickpeaStageTurnInput(json: string) {
+    async chickpeaStageTurnInput(json: string, ...args: unknown[]) {
       events.push('stage');
       if (check) releasedPlan(JSON.parse(json).runtimePlan);
-      agent.agent.writeStagedTurnInput(sql, json, Date.now());
+      return object.chickpeaStageTurnInput(json, ...args);
     },
   }) } };
   const result = await withCloudflareUserAgent(() => runner.dispatch.promptSlackThreadAgent({
-    turnId: id, message: turn.text, conversationKey: continuityKey, runtimePlan, requestedModel: plan.model,
+    turnId: id, message: turn.text, conversationKey: continuityKey, runtimePlan: plan, requestedModel: plan.model,
+    buildTurnEnvelope: () => sealTurnEnvelope({ agentId: plan.agentId, frozenAt: Date.now(), settings: {},
+      agent: { id: plan.agentId, kind: 'user', revision: 1, enabled: true, repositories: [] }, githubAppConnected: false }, sha256Hex),
     state: {
       prepare: (...args) => rows.prepareFlueDispatch(id, ...args),
       reconcileExistingInstance: () => assert.fail(),
       recordReceipt(receipt) { events.push('receipt'); return rows.recordFlueReceipt(id, receipt); },
-      recordSettlement(value) { events.push('settle'); return rows.recordFlueSettlement(id, value); },
+      recordSettlement(value) {
+        events.push('settle');
+        if (check) releasedSettlement(value);
+        return rows.recordFlueSettlement(id, value);
+      },
       markRecoveryRequired: reason => assert.fail(reason),
     },
     stageTurnInput: input => runner.agent.stageSlackTurnInputOnAgentObject(env, 'AGENT', input),
@@ -77,8 +103,27 @@ async function answer(state: ReturnType<typeof open>, plan: RuntimePlanV2, index
         events.push('dispatch');
         return { uid, submissionId, acceptedAt: new Date().toISOString() };
       },
-      async read() { return { uid, submissionId, text: 'Answered.', data: {},
-        metadata: { fileRepairRequested: false, workspaceChangeToolsKept: true } }; },
+      async read() {
+        const data: Record<string, unknown[]> = {};
+        if (index === 1) {
+          const memory = new MemoryStoreLogic(state.db);
+          const update = await executeSlackMemoryUpdate({
+            run: { agentId: plan.agentId, runKey: id }, data: { expectedRevision: 0, body: 'Use metric units.' },
+            async apply(args) {
+              const op = args.operations[0]!;
+              assert.equal(op.kind, 'update_agent_memory');
+              const saved = memory.putAgentMemory({ agentId: plan.agentId, expectedRevision: op.expectedRevision, body: op.body });
+              return { ok: true, result: { operationId: id, status: 'completed', outcomes: [{
+                operationKind: op.kind, disposition: 'applied', changed: [{ kind: 'memory', id: saved.agentId, revision: saved.revision }],
+              }] } };
+            },
+          });
+          assert.ok(update.receipt);
+          data.slackMemoryUpdate = [update.receipt];
+        }
+        return { uid, submissionId, text: 'Answered.', data,
+          metadata: { fileRepairRequested: false, workspaceChangeToolsKept: true } };
+      },
       async abort() {},
     },
     observeReply: ({ handle, receipt }) => handle.read(receipt),
@@ -96,7 +141,8 @@ for (const surface of ['channel', 'web'] as const) test(`released readers contin
     const owner = await installation(scenario);
     const dir = mkdtempSync(join(tmpdir(), 'turns-'));
     try {
-      const plan = await owner.compile(scenario);
+      const plan = await owner.compile(scenario, undefined, 'member');
+      assert.equal(plan.actorMembershipId, 'member');
       const state = open(dir, current);
       try {
         await answer(state, plan, 0, current, current);
@@ -108,32 +154,151 @@ for (const surface of ['channel', 'web'] as const) test(`released readers contin
         const key = plan.conversation.continuityKey;
         const instance = rows.getAgentBinding(key)!.instanceId;
         assert.equal(rows.getAgentBinding(key)?.uid, uid);
-        const problems: string[] = [];
-        for (const id of ['turn0', 'turn1']) {
-          for (const read of [
-            () => released.agent.parseSlackTurnInput(released.agent.readStagedTurnInputJson(sql, id)),
-            () => rows.getFrozenRuntimePlan(id),
-            () => rows.getDispatchEnvelope(id),
-            () => rows.getFlueSettlement(id),
-          ]) {
-            try { read(); } catch (error) { problems.push(id + ' ' + String(error)); }
-          }
-        }
-        assert.deepEqual(problems, []);
+        assert.equal(rows.listPending().length, 2);
+        assert.equal(rows.listRecoveryRequired().length, 0);
+        assert.equal(rows.runnerView('turn1').status, 'pending');
+        assert.deepEqual(sql.db.prepare('SELECT implicit_keys FROM chickpea_turn_inputs').all().map(row => row.implicit_keys), [1, 1]);
         for (const id of ['turn0', 'turn1']) {
           const json = released.agent.readStagedTurnInputJson(sql, id)!;
+          releasedFields('Slack turn input', JSON.parse(json));
           const input = released.agent.parseSlackTurnInput(json);
+          releasedFields('Flue observation target', input.observation);
+          releasedFields('Turn envelope', input.turnEnvelope);
+          assert.deepEqual(rows.getTurnEnvelope(id), input.turnEnvelope);
+          const envelope = rows.getDispatchEnvelope(id)!;
+          releasedFields('Flue dispatch envelope', envelope);
+          releasedFields('Flue dispatch message', envelope.message);
+          if (envelope.schemaVersion === 2) releasedFields('Flue Slack signal attributes', envelope.message.attributes);
+          if (envelope.initialData) releasedPlan(envelope.initialData);
           releasedPlan(input.runtimePlan);
           assert.deepEqual(input.runtimePlan, plan);
           assert.deepEqual(rows.getFrozenRuntimePlan(id)?.runtimePlan, plan);
           assert.equal(rows.getDispatchEnvelope(id)?.instanceId, instance);
           const receipt = rows.getFlueReceipt(id)!;
+          releasedFields('Flue dispatch receipt', receipt);
           assert.equal(rows.matchFlueObservation(instance, receipt.submissionId)?.turnJobId, id);
-          releasedSettlement(rows.getFlueSettlement(id)!);
+          const settlement = releasedSettlement(rows.getFlueSettlement(id)!);
+          assert.equal(settlement.outcome, 'completed');
+          if (id === 'turn1') assert.deepEqual(settlement.result.memoryUpdate, { operationId: id, revision: 1 });
         }
         assert.deepEqual(rows.getThreadContinuation(key, instance, stamp(2))?.runtimePlan, plan);
-        if (plan.actorMembershipId) assert.deepEqual(rows.getBoundRuntimePlan(key, stamp(2), plan.actorMembershipId, plan.agentId), plan);
-        await answer(previous, plan, 2, released, released);
+        current.agent.useAgentObjectStorageForTests(() => ({ storage: { sql } }));
+        try {
+          const staged = await withCloudflareUserAgent(async () => current.agent.readStagedSlackTurnInput('turn1')!);
+          assert.deepEqual(turnSelections(staged.runtimePlan), { version: 1, anthropic: 'implicit', openai: 'implicit' });
+        } finally { current.agent.useAgentObjectStorageForTests(undefined); }
+        assert.deepEqual(rows.getBoundRuntimePlan(key, stamp(2), plan.actorMembershipId, plan.agentId), plan);
+        const held = rows.getFrozenRuntimePlan('turn1')!.runtimePlan;
+        assert.equal(turnSelections(held), undefined, 'a held plan alone carries no selection');
+        await answer(previous, held, 2, released, released);
       } finally { previous.close(); }
     } finally { owner.db.close(); rmSync(dir, { recursive: true, force: true }); }
   }));
+
+const examples: Scenario[] = [
+  { funding: 'customer', keys: 'both', reply: 'openai', image: true, coding: true, surface: 'channel' },
+  { funding: 'customer', keys: 'anthropic', reply: 'anthropic', image: false, coding: true, surface: 'dm' },
+  { funding: 'platform', keys: 'none', reply: 'anthropic', image: true, coding: false, surface: 'web' },
+  { funding: 'customer', keys: 'openai', reply: 'workers', image: true, coding: false, surface: 'channel' },
+  { funding: 'customer', keys: 'both', reply: 'google', image: false, coding: false, surface: 'channel' },
+];
+
+for (const scenario of examples) for (const peers of ['owner', 'Agent', 'both']) {
+  test(`one ${scenario.reply} answer with released ${peers}`, () => withCompiler(async () => {
+    const current = await build();
+    const released = await build(process.env.RELEASED_SOURCE);
+    const owner = await installation(scenario);
+    const dir = mkdtempSync(join(tmpdir(), 'peers-'));
+    const state = open(dir, peers === 'Agent' ? current : released);
+    try {
+      if (peers !== 'Agent') owner.useReleasedOwner(released.batch.answerStateReads);
+      await answer(state, await owner.compile(scenario), 0, current, peers === 'owner' ? current : released, true);
+      releasedSettlement(state.rows.getFlueSettlement('turn0')!);
+    } finally {
+      owner.db.close();
+      state.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+}
+
+// Re-run with BASE_SOURCE pointing at the previous writer to compare its
+// serialized records as well as guarding all six stored choices in isolation.
+for (const vendor of ['anthropic', 'openai'] as const) for (const method of ['subscription', 'disconnected', 'api_key'] as const) {
+  test(`a stored ${vendor} ${method} keeps the routed turn and continuation`, async () => {
+    async function records(root?: string) {
+      const writer = await build(root);
+      const base = root ? pathToFileURL(root + '/') : new URL('../', import.meta.url);
+      const load = (path: string) => import(new URL(path, base).href);
+      const compiler: typeof import('./fixtures/released-plans/compiler.ts') = await load('tests/fixtures/released-plans/compiler.ts');
+      return compiler.withCompiler(async () => {
+        const scenario: Scenario = { surface: 'channel', reply: 'workers', keys: 'both', funding: 'customer', image: true, coding: true };
+        const owner = await compiler.installation(scenario);
+        const dir = mkdtempSync(join(tmpdir(), 'choices-'));
+        const state = open(dir, writer);
+        try {
+          const { db } = owner;
+          const { seedSubscription, workspaceEnv } = await load('tests/fixtures/workspace-subscription.ts');
+          const { keyCandidate, saveConnection } = await load('src/config/workspace-connection-record.ts');
+          if (method === 'subscription') await seedSubscription(db, vendor);
+          else {
+            const { identity, settings } = (await load('src/state/tag-state-stores.ts')).buildTagStateStores(db, owner.env, { gatewayLeaseOwner: 'fixture' });
+            const store = { db, identity, settings, env: workspaceEnv };
+            const scope = { installationId: 'deployment_' + 'x'.repeat(32), workspaceId: 'workspace', vendor };
+            const key = method === 'api_key' ? await withCloudflareUserAgent(async () => keyCandidate(store, scope)) : undefined;
+            if (method === 'api_key') assert.ok(key);
+            db.transaction(() => saveConnection(store, { ...scope, version: 2, revision: '11111111-1111-4111-8111-111111111111',
+              method: method === 'disconnected' ? null : method, key }));
+          }
+          const view = await owner.configStore.getModelConnection(vendor);
+          assert.equal(view.method, method === 'disconnected' ? null : method);
+          assert.ok(view.revision);
+          const plans = [];
+          for (const surface of ['channel', 'dm', 'web', 'schedule', 'practice', 'preview'] as const) {
+            const route = routeFor('cloudflare-workers-ai', 'deployment-binding')!;
+            const plan = await owner.compile({ ...scenario, surface }, route);
+            assert.deepEqual(plan.modelRoute, route);
+            plans.push(plan);
+          }
+          const plan = plans[0]!;
+          assert.ok(plan.toolSelections);
+          assert.equal(plan.toolSelections[vendor] === null, method !== 'api_key');
+          await answer(state, plan, 0, writer, writer);
+          await answer(state, plan, 1, writer, writer);
+          const continued = state.rows.getDispatchEnvelope('turn1')!;
+          assert.equal(continued.schemaVersion, 2);
+          assert.equal(continued.workspaceChangeToolsKept, true);
+          const held = state.db.all('SELECT * FROM turn_jobs ORDER BY id');
+          const bindings = state.db.all('SELECT * FROM slack_agent_bindings');
+          const staged = state.sql.db.prepare('SELECT * FROM chickpea_turn_inputs ORDER BY turn_job_id').all();
+          return JSON.stringify({ plans, held, bindings, staged });
+        } finally {
+          state.close();
+          owner.db.close();
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    }
+    const actual = await records();
+    if (process.env.BASE_SOURCE) assert.equal(actual, await records(process.env.BASE_SOURCE));
+  });
+}
+
+test('hints from a previous writer do not enter a new standard envelope', () => withCompiler(async () => {
+  const current = await build();
+  const scenario = examples[0]!;
+  const owner = await installation(scenario);
+  const dir = mkdtempSync(join(tmpdir(), 'continuing-'));
+  const state = open(dir, current);
+  try {
+    const plan = await owner.compile(scenario);
+    await answer(state, plan, 0, current, current);
+    const settled = state.rows.getFlueSettlement('turn0')!;
+    state.db.run('UPDATE turn_jobs SET flue_settlement_json = ? WHERE id = ?', JSON.stringify({
+      ...settled, workspaceChangeToolsKept: true, fileRepairRequested: false,
+    }), 'turn0');
+    assert.equal(state.rows.getAgentBinding(plan.conversation.continuityKey)?.workspaceChangeToolsKept, true);
+    await answer(state, plan, 1, current, current);
+    releasedFields('Flue dispatch envelope', state.rows.getDispatchEnvelope('turn1'));
+  } finally { state.close(); owner.db.close(); rmSync(dir, { recursive: true, force: true }); }
+}));

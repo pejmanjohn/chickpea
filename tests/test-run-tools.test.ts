@@ -30,7 +30,7 @@ import type { CustomAgentConfig } from '../src/config/types.ts';
 import type { SlackMember } from '../src/slack/transport/types.ts';
 import { WEB_SEARCH_TOOL_NAME } from '../src/web/names.ts';
 import { slackMember } from './helpers/slack-members.ts';
-import { releasedPlan, releasedSelectionReader } from './helpers/mixed-build.ts';
+import { releasedPlan } from './helpers/mixed-build.ts';
 import { StubTestRuns } from './helpers/stub-test-runs.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
 import {
@@ -191,7 +191,7 @@ function errorOf(result: ToolResult): Record<string, unknown> {
 test('practice admission gives a released owner one readable plan and its digest', async t => {
   const { f, lifecycle, call, instances } = await harness(t, 'released_practice');
   await seedAgent(f);
-  f.config.getLegacyModelConnections = await releasedSelectionReader();
+
   const start = t.mock.method(lifecycle, 'start');
   instances.settleEvery = { kind: 'answered', reply: 'Done.', read: [], steps: [] };
   assert.equal(structured(await call('practice_agent', { agentId: 'agent_tested' })).status, 'answered');

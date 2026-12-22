@@ -10,7 +10,7 @@ export function sqlStorage(path = ':memory:'): TurnInputSql & { db: DatabaseSync
     db,
     exec(query: string, ...bindings: unknown[]) {
       const statement = db.prepare(query);
-      if (/^\s*SELECT/i.test(query)) {
+      if (/^\s*(SELECT|PRAGMA)/i.test(query)) {
         const rows = statement.all(...(bindings as never[])) as Record<string, unknown>[];
         return { toArray: () => rows };
       }

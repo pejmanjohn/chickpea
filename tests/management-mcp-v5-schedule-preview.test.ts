@@ -16,7 +16,7 @@ import {
   previewSchedule,
   type SchedulePreviewSeams,
 } from '../src/management/mcp-v5/schedule-preview.ts';
-import { releasedPlan, releasedSelectionReader } from './helpers/mixed-build.ts';
+import { releasedPlan } from './helpers/mixed-build.ts';
 import { practicePlanDigest } from '../src/management/mcp-v5/test-runs.ts';
 import { previewScheduleOutput } from '../src/management/mcp-v5/schedule-preview-schemas.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
@@ -320,7 +320,7 @@ function errorOf(result: ToolResult, code: string): Record<string, unknown> {
 test('a schedule preview sends the released owner one readable plan and its digest', async t => {
   const h = await harness(t, 'released_preview');
   const routine = await h.schedule();
-  h.f.config.getLegacyModelConnections = await releasedSelectionReader();
+
   const start = t.mock.method(h.lifecycle, 'start');
   h.settles({ outcome: 'succeeded', message: POST });
   assert.equal((await h.preview(routine.id)).status, 'done');
