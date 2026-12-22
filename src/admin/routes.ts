@@ -7610,14 +7610,30 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // Workers AI binding show ONLY the user's starred favorites (curated in the
   // Settings managers), so this route folds those favorites into their
   // suggestions — the per-provider search/favorites endpoints stay the editors.
+  const selectedSubscription = async (c: Context, id: string) => {
+    if (id !== 'anthropic' && id !== 'openai') return;
+    return (await import('./workspace-connection.ts')).subscriptionModels(id, c.env);
+  };
+  const adminModelCompatibility = async (c: Context, model?: string | null) => {
+    const group = model && await selectedSubscription(c, model.split('/')[0]!);
+    if (group && model) return group.suggestions.includes(model)
+      ? undefined : 'Choose a model available through the connected subscription.';
+    return activeCatalogCompatibilityError(model, await resolveOpenAiAuthMethod(settings(c)), settings(c), c.env);
+  };
   const chatPickerProviders = async (c: Context, funding?: ModelRequestFundingSource) => {
     await refreshCatalog(c, false);
-    return chatModelPickerProviders({
+    const providers = await chatModelPickerProviders({
       settings: settings(c),
       env: c.env as PlatformEnv | undefined,
       runtimeProviders: await modelProviders(c),
       ...(funding ? { funding } : {}),
     });
+    return Promise.all(providers.map(async provider => {
+      const group = await selectedSubscription(c, provider.id);
+      if (!group) return provider;
+      const modelNames = Object.fromEntries(group.suggestions.map(id => [id, chatModelName(id, c.env) ?? id]));
+      return { id: provider.id, ...group, modelNames };
+    }));
   };
 
   app.get('/admin/api/models', async (c) => c.json({ providers: await chatPickerProviders(c) }));
@@ -8829,11 +8845,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (repositories === 'github_account_not_connected') return c.json({ error: repositories }, 400);
     agent = { ...agent, repositories };
     await loadModelCatalog(settings(c), c.env as PlatformEnv | undefined);
-    const modelCompatibilityError = await activeCatalogCompatibilityError(
-      agent.model,
-      await resolveOpenAiAuthMethod(settings(c)),
-      settings(c), c.env as PlatformEnv | undefined,
-    );
+    const modelCompatibilityError = await adminModelCompatibility(c, agent.model);
     if (modelCompatibilityError) return invalidRequest(c, modelCompatibilityError);
     const modelError = await configuredModelResolutionError(store(c), {
       ...agent,
@@ -11020,11 +11032,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         id: agentId,
       };
       await loadModelCatalog(settings(c), c.env as PlatformEnv | undefined);
-      const modelCompatibilityError = await activeCatalogCompatibilityError(
-        next.model,
-        await resolveOpenAiAuthMethod(settings(c)),
-        settings(c), c.env as PlatformEnv | undefined,
-      );
+      const modelCompatibilityError = await adminModelCompatibility(c, next.model);
       if (modelCompatibilityError) return invalidRequest(c, modelCompatibilityError);
       const modelError = await configuredModelResolutionError(configStore, {
         ...next,
@@ -11554,6 +11562,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     if (!isProviderKeyId(providerId)) return false;
     const env = c.env as PlatformEnv | undefined;
+    const group = await selectedSubscription(c, providerId);
+    if (group) return group.configured;
     // On Chickpea's models, Chickpea's own key pays for the request.
     if (await installationFunding(env) === 'platform') return platformFundsProvider(providerId);
     if (providerId === 'openai') {
@@ -11572,6 +11582,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     providerId: OnboardingProviderId,
   ): Promise<string[]> => {
     await loadModelCatalog(settings(c), c.env as PlatformEnv | undefined);
+    const group = await selectedSubscription(c, providerId);
+    if (group) return group.configured ? group.suggestions : [];
     const runtime = (await modelProviders(c)).find((provider) => provider.id === providerId);
     if (providerId === 'cloudflare') {
       const favorites = await getProviderFavorites('workers-ai', settings(c));
@@ -11909,11 +11921,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (!await onboardingProviderReady(c, choice.providerId)) {
       return c.json({ error: 'onboarding_provider_not_configured' }, 409);
     }
-    const compatibilityError = await activeCatalogCompatibilityError(
-      choice.modelId,
-      await resolveOpenAiAuthMethod(settings(c)),
-      settings(c), c.env as PlatformEnv | undefined,
-    );
+    const compatibilityError = await adminModelCompatibility(c, choice.modelId);
     if (compatibilityError) return invalidRequest(c, compatibilityError);
     const slack = await onboardingSlackContext(c);
     if (!slack.connected || !slack.teamId) {

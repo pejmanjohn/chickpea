@@ -46,7 +46,7 @@ export type ConnectionResult =
   | { scope: ConnectionScope }
   | { status: {
     method: Connection['method']; revision: string | null; state: ReturnType<typeof connectionView>['state'];
-    pending: boolean; ready?: boolean; nextPollAt?: number; expiresAt?: number;
+    subscriptionConnected: boolean; pending: boolean; ready?: boolean; nextPollAt?: number; expiresAt?: number;
     attemptId?: string; userCode?: string; verificationUri?: string;
   } };
 
@@ -150,7 +150,9 @@ Promise<ConnectionResult> {
     };
     const status = (c: Connection): ConnectionResult => {
       const { method, revision, state } = connectionView(store, c);
-      return { status: { method, revision, state, pending: !!c.pending, ...(c.pending && { attemptId: c.pending.attemptId }) } };
+      const subscriptionConnected = !!c.subscription && (method === 'subscription'
+        ? state === 'active' : connectionView(store, { ...c, method: 'subscription' }).usable);
+      return { status: { method, revision, state, subscriptionConnected, pending: !!c.pending, ...(c.pending && { attemptId: c.pending.attemptId }) } };
     };
     const save = (c: Connection) => {
       saveConnection(store, c);

@@ -173,12 +173,13 @@ test('Claude connects and replaces by revision, switches explicitly and disconne
   assert.equal(readWorkspaceConnection(f.state, 'anthropic', old).envelope, undefined);
   f.saveKey('anthropic');
   const selected = await f.request('anthropic', 'PUT', '', { method: 'api_key', expectedRevision: next.revision });
+  assert.equal((await f.request('anthropic', 'GET')).subscriptionConnected, true);
   assert.equal(f.read('anthropic').method, 'api_key');
   assert.equal(f.read('anthropic').usable, true);
   const again = await f.request('anthropic', 'PUT', '', { method: 'subscription', expectedRevision: selected.revision });
   assert.equal(f.read('anthropic').method, 'subscription');
   const disconnected = await f.request('anthropic', 'DELETE', '', { expectedRevision: again.revision });
-  assert.deepEqual(disconnected, { method: 'api_key', revision: null, state: 'active', pending: false });
+  assert.deepEqual(disconnected, { method: 'api_key', revision: null, state: 'active', subscriptionAvailable: false, subscriptionConnected: false, pending: false });
   assert.equal(f.read('anthropic').revision, null);
   assert.equal(f.read('anthropic').usable, true);
   assert.equal(f.read('anthropic').source, 'stored');
@@ -273,7 +274,7 @@ test('an old revision cannot persist a null choice when a device attempt is canc
   pending.revision = crypto.randomUUID();
   f.state.settings.setSetting(name, JSON.stringify(pending));
   assert.deepEqual(await f.request('openai', 'GET'), {
-    method: 'api_key', revision: null, state: 'active', pending: true, attemptId: attempt.attemptId,
+    method: 'api_key', revision: null, state: 'active', subscriptionAvailable: false, subscriptionConnected: false, pending: true, attemptId: attempt.attemptId,
   });
   await f.device('cancel', attempt);
   assert.equal(f.state.settings.getSetting(name), undefined);
@@ -1232,7 +1233,7 @@ test('corrupt settings and orphaned seals support digest-fenced repair, includin
   f.state.db.run("UPDATE app_encrypted_credential_revisions SET revision = 'broken!' WHERE credential_key = 'workspace_subscription.anthropic.access'");
   await f.request('anthropic', 'DELETE', '', { expectedRevision: orphan.revision }, 409);
   const repaired = await f.request('anthropic', 'DELETE', '', { expectedRevision: f.read('anthropic').revision });
-  assert.deepEqual(repaired, { method: 'api_key', revision: null, state: 'unavailable', pending: false });
+  assert.deepEqual(repaired, { method: 'api_key', revision: null, state: 'unavailable', subscriptionAvailable: false, subscriptionConnected: false, pending: false });
   assert.equal(f.row('access', 'anthropic'), undefined);
 });
 
@@ -1257,7 +1258,7 @@ test('changed installation scope fences a failed repair until explicit disconnec
   assert.equal(f.read().usable, true);
   changeScope('c');
   const result = await f.request('openai', 'DELETE', '', { expectedRevision: f.read().revision });
-  assert.deepEqual(result, { method: 'api_key', revision: null, state: 'active', pending: false });
+  assert.deepEqual(result, { method: 'api_key', revision: null, state: 'active', subscriptionAvailable: false, subscriptionConnected: false, pending: false });
   for (const part of ['access', 'refresh', 'pending']) assert.equal(f.row(part), undefined);
 });
 
@@ -1893,4 +1894,29 @@ test('each hosted purpose derives distinct keys from the verified installation a
   assert.equal(workspaceKey(root, 'access', hosted('one')).toString('hex'),
     'd290050e1316e6d1ca32ecd3ce238c26bebf03d2d4779eb757142063e0ba34a4');
   assert.deepEqual(workspaceKey(root, 'key-revision', hosted('one')), workspaceKey(root, 'key-revision', {}));
+});
+
+test('Admin gives members only the subscription model group and recovery state', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.request('openai', 'GET')).subscriptionAvailable, false);
+  Object.assign(f.state.env, {
+    ENGINE: { get() {}, idFromName() {} },
+    CHICKPEA_NATIVE_ENGINES: [{ engine: 'codex' }, { engine: 'claude-code' }],
+  });
+  assert.equal((await f.request('openai', 'GET')).subscriptionAvailable, true);
+  await f.connect();
+  await f.claude();
+  const { subscriptionModels } = await import('../src/admin/workspace-connection.ts');
+  for (const id of ['anthropic', 'openai'] as const) {
+    const group = () => subscriptionModels(id, f.state.env, async () => f.read(id));
+    const current = await group();
+    assert.ok(current?.configured);
+    assert.ok(current.suggestions.length > 0);
+    assert.ok(!current.suggestions.includes('openai/gpt-5.5'));
+    assert.deepEqual(Object.keys(current).sort(), ['configured', 'source', 'suggestions']);
+    assert.equal(record.connectionOutcome(f.state, f.read(id), { kind: 'rejected' }), true);
+    const rejected = await group();
+    assert.equal(rejected?.configured, false);
+    assert.equal(rejected?.source, current.source);
+  }
 });
