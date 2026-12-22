@@ -1743,7 +1743,9 @@ for (const status of [403, 404]) test('device poll waits on ' + status, async t 
   f.advance();
   const ready = f.issuer.poll;
   f.issuer.poll = async () => new Response('fabricated', { status });
-  assert.equal((await f.device('poll', a, 202)).nextPollAt, Date.now() + 2000);
+  const waiting = await f.device('poll', a, 202);
+  assert.equal(waiting.serverNow, Date.now());
+  assert.equal(waiting.nextPollAt, Date.now() + 2000);
   assert.equal(f.calls.length, 2);
   f.issuer.poll = ready;
   f.advance();
@@ -1761,6 +1763,7 @@ for (const interval of [undefined, '0', '60', '61']) test('device usercode inter
     return;
   }
   const a = await f.start();
+  assert.equal(a.serverNow, Date.now());
   assert.equal(a.userCode, 'DISPLAY');
   assert.equal(a.nextPollAt, Date.now() + (Number(interval) || 5) * 1000);
 });
@@ -1932,6 +1935,13 @@ test('Admin gives members only the subscription model group and recovery state',
     const current = await group();
     assert.ok(current?.configured);
     assert.ok(current.suggestions.length > 0);
+    const config = { getModelConnection: async () => f.read(id) };
+    if (id === 'anthropic') {
+      for (const model of ['anthropic/claude-haiku-4-5', 'anthropic/claude-fable-5']) {
+        assert.ok(await resolveModelRoute(model, config, f.state.env), model);
+        assert.ok(current.suggestions.includes(model), model);
+      }
+    } else assert.equal(await resolveModelRoute('openai/gpt-5.5', config, f.state.env), undefined);
     assert.ok(!current.suggestions.includes('openai/gpt-5.5'));
     assert.deepEqual(Object.keys(current).sort(), ['configured', 'source', 'suggestions']);
     assert.equal(record.connectionOutcome(f.state, f.read(id), { kind: 'rejected' }), true);
@@ -1939,4 +1949,20 @@ test('Admin gives members only the subscription model group and recovery state',
     assert.equal(rejected?.configured, false);
     assert.equal(rejected?.source, current.source);
   }
+});
+
+test('hosted availability needs fresh customer funding and enrollment after that read', async t => {
+  const f = await fixture(t, true);
+  Object.assign(f.state.env, { ENGINE: { get() {}, idFromName() {} } });
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => resetInstallationAdmissionForTests());
+  const read = funding(t);
+  const status = () => f.request('anthropic', 'GET');
+  assert.equal((await status()).subscriptionAvailable, true);
+  read.mock.mockImplementationOnce(async () => 'platform');
+  assert.equal((await status()).subscriptionAvailable, false);
+  read.mock.mockImplementationOnce(async () => { throw new Error('offline'); });
+  assert.equal((await status()).subscriptionAvailable, false);
+  read.mock.mockImplementationOnce(async () => { configureWorkspaceSubscriptionEnrollment(async () => false); return 'customer'; });
+  await f.request('anthropic', 'GET', '', undefined, 404);
 });

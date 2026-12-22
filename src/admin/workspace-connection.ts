@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import { permissionForRole } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { digest, uuid } from '../config/codex-record.ts';
+import { subscriptionFunding } from '../config/platform-funding.ts';
 import { subscriptionOffered } from '../config/model-choices.ts';
 import { workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
 import { validClaudeToken } from '../config/engine-credential.ts';
@@ -52,12 +53,13 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
   if (vendor !== 'openai' && vendor !== 'anthropic') return c.json({ error: 'unknown_provider' }, 404);
   const invalid = () => c.json({ error: 'invalid_request' }, 400);
   const unavailable = () => c.json({ error: 'unavailable' }, 503);
+  let subscriptionAvailable = false;
   const respond = (result: ConnectionResult) => {
     if ('error' in result && Object.hasOwn(codes, result.error)) return c.json({ error: result.error }, codes[result.error]);
     if (!('status' in result)) return unavailable();
     const { method, revision, state, pending, ready, nextPollAt, expiresAt, attemptId, verificationUri, userCode } = result.status;
-    const subscriptionAvailable = subscriptionOffered(vendor, c.env);
-    return c.json({ method, revision, state, subscriptionAvailable, subscriptionConnected: result.status.subscriptionConnected, pending, ready, nextPollAt, expiresAt, attemptId, verificationUri, userCode },
+    const serverNow = nextPollAt === undefined ? undefined : Date.now();
+    return c.json({ method, revision, state, subscriptionAvailable, subscriptionConnected: result.status.subscriptionConnected, pending, ready, serverNow, nextPollAt, expiresAt, attemptId, verificationUri, userCode },
       nextPollAt === undefined ? 200 : 202);
   };
   const disabled = Symbol('disabled');
@@ -65,6 +67,9 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
     const env: PlatformEnv = c.env ?? (isCloudflareTarget() ? {} : process.env);
     const run = async (action: ConnectionAction) => {
       const result = await execute(env, action);
+      if ('status' in result) {
+        subscriptionAvailable = subscriptionOffered(vendor, env) && (!hosted || await subscriptionFunding(env) === 'customer');
+      }
       if (hosted && (!leavesSubscription(action) || 'error' in result && result.error === 'forbidden') && !await enabled()) throw disabled;
       return result;
     };
