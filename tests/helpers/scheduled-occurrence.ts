@@ -76,6 +76,7 @@ export interface ScheduledOccurrence {
  */
 export async function saveScheduledRoutine(store: RoutineStore, input: {
   taskText: string;
+  workspaceId?: string;
   provenance: RoutineRequestProvenanceInput | null;
   saveSurface?: RoutineSaveSurface | null;
   savedBy?: string;
@@ -92,7 +93,7 @@ export async function saveScheduledRoutine(store: RoutineStore, input: {
   const timing = { nextRunAt: SCHEDULED_DUE_AT, projectedDailyStarts: 1, reservations: [{ windowStart: SCHEDULED_DUE_AT, count: 1 }] };
   const saveSurface = input.saveSurface === undefined ? 'slack' : input.saveSurface;
   return store.save({
-    actorId: input.savedBy ?? RUNS_AS_USER, actorClass: 'operator', workspaceId: SCHEDULED_WORKSPACE, channelId: SCHEDULED_CHANNEL,
+    actorId: input.savedBy ?? RUNS_AS_USER, actorClass: 'operator', workspaceId: input.workspaceId ?? SCHEDULED_WORKSPACE, channelId: SCHEDULED_CHANNEL,
     draft: input.edit
       ? { action: 'edit', routineId: SCHEDULED_ROUTINE, expectedVersion: input.edit.expectedVersion, ...timing, definition }
       : { action: 'create', routineId: SCHEDULED_ROUTINE, ...timing, definition },
@@ -147,6 +148,10 @@ export async function scheduledOccurrence(input: Parameters<typeof saveScheduled
  */
 export async function runScheduledOccurrence(store: RoutineStore, input: {
   routineId?: string;
+  env?: import('../../src/config/state-backend.ts').PlatformEnv;
+  config?: EffectiveSlackConfig;
+  dependencies?: Pick<NonNullable<Parameters<typeof executeRoutineOccurrence>[1]>,
+    'settingsStore' | 'modelRoleReader' | 'resolveModel' | 'codingWorkspaceConfigured'>;
   modelRoute?: RuntimePlanV2['modelRoute'];
   admit?: (data: unknown) => void;
   runsAs?: RunsAs;
@@ -183,7 +188,7 @@ export async function runScheduledOccurrence(store: RoutineStore, input: {
     },
     async abort() {},
   };
-  const config = {
+  const config = input.config ?? {
     workspaceId: SCHEDULED_WORKSPACE, channelId: SCHEDULED_CHANNEL, agentId: AGENT.id, agent: AGENT, model: AGENT.model,
     ...(input.modelRoute ? { modelRoute: input.modelRoute } : {}),
     provider: 'anthropic', instructions: AGENT.instructions, modelAttribution: { source: 'pinned', providerId: 'anthropic' },
@@ -197,7 +202,7 @@ export async function runScheduledOccurrence(store: RoutineStore, input: {
       })
     : store;
   const outcome = await executeRoutineOccurrence(
-    { env: {}, store: routines, occurrenceId: run.id, attempt: attempt.attempt },
+    { env: input.env ?? {}, store: routines, occurrenceId: run.id, attempt: attempt.attempt },
     {
       now: () => SCHEDULED_STARTED_AT,
       usageRecordingEnabled: false,
@@ -219,6 +224,7 @@ export async function runScheduledOccurrence(store: RoutineStore, input: {
         }),
       }),
       handle,
+      ...input.dependencies,
     },
   );
   assert.equal(outcome, 'completed');

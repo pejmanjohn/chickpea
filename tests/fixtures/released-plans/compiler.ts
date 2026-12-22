@@ -1,6 +1,7 @@
 // Shared by the archived compiler and the candidate. Use only APIs present on
 // both builds here. The archived owner has no configModelConnection method.
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import { deriveRuntimePlanInstanceId, type RuntimePlanV2 } from '../../../src/agents/runtime-plan.ts';
 import { CfConfigStore, CfSettingsStore } from '../../../src/config/cf-state-proxies.ts';
 import { configureHostedGithub } from '../../../src/config/hosted-github.ts';
@@ -13,6 +14,9 @@ import type { PlatformEnv } from '../../../src/config/state-backend.ts';
 import type { TagStateRpc } from '../../../src/config/state-rpc.ts';
 import { answerStateReads } from '../../../src/config/turn-read-batch.ts';
 import { withTurnReads, type StateRead } from '../../../src/config/turn-reads.ts';
+import { resolveRuntimeModel } from '../../../src/config/runtime-model.ts';
+import { SqliteRoutineStore } from '../../../src/routines/store.ts';
+import { runScheduledOccurrence, saveScheduledRoutine, SCHEDULED_DUE_AT } from '../../helpers/scheduled-occurrence.ts';
 import { freezeRuntimePlanForTurn } from '../../../src/slack/run-turn.ts';
 import { encryptModelProviderKeyEnvelope } from '../../../src/slack/secret-envelope.ts';
 import type { PendingTurnJob } from '../../../src/slack/turn-jobs.ts';
@@ -39,6 +43,7 @@ export interface Scenario {
 }
 
 export async function withCompiler<T>(run: () => Promise<T>) {
+  mock.timers.enable({ apis: ['Date'], now: SCHEDULED_DUE_AT });
   configureInstallationAdmission(async () => 'admitted');
   configureHostedSandboxPolicy(() => ({ enabled: true, allowedHosts: [], monthlySessionCap: 1,
     monthlyContainerHours: 1, maxRunningContainers: 1 }));
@@ -55,6 +60,7 @@ export async function withCompiler<T>(run: () => Promise<T>) {
       CLOUDFLARE_API_TOKEN: undefined, CHICKPEA_MODEL_ROUTES: undefined, CHICKPEA_TENANCY: undefined,
       TAG_DB_PATH: ':memory:', SLACK_STATE_DB_PATH: ':memory:', CHICKPEA_AUTH_DB_PATH: ':memory:' }, run);
   } finally {
+    mock.timers.reset();
     configurePlatformFunding(undefined);
     configureInstallationAdmission(undefined);
     configureHostedGithub(undefined);
@@ -107,13 +113,14 @@ export async function installation(input: Scenario) {
   };
   let simulateUnavailable = false;
   let batches = 0;
+  let released = false;
   const rpc = { ...owner, stateReadBatch(reads: StateRead[]) {
     batches++;
-    return answerStateReads(reads, owner);
+    return answerStateReads(reads, released ? { ...owner, configModelConnection: undefined } : owner);
   } } as unknown as TagStateRpc;
   const settingsStore = new CfSettingsStore(rpc);
   const configStore = new CfConfigStore(rpc);
-  async function compile(scenario: Scenario, unavailable = false): Promise<RuntimePlanV2> {
+  async function compile(scenario: Scenario, unavailable = false, modelRoute?: RuntimePlanV2['modelRoute']): Promise<RuntimePlanV2> {
     const { surface, coding } = scenario;
     input = scenario;
     simulateUnavailable = unavailable;
@@ -130,6 +137,25 @@ export async function installation(input: Scenario) {
       repositories: coding ? [{ id: 'grant', installationId: 1, accountLogin: 'sample', fullName: 'sample/app', enabled: true }] : [] };
     const assignment = { workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: agent.id, agent, model,
       ...(modelCredential ? { modelCredential } : {}) };
+    if (surface === 'schedule') {
+      const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+      try {
+        await saveScheduledRoutine(store, { taskText: 'Summarize.', workspaceId: turn.workspaceId, provenance: null });
+        const provider = model.split('/')[0]!;
+        return await withCloudflareUserAgent(async () => {
+          // Let a refused model surface its exact readiness error before the
+          // executor converts it into a terminal routine outcome.
+          await resolveRuntimeModel(agent.id, model, { env, settings: settingsStore });
+          const result = await runScheduledOccurrence(store, {
+            env, config: { ...assignment, provider, instructions: agent.instructions,
+              modelAttribution: { source: 'pinned', providerId: provider }, ...(modelRoute ? { modelRoute } : {}) },
+            dependencies: { resolveModel: resolveRuntimeModel, settingsStore, modelRoleReader: configStore,
+              codingWorkspaceConfigured: async () => coding },
+          });
+          return result.runtimePlan;
+        });
+      } finally { store.close(); }
+    }
     const job = { turn, assignment } as PendingTurnJob;
     const before = batches;
     const { decision } = await withCloudflareUserAgent(() => withTurnReads(prefetchTurnReads(env, job),
@@ -141,5 +167,26 @@ export async function installation(input: Scenario) {
     assert.equal(!!decision.runtimePlan.codingWorkspace, coding);
     return decision.runtimePlan;
   }
-  return { db, env, configStore, settingsStore, compile };
+  return { db, env, configStore, compile, useReleasedOwner() { released = true; } };
+}
+
+export function scenarioName(s: Scenario) {
+  return [s.keys, s.funding, s.reply, s.image ? 'image' : '-', s.coding ? 'coding' : '-', s.surface].join('/');
+}
+
+export async function matrix(visit: (s: Scenario, owner: Awaited<ReturnType<typeof installation>>) => Promise<void>) {
+  for (const keys of ['none', 'anthropic', 'openai', 'both'] as const)
+    for (const funding of ['customer', 'platform'] as const)
+      for (const reply of Object.keys(models) as Scenario['reply'][]) {
+        const group = { keys, funding, reply };
+        const owner = await installation({ ...group, image: false, coding: false, surface: 'channel' });
+        try {
+          for (const image of [false, true]) for (const coding of [false, true])
+            for (const surface of ['channel', 'dm', 'web', 'schedule'] as const) {
+              const scenario = { ...group, image, coding, surface };
+              try { await visit(scenario, owner); }
+              catch (error) { throw new Error(scenarioName(scenario), { cause: error }); }
+            }
+        } finally { owner.db.close(); }
+      }
 }
