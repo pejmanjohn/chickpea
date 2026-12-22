@@ -15,16 +15,19 @@ if (!process.argv[2] || process.argv[2] === '--test') {
     execFileSync('git', ['archive', '-o', archive, revision]);
     execFileSync('tar', ['-xf', archive, '-C', dir]);
     symlinkSync(resolve('node_modules'), join(dir, 'node_modules'));
+    // Share only test inputs and adapters. The archive supplies every product module.
+    for (const file of [here + '/fields.json', here + '/compiler.ts', 'tests/helpers/scheduled-occurrence.ts',
+      'tests/helpers/mixed-build.ts', 'tests/helpers/released-store-workload.ts', 'tests/helpers/agent-object-sql.ts',
+      'tests/helpers/config-storage-scenario.ts']) {
+      cpSync(file, join(dir, file));
+    }
     if (process.argv[2] === '--test') {
       console.log('Testing against origin/main at', revision);
       const files = ['released-turns', 'released-records', 'released-plans', 'mixed-build-plans'];
       execFileSync(process.execPath, ['scripts/run-tests.mjs', ...files.map(file => 'tests/' + file + '.test.ts')],
         { env: { ...process.env, RELEASED_SOURCE: dir, DO_NOT_TRACK: '1' }, stdio: 'inherit' });
     } else {
-      for (const file of [here + '/fields.json', here + '/generate.mjs', here + '/compiler.ts',
-        'tests/helpers/scheduled-occurrence.ts', 'tests/helpers/mixed-build.ts']) {
-        cpSync(file, join(dir, file));
-      }
+      cpSync(here + '/generate.mjs', join(dir, here + '/generate.mjs'));
       execFileSync(process.execPath, ['--import', 'tsx', here + '/generate.mjs', revision, resolve(here)],
         { cwd: dir, stdio: 'inherit' });
     }

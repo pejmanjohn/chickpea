@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import nodeCrypto from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
-import { MemoryStoreLogic } from '../src/memory/store.ts';
-import { executeSlackMemoryUpdate } from '../src/management/slack-memory-actions.ts';
 import { routeFor } from '../src/config/model-routing.ts';
-import { sealTurnEnvelope } from '../src/agents/turn-envelope.ts';
 import { sha256Hex } from '../src/security/digest.ts';
 import { hasImplicitKeys, turnSelections } from '../src/agents/turn-selections.ts';
 import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { installation, withCompiler, type Scenario } from './fixtures/released-plans/compiler.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
+import { snapshotAllTables } from './helpers/config-storage.ts';
+import { FakeObjectStorage } from './helpers/installation-objects.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { releasedFields, releasedPlan, releasedSettlement } from './helpers/mixed-build.ts';
 
@@ -22,6 +25,12 @@ import { releasedFields, releasedPlan, releasedSettlement } from './helpers/mixe
 async function build(root?: string) {
   const src = root ? pathToFileURL(join(root, 'src') + '/') : new URL('../src/', import.meta.url);
   return {
+    released: Boolean(root && root === process.env.RELEASED_SOURCE),
+    envelope: await import(new URL('agents/turn-envelope.ts', src).href) as typeof import('../src/agents/turn-envelope.ts'),
+    memory: await import(new URL('memory/store.ts', src).href) as typeof import('../src/memory/store.ts'),
+    actions: await import(new URL('management/slack-memory-actions.ts', src).href) as typeof import('../src/management/slack-memory-actions.ts'),
+    coding: await import(new URL('sandbox/coding-worker-binding.ts', src).href) as typeof import('../src/sandbox/coding-worker-binding.ts'),
+    staging: await import(new URL('agents/coding-worker-staging.ts', src).href) as typeof import('../src/agents/coding-worker-staging.ts'),
     batch: await import(new URL('config/turn-read-batch.ts', src).href) as typeof import('../src/config/turn-read-batch.ts'),
     jobs: await import(new URL('slack/turn-jobs.ts', src).href) as typeof import('../src/slack/turn-jobs.ts'),
     db: await import(new URL('state/node-state-db.ts', src).href) as typeof import('../src/state/node-state-db.ts'),
@@ -38,10 +47,11 @@ const stamp = (index: number) => '1793440000.000' + (200 + index);
 function open(dir: string, owner: Build) {
   const db = owner.db.openStateDb(join(dir, 'owner.db'));
   const sql = sqlStorage(join(dir, 'agent.db'));
-  return { db, sql, rows: new owner.jobs.TurnJobStoreLogic(db), close() { db.close(); sql.db.close(); } };
+  return { db, sql, rows: new owner.jobs.TurnJobStoreLogic(db), memory: new owner.memory.MemoryStoreLogic(db),
+    close() { db.close(); sql.db.close(); } };
 }
 
-async function answer(state: ReturnType<typeof open>, plan: RuntimePlanV2, index: number,
+async function answer(state: Pick<ReturnType<typeof open>, 'rows' | 'sql' | 'memory'>, plan: RuntimePlanV2, index: number,
   runner: Build, agent: Build, check = false) {
   const { rows, sql } = state;
   const { channelId, workspaceId, threadTs, continuityKey } = plan.conversation;
@@ -50,14 +60,16 @@ async function answer(state: ReturnType<typeof open>, plan: RuntimePlanV2, index
   const turn = { workspaceId, channelId, eventId: id, text: index ? 'Remember this and send a file.' : 'Summarize.',
     ...(plan.actorMembershipId && { actorMembershipId: plan.actorMembershipId }),
     userId: 'requester', messageTs: stamp(index), threadTs, contextMode: 'thread' as const,
-    source: channelId.startsWith('D') ? 'dm_message' as const : 'app_mention' as const };
+    source: channelId.startsWith('D') ? 'dm_message' as const : index ? 'implicit_thread_reply' as const : 'app_mention' as const };
   const configured = { id: plan.agentId, kind: 'user' as const, revision: 1, name: 'Example', instructions: 'Answer.',
     enabled: true, skills: [], mcpServers: [], apiConnections: [], repositories: [] };
   const provider = plan.model.split('/')[0]!;
   const modelRoute = routeFor(provider, provider === 'cloudflare-workers-ai' ? 'deployment-binding' :
     plan.modelCredential?.fundingSource === 'platform' ? 'platform-credit' : 'workspace-key');
   rows.enqueueInTransaction({ id, evtKey: id, msgKey: id, turn,
-    assignment: { workspaceId, channelId, agentId: configured.id, agent: configured, model: plan.model, ...(modelRoute && index < 2 ? { modelRoute } : {}) } });
+    assignment: { workspaceId, channelId, agentId: configured.id, agent: configured, model: plan.model,
+      ...(plan.modelAttribution && { modelAttribution: plan.modelAttribution }),
+      ...(!runner.released && modelRoute && index < 2 ? { modelRoute } : {}) } });
   events.push('freeze');
   if (check) releasedPlan(plan);
   const { runtimePlan, instanceId } = rows.freezeRuntimePlan(id, plan);
@@ -80,7 +92,7 @@ async function answer(state: ReturnType<typeof open>, plan: RuntimePlanV2, index
   }) } };
   const result = await withCloudflareUserAgent(() => runner.dispatch.promptSlackThreadAgent({
     turnId: id, message: turn.text, conversationKey: continuityKey, runtimePlan: plan, requestedModel: plan.model,
-    buildTurnEnvelope: () => sealTurnEnvelope({ agentId: plan.agentId, frozenAt: Date.now(), settings: {},
+    buildTurnEnvelope: () => runner.envelope.sealTurnEnvelope({ agentId: plan.agentId, frozenAt: Date.now(), settings: {},
       agent: { id: plan.agentId, kind: 'user', revision: 1, enabled: true, repositories: [] }, githubAppConnected: false }, sha256Hex),
     state: {
       prepare: (...args) => rows.prepareFlueDispatch(id, ...args),
@@ -106,13 +118,12 @@ async function answer(state: ReturnType<typeof open>, plan: RuntimePlanV2, index
       async read() {
         const data: Record<string, unknown[]> = {};
         if (index === 1) {
-          const memory = new MemoryStoreLogic(state.db);
-          const update = await executeSlackMemoryUpdate({
+          const update = await runner.actions.executeSlackMemoryUpdate({
             run: { agentId: plan.agentId, runKey: id }, data: { expectedRevision: 0, body: 'Use metric units.' },
             async apply(args) {
               const op = args.operations[0]!;
               assert.equal(op.kind, 'update_agent_memory');
-              const saved = memory.putAgentMemory({ agentId: plan.agentId, expectedRevision: op.expectedRevision, body: op.body });
+              const saved = state.memory.putAgentMemory({ agentId: plan.agentId, expectedRevision: op.expectedRevision, body: op.body });
               return { ok: true, result: { operationId: id, status: 'completed', outcomes: [{
                 operationKind: op.kind, disposition: 'applied', changed: [{ kind: 'memory', id: saved.agentId, revision: saved.revision }],
               }] } };
@@ -375,3 +386,115 @@ test('only the matching admission can carry implicit keys across a stage or a re
     rmSync(dir, { recursive: true, force: true });
   }
 }));
+
+if (process.env.RELEASED_SOURCE) test('every owner and Agent table survives a change of build without a stored choice', async t => {
+  const root = process.env.RELEASED_SOURCE!;
+  const current = await build();
+  const main = await build(root);
+  const head = await import('./helpers/released-store-workload.ts');
+  const released: typeof head = await import(pathToFileURL(join(root, 'tests/helpers/released-store-workload.ts')).href);
+  const dir = mkdtempSync(join(tmpdir(), 'stores-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let nextId = 0;
+  // Give each writer the same sequence so foreign keys, derived identifiers
+  // and digests are compared intact. withCompiler fixes the clock.
+  const uuid = () => ('00000000-0000-4000-8000-' + String(++nextId).padStart(12, '0')) as ReturnType<typeof crypto.randomUUID>;
+  t.mock.method(crypto, 'randomUUID', uuid);
+  t.mock.method(nodeCrypto, 'randomUUID', uuid);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  async function write(writer: Build, harness: typeof head, label: string) {
+    const folder = join(dir, label);
+    nextId = 0;
+    mkdirSync(folder);
+    const storage = () => new FakeObjectStorage('owner', new DatabaseSync(join(folder, 'owner.db')));
+    const writerDb = storage();
+    const ids = await harness.workload(writerDb, async (stores, plan) => {
+      const sql = sqlStorage(join(folder, 'agent.db'));
+      try {
+        const state = { rows: stores.turnJobs, memory: stores.memory, sql };
+        await answer(state, plan, 0, writer, writer);
+        await answer(state, plan, 1, writer, writer);
+        const binding = writer.coding.codingWorkerBindingForPlan(plan, 'work');
+        const instance = writer.coding.codingWorkerInstanceId(binding);
+        const submission = await writer.staging.codingWorkerSubmissionId(instance, 'task');
+        writer.staging.writeStagedCodingWorkerBinding(sql, JSON.stringify(binding), Date.now());
+        writer.staging.writeStagedCodingWorkerRun(sql, submission, 'run', plan.agentId, Date.now(), writer === main ?
+          undefined : { version: 1, provider: 'openai', selections: turnSelections(plan)! });
+      } finally { sql.db.close(); }
+    }).finally(() => writerDb.database.close());
+    const tables = (file: string) => {
+      const db = main.db.openStateDb(join(folder, file));
+      try { return snapshotAllTables(db); } finally { db.close(); }
+    };
+    const owner = tables('owner.db');
+    const agent = tables('agent.db');
+    const readerDb = storage();
+    const read = await released.readWorkload(folder, readerDb, ids).finally(() => readerDb.database.close());
+    // The web store mints one channel from random bytes. Keep every reference
+    // to that exact channel linked and leave all other strings untouched.
+    assert.match(ids.target.channelId, /^Dweb_[a-z2-7]{16}$/);
+    const result = { ids, read, owner, agent };
+    return JSON.parse(JSON.stringify(result, (_key, value) =>
+      value === ids.target.channelId ? '<web channel>' : value)) as typeof result;
+  }
+  const expected = await write(main, released, 'released');
+  const actual = await write(current, head, 'candidate');
+  assert.deepEqual(actual.ids.afterReplay, ['Edited']);
+  assert.deepEqual(expected.ids.afterReplay, ['Edited', 'Withdrawn']);
+  assert.deepEqual(actual.ids.fees, expected.ids.fees);
+  for (const store of ['owner', 'agent'] as const) {
+    for (const [name, table] of Object.entries(actual[store])) {
+      const old = expected[store][name];
+      console.log('table', name, table.rows.length, old?.rows.length ?? '-', ...['indexes', 'columns', 'rows'].filter(k =>
+        !isDeepStrictEqual(table[k as keyof typeof table], old?.[k as keyof typeof table])));
+    }
+  }
+  const { owner, agent } = actual;
+  const deletions = owner.config_slack_public_context_deletions!;
+  assert.equal(deletions.rows.length, 1);
+  delete owner.config_slack_public_context_deletions;
+
+  // Permit only the specific additive columns and non-unique indexes.
+  // The released readers above must produce identical results without them.
+  type Tables = ReturnType<typeof snapshotAllTables>;
+  function addition(tables: Tables, table: string, column: string, type: string, value: unknown) {
+    const { columns, rows } = tables[table]!;
+    assert.deepEqual(columns[column], [type, 0, null, 0]);
+    delete columns[column];
+    assert.ok(rows.length);
+    for (const row of rows) {
+      assert.deepEqual(row[column], value);
+      delete row[column];
+    }
+  }
+  addition(owner, 'routine_runs', 'engine_run_json', 'TEXT', null);
+  addition(owner, 'turn_jobs', 'early_engine_json', 'TEXT', null);
+  addition(owner, 'slack_agent_bindings', 'mirror_job_id', 'TEXT', 'turn1');
+  addition(agent, 'chickpea_turn_inputs', 'implicit_keys', 'INTEGER', 1);
+  addition(agent, 'chickpea_coding_worker_run', 'tools_json', 'TEXT', JSON.stringify({
+    provider: 'openai', selections: { anthropic: 'implicit', openai: 'implicit', version: 1 }, version: 1,
+  }));
+  for (const [table, indexes] of Object.entries({
+    agent_snapshots: ['agent_snapshots_age_idx'], slack_active_work: ['slack_work_expiry_idx'],
+    slack_agent_bindings: ['slack_bindings_age_idx'], slack_claims: ['slack_claims_age_idx'],
+    slack_threads: ['slack_threads_age_idx'], slack_turn_inputs: ['slack_inputs_age_idx'],
+    turn_jobs: ['turn_jobs_age_idx', 'turn_jobs_event_idx', 'turn_jobs_message_idx', 'turn_jobs_decision_idx'],
+  })) {
+    for (const name of indexes) {
+      assert.match(String(owner[table]!.indexes[name]), /^CREATE INDEX /);
+      delete owner[table]!.indexes[name];
+    }
+  }
+  // listPending decodes this open object. Compare the effective configuration
+  // main built from it with and without the extra route.
+  for (const row of owner.turn_jobs!.rows) {
+    const assignment = JSON.parse(String(row.assignment_json));
+    assert.deepEqual(assignment.modelRoute, routeFor('openai', 'workspace-key'));
+    delete assignment.modelRoute;
+    row.assignment_json = JSON.stringify(assignment);
+  }
+  assert.deepEqual(actual.read, expected.read);
+  assert.deepEqual(owner, expected.owner);
+  assert.deepEqual(agent, expected.agent);
+});

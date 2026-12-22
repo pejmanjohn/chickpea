@@ -72,7 +72,7 @@ export async function withCompiler<T>(run: () => Promise<T>) {
   }
 }
 
-export async function installation(input: Scenario) {
+export async function installation(input: Scenario, workspaceId = 'workspace') {
   const { keys, reply, funding } = input;
   const standalone = reply === 'workers' && funding === 'customer';
   const installationId = 'inst_' + '1'.repeat(32);
@@ -138,7 +138,7 @@ export async function installation(input: Scenario) {
     const modelCredential = await withCloudflareUserAgent(() =>
       resolveModelCredentialAttribution(model, env, settingsStore, undefined, { registerUsage: false }));
     const turn: NormalizedSlackTurn = {
-      workspaceId: 'workspace', channelId: surface === 'web' ? 'Dweb_abcdefghijklmnop' : surface === 'dm' ? 'Ddirect' : 'Cchannel',
+      workspaceId, channelId: surface === 'web' ? 'Dweb_abcdefghijklmnop' : surface === 'dm' ? 'Ddirect' : 'Cchannel',
       eventId: 'event', text: 'Summarize.', userId: 'requester', messageTs: '1793440000.000200', threadTs: '1793440000.000100',
       ...(actorMembershipId ? { actorMembershipId } : {}),
       contextMode: 'thread', source: surface === 'channel' ? 'app_mention' : 'dm_message',

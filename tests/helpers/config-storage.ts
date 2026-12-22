@@ -308,3 +308,22 @@ export function readbackLosses(expected: unknown, actual: unknown, path = '$'): 
   }
   return expected === actual ? [] : [path];
 }
+
+/** Include unregistered and empty tables, and every setting and column. */
+export function snapshotAllTables(db: StateDb) {
+  const catalogue = db.all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name");
+  return Object.fromEntries(catalogue.map(({ name }) => {
+    const table = '"' + String(name).replaceAll('"', '""') + '"';
+    const columns = Object.fromEntries(db.all(`PRAGMA table_info(${table})`).map(column =>
+      [String(column.name), [column.type, column.notnull, column.dflt_value, column.pk]]));
+    const indexes = Object.fromEntries(db.all(`PRAGMA index_list(${table})`).map(index =>
+      [String(index.name), db.get("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", String(index.name))!.sql]));
+    const rows = db.all(`SELECT * FROM ${table}`).map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
+      if (key.endsWith('_json') && typeof value === 'string') {
+        try { return [key, JSON.stringify(canonical(JSON.parse(value)))]; } catch { /* Preserve invalid JSON verbatim. */ }
+      }
+      return [key, value];
+    })));
+    return [String(name), { columns, indexes, rows }] as const;
+  }));
+}
