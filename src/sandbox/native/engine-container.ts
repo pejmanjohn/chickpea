@@ -664,7 +664,13 @@ export class EngineState {
     const ref = engineSandboxId(call.turn.turnJobId, call.installationId);
 
     return timing.measure('boot', 'reserve', async () => {
-      const held = await this.take({ owner, ref, expiresAt: expiresAt + MARGIN_MS }, epoch, expiresAt, prior);
+      const requested = { owner, ref, expiresAt: expiresAt + MARGIN_MS };
+      const held = await this.take(requested, epoch, expiresAt, prior).catch(async error => {
+        // The owner may have committed before the reply timed out. This
+        // epoch has not launched anything and cannot own a different turn.
+        if (store.installationId) await this.returnClaim(requested, epoch);
+        throw error;
+      });
       if (!held.ok) return held;
       const claim = { owner, ref, expiresAt: held.expiresAt };
       const base = { epoch, image, key, claim };

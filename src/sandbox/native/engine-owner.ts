@@ -108,15 +108,20 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
         if (end(entry) > now) continue;
         // Expiry ends authority, but cannot prove physical absence. Keep
         // charging a failed teardown against capacity while retrying it.
-        if (typeof entry === 'number' || !this.env?.ENGINE) held.delete(ref);
+        if (typeof entry === 'number') held.delete(ref);
+        else if (this.#installationId) {
+          // A lost claim reply can leave no engine record to drive teardown.
+          // Allow the full cleanup window, even when the first alarm is late.
+          entry.checkingSince ??= entry.expiresAt;
+          entry.expiresAt = entry.checkingSince + FULL;
+          if (now >= entry.expiresAt) held.delete(ref);
+        } else if (!this.env?.ENGINE) held.delete(ref);
         else {
           const bound = Array.from(state.pools.values(), pool => pool.bindings.get(ref)).find(Boolean);
           // A new epoch can be a cold replacement in S or a local
           // launch from a legacy pending decision. Require both vacant.
           const target = entry.spare ?? (bound?.ticket.id === entry.epoch ? slotName(bound.ticket) : ref);
-          // Hosted engines return their own seats after teardown. Never
-          // dispatch a spare vacancy probe or infer absence from expiry.
-          if (!this.#installationId) expired.push({ ref, epoch: entry.epoch, target,
+          expired.push({ ref, epoch: entry.epoch, target,
             ...(bound && target === ref ? { alternate: slotName(bound.ticket) } : {}) });
           entry.checkingSince ??= now;
           entry.expiresAt = now + retryDelay(entry.checkingSince, now);

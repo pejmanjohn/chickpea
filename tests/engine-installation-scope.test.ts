@@ -11,7 +11,7 @@ import { engineOwnerId, engineSandboxId, occurrenceId, type NativeEngineId } fro
 import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
-import { slotName } from '../src/sandbox/native/engine-pool.ts';
+import { FULL, slotName } from '../src/sandbox/native/engine-pool.ts';
 import { installedEngines } from '../src/config/model-routing.ts';
 import { transportRing, verifySource } from '../src/config/engine-transport-keys.ts';
 import { hostedClaude, hostedSource, transportEnv } from './fixtures/hosted-claude.ts';
@@ -763,4 +763,109 @@ test('hosted teardown keeps the alarm through a lost owner release without any v
   await l.settle();
   assert.equal(storage.value, undefined);
   assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
+});
+
+test('hosted owner drops two orphaned seats at the fixed bound and late releases cannot free new epochs', async t => {
+  const l = hosted(t, 'claude-code');
+  l.env.CHICKPEA_ENGINE_OWNER_CAP = '2';
+  const name = l.payer('a');
+  const owner = l.owner(name);
+  const storage = l.seats.get(name)!;
+  const vacancy = t.mock.method(l.env.ENGINE, 'getByName');
+  const ref = l.ref('a', 'first');
+  const epoch = randomUUID();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const expires = now + 120_000;
+  assert.ok((await owner.claim(ref, expires, 32, epoch)).ok);
+  assert.ok((await owner.claim(l.ref('a', 'second'), expires, 32, randomUUID())).ok);
+  const third = l.ref('a', 'third');
+  const attempt = () => l.owner(name).claim(third, now + 120_000, 32, randomUUID());
+  assert.equal(storage.alarm, expires);
+  now = expires;
+  await storage.fire(() => l.wakeOwner(name).alarm());
+  assert.equal(storage.alarm, expires + FULL);
+  now = expires + FULL - 1;
+  assert.deepEqual(await attempt(), { ok: false, reason: 'capacity' });
+  now++;
+  await storage.fire(() => l.wakeOwner(name).alarm());
+  assert.equal(storage.value, undefined);
+  assert.equal(storage.alarm, null);
+  assert.equal(vacancy.mock.callCount(), 0);
+  assert.ok((await attempt()).ok);
+  const replacement = randomUUID();
+  assert.ok((await l.owner(name).claim(ref, now + 120_000, 32, replacement)).ok);
+  const writes = storage.writes;
+  await l.wakeOwner(name).release(ref, epoch);
+  await l.owner(name).release(third, epoch);
+  assert.equal(storage.writes, writes);
+  assert.equal((storage.value as Map<string, unknown>).size, 2);
+  await l.owner(name).release(ref, replacement);
+  assert.equal((storage.value as Map<string, unknown>).size, 1);
+});
+
+test('an owner recovers when the engine disappears after taking its seat but before committing work', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  const name = l.payer('a');
+  l.owner(name);
+  const seat = l.seats.get(name)!;
+  const interrupted = Promise.withResolvers<void>();
+  const transaction = a.f.storage.transaction.bind(a.f.storage);
+  t.mock.method(a.f.storage, 'transaction', (callback: Parameters<typeof transaction>[0]) => {
+    if (!seat.value) return transaction(callback);
+    interrupted.resolve();
+    return new Promise(() => {});
+  });
+  await Promise.race([interrupted.promise, a.target.engineLink(a.claim).then(() => assert.fail('binding completed'))]);
+  assert.equal(a.f.storage.value, undefined);
+  assert.equal(a.f.storage.alarm, null);
+  assert.equal(a.f.container.calls.started.length, 0);
+  assert.equal((seat.value as Map<string, unknown>).size, 1);
+  const late = seat.alarm! + FULL + 1;
+  t.mock.method(Date, 'now', () => late);
+  await seat.fire(() => l.wakeOwner(name).alarm());
+  assert.equal(seat.value, undefined);
+  assert.equal(seat.alarm, null);
+});
+
+test('a hosted engine releases its attempted epoch when both owner acknowledgements time out', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  const owner = l.owner(l.payer('a'));
+  const seat = l.seats.get(l.payer('a'))!;
+  const claim = owner.claim.bind(owner);
+  const calls = t.mock.method(owner, 'claim', async (...args: Parameters<typeof claim>) => {
+    assert.ok((await claim(...args)).ok);
+    return new Promise(() => {});
+  });
+  const release = t.mock.method(owner, 'release');
+  assert.deepEqual(await a.target.engineLink(a.claim), { ok: false, reason: 'unavailable' });
+  await l.settle();
+  assert.equal(calls.mock.callCount(), 2);
+  assert.equal(release.mock.callCount(), 1);
+  const epoch = calls.mock.calls[0]!.arguments[3];
+  assert.equal(calls.mock.calls[1]!.arguments[3], epoch);
+  assert.deepEqual(release.mock.calls[0]!.arguments, [a.ref, epoch]);
+  assert.equal(seat.value, undefined);
+  assert.equal(seat.alarm, null);
+  assert.equal(a.f.storage.value, undefined);
+  assert.equal(a.f.storage.alarm, null);
+  assert.equal(a.f.container.calls.started.length, 0);
+});
+
+test('a running hosted turn keeps its seat until its own lease ends', async t => {
+  const l = hosted(t, 'claude-code');
+  l.env.CHICKPEA_ENGINE_OWNER_CAP = '1';
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const name = l.payer('a');
+  const seat = l.seats.get(name)!;
+  const now = a.f.grant()!.expiresAt - 1;
+  t.mock.method(Date, 'now', () => now);
+  await seat.fire(() => l.wakeOwner(name).alarm());
+  assert.ok(a.f.container.api.running);
+  assert.deepEqual(await l.owner(name).claim(l.ref('a', 'other'), now + 5000, 32, randomUUID()),
+    { ok: false, reason: 'capacity' });
+  assert.equal((seat.value as Map<string, unknown>).size, 1);
 });
