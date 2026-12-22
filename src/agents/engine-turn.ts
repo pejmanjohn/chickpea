@@ -1,4 +1,5 @@
 import { decodeEngine, specs, encodeEngine } from '../sandbox/native/engine-spec.ts';
+import { currentHostedAttempt } from '../config/model-access.ts';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import {
   engineAuthorityRequest, type ScopedEngineDecision, type EngineAuthorityDecision, type EngineAuthorityRequest,
@@ -119,9 +120,13 @@ export interface OpenEngineTurn {
 
 export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const { plan, turnJobId, instanceId, submissionId } = input;
+  const claude = currentHostedAttempt();
+  if (claude && (claude.turnJobId !== turnJobId || claude.instanceId !== instanceId ||
+      claude.submissionId !== submissionId || plan.harnessRevision !== claude.plan.harnessRevision ||
+      input.early || input.authority || input.host || !claude.live())) throw new EngineLinkRefused('no_grant');
   const authority = input.authority ?? liveEngineAuthority(input.env);
   const host = input.host ?? engineHost(input.env, turnJobId);
-  const route = () => authority.route(plan.agentId, plan.model);
+  const route = () => claude ? claude.live() ? { engine: 'claude-code' as const } : undefined : authority.route(plan.agentId, plan.model);
   const timing = new MainTiming();
   let launches = 0;
   let releasing: Promise<boolean> | undefined;
@@ -133,7 +138,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   });
   const release = () => {
     if (releasing) return releasing;
-    releasing = launches === 0 && plan.actorMembershipId && plan.model.startsWith(spec.provider)
+    releasing = !claude && launches === 0 && plan.actorMembershipId && plan.model.startsWith(spec.provider)
       ? host.release({ unclaimedOnly: true, turn: reference() })
       : host.release();
     return releasing;
@@ -141,12 +146,12 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   let stopped = false;
   const onStop = () => { stopped = true; };
   const harness = new SlackHarnessTurn({
-    env: input.env, turnJobId, settings: engineSettings(plan, engine, input.env),
+    env: input.env, turnJobId, singleLaunch: !!claude, settings: engineSettings(plan, engine, input.env),
     compaction: { model: plan.model, harness: engine, env: input.env },
     history: !input.early && !!input.shadow && typeof input.shadow === 'object' &&
       'reason' in input.shadow && input.shadow.reason === 'thread_history',
     // A legacy or size-limited stage has no prediction. Still count its first start.
-    shadow: input.early ? { renderMs: 0, reason: 'static', ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
+    shadow: claude ? undefined : input.early ? { renderMs: 0, reason: 'static', ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
       ...input.early } : input.shadow ?? null,
     tools: 'mounted',
     exportOnlyRepair: !!plan.codingWorkspace,
@@ -154,7 +159,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     reserved: spec.reserved,
     cleanup: {
       // Keep the erased grant for one authorized file repair until operation exit.
-      terminal: (completed, fileCheck) => fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
+      terminal: (completed, fileCheck) => !!claude || fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
       release,
     },
     async authorize(phase) {
@@ -162,6 +167,12 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       const finish = timing.start('link', `authorize_${phase}`);
       let count = 0;
       try {
+        if (claude) {
+          const decision = await claude.check(phase === 'permit' ? 'permit' : 'check');
+          if (decision === 'stopped') onStop();
+          finish(decision === 'allowed' ? 'ok' : 'refused', 1);
+          return decision === 'allowed';
+        }
         const allowed = await authorizeEngineStep({
           starting: launches === 1 && phase === 'start',
           turnJobId, instanceId, submissionId, authority, authorizeSource: host.authorizeSource, onStop, onStateRead: () => { count++; },
@@ -177,7 +188,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       const current = route();
       // A message folded into the turn could come from another requester.
       const replacement = reason === 'summary' || reason === 'memory' || reason === 'file_check' || (reason === 'tools' && spec.fixedTools);
-      const denied = launches >= MAX_TURN_LAUNCHES || (launches > 0 && !replacement);
+      const denied = !!claude && (!!launches || !!reason) || launches >= MAX_TURN_LAUNCHES || (launches > 0 && !replacement);
       const refusal = denied ? 'relaunch' : engineRouteRefusal(current, plan);
       if (refusal || !current) {
         console.warn({ event: 'chickpea.native_engine.launch_refused', refusal });
@@ -203,7 +214,9 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
           if (!stopped && (args[1].aborted || error instanceof EngineLinkRefused)) {
             const finish = timing.start('link', 'authorize_interruption');
             let count = 0;
-            await engineStepRefusal({ turnJobId, instanceId, submissionId, authority, onStop,
+            if (claude) {
+              if (await claude.check('check').catch(() => undefined) === 'stopped') onStop();
+            } else await engineStepRefusal({ turnJobId, instanceId, submissionId, authority, onStop,
               onStateRead: () => { count++; } });
             finish('refused', count);
           }

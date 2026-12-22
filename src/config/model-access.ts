@@ -149,6 +149,7 @@ interface BoundAccess {
 type ScheduledTurn = import('../routines/engine-turn.ts').ScheduledTurn;
 
 interface ModelAccessCell {
+  readonly claude?: import('../agents/hosted-attempt.ts').HostedAttempt;
   readonly frozenSelection: boolean;
   readonly occurrence?: ScheduledTurn;
   readonly earlyRequest?: { id?: string };
@@ -240,8 +241,12 @@ const RECORD_BUDGET_MS = 2_000;
 const cells = new AsyncLocalStorage<ModelAccessCell>();
 export function engineCatalogAttempt(): { env: PlatformEnv | undefined; model: string | undefined } | undefined {
   const cell = cells.getStore();
-  // Hosted enrollment grants neither catalog visibility nor model access.
-  if (cell?.hosted) return { env: cell.env, model: undefined };
+  if (cell?.hosted) return { env: cell.env, model: currentHostedAttempt()?.live() ? cell.engineModel : undefined };
+}
+
+export function currentHostedAttempt() {
+  const cell = cells.getStore();
+  return cell?.purpose === 'reply' ? cell.claude : undefined;
 }
 
 export const scheduledEngineTurn = () => cells.getStore()?.occurrence;
@@ -375,7 +380,12 @@ export function createModelAccessInterceptor(
   return async (operation, context, next) => {
     if (operation.type === 'model') {
       const cell = cells.getStore();
-      if (!cell || (cell.hosted && cell.bound.size === 0)) {
+      if (cell?.claude && (context.instanceId !== cell.claude.instanceId ||
+          context.submissionId !== cell.claude.submissionId || !await cell.claude.refresh() ||
+          cell.compactionTurns.has(operation.turnId))) {
+        throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
+      }
+      if (!cell || (cell.hosted && cell.bound.size === 0 && !currentHostedAttempt())) {
         throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
       }
       if (!cell.compactionTurns.delete(operation.turnId)) return next();
@@ -383,12 +393,18 @@ export function createModelAccessInterceptor(
     }
     if (operation.type !== 'agent') return next();
     const active = cells.getStore();
+    if (active?.claude && (context.instanceId !== active.claude.instanceId ||
+        context.submissionId !== active.claude.submissionId || context.agentName !== 'chickpea-slack-v2')) {
+      throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
+    }
     if (active && (context.instanceId === undefined || context.instanceId === active.instanceId)) return next();
     const attempt = await options.lookup(context);
     const hosted = deploymentServesManyInstallations(attempt.env);
     // A new, retried or resumed attempt, before anything is decrypted.
     const installationId = hosted ? installationScopeOf(attempt.env)?.installationId : undefined;
-    if (installationId) await requireInstallationAdmitted(installationId);
+    const claude = hosted && 'engineModel' in attempt
+      ? (await import('../agents/hosted-attempt.ts')).takeAttempt(attempt, context) : undefined;
+    if (installationId && !claude) await requireInstallationAdmitted(installationId);
     const runId = attempt.runId ?? context.submissionId ?? context.instanceId ?? 'attempt';
     let grants: readonly ModelAccessGrant[] = [];
     if ('grant' in attempt) {
@@ -402,10 +418,13 @@ export function createModelAccessInterceptor(
       'earlyRequestId' in attempt ? attempt.earlyRequestId : undefined,
       attempt.modelRoute ?? attempt.toolSelections,
     );
+    if (claude && !await claude.refresh()) throw providerNotOffered('claude-code');
     const chatFee = cell.fees?.postChatFee();
     try {
+      if (claude) return await runInCell({ ...cell, claude }, next);
       return await runInCell('occurrence' in attempt ? { ...cell, occurrence: attempt.occurrence } : cell, next);
     } finally {
+      claude?.close();
       await chatFee;
     }
   };
@@ -795,7 +814,9 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
     throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
   }
   const providerId = modelAccessProviderId(registeredId);
-  if (!providerId && cell.hosted) throw providerNotOffered(registeredId);
+  if (!providerId && cell.hosted && !(registeredId === 'claude-code' && currentHostedAttempt()?.live())) {
+    throw providerNotOffered(registeredId);
+  }
   const bound = providerId ? cell.bound.get(providerId) : undefined;
   if (providerId && !bound) {
     throw new ModelAccessError(
@@ -895,7 +916,10 @@ function sendRequest<TModel extends Model<Api>>(
     let source: AssistantMessageEventStream;
     try {
       await cell.fees?.beforeRequest();
-      if (installationId) await requireInstallationAdmitted(installationId);
+      if (cell.claude) {
+        await cell.claude.admitted();
+        if (!await cell.claude.refresh()) throw providerNotOffered('claude-code');
+      } else if (installationId) await requireInstallationAdmitted(installationId);
       const ready = platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model;
       source = start(ready);
     } catch (error) {

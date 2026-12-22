@@ -18,10 +18,12 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
     async engineLink(input) {
       const deny = { ok: false, reason: 'no_grant' } as const;
       if (input.installationId !== undefined && input.installationId !== installationId ||
-          installationId && input.deploymentId !== undefined) return deny;
+          installationId && input.deploymentId !== undefined && input.deploymentId !== installationId) return deny;
       const cleanup = input.op === 'release' || input.op === 'exchange' &&
         (input.request.command.kind === 'stop' || input.request.command.kind === 'erase');
-      if (!cleanup && (installationId || !enginesConfigured(env))) return deny;
+      if (!cleanup && (installationId ? input.installationId !== installationId || input.deploymentId !== installationId ||
+          (input.op !== 'claim' && input.op !== 'exchange') || input.request.job.hostId !== id ||
+          !(await import('./engine-host.ts')).consumeHostedLink(input) : !enginesConfigured(env))) return deny;
       const source = 'source' in input ? input.source : undefined;
       if (input.op === 'prepare') {
         const { tagStateStub } = await import('../../config/state-rpc.ts');
@@ -43,6 +45,7 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
       if (!result.ok) return result;
       if (result.installationId !== installationId || source && (result.sourceVersion !== 1 ||
           result.bindingDigest !== source.bindingDigest)) return { ok: false, reason: 'unavailable' };
+      if (installationId) return result;
       const refusal = result.report?.refusal;
       const renewal = result.listRenewal ?? (refusal?.kind === 'renew' ? refusal.id : undefined);
       const digest = renewal ?? (refusal?.kind === 'rejected' ? refusal.id : undefined);

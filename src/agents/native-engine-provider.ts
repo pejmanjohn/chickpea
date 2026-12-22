@@ -9,7 +9,7 @@ import type { FlueExecutionInterceptor } from '@flue/runtime';
 import { noteStoppedPrompt } from '../observability/prompt.ts';
 import { standaloneEnginesConfigured, InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
-import { engineCatalogAttempt, currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
+import { currentHostedAttempt, engineCatalogAttempt, currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { registerPiProvider } from '../config/pi-provider-registry.ts';
@@ -233,8 +233,10 @@ export interface EngineInterceptorDependencies {
 export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDependencies> = {}): FlueExecutionInterceptor {
   const { env = agentObjectEnv, configured = standaloneEnginesConfigured, staged = readStagedSlackTurnInput, open = openEngineTurn } = given;
   return async (operation, context, next) => {
-    const platformEnv = env();
-    if (!configured(platformEnv)) return next();
+    const observedEnv = env();
+    const claude = currentHostedAttempt();
+    const platformEnv = claude?.env ?? (configured(observedEnv) ? observedEnv : undefined);
+    if (!platformEnv) return next();
     // An operation nested in the turn's own shares its engine.
     if (operation.type !== 'agent' || turns.getStore()) return next();
     if (context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME) {
@@ -254,7 +256,12 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
     const plan = input?.runtimePlan;
     const route = plan?.runtimeModelRoute;
     if (!plan?.runtimeModel || route?.source !== 'native_engine') return next();
-    await requireEngineAdmission(platformEnv);
+    if (claude) {
+      if (instanceId !== claude.instanceId || submissionId !== claude.submissionId || turnJobId !== claude.turnJobId ||
+          input?.early || plan.harnessRevision !== claude.plan.harnessRevision || !await claude.refresh()) {
+        throw new Error('Slack turn access ended.');
+      }
+    } else await requireEngineAdmission(platformEnv);
     // The render resolves the model at once, so its provider exists before the render does.
     registerNativeEngineModel(route.engine, plan.runtimeModel.slice(route.engine.length + 1));
     const turn = open({

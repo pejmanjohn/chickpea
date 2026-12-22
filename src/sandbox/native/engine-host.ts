@@ -2,7 +2,9 @@ import { sourceGeneration, validSource, type ClaimSource } from './engine-source
 import { requireInstallationScope } from '../../config/installation-scope.ts';
 import type { EarlyReference } from '../../agents/turn-input.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
-import { randomUUID } from 'node:crypto';
+import { currentHostedAttempt } from '../../config/model-access.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
 import { is } from 'valibot';
 
 import { connectEngine } from './engine-connection.ts';
@@ -115,6 +117,24 @@ export function occurrenceHost(
   };
 }
 
+// Only the host that consumed a permit may send this exact call. No
+// authorization survives serialization or a second trip through connectEngine.
+const activeCalls = new WeakSet<EngineLinkCall>();
+const openedAttempts = new WeakSet<object>();
+export function consumeHostedLink(call: EngineLinkCall) { return activeCalls.delete(call); }
+
+function firstSubmission(installationId: string, turn: EngineTurnRef) {
+  const hash = createHash('sha256').update(JSON.stringify(['hosted-slack-first-v1', installationId,
+    turn.turnJobId, turn.instanceId, turn.flueSubmissionId])).digest('hex');
+  return [hash.slice(0, 8), hash.slice(8, 12), '5' + hash.slice(13, 16), '8' + hash.slice(17, 20), hash.slice(20, 32)].join('-');
+}
+
+export function stopHostedTurn(env: Record<string, unknown>, turn: EngineTurnRef, dispatched: number) {
+  const installation = requireInstallationScope(env)?.installationId;
+  if (!installation || isOccurrenceRef(turn.turnJobId)) throw new EngineLinkRefused('no_grant');
+  return createHost(env, turn.turnJobId, {}).stop({ ...turn, installation }, dispatched + ENGINE_TURN_MAX_MS);
+}
+
 function createHost(
   env: Record<string, unknown> | undefined,
   turnJobId: string,
@@ -123,6 +143,10 @@ function createHost(
 ): EngineHost & { readonly spent: number; stop(turn: EngineTurnRef, expiresAt: number): Promise<boolean> } {
   const installationId = requireInstallationScope(env)?.installationId;
   const id = engineSandboxId(turnJobId, installationId);
+  const attempt = installationId && currentHostedAttempt() || undefined;
+  if (attempt && (attempt.installationId !== installationId || attempt.turnJobId !== turnJobId)) {
+    throw new EngineLinkRefused('no_grant');
+  }
   let deploymentId: string | undefined;
   const connect = () => connectEngine(env, id, owner?.turn);
   let connections = 0;
@@ -187,9 +211,13 @@ function createHost(
     const finish = timing?.start('link', phase, start);
     try {
       // Speculation gets one attempt, including on a dropped connection.
-      const target = fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
+      const active = attempt && (call.op === 'claim' || call.op === 'exchange' &&
+        call.request.command.kind !== 'erase' && call.request.command.kind !== 'stop');
+      if (active && !await attempt.refresh()) return { ok: false, reason: 'no_grant' };
+      const target = attempt || fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
       const paid = call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit';
       if (paid && (call.op === 'claim' || call.op === 'exchange')) {
+        if (attempt) source = attempt.takeSource();
         if (!source || engineSpec(call.request.job.harness)?.provider !== source.provider + '/') return { ok: false, reason: 'no_grant' };
         call.source = source;
         if (call.op === 'claim') {
@@ -203,12 +231,20 @@ function createHost(
           call.expectedRevision = revision;
         }
       }
-      if (installationId) call.installationId = installationId;
-      else if (deploymentId) call.deploymentId = deploymentId;
+      if (installationId) {
+        call.installationId = installationId;
+        if (attempt || call.op === 'release' && call.stop && call.turn.installation === installationId) {
+          call.deploymentId = installationId;
+        }
+        if (active) activeCalls.add(call);
+      } else if (deploymentId) call.deploymentId = deploymentId;
+      if (attempt) source = undefined;
       const result = await target.engineLink(call);
+      if (active && !await attempt.refresh()) return { ok: false, reason: 'no_grant' };
       if (result.ok && result.installationId !== installationId) return { ok: false, reason: 'unavailable' };
       if (paid && result.ok && 'source' in call && call.source) {
-        if (result.sourceVersion !== 1 || result.bindingDigest !== call.source.bindingDigest) return { ok: false, reason: 'unavailable' };
+        if (result.sourceVersion !== 1 || result.bindingDigest !== call.source.bindingDigest ||
+            attempt && result.sourceRevision !== undefined && result.sourceRevision !== call.source.revision) return { ok: false, reason: 'unavailable' };
         revision = result.sourceRevision ?? call.source.revision;
       }
       if (call.op === 'claim' && !call.replaces && result.ok && result.found) {
@@ -256,9 +292,9 @@ function createHost(
   return {
     authorizeSource,
     get spent() { return spent; },
-    stop: (turn, expiresAt) => release(undefined, { turn, first: jobFor(turn, expiresAt, firstJobId) }),
+    stop: (turn, expiresAt) => release(undefined, { turn, first: jobFor(turn, expiresAt, installationId ? firstSubmission(installationId, turn) : firstJobId) }),
     async prepare(turn, readyBy = Date.now() + 15_000) {
-      if (releasing || owner || turn.turnJobId !== turnJobId) return { ok: false, reason: 'no_grant' };
+      if (attempt || releasing || owner || turn.turnJobId !== turnJobId) return { ok: false, reason: 'no_grant' };
       prediction ??= { turn, first: jobFor(turn) };
       return link({ op: 'prepare', engine: decodeEngine(turn), turn, readyBy });
     },
@@ -266,7 +302,17 @@ function createHost(
       turn = { ...turn };
       timing ??= trace;
       if (releasing || turn.turnJobId !== turnJobId) throw new EngineLinkRefused('no_grant');
-      const job = jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);
+      if (attempt) {
+        if (early || firstJobId || openedAttempts.has(attempt) || !attempt.live() ||
+            turn.instanceId !== attempt.instanceId || turn.flueSubmissionId !== attempt.submissionId ||
+            turn.agentId !== attempt.plan.agentId || decodeEngine(turn) !== 'claude-code' ||
+            'anthropic/' + turn.apiModel !== attempt.plan.model) throw new EngineLinkRefused('no_grant');
+        openedAttempts.add(attempt);
+        turn.installation = attempt.installationId;
+      }
+      const job = attempt ? jobFor(turn, attempt.dispatch + ENGINE_TURN_MAX_MS,
+        firstSubmission(attempt.installationId, turn)) : jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);
+      if (attempt) Object.freeze(job);
       if (early) {
         if (owner) throw new EngineLinkRefused('no_grant');
         job.submissionId = early.executionId as typeof job.submissionId;
@@ -303,10 +349,15 @@ function createHost(
         get maxImageBytes() { return maxImageBytes; },
         job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[decodeEngine(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
+          if (attempt) throw new EngineLinkRefused('no_grant');
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
         async exchange(request, terminal = false) {
           const { command } = request;
+          if (attempt && (!isDeepStrictEqual(request.job, job) || 'followUp' in command || 'images' in command ||
+              command.kind === 'start' && ('images' in command.turn || 'previousAnswer' in command.turn))) {
+            throw new EngineLinkRefused('no_grant');
+          }
           if ('followUp' in command && (!followUp || command.kind !== 'permit' || command.seq === 1 ||
               request.job.submissionId !== job.submissionId || !is(engineLinkRequest, request))) throw new EngineLinkRefused('no_grant');
           if ('images' in command && (command.kind !== 'result' || !maxImageBytes ||
@@ -356,8 +407,8 @@ function createHost(
             throw new EngineLinkRefused(result.reason);
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
-          followUp = !firstJobId && result.followUp === true;
-          if (command.kind === 'start' && result.media === true) {
+          followUp = !attempt && !firstJobId && result.followUp === true;
+          if (!attempt && command.kind === 'start' && result.media === true) {
             pageBoot = result.pageBoot;
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);

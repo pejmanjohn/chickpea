@@ -166,6 +166,9 @@ export async function lookupAttemptModelAccess(
     }
     assertRuntimePlanInstallation(plan, instanceId);
     assertInstallationOwnership(plan.installation, env);
+    if (env && deploymentServesManyInstallations(env) && submissionId) {
+      return (await import('./hosted-attempt.ts')).hostedAccess(env, plan, instanceId, submissionId);
+    }
     const access = (await import('./engine-route.ts')).engineAccess(env, plan, submissionId ?? instanceId);
     return earlyRequestId ? { ...access, earlyRequestId } : access;
   }
@@ -289,7 +292,9 @@ async function slackTurnPlan(
   );
   if (staged?.instanceId !== instanceId) return;
   const plan = staged.runtimePlan;
-  const live = observed?.target === target && observed.live ? await observed.live : target;
+  const pending = observed?.target === target && observed.live;
+  const live = !pending ? target : plan.runtimeModelRoute?.source === 'native_engine' && deploymentServesManyInstallations(env)
+    ? await (await import('./hosted-attempt.ts')).boundedOwnerWait(() => pending) : await pending;
   if (!live || live.turnJobId !== target.turnJobId) return;
   return { plan, earlyRequestId: staged.early?.executionId };
 }
