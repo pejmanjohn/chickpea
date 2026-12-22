@@ -144,7 +144,7 @@ function runtimePlanWorkspaceTaskOptions(input: RuntimePlanWorkspaceTaskToolInpu
     prepareWorker: async (instanceId, binding, taskKey) => {
       const runId = currentModelAccessRunId();
       if (!runId) throw new Error('No run is in scope to delegate a coding task from.');
-      await prepareCodingWorker(instanceId, binding, { taskKey, runId, toolSelections: turnSelections(input.plan) });
+      await prepareCodingWorker(instanceId, binding, { taskKey, runId, plan: input.plan });
     },
     client: cloudflareCodingWorkerClient(),
     responseState: () => responseState(currentWorkspaceRegistry()),
@@ -186,7 +186,7 @@ function threadCodingTaskRecords(conversationKey: () => string): CodingTaskRecor
 export async function prepareCodingWorker(
   instanceId: string,
   binding: CodingWorkerBinding,
-  delegation: { taskKey: string; runId: string; toolSelections?: RuntimePlanV2['toolSelections'] },
+  delegation: { taskKey: string; runId: string; plan?: RuntimePlanV2 },
   dependencies: {
     env?: () => Promise<Record<string, unknown>>;
     record?: typeof recordWorkspaceObject;
@@ -200,6 +200,7 @@ export async function prepareCodingWorker(
     await (dependencies.record ?? recordWorkspaceObject)(env, { kind: 'coding_worker', name: instanceId });
     await (dependencies.stage ?? stageCodingWorkerBinding)(env, bindingName, instanceId, binding);
   }
+  const selections = delegation.plan && turnSelections(delegation.plan);
   await (dependencies.stageRun ?? stageCodingWorkerRun)(
     env,
     bindingName,
@@ -207,8 +208,8 @@ export async function prepareCodingWorker(
     await codingWorkerSubmissionId(instanceId, delegation.taskKey),
     {
       runId: delegation.runId, agentId: binding.agentId,
-      ...(delegation.toolSelections ? {
-        tools: { version: 1, provider: providerPrefix(binding.codingModel.model), selections: delegation.toolSelections },
+      ...(selections ? {
+        tools: { version: 1, provider: providerPrefix(binding.codingModel.model), selections },
       } : {}),
     },
   );

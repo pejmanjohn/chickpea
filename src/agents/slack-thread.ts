@@ -292,7 +292,7 @@ import {
   type ThreadImageRecord,
 } from '../slack/thread-images.ts';
 import { resolveAgentModelRoleFromStore } from '../config/model-policy.ts';
-import { resolveImageProvider } from '../images/provider.ts';
+import { resolveImageProvider, type ImageProviderOptions } from '../images/provider.ts';
 import type { SlackFileTransport } from '../slack/file-transport.ts';
 import type { WebFileTransport } from '../slack/web-file-transport.ts';
 import { SLACK_CANVAS_TOOL_NAMES } from '../slack/canvases/tools.ts';
@@ -2602,19 +2602,8 @@ export interface RuntimePlanArtifactToolOptions {
   schedule?: SlackSchedulePrincipal | undefined;
 }
 
-/**
- * Resolve the image role again inside the tool call, so a per-Agent override
- * saved after the plan was compiled still decides which model runs.
- * Any unresolved role, missing credential, or unsupported provider is one
- * `misconfigured` outcome: the tool never reports a model it did not call.
- */
-async function resolveRuntimePlanImageClient(
-  plan: RuntimePlanV2,
-  turn?: TurnEnvelopeContext,
-): Promise<ImageClientResolution> {
-  const env = await resolveAgentPlatformEnv();
-  const settings = getSettingsStore(env);
-  const options = {
+export function runtimePlanImageOptions(plan: RuntimePlanV2, turn?: TurnEnvelopeContext): ImageProviderOptions {
+  return {
     toolSelections: turnSelections(plan),
     pictureSubject() {
       const attempt = currentImageAttempt();
@@ -2628,6 +2617,21 @@ async function resolveRuntimePlanImageClient(
         ...(staged.early && { early: staged.early }) };
     },
   };
+}
+
+/**
+ * Resolve the image role again inside the tool call, so a per-Agent override
+ * saved after the plan was compiled still decides which model runs.
+ * Any unresolved role, missing credential, or unsupported provider is one
+ * `misconfigured` outcome: the tool never reports a model it did not call.
+ */
+async function resolveRuntimePlanImageClient(
+  plan: RuntimePlanV2,
+  turn?: TurnEnvelopeContext,
+): Promise<ImageClientResolution> {
+  const env = await resolveAgentPlatformEnv();
+  const settings = getSettingsStore(env);
+  const options = runtimePlanImageOptions(plan, turn);
   // The role as of this turn's dispatch. If its model no longer resolves
   // (the frozen role went stale mid-turn), re-resolve the role live once.
   const envelope = await turn?.envelope();

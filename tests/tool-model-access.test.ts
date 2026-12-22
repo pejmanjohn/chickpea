@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
 import { normalizeContext } from '@earendil-works/pi-ai';
 
+import { runtimePlanImageOptions } from '../src/agents/slack-thread.ts';
 import { turnSelections, hasImplicitKeys } from '../src/agents/turn-selections.ts';
 import { createSlackTurnInput, serializeSlackTurnInput, slackTurnSubmissionId, useAgentObjectStorageForTests, writeStagedTurnInput } from '../src/agents/turn-input.ts';
 import { nativeEngineInterceptor } from '../src/agents/native-engine-gate.ts';
@@ -197,7 +198,7 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
 
   async function image(plan: RuntimePlanV2) {
     const options = {
-      toolSelections: turnSelections(plan),
+      ...runtimePlanImageOptions(plan),
       fetchImpl: async () => {
         sent.push('image');
         return Response.json({ data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUg==' }] });
@@ -220,7 +221,7 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
     const binding = codingWorkerBindingForPlan(plan, 'work');
     const instanceId = codingWorkerInstanceId(binding);
     const submissionId = await codingWorkerSubmissionId(instanceId, taskKey);
-    const delegation = { taskKey, runId: 'run_' + taskKey, toolSelections: turnSelections(plan) };
+    const delegation = { taskKey, runId: 'run_' + taskKey, plan };
     await prepareCodingWorker(instanceId, binding, delegation, {
       env: async () => ({ [agentObjectBindingName(agentName)]: namespace }), record: async () => {},
     });
@@ -658,3 +659,30 @@ for (const funding of ['customer', 'platform'] as const) {
     }), { sharedStore: true });
   });
 }
+
+test('the envelope only checks a live picture subscription without a frozen key', async t => {
+  await withRunPlanLane(lane => withEnv({
+    ANTHROPIC_API_KEY: 'fixture', OPENAI_API_KEY: undefined,
+  }, async () => {
+    const { freeze, env } = await tools(t, lane, 'standalone', ['anthropic']);
+    const plan = await freeze('anthropic');
+    Object.assign(env, { ENGINE: { get: () => assert.fail(), idFromName: String } });
+    const { config, settings } = lane.stores;
+    let reads = 0;
+    const envelope = (plan: RuntimePlanV2) => withCloudflareUserAgent(() => buildTurnEnvelope({
+      plan, settings, env,
+      config: {
+        getAgent: id => config.getAgent(id),
+        getAgentModelRole: async () => undefined,
+        getWorkspaceModelRole: async (workspaceId, role) => ({
+          workspaceId, role, modelId: imageId, revision: 1, createdAt: 1, updatedAt: 1,
+        }),
+        getModelConnection: vendor => { reads++; return config.getModelConnection(vendor, env); },
+      },
+    }));
+    assert.equal((await envelope(plan))?.imageModelId, null);
+    assert.equal(reads, 0);
+    assert.equal((await envelope(structuredClone(plan)))?.imageModelId, null);
+    assert.equal(reads, 1);
+  }), { sharedStore: true });
+});
