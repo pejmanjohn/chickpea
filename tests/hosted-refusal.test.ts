@@ -6,7 +6,7 @@ import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { configureInstallationAdmission, configureWorkspaceSubscriptionEnrollment,
   resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
-import { createModelAccessInterceptor, currentHostedAttempt, modelAccessRequest, observeModelAccess } from '../src/config/model-access.ts';
+import { createModelAccessInterceptor, currentHostedAttempt, modelAccessRequest, observeModelAccess, withModelRequestPurpose } from '../src/config/model-access.ts';
 import type { HostedReason, HostedSite } from '../src/config/hosted-refusal.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
@@ -88,7 +88,8 @@ async function fixture(t: TestContext) {
   const lookup = () => hostedAccess(env, plan, context.instanceId, context.submissionId);
   const access = createModelAccessInterceptor({ lookup, installationGrants: never });
   const run = (next: () => Promise<void>) => work(agent, context, () => access(agent, context, next));
-  return { work, run, access, lookup, storage, source, owner, plan, checked, target, env, input, expect, rows };
+  const prompt = (next: () => Promise<void>) => run(() => access(agent, session, next));
+  return { work, run, prompt, access, lookup, storage, source, owner, plan, checked, target, env, input, expect, rows };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -129,9 +130,9 @@ const routes: Partial<Record<HostedReason, (f: Fixture, t: TestContext) => void>
 };
 
 for (const [reason, change] of Object.entries(routes)) scenario('model refresh refuses ' + reason, async (f, t) => {
-  await f.run(async () => {
+  await f.prompt(async () => {
     change(f, t);
-    await assert.rejects(f.access(model, context, never), denied);
+    await assert.rejects(f.access(model, session, never), denied);
   });
   f.expect('model', reason as HostedReason, reason === 'unbound' ? opaqueTurnRef(turnJobId) : reference);
 });
@@ -187,6 +188,62 @@ for (const [field, reason] of [
   });
 }
 
+for (const order of ['inside', 'after', 'beside']) scenario('no second root prompt ' + order + ' the first', async f => {
+  await f.run(async () => {
+    const again = () => assert.rejects(f.access({ ...agent, operationId: 'second' },
+      { ...session, operationId: 'second' }, never), denied);
+    if (order === 'inside') await f.access(agent, session, again);
+    else if (order === 'after') {
+      await f.access(agent, session, async () => {});
+      await again();
+    } else {
+      const release = Promise.withResolvers<void>();
+      const first = f.access(agent, session, () => release.promise);
+      try { await again(); } finally { release.resolve(); await first; }
+    }
+  });
+  f.expect('agent', 'submission');
+});
+scenario('a skill cannot bind the root prompt', async f => {
+  await f.run(() => assert.rejects(f.access({ ...agent, operationKind: 'skill' }, session, never), denied));
+  f.expect('agent', 'submission');
+});
+scenario('a fresh attempt can bind its own prompt', async f => {
+  for (let n = 0; n < 2; n++) await f.prompt(() => f.access(model, { ...session, ...context }, async () => {}));
+  assert.deepEqual(f.rows, []);
+});
+scenario('the outer submission cannot call a model without binding its prompt', async f => {
+  await f.run(() => assert.rejects(f.access(model, context, never), denied));
+  f.expect('model', 'no_prompt');
+});
+for (const [reason, fields] of [
+  ['session', { session: 'task:default:child', taskId: 'child' }],
+  ['task', { taskId: 'child' }],
+  ['harness', { harness: 'default:action:hook' }],
+  ['operation', { operationId: 'other' }],
+  ['conversation', { conversationId: 'other' }],
+  ['agent', { agentName: 'other' }],
+] as const) scenario('a submission id cannot override the model ' + reason, async f => {
+  await f.prompt(() => assert.rejects(f.access(model, { ...session, ...context, ...fields }, never), denied));
+  f.expect('model', reason);
+});
+scenario('a direct provider request cannot compact a hosted session', async f => {
+  await f.prompt(() => assert.rejects(withModelRequestPurpose('compaction', async () =>
+    modelAccessRequest('claude-code', { provider: 'claude-code', id: 'claude-opus-5-5' } as never, {})),
+    { code: 'provider_not_offered' }));
+  f.expect('provider', 'compaction');
+});
+scenario('a lost funding decision logs once across repeated probes and a refused model call', async f => {
+  await f.prompt(async () => {
+    configurePlatformFunding(undefined);
+    const attempt = currentHostedAttempt()!;
+    assert.equal(attempt.live(), false);
+    assert.equal(attempt.live(), false);
+    await assert.rejects(f.access(model, session, never), denied);
+  });
+  f.expect('live', 'unfunded');
+});
+
 scenario('a session model without its prompt is refused', async f => {
   await f.run(() => assert.rejects(f.access(model, session, never), denied));
   f.expect('model', 'no_prompt');
@@ -201,9 +258,9 @@ scenario('no attempt', async f => {
   f.expect('model', 'no_attempt');
 });
 scenario('compaction', async f => {
-  await f.run(async () => {
+  await f.prompt(async () => {
     observeModelAccess({ type: 'turn_request', purpose: 'compaction', turnId: model.turnId } as never);
-    await assert.rejects(f.access(model, context, never), denied);
+    await assert.rejects(f.access(model, session, never), denied);
   });
   f.expect('model', 'compaction');
 });
@@ -336,4 +393,92 @@ for (const recovered of [false, true]) scenario('only a terminal host refusal lo
 scenario('logging failures cannot replace the customer error', async (f, t) => {
   t.mock.method(console, 'warn', () => { throw new Error('sink unavailable'); });
   await f.run(() => assert.rejects(f.access(model, session, never), denied));
+});
+
+const noGrant = { name: 'EngineLinkRefused', reason: 'no_grant' };
+for (const reason of ['instance', 'submission', 'active_turn', 'early', 'harness_revision'] as const) {
+  scenario('provider names the engine open mismatch ' + reason, async f => {
+    const { createNativeEngineInterceptor } = await import('../src/agents/native-engine-provider.ts');
+    await f.run(async () => {
+      const other = { ...context };
+      const input = structuredClone(f.input);
+      if (reason === 'instance') other.instanceId = 'other';
+      if (reason === 'submission') other.submissionId = 'other';
+      if (reason === 'active_turn') f.target.turnJobId = 'other';
+      if (reason === 'early') input.early = {} as never;
+      if (reason === 'harness_revision') input.runtimePlan.harnessRevision = 'other';
+      const provider = createNativeEngineInterceptor({ staged: () => input, open: () => assert.fail() });
+      await assert.rejects(provider(agent, other, never), ended);
+    });
+    f.expect(reason === 'active_turn' ? 'live' : 'engine', reason);
+  });
+}
+
+for (const [reason, change] of [
+  ['active_turn', { turnJobId: 'other' }], ['instance', { instanceId: 'other' }],
+  ['submission', { submissionId: 'other' }], ['early', { early: {} as never }],
+  ['alternate_authority', { authority: {} as never }], ['alternate_host', { host: {} as never }],
+] as const) scenario('open turn refuses ' + reason, async f => {
+  const { openEngineTurn } = await import('../src/agents/engine-turn.ts');
+  await f.run(async () => {
+    assert.throws(() => openEngineTurn({ env: f.env, plan: f.plan, ...context, turnJobId, ...change }), noGrant);
+  });
+  f.expect('turn', reason);
+});
+
+for (const reason of ['installation', 'active_turn'] as const) scenario('engine host refuses ' + reason, async f => {
+  const { engineHost } = await import('../src/sandbox/native/engine-host.ts');
+  await f.run(async () => {
+    assert.throws(() => engineHost(reason === 'installation' ? transportEnv('different') : f.env,
+      reason === 'active_turn' ? 'different' : turnJobId), noGrant);
+  });
+  f.expect('host', reason);
+});
+
+const turn = { turnJobId, instanceId: context.instanceId, flueSubmissionId: context.submissionId,
+  agentId: 'reader', engine: 'claude-code' as const, apiModel: 'claude-opus-5-5' };
+for (const [reason, change] of [
+  ['instance', { instanceId: 'other' }], ['submission', { flueSubmissionId: 'other' }],
+  ['agent', { agentId: 'other' }], ['harness', { engine: 'codex' }], ['model_mismatch', { apiModel: 'other' }],
+] as const) scenario('host launch refuses ' + reason, async f => {
+  const { engineHost } = await import('../src/sandbox/native/engine-host.ts');
+  await f.run(async () => {
+    const host = engineHost(f.env, turnJobId);
+    assert.throws(() => host.open({ ...turn, ...change }), noGrant);
+  });
+  f.expect('host', reason);
+});
+
+scenario('another engine host cannot reopen an attempted launch', async f => {
+  const { engineHost } = await import('../src/sandbox/native/engine-host.ts');
+  await f.run(async () => {
+    engineHost(f.env, turnJobId).open(turn);
+    assert.throws(() => engineHost(f.env, turnJobId).open(turn), noGrant);
+  });
+  f.expect('host', 'relaunch');
+});
+
+scenario('a permit without a claim revision never reaches the companion', async f => {
+  const { engineHost } = await import('../src/sandbox/native/engine-host.ts');
+  await f.run(async () => {
+    const host = engineHost(f.env, turnJobId, { sandbox: { engineLink: never } });
+    const link = host.open(turn);
+    f.owner.decision = () => ({ kind: 'workspace', source: f.source });
+    assert.equal(await currentHostedAttempt()!.check('permit'), 'allowed');
+    await assert.rejects(link.exchange({ job: link.job, command: { kind: 'permit', seq: 1 } }), noGrant);
+  });
+  f.expect('host', 'revision_missing');
+});
+
+for (const reason of ['instance', 'submission', 'stage_missing'] as const) scenario('Slack lookup names missing ' + reason, async f => {
+  const { lookupAttemptModelAccess } = await import('../src/agents/model-access-lookup.ts');
+  await f.work(agent, context, async () => {
+    const other = { ...context };
+    if (reason === 'instance') other.instanceId = '';
+    if (reason === 'submission') other.submissionId = '';
+    await assert.rejects(lookupAttemptModelAccess(other, async () => f.env), {
+      code: 'scope_missing', message: 'No persisted run binds model access for this attempt.',
+    });
+  });
+  f.expect('lookup', reason);
 });

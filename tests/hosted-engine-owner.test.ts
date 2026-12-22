@@ -509,7 +509,7 @@ test('the hosted submission owns Flue’s nested session prompt and model operat
   }, admit: async () => assert.fail(), charge: async () => assert.fail() });
   const f = await staged(t, installation);
   assert.ok(f.env.CHICKPEA_ENGINE_TRANSPORT_KEY);
-  const runner = linkedRunner(t, { ...f, session: true });
+  const runner = linkedRunner(t, f);
   const warnings = t.mock.method(console, 'warn', () => {});
   assert.equal(await runner.run(), 'Order 43: shipped');
   assert.ok(!warnings.mock.calls.some(call => call.arguments[0]?.event === 'chickpea.native_engine.hosted_refusal'));
@@ -1344,7 +1344,7 @@ test('a hosted subscription follow-up is never folded into a key or subscription
   }
 }));
 
-async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & { failure?: () => Promise<Response>; session?: boolean }, tool = async () => {}, prior = '', limits?: string) {
+async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & { failure?: () => Promise<Response> }, tool = async () => {}, prior = '', limits?: string) {
   const r = linkedRunner(t, f, limits);
   const { turn, assignment } = f.job;
   const posts: string[] = [];
@@ -1394,7 +1394,7 @@ test('a hosted refusal matches its link log and leaves the Slack failure and Own
     const before = await status();
     const warnings = t.mock.method(console, 'warn', () => {});
     const logs = t.mock.method(console, 'log', () => {});
-    const { r, posts } = await slackReply(t, { ...f, session: true }, async () => {
+    const { r, posts } = await slackReply(t, f, async () => {
       state.customer = false;
       state.now += 30_000;
     });

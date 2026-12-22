@@ -11,8 +11,7 @@ import { createSlackTurnInput, serializeSlackTurnInput, useAgentObjectStorageFor
 import type { EngineAuthorityRequest } from '../../src/config/engine-authority.ts';
 import { engineAuthorityReply, rejectEngineCredential } from '../../src/config/engine-source.ts';
 import { requireInstallationScope } from '../../src/config/installation-scope.ts';
-import { configureModelRequestRecorder, createModelAccessInterceptor, modelAccessRequest, resetModelAccessForTests,
-  withModelRequestPurpose } from '../../src/config/model-access.ts';
+import { configureModelRequestRecorder, createModelAccessInterceptor, resetModelAccessForTests } from '../../src/config/model-access.ts';
 import { registeredPiProvider } from '../../src/config/pi-provider-registry.ts';
 import { runFeeInterceptor } from '../../src/config/run-fee-interceptor.ts';
 import type { PlatformEnv } from '../../src/config/state-backend.ts';
@@ -42,7 +41,7 @@ const id = (name: string) => ({ name, toString: () => createHash('sha256').updat
 const operation = { type: 'agent', operationKind: 'prompt', operationId: 'op' } as const;
 
 export function linkedRunner(t: TestContext, f: {
-  session?: boolean; failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
+  failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
 }, limits?: string) {
   const { instanceId, submissionId, turnJobId } = f.request;
   const installationId = requireInstallationScope(f.env)!.installationId;
@@ -158,7 +157,6 @@ export function linkedRunner(t: TestContext, f: {
   const user = '<slack_message type="slack.message" turnJobId="' + turnJobId +
     '" slackUserId="U12345678" messageTs="1800000000.000001">\nOrder?\n' + envelope + '\n</slack_message>';
   async function run(tool = async () => {}, prior = '') {
-    const { session } = f;
     useAgentObjectStorageForTests(() => ({ env, storage: { sql } }));
     let result = '';
     // Flue wraps the submission, then the session prompt. Only the outer operation
@@ -166,16 +164,12 @@ export function linkedRunner(t: TestContext, f: {
     const inner = { instanceId, agentName: context.agentName, conversationId: 'conversation',
       harness: 'default', session: 'default', operationId: operation.operationId };
     const chain = (op: Parameters<typeof work>[0], ctx: Parameters<typeof work>[1], next: () => Promise<void>) =>
-      work(op, ctx, () => access(op, ctx, () => nativeEngineInterceptor(op, ctx, next)));
+      work(op, ctx, () => access(op, ctx, () => nativeEngineInterceptor(op, ctx, () => runFeeInterceptor(op, ctx, next))));
     const execute = async () => {
       const provider = registeredPiProvider('claude-code')!;
       const models = provider.getModels();
       assert.deepEqual(models.map(m => m.id), [f.plan.model.split('/')[1]]);
       const model = models[0]!;
-      if (!session) {
-        await assert.rejects(withModelRequestPurpose('compaction', async () => modelAccessRequest('claude-code', model, {})));
-        assert.throws(() => modelAccessRequest('claude-code', { ...model, id: 'foreign' }, {}));
-      }
       const messages: Message[] = [
         { role: 'system', content: limits ?? 'Answer.', timestamp: 0, toolsAdded: [
           { name: 'read_slack_channel', description: 'Read', parameters: inputSchema },
@@ -190,8 +184,7 @@ export function linkedRunner(t: TestContext, f: {
         let reply: Awaited<ReturnType<typeof stream>> | undefined;
         const send = async () => { reply = await stream(); };
         const step = { type: 'model', turnId: 'step' } as const;
-        if (session) await chain(step, { ...inner, turnId: step.turnId }, send);
-        else await access(step, context, send);
+        await chain(step, { ...inner, turnId: step.turnId }, send);
         return reply!;
       };
       const first = await request();
@@ -199,7 +192,7 @@ export function linkedRunner(t: TestContext, f: {
         result = first.content.map(part => part.type === 'text' ? part.text : '').join('') || first.stopReason;
         return;
       }
-      await runFeeInterceptor({ type: 'tool', toolName: 'read_slack_channel' } as never, context, tool);
+      await chain({ type: 'tool', toolName: 'read_slack_channel', toolCallId: 'toolu_1' }, { ...inner, turnId: 'step' }, tool);
       messages.push(first, { role: 'toolResult', toolName: 'read_slack_channel', toolCallId: 'toolu_1', isError: false,
         timestamp: 0, content: [{ type: 'text', text: 'shipped' }] });
       const last = await request().catch(error => {
@@ -209,8 +202,7 @@ export function linkedRunner(t: TestContext, f: {
       if (!last) { result = 'error'; return; }
       result = last.content.map(part => part.type === 'text' ? part.text : '').join('') || last.stopReason;
     };
-    await chain({ ...operation, operationId: submissionId }, context,
-      session ? () => chain(operation, inner, execute) : execute);
+    await chain({ ...operation, operationId: submissionId }, context, () => chain(operation, inner, execute));
     await settle();
     return result;
   }
