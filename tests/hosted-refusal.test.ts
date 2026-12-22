@@ -482,3 +482,22 @@ for (const reason of ['instance', 'submission', 'stage_missing'] as const) scena
   });
   f.expect('lookup', reason);
 });
+
+scenario('a new reason and a fresh attempt each get their own warning', async f => {
+  for (let n = 0; n < 2; n++) await f.prompt(async () => {
+    for (const harness of ['hook', 'other']) {
+      await assert.rejects(f.access(model, { ...session, harness }, never), denied);
+    }
+    await assert.rejects(f.access(model, { ...session, taskId: 'child' }, never), denied);
+  });
+  assert.deepEqual(f.rows, ['harness', 'task', 'harness', 'task'].map(reason =>
+    [{ event, site: 'model', reason, turnRef: reference }]));
+});
+
+scenario('an engine stage read failure keeps its error and logs a fixed reason', async f => {
+  const { createNativeEngineInterceptor } = await import('../src/agents/native-engine-provider.ts');
+  const failure = new Error('unlogged details');
+  const provider = createNativeEngineInterceptor({ staged: () => { throw failure; } });
+  await f.run(() => assert.rejects(provider(agent, context, never), error => error === failure));
+  f.expect('engine', 'stage_read');
+});
