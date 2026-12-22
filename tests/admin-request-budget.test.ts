@@ -357,7 +357,7 @@ test('a hosted Admin GET reads the session once, in one statement, and the login
   // Every store call each route makes, routing's and its handler's included: the
   // same as standalone Admin's, since routing's principal read is the only one.
   for (const [path, status, storeCalls] of [
-    ['/admin/api/providers', 200, 9],
+    ['/admin/api/providers', 200, 8],
     ['/admin/api/slack-connection', 200, 6],
     ['/admin/api/environment/status', 404, 4],
   ] as const) {
