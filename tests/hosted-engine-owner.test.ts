@@ -497,6 +497,25 @@ test('the exact staged Agent pays for two scoped model steps with one launch and
   assert.equal((await runner.spend()).status, 520);
 }));
 
+test('the hosted submission owns Flue’s nested session prompt and model operations', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const installation = 'trial';
+  const until = Date.now() + 60_000;
+  configureWorkspaceSubscriptionEnrollment(async (id, provider) =>
+    id === installation && provider === 'anthropic' && until - Date.now() > 30_000);
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async id => {
+    if (id !== installation) throw new Error('Funding unverified');
+    return 'customer';
+  }, admit: async () => assert.fail(), charge: async () => assert.fail() });
+  const f = await staged(t, installation);
+  assert.ok(f.env.CHICKPEA_ENGINE_TRANSPORT_KEY);
+  const runner = linkedRunner(t, f);
+  assert.equal(await runner.run(undefined, '', true), 'Order 43: shipped');
+  assert.deepEqual(runner.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
+  assert.deepEqual(runner.sends, [true, true]);
+  assert.equal(runner.seats.rows, 0);
+}));
+
 function linkedPorts(t: TestContext) {
   const state = ports(t);
   configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => {

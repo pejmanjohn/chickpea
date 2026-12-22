@@ -141,6 +141,7 @@ export function linkedRunner(t: TestContext, f: {
   };
   if (!f.fromSlack) stage();
   const work = createWorkModelInvocationInterceptor({
+    markInvocation: async () => {},
     resolveTarget: async () => ({ turnJobId, instanceId, submissionId, ...observation }),
   });
   const access = createModelAccessInterceptor({
@@ -155,10 +156,16 @@ export function linkedRunner(t: TestContext, f: {
   const envelope = serializeCurrentRequestEnvelope('Order?', false, 'U12345678', '1800000000.000001', { schemaVersion: 2 });
   const user = '<slack_message type="slack.message" turnJobId="' + turnJobId +
     '" slackUserId="U12345678" messageTs="1800000000.000001">\nOrder?\n' + envelope + '\n</slack_message>';
-  async function run(tool = async () => {}, prior = '') {
+  async function run(tool = async () => {}, prior = '', session = false) {
     useAgentObjectStorageForTests(() => ({ env, storage: { sql } }));
     let result = '';
-    await work(operation, context, () => access(operation, context, () => nativeEngineInterceptor(operation, context, async () => {
+    // Flue wraps the submission, then the session prompt. Only the outer operation
+    // carries submissionId (runtime/docs/reference/events.md, execution context).
+    const inner = { instanceId, agentName: context.agentName, conversationId: 'conversation',
+      harness: 'default', session: 'default', operationId: operation.operationId };
+    const chain = (op: Parameters<typeof work>[0], ctx: Parameters<typeof work>[1], next: () => Promise<void>) =>
+      work(op, ctx, () => access(op, ctx, () => nativeEngineInterceptor(op, ctx, next)));
+    const execute = async () => {
       const provider = registeredPiProvider('claude-code')!;
       const models = provider.getModels();
       assert.deepEqual(models.map(m => m.id), [f.plan.model.split('/')[1]]);
@@ -177,7 +184,10 @@ export function linkedRunner(t: TestContext, f: {
       const request = async () => {
         const stream = () => provider.streamSimple(model, normalizeContext({ messages }), {}).result();
         let reply: Awaited<ReturnType<typeof stream>> | undefined;
-        await access({ type: 'model', turnId: 'step' }, context, async () => { reply = await stream(); });
+        const send = async () => { reply = await stream(); };
+        const step = { type: 'model', turnId: 'step' } as const;
+        if (session) await chain(step, { ...inner, turnId: step.turnId }, send);
+        else await access(step, context, send);
         return reply!;
       };
       const first = await request();
@@ -194,7 +204,9 @@ export function linkedRunner(t: TestContext, f: {
       });
       if (!last) { result = 'error'; return; }
       result = last.content.map(part => part.type === 'text' ? part.text : '').join('') || last.stopReason;
-    })));
+    };
+    await chain({ ...operation, operationId: submissionId }, context,
+      session ? () => chain(operation, inner, execute) : execute);
     await settle();
     return result;
   }
