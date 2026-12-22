@@ -17,7 +17,7 @@ import { checkSlackBlocks } from './block-kit-limits.ts';
 import type { SlackUiMessage } from './interaction-payload.ts';
 import { CARD_STATUS_BLOCK, CARD_STATUS_LINES, renderCardSet } from './render-display.ts';
 import { renderInteractiveSurface } from './render-interactive.ts';
-import { uiBlockId, type UiSurfaceRecord } from './surface.ts';
+import { uiBlockId, uiBlockSurfaceId, type UiSurfaceRecord } from './surface.ts';
 
 type Block = Record<string, unknown>;
 
@@ -123,13 +123,19 @@ export async function readCardSetMessage(
 }
 
 interface MessageRedraw {
+  state: Pick<SlackStateStore, 'executeUiSurface'>;
   surface: UiSurfaceRecord;
   clicked?: SlackUiMessage;
   read: () => Promise<SlackUiMessage | CardSetRedrawSkip>;
   update: (messageTs: string, rendered: CardSetRedraw) => Promise<void>;
 }
 
-/** Next steps share a post with other components. Only the click or a fresh read supplies the surrounding blocks. */
+/**
+ * Next steps share a post with other components. Only the click or a fresh
+ * read supplies the surrounding blocks. A card set in the same post redraws
+ * from its own copy of the post, so each one is handed the post as edited:
+ * its old copy would put these buttons back as they were.
+ */
 export async function redrawPostSteps(input: MessageRedraw): Promise<boolean> {
   const { surface } = input;
   const skip = (reason: string) => {
@@ -150,10 +156,28 @@ export async function redrawPostSteps(input: MessageRedraw): Promise<boolean> {
     blocks.splice(at, 0, ...drawn);
     if (blocks.length > MAX_MESSAGE_BLOCKS) return skip('block_limit');
     await input.update(message.ts, { blocks });
+    await keepCardSetCopies(input.state, surface, { ts: message.ts, blocks });
     return true;
   } catch (error) {
     console.warn('[chickpea] post steps redraw failed', { error: slackPlatformErrorCode(error) ?? 'unknown' });
     return false;
+  }
+}
+
+/** The store keeps `message` only as the copy of a card set it carries, so every other surface named in it is offered it. */
+async function keepCardSetCopies(
+  state: MessageRedraw['state'],
+  edited: UiSurfaceRecord,
+  message: SlackUiMessage,
+): Promise<void> {
+  const others = new Set(message.blocks.map((block) => uiBlockSurfaceId(block.block_id)));
+  for (const id of others) {
+    if (!id || id === edited.id) continue;
+    try {
+      await state.executeUiSurface?.({ kind: 'bind_surface_message', id, messageTs: message.ts, message, channelId: edited.channelId });
+    } catch {
+      console.warn('[chickpea] card set answer copy not kept');
+    }
   }
 }
 
@@ -165,9 +189,7 @@ export async function redrawPostSteps(input: MessageRedraw): Promise<boolean> {
  * edits nothing logs one line saying why, with no message content, and
  * never throws, so it cannot undo the click or the outcome that asked for it.
  */
-export async function redrawCardSet(input: MessageRedraw & {
-  state: Pick<SlackStateStore, 'executeUiSurface'>;
-}): Promise<boolean> {
+export async function redrawCardSet(input: MessageRedraw): Promise<boolean> {
   const { surface } = input;
   const keep = async (message: SlackUiMessage) => {
     try {

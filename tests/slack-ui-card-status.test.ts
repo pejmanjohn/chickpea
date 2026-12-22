@@ -471,6 +471,39 @@ test('a direct click keeps the clicked message, so a later update_card reads not
   assert.match(statusLines(sent[1]!.blocks, set.id)[0]!, /^:white_check_mark: \*Campaign A\*: Done \(\*Approve\* by <@U2>\)/);
 }));
 
+test("a pressed next step in a post stays pressed when a card outcome redraws the post from the set's copy", async () => withOutcomeTool(async ({ state, set, ref, tool }) => {
+  const steps = cardSet({
+    id: uiSurfaceId('job1', 'interactive'), createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + WEEK,
+    spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: 'Ignore' }] } },
+  });
+  await state.executeUiSurface!({ kind: 'put_surface', record: steps });
+  const stepsBlock = (message: SlackUiMessage) => message.blocks.find((block) => block.block_id === uiBlockId('ui', steps.id, 1));
+  const post = answerMessage(set);
+  post.blocks.splice(-1, 0, { type: 'actions', block_id: uiBlockId('ui', steps.id, 1), elements: [] });
+  const sent: SlackUiMessage[] = [];
+  const update = async (ts: string, rendered: { blocks: Block[] }) => { sent.push({ ts, ...rendered }); };
+  const read = async () => assert.fail('a direct click carries its message, and the set has a copy');
+
+  // A card click leaves the set a copy of the post, with the next step still open in it.
+  const claimed = await state.executeUiSurface!({
+    kind: 'claim_surface', id: set.id, namespace: 'ui', resolution: { byUserId: 'U2', at: Date.now(), choice: 1 },
+  });
+  await redrawCardSet({ state, surface: (claimed as { surface: UiSurfaceRecord }).surface, clicked: post, read, update });
+  assert.equal(stepsBlock((await storedSurface(state, set.id)).answerMessage!)?.type, 'actions');
+
+  await state.executeUiSurface!({ kind: 'resolve_surface', id: steps.id, resolution: { byUserId: 'U2', at: Date.now(), choice: 0 } });
+  assert.equal(await redrawPostSteps({ state, surface: await storedSurface(state, steps.id), clicked: sent[0]!, read, update }), true);
+  const pressed = stepsBlock(sent[1]!);
+  assert.equal(pressed?.type, 'context');
+  assert.deepEqual((await storedSurface(state, set.id)).answerMessage, sent[1], 'the set now holds the post as edited');
+  assert.equal((await storedSurface(state, steps.id)).answerMessage, undefined, 'next steps keep no copy');
+
+  const result = await tool(SCOPE, (next) => redrawCardSet({ state, surface: next, read, update }))
+    .run({ data: { cards: ref, card: 'Campaign B', tone: 'done', text: 'Done' } });
+  assert.match(result.output, /^Outcome shown/);
+  assert.deepEqual(stepsBlock(sent[2]!), pressed);
+}));
+
 test('the copy is bound to the set\'s own message, carries over a click, and is never stored over its cap', () => {
   const store = new UiSurfaceStoreLogic(openStateDb(':memory:'), () => NOW);
   const set = store.put(cardSet());
@@ -647,7 +680,7 @@ test('a post redraw skips missing steps, bad blocks and overflow, and logs no co
   let updates = 0;
   const redraw = async (read: Parameters<typeof redrawPostSteps>[0]['read'], record = surface) =>
     redrawPostSteps({
-      surface: record, read,
+      state: {}, surface: record, read,
       update: async () => {
         updates++;
         throw Object.assign(new Error('Private'), { data: { error: 'cant_update_message' } });
