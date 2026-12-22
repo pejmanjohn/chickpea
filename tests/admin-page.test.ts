@@ -439,16 +439,16 @@ type ModelProviderFixture = {
 };
 const FLARE_IMAGE_MODEL = 'openai/gpt-image-2.5-flare';
 const SUNBURST_IMAGE_MODEL = 'openai/gpt-image-2.5-sunburst';
-const CHATGPT_IMAGE_MODEL = 'openai/chatgpt-image';
+const CHATGPT_IMAGE_MODEL = 'openai/gpt-image-2';
 
 function imageCatalogFixture(includeApiKey: boolean, includeSubscription: boolean): Record<string, unknown> {
   const models: Array<Record<string, unknown>> = [];
   if (includeSubscription) {
     models.push({
       id: CHATGPT_IMAGE_MODEL,
-      name: 'ChatGPT Image',
+      name: 'GPT Image 2',
       providerId: 'openai',
-      acceptsImageInput: false,
+      acceptsImageInput: true,
       authMethod: 'subscription',
       maxOutputs: 1,
       supportsOutputControls: false,
@@ -3111,12 +3111,6 @@ function runAdminPageHarness(
         if (entry) {
           entry.status = 'missing';
           entry.modelCount = null;
-          if (
-            id === 'openai' &&
-            (entry.subscription?.state === 'connected' || entry.subscription?.state === 'account_change_confirmation_required')
-          ) {
-            entry.activeAuthMethod = 'subscription';
-          }
         }
         return Promise.resolve(
           jsonResponse({ ok: true, provider: { id, status: 'missing', modelCount: null }, pinnedProfileCount: 0 }),
@@ -3137,14 +3131,9 @@ function runAdminPageHarness(
           ),
         );
       }
-      const wasMissing = entry?.status !== 'stored' && entry?.status !== 'env';
       if (entry) {
         entry.status = 'stored';
         entry.modelCount = 2;
-        if (
-          id === 'openai' && wasMissing &&
-          !(entry.activeAuthMethod === 'subscription' && entry.subscription?.state === 'connected')
-        ) entry.activeAuthMethod = 'api_key';
       }
       return Promise.resolve(
         jsonResponse({ ok: true, provider: { id, status: 'stored', modelCount: 2 }, models: [{ id: 'm1' }, { id: 'm2' }] }),
@@ -16585,20 +16574,10 @@ test('a failed readiness request adds no warning of its own', async () => {
   }
 });
 
-test('standalone keeps every Agent model warning it shows today', async () => {
-  const subscription = (state: 'connected' | 'disconnected'): ModelProviderFixture => ({
-    id: 'openai',
-    configured: state === 'connected',
-    source: 'ChatGPT subscription',
-    suggestions: ['openai/gpt-5.4'],
-    authMethods: {
-      activeMethod: 'subscription',
-      apiKeyConfigured: false,
-      subscription: state === 'connected'
-        ? { state, updatedAt: 1_800_000_005_000, accountFingerprint: 'oas_safe_fixture', connectedAt: 1_800_000_005_000 }
-        : { state, updatedAt: 1_800_000_005_000 },
-    },
-  });
+test('standalone keeps the key warnings and uses workspace subscription suggestions', async () => {
+  const subscription: ModelProviderFixture = {
+    id: 'openai', source: 'workspace_subscription', configured: true, suggestions: ['openai/gpt-5.4'],
+  };
   const cases: Array<{ model: string; modelProviders: ModelProviderFixture[]; warning: string }> = [
     { model: OFFERED_MODEL, modelProviders: [ANTHROPIC_WITHOUT_KEY], warning: NO_KEY_WARNING },
     { model: OFFERED_MODEL, modelProviders: [{ ...ANTHROPIC_WITHOUT_KEY, configured: true }], warning: '' },
@@ -16609,15 +16588,10 @@ test('standalone keeps every Agent model warning it shows today', async () => {
     },
     {
       model: 'openai/gpt-4o',
-      modelProviders: [subscription('connected')],
-      warning: '<p class="field-error">This OpenAI model is not available through the selected ChatGPT subscription.</p>',
+      modelProviders: [subscription],
+      warning: '<p class="field-error">Choose a model available through the connected subscription.</p>',
     },
-    {
-      model: 'openai/gpt-5.4',
-      modelProviders: [subscription('disconnected')],
-      warning: '<p class="field-error">The selected ChatGPT subscription is not connected — OpenAI calls will fail until it is connected in Settings.</p>',
-    },
-    { model: 'openai/gpt-5.4', modelProviders: [subscription('connected')], warning: '' },
+    { model: 'openai/gpt-5.4', modelProviders: [subscription], warning: '' },
   ];
   for (const { model, modelProviders, warning } of cases) {
     const harness = await agentModelTab({ model, hosted: false, modelProviders });

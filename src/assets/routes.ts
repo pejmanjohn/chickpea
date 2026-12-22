@@ -7,7 +7,6 @@ export function createPublicAssetRoutes(): Hono {
   const app = new Hono();
   for (const path of PUBLIC_ASSET_PATHS) {
     app.get(`/${path}`, async (c) => {
-      if (path === 'chickpea-chatgpt-connect.mjs') c.header('Content-Disposition', 'attachment; filename="chickpea-chatgpt-connect.mjs"');
       c.header('Content-Type', publicAssetContentType(path));
       c.header('Cache-Control', 'public, max-age=3600');
       c.header('X-Content-Type-Options', 'nosniff');

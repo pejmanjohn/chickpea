@@ -3,12 +3,9 @@ import { test, type TestContext } from 'node:test';
 
 import { resolveEffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { configureModelRequestRecorder, resetModelAccessForTests } from '../src/config/model-access.ts';
-import { saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
-import { commitOpenAiSubscriptionCredentials } from '../src/openai-subscription/credentials.ts';
-import { clearOpenAiSubscriptionTransport } from '../src/openai-subscription/transport.ts';
 import {
   classifySlackInteraction,
   parseSlackInteractionIntent,
@@ -207,17 +204,7 @@ async function classifier(t: TestContext, legacy = false) {
     (await import('../src/runtime-bootstrap.ts')).bootstrapRuntimeProviders();
     configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
   } else {
-    await saveOpenAiAuthMethod(settings, 'subscription');
-    await commitOpenAiSubscriptionCredentials({
-      accessToken: 'classifier-access',
-      refreshToken: 'classifier-refresh',
-      idToken: undefined,
-      expiresAt: Date.now() + 3_600_000,
-      accountId: 'classifier-account',
-    }, {
-      settings,
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    });
+    await settings.setSetting('provider.openai.authMethod', 'subscription');
   }
   let requestBody: Record<string, unknown> | undefined;
   const originalFetch = globalThis.fetch;
@@ -267,7 +254,6 @@ async function classifier(t: TestContext, legacy = false) {
     });
   };
   t.after(() => {
-    clearOpenAiSubscriptionTransport();
     globalThis.fetch = originalFetch;
     settings.close();
   });

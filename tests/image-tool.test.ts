@@ -307,7 +307,7 @@ test('a generation-only image capability limits each call before provider work',
 
 test('provider-chosen dimensions attach and report actual facts without promising requested controls', async () => {
   const fake = fauxImagesClient(FLARE, { ok: true, images: [IMAGE_BYTES],
-    appliedModel: 'openai/chatgpt-image', appliedSize: '1254x1254', appliedFormat: 'png' });
+    appliedModel: 'openai/gpt-image-2', appliedSize: '1254x1254', appliedFormat: 'png' });
   const state = harness({ acceptsImageInput: false, client: fake.client });
   state.options.maxOutputsPerCall = 1;
   state.options.supportsOutputControls = false;
@@ -318,7 +318,7 @@ test('provider-chosen dimensions attach and report actual facts without promisin
   assert.equal(result.attached, true);
   if (!result.attached) return;
   assert.equal(result.appliedSize, '1254x1254');
-  assert.equal(result.appliedModel, 'openai/chatgpt-image');
+  assert.equal(result.appliedModel, 'openai/gpt-image-2');
   assert.equal(fake.calls[0]?.request.size, 'auto');
   assert.equal(fake.calls[0]?.request.quality, 'auto');
   assert.equal(result.files[0]?.transparent, false);

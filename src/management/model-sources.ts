@@ -9,7 +9,6 @@ import {
 } from '../config/model-choices.ts';
 import { resolveModelEfforts } from '../config/model-effort-capability.ts';
 import { resolveModelReadiness } from '../config/model-readiness.ts';
-import { resolveOpenAiAuthMethod } from '../config/openai-auth.ts';
 import { engineBound, engineEnrolled, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
 import { modelSelection } from '../config/workspace-connection-record.ts';
 import { subscriptionFunding } from '../config/platform-funding.ts';
@@ -61,12 +60,11 @@ export function createManagementModelSources(input: {
       const candidates = uniqueStrings(providers
         .filter(({ id, configured }) => (configured || claude && id === 'anthropic') && id !== 'cloudflare-workers-ai')
         .flatMap(({ suggestions }) => suggestions));
-      const [unavailable, openAiAuthMethod] = await Promise.all([
-        resolveModelReadiness(picker),
-        resolveOpenAiAuthMethod(settings),
-      ]);
+      const unavailable = await resolveModelReadiness(picker);
+      const openAiAuthMethod = providers.find(p => p.id === 'openai')?.source === 'workspace_subscription'
+        ? 'subscription' : 'api_key';
       const ready = await Promise.all(candidates.map(async (id) => !(await unavailable(id))));
-      // The catalog is loaded above and the auth method read once, not once per model.
+      // Use the same selection as the catalog, without another read per model.
       const effortLookup = { settings, env, catalogLoaded: true, openAiAuthMethod } as const;
       const chat = await Promise.all(candidates.filter((_, index) => ready[index]).map(async (id) => ({
         id,
@@ -75,7 +73,8 @@ export function createManagementModelSources(input: {
       const access = new Map<ManagementModelProviderId, ManagementModelAccess>();
       for (const provider of providers) {
         const id = managementProviderId(provider.id);
-        if (id && provider.configured && !(id === 'anthropic' && (claude || selection === null))) access.set(id, providerAccess(id, provider));
+        if (id === 'anthropic' && (claude || selection === null || provider.source === 'workspace_subscription')) continue;
+        if (id && provider.configured) access.set(id, providerAccess(id, provider));
       }
       // A deployment serving many offers its installations no Workers AI.
       const offered: ManagementModelProviderId[] = deploymentServesManyInstallations(env)
@@ -119,5 +118,5 @@ function providerAccess(
 ): ManagementModelAccess {
   if (provider.source === PLATFORM_MODELS_SOURCE) return 'platform';
   if (id === 'workers-ai') return 'workers_ai';
-  return provider.authMethods?.activeMethod === 'subscription' ? 'chatgpt_plan' : 'api_key';
+  return provider.source === 'workspace_subscription' ? 'chatgpt_plan' : 'api_key';
 }

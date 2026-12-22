@@ -19,19 +19,10 @@ import { PUBLIC_ASSET_PATHS } from '../src/assets/public-assets.ts';
 
 const ORIGIN = 'https://chickpea.example.test';
 
-test('ChatGPT setup guide targets this installation and delegates local setup without secrets', async () => {
-  const response = await createConnectRoutes().request(`${ORIGIN}/connect-chatgpt.md`);
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get('content-type') ?? '', /text\/markdown/);
-  assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
-  const guide = await response.text();
-  assert.ok(guide.includes(`${ORIGIN}/chickpea-chatgpt-connect.mjs`));
-  assert.ok(guide.includes(`${ORIGIN}/admin/settings/providers`));
-  assert.match(guide, /same computer as the user's browser/);
-  assert.match(guide, /Do not ask the user to download a helper/);
-  assert.match(guide, /same origin without redirects/);
-  assert.match(guide, /Image generation requires/);
-  for (const marker of SECRET_MARKERS) assert.ok(!guide.includes(marker));
+test('the retired ChatGPT guide and helper are no longer served', async () => {
+  const { createPublicAssetRoutes } = await import('../src/assets/routes.ts');
+  assert.equal((await createConnectRoutes().request(ORIGIN + '/connect-chatgpt.md')).status, 404);
+  assert.equal((await createPublicAssetRoutes().request(ORIGIN + '/chickpea-chatgpt-connect.mjs')).status, 404);
 });
 
 // The connect surface is public and unauthenticated, so nothing it renders may

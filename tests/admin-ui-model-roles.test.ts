@@ -13,7 +13,7 @@ const FLARE_2_6 = 'openai/gpt-image-2.6-flare';
 const SUNBURST_2_6 = 'openai/gpt-image-2.6-sunburst';
 const FLARE = 'openai/gpt-image-2.5-flare';
 const SUNBURST = 'openai/gpt-image-2.5-sunburst';
-const CHATGPT_IMAGE = 'openai/chatgpt-image';
+const CHATGPT_IMAGE = 'openai/gpt-image-2';
 const CHAT_MODEL = 'local-stub/release';
 const OPUS = 'anthropic/claude-opus-5-5';
 const SONNET = 'anthropic/claude-sonnet-5';
@@ -117,9 +117,9 @@ function imageCatalog(configured: boolean): ImageCatalogFixture {
       apiKeyImageModel(SUNBURST, 'GPT Image 2.5 Sunburst', true),
       {
         id: CHATGPT_IMAGE,
-        name: 'ChatGPT Image',
+        name: 'GPT Image 2',
         providerId: 'openai',
-        acceptsImageInput: false,
+        acceptsImageInput: true,
         lowerCost: false,
         authMethod: 'subscription',
         maxOutputs: 1,
@@ -707,6 +707,18 @@ test('an image model whose provider credential is gone shows repair required', a
   assert.match(html, new RegExp(SUNBURST.replace('/', '\\/')));
 });
 
+test('a retired image pin stays visible until an editor chooses a replacement', async () => {
+  const imageModel = 'openai/chatgpt-image';
+  const harness = runHarness({
+    initialPath: '/admin/agents/agent_release?tab=model',
+    agents: [{ ...releaseAgent, imageModel, imageModelPolicy: { source: 'pinned', effectiveModel: imageModel } }],
+  });
+  await flushAsync();
+  assert.match(harness.app.innerHTML, /value="openai\/chatgpt-image"/);
+  assert.match(harness.app.innerHTML, /This image model is no longer available. Choose another image model./);
+  assert.deepEqual(harness.agentPatchBodies, []);
+});
+
 test('the Agent image picker lists image models only', async () => {
   const harness = runHarness({ initialPath: '/admin/agents/agent_release?tab=model' });
   await flushAsync();
@@ -726,7 +738,7 @@ test('the Agent image picker lists image models only', async () => {
   assert.match(picker, /<div class="combo-group">OpenAI<\/div>/);
   const option = (name: string, rest: string) =>
     `<span class="combo-name">${name}</span><span class="combo-id"> · ${rest}</span></button>`;
-  assert.ok(picker.includes(option('ChatGPT Image', 'openai/chatgpt-image · ChatGPT subscription · generation only · one per call')));
+  assert.ok(picker.includes(option('GPT Image 2', 'openai/gpt-image-2 · ChatGPT subscription · generation and edits · one per call')));
   assert.ok(picker.includes(option('GPT Image 2.5 Flare', 'openai/gpt-image-2.5-flare · lower cost')));
   assert.ok(picker.includes(option('GPT Image 2.5 Sunburst', 'openai/gpt-image-2.5-sunburst · lower cost')));
   assert.ok(picker.includes(option('GPT Image 2.6 Flare', 'openai/gpt-image-2.6-flare')));
@@ -734,7 +746,7 @@ test('the Agent image picker lists image models only', async () => {
   assert.doesNotMatch(picker, new RegExp(`data-action="pick-image-model" data-model="${CHAT_MODEL.replace('/', '\\/')}"`));
 });
 
-test('Settings explains the bounded ChatGPT Image capability beside the image picker', async () => {
+test('Settings explains the bounded GPT Image 2 capability beside the image picker', async () => {
   const harness = runHarness({
     initialPath: '/admin/settings/providers',
     imageRole: { workspaceId: 'T_DESIGN', role: 'image', modelId: CHATGPT_IMAGE, revision: 1 },
@@ -742,9 +754,9 @@ test('Settings explains the bounded ChatGPT Image capability beside the image pi
   await flushAsync();
 
   const html = harness.app.innerHTML;
-  assert.match(html, /ChatGPT Image · openai\/chatgpt-image · ChatGPT subscription · generation only/);
+  assert.match(html, /GPT Image 2 · openai\/gpt-image-2 · ChatGPT subscription · generation and edits/);
   assert.match(html, /uses the connected ChatGPT subscription and generates one image per call/);
-  assert.match(html, /It is generation only, and exact output settings are unavailable/);
+  assert.match(html, /It can edit images. Exact output settings are unavailable/);
 });
 
 test('the system Agent has no image model override field', async () => {

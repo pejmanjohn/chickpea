@@ -323,7 +323,7 @@ for (const mode of ['google', 'anthropic', 'credit', 'subscription']) {
       const reads = () => getModelConnection.mock.calls.filter(call => call.arguments[0] === 'anthropic').length;
       const before = await picker.availability();
       assert.ok(before.catalog.chat.some(choice => choice.id.startsWith('google/')));
-      assert.equal(claudeModels(before).length, mode === 'google' ? 0 : 7);
+      assert.equal(claudeModels(before).length, mode === 'google' ? 0 : enrolled ? 5 : 7);
       assert.equal(before.providers.find(p => p.id === 'anthropic')?.access,
         mode === 'credit' ? 'platform' : mode === 'anthropic' ? 'api_key' : undefined);
       assert.equal(reads(), 1);
@@ -471,7 +471,7 @@ test('a management run marks a warm hosted subscription unavailable and builds n
 });
 
 test('Admin only offers hosted subscription models after selection, enrollment and customer funding', async t => {
-  const { subscriptionModels } = await import('../src/admin/workspace-connection.ts');
+  const { subscriptionModels } = await import('../src/config/model-choices.ts');
   const { env, getModelConnection } = await warmSelection(t, 'workspace');
   const read = t.mock.fn(async () => true);
   configure(read);

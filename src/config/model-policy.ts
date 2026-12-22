@@ -18,7 +18,7 @@ import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import { findImageModel, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
-import { imageModelProfileReady, pictureCompanion, usablePictureSubscription } from '../images/provider.ts';
+import { pictureCompanion, usablePictureSubscription } from '../images/provider.ts';
 import type {
   RuntimePlanCodingModelV1,
   RuntimePlanImageCapabilityV3,
@@ -279,6 +279,10 @@ export async function resolveAgentModelForRole(
         }
       : undefined;
   if (!resolved) return { unset: true, reason: 'role_unset' };
+  // A retired image pin must never become a request on the provider's key.
+  if (input.role === 'image' && resolved.modelId === 'openai/chatgpt-image') {
+    return { unset: true, reason: 'credential_missing' };
+  }
   const providerId = providerPrefix(resolved.modelId);
   const workspace = input.role === 'image' && resolved.modelId === WORKSPACE_PICTURE_ID;
   const unavailable = workspace ? 'credential_missing' : await roleProviderUnavailable(input, resolved.modelId);
@@ -302,11 +306,6 @@ async function roleProviderUnavailable(
   const imageProfile = input.role === 'image' ? findImageModel(modelId) : undefined;
   if (imageProfile?.authMethod === 'api_key' && input.frozenImageKey === null && pictureCompanion(input.env)) {
     return 'credential_missing';
-  }
-  if (imageProfile?.authMethod === 'subscription') {
-    // The provider-wide seam cannot make a Node-only subscription lane appear
-    // on Cloudflare or bypass its own connection status.
-    return (await imageModelProfileReady(imageProfile, input.env, input.settings)) ? undefined : 'credential_missing';
   }
   const providerId = providerPrefix(modelId);
   if (input.hasProviderCredential) {

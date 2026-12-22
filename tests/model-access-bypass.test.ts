@@ -18,12 +18,6 @@ const READS_MODEL_KEY = new RegExp(Object.values(KEY_SOURCES).join('|'));
 const NAMES_PROVIDER_HOST =
   /\b(?:api\.openai\.com|api\.anthropic\.com|openrouter\.ai\/api|chatgpt\.com\/backend-api|api\.cloudflare\.com\/client\/v4)\b/;
 
-const SUBSCRIPTION_LANE =
-  'ChatGPT subscription lane, image generation included: the member\'s ChatGPT sign-in pays, not a model key, ' +
-  'so it is never funded by credits; it is unavailable on Cloudflare, where hosted installations run.';
-const CHATGPT_PLAN_LANE =
-  'ChatGPT plan lane: signs in with ChatGPT and lists its models with that session, not a model key.';
-
 const ALLOWED = new Map<string, string>([
   ['src/config/model-access.ts',
     'The proxy: resolves each grant to its key and sends image requests with it.'],
@@ -53,11 +47,6 @@ const ALLOWED = new Map<string, string>([
     'Compares a model\'s endpoint origin to decide native PDF support; sends nothing.'],
   ['src/agents/openai-prompt-cache.ts',
     'Compares a model\'s endpoint origin to decide explicit prompt cache breakpoints; sends nothing.'],
-  ['src/openai-subscription/credentials.ts', SUBSCRIPTION_LANE],
-  ['src/openai-subscription/protocol.ts', SUBSCRIPTION_LANE],
-  ['src/openai-subscription/provider.ts', SUBSCRIPTION_LANE],
-  ['src/openai-subscription/images-client.ts', SUBSCRIPTION_LANE],
-  ['src/chatgpt-plan/protocol.ts', CHATGPT_PLAN_LANE],
   ['src/sandbox/native/codex-auth.ts',
     'The exchange and outbound reader decode the account claim namespace locally. This parser makes no request.'],
   ['src/sandbox/native/codex-driver.ts',

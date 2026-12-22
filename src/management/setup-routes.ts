@@ -110,7 +110,6 @@ import {
   resolveConnectorCatalogPreset,
   type ConnectorPreset,
 } from '../config/presets.ts';
-import { saveOpenAiAuthMethod } from '../config/openai-auth.ts';
 import {
   initializeWorkspaceImageDefaultBestEffort,
   OPENAI_API_IMAGE_DEFAULT_MODEL_ID,
@@ -2790,7 +2789,6 @@ export async function completeFormAction(
       setup.target.expectedRevision,
     );
     if (providerId === 'openai' && current === 'missing') {
-      await saveOpenAiAuthMethod(dependencies.settings, 'api_key');
       await initializeWorkspaceImageDefaultBestEffort(async () => {
         const organization = await dependencies.identity.getOrganization();
         if (organization?.id !== setup.organizationId || !organization.slackTeamId) {

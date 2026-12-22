@@ -28,7 +28,7 @@ const GUARDED: Array<[string, string]> = [
   ['POST', '/internal/deployment/ready'], ['POST', '/internal/deployment/recover-delivery'],
   ['GET', '/internal/environment/authority'], ['GET', '/internal/environment/models'], ['POST', '/internal/environment/seed'],
   ['GET', '/admin/api/chickpea-cutover/preflight'], ['POST', '/admin/api/chickpea-cutover/activate'],
-  ['POST', '/auth/chatgpt-plan/handoff'], ['DELETE', '/admin/api/slack-connection'],
+  ['DELETE', '/admin/api/slack-connection'],
 ];
 
 /** Stores that fail any read, so a response proves where the request stopped. */

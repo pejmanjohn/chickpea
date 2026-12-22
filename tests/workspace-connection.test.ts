@@ -1,3 +1,5 @@
+import { resolveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
+import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
 import { refreshCodex } from '../src/config/codex-protocol.ts';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
@@ -137,6 +139,14 @@ test('absent record permits only key-compatible legacy state, never a legacy sub
   assert.equal(f.read().usable, false);
   for (const selector of [undefined, 'api_key', 'subscription', 'invalid']) {
     if (selector) f.state.settings.setSetting('provider.openai.authMethod', selector);
+    const { settings } = localGatewayAppStores(f.stores);
+    if (selector === 'subscription' || selector === 'invalid') {
+      await assert.rejects(resolveRuntimeModel('guard', 'openai/gpt-5.4', {
+        settings,
+        loadCatalog: async () => assert.fail('no catalog request'),
+        requireProviderKey: async () => assert.fail('no key lookup'),
+      }), { status: 'provider_setup_required' });
+    } else assert.equal(await resolveOpenAiAuthMethod(settings), 'api_key');
     for (const source of ['none', 'saved', 'env']) {
       f.state.settings.deleteSetting('provider.openai.apiKey');
       delete f.state.env.OPENAI_API_KEY;
@@ -928,6 +938,7 @@ test('key selection pins the exact source and endpoint until another explicit ac
   const before = f.read();
   f.state.settings.setSetting('provider.openai.authMethod', 'subscription');
   assert.deepEqual(f.read(), before);
+  assert.equal(await resolveOpenAiAuthMethod(localGatewayAppStores(f.stores).settings), 'api_key');
   f.state.env.OPENAI_BASE_URL = 'https://synthetic.invalid';
   assert.equal(f.read().usable, false);
   delete f.state.env.OPENAI_BASE_URL;
@@ -1915,7 +1926,7 @@ test('Admin gives members only the subscription model group and recovery state',
   assert.equal((await f.request('openai', 'GET')).subscriptionAvailable, true);
   await f.connect();
   await f.claude();
-  const { subscriptionModels } = await import('../src/admin/workspace-connection.ts');
+  const { subscriptionModels } = await import('../src/config/model-choices.ts');
   for (const id of ['anthropic', 'openai'] as const) {
     const group = () => subscriptionModels(id, f.state.env, async () => f.read(id));
     const current = await group();

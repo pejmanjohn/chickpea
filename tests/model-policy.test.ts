@@ -24,7 +24,7 @@ import { SqliteUsageStore } from '../src/usage/store.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { withEnv } from './helpers/env.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
-import { OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID } from '../src/model-catalog/image-profiles.ts';
+import { WORKSPACE_PICTURE_ID } from '../src/model-catalog/image-profiles.ts';
 
 function agent(overrides: Partial<CustomAgentConfig> = {}): CustomAgentConfig {
   return {
@@ -280,13 +280,13 @@ test('the frozen image capability carries the shape, never the model id', async 
 
 test('the subscription image capability freezes its one-output and provider-chosen controls', () => {
   assert.deepEqual(imageCapabilityForResolution({
-    modelId: OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
+    modelId: WORKSPACE_PICTURE_ID,
     providerId: 'openai',
     source: 'workspace_default',
   }), {
     role: 'image',
     filled: true,
-    acceptsImageInput: false,
+    acceptsImageInput: true,
     maxOutputsPerCall: 1,
     supportsOutputControls: false,
   });
@@ -456,31 +456,14 @@ test('a provider id with no key lane resolves credential_missing via the real cr
   }
 });
 
-test('a connected Node subscription fills the generic image role without an API key', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
-  try {
-    await settings.setSetting('openai.subscription.status', JSON.stringify({
-      version: 1,
-      state: 'connected',
-      updatedAt: 1,
-      connectedAt: 1,
-    }));
-    await withEnv({ OPENAI_API_KEY: undefined }, async () => {
-      const resolved = await resolveAgentModelForRole({
-        role: 'image',
-        agent: agent(),
-        workspaceRole: { modelId: OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID },
-        settings,
-      });
-      assert.deepEqual(resolved, {
-        modelId: OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
-        providerId: 'openai',
-        source: 'workspace_default',
-      });
-    });
-  } finally {
-    settings.close();
-  }
+test('a retired Agent picture pin stays unavailable even with a key and a workspace default', async () => {
+  const resolved = await resolveAgentModelForRole({
+    role: 'image', agent: agent(),
+    agentRole: { modelId: 'openai/chatgpt-image' },
+    workspaceRole: { modelId: 'openai/gpt-image-2.5-flare' },
+    hasProviderCredential: async () => true,
+  });
+  assert.deepEqual(resolved, { unset: true, reason: 'credential_missing' });
 });
 
 test('the provider credential seam cannot enable subscription images on Cloudflare', async () => {
@@ -493,7 +476,7 @@ test('the provider credential seam cannot enable subscription images on Cloudfla
     const resolved = await resolveAgentModelForRole({
       role: 'image',
       agent: agent(),
-      workspaceRole: { modelId: OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID },
+      workspaceRole: { modelId: WORKSPACE_PICTURE_ID },
       hasProviderCredential: async () => true,
     });
     assert.deepEqual(resolved, { unset: true, reason: 'credential_missing' });

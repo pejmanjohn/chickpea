@@ -16,10 +16,6 @@ import { describeProviderKeySources } from '../config/provider-keys.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { findImageModel, WORKSPACE_PICTURE_ID, type ImageModelProfile } from '../model-catalog/image-profiles.ts';
-import { openAiSubscriptionAvailable } from '../openai-subscription/availability.ts';
-import { getOpenAiSubscriptionAuthorizationStatus } from '../openai-subscription/device-auth.ts';
-import { OpenAiSubscriptionError } from '../openai-subscription/errors.ts';
-import { createOpenAiSubscriptionImagesClient } from '../openai-subscription/images-client.ts';
 import {
   createOpenAiImagesClient,
   type ImageCallResult,
@@ -72,10 +68,7 @@ export async function imageModelProfileReady(
     if (profile.id === WORKSPACE_PICTURE_ID) return usablePictureSubscription(view, env);
     if (view.method !== 'api_key' || !view.usable) return false;
   }
-  if (profile.authMethod === 'subscription') {
-    if (profile.id === WORKSPACE_PICTURE_ID || !openAiSubscriptionAvailable() || !store) return false;
-    return (await getOpenAiSubscriptionAuthorizationStatus(store)).state === 'connected';
-  }
+  if (profile.authMethod === 'subscription') return false;
   const unavailable = await modelProviderUnavailable(
     pricedModelRoute(profile.id, 'image_tokens'),
     async () => (await describeProviderKeySources(env, store))[profile.provider] !== 'missing',
@@ -104,14 +97,11 @@ export async function resolveImageProvider(
     return { ok: false, reason: 'unknown-model', detail: 'unknown_image_model' };
   }
   const workspace = profile.id === WORKSPACE_PICTURE_ID;
-  if (!workspace && profile.authMethod === 'subscription' && !openAiSubscriptionAvailable()) {
-    return { ok: false, reason: 'misconfigured', detail: 'unsupported_runtime' };
-  }
   const { resolveModelRoute, stateModelRoute, toolModelRoute, workerSelection } = await import('../config/model-routing.ts');
   const selections = options.toolSelections;
   const missing = { ok: false, reason: 'misconfigured', detail: 'missing_api_key' } as const;
   let route;
-  // A workspace picture pin must never fall through to a key or the older client.
+  // A workspace picture pin must never fall through to a key.
   if (workspace && (selections?.openai || !pictureCompanion(env))) return missing;
   if ((workspace || profile.authMethod === 'api_key') && !selections?.openai && pictureCompanion(env)) {
     // A null frozen choice denies keys. Only a fresh affirmative subscription
@@ -136,34 +126,6 @@ export async function resolveImageProvider(
     route = selections && profile.authMethod === 'api_key' ? await toolModelRoute(providerId, selections, env) : await stateModelRoute(modelId, env);
   }
   if (route?.harness !== 'standard') return { ok: false, reason: 'misconfigured', detail: 'missing_api_key' };
-  if (profile.authMethod === 'subscription') {
-    if (!store) {
-      return { ok: false, reason: 'misconfigured', detail: 'subscription_not_connected' };
-    }
-    const status = await getOpenAiSubscriptionAuthorizationStatus(store);
-    if (status.state !== 'connected') {
-      return { ok: false, reason: 'misconfigured', detail: 'subscription_not_connected' };
-    }
-    try {
-      return {
-        ok: true,
-        profile,
-        client: createOpenAiSubscriptionImagesClient({
-          profile,
-          settings: store,
-          ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
-        }),
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        reason: 'misconfigured',
-        detail: err instanceof OpenAiSubscriptionError && err.code === 'unsupported_runtime'
-          ? 'unsupported_runtime'
-          : 'subscription_not_connected',
-      };
-    }
-  }
 
   let grant: ModelAccessGrant | undefined;
   try {

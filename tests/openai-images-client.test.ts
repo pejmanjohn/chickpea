@@ -455,7 +455,7 @@ test('an endpoint that is not https or carries credentials is refused before the
 });
 
 test('the API-key client refuses the subscription catalog profile', () => {
-  const subscription = findImageModel('openai/chatgpt-image') as ImageModelProfile;
+  const subscription = findImageModel('openai/gpt-image-2') as ImageModelProfile;
   assert.throws(
     () => createOpenAiImagesClient({
       profile: subscription,

@@ -3,10 +3,8 @@ import * as v from 'valibot';
 import { permissionForRole } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { digest, uuid } from '../config/codex-record.ts';
-import { activeCatalogModels } from '../config/model-choices.ts';
-import { routeFor, workerSelection, type ModelConnection, type Vendor } from '../config/model-routing.ts';
-import { specs } from '../sandbox/native/engine-spec.ts';
-import { engineBound, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
+import { subscriptionOffered } from '../config/model-choices.ts';
+import { workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
 import { validClaudeToken } from '../config/engine-credential.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -20,31 +18,6 @@ import { readBoundedRequestBody } from '../security/request-body-limit.ts';
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
 import { encryptSlackSecretEnvelope } from '../slack/secret-envelope.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
-
-function subscriptionOffered(vendor: Vendor, env?: PlatformEnv) {
-  return engineBound(env) && !!routeFor(vendor, 'workspace-subscription', env);
-}
-
-// Members need the model group, never the browser-only connection response.
-export async function subscriptionModels(vendor: Vendor, env: PlatformEnv | undefined,
-  read = (): Promise<ModelConnection> => workerSelection(vendor, env)) {
-  if (!engineBound(env)) return;
-  const hosted = deploymentServesManyInstallations(env);
-  if (hosted && vendor !== 'anthropic') return;
-  const view = await read().catch(() => undefined);
-  if (view?.method !== 'subscription' || !view.revision) return;
-  if (hosted) {
-    const { warmHostedClaude, hostedClaudeCurrent } = await import('../config/hosted-engine.ts');
-    if (view.installationId !== requireInstallationScope(env)?.installationId ||
-        !await warmHostedClaude(env) || !hostedClaudeCurrent(env)) return;
-  }
-  if (!subscriptionOffered(vendor, env)) return;
-  const spec = specs[vendor === 'openai' ? 'codex' : 'claude-code'];
-  const suggestions = activeCatalogModels(spec.lane, env)
-    .map(({ canonical }) => canonical)
-    .filter(model => model !== 'openai/gpt-5.5' && spec.pattern.test(model));
-  return { source: 'workspace_subscription', configured: view.usable, suggestions };
-}
 
 async function execute(env: PlatformEnv, action: ConnectionAction): Promise<ConnectionResult> {
   const request = attestConnectionAction(env, action);

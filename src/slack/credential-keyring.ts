@@ -135,7 +135,7 @@ export function stageNodeCredentialKeyRotation(
  * Remove a prior Node key after `rotateSlackCredentialEncryption` reports a
  * fenced zero count. That count covers only the Slack credential revisions;
  * the settings store's encrypted revisions (model provider keys, the
- * Composio project key, ChatGPT plan sessions, website logins, connection
+ * Composio project key, website logins, connection
  * secrets) are neither rewrapped nor counted, and must be re-encrypted under the current key
  * first (for model provider keys, `rewrapHostedModelCredentials` per
  * installation) or they become unreadable. The current key can never be

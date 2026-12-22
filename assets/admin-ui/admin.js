@@ -8172,12 +8172,14 @@
     var effectiveId = model || workspaceModel;
     var effectiveName = imageModelName(effectiveId);
     var effective = effectiveName || effectiveId || "Not selected";
+    var retired = effectiveId === "openai/chatgpt-image";
+    var unavailable = retired ? '<p class="field-error">This image model is no longer available. Choose another image model.</p>' : "";
     var sourceSummary = '<div class="workspace-default-meta"><span class="badge-src">' + source + '</span><span class="' + (effectiveName ? "hint" : "mono hint") + '">' + esc(effective) + '</span></div>';
     if (draft.canEdit === false) {
-      return '<div class="field"><span class="field-label">Image model</span>' + sourceSummary + '<div class="input mono" aria-label="Agent image model">' + esc(effectiveId ? modelOptionLabel(effectiveId, effectiveName) : "Not selected") + '</div></div>';
+      return '<div class="field"><span class="field-label">Image model</span>' + sourceSummary + unavailable + '<div class="input mono" aria-label="Agent image model">' + esc(effectiveId ? modelOptionLabel(effectiveId, effectiveName) : "Not selected") + '</div></div>';
     }
     var open = state.imageModelPickerOpen;
-    return '<div class="field"><label class="field-label" for="p-image-model">Image model</label>' + sourceSummary +
+    return '<div class="field"><label class="field-label" for="p-image-model">Image model</label>' + sourceSummary + unavailable +
       '<div class="model-combo">' +
       '<input class="input mono model-combo-input" id="p-image-model" name="imageModel" type="text" value="' + esc(model) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (imageModelName(workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-image-model">' +
       icon("chevron-down", "model-combo-caret") +
@@ -8212,7 +8214,7 @@
       models.filter(function (model) { return model.providerId === providerId; })
         .forEach(function (model) {
           var note = model.authMethod === "subscription"
-            ? " · ChatGPT subscription" + (model.acceptsImageInput ? " · generation and edits" : " · generation only") + (model.maxOutputs === 1 ? " \u00b7 one per call" : "")
+            ? " · ChatGPT subscription · generation and edits" + (model.maxOutputs === 1 ? " \u00b7 one per call" : "")
             : model.lowerCost ? " \u00b7 lower cost" : "";
           html += '<button type="button" class="combo-opt ' + (current === model.id ? "active" : "") + '" data-action="pick-image-model" data-model="' + esc(model.id) + '">' + modelOptionHtml(model.id, model.name, note) + '</button>';
         });
@@ -15442,7 +15444,7 @@
     var sentence = "When an Agent makes an image, the prompt text it writes and any images people post in that Slack thread are sent to " +
       (providers.length ? providers.join(", ") : "the model provider") + ".";
     var detail = selected && selected.authMethod === "subscription"
-      ? " " + selected.name + " uses the connected ChatGPT subscription and generates one image per call." + (selected.acceptsImageInput ? " It can edit images. Exact output settings are unavailable." : " It is generation only, and exact output settings are unavailable.")
+      ? " " + selected.name + " uses the connected ChatGPT subscription and generates one image per call. It can edit images. Exact output settings are unavailable."
       : lowerCostNames.length ? " " + joinNames(lowerCostNames) + (lowerCostNames.length === 1 ? " costs" : " cost") +
         " less per image than the newer models, except at high quality and above." : "";
     return '<p class="hint">' + esc(sentence + detail) + '</p>';
@@ -15479,22 +15481,23 @@
       : known
         ? '<span class="badge badge-on"><span class="dot"></span>Ready</span>'
         : '<span class="badge badge-off"><span class="dot"></span>Repair required</span>';
-    var repair = known
+    var retired = chosen === "openai/chatgpt-image";
+    var repair = known || retired
       ? ""
       : '<a class="link-btn" href="/admin/settings/providers">Review ' + esc(imageModelProviderId(chosen)) + ' provider settings</a>';
     var summary = '<div class="workspace-default-title-row">' + title + healthBadge + '</div>' +
       '<div class="workspace-default-copy"><p class="hint">The image model for Chickpea and every Agent that is not pinned to its own.</p>' +
-      (known ? "" : '<p class="hint">' + esc(chosen + " is no longer available. Reconnect its provider to keep using it.") + '</p>') +
+      (known ? "" : '<p class="hint">' + esc(retired ? "This image model is no longer available. Choose another image model." : chosen + " is no longer available. Reconnect its provider to keep using it.") + '</p>') +
       '</div>' + repair;
     if (!models.length) return shelf(summary, "");
     var draft = String(state.workspaceImageRoleDraft || "");
     var values = models.map(function (model) { return model.id; });
-    if (chosen && values.indexOf(chosen) < 0) values.unshift(chosen);
+    if (!retired && chosen && values.indexOf(chosen) < 0) values.unshift(chosen);
     var optionHtml = '<option value=""' + (draft ? "" : " selected") + '>Not set</option>' +
       values.map(function (modelId) {
         var model = imageModelById(modelId);
         var label = modelOptionLabel(modelId, model ? model.name : "") +
-          (model && model.authMethod === "subscription" ? " · ChatGPT subscription" + (model.acceptsImageInput ? " · generation and edits" : " · generation only") + (model.maxOutputs === 1 ? " · one per call" : "") : "");
+          (model && model.authMethod === "subscription" ? " · ChatGPT subscription · generation and edits" + (model.maxOutputs === 1 ? " · one per call" : "") : "");
         return '<option value="' + esc(modelId) + '"' + (modelId === draft ? ' selected' : '') + '>' + esc(label) + '</option>';
       }).join("");
     var changed = draft !== chosen;
@@ -15932,8 +15935,7 @@
         ', but each will fail at reply time until the credential returns or the Agent is re-pinned.');
     }
     if (id === "openai") {
-      impacts.push("Flare and Sunburst image models become unavailable until an OpenAI API key is available." +
-        (IS_CLOUDFLARE ? "" : " ChatGPT Image uses a connected ChatGPT subscription instead."));
+      impacts.push("Flare and Sunburst image models become unavailable until an OpenAI API key is available.");
     }
     if (state.workspaceCodingRole && modelBelongsToProvider(state.workspaceCodingRole.modelId, id)) {
       impacts.push('<b style="font-weight:500; color:var(--text);">Default coding model</b> uses an ' + esc(meta.name) +
@@ -17867,18 +17869,14 @@
   function modelWarning(model, answer) {
     var entry = modelProviderEntry(model);
     if (!entry) return "Free text accepted; provider not detected in this install.";
-    var subscription = entry.id === "openai" && entry.authMethods && entry.authMethods.activeMethod === "subscription";
-    if (entry.source === "workspace_subscription") return "Choose a model available through the connected subscription.";
-    if (subscription && (entry.suggestions || []).indexOf(model) < 0) {
-      return "This OpenAI model is not available through the selected ChatGPT subscription.";
+    if (entry.source === "workspace_subscription" && (!entry.configured || (entry.suggestions || []).indexOf(model) < 0)) {
+      return "Choose a model available through the connected subscription.";
     }
     if (answer.unavailable === "model_unsupported") return answer.message;
     if (answer.unavailable !== "credential_missing") return "";
     // Known provider, no key: the pin will save, but every reply fails with a
     // sanitized provider error — say so here instead of letting it surprise.
-    return subscription
-      ? "The selected ChatGPT subscription is not connected — OpenAI calls will fail until it is connected in Settings."
-      : "No key for this provider yet — replies with this model will fail until one is added in Settings.";
+    return "No key for this provider yet — replies with this model will fail until one is added in Settings.";
   }
 
   function slugId(name) {
