@@ -17,7 +17,7 @@ import { checkSlackBlocks } from './block-kit-limits.ts';
 import type { SlackUiMessage } from './interaction-payload.ts';
 import { CARD_STATUS_BLOCK, CARD_STATUS_LINES, renderCardSet } from './render-display.ts';
 import { renderInteractiveSurface } from './render-interactive.ts';
-import { uiBlockId, uiBlockSurfaceId, type UiSurfaceRecord } from './surface.ts';
+import { uiBlockId, type UiSurfaceRecord } from './surface.ts';
 
 type Block = Record<string, unknown>;
 
@@ -164,20 +164,22 @@ export async function redrawPostSteps(input: MessageRedraw): Promise<boolean> {
   }
 }
 
-/** The store keeps `message` only as the copy of a card set it carries, so every other surface named in it is offered it. */
+/** Only a card set bound to the post keeps `message` as its copy. The message's own block ids name no surface to write to. */
 async function keepCardSetCopies(
   state: MessageRedraw['state'],
   edited: UiSurfaceRecord,
   message: SlackUiMessage,
 ): Promise<void> {
-  const others = new Set(message.blocks.map((block) => uiBlockSurfaceId(block.block_id)));
-  for (const id of others) {
-    if (!id || id === edited.id) continue;
-    try {
+  try {
+    const bound = await state.executeUiSurface?.({
+      kind: 'list_message_surfaces', workspaceId: edited.workspaceId, channelId: edited.channelId, messageTs: message.ts,
+    });
+    for (const { id, spec } of bound?.kind === 'surfaces' ? bound.surfaces : []) {
+      if (spec.kind !== 'cards') continue;
       await state.executeUiSurface?.({ kind: 'bind_surface_message', id, messageTs: message.ts, message, channelId: edited.channelId });
-    } catch {
-      console.warn('[chickpea] card set answer copy not kept');
     }
+  } catch {
+    console.warn('[chickpea] card set answer copy not kept');
   }
 }
 

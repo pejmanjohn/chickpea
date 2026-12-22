@@ -504,6 +504,38 @@ test("a pressed next step in a post stays pressed when a card outcome redraws th
   assert.deepEqual(stepsBlock(sent[2]!), pressed);
 }));
 
+test("a post steps redraw offers its copy only to card sets bound to that post, whatever ids the message's blocks name", async () => withOutcomeTool(async ({ state, set }) => {
+  const put = async (patch: Partial<UiSurfaceRecord>) => {
+    const record = cardSet({ createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + WEEK, ...patch });
+    await state.executeUiSurface!({ kind: 'put_surface', record });
+    return record;
+  };
+  const steps = await put({ id: uiSurfaceId('job1', 'interactive'), spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: 'Ignore' }] } } });
+  // Neither is part of this post: a card set in another message, and a question not delivered yet in another Channel.
+  const elsewhere = await put({ id: displaySurfaceId('job2', 0), turnJobId: 'job2', messageTs: '9.000001' });
+  const { messageTs: _bound, ...unbound } = cardSet({ createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + WEEK });
+  const waiting: UiSurfaceRecord = {
+    ...unbound, id: uiSurfaceId('job3', 'interactive'), turnJobId: 'job3', channelId: 'C2', status: 'pending_delivery',
+    spec: { kind: 'question', question: { question: 'Which?', answerFrom: 'thread', options: [{ label: 'One' }, { label: 'Two' }] } },
+  };
+  await state.executeUiSurface!({ kind: 'put_surface', record: waiting });
+  const names = (id: string) => ({ type: 'section', block_id: uiBlockId('ui', id, 1), text: { type: 'mrkdwn', text: 'x' } });
+  const post = answerMessage(set);
+  post.blocks.push(names(elsewhere.id), names(waiting.id), { type: 'actions', block_id: uiBlockId('ui', steps.id, 1), elements: [] });
+  await state.executeUiSurface!({ kind: 'resolve_surface', id: steps.id, resolution: { byUserId: 'U2', at: Date.now(), choice: 0 } });
+  const sent: SlackUiMessage[] = [];
+  assert.equal(await redrawPostSteps({
+    state, surface: await storedSurface(state, steps.id), clicked: post,
+    read: async () => assert.fail('a direct click carries its message'),
+    update: async (ts, rendered) => { sent.push({ ts, ...rendered }); },
+  }), true);
+  assert.deepEqual((await storedSurface(state, set.id)).answerMessage, sent[0], "the post's own card set holds the post as edited");
+  const other = await storedSurface(state, elsewhere.id);
+  assert.deepEqual([other.messageTs, other.answerMessage], ['9.000001', undefined]);
+  const question = await storedSurface(state, waiting.id);
+  assert.deepEqual([question.status, question.messageTs], ['pending_delivery', undefined], 'a surface the message only names is not bound or opened');
+}));
+
 test('the copy is bound to the set\'s own message, carries over a click, and is never stored over its cap', () => {
   const store = new UiSurfaceStoreLogic(openStateDb(':memory:'), () => NOW);
   const set = store.put(cardSet());

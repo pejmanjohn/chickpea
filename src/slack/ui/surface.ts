@@ -288,11 +288,6 @@ const BLOCK_ID = /^chickpea\.(ui|host)\.v1\.([a-f0-9]{32})\.(\d{1,3})$/;
 const VALUE = /^([a-f0-9]{32}):(\d{1,3})$/;
 const POST_STEP_VALUE = /^([a-f0-9]{32}):(\d{1,3}):p$/;
 
-/** The surface a block of a message belongs to, from the block's id. */
-export function uiBlockSurfaceId(blockId: unknown): string | undefined {
-  return typeof blockId === 'string' ? BLOCK_ID.exec(blockId)?.[2] : undefined;
-}
-
 export interface ParsedUiControl {
   namespace: UiNamespace;
   kind: string;
