@@ -95,10 +95,10 @@ async function fixture(t: TestContext, tenancy = false, installationId = 'synthe
   } }) };
   const authenticate = t.mock.fn(async () => ({ ...actor }));
   const app = createAdminRoutes({ settings, identity: authority.identity, authService: { authenticateRequest: authenticate } });
-  const request = async (vendor: Vendor, method: string, suffix = '', body?: object, status = 200) => {
+  const request = async (vendor: Vendor, method: string, suffix = '', body?: object | string, status = 200) => {
     const response = await app.request('http://localhost/admin/api/providers/' + vendor + '/connection' + suffix, {
       method, headers: { origin: 'http://localhost', 'content-type': 'application/json' },
-      ...(body && { body: JSON.stringify(body) }),
+      ...(body !== undefined && { body: typeof body === 'string' ? body : JSON.stringify(body) }),
     }, env);
     const text = await response.text();
     assert.equal(response.status, status, method + suffix + ' ' + text);
@@ -452,6 +452,19 @@ async function saveHostedKey(f: Awaited<ReturnType<typeof fixture>>) {
     expectedVersion: 0, version: 1, activeFrom: Date.now(), envelope }));
 }
 
+test('disabled hosted exits hide member and invalid DELETE requests without calling the owner', async t => {
+  const f = await fixture(t, true);
+  configureWorkspaceSubscriptionEnrollment(async () => false);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  f.change({ role: 'member' });
+  f.authenticate.mock.mockImplementationOnce(async () => f.member);
+  const valid = { expectedRevision: null };
+  for (const body of [valid, JSON.stringify(valid).padEnd(9000), '{', { ...valid, extra: true }]) {
+    assert.deepEqual(await f.request('anthropic', 'DELETE', '', body, 404), { error: 'not_found' });
+  }
+  assert.equal(f.requests.length, 0);
+});
+
 for (const mode of ['off', 'unanswered']) for (const exit of ['disconnect', 'api_key']) {
   test('a stored hosted choice permits only ' + exit + ' with enrollment ' + mode, async t => {
     const f = await fixture(t, true);
@@ -468,6 +481,9 @@ for (const mode of ['off', 'unanswered']) for (const exit of ['disconnect', 'api
       ? f.request('anthropic', 'DELETE', '', { expectedRevision }, status)
       : f.request('anthropic', 'PUT', '', { method: 'api_key', expectedRevision }, status);
     const before = f.requests.length;
+    const { actor, vendor } = f.requests.at(-1)!.action;
+    const status = attestConnectionAction(f.state.env, { actor, vendor, kind: 'status' });
+    assert.deepEqual(await workspaceConnection(f.state, status), { error: 'forbidden' });
     await f.request('anthropic', 'GET', '', undefined, 404);
     await f.claude(revision, 404);
     await f.request('anthropic', 'PUT', '', { method: 'subscription', expectedRevision: revision }, 404);
@@ -619,6 +635,15 @@ test('a cold hosted Admin and owner can connect Claude, choose either method and
   assert.equal(f.read('anthropic').method, 'api_key');
   assert.deepEqual(read.mock.calls.map(call => call.arguments), [[current.installationId], [current.installationId]]);
   assert.deepEqual(f.calls, []);
+  // Start with neither a control nor the browser's cached enrollment decision.
+  configureWorkspaceSubscriptionEnrollment(reader);
+  reader.mock.resetCalls();
+  const { actor, vendor } = f.requests.at(-1)!.action;
+  const first = await workspaceConnection(f.state, attestConnectionAction(f.state.env,
+    { actor, vendor, kind: 'select', method: 'api_key', expectedRevision: null }));
+  assert.ok('status' in first && first.status.method === 'api_key' && first.status.revision);
+  assert.equal(f.read(vendor).revision, first.status.revision);
+  assert.equal(reader.mock.callCount(), 1);
   Object.assign(f.actor, f.admin);
   f.change({ role: 'member' });
   await f.request('anthropic', 'GET', '', undefined, 403);
