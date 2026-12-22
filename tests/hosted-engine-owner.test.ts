@@ -371,17 +371,22 @@ for (const boundary of ['decrypt', 'encrypt'] as const) {
 test('an expired positive decision is refreshed after reseal, and checks never issue', t => withCloudflareUserAgent(async () => {
   const state = ports(t);
   const f = await staged(t);
+  // The freeze primed both caches. The first owner transaction must also
+  // work after they expire, before any access material has been opened.
+  state.now = 30_000;
   const check = await authorizeEngineSource(f.stores, f.env, { ...f.request,
     hosted: { ...f.request.hosted, phase: 'check' } }, true);
   assert.ok(typeof check === 'object' && check.kind === 'checked' && !('source' in check));
+  assert.deepEqual([state.enrollment, state.funding], [2, 2]);
   const original = crypto.subtle.encrypt.bind(crypto.subtle);
   Object.defineProperty(crypto.subtle, 'encrypt', { configurable: true, value: async (...args: Parameters<typeof original>) => {
     const result = await original(...args);
     state.now += 30_000;
     return result;
   } });
+  state.now += 30_000;
   try { await f.permit(); } finally { Reflect.deleteProperty(crypto.subtle, 'encrypt'); }
-  assert.deepEqual([state.enrollment, state.funding], [2, 2]);
+  assert.deepEqual([state.enrollment, state.funding], [4, 4]);
 }));
 
 const dm = { source: 'dm_message', channelType: 'im', channelId: 'D_TEST', contextMode: 'dm_history' } as const;
@@ -639,7 +644,8 @@ for (const host of ['enrollment', 'funding'] as const) {
         funding: async () => await read() ? 'customer' : 'platform',
         admit: async () => assert.fail(), charge: async () => assert.fail() });
     });
-    await started.promise;
+    // An earlier refusal must fail here without waiting for a host read that never starts.
+    assert.equal(await Promise.race([started.promise.then(() => true), result.then(() => false)]), true);
     const phases = r.phases.length;
     const advance = async (ms: number) => {
       state.now += ms;
