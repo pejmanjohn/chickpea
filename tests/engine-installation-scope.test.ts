@@ -954,7 +954,9 @@ test('a dead daemon on hosted outbound wake closes promptly and confirms a racin
   assert.equal(first.status, 520);
   assert.equal(second.status, 520);
   assert.ok(stop.ok);
-  assert.ok(fence < 1500 && first.ms < 4000 && stop.ms < 4000 && second.ms < 4000);
+  assert.ok(fence < 1500);
+  assert.ok(first.ms >= 7500 && first.ms < 10000);
+  assert.ok(stop.ms < 9500 && second.ms < 9500);
   assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
   assert.equal(a.f.container.calls.killed, 1);
   const probes = a.f.container.calls.fetched;
@@ -962,6 +964,26 @@ test('a dead daemon on hosted outbound wake closes promptly and confirms a racin
   assert.equal(later.status, 520);
   assert.equal(a.f.container.calls.fetched, probes);
   assert.equal(l.sends.length, 0);
+});
+
+test('guest-first recovery survives a daemon stall of 2.5 seconds', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const restored = l.wake(a.ref);
+  await l.settle();
+  const { state, calls } = a.f.container;
+  state.reachable = false;
+  const start = Date.now();
+  const timer = setTimeout(() => { state.reachable = true; }, 2500);
+  t.after(() => clearTimeout(timer));
+  const check = await restored.engineEgress({ op: 'check', installationId: 'a', placeholder: a.spend().placeholder });
+  t.diagnostic(`Guest after a 2500 ms daemon stall answered in ${Date.now() - start} ms`);
+  assert.ok(check.allow);
+  assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'active');
+  assert.equal(calls.killed, 0);
+  assert.equal(calls.started.length, 1);
+  assert.ok((await restored.engineEgress(a.spend())).allow);
 });
 
 test('failed hosted reattachment cannot confirm Stop until destruction succeeds', async t => {

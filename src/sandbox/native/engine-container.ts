@@ -585,7 +585,7 @@ export class EngineState {
               slot.grant.session !== 'open' || !constantTimeTextEqual(slot.grant.placeholder, call.placeholder)) return;
           const timing = new CompanionTiming(slot.grant.turn, slot.grant.first.submissionId);
           try {
-            await this.reattach(slot, timing, this.deps.now() + 2_000);
+            await this.reattach(slot, timing, this.deps.now() + 8_000);
             this.instance = { epoch: slot.epoch, timing };
           } catch {
             timing.end();
