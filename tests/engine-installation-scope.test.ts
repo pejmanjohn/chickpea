@@ -731,7 +731,11 @@ test('an ID wake between check and spend proves the same daemon boot and session
     const restored = l.wake(a.ref);
     await l.settle();
     assert.equal((await restored.engineEgress(spend)).allow, !reboot);
-    assert.equal(a.f.grant()?.spent, reboot ? 0 : 1);
+    if (reboot) {
+      assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
+      assert.equal(a.f.container.calls.killed, 1);
+      assert.equal(l.sends.length, 0);
+    } else assert.equal(a.f.grant()?.spent, 1);
     assert.equal(a.f.container.calls.started.length, 1);
   }
 });
@@ -919,4 +923,64 @@ test('a running hosted turn keeps its seat until its own lease ends', async t =>
   assert.deepEqual(await l.owner(name).claim(l.ref('a', 'other'), now + 5000, 32, randomUUID()),
     { ok: false, reason: 'capacity' });
   assert.equal((seat.value as Map<string, unknown>).size, 1);
+});
+
+test('a dead daemon on hosted outbound wake closes promptly and confirms a racing Stop', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const handler = a.f.container.calls.https[0] as unknown as { fetch(request: Request): Promise<Response> };
+  const placeholder = a.spend().placeholder;
+  a.f.container.state.reachable = false;
+  const restored = l.wake(a.ref);
+  await l.settle();
+  const request = async () => {
+    const start = Date.now();
+    const reply = await handler.fetch(l.post(placeholder));
+    return { status: reply.status, ms: Date.now() - start };
+  };
+  const guest = request();
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const start = Date.now();
+  const stopping = restored.engineLink({ op: 'exchange', installationId: 'a',
+    request: { job: a.claim.request.job, command: { kind: 'stop' } } })
+    .then(reply => ({ ok: reply.ok, ms: Date.now() - start }));
+  while (a.f.grant()?.session === 'open' && Date.now() - start < 3000) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const fence = Date.now() - start;
+  const [first, stop, second] = await Promise.all([guest, stopping, request()]);
+  t.diagnostic(`Guest ${first.ms} ms, Stop fence ${fence} ms, Stop reply ${stop.ms} ms, second guest ${second.ms} ms`);
+  assert.equal(first.status, 520);
+  assert.equal(second.status, 520);
+  assert.ok(stop.ok);
+  assert.ok(fence < 1500 && first.ms < 4000 && stop.ms < 4000 && second.ms < 4000);
+  assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
+  assert.equal(a.f.container.calls.killed, 1);
+  const probes = a.f.container.calls.fetched;
+  const later = await request();
+  assert.equal(later.status, 520);
+  assert.equal(a.f.container.calls.fetched, probes);
+  assert.equal(l.sends.length, 0);
+});
+
+test('failed hosted reattachment cannot confirm Stop until destruction succeeds', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const spend = a.spend();
+  a.f.container.rebootWithSameKey();
+  const restored = l.wake(a.ref);
+  await l.settle();
+  const blocked = t.mock.method(a.f.container.api, 'destroy', async () => { throw new Error('Unavailable'); });
+  assert.equal((await restored.engineEgress(spend)).allow, false);
+  const stop = { op: 'exchange', installationId: 'a',
+    request: { job: a.claim.request.job, command: { kind: 'stop' } } } as const;
+  assert.equal((await restored.engineLink(stop)).ok, false);
+  assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'closing');
+  assert.ok(a.f.container.api.running);
+  blocked.mock.restore();
+  assert.ok((await restored.engineLink(stop)).ok);
+  assert.equal(a.f.container.api.running, false);
+  assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
 });

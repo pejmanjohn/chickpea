@@ -555,14 +555,14 @@ export class EngineState {
 
   get timingRefs() { return this.instance?.timing.refs; }
 
-  private async reattach(slot: Extract<Slot, { phase: 'active' }>, timing: CompanionTiming) {
+  private async reattach(slot: Extract<Slot, { phase: 'active' }>, timing: CompanionTiming, by = Infinity) {
     // The durable commit can precede delivery of claim. A matching
     // daemon boot alone does not prove that it consumed this launch.
-    await this.boot(slot, undefined, timing);
+    await this.boot(slot, undefined, timing, by);
     const attached = await this.post(slot.key, {
       v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0,
       request: { job: slot.grant.job, command: { kind: 'attach' } },
-    }, Math.min(deadline(slot), this.deps.now() + 8_000));
+    }, Math.min(by, deadline(slot), this.deps.now() + 8_000));
     if (!attached?.ok || attached.boot !== slot.boot || readProgress(slot.grant.job, attached.reply).kind !== 'attached') {
       throw new Error('Lost claimed session.');
     }
@@ -576,15 +576,26 @@ export class EngineState {
       if (call.installationId !== store.installationId) return deny;
       // Hosted outbound can wake a fresh isolate before main reconnects.
       // Prove the running session without replaying a launch or a permit.
-      if (store.installationId && !this.instance && (call.op === 'check' || call.op === 'spend')) {
+      const installationId = store.installationId;
+      if (installationId && !this.instance && (call.op === 'check' || call.op === 'spend')) {
         await this.serial(async () => {
           if (this.instance) return;
           const slot = await store.read();
-          if (slot.phase !== 'active' || !container.running || !this.valid(slot) ||
+          if (slot.phase !== 'active' || !this.valid(slot) ||
               slot.grant.session !== 'open' || !constantTimeTextEqual(slot.grant.placeholder, call.placeholder)) return;
           const timing = new CompanionTiming(slot.grant.turn, slot.grant.first.submissionId);
-          await this.reattach(slot, timing);
-          this.instance = { epoch: slot.epoch, timing };
+          try {
+            await this.reattach(slot, timing, this.deps.now() + 2_000);
+            this.instance = { epoch: slot.epoch, timing };
+          } catch {
+            timing.end();
+            // A Stop can already be queued behind this proof. Preserve the
+            // exact job's cleanup receipt only after confirmed destruction.
+            await this.destroyForCleanup(slot.epoch, {
+              op: 'exchange', installationId,
+              request: { job: slot.grant.job, command: { kind: 'stop' } },
+            });
+          }
         });
       }
       const decide = (slot: Slot): EngineEgressResult => {
@@ -1257,7 +1268,7 @@ export class EngineState {
     await this.deps.container.setInactivityTimeout('grant' in slot || ('epoch' in slot && this.deps.fullSeat?.(slot.epoch)) ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000);
   }
 
-  private async boot(slot: Live | BlankBoot, initial: Extract<DaemonRequest, { kind: 'prepare' }> | undefined, timing: CompanionTiming) {
+  private async boot(slot: Live | BlankBoot, initial: Extract<DaemonRequest, { kind: 'prepare' }> | undefined, timing: CompanionTiming, by = Infinity) {
     const { container, outbound } = this.deps;
     const { epoch, image, key } = slot;
     if (image !== container.images.engine) throw new Error('Image changed.');
@@ -1272,7 +1283,7 @@ export class EngineState {
     await within(together(
       timing.measure('boot', 'intercept_http', () => container.interceptAllOutboundHttp(handler)),
       timing.measure('boot', 'intercept_https', () => container.interceptOutboundHttps('*', handler)),
-    ), 5_000);
+    ), by === Infinity ? 5_000 : Math.min(5_000, by - this.deps.now()));
     await this.bootFence(slot);
     if (initial) {
       if (slot.phase === 'blank') slot.signal?.throwIfAborted();
@@ -1286,15 +1297,15 @@ export class EngineState {
     const [, boot] = await together(
       timing.measure('boot', 'inactivity_timeout', () =>
         container.setInactivityTimeout(slot.phase === 'blank' || 'grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000)),
-      this.readiness(slot, timing),
+      this.readiness(slot, timing, by),
     );
     return boot;
   }
 
-  private async readiness(slot: Live | BlankBoot, timing: CompanionTiming) {
+  private async readiness(slot: Live | BlankBoot, timing: CompanionTiming, by: number) {
     const { container, now, wait } = this.deps;
     const { epoch, image, key } = slot;
-    const end = Math.min(this.deps.until, now() + BOOT_MS);
+    const end = Math.min(by, this.deps.until, now() + BOOT_MS);
     const ready = timing.start('boot', 'readiness');
     let probes = 0;
     let retry: ReturnType<EngineTiming['start']> | undefined;
