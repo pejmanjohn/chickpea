@@ -69,10 +69,13 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
     const { membershipId, userId, organizationId, credentialId } = principal;
     const actor = { membershipId, userId, organizationId, session: digest('workspace-session', credentialId),
       installationId: requireInstallationScope(env)?.installationId ?? null };
-    if (new URL(c.req.url).search) return invalid();
+    // A disabled installation learns nothing from a malformed request.
+    if (new URL(c.req.url).search) return hosted && !await enabled() ? unavailableRoute() : invalid();
     const { method } = c.req;
     if (method === 'GET' || method === 'HEAD') return respond(await run({ vendor, actor, kind: 'status' }));
-    if (!/^application\/json(?:\s*;|$)/i.test(c.req.header('content-type') ?? '')) return invalid();
+    if (!/^application\/json(?:\s*;|$)/i.test(c.req.header('content-type') ?? '')) {
+      return hosted && !await enabled() ? unavailableRoute() : invalid();
+    }
     const bounded = await readBoundedRequestBody(c.req.raw, 8192);
     const disabledChoice = hosted && !await enabled();
     if (disabledChoice && (!mayLeave || !bounded.ok)) return unavailableRoute();

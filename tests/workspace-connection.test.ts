@@ -472,18 +472,50 @@ for (const mode of ['off', 'unanswered']) for (const exit of ['disconnect', 'api
     await f.claude(revision, 404);
     await f.request('anthropic', 'PUT', '', { method: 'subscription', expectedRevision: revision }, 404);
     assert.equal(f.requests.length, before);
-    await leave(null, 409);
+    // A malformed request tells a disabled installation nothing.
+    await f.request('anthropic', exit === 'disconnect' ? 'DELETE' : 'PUT', '?x=1', { expectedRevision: revision }, 404);
+    await leave(crypto.randomUUID(), 409);
     const { action } = f.requests.at(-1)!;
     assert.ok(action.kind === 'disconnect' || action.kind === 'select');
     const crossed = attestConnectionAction(f.state.env, { ...action, expectedRevision: revision,
       actor: { ...action.actor, installationId: 'other_installation' } });
     assert.deepEqual(await workspaceConnection(f.state, crossed), { error: 'forbidden' });
     assert.equal(f.read('anthropic').revision, revision);
-    assert.equal((await leave(revision)).method, 'api_key');
+    if (exit === 'disconnect') {
+      // Status is hidden while disabled, so the owner cannot learn the
+      // revision. Removal alone may omit it.
+      assert.equal((await leave(null)).revision, null);
+    } else {
+      await leave(null, 409);
+      assert.equal((await leave(revision)).method, 'api_key');
+    }
     assert.equal(f.read('anthropic').method, 'api_key');
     assert.equal(!!f.row('access', 'anthropic'), exit !== 'disconnect');
   });
 }
+
+test('an enrolled hosted Disconnect still needs the stored revision', async t => {
+  const f = await fixture(t, true);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  funding(t);
+  await saveHostedKey(f);
+  const { revision } = await f.claude();
+  await f.request('anthropic', 'DELETE', '', { expectedRevision: null }, 409);
+  assert.equal(f.read('anthropic').revision, revision);
+});
+
+test('an old hosted control with no method cannot become a first key choice while disabled', async t => {
+  const f = await fixture(t, true);
+  await saveHostedKey(f);
+  const name = record.setting('anthropic');
+  const old = JSON.stringify({ ...record.workspaceScope(f.state, 'anthropic'), version: 2, revision: crypto.randomUUID(), method: null });
+  f.state.settings.setSetting(name, old);
+  configureWorkspaceSubscriptionEnrollment(async () => false);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  await f.request('anthropic', 'PUT', '', { method: 'api_key', expectedRevision: null }, 404);
+  assert.equal(f.state.settings.getSetting(name), old);
+});
 
 test('a saved key alone cannot create a hosted choice while disabled', async t => {
   const f = await fixture(t, true);

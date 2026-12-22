@@ -105,6 +105,10 @@ Promise<ConnectionResult> {
     const scope = authorize(store, assertion);
     const storedExit = () => store.settings.getSetting(setting(vendor)) !== undefined;
     if (leaving && !storedExit()) await requireEnrollment();
+    // Status is hidden once enrollment ends, so the owner cannot learn the
+    // revision. Removal alone may omit it then. A key choice still needs it.
+    const blind = leaving && request.kind === 'disconnect' && request.expectedRevision === null && storedExit() &&
+      !await workspaceSubscriptionEnabled(store.env, vendor);
     const session = digest(scope, actor.membershipId, actor.userId, actor.session);
     let expected = request.kind === 'status' ? null : request.expectedRevision;
     const transaction = <T>(action: (c: Connection) => T): T => {
@@ -121,6 +125,10 @@ Promise<ConnectionResult> {
           if (expected !== null && expected !== c.revision) throw new Refused('conflict');
           return action(c);
         }
+        const enrolled = engineEnrolled(store.env, { engine: 'claude-code' });
+        if (blind && !enrolled) return action(c);
+        // An old control with no method is no choice. Never let it become a first one.
+        if (leaving && kind === 'select' && !c.revision && !enrolled) throw new Refused('forbidden');
         // Commit expiry cleanup even when refusing the expired or stale action.
         if (kind !== 'status' && c.revision !== expected) return new Refused('conflict');
         if (expired && 'attemptId' in request && expired === request.attemptId) return new Refused('authorization_expired');
