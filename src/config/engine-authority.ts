@@ -227,7 +227,7 @@ export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuth
       (hosted.phase !== 'check' && hosted.phase !== 'permit')) return refused('not_staged');
   const view = stores.turnJobs.runnerView(turnJobId);
   const facts = resolveSlack(stores, request, false, view);
-  if (typeof facts === 'string') return refused(facts);
+  if (typeof facts === 'string') return refused(facts, facts === 'route_changed' ? 'early' : facts);
   const { plan } = facts;
   const { job } = view;
   if (!job?.dispatchStartedAt) return refused('not_staged', 'dispatch_invalid');
@@ -261,14 +261,28 @@ function hostedAssignment(stores: TagStateStores, request: EngineAuthorityReques
   const { job, executor, status } = view;
   const bound = InstallationBindingLogic.read(stores.config.db);
   const org = stores.identity.getOrganization();
-  if (!scope || !bound || bound.installationId !== scope.installationId || !org || bound.organizationId !== org.id ||
-      org.slackTeamId !== request.workspaceId || plan.installation?.installationId !== scope.installationId) return refused('not_owner');
-  if (!job || status !== 'pending' || executor !== 'runner' || job.stop?.role === 'held' || job.earlyEngine || job.recoveryReason ||
-      job.flueSettlement || !hostedSlackTurn(job.turn) || request.turnJobId.startsWith('oauthresume:') ||
-      job.assignment.agentId !== plan.agentId || job.turn.actorMembershipId !== plan.actorMembershipId ||
-      job.turn.workspaceId !== request.workspaceId || plan.conversation.channelId !== job.turn.channelId ||
-      plan.conversation.threadTs !== conversationThreadTs(job.turn, job.assignment.runtimeContract) ||
-      plan.conversation.surface !== (slackTurnSurface(job.turn) === 'direct' ? 'direct_message' : 'channel_thread')) return refused('not_staged');
+  if (!scope) return refused('not_owner', 'scope');
+  if (!bound || bound.installationId !== scope.installationId) return refused('not_owner', 'owner_installation');
+  if (!org || bound.organizationId !== org.id) return refused('not_owner', 'owner_organization');
+  if (org.slackTeamId !== request.workspaceId) return refused('not_owner', 'owner_workspace');
+  if (plan.installation?.installationId !== scope.installationId) return refused('not_owner', 'installation');
+  if (!job || status !== 'pending') return refused('not_staged', 'job_status');
+  if (executor !== 'runner') return refused('not_staged', 'job_executor');
+  if (job.stop?.role === 'held') return refused('not_staged', 'job_held');
+  if (job.earlyEngine) return refused('not_staged', 'early');
+  if (job.recoveryReason) return refused('not_staged', 'job_recovery');
+  if (job.flueSettlement) return refused('not_staged', 'job_settled');
+  if (!hostedSlackTurn(job.turn) || request.turnJobId.startsWith('oauthresume:')) return refused('not_staged', 'turn_source');
+  if (job.assignment.agentId !== plan.agentId) return refused('not_staged', 'assignment_agent');
+  if (job.turn.actorMembershipId !== plan.actorMembershipId) return refused('not_staged', 'turn_actor');
+  if (job.turn.workspaceId !== request.workspaceId) return refused('not_staged', 'workspace');
+  if (plan.conversation.channelId !== job.turn.channelId) return refused('not_staged', 'turn_channel');
+  if (plan.conversation.threadTs !== conversationThreadTs(job.turn, job.assignment.runtimeContract)) {
+    return refused('not_staged', 'turn_thread');
+  }
+  if (plan.conversation.surface !== (slackTurnSurface(job.turn) === 'direct' ? 'direct_message' : 'channel_thread')) {
+    return refused('not_staged', 'surface');
+  }
   if (job.stop?.role === 'stopped') return refused('stopped');
   const incarnation = job.assignment.agent.credentialIncarnation;
   const { assignment } = job;

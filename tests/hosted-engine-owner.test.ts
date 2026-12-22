@@ -234,7 +234,15 @@ for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organi
       }
       case 'recovery': db.run("UPDATE turn_jobs SET status = 'recovery_required'"); break;
     }
+    const warnings = t.mock.method(console, 'warn', () => {});
     await denied();
+    const reason = { member: 'member_inactive', agent: 'agent_changed', selection: 'selection_revision',
+      key: 'connection_method', disconnect: 'connection_method', organization: 'owner_organization',
+      installation: 'owner_installation', Stop: 'stopped', recovery: 'turn_ended' }[loss];
+    const event = 'chickpea.native_engine.hosted_refusal';
+    const { opaqueTurnRef } = await import('../src/observability/runtime-latency.ts');
+    assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
+      [[{ event, site: 'owner_permit', reason, turnRef: opaqueTurnRef(job.id) }]]);
     assert.equal(state.now, 0);
     state.now = 15_000;
     assert.throws(() => checkWindow({ CHICKPEA_ENGINE_UNTIL: String(start + 60_000) } as OutboundEnv,
@@ -1653,9 +1661,14 @@ for (const failure of ['transport_key', 'access_open', 'transport_seal'] as cons
     const f = await staged(t);
     const env: import('../src/config/state-backend.ts').PlatformEnv = { ...f.env, ENGINE: { idFromName: () => 'object', get: () => assert.fail() } };
     if (failure === 'transport_key') delete env.CHICKPEA_ENGINE_TRANSPORT_KEY;
-    else t.mock.method(crypto.subtle, failure === 'access_open' ? 'decrypt' : 'encrypt', async () => {
-      throw new Error('private failure details');
-    });
+    else {
+      // Keep crypto arguments out of the mock call history.
+      const method = failure === 'access_open' ? 'decrypt' : 'encrypt';
+      Object.defineProperty(crypto.subtle, method, { configurable: true, value: async () => {
+        throw new Error('private failure details');
+      } });
+      t.after(() => { Reflect.deleteProperty(crypto.subtle, method); });
+    }
     const warnings = t.mock.method(console, 'warn', () => {});
     const checked = await authorizeEngineSource(f.stores, env, { ...f.request,
       hosted: { ...f.request.hosted, phase: 'check' } }, true);

@@ -21,6 +21,8 @@ export type HostedReason =
   | 'connection_method' | 'connection_unusable' | 'connection_generation' | 'selection_revision'
   | 'connection_ref' | 'connection_endpoint' | 'access_revision' | 'access_missing' | 'access_expiry'
   | 'access_nonce' | 'access_ciphertext' | 'access_open' | 'access_fields' | 'transport_seal' | 'transport_proof'
+  | 'owner_installation' | 'owner_organization' | 'owner_workspace' | 'job_status' | 'job_executor'
+  | 'job_held' | 'job_recovery' | 'job_settled' | 'turn_source' | 'turn_actor' | 'turn_channel' | 'turn_thread'
   | 'assignment_unavailable' | 'assignment_model' | 'assignment_agent' | 'assignment_workspace'
   | 'assignment_route' | 'assignment_incarnation' | 'dispatch_instance' | 'dispatch_receipt' | 'dispatch_key'
   | 'source_shape' | 'source_installation' | 'source_provider' | 'source_workspace' | 'source_ref'
