@@ -123,6 +123,7 @@
     "test:ci": "TAG_REQUIRE_LOOPBACK=1 npm test",
     "test:mcp": "DO_NOT_TRACK=1 node scripts/test-mcp.mjs",
     "typecheck": "node scripts/verify-host.mjs --shared -- tsc --noEmit",
+    "test:released-readers": "node tests/fixtures/released-plans/generate.mjs --test",
     "fixture:config-storage": "node --import tsx scripts/config-storage-fixture.ts",
     "dev": "vite dev --config vite.node.config.ts",
     "start:node": "node -- scripts/start-node.mjs",

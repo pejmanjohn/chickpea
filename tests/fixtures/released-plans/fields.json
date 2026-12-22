@@ -41,6 +41,210 @@
       "artifactDestination",
       "harnessRevision"
     ],
+    "connection selection": [
+      "group",
+      "providerId",
+      "accountId"
+    ],
+    "conversation": [
+      "workspaceId",
+      "channelId",
+      "threadTs",
+      "surface",
+      "continuityKey",
+      "guest"
+    ],
+    "sandbox": [
+      "mode",
+      "repositoryAccess"
+    ],
+    "artifactDestination": [
+      "kind",
+      "channelId",
+      "threadTs"
+    ],
+    "frontDesk": [
+      "agents",
+      "choices"
+    ],
+    "frontDesk agent": [
+      "id",
+      "name",
+      "handle",
+      "direct"
+    ],
+    "imageCapability": [
+      "role",
+      "filled",
+      "acceptsImageInput",
+      "maxOutputsPerCall",
+      "supportsOutputControls"
+    ],
+    "codingWorkspace": [
+      "available",
+      "codingModel"
+    ],
+    "codingWorkspace.codingModel": [
+      "model",
+      "runtimeModel",
+      "runtimeModelRoute",
+      "effort",
+      "attribution",
+      "modelCredential"
+    ],
+    "codingModel.attribution": [
+      "role",
+      "source",
+      "providerId",
+      "fallback"
+    ],
+    "codingModel": [
+      "model",
+      "runtimeModel",
+      "runtimeModelRoute",
+      "effort"
+    ],
+    "parseWebsiteLogin": [
+      "id",
+      "host",
+      "label",
+      "level",
+      "method",
+      "username"
+    ],
+    "browserCapability": [
+      "provider"
+    ],
+    "handoff context message": [
+      "messageTs",
+      "role",
+      "text",
+      "agentId"
+    ],
+    "connection authorization": [
+      "providerId",
+      "templateAccountId",
+      "accounts"
+    ],
+    "connection authorization account": [
+      "id",
+      "label",
+      "purpose",
+      "lifecycle"
+    ],
+    "parseReconnect": [
+      "providerId",
+      "label",
+      "reason"
+    ],
+    "connection choice": [
+      "providerId",
+      "choices",
+      "previousAccountUnavailable"
+    ],
+    "connection choice account": [
+      "label",
+      "purpose",
+      "scope"
+    ],
+    "configurationRevision": [
+      "agent",
+      "channel"
+    ],
+    "modelAttribution": [
+      "source",
+      "providerId",
+      "workspaceDefaultRevision",
+      "catalogRevision"
+    ],
+    "modelCredential": [
+      "credentialRefId",
+      "version",
+      "providerId",
+      "fundingSource"
+    ],
+    "runtimeModelRoute subscription": [
+      "source"
+    ],
+    "runtimeModelRoute hosted": [
+      "source",
+      "revision",
+      "sha256",
+      "lane",
+      "profile",
+      "displayName",
+      "contextWindow",
+      "maxTokens"
+    ],
+    "runtimeModelRoute openrouter": [
+      "source",
+      "displayName",
+      "contextWindow",
+      "maxTokens",
+      "reasoning",
+      "input",
+      "cost",
+      "efforts"
+    ],
+    "runtimeModelRoute.cost": [
+      "input",
+      "output",
+      "cacheRead",
+      "cacheWrite"
+    ],
+    "parseSkill": [
+      "name",
+      "description",
+      "instructions"
+    ],
+    "parseMcpConnection": [
+      "id",
+      "credentialRef",
+      "presetId",
+      "displayName",
+      "readOnlyTools",
+      "writeTools",
+      "toolArgumentConstraints",
+      "oauthScope",
+      "oauthAttemptId",
+      "url",
+      "transport",
+      "authMode",
+      "headerNames",
+      "allowedTools",
+      "optional",
+      "guide"
+    ],
+    "parseApiConnection": [
+      "id",
+      "credentialRef",
+      "allowedHosts",
+      "pathPrefixes",
+      "allowedMethods",
+      "headerName",
+      "headerValuePrefix",
+      "authMode",
+      "oauthProvider",
+      "oauthGrant",
+      "oauthScopes",
+      "presetId",
+      "displayName",
+      "guide"
+    ],
+    "parseManagedConnection": [
+      "id",
+      "providerId",
+      "adapterId",
+      "toolkit",
+      "allowedCapabilities",
+      "resourceConstraints"
+    ],
+    "parseRepository": [
+      "id",
+      "fullName",
+      "allRepos",
+      "accountLogin"
+    ],
     "Slack turn input": [
       "schemaVersion",
       "turnJobId",
@@ -51,6 +255,23 @@
       "observation",
       "turnEnvelope"
     ],
+    "Slack turn input observation": [
+      "generation",
+      "workCorrelation",
+      "harnessRevision",
+      "configurationRevision",
+      "executor",
+      "runnerKey"
+    ],
+    "Slack turn input work correlation": [
+      "runId",
+      "runExecutionId",
+      "mode"
+    ],
+    "Slack turn input configuration revision": [
+      "agent",
+      "channel"
+    ],
     "Flue dispatch envelope": [
       "schemaVersion",
       "agentName",
@@ -60,6 +281,10 @@
       "initialData",
       "idempotencyKey",
       "previousBinding"
+    ],
+    "user message": [
+      "kind",
+      "body"
     ],
     "Flue dispatch message": [
       "kind",
@@ -94,14 +319,6 @@
       "uid",
       "deduplicated"
     ],
-    "Flue observation target": [
-      "generation",
-      "workCorrelation",
-      "harnessRevision",
-      "configurationRevision",
-      "executor",
-      "runnerKey"
-    ],
     "Flue settlement": [
       "outcome",
       "settledAt",
@@ -110,6 +327,10 @@
       "dailyLimit",
       "toolCallCount",
       "debugDiagnostic"
+    ],
+    "Flue settlement daily limit": [
+      "scope",
+      "resumesAt"
     ],
     "Flue settled result": [
       "text",
@@ -126,6 +347,39 @@
       "usageCompleteness",
       "flueSubmissionRef"
     ],
+    "returned model": [
+      "provider",
+      "id"
+    ],
+    "reported usage": [
+      "inputTokens",
+      "outputTokens",
+      "cacheReadTokens",
+      "cacheWriteTokens",
+      "cacheWrite1hTokens",
+      "totalTokens"
+    ],
+    "Flue observation target": [
+      "generation",
+      "workCorrelation",
+      "harnessRevision",
+      "configurationRevision",
+      "executor",
+      "runnerKey"
+    ],
+    "work correlation": [
+      "runId",
+      "runExecutionId",
+      "mode"
+    ],
+    "configuration revision": [
+      "agent",
+      "channel"
+    ],
+    "binding expectation": [
+      "instanceId",
+      "uid"
+    ],
     "Turn envelope": [
       "schemaVersion",
       "settingsRevision",
@@ -136,10 +390,29 @@
       "githubAppConnected",
       "imageModelId"
     ],
+    "Turn envelope agent": [
+      "id",
+      "kind",
+      "revision",
+      "enabled",
+      "repositories"
+    ],
+    "Turn envelope repository": [
+      "id",
+      "installationId",
+      "accountLogin",
+      "fullName",
+      "allRepos",
+      "enabled"
+    ],
     "agents/routine-execution-data": [
       "runtimePlan",
       "requestedModel",
       "connectorUsageCorrelation"
+    ],
+    "agents/routine-execution-data.connectorUsageCorrelation": [
+      "operationId",
+      "runId"
     ],
     "agents/test-turn": [
       "runtimePlan",
@@ -149,6 +422,162 @@
       "slack",
       "routine",
       "captured"
+    ],
+    "agents/test-turn.requester": [
+      "name",
+      "timezone",
+      "askedAt"
+    ],
+    "agents/test-turn.slack": [
+      "userId",
+      "admittedListIds",
+      "speakerBotUserId"
+    ],
+    "installation": [
+      "version",
+      "installationId"
+    ],
+    "thread image": [
+      "fileId",
+      "filename",
+      "mimeType",
+      "origin",
+      "messageTs",
+      "byteLength",
+      "permalink"
+    ],
+    "coding binding 1": [
+      "schemaVersion",
+      "workspaceId",
+      "agentId",
+      "codingModel",
+      "repositories"
+    ],
+    "coding binding 2": [
+      "schemaVersion",
+      "workspaceId",
+      "agentId",
+      "codingModel",
+      "repositories",
+      "installation",
+      "modelCredential"
+    ],
+    "Turn envelope settings": [
+      "sandbox.installRequested",
+      "sandbox.enabled",
+      "sandbox.allowedHosts",
+      "sandbox.monthlySessionCap",
+      "provider.openai.authMethod",
+      "model.catalog.mode",
+      "model.catalog.lkg"
+    ],
+    "coding usage": [
+      "schemaVersion",
+      "toolCallId",
+      "model",
+      "status",
+      "usage",
+      "returnedModel",
+      "settledAt"
+    ],
+    "coding tokens": [
+      "input",
+      "output",
+      "cacheRead",
+      "cacheWrite",
+      "cacheWrite1h",
+      "totalTokens"
+    ],
+    "coding returned model": [
+      "provider",
+      "id"
+    ],
+    "table": [
+      "caption",
+      "presentation",
+      "columns",
+      "rows",
+      "pageSize",
+      "rowHeaderIndex"
+    ],
+    "table column": [
+      "header",
+      "type",
+      "align",
+      "wrap"
+    ],
+    "handoff": [
+      "agentIds",
+      "note"
+    ],
+    "creation": [
+      "schemaVersion",
+      "operationId",
+      "creationItemId",
+      "agentId",
+      "connectorMentions",
+      "pendingProposalId",
+      "followOnNotices"
+    ],
+    "notice 0": [
+      "kind",
+      "text"
+    ],
+    "notice 1": [
+      "kind",
+      "text"
+    ],
+    "artifact 1": [
+      "schemaVersion",
+      "filename",
+      "title",
+      "kind",
+      "byteLength",
+      "stagedAt",
+      "fileId",
+      "destination"
+    ],
+    "destination 1": [
+      "workspaceId",
+      "agentId",
+      "channelId",
+      "threadTs"
+    ],
+    "artifact 2": [
+      "schemaVersion",
+      "filename",
+      "title",
+      "kind",
+      "byteLength",
+      "stagedAt",
+      "fileId",
+      "destination",
+      "permalink",
+      "completedAt"
+    ],
+    "destination 2": [
+      "workspaceId",
+      "agentId",
+      "channelId",
+      "threadTs"
+    ],
+    "artifact 3": [
+      "schemaVersion",
+      "filename",
+      "title",
+      "kind",
+      "byteLength",
+      "stagedAt",
+      "fileId",
+      "mimeType",
+      "completedAt",
+      "destination"
+    ],
+    "destination 3": [
+      "workspaceId",
+      "agentId",
+      "channelId",
+      "threadTs"
     ]
   }
 }

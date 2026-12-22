@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { resolveModelRoute } from '../src/config/model-routing.ts';
 import { RuntimeModelReadinessError } from '../src/config/installation-model-access.ts';
@@ -19,11 +20,14 @@ function checkReleasedPlan(example: Scenario, plan: RuntimePlanV2) {
 }
 
 for (const reader of ['current', 'released']) test(`every released plan survives an update field for field with a ${reader} owner`, () => withCompiler(async () => {
+  const batch = reader === 'released' && process.env.RELEASED_SOURCE
+    ? (await import(pathToFileURL(process.env.RELEASED_SOURCE + '/src/config/turn-read-batch.ts').href)).answerStateReads
+    : undefined;
   let equal = 0;
   let skipped = 0;
   await matrix(async (scenario, owner) => {
     const expected = fixtures.cases[scenarioName(scenario)];
-    if (reader === 'released') owner.useReleasedOwner();
+    if (reader === 'released') owner.useReleasedOwner(batch);
     const route = ['schedule', 'practice', 'preview'].includes(scenario.surface)
       ? await resolveModelRoute(models[scenario.reply], owner.configStore, owner.env) : undefined;
     if (typeof expected === 'string') {

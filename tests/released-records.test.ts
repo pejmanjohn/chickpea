@@ -161,6 +161,7 @@ test('a released coding worker reads the binding and the run including after a r
     const staging = await import('../src/agents/coding-worker-staging.ts');
     const old = await previous('agents/coding-worker-staging');
     const binding = codingWorkerBindingForPlan(plan, 'work');
+    releasedFields(binding.schemaVersion === 1 ? 'coding binding 1' : 'coding binding 2', binding);
     const id = codingWorkerInstanceId(binding);
     const submission = await staging.codingWorkerSubmissionId(id, 'task');
     staging.writeStagedCodingWorkerBinding(storage.sql, JSON.stringify(binding), Date.now());
@@ -174,3 +175,19 @@ test('a released coding worker reads the binding and the run including after a r
     assert.equal(staging.readStagedCodingWorkerRunFrom(storage.sql, 'previous')?.tools, undefined);
   } finally { owner.db.close(); storage.database.close(); }
 }));
+
+test('released field lists reject unknown keys inside records, lists and encoded thread images', () => {
+  const extra = { future: true };
+  const reject = (name: Parameters<typeof releasedFields>[0], record: object) =>
+    assert.throws(() => releasedFields(name, record), /unknown field future/);
+  reject('Slack turn input', { observation: { workCorrelation: extra } });
+  reject('Slack turn input', { turnEnvelope: { agent: { repositories: [extra] } } });
+  reject('Flue dispatch envelope', { initialData: { codingWorkspace: { codingModel: { attribution: extra } } } });
+  reject('Flue dispatch envelope', { message: { attributes: { threadImages: JSON.stringify([extra]) } } });
+  reject('Flue settlement', { result: { codingWorkerUsage: [{ usage: extra }] } });
+  reject('Flue settlement', { result: { artifacts: [{ schemaVersion: 2, destination: extra }] } });
+  reject('coding binding 2', { codingModel: { runtimeModelRoute: { source: 'openrouter_live_catalog', cost: extra } } });
+  reject('agents/routine-execution-data', { connectorUsageCorrelation: extra });
+  reject('agents/test-turn', { requester: extra });
+  reject('agents/test-turn', { slack: extra });
+});
