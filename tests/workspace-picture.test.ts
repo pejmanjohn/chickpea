@@ -745,3 +745,28 @@ test('the subscription picker offers only the model the picture request actually
     await withEnv({ OPENAI_API_KEY: 'fixture' }, async () => assert.equal((await choices()).length, 4));
   });
 });
+
+test('GPT Image 2 never spends a frozen or live key and a subscription hides key profiles', async t => {
+  const f = await fixture(t);
+  const { findImageModel, WORKSPACE_PICTURE_ID: id } = await import('../src/model-catalog/image-profiles.ts');
+  const { imageModelProfileReady } = await import('../src/images/provider.ts');
+  await withEnv({ OPENAI_API_KEY: 'fixture' }, () => withCloudflareUserAgent(async () => {
+    const ready = (model: string, env: PlatformEnv) => imageModelProfileReady(findImageModel(model)!, env, f.ports.settings);
+    assert.equal(await ready(modelId, f.env), false);
+    assert.equal(await ready(id, f.env), true);
+    f.switchToKey();
+    assert.equal(await ready(modelId, f.env), true);
+    assert.equal(await ready(id, f.env), false);
+    assert.equal(await ready(id, { OPENAI_API_KEY: 'fixture' }), false);
+    for (const options of [{ toolSelections: { ...selections, openai: 'implicit' as const } }, {}]) {
+      assert.deepEqual(await resolveImageProvider(id, f.env, f.ports.settings, options), missing);
+    }
+    for (const pin of [id, 'openai/chatgpt-image']) {
+      assert.deepEqual(await resolveAgentModelForRole({ role: 'image', agent: { id: 'fixture', kind: 'user' },
+        agentRole: { modelId: pin }, env: f.env, hasProviderCredential: async () => true }),
+      { unset: true, reason: 'credential_missing' });
+    }
+    assert.equal(f.counters.keys, 0);
+    assert.equal(f.requests.length, 0);
+  }));
+});

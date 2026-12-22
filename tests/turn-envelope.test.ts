@@ -293,6 +293,12 @@ test('retired replies and standalone coding jobs stop before reading settings or
   const refusal = { status: 'provider_setup_required', providerId: 'openai' };
   await assert.rejects(prepareRuntimePlanModel({ ...repositoryPlan(), model, runtimeModel }, undefined, turn), refusal);
   await assert.rejects(prepareCodingModel({ ...workerBinding(), codingModel: { model, runtimeModel } }, {}, turn), refusal);
+  for (const runtimeModelRoute of [{ source: 'chatgpt_plan' }, { source: 'hosted_catalog', lane: 'openai_subscription',
+    revision: 1, sha256: 'a'.repeat(64), profile: 'openai-platform-responses-sol-tier@1' }] as const) {
+    await assert.rejects(prepareRuntimePlanModel({ ...repositoryPlan(), model, runtimeModelRoute }, undefined, turn), refusal);
+  }
+  const { retiredPlan } = await import('../src/config/retired-model.ts');
+  assert.ok(retiredPlan({ model, codingWorkspace: { codingModel: { model, runtimeModel } } }));
   assert.equal(load.mock.callCount(), 0);
   assert.equal(fetch.mock.callCount(), 0);
 });

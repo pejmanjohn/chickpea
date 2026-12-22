@@ -1984,3 +1984,56 @@ test('a blocked legacy selector recovers through the key choice without rewritin
   assert.equal(await resolveOpenAiAuthMethod(settings), 'api_key');
   assert.equal(f.state.settings.getSetting('provider.openai.authMethod'), 'subscription');
 });
+
+test('no model group without a binding, matching route and explicit choice, and no hosted OpenAI read', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const { subscriptionModels, subscriptionOffered } = await import('../src/config/model-choices.ts');
+  const read = t.mock.fn(async () => f.read());
+  const routes = { CHICKPEA_NATIVE_ENGINES: [{ engine: 'codex' }] };
+  const binding = { ENGINE: { get() {}, idFromName() {} } };
+  assert.equal(subscriptionOffered('openai', routes), false);
+  assert.equal(await subscriptionModels('openai', routes, read), undefined);
+  assert.equal(await subscriptionModels('openai', { ...hosted('fixture'), ...binding }, read), undefined);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(await subscriptionModels('openai', binding, read), undefined);
+  const legacy = record.modelSelection('openai', undefined, 'subscription');
+  assert.equal(await subscriptionModels('openai', { ...binding, ...routes }, async () => legacy), undefined);
+});
+
+test('a stored subscription that expired while on the key is not connected', async t => {
+  const f = await fixture(t);
+  const { revision } = await f.connect();
+  f.saveKey();
+  const key = await f.request('openai', 'PUT', '', { expectedRevision: revision, method: 'api_key' });
+  assert.equal(key.subscriptionConnected, true);
+  f.advance(3600001);
+  assert.ok(f.row('access'));
+  assert.equal((await f.request('openai', 'GET')).subscriptionConnected, false);
+});
+
+test('standalone Claude models do not get a ChatGPT access label in management', async t => {
+  const f = await fixture(t);
+  await f.claude();
+  const { createManagementModelSources } = await import('../src/management/model-sources.ts');
+  const env = { ...f.state.env, ENGINE: { get() {}, idFromName() {} }, CHICKPEA_NATIVE_ENGINES: [{ engine: 'claude-code' }],
+    TAG_STATE: { getByName: () => ({ async configModelConnection(vendor: Vendor) {
+      return { ok: true, value: await f.stores.config.getModelConnection(vendor, f.state.env) };
+    } }) } };
+  const { settings } = localGatewayAppStores(f.stores);
+  const list = await createManagementModelSources({ env, settings }).availability();
+  assert.ok(list.catalog.chat.some(choice => choice.id === 'anthropic/claude-haiku-4-5'));
+  assert.equal(list.providers.find(p => p.id === 'anthropic')?.access, undefined);
+});
+
+test('retired provider names and the earlier subscription lane refuse before catalog or key access', async t => {
+  const f = await fixture(t);
+  const { settings } = localGatewayAppStores(f.stores);
+  const { freezeRuntimeModelRoute } = await import('../src/config/runtime-model.ts');
+  const refusal = { status: 'provider_setup_required', providerId: 'openai' };
+  for (const model of ['chatgpt-plan/gpt-5.4', 'openai-subscription/gpt-5.4']) {
+    await assert.rejects(resolveRuntimeModel('fixture', model, { settings,
+      loadCatalog: async () => assert.fail('catalog'), requireProviderKey: async () => assert.fail('key') }), refusal);
+  }
+  assert.throws(() => freezeRuntimeModelRoute('openai/gpt-5.4', 'openai_subscription'), refusal);
+});

@@ -3515,3 +3515,24 @@ test('a subscription schedule reaches the ordinary heartbeat', async t => {
   assert.equal((await f.routines.getRoutine(routine.id))?.consecutiveFailures, 0);
   assert.deepEqual(await f.routines.listPendingRecoveryDeliveries(), []);
 });
+
+test('a queued routine with the earlier auth route stops before model resolution', async t => {
+  const store = new SqliteRoutineStore(':memory:', () => NOW);
+  t.after(() => store.close());
+  const fixture = await admittedFixture(store, 'retired_route');
+  const queued = new Proxy(store, {
+    get(target, property) {
+      if (property === 'getRun') return async (id: string) => {
+        const run = await target.getRun(id);
+        return run && { ...run, providerAuthRoute: 'openai_subscription' };
+      };
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const events: string[] = [];
+  await executeRoutineOccurrence({ env: {}, store: queued, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt },
+    { ...offlineDependencies(events), handle: fakeHandle({ reply: successfulReply() }) });
+  assert.equal((await store.getRun(fixture.run.id))?.failureClass, 'credential_unavailable');
+  assert.ok(!events.includes('model'));
+});

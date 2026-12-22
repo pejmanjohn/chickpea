@@ -1679,3 +1679,14 @@ test('a continuation folded with other text blocks falls back to the last step a
   assert.deepEqual(logs, [{ recoveryResolution: 'unmatched', parts: 2, partialChars: partial.length, continuationChars: 4, trimmedChars: 0 }]);
   assert.doesNotMatch(JSON.stringify(logs), /Plan|Inventory|umn/, 'the log carries no content');
 });
+
+test('a rejected Anthropic key and a failed subscription turn use the same safe Slack reply', async () => {
+  for (const reason of ['401 invalid x-api-key', 'Slack worker failed.']) {
+    await assert.rejects(() => promptSlackThreadAgent(promptInput(state(), handle({
+      async read() {
+        throw new AgentRunError({ outcome: 'failed', submissionId: RECEIPT.submissionId,
+          cause: { type: 'operation_failed', message: 'prompt failed: ' + reason } });
+      },
+    }))), (error: unknown) => error instanceof AgentPromptFailure && agentFailureText(error) === AGENT_FAILURE_TEXT);
+  }
+});
