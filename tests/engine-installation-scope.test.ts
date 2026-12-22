@@ -23,7 +23,7 @@ import { within } from '../src/sandbox/native/engine-container.ts';
 import { EngineStore } from '../src/sandbox/native/engine-store.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { frozenSubscription } from './fixtures/engine-binding.ts';
-import { EngineMemory } from './fixtures/engine-storage.ts';
+import { availableOwner, EngineMemory } from './fixtures/engine-storage.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 
 const hooks = registerHooks({
@@ -1095,3 +1095,58 @@ for (const hang of ['inspect', 'setInactivityTimeout'] as const) {
     assert.equal(l.seats.get(l.payer('a'))!.rows, 0);
   });
 }
+
+test('standalone failed acquisition sends no release after two failed owner calls', async t => {
+  const f = setup(t);
+  const claims = t.mock.method(availableOwner, 'claim', async () => { throw new Error('Unavailable'); });
+  const releases = t.mock.method(availableOwner, 'release');
+  const result = await f.link({ op: 'claim', turn, request: { job: jobFor(), command: startCommand } });
+  assert.deepEqual(result, { ok: false, reason: 'unavailable' });
+  assert.equal(claims.mock.callCount(), 2);
+  assert.equal(releases.mock.callCount(), 0);
+  assert.equal(f.storage.rows, 0);
+});
+
+for (const hang of ['attach post', 'intercept registration'] as const) {
+  test('a hung ' + hang + ' gets only the remaining hosted recovery time', async t => {
+    const { l, a, api, check, stop, real } = await delayedRecovery(t);
+    let attempted = false;
+    const stall = () => {
+      attempted = true;
+      return new Promise<never>(() => {});
+    };
+    if (hang === 'attach post') {
+      a.f.container.state.beforeFetch = async body => { if (body.includes('"attach"')) await stall(); };
+    } else t.mock.method(api, 'interceptOutboundHttps', stall);
+    const began = real();
+    const reply = await within(check(), 3500);
+    const ms = real() - began;
+    t.diagnostic(`Hung ${hang} after 6500 ms simulated, refusal in ${ms} ms`);
+    assert.ok(attempted);
+    assert.ok(ms >= 1200 && ms < 3500);
+    assert.equal(reply.allow, false);
+    assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
+    assert.equal(a.f.container.calls.killed, 1);
+    assert.ok((await stop()).ok);
+    assert.equal(l.sends.length, 0);
+  });
+}
+
+test('a stopped container at an ID wake is retired and returns its seat on the first check', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const seat = l.seats.get(l.payer('a'))!;
+  assert.ok(seat.rows);
+  a.f.container.state.running = false;
+  const restored = l.wake(a.ref);
+  await l.settle();
+  const probes = a.f.container.calls.fetched;
+  const reply = await restored.engineEgress({ op: 'check', installationId: 'a', placeholder: a.spend().placeholder });
+  assert.equal(reply.allow, false);
+  assert.equal(a.f.container.calls.fetched, probes);
+  assert.equal(a.f.container.calls.started.length, 1);
+  assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
+  assert.equal(seat.rows, 0);
+  assert.equal(seat.alarm, null);
+});
