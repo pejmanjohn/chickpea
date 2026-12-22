@@ -149,6 +149,7 @@ interface BoundAccess {
 type ScheduledTurn = import('../routines/engine-turn.ts').ScheduledTurn;
 
 interface ModelAccessCell {
+  readonly sessionPrompt?: { operationId: string; conversationId: string };
   readonly claude?: import('../agents/hosted-attempt.ts').HostedAttempt;
   readonly frozenSelection: boolean;
   readonly occurrence?: ScheduledTurn;
@@ -368,6 +369,22 @@ export interface ModelAccessInterceptorOptions {
   installationGrants(env: PlatformEnv | undefined, runId: string, selections?: FrozenToolSelections): Promise<readonly ModelAccessGrant[]>;
 }
 
+// Flue supplies submissionId on the outer operation only. Its root session
+// prompt and model operations share a separate operation and conversation.
+function rootPrompt(context: FlueExecutionContext) {
+  const { operationId, conversationId } = context;
+  if (context.submissionId === undefined && context.agentName === 'chickpea-slack-v2' &&
+      context.harness === 'default' && context.session === 'default' && context.taskId === undefined &&
+      operationId && conversationId) return { operationId, conversationId };
+}
+
+function matchesSubmission(cell: ModelAccessCell, context: FlueExecutionContext) {
+  if (context.submissionId !== undefined) return context.submissionId === cell.claude?.submissionId;
+  const prompt = rootPrompt(context);
+  return prompt && prompt.operationId === cell.sessionPrompt?.operationId &&
+    prompt.conversationId === cell.sessionPrompt.conversationId;
+}
+
 /**
  * Binds each top-level agent operation to its run's grant. Nested operations
  * of the same instance (prompt and skill, and joined submissions) run inside
@@ -381,7 +398,7 @@ export function createModelAccessInterceptor(
     if (operation.type === 'model') {
       const cell = cells.getStore();
       if (cell?.claude && (context.instanceId !== cell.claude.instanceId ||
-          context.submissionId !== cell.claude.submissionId || !await cell.claude.refresh() ||
+          !matchesSubmission(cell, context) || !await cell.claude.refresh() ||
           cell.compactionTurns.has(operation.turnId))) {
         throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
       }
@@ -398,6 +415,11 @@ export function createModelAccessInterceptor(
     }
     if (operation.type !== 'agent') return next();
     const active = cells.getStore();
+    if (active?.claude && context.instanceId === active.claude.instanceId && !active.sessionPrompt &&
+        operation.operationKind === 'prompt') {
+      const sessionPrompt = rootPrompt(context);
+      if (sessionPrompt?.operationId === operation.operationId) return cells.run({ ...active, sessionPrompt }, next);
+    }
     if (active?.claude && (context.instanceId !== active.claude.instanceId ||
         context.submissionId !== active.claude.submissionId || context.agentName !== 'chickpea-slack-v2')) {
       throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
