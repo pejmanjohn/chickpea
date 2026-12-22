@@ -19,6 +19,7 @@ import { workspaceSource, transport, scopeOf } from './fixtures/workspace-source
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 import { binding, defaultBody, endpoint, headers } from './fixtures/codex/request.ts';
 import { authorizeEgress, launchGrant, matchesSource } from '../src/sandbox/native/engine-grant.ts';
+import { within } from '../src/sandbox/native/engine-container.ts';
 import { EngineStore } from '../src/sandbox/native/engine-store.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { frozenSubscription } from './fixtures/engine-binding.ts';
@@ -1037,3 +1038,60 @@ test('a wrong placeholder on an ID wake makes no daemon probe or attach post', a
   assert.ok((await restored.engineEgress(check)).allow);
   assert.ok(calls.posted.length > posts);
 });
+
+// Simulate time already used by registration so even a shorter per-call
+// timeout (5 s for intercepts) would exceed the shared recovery deadline.
+async function delayedRecovery(t: TestContext) {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const real = Date.now;
+  let elapsed = 0;
+  t.mock.method(Date, 'now', () => real() + elapsed);
+  const restored = l.wake(a.ref);
+  await l.settle();
+  const api = a.f.container.api;
+  const intercept = api.interceptAllOutboundHttp.bind(api);
+  t.mock.method(api, 'interceptAllOutboundHttp', (handler: Parameters<typeof intercept>[0]) => {
+    elapsed = 6500;
+    return intercept(handler);
+  });
+  const spend = a.spend();
+  const check = () => restored.engineEgress({ op: 'check', installationId: 'a', placeholder: spend.placeholder });
+  const stop = () => restored.engineLink({ op: 'exchange', installationId: 'a',
+    request: { job: a.claim.request.job, command: { kind: 'stop' } } });
+  return { l, a, api, restored, check, stop, spend, real };
+}
+
+for (const hang of ['inspect', 'setInactivityTimeout'] as const) {
+  test('hosted recovery bounds a stalled ' + hang + ' while Stop fences the turn', async t => {
+    const { l, a, api, restored, check, stop, spend, real } = await delayedRecovery(t);
+    const blocked = t.mock.method(api, hang, () => new Promise<never>(() => {}));
+    const began = real();
+    const guest = check();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const sent = real();
+    const stopping = stop();
+    while (a.f.grant()?.session === 'open' && real() - sent < 800) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const fence = real() - sent;
+    assert.ok(fence < 800);
+    const [reply, result] = await within(Promise.all([guest, stopping]), 3500);
+    t.diagnostic(`${hang} after 6500 ms simulated, guest and Stop settled in ${real() - began} ms, fence ${fence} ms`);
+    assert.equal(reply.allow, false);
+    assert.equal((await restored.engineEgress(spend)).allow, false);
+    assert.equal(l.sends.length, 0);
+    const store = new EngineStore(a.f.storage, 'a');
+    if (hang === 'inspect') {
+      // Inspection is still unavailable after destroy. No absence proof yet.
+      assert.equal(result.ok, false);
+      assert.equal((await store.read()).phase, 'closing');
+      assert.ok(l.seats.get(l.payer('a'))!.rows);
+      blocked.mock.restore();
+      assert.ok((await stop()).ok);
+    } else assert.ok(result.ok);
+    assert.equal((await store.read()).phase, 'retired');
+    assert.equal(l.seats.get(l.payer('a'))!.rows, 0);
+  });
+}

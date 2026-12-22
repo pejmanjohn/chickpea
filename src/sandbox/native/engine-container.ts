@@ -1295,8 +1295,10 @@ export class EngineState {
     }
     if (!container.running) throw new Error('Lost instance.');
     const [, boot] = await together(
-      timing.measure('boot', 'inactivity_timeout', () =>
-        container.setInactivityTimeout(slot.phase === 'blank' || 'grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000)),
+      timing.measure('boot', 'inactivity_timeout', () => {
+        const timeout = container.setInactivityTimeout(slot.phase === 'blank' || 'grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000);
+        return by === Infinity ? timeout : within(timeout, by - this.deps.now());
+      }),
       this.readiness(slot, timing, by),
     );
     return boot;
@@ -1313,7 +1315,7 @@ export class EngineState {
     while (now() < end && container.running) {
       const attempted = now();
       await this.bootFence(slot);
-      const info = await container.inspect();
+      const info = by === Infinity ? await container.inspect() : await within(container.inspect(), end - now());
       if (!info || info.labels.epoch !== epoch || (info.image && info.image !== image)) break;
       if (info.image) {
         await this.bootFence(slot);
@@ -1601,10 +1603,16 @@ export class EngineState {
     }
     try {
       // A cleanup receipt needs an explicit destroy before the absence checks.
-      if (slot.phase === 'closing' && slot.pendingErase || container.running || await container.inspect()) {
+      const needsProof = slot.phase === 'closing' && slot.pendingErase;
+      if (needsProof || container.running || await container.inspect()) {
         await container.destroy();
       }
-      if (container.running || await container.inspect() !== null) return false;
+      if (container.running) return false;
+      // Inspection can still be stalled after a failed proof. Keep the
+      // closing fence and retry by alarm until absence is confirmed.
+      const info = store.installationId && needsProof
+        ? await within(container.inspect(), 1_000) : await container.inspect();
+      if (info !== null) return false;
       // Hosted owners cannot probe vacancy. Keep the closing fence and
       // retry alarm until the owner acknowledges this exact epoch.
       if (store.installationId && !slot.seatReturned && !await this.returnClaim(slot.claim, epoch)) return false;
