@@ -23,10 +23,10 @@ import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { attestConnectionAction, workspaceConnection } from '../src/config/workspace-connection.ts';
 import { checkWindow, type OutboundEnv } from '../src/sandbox/native/engine-policy.ts';
-import { engineBounds, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
+import { engineBounds, oauthResumeTurnJobId, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 import { linkedRunner } from './fixtures/hosted-engine-run.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
-import { releaseStoredAdmission } from '../src/slack/engine-admission.ts';
+import { releaseAdmission, releaseStoredAdmission } from '../src/slack/engine-admission.ts';
 import { engineHost } from '../src/sandbox/native/engine-host.ts';
 import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
@@ -34,7 +34,7 @@ import { readWorkspaceConnection } from '../src/config/workspace-connection-reco
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { installationModelAccessGrant, createInstallationModelAccessResolver } from '../src/config/installation-model-access.ts';
-import { configureModelAccessResolver, createModelAccessInterceptor } from '../src/config/model-access.ts';
+import { configureModelAccessResolver, createModelAccessInterceptor, currentHostedAttempt } from '../src/config/model-access.ts';
 import { runFeeInterceptor } from '../src/config/run-fee-interceptor.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { answers, callsTools, scriptedProvider } from './helpers/scripted-provider.ts';
@@ -436,7 +436,7 @@ test('a failed, foreign or changed assignment cannot underwrite a matching plan'
   const assignment = view.job!.assignment;
   t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
   for (const change of [{ modelUnavailable: true }, { model: 'anthropic/other' }, { modelCredential: {} },
-    { modelRoute: { ...assignment.modelRoute, payer: 'workspace-key' } }, { workspaceId: 'foreign' }, { agent: { ...assignment.agent, id: 'foreign' } }]) {
+    { modelRoute: undefined }, { modelRoute: { ...assignment.modelRoute, payer: 'workspace-key' } }, { workspaceId: 'foreign' }, { agent: { ...assignment.agent, id: 'foreign' } }]) {
     view.job!.assignment = { ...assignment, ...change } as typeof assignment;
     await f.denied();
   }
@@ -507,6 +507,34 @@ function linkedPorts(t: TestContext) {
   return state;
 }
 
+test('hosted cleanup needs a matching stored dispatch and an explicit Stop', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const a = await staged(t), b = await staged(t, 'fixture_b');
+  const jobs = a.stores.turnJobs;
+  const calls: string[] = [];
+  const counting = (env: typeof a.env) => ({ ...env, ENGINE: { idFromName: String, get: () => ({
+    async engineLink(call: { op: string }) { calls.push(call.op); return { ok: false, reason: 'no_grant' }; },
+  }) } });
+  const own = counting(a.env);
+  await releaseAdmission(own, jobs.runnerView(a.job.id).job!);
+  await releaseStoredAdmission(own, jobs, a.job.id, false);
+  await releaseStoredAdmission(counting(b.env), jobs, a.job.id, true);
+  assert.deepEqual(calls, []);
+  assert.ok(jobs.enqueue({ ...a.job, id: 'pending', evtKey: 'pending', msgKey: 'pending' }));
+  assert.ok(jobs.resumeAfterOAuth(a.job.id, 'callback'));
+  for (const id of ['pending', oauthResumeTurnJobId('callback')]) {
+    const job = jobs.runnerView(id).job!;
+    assert.equal(job.assignment.modelRoute?.payer, 'workspace-subscription');
+    assert.ok(!job.runtimePlan);
+    await releaseAdmission(own, job);
+    await releaseStoredAdmission(own, jobs, id, false);
+    await releaseStoredAdmission(own, jobs, id, true);
+    assert.deepEqual(calls, []);
+  }
+  await releaseStoredAdmission(own, jobs, a.job.id, true);
+  assert.deepEqual(calls, ['release']);
+}));
+
 test('only an exact first job can stop a dispatched turn after eviction and revocation', t => withCloudflareUserAgent(async () => {
   const state = linkedPorts(t);
   const f = await staged(t);
@@ -573,7 +601,7 @@ test('a hung owner cannot hold Agent authorization beyond 15 seconds', async t =
   gate.resolve();
 });
 
-for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', 'revision', 'installation', 'digest', 'ambiguous', 'forged proof'] as const) {
+for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', 'untagged permit', 'revision', 'installation', 'digest', 'ambiguous', 'forged proof'] as const) {
   test('a crossed or ambiguous ' + attack + ' never authorizes another request', t => withCloudflareUserAgent(async () => {
     linkedPorts(t);
     const a = await staged(t), b = await staged(t, 'fixture_b');
@@ -586,7 +614,7 @@ for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', '
         const reply = await original(attack === 'owner' ? other.request : request, scoped);
         if (!reply.ok || typeof reply.value === 'string' || reply.value.kind !== 'hosted') return reply;
         const result = reply.value;
-        if (attack === 'legacy') return { ok: true, value: result.decision };
+        if (attack === 'legacy' || attack === 'untagged permit' && request.hosted?.phase === 'permit') return { ok: true, value: result.decision };
         if (attack === 'stale' && previous) result.nonce = previous;
         previous = result.nonce;
         if (attack === 'replayed permit' && typeof result.decision === 'object' && result.decision.kind === 'workspace') {
@@ -616,11 +644,61 @@ for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', '
       assert.equal(r.sends.length, 0);
       // Refuse here even when the companion would independently fence a bad revision.
       assert.equal(r.commands.includes('permit'), false);
+      if (attack === 'untagged permit') assert.ok(r.phases.includes('permit') && !r.commands.includes('claim'));
       if (attack === 'forged proof') assert.deepEqual(r.commands, ['stop', 'release']);
       assert.ok(r.commands.filter(c => c === 'claim').length <= 1);
     }
   }));
 }
+
+test('the Agent refuses a stale permit before sending and notices a changed stage at the same revision', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const r = linkedRunner(t, f);
+  let checked = false;
+  await r.run(async () => {
+    const attempt = currentHostedAttempt()!;
+    assert.ok(await attempt.check('permit') === 'allowed');
+    const now = Date.now();
+    const clock = t.mock.method(Date, 'now', () => now + 15_000);
+    try {
+      assert.ok(attempt.live());
+      assert.throws(() => attempt.takeSource(), /access ended/);
+    } finally { clock.mock.restore(); }
+    r.replacePlan({ ...f.plan, artifactDestination: { ...f.plan.artifactDestination, threadTs: '1811111111.000002' } });
+    assert.equal(attempt.live(), false);
+    checked = true;
+  });
+  assert.ok(checked);
+  assert.equal(r.sends.length, 1);
+}));
+
+test('a replacement fails at the turn and revocation after result authorization prevents the link', t => withCloudflareUserAgent(async () => {
+  const state = linkedPorts(t);
+  const f = await staged(t);
+  const r = linkedRunner(t, f);
+  const { SlackHarnessTurn } = await import('../src/agents/slack-harness.ts');
+  const steps = t.mock.method(SlackHarnessTurn.prototype, 'step');
+  let revoked = false;
+  await r.run(async () => {
+    const harness = steps.mock.calls[0]!.this as InstanceType<typeof SlackHarnessTurn>;
+    const submission = harness['submission'];
+    assert.throws(() => submission.open(undefined, 'summary'), /engine launch was refused/);
+    const authorize = submission.authorize;
+    submission.authorize = async phase => {
+      const allowed = await authorize(phase);
+      if (allowed && phase === 'result') {
+        revoked = true;
+        state.enrolled = false;
+        state.now = 30_000;
+      }
+      return allowed;
+    };
+  });
+  assert.ok(revoked);
+  assert.ok(!r.commands.includes('result'));
+  assert.equal(r.sends.length, 1);
+}));
 
 test('even in a live turn the caller cannot replace the launch, present a bare link or reuse a permit', t => withCloudflareUserAgent(async () => {
   linkedPorts(t);
@@ -633,7 +711,6 @@ test('even in a live turn the caller cannot replace the launch, present a bare l
       attempts++;
       const bare = connectEngine(r.env, engineSandboxId(f.job.id, f.plan.installation!.installationId));
       assert.equal((await bare.engineLink(call)).ok, false);
-      const { currentHostedAttempt } = await import('../src/config/model-access.ts');
       assert.ok(currentHostedAttempt());
       assert.throws(() => currentHostedAttempt()!.takeSource());
       assert.throws(() => engineHost(r.env, f.job.id).open(call.turn));
@@ -707,9 +784,22 @@ test('owner must revalidate the installed assignment inside the freeze transacti
     turnJobs.confirmRunner(id);
     assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan));
     const verify = await prepareHostedFreeze(f.stores, f.env);
+    const { modelRoute, ...legacy } = f.job.assignment;
+    const old = 'unrouted';
+    assert.ok(turnJobs.enqueue({ ...f.job, id: old, evtKey: old, msgKey: old, assignment: legacy }));
+    assert.ok(turnJobs.assignRunner(old));
+    turnJobs.confirmRunner(old);
+    assert.throws(() => turnJobs.freezeRuntimePlan(old, f.plan, verify));
+    assert.equal(turnJobs.getFrozenRuntimePlan(old), undefined);
     assert.throws(() => turnJobs.freezeRuntimePlan(id, other.plan, verify));
     state.now += 30_000;
     assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan, verify));
+    f.db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'", crypto.randomUUID());
+    const replaced = await prepareHostedFreeze(f.stores, f.env);
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan, replaced));
+    assert.equal(turnJobs.getFrozenRuntimePlan(id), undefined);
+    f.db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'",
+      modelRoute!.connection!.selectionRevision);
     const warmed = await prepareHostedFreeze(f.stores, f.env);
     f.db.run("DELETE FROM app_settings WHERE key = 'provider.anthropic.connection'");
     assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan, warmed));
@@ -739,6 +829,8 @@ test('a hosted native plan cannot mount or invoke coding, picture or screenshot 
     const { currentPictureReceiver, currentUploadReceiver } = await import('../src/agents/native-engine-provider.ts');
     assert.equal(currentPictureReceiver(), undefined);
     assert.equal(currentUploadReceiver(), undefined);
+    await assert.rejects(r.nested('absent'), { code: 'scope_missing' });
+    await assert.rejects(r.nested('joined'), { code: 'scope_missing' });
     for (const tool of ['workspace_task', 'workspace_open', 'generate_image', 'recover_image', 'browser_look']) {
       await assert.rejects(r.invoke(tool, async () => assert.fail()), { code: 'scope_missing' });
     }
@@ -865,6 +957,8 @@ test('released owner and Agent refuse the actual hosted dispatch without project
 for (const loss of ['customer', 'enrolled', 'member', 'agent', 'disconnect', 'key', 'Stop', 'overflow'] as const) {
   test('Slack ends with the existing text after ' + loss, t => withCloudflareUserAgent(async () => {
     const state = linkedPorts(t);
+    const { SlackHarnessTurn } = await import('../src/agents/slack-harness.ts');
+    const steps = loss === 'overflow' ? t.mock.method(SlackHarnessTurn.prototype, 'step') : undefined;
     const f = await staged(t, 'fixture_a', true, loss === 'overflow' ? 'implicit_thread_reply' : 'dm_message');
     const { r, posts } = await slackReply(t, f, async () => {
       if (loss === 'customer' || loss === 'enrolled') { state[loss] = false; state.now += 30_000; }
@@ -882,6 +976,11 @@ for (const loss of ['customer', 'enrolled', 'member', 'agent', 'disconnect', 'ke
       if (loss === 'Stop') f.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment),
         source: 'typed', stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
     }, loss === 'overflow' ? 'earlier '.repeat(550_000) : '');
+    if (steps) {
+      assert.equal(steps.mock.callCount(), 1);
+      await assert.rejects(steps.mock.calls[0]!.result!, /^Error: Slack worker failed\.$/);
+      assert.ok(!r.commands.includes('claim'));
+    }
     assert.equal(r.sends.length, loss === 'overflow' ? 0 : 1);
     assert.equal(r.seats.rows, 0);
     const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');

@@ -245,7 +245,7 @@ test(engine + ' refuses hosted summaries, early probes, scheduled claims and rep
 
 }
 
-test('hosted Slack admissions retain cleanup for subscription and early start markers', async t => {
+test('hosted Slack markers without a dispatched turn never send cleanup', async t => {
   const l = hosted(t, 'claude-code');
   const { releaseAdmission, discardFolded } = await import('../src/slack/engine-admission.ts');
   const { turnJob } = await import('./fixtures/state-db/maintenance.ts');
@@ -265,8 +265,7 @@ test('hosted Slack admissions retain cleanup for subscription and early start ma
   discardFolded(l.scoped('a'), { runnerView: () => ({ job }) } as never, 'head',
     { messages: [{ turnJobId: job.id }] } as never, task => tasks.push(task));
   await Promise.all(tasks);
-  assert.deepEqual(link.mock.calls.map(({ arguments: [call] }) => [call.op, call.installationId,
-    call.op === 'release' && !!call.unclaimedOnly]), [['release', 'a', false], ['release', 'a', false], ['release', 'a', true]]);
+  assert.equal(link.mock.callCount(), 0);
 });
 
 test('state and relay independently reject crossed calls before storage or spare selection', async t => {

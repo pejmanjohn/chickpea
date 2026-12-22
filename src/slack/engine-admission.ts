@@ -28,7 +28,7 @@ export async function prepareAtHandoff(
 
 // The assignment stored at enqueue is also the prediction record: only its
 // subscription route can prepare at handoff. Never consult today's selection.
-function workerOnly(env: PlatformEnv, job: AdmissionJob) {
+function workerOnly(job: AdmissionJob) {
   const { assignment, runtimePlan, dispatchEnvelope } = job;
   if (job.earlyEngine || (dispatchEnvelope?.schemaVersion === 2 && dispatchEnvelope.engineBounds)) return false;
   for (const plan of [runtimePlan, dispatchEnvelope?.initialData]) {
@@ -36,7 +36,7 @@ function workerOnly(env: PlatformEnv, job: AdmissionJob) {
   }
   if (assignment.modelRoute?.payer === 'workspace-subscription') return false;
   // Without an engine marker, only legacy standalone jobs could have parked a launch.
-  if (assignment.modelUnavailable || !standaloneEngineDeployment(env)) return true;
+  if (assignment.modelUnavailable) return true;
   const model = effectiveModel(job);
   if (!model || !assignment.modelRoute) return false;
   try {
@@ -49,10 +49,8 @@ function workerOnly(env: PlatformEnv, job: AdmissionJob) {
 
 /** Rebuild the admission reference even after eviction. Never reuse a demand host's submission id. */
 export async function releaseAdmission(env: PlatformEnv | undefined, job: AdmissionJob, stop = false): Promise<void> {
-  if (!engineBound(env) || workerOnly(env, job)) return;
-  // Dispatched hosted turns have no prediction. Stop reconstructs the
-  // actual first job from the stored dispatch in releaseStoredAdmission.
-  if (!standaloneEngineDeployment(env) && job.runtimePlan?.modelRoute?.payer === 'workspace-subscription') return;
+  // Hosted never predicts. Only the stored dispatch below can identify a Stop.
+  if (!standaloneEngineDeployment(env) || !engineBound(env) || workerOnly(job)) return;
   const { releasePrediction } = await import('../sandbox/native/engine-prediction.ts');
   await releasePrediction(env, job, effectiveModel(job), stop);
 }
@@ -61,7 +59,7 @@ export async function releaseStoredAdmission(
   env: PlatformEnv, jobs: Pick<TurnJobStoreLogic, 'runnerView'>, id: string, stop: boolean,
 ) {
   const job = jobs.runnerView(id).job;
-  if (stop && job?.earlyEngine && !job.earlyEngine.ordinary && job.runtimePlan) {
+  if (stop && job?.earlyEngine && standaloneEngineDeployment(env) && !job.earlyEngine.ordinary && job.runtimePlan) {
     const { releaseEarly } = await import('./early-engine.ts');
     return releaseEarly(env, job.runtimePlan, job.earlyEngine, job.stop?.role === 'stopped' ? 'stop' : 'failed');
   }
@@ -69,7 +67,7 @@ export async function releaseStoredAdmission(
     const { runtimePlan: plan, dispatchEnvelope, dispatchStartedAt, agentInstanceId } = job;
     const { requireInstallationScope, installationScopeOfObjectName } = await import('../config/installation-scope.ts');
     const installation = requireInstallationScope(env)?.installationId;
-    if (!stop || !installation || !dispatchStartedAt || !agentInstanceId || job.earlyEngine ||
+    if (!stop || id.startsWith('oauthresume:') || !installation || !dispatchStartedAt || !agentInstanceId || job.earlyEngine ||
         plan.installation?.installationId !== installation || plan.modelRoute?.connection?.installationId !== installation ||
         installationScopeOfObjectName(agentInstanceId)?.installationId !== installation ||
         plan.modelRoute.harness !== 'claude-code' || dispatchEnvelope?.instanceId !== agentInstanceId ||

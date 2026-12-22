@@ -190,5 +190,11 @@ export function linkedRunner(t: TestContext, f: {
     return result;
   }
   const invoke = (toolName: string, next: () => Promise<void>) => access({ type: 'tool', toolName } as never, context, next);
-  return { run, invoke, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
+  const nested = (identity: 'absent' | 'joined') => access(operation, identity === 'absent'
+    ? { submissionId, agentName: context.agentName } : { ...context, submissionId: 'joined' }, async () => {});
+  const replacePlan = (plan: RuntimePlanV2) => {
+    sql.exec('DELETE FROM chickpea_turn_inputs WHERE turn_job_id = ?', turnJobId);
+    stage(plan);
+  };
+  return { run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
 }
