@@ -15734,7 +15734,7 @@
         '<div class="subscription-command"><code>claude setup-token</code>' + subscriptionButton(id, "copy", copy) + '</div>' + feedback + '</div></div>' +
         '<div><b>2</b><div><label for="claude-sign-in-token">Paste the sign-in token it prints:</label><div class="paste-row">' +
         '<input class="input mono" type="password" id="claude-sign-in-token" placeholder="Paste sign-in token" autocomplete="off" spellcheck="false"' + (busy ? ' disabled' : '') + '>' +
-        subscriptionButton(id, "save", busy ? "Saving…" : "Validate &amp; save", "primary", busy) + '</div>' +
+        subscriptionButton(id, "save", busy ? "Saving…" : "Save", "primary", busy) + '</div>' +
         (ui.error ? '<p class="field-error" role="alert">' + esc(ui.error) + '</p>' : '') +
         '<p class="hint">Stored encrypted like your API keys. Paste a sign-in token, not an Anthropic API key.</p></div></div></div>' +
         '<div class="provider-card-footer">' + cancel + '</div>';
@@ -15801,7 +15801,7 @@
         body = '<div class="provider-step-list openai-auth-methods" aria-label="' + meta.name + ' chat method">' +
           choice("key", "API key", source + (keyActive && connected ? " · active for all " + all + " models" : ""), keyActive, key) +
           choice("select", title, connected ? (selected ? "Connected for " + models + "." : "Connected · not selected for chat") :
-            "Connect an account to use its subscription for chat.", selected && connected, connected) + '</div>';
+            rejected ? "Sign-in needs attention." : "Connect an account to use its subscription for chat.", selected && connected, connected) + '</div>';
         if (keyActive && connected) body += '<p class="hint">Switching to API key moves every ' + all + ' model back to the workspace API key immediately.</p>';
       }
       if (key || editor) {
@@ -15820,8 +15820,9 @@
           (connected ? 'This installation shares one connected ' + name + ' account for ' : 'Connect a ' + name + ' account to use its subscription for ') + models + '.</p>' +
           '<p class="provider-card-muted">Usage shares the connected ' + name + ' account’s subscription limits.</p></div>';
       }
-      var start = connected ? (id === "openai" ? "Reauthenticate" : "Replace token") :
-        rejected ? (id === "openai" ? "Start again" : "Paste a new token") : "Connect subscription";
+      var start = connected || rejected
+        ? (id === "openai" ? "Reauthenticate" : rejected ? "Paste a new token" : "Replace token")
+        : "Connect subscription";
       var controls = !signIn && ui.offered ? subscriptionButton(id, "start", start, connected ? "soft" : "primary", busy) : "";
       if (connected || rejected) controls += subscriptionButton(id, "disconnect", "Disconnect", "danger", busy);
       if (controls) body += '<div class="provider-card-footer">' + controls + '</div>';

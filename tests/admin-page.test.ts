@@ -23444,7 +23444,7 @@ for (const id of ['anthropic', 'openai'] as const) {
     f.click('subscription-start');
     await flushAsync();
     if (claude) {
-      assert.match(f.card(true), /claude setup-token/);
+      assert.match(f.card(true), /claude setup-token.*>Save<.*Stored encrypted like your API keys/);
       f.token.value = 'private-token';
       f.click('subscription-save');
     } else {
@@ -23493,10 +23493,18 @@ for (const id of ['anthropic', 'openai'] as const) {
     assert.match(f.card(), /Connect subscription/);
   });
 
-  test(id + ' rejected saved subscription shows a single repair action', async () => {
+  test(id + ' rejected sign-in offers repair and a return to the saved key', async () => {
     const f = await subscriptionPage(id, false, { ...connectedStatus, state: 'retired', subscriptionConnected: false });
     assert.ok(f.card().includes('Reconnect the ' + account + ' account before using the subscription for chat.'));
-    assert.match(f.card(), claude ? /Paste a new token/ : /Start again/);
+    assert.match(f.card(), /Needs attention.*Sign-in needs attention\./);
+    assert.doesNotMatch(f.card(), /Connect an account to use its subscription/);
+    assert.match(f.card(), claude ? /Paste a new token.*Disconnect/ : /Reauthenticate.*Disconnect/);
+    f.click('subscription-disconnect');
+    f.replies.push(jsonResponse({ method: 'api_key', state: 'active', revision: null, subscriptionAvailable: true }));
+    f.click('subscription-confirm');
+    await flushAsync();
+    assert.deepEqual(f.requests, [['DELETE', '', { expectedRevision: 'secret-revision' }]]);
+    assert.match(f.card(), /Connected.*Saved in Chickpea.*Selected/);
   });
 }
 
@@ -23504,7 +23512,8 @@ test('Claude paste, copy, rejection and successful retry use only the token endp
   const f = await subscriptionPage('anthropic');
   assert.match(f.card(), /Not connected.*Connect subscription.*Add API key/);
   f.click('subscription-start');
-  assert.match(f.card(true), /claude setup-token.*type="password".*Validate &amp; save/);
+  assert.match(f.card(true), /claude setup-token.*type="password".*>Save<.*Stored encrypted like your API keys/);
+  assert.doesNotMatch(f.card(true), /Validate &amp; save/);
   f.click('subscription-copy');
   await flushAsync();
   assert.deepEqual(f.page.clipboardWrites, ['claude setup-token']);
@@ -23530,6 +23539,8 @@ for (const outcome of ['complete', 'cancel', 'expired', 'refused', 'navigation']
     f.click('subscription-start');
     await flushAsync();
     assert.deepEqual(f.requests, [['POST', '/device/start', { expectedRevision: null }]]);
+    if (outcome === 'refused') assert.match(f.card(true), /Waiting for sign-in.*Saved in Chickpea.*Change key.*Remove key.*ChatGPT subscription.*TEST-CODE/);
+    else assert.match(f.card(true), /TEST-CODE.*Cancel.*Add API key/);
     assert.match(f.card(true), /TEST-CODE.*Expires in 15 min.*Copy code.*Waiting for you to finish on OpenAI….*Open OpenAI.*Cancel/);
     f.click('subscription-copy');
     await flushAsync();
@@ -23564,6 +23575,18 @@ for (const outcome of ['complete', 'cancel', 'expired', 'refused', 'navigation']
     }
   });
 }
+
+test('device code and Cancel stay below the environment key and chat method controls', async () => {
+  const f = await subscriptionPage('openai', false, keyStatus, { key: 'env' });
+  const original = f.card();
+  f.replies.push(jsonResponse(waitingStatus, 202), jsonResponse(keyStatus));
+  f.click('subscription-start');
+  await flushAsync();
+  assert.match(f.card(true), /Waiting for sign-in.*Environment managed.*subscription-key.*subscription-select.*TEST-CODE.*Copy code.*Open OpenAI.*Cancel/);
+  f.click('subscription-cancel');
+  await flushAsync();
+  assert.equal(f.card(), original);
+});
 
 test('the Agent Model tab uses subscription suggestions and role-specific recovery', async () => {
   for (const configured of [true, false]) for (const workspaceAdminUi of [true, false]) {
