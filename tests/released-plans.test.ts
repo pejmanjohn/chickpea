@@ -23,27 +23,28 @@ function checkReleasedPlan(example: Scenario, plan: RuntimePlanV2) {
   assert.deepEqual(parseRuntimePlanV2(plan, { legacyArtifactThread: 'none' }), plan);
 }
 
-test('every plan accepted by the released compiler survives an update field for field', () => withCompiler(async () => {
+for (const reader of ['current', 'released']) test(`every released plan survives an update field for field with a ${reader} owner`, () => withCompiler(async () => {
   let equal = 0;
   let skipped = 0;
   await matrix(async (scenario, owner) => {
     const expected = fixtures.cases[scenarioName(scenario)];
-    const route = scenario.surface === 'schedule'
+    if (reader === 'released') owner.useReleasedOwner();
+    const route = ['schedule', 'practice', 'preview'].includes(scenario.surface)
       ? await resolveModelRoute(models[scenario.reply], owner.configStore, owner.env) : undefined;
     if (typeof expected === 'string') {
-      await assert.rejects(owner.compile(scenario, false, route), error =>
+      await assert.rejects(owner.compile(scenario, route), error =>
         error instanceof RuntimeModelReadinessError && error.status + '/' + error.providerId === expected);
       skipped++;
       return;
     }
-    const plan = await owner.compile(scenario, false, route);
+    const plan = await owner.compile(scenario, route);
     assert.ok(plan.modelRoute);
     const previous = await withCloudflareUserAgent(() => implicitPlanForLegacyReader(plan, owner.env));
     assert.ok(previous);
     checkReleasedPlan(scenario, previous);
     equal++;
   });
-  assert.deepEqual({ equal, skipped }, { equal: 512, skipped: 128 });
+  assert.deepEqual({ equal, skipped }, { equal: 768, skipped: 192 });
 }));
 
 const examples: Scenario[] = [];
@@ -53,14 +54,14 @@ for (const funding of ['customer', 'platform'] as const) {
 }
 examples.push({ funding: 'customer', keys: 'openai', reply: 'workers', image: true, coding: false, surface: 'channel' });
 
-for (const example of examples) for (const peer of ['owner', 'Agent']) for (const unavailable of [false, true]) {
-  test(`${example.reply} ${example.funding}, released ${peer}, ${unavailable ? 'simulate unusable implicit key' : 'stored settings'}`,
+for (const example of examples) for (const peer of ['owner', 'Agent']) {
+  test(`${example.reply} ${example.funding}, released ${peer}`,
     () => withCompiler(async () => {
       const { env, db, compile, useReleasedOwner } = await installation(example);
       try {
-        const plan = await compile(example, unavailable);
+        const plan = await compile(example);
         const other = example.keys === 'openai' ? 'anthropic' : 'openai';
-        assert.equal(plan.toolSelections?.[other], unavailable ? null : 'implicit');
+        assert.equal(plan.toolSelections?.[other], 'implicit');
         assert.equal(plan.imageCapability?.filled, example.image);
         const instanceId = deriveRuntimePlanInstanceId(plan);
         const accepted: RuntimePlanV2[] = [];

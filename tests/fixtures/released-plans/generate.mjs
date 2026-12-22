@@ -13,7 +13,7 @@ if (!process.argv[2]) {
     execFileSync('git', ['archive', '-o', archive, revision]);
     execFileSync('tar', ['-xf', archive, '-C', dir]);
     symlinkSync(resolve('node_modules'), join(dir, 'node_modules'));
-    for (const file of [here + '/generate.mjs', here + '/compiler.ts', 'tests/helpers/scheduled-occurrence.ts']) {
+    for (const file of [here + '/generate.mjs', here + '/compiler.ts', 'tests/helpers/scheduled-occurrence.ts', 'tests/helpers/mixed-build.ts']) {
       cpSync(file, join(dir, file));
     }
     execFileSync(process.execPath, ['--import', 'tsx', here + '/generate.mjs', revision, resolve(here, 'plans.json')],
