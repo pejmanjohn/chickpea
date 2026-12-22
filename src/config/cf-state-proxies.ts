@@ -504,8 +504,11 @@ export function replaySafeStateRpc(method: string, op?: string): boolean {
 /** Each engine gate samples state once. Never batch, memoize or retry this call. */
 export async function engineAuthorityVia(stub: TagStateRpc, request: import('./engine-authority.ts').EngineAuthorityRequest) {
   const result = await sentRpc('engineAuthority', stub.engineAuthority(request, true));
-  return result?.ok === true && Object.keys(result).length === 2 &&
-    (typeof result.value === 'string' || result.value?.kind === 'workspace') ? result.value : 'turn_ended';
+  if (result?.ok !== true || Object.keys(result).length !== 2) return 'turn_ended';
+  const { value } = result;
+  if (request.hosted) return typeof value === 'object' && value?.kind === 'hosted' && value.v === 1 &&
+    request.hosted.nonce && value.nonce === request.hosted.nonce ? value.decision : 'turn_ended';
+  return typeof value === 'string' || value?.kind === 'workspace' ? value : 'turn_ended';
 }
 
 async function rpcVia<T>(

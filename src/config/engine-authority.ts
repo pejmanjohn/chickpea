@@ -42,7 +42,7 @@ export function enginePermitAuthority(env: PlatformEnv | undefined, check: Autho
 
 export interface EngineAuthorityRequest {
   kind?: 'slack_turn';
-  hosted?: { v: 1; harnessRevision: string; phase: 'check' | 'permit' };
+  hosted?: { v: 1; harnessRevision: string; phase: 'check' | 'permit'; nonce?: string };
   claimBy?: number;
   turnJobId: string;
   instanceId: string;
@@ -67,7 +67,8 @@ type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
 export type EngineDecision = EngineAuthorityDecision |
   { kind: 'workspace'; source: import('../sandbox/native/engine-source-contract.ts').ClaimSource };
 export type ScopedEngineDecision = EngineDecision | { kind: 'checked'; v: 1; dispatchStartedAt: number };
-export type EngineAuthorityReply = ScopedEngineDecision | { kind: 'occurrence'; v: 1; decision: EngineDecision };
+export type EngineAuthorityReply = ScopedEngineDecision |
+  { kind: 'hosted'; v: 1; nonce: string; decision: ScopedEngineDecision } | { kind: 'occurrence'; v: 1; decision: EngineDecision };
 
 export type EngineAuthorityDecision =
   | 'allowed' | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'stopped'

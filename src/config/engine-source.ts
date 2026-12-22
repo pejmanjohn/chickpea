@@ -141,6 +141,9 @@ export async function engineAuthorityReply(call: <T>(fn: (stores: TagStateStores
   const result = call(stores => stores);
   if (!result.ok) return result;
   const decision = await authorizeEngineSource(result.value, env, request, scoped, { waitUntil: task => state.waitUntil(task) });
+  if (request.kind === 'slack_turn' && request.hosted?.nonce && scoped && deploymentServesManyInstallations(env)) {
+    return { ok: true, value: { kind: 'hosted', v: 1, nonce: request.hosted.nonce, decision } };
+  }
   if (request.kind !== 'occurrence') return { ok: true, value: decision };
   return { ok: true, value: { kind: 'occurrence', v: 1,
     decision: typeof decision === 'object' && decision.kind === 'checked' ? 'turn_ended' : decision } };

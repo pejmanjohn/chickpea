@@ -9531,6 +9531,14 @@
         "\"turn_ended\"",
         {
           "object": {
+            "decision": "#ScopedEngineDecision",
+            "kind": "\"hosted\"",
+            "nonce": "string",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
             "decision": "#EngineDecision",
             "kind": "\"occurrence\"",
             "v": "1"
@@ -9595,6 +9603,7 @@
         "hosted?": {
           "object": {
             "harnessRevision": "string",
+            "nonce?": "string",
             "phase": {
               "union": [
                 "\"check\"",
@@ -21772,6 +21781,66 @@
         "threadTs": "string",
         "workspaceId": "string"
       }
+    },
+    "ScopedEngineDecision": {
+      "union": [
+        "\"agent_changed\"",
+        "\"allowed\"",
+        "\"member_inactive\"",
+        "\"not_owner\"",
+        "\"not_staged\"",
+        "\"route_changed\"",
+        "\"stopped\"",
+        "\"turn_ended\"",
+        {
+          "object": {
+            "dispatchStartedAt": "number",
+            "kind": "\"checked\"",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"workspace\"",
+            "source": {
+              "object": {
+                "accessEnvelope": {
+                  "object": {
+                    "algorithm": "\"AES-GCM-256\"",
+                    "ciphertext": "string",
+                    "keyId": "\"transport_v1\"",
+                    "nonce": "string",
+                    "version": "1"
+                  }
+                },
+                "authorizedAt": "number",
+                "bindingDigest": "string",
+                "expiresAt": {
+                  "union": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "generation": "string",
+                "installationId": "string",
+                "proof": "string",
+                "provider": {
+                  "union": [
+                    "\"anthropic\"",
+                    "\"openai\""
+                  ]
+                },
+                "ref": "string",
+                "revision": "string",
+                "selectionRevision": "string",
+                "source": "\"workspace-subscription\"",
+                "version": "1",
+                "workspaceId": "string"
+              }
+            }
+          }
+        }
+      ]
     },
     "SemanticActivityPhase": {
       "union": [
