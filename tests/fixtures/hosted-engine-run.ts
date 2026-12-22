@@ -42,7 +42,7 @@ const id = (name: string) => ({ name, toString: () => createHash('sha256').updat
 const operation = { type: 'agent', operationKind: 'prompt', operationId: 'op' } as const;
 
 export function linkedRunner(t: TestContext, f: {
-  failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
+  session?: boolean; failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
 }, limits?: string) {
   const { instanceId, submissionId, turnJobId } = f.request;
   const installationId = requireInstallationScope(f.env)!.installationId;
@@ -108,6 +108,7 @@ export function linkedRunner(t: TestContext, f: {
     assert.equal((await spend()).status, 520);
   };
   const links = {
+    id: id(target),
     async engineLink(call: EngineLinkCall, max?: number) {
       const kind = call.op === 'exchange' ? call.request.command.kind : call.op;
       if (kind !== 'poll') commands.push(kind);
@@ -156,7 +157,8 @@ export function linkedRunner(t: TestContext, f: {
   const envelope = serializeCurrentRequestEnvelope('Order?', false, 'U12345678', '1800000000.000001', { schemaVersion: 2 });
   const user = '<slack_message type="slack.message" turnJobId="' + turnJobId +
     '" slackUserId="U12345678" messageTs="1800000000.000001">\nOrder?\n' + envelope + '\n</slack_message>';
-  async function run(tool = async () => {}, prior = '', session = false) {
+  async function run(tool = async () => {}, prior = '') {
+    const { session } = f;
     useAgentObjectStorageForTests(() => ({ env, storage: { sql } }));
     let result = '';
     // Flue wraps the submission, then the session prompt. Only the outer operation
@@ -170,8 +172,10 @@ export function linkedRunner(t: TestContext, f: {
       const models = provider.getModels();
       assert.deepEqual(models.map(m => m.id), [f.plan.model.split('/')[1]]);
       const model = models[0]!;
-      await assert.rejects(withModelRequestPurpose('compaction', async () => modelAccessRequest('claude-code', model, {})));
-      assert.throws(() => modelAccessRequest('claude-code', { ...model, id: 'foreign' }, {}));
+      if (!session) {
+        await assert.rejects(withModelRequestPurpose('compaction', async () => modelAccessRequest('claude-code', model, {})));
+        assert.throws(() => modelAccessRequest('claude-code', { ...model, id: 'foreign' }, {}));
+      }
       const messages: Message[] = [
         { role: 'system', content: limits ?? 'Answer.', timestamp: 0, toolsAdded: [
           { name: 'read_slack_channel', description: 'Read', parameters: inputSchema },

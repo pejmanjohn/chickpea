@@ -509,8 +509,10 @@ test('the hosted submission owns Flue’s nested session prompt and model operat
   }, admit: async () => assert.fail(), charge: async () => assert.fail() });
   const f = await staged(t, installation);
   assert.ok(f.env.CHICKPEA_ENGINE_TRANSPORT_KEY);
-  const runner = linkedRunner(t, f);
-  assert.equal(await runner.run(undefined, '', true), 'Order 43: shipped');
+  const runner = linkedRunner(t, { ...f, session: true });
+  const warnings = t.mock.method(console, 'warn', () => {});
+  assert.equal(await runner.run(), 'Order 43: shipped');
+  assert.ok(!warnings.mock.calls.some(call => call.arguments[0]?.event === 'chickpea.native_engine.hosted_refusal'));
   assert.deepEqual(runner.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
   assert.deepEqual(runner.sends, [true, true]);
   assert.equal(runner.seats.rows, 0);
@@ -1342,7 +1344,7 @@ test('a hosted subscription follow-up is never folded into a key or subscription
   }
 }));
 
-async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & { failure?: () => Promise<Response> }, tool = async () => {}, prior = '', limits?: string) {
+async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & { failure?: () => Promise<Response>; session?: boolean }, tool = async () => {}, prior = '', limits?: string) {
   const r = linkedRunner(t, f, limits);
   const { turn, assignment } = f.job;
   const posts: string[] = [];
@@ -1383,6 +1385,31 @@ async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> 
   });
   return { r, posts: posts.join('') };
 }
+
+test('a hosted refusal matches its link log and leaves the Slack failure and Owner status unchanged', t =>
+  withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const f = await staged(t, 'trial', true, 'app_mention');
+    const { status } = rejectionFixture(f);
+    const before = await status();
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const logs = t.mock.method(console, 'log', () => {});
+    const { r, posts } = await slackReply(t, { ...f, session: true }, async () => {
+      state.customer = false;
+      state.now += 30_000;
+    });
+    const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    assert.ok(posts.includes(AGENT_FAILURE_TEXT));
+    assert.ok(!posts.includes('unfunded'));
+    assert.deepEqual(r.sends, [true]);
+    const link = logs.mock.calls.find(call => call.arguments[0]?.event === 'chickpea.native_engine.link_attempt');
+    assert.ok(link?.arguments[0].turnRef);
+    const event = 'chickpea.native_engine.hosted_refusal';
+    assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
+      [[{ event, site: 'model', reason: 'unfunded', turnRef: link.arguments[0].turnRef }]]);
+    state.customer = true;
+    assert.deepEqual(await status(), before);
+  }));
 
 for (const source of ['app_mention', 'dm_message', 'implicit_thread_reply'] as const) {
   test('Slack ' + source + ' freezes, stages and delivers a scoped two-step reply', t => withCloudflareUserAgent(async () => {
