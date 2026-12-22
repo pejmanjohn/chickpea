@@ -5,7 +5,7 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { digest, uuid } from '../config/codex-record.ts';
 import { subscriptionFunding } from '../config/platform-funding.ts';
 import { subscriptionOffered } from '../config/model-choices.ts';
-import { workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
+import { enrollmentRetryAfter, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
 import { validClaudeToken } from '../config/engine-credential.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -42,7 +42,10 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
   c.header('Cache-Control', 'no-store');
   const hosted = deploymentServesManyInstallations(c.env);
   const vendor = c.req.param('id');
-  const unavailableRoute = () => c.json({ error: 'not_found' }, 404);
+  // Enrollment can expire between the browser gate and the final check.
+  const unavailableRoute = () => c.req.method === 'GET' && vendor === 'anthropic' &&
+    enrollmentRetryAfter(c.env, 'anthropic') !== undefined
+    ? c.json({ error: 'unavailable' }, 503) : c.json({ error: 'not_found' }, 404);
   const enabled = () => workspaceSubscriptionEnabled(c.env, 'anthropic');
   const mayLeave = c.req.path.endsWith('/connection') && (c.req.method === 'DELETE' || c.req.method === 'PUT');
   if (hosted && (vendor !== 'anthropic' || c.req.method === 'POST' || !mayLeave && !await enabled())) return unavailableRoute();
@@ -53,7 +56,7 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
   if (vendor !== 'openai' && vendor !== 'anthropic') return c.json({ error: 'unknown_provider' }, 404);
   const invalid = () => c.json({ error: 'invalid_request' }, 400);
   const unavailable = () => c.json({ error: 'unavailable' }, 503);
-  let subscriptionAvailable = false;
+  let subscriptionAvailable: boolean | null = false;
   const respond = (result: ConnectionResult) => {
     if ('error' in result && Object.hasOwn(codes, result.error)) return c.json({ error: result.error }, codes[result.error]);
     if (!('status' in result)) return unavailable();
@@ -68,7 +71,11 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
     const run = async (action: ConnectionAction) => {
       const result = await execute(env, action);
       if ('status' in result) {
-        subscriptionAvailable = subscriptionOffered(vendor, env) && (!hosted || await subscriptionFunding(env) === 'customer');
+        subscriptionAvailable = subscriptionOffered(vendor, env);
+        if (subscriptionAvailable && hosted) {
+          const funding = await subscriptionFunding(env);
+          subscriptionAvailable = funding === 'customer' ? true : funding === 'platform' ? false : null;
+        }
       }
       if (hosted && (!leavesSubscription(action) || 'error' in result && result.error === 'forbidden') && !await enabled()) throw disabled;
       return result;

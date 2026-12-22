@@ -412,7 +412,8 @@ for (const mode of ['absent', 'off', 'throwing', 'other installation', 'other pr
       }
       if (vendor === 'anthropic' && mode === 'enabled') continue;
       for (const method of ['GET', 'PUT', 'DELETE']) {
-        await f.request(vendor, method, '', method === 'GET' ? undefined : { expectedRevision: null }, 404);
+        await f.request(vendor, method, '', method === 'GET' ? undefined : { expectedRevision: null },
+          vendor === 'anthropic' && method === 'GET' && mode === 'throwing' ? 503 : 404);
       }
       await f.request(vendor, 'PUT', '/subscription', { token, expectedRevision: null }, 404);
       for (const kind of ['status', 'prepare', 'connect', 'start', 'select', 'disconnect', 'poll', 'cancel', 'complete'] as const) {
@@ -495,7 +496,7 @@ for (const mode of ['off', 'unanswered']) for (const exit of ['disconnect', 'api
     const { actor, vendor } = f.requests.at(-1)!.action;
     const status = attestConnectionAction(f.state.env, { actor, vendor, kind: 'status' });
     assert.deepEqual(await workspaceConnection(f.state, status), { error: 'forbidden' });
-    await f.request('anthropic', 'GET', '', undefined, 404);
+    await f.request('anthropic', 'GET', '', undefined, mode === 'unanswered' ? 503 : 404);
     await f.claude(revision, 404);
     await f.request('anthropic', 'PUT', '', { method: 'subscription', expectedRevision: revision }, 404);
     assert.equal(f.requests.length, before);
@@ -1958,13 +1959,19 @@ test('hosted availability needs fresh customer funding and enrollment after that
   t.after(() => resetInstallationAdmissionForTests());
   const read = funding(t);
   const status = () => f.request('anthropic', 'GET');
+  const { revision } = await f.claude();
   assert.equal((await status()).subscriptionAvailable, true);
   const { subscriptionOffered } = await import('../src/config/model-choices.ts');
   assert.equal(subscriptionOffered('anthropic', { ...f.state.env, ENGINE: undefined }), false);
   read.mock.mockImplementationOnce(async () => 'platform');
-  assert.equal((await status()).subscriptionAvailable, false);
+  const credit = await status();
+  assert.equal(credit.subscriptionAvailable, false);
+  assert.equal(credit.subscriptionConnected, true);
   read.mock.mockImplementationOnce(async () => { throw new Error('offline'); });
-  assert.equal((await status()).subscriptionAvailable, false);
+  const unknown = await status();
+  assert.equal(unknown.subscriptionAvailable, null);
+  assert.equal(unknown.subscriptionConnected, true);
+  assert.equal(unknown.revision, revision);
   read.mock.mockImplementationOnce(async () => { configureWorkspaceSubscriptionEnrollment(async () => false); return 'customer'; });
   await f.request('anthropic', 'GET', '', undefined, 404);
 });
@@ -2038,4 +2045,20 @@ test('retired provider names and the earlier subscription lane refuse before cat
       loadCatalog: async () => assert.fail('catalog'), requireProviderKey: async () => assert.fail('key') }), refusal);
   }
   assert.throws(() => freezeRuntimeModelRoute('openai/gpt-5.4', 'openai_subscription'), refusal);
+});
+
+test('Disconnect exposes a blocking selector so the browser can finish the switch to the key', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  f.state.settings.setSetting('provider.openai.authMethod', 'subscription');
+  const { revision } = await f.connect();
+  const disconnected = await f.request('openai', 'DELETE', '', { expectedRevision: revision });
+  assert.equal(disconnected.method, 'subscription');
+  assert.equal(disconnected.revision, null);
+  assert.equal(disconnected.pending, false);
+  assert.equal(disconnected.subscriptionConnected, false);
+  const selected = await f.request('openai', 'PUT', '', { method: 'api_key', expectedRevision: null });
+  assert.equal(selected.state, 'active');
+  assert.equal(f.read().method, 'api_key');
+  assert.equal(f.state.settings.getSetting('provider.openai.authMethod'), 'subscription');
 });

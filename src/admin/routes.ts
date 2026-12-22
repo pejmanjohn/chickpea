@@ -514,7 +514,7 @@ import {
   installationScopeOf,
   requireInstallationScope,
 } from '../config/installation-scope.ts';
-import { workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
+import { enrollmentRetryAfter, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
 import { cloudflareBuildSource } from '../config/runtime-target.ts';
 import type { AgentSnapshotStore } from '../config/snapshot-store.ts';
 import type { RuntimeDrainStatus } from '../config/state-rpc.ts';
@@ -3554,11 +3554,19 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw, { deferSuccessAudit: chat }));
         copyAuthResponseCookies(c, authService.takeResponseHeaders?.(c.req.raw));
         // Only a browser session may discover installation enrollment.
-        if (hostedConnection.has(c) && (!principal.credentialId || principal.machine !== false ||
-            principal.authenticatorKind !== 'better_auth' || c.req.raw.headers.has('authorization') ||
-            !await workspaceSubscriptionEnabled(c.env, 'anthropic') &&
-              !(permissionForRole(principal.role).has('admin.configure') && c.req.path.endsWith('/connection') &&
-                (c.req.method === 'DELETE' || c.req.method === 'PUT')))) return c.json({ error: 'not_found' }, 404);
+        if (hostedConnection.has(c)) {
+          if (!principal.credentialId || principal.machine !== false || principal.authenticatorKind !== 'better_auth' ||
+              c.req.raw.headers.has('authorization')) return c.json({ error: 'not_found' }, 404);
+          if (!await workspaceSubscriptionEnabled(c.env, 'anthropic')) {
+            const admin = permissionForRole(principal.role).has('admin.configure');
+            if (admin && c.req.method === 'GET' && enrollmentRetryAfter(c.env, 'anthropic') !== undefined) {
+              return c.json({ error: 'unavailable' }, 503);
+            }
+            if (!admin || !c.req.path.endsWith('/connection') || !['DELETE', 'PUT'].includes(c.req.method)) {
+              return c.json({ error: 'not_found' }, 404);
+            }
+          }
+        }
         principalByContext.set(c, principal);
         setRequestPrincipal(c.req.raw, principal);
         const permission = permissionForAdminRequest(c, principal);

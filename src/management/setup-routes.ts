@@ -2780,7 +2780,7 @@ async function selectKeyAfterSetup(c: Context, { settings, platformEnv }: SetupD
   const response = await admin.request(url, { headers }, platformEnv);
   if (!response.ok) throw new Error('connection_unavailable');
   const status = await response.json() as { method: string | null; revision: string | null;
-    subscriptionAvailable: boolean; subscriptionConnected: boolean; pending: boolean };
+    subscriptionAvailable: boolean | null; subscriptionConnected: boolean; pending: boolean };
   if (status.revision !== null || status.method === 'api_key' || status.subscriptionAvailable !== false ||
       status.subscriptionConnected !== false || status.pending !== false) return;
   const selected = await admin.request(url, { method: 'PUT', headers,
