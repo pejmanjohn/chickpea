@@ -275,6 +275,24 @@ test('readiness starts key or credit funding alongside provider lookup', async t
   assert.deepEqual(order, ['funding', 'providers']);
 });
 
+test('subscription readiness never waits for the general funding answer', async t => {
+  const { resolveModelReadiness } = await import('../src/config/model-readiness.ts');
+  const { localGatewayAppStores } = await import('../src/state/tag-state-stores.ts');
+  const { env, stores } = await warmSelection(t, 'workspace');
+  const fallback = Promise.withResolvers<'customer'>();
+  let reads = 0;
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
+    funding: async () => ++reads === 1 ? fallback.promise : 'customer',
+    admit: async () => assert.fail(), charge: async () => assert.fail() });
+  await withCloudflareUserAgent(async () => {
+    const check = await resolveModelReadiness({ settings: localGatewayAppStores(stores).settings, env, runtimeProviders: [] });
+    try {
+      assert.equal(await Promise.race([check(model), new Promise(resolve => setTimeout(resolve, 500, 'blocked'))]), undefined);
+      assert.equal(reads, 2);
+    } finally { fallback.resolve('customer'); }
+  });
+});
+
 test('an enrolled Claude subscription is ready only under strict customer funding', async t => {
   const { env, getModelConnection } = await warmSelection(t, 'workspace');
   const { check } = await readiness(t, env);

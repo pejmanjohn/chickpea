@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
@@ -617,6 +618,43 @@ for (const loss of ['customer', 'enrolled', 'member', 'disconnect', 'Stop'] as c
   }));
 }
 
+function watchRetry(t: TestContext) {
+  const schedule = globalThis.setTimeout;
+  const retry = t.mock.fn(() => {});
+  t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number) => {
+    if (ms === 5000) { retry(); return schedule(fn, 0); }
+    return schedule(fn, ms);
+  });
+  return retry.mock;
+}
+
+test('an unanswered first Agent check refuses without scheduling a retry', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const r = linkedRunner(t, await staged(t));
+  const retry = watchRetry(t);
+  const read = t.mock.fn(async () => { throw new Error('offline'); });
+  configureWorkspaceSubscriptionEnrollment(read);
+  await assert.rejects(r.run(), /Slack turn access ended/);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(retry.callCount(), 0);
+  assert.deepEqual(r.phases, []);
+}));
+
+test('a retained Agent context cannot request another permit after exit', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const r = linkedRunner(t, await staged(t));
+  let retained!: ReturnType<typeof AsyncLocalStorage.snapshot>;
+  assert.equal(await r.run(async () => { retained = AsyncLocalStorage.snapshot(); }), 'Order 43: shipped');
+  const before = [r.phases.length, r.commands.length];
+  await retained(async () => {
+    const attempt = currentHostedAttempt()!;
+    assert.ok(attempt);
+    await assert.rejects(attempt.check('permit'), /Slack turn access ended/);
+    assert.equal(await attempt.refresh(), false);
+  });
+  assert.deepEqual([r.phases.length, r.commands.length], before);
+}));
+
 for (const host of ['enrollment', 'funding'] as const) {
   test('the Agent waits out one unanswered ' + host + ' read without sending', t => withCloudflareUserAgent(async () => {
     const state = linkedPorts(t);
@@ -660,6 +698,7 @@ for (const host of ['enrollment', 'funding'] as const) {
     const r = linkedRunner(t, await staged(t));
     assert.equal(await r.run(async () => {
       const attempt = currentHostedAttempt()!;
+      const retry = watchRetry(t);
       const flag = host === 'enrollment' ? 'enrolled' : 'customer';
       state[flag] = false;
       state.now = 30_000;
@@ -667,6 +706,7 @@ for (const host of ['enrollment', 'funding'] as const) {
       state[flag] = true;
       state.now += 29_999;
       assert.equal(await attempt.refresh(), false);
+      assert.equal(retry.callCount(), 0);
       assert.equal(state[host], 2);
       state.now++;
       assert.equal(await attempt.refresh(), true);
