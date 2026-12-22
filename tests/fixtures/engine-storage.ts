@@ -1,9 +1,10 @@
 import type { EngineStorage } from '../../src/sandbox/native/engine-store.ts';
 
 export class EngineMemory implements EngineStorage {
-  readonly kv = Object.assign(new Map<string, unknown>(), {
-    put: (key: string, value: string) => { this.kv.set(key, value); },
-  });
+  readonly kv = new Map<string, unknown>();
+  get rows() {
+    return this.kv.size + [this.value, this.route, this.legacy].filter(row => row !== undefined).length;
+  }
   value: unknown;
   route: unknown;
   alarm: number | null = null;
@@ -25,22 +26,18 @@ export class EngineMemory implements EngineStorage {
       this.transactions++;
       let { value, alarm, route } = this;
       let writes = 0;
+      const markers = new Map<string, unknown>();
       const result = await callback({
         get: key => this.get(key),
         async put(key, next) {
           writes++;
-          if (key === 'chickpea.engine.route') route = structuredClone(next);
+          if (key === 'chickpea.engine.installation.v1') markers.set(key, next);
+          else if (key === 'chickpea.engine.route') route = structuredClone(next);
           else value = structuredClone(next);
         },
-        async delete(key) {
-          if (key !== 'claims' && key !== 'chickpea.native-engine.v2') throw new Error('Unexpected record.');
-          writes++;
-          value = undefined;
-          return true;
-        },
-        async deleteAlarm() { writes++; alarm = null; },
         async setAlarm(at) { writes++; alarm = at; },
       });
+      for (const [key, marker] of markers) this.kv.set(key, marker);
       if (writes) Object.assign(this, { value, alarm, route, writes: this.writes + writes, synced: false });
       return result as T;
     });

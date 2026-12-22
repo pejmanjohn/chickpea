@@ -10,20 +10,18 @@ export const KEY = 'chickpea.native-engine.v2';
 interface Transaction {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
-  delete(key: string): Promise<boolean>;
-  deleteAlarm(): Promise<void>;
   setAlarm(at: number): Promise<void>;
 }
 
 export interface EngineStorage {
-  kv: { get(key: string): unknown; put(key: string, value: string): void };
+  kv: { get(key: string): unknown };
   get(key: string): Promise<unknown>;
   transaction<T>(callback: (tx: Transaction) => Promise<T>): Promise<T>;
   deleteAll(): Promise<void>;
   sync(): Promise<void>;
 }
 
-const SCOPE = 'chickpea.engine.installation.v1';
+export const SCOPE = 'chickpea.engine.installation.v1';
 
 // Both classes are SQLite-backed. Resolve scope synchronously before any
 // invocation, including alarms and outbound wakes addressed only by ID.
@@ -40,17 +38,7 @@ export function companionInstallation(
   if (!scope) throw wrong();
   const installationId = validInstallationIdentityId(scope, 'installation');
   if (owner && namespace.idFromName(engineOwnerId(installationId, installationId)).toString() !== id.toString()) throw wrong();
-  if (stored === undefined) storage.kv.put(SCOPE, installationId);
   return installationId;
-}
-
-// deleteAll would forget ownership on the next wake by ID.
-export async function clearWork(storage: EngineStorage, key: string, installationId?: string) {
-  if (!installationId) return storage.deleteAll();
-  await storage.transaction(async tx => {
-    await tx.delete(key);
-    await tx.deleteAlarm();
-  });
 }
 
 export function deadline(slot: Slot): number {
@@ -114,7 +102,7 @@ export class EngineStore {
 
   async clear() {
     // The companion compatibility date includes the alarm in deleteAll.
-    await clearWork(this.storage, KEY, this.installationId);
+    await this.storage.deleteAll();
     await this.storage.sync();
   }
 
@@ -134,12 +122,14 @@ export class EngineStore {
     const { result, changed } = await this.storage.transaction(async tx => {
       const before = await stored(tx);
       const record = this.parse(before);
+      const first = record.slot.phase === 'absent';
       const result = decide(record);
       if (isDeepStrictEqual(before, record)) return { result, changed: false };
       if (record.slot.phase === 'absent') throw new Error('Use clear to remove an engine record.');
       if (this.installationId) {
         record.installationId ??= this.installationId;
         this.parse(record);
+        if (first) await tx.put(SCOPE, this.installationId);
       }
       await tx.put(KEY, record);
       await tx.setAlarm(alarmTime(record.slot));

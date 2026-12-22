@@ -6,7 +6,7 @@ import { engineOwnerCap, engineUntil } from './engine-config.ts';
 import { within } from './engine-container.ts';
 import type { OwnerRpc } from './engine-contract.ts';
 import { engineId, specs } from './engine-spec.ts';
-import { clearWork, companionInstallation, type EngineStorage } from './engine-store.ts';
+import { companionInstallation, type EngineStorage, SCOPE } from './engine-store.ts';
 import {
   drop, FULL, payer, poolSchema, pop, RETRY, retryDelay, SLOW, slotName, supply, ticket, turnName as name,
   type PoolAction, type PoolEngine, type PoolOwner, type Ticket,
@@ -150,8 +150,9 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       const next = pools.size ? state : held.size ? held : undefined;
       // A consumed alarm needs rearming even on a read-only pass.
       if (!alarm && isDeepStrictEqual(value, next)) return { result, actions, expired };
-      if (!next) await clearWork(storage, KEY, this.#installationId);
+      if (!next) await storage.deleteAll();
       else await storage.transaction(async tx => {
+        if (value === undefined && this.#installationId) await tx.put(SCOPE, this.#installationId);
         await tx.put(KEY, next);
         await tx.setAlarm(Math.min(...deadlines));
       });

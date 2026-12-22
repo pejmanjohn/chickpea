@@ -200,7 +200,8 @@ for (const enrolled of [false, true]) test(engine + ' refuses a standalone seal 
   assert.deepEqual(await target.engineEgress({ ...address, op: 'report', report: {
     seq: 1, state: 'final', responseId: 'fixture', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
   } }), { allow: false });
-  assert.equal(l.fixtures.get(l.ref('a'))!.storage.writes, 0);
+  assert.equal(l.fixtures.get(l.ref('a'))!.storage.rows, 0);
+  assert.equal(l.seats.get(owner)!.rows, 0);
   assert.equal((await target.engineEgress({ op: 'check', installationId: 'a', placeholder: placeholder(l.subject) })).allow, false);
   assert.equal((await target.spare({ op: 'vacant', installationId: 'b' })).ok, false);
   assert.equal((await target.spare({ op: 'vacant', installationId: 'a' })).ok, false);
@@ -445,31 +446,62 @@ test('unnamed engine and owner without stored scope refuse construction and writ
   assert.throws(() => l.wake(l.ref('a')), /Wrong engine address/);
   assert.throws(() => l.wakeOwner(l.payer('a')), /Wrong owner/);
   for (const storage of [l.fixtures.get(l.ref('a'))!.storage, l.seats.get(l.payer('a'))!]) {
-    assert.equal(storage.kv.size + storage.writes, 0);
+    assert.equal(storage.rows + storage.writes, 0);
     assert.equal(storage.alarm, null);
   }
 });
 
-test('named engines and owners persist scope once and refuse another name or damaged marker', t => {
+test('named engines and owners persist scope only with work and refuse another name or damaged marker', async t => {
   const l = hosted(t, 'claude-code');
-  l.object(l.ref('a'));
+  const a = demand(l, 'a', await hostedSource('a'));
   l.owner(l.payer('a'));
+  const seat = l.seats.get(l.payer('a'))!;
+  assert.equal(a.f.storage.rows + seat.rows, 0);
+  const engineMarker = t.mock.method(a.f.storage.kv, 'set');
+  const ownerMarker = t.mock.method(seat.kv, 'set');
+  await a.start();
+  assert.equal(engineMarker.mock.callCount(), 1);
+  assert.equal(ownerMarker.mock.callCount(), 1);
   for (const [storage, create, name, foreign] of [
     [l.fixtures.get(l.ref('a'))!.storage, NativeEngine, l.ref('a'), l.ref('b')],
     [l.seats.get(l.payer('a'))!, EngineOwner, l.payer('a'), l.payer('b')],
   ] as const) {
     const construct = (name: string) => new create({ id: id(name), storage } as never, l.env as never);
-    assert.equal(storage.kv.size, 1);
-    const write = t.mock.method(storage.kv, 'set');
+    assert.equal(storage.rows, 2);
+    assert.equal(storage.kv.get('chickpea.engine.installation.v1'), 'a');
     construct(name);
     assert.throws(() => construct(foreign));
     storage.kv.set([...storage.kv.keys()][0]!, 'invalid~scope');
     assert.throws(() => construct(name));
-    assert.equal(write.mock.callCount(), 1);
+    assert.equal(storage.kv.get('chickpea.engine.installation.v1'), 'invalid~scope');
   }
 });
 
-test('canonical owners enforce each installation cap across eviction and preserve scope when empty', async t => {
+test('a failed first transaction leaves neither work nor scope on either object', async t => {
+  for (const failOwner of [true, false]) {
+    const l = hosted(t, 'claude-code');
+    const a = demand(l, 'a', await hostedSource('a'));
+    l.owner(l.payer('a'));
+    const seat = l.seats.get(l.payer('a'))!;
+    const storage = failOwner ? seat : a.f.storage;
+    const transact = storage.transaction.bind(storage);
+    let aborted = false;
+    t.mock.method(storage, 'transaction', (callback: Parameters<typeof transact>[0]) =>
+      transact(async tx => {
+        await callback(tx);
+        aborted = true;
+        throw new Error('Commit failed.');
+      }));
+    assert.equal((await a.target.engineLink(a.claim)).ok, false);
+    assert.ok(aborted);
+    for (const object of [seat, a.f.storage]) {
+      assert.equal(object.rows, 0);
+      assert.equal(object.alarm, null);
+    }
+  }
+});
+
+test('canonical owners enforce each installation cap across eviction and clear scope when empty', async t => {
   const l = hosted(t, 'claude-code');
   l.env.CHICKPEA_ENGINE_OWNER_CAP = '1';
   assert.throws(() => l.owner(engineOwnerId('other', 'a')));
@@ -478,6 +510,7 @@ test('canonical owners enforce each installation cap across eviction and preserv
   const epoch = randomUUID();
   const until = Date.now() + 30000;
   await assert.rejects(a.claim(l.ref('b'), until, 32, epoch));
+  assert.equal(l.seats.get(l.payer('a'))!.rows, 0);
   assert.ok((await a.claim(l.ref('a'), until, 32, epoch)).ok);
   assert.ok((await b.claim(l.ref('b'), until, 32, epoch)).ok);
   const restored = l.wakeOwner(l.payer('a'));
@@ -487,7 +520,10 @@ test('canonical owners enforce each installation cap across eviction and preserv
   await restored.release(l.ref('a'), epoch);
   assert.equal(storage.alarm, null);
   assert.equal(storage.value, undefined);
-  assert.ok((await l.wakeOwner(l.payer('a')).claim(l.ref('a'), until, 32, epoch)).ok);
+  assert.equal(storage.rows, 0);
+  assert.throws(() => l.wakeOwner(l.payer('a')), /Wrong owner/);
+  assert.ok((await l.owner(l.payer('a')).claim(l.ref('a'), until, 32, epoch)).ok);
+  assert.equal(storage.rows, 2);
   storage.value = structuredClone(l.seats.get(l.payer('b'))!.value);
   await assert.rejects(restored.alarm(), /Wrong owner/);
 });
@@ -509,8 +545,11 @@ test('hosted refuses spare admission, slot operations, relays and vacancy even w
   for (const op of ['fill', 'probe', 'drop'] as const) assert.equal((await spare.spare({ op, ticket })).ok, false);
   assert.equal((await spare.spare({ op: 'forward', binding, prepare, call: prepare })).ok, false);
   assert.equal((await spare.spare({ op: 'vacant', installationId: 'a' })).ok, false);
-  assert.equal(l.seats.get(owner)!.writes, 0);
-  assert.equal(l.fixtures.get(name)!.storage.writes, 0);
+  assert.equal(l.seats.get(owner)!.rows, 0);
+  assert.equal(l.fixtures.get(name)!.storage.rows, 0);
+  const picture = 'i1~a~picture/v1/' + 'f'.repeat(8);
+  assert.equal((await l.object(picture).picture({} as never)).ok, false);
+  assert.equal(l.fixtures.get(picture)!.storage.rows, 0);
 });
 
 function demand(l: ReturnType<typeof hosted>, installationId: string, source: Awaited<ReturnType<typeof hostedSource>>) {
@@ -547,7 +586,7 @@ test('link compares source installation to object before cryptography or work st
   Object.defineProperty(source, 'proof', { get() { touched++; return '0'.repeat(64); } });
   for (const call of [b.claim, b.permit]) assert.equal((await b.target.engineLink(call)).ok, false);
   assert.equal(touched, 0);
-  assert.equal(read.mock.callCount() + b.f.storage.writes + l.seats.size, 0);
+  assert.equal(read.mock.callCount() + b.f.storage.rows + b.f.storage.writes + l.seats.size, 0);
 });
 
 test('grant independently binds a source and stored grant to one installation', async t => {
@@ -580,19 +619,21 @@ test('hosted link refuses crossed installations, seal domains, turns, providers 
       demand(l, installationId, await workspaceSource('anthropic', installationId)).claim,
       demand(l, installationId, await hostedSource(installationId, installationId, 'openai')).claim,
     ]) assert.equal((await local.target.engineLink(call)).ok, false);
-    assert.equal(local.f.storage.writes + local.f.container.calls.started.length, 0);
+    assert.equal(local.f.storage.rows + local.f.storage.writes + local.f.container.calls.started.length, 0);
   }
   for (const list of ['[]', 'invalid', JSON.stringify([route('codex')])]) {
     const other = hosted(t, 'claude-code');
     other.env.CHICKPEA_NATIVE_ENGINES = list;
     assert.equal((await other.object(a.ref).engineLink(a.claim)).ok, false);
     assert.equal(other.seats.size, 0);
+    assert.equal(other.fixtures.get(a.ref)!.storage.rows, 0);
   }
   const codex = hosted(t, 'codex');
   const expiring = demand(codex, 'a', await hostedSource('a', 'a', 'openai'));
   assert.ok(verifySource(transportEnv('a'), expiring.claim.source));
   assert.equal((await expiring.target.engineLink(expiring.claim)).ok, false);
   assert.equal(codex.seats.size, 0);
+  assert.equal(expiring.f.storage.rows, 0);
   const mismatch = demand(codex, 'a', a.claim.source);
   assert.equal((await mismatch.target.engineLink(mismatch.claim)).ok, false);
   const standalone = hosted(t, 'claude-code');
@@ -632,7 +673,8 @@ test('store rejects foreign ownership, source, turn, grant and owner on read and
   }
   await store.clear();
   assert.equal(a.f.storage.alarm, null);
-  assert.ok(l.wake(a.ref));
+  assert.equal(a.f.storage.rows, 0);
+  assert.throws(() => l.wake(a.ref), /Wrong engine address/);
 });
 type Active = Extract<Awaited<ReturnType<EngineStore['read']>>, { phase: 'active' }>;
 
@@ -754,7 +796,7 @@ test('hosted teardown keeps the alarm through a lost owner release without any v
   assert.ok(release.mock.callCount());
   release.mock.restore();
   assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'closing');
-  const now = Math.max(storage.alarm!, a.f.storage.alarm!) + 1;
+  let now = Math.max(storage.alarm!, a.f.storage.alarm!) + 1;
   t.mock.method(Date, 'now', () => now);
   await storage.fire(() => l.wakeOwner(l.payer('a')).alarm());
   assert.equal(get.mock.callCount(), 0);
@@ -762,7 +804,16 @@ test('hosted teardown keeps the alarm through a lost owner release without any v
   await a.f.storage.fire(() => l.wake(a.ref).alarm());
   await l.settle();
   assert.equal(storage.value, undefined);
-  assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
+  assert.equal(storage.rows, 0);
+  const retired = await new EngineStore(a.f.storage, 'a').read();
+  assert.ok(retired.phase === 'retired');
+  assert.equal(a.f.storage.rows, 2);
+  now = retired.collectAt + 1;
+  await a.f.storage.fire(() => l.wake(a.ref).alarm());
+  await l.settle();
+  assert.equal(a.f.storage.rows, 0);
+  assert.equal(a.f.storage.alarm, null);
+  assert.throws(() => l.wake(a.ref), /Wrong engine address/);
 });
 
 test('hosted owner drops two orphaned seats at the fixed bound and late releases cannot free new epochs', async t => {
@@ -789,7 +840,7 @@ test('hosted owner drops two orphaned seats at the fixed bound and late releases
   assert.deepEqual(await attempt(), { ok: false, reason: 'capacity' });
   now++;
   await storage.fire(() => l.wakeOwner(name).alarm());
-  assert.equal(storage.value, undefined);
+  assert.equal(storage.rows, 0);
   assert.equal(storage.alarm, null);
   assert.equal(vacancy.mock.callCount(), 0);
   assert.ok((await attempt()).ok);
@@ -818,14 +869,14 @@ test('an owner recovers when the engine disappears after taking its seat but bef
     return new Promise(() => {});
   });
   await Promise.race([interrupted.promise, a.target.engineLink(a.claim).then(() => assert.fail('binding completed'))]);
-  assert.equal(a.f.storage.value, undefined);
+  assert.equal(a.f.storage.rows, 0);
   assert.equal(a.f.storage.alarm, null);
   assert.equal(a.f.container.calls.started.length, 0);
   assert.equal((seat.value as Map<string, unknown>).size, 1);
   const late = seat.alarm! + FULL + 1;
   t.mock.method(Date, 'now', () => late);
   await seat.fire(() => l.wakeOwner(name).alarm());
-  assert.equal(seat.value, undefined);
+  assert.equal(seat.rows, 0);
   assert.equal(seat.alarm, null);
 });
 
@@ -847,9 +898,9 @@ test('a hosted engine releases its attempted epoch when both owner acknowledgeme
   const epoch = calls.mock.calls[0]!.arguments[3];
   assert.equal(calls.mock.calls[1]!.arguments[3], epoch);
   assert.deepEqual(release.mock.calls[0]!.arguments, [a.ref, epoch]);
-  assert.equal(seat.value, undefined);
+  assert.equal(seat.rows, 0);
   assert.equal(seat.alarm, null);
-  assert.equal(a.f.storage.value, undefined);
+  assert.equal(a.f.storage.rows, 0);
   assert.equal(a.f.storage.alarm, null);
   assert.equal(a.f.container.calls.started.length, 0);
 });
