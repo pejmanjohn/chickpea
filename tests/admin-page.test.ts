@@ -23387,13 +23387,13 @@ test('key-only provider cards retain their exact markup', async () => {
 
 const personalNotice = 'Subscriptions are for personal agents only.';
 const providerNow = 1_800_000_000_000;
-const connectedStatus = { method: 'subscription', state: 'active', revision: 'secret-revision', subscriptionConnected: true };
-const keyStatus = { method: 'api_key', state: 'active', revision: 'key-revision', subscriptionConnected: true };
+const connectedStatus = { subscriptionAvailable: true, method: 'subscription', state: 'active', revision: 'secret-revision', subscriptionConnected: true };
+const keyStatus = { subscriptionAvailable: true, method: 'api_key', state: 'active', revision: 'key-revision', subscriptionConnected: true };
 const waitingStatus = { serverNow: providerNow, method: 'api_key', state: 'unavailable', revision: null, pending: true, attemptId: 'private-attempt',
   verificationUri: 'https://auth.openai.com/codex/device', userCode: 'TEST-CODE', nextPollAt: providerNow + 5000, expiresAt: providerNow + 900000 };
 
 async function subscriptionPage(id: 'openai' | 'anthropic', onboarding = false, status: object = { method: 'api_key', state: 'unavailable', revision: null },
-  options: { key?: ProviderSummaryFixture['status']; available?: boolean; credit?: boolean; count?: number | null; cloudflare?: boolean } = {}) {
+  options: { key?: ProviderSummaryFixture['status']; available?: boolean | null; failure?: number; credit?: boolean; count?: number | null; cloudflare?: boolean } = {}) {
   const timerDelays: number[] = [];
   let elapsed = 0;
   const requests: unknown[] = [];
@@ -23409,7 +23409,11 @@ async function subscriptionPage(id: 'openai' | 'anthropic', onboarding = false, 
     settingsLoadFetch(path, method, body) {
       const base = '/admin/api/providers/' + id + '/connection';
       if (!path.startsWith(base)) return;
-      if (method === 'GET') return Promise.resolve(jsonResponse({ ...status, subscriptionAvailable: options.available ?? true }));
+      if (method === 'GET') {
+        if (options.failure === 0) return Promise.reject(new Error('offline'));
+        if (options.failure) return Promise.resolve(jsonResponse({}, options.failure));
+        return Promise.resolve(jsonResponse({ ...status, subscriptionAvailable: options.available === undefined ? true : options.available }));
+      }
       requests.push([method, path.slice(base.length), JSON.parse(body!)]);
       return Promise.resolve(replies.shift() ?? jsonResponse({ error: 'unexpected_request' }, 500));
     },
@@ -23482,7 +23486,7 @@ for (const id of ['anthropic', 'openai'] as const) {
     assert.doesNotMatch(f.card(), /Disconnect the/);
     assert.equal(f.requests.length, 2);
     f.click('subscription-disconnect');
-    f.replies.push(jsonResponse({ method: 'api_key', state: 'active', revision: null }));
+    f.replies.push(jsonResponse({ method: 'api_key', state: 'active', revision: null, subscriptionAvailable: true }));
     f.click('subscription-confirm');
     await flushAsync();
     assert.deepEqual(f.requests.at(-1), ['DELETE', '', { expectedRevision: 'secret-revision' }]);
@@ -23589,8 +23593,9 @@ test('the Agent Model tab uses subscription suggestions and role-specific recove
 test('a lost tab can cancel the pending device sign-in without seeing another tab’s code', async () => {
   const f = await subscriptionPage('openai', false, { method: 'api_key', state: 'unavailable',
     revision: null, pending: true, attemptId: 'private-attempt' });
+  assert.match(f.card(), /Waiting for sign-in/);
   assert.match(f.card(), /Finish it in the original tab or cancel it here/);
-  f.replies.push(jsonResponse({ method: 'api_key', state: 'unavailable', revision: null, pending: false }));
+  f.replies.push(jsonResponse({ method: 'api_key', state: 'unavailable', revision: null, pending: false, subscriptionAvailable: true }));
   f.click('subscription-cancel');
   await flushAsync();
   assert.deepEqual(f.requests, [['POST', '/device/cancel', { expectedRevision: null, attemptId: 'private-attempt' }]]);
@@ -23698,28 +23703,72 @@ test('environment key has no empty action footer and the model count is text', a
   }
 });
 
-test('first connection read distinguishes unavailable status from forbidden and absent routes', async () => {
-  for (const status of [500, 503, 0, 403, 404]) {
-    const page = runAdminPageHarness({
-      initialPath: '/admin/settings/providers',
-      providers: [{ id: 'anthropic', status: 'missing', modelCount: null }],
-      settingsLoadFetch(path) {
-        if (path.endsWith('/connection')) return status ? Promise.resolve(jsonResponse({}, status)) : Promise.reject(new Error('offline'));
-      },
-    });
+const neutralRead = 'Could not check this connection. Refresh to try again.';
+const savedChoice = 'The key was saved. Press Use API key to use it for chat.';
+const ordinaryKey = { ...keyStatus, subscriptionConnected: false };
+
+for (const failure of [500, 503, 0, 403, 404]) test('connection read ' + failure + ' preserves key controls', async () => {
+  const unknown = failure !== 403 && failure !== 404;
+  for (const key of ['missing', 'stored', 'env'] as const) {
+    const f = await subscriptionPage('openai', false, {}, { failure, key });
+    assert.doesNotMatch(f.card().replace(/<[^>]+>/g, ''), /subscription|ChatGPT|Unavailable/i);
+    assert.equal(f.card().includes(neutralRead), unknown);
+    assert.equal(f.card().includes('subscription-refresh'), unknown);
+    assert.match(f.card(), key === 'missing' ? unknown ? /Needs attention.*prov-add-key/ : /Key needed.*prov-add-key/ :
+      key === 'stored' ? /Connected.*prov-change-key.*prov-remove/ : /Connected.*Environment managed/);
+    if (key === 'env') continue;
+    f.click(key === 'stored' ? 'prov-change-key' : 'prov-add-key');
+    assert.match(f.card(), /prov-key-input/);
+    f.page.listeners.input?.({ target: inputTarget({ 'data-action': 'prov-key-input', 'data-provider': 'openai' }, 'synthetic-key') });
+    f.click('prov-validate');
     await flushAsync();
-    const card = providerCard(page.app.innerHTML, 'anthropic');
-    if (status === 403 || status === 404) assert.doesNotMatch(card, /subscription|Refresh to try/);
-    else assert.match(card, /Could not check this connection\. Refresh to try again\..*subscription-refresh/);
+    assert.equal(f.page.providerKeyPosts.length, 1);
+    assert.deepEqual(f.requests, []);
   }
+  const g = await subscriptionPage('anthropic', true, {}, { failure });
+  assert.match(g.card(), /onboarding-provider-key/);
+  assert.doesNotMatch(g.card(), /Sign in with|API key or sign-in/);
+  assert.equal(g.card().includes(neutralRead), unknown);
+  g.page.listeners.input?.({ target: inputTarget({ 'data-action': 'onboarding-provider-key', 'data-provider': 'anthropic' }, 'synthetic-key') });
+  g.click('onboarding-provider-continue');
+  await flushAsync();
+  assert.equal(g.page.onboardingProviderPosts.at(-1)?.providerId, 'anthropic');
 });
 
-test('platform credit suppresses subscription actions even with a stale positive availability answer', async () => {
-  const f = await subscriptionPage('anthropic', false, keyStatus, { credit: true });
-  assert.doesNotMatch(f.card(), /subscription/i);
-  for (const id of ['openai', 'anthropic'] as const) {
-    const g = await subscriptionPage(id, true, keyStatus, { available: false });
-    assert.doesNotMatch(g.card(), /Sign in with|subscription/i);
+for (const [known, status, available, credit, badge, offer, disconnect] of [
+  ['key only', ordinaryKey, false, false, 'Connected', false, false],
+  ['offered', ordinaryKey, true, false, 'Connected', true, false],
+  ['credit', ordinaryKey, true, true, 'Chickpea&rsquo;s models', false, false],
+  ['unknown funding', ordinaryKey, null, false, 'Connected', false, false],
+  ['connected on credit', keyStatus, true, true, 'Connected', false, true],
+  ['selected on credit', connectedStatus, false, true, 'Connected', false, true],
+  ['selected on unknown funding', connectedStatus, null, false, 'Connected', false, true],
+  ['connected on unknown funding', keyStatus, null, false, 'Connected', false, true],
+  ['rejected selection', { ...connectedStatus, state: 'retired', subscriptionConnected: false }, false, false, 'Needs attention', false, true],
+  ['pending elsewhere', { ...ordinaryKey, pending: true }, false, false, 'Waiting for sign-in', false, false],
+] as const) test('connection card shows what is known – ' + known, async () => {
+  const f = await subscriptionPage('openai', false, status, { key: 'stored', available, credit });
+  assert.ok(f.card().includes('<span class="dot"></span>' + badge));
+  assert.match(f.card(), /prov-change-key.*prov-remove/);
+  assert.equal(f.card().includes('subscription-start'), offer);
+  assert.equal(f.card().includes('subscription-disconnect'), disconnect);
+  assert.equal(f.card().includes(neutralRead), available === null);
+  if (disconnect) assert.match(f.card(), /subscription-key.*subscription-select/);
+  if ('pending' in status) assert.match(f.card(), /Finish it in the original tab or cancel it here.*subscription-cancel/);
+  else if (!offer && !disconnect) assert.doesNotMatch(f.card().replace(/<[^>]+>/g, ''), /subscription/i);
+});
+
+test('onboarding keeps the key field after sign-in refusal and when the offer is unknown', async () => {
+  const f = await subscriptionPage('openai', true);
+  f.replies.push(jsonResponse({ error: 'authorization_failed' }, 502));
+  f.click('subscription-start');
+  await flushAsync();
+  assert.match(f.card(), /onboarding-provider-key.*Start again/);
+  for (const available of [false, null]) {
+    const g = await subscriptionPage('anthropic', true, undefined, { available });
+    assert.doesNotMatch(g.card(), /Sign in with|API key or sign-in/);
+    assert.match(g.card(), /onboarding-provider-key/);
+    assert.equal(g.card().includes(neutralRead), available === null);
   }
 });
 
@@ -23750,7 +23799,7 @@ for (const cloudflare of [false, true]) test('OpenAI key save on ' + (cloudflare
   ' chooses a key only for a blocking old selector with no sign-in offered', async () => {
   for (const available of [false, true]) {
     const f = await subscriptionPage('openai', false, blockedKey, { cloudflare, key: 'stored', available, count: 0 });
-    if (available) assert.match(f.card(), /Use for chat/);
+    if (available) assert.match(f.card(), /Use API key/);
     else {
       assert.doesNotMatch(f.card(), /Connected|0 models available|ChatGPT/);
       assert.match(f.card(), /Use API key/);
@@ -23811,4 +23860,102 @@ test('onboarding leaves a blocked key choice to the person when sign-in is offer
   await flushAsync();
   assert.deepEqual(f.requests, [['PUT', '', { expectedRevision: null, method: 'api_key' }]]);
   assert.match(f.card(), /is-ready">Ready/);
+});
+
+for (const available of [false, true]) for (const key of ['stored', 'env'] as const) {
+  test('mismatched ' + key + ' key can be chosen with offer ' + available, async () => {
+    const f = await subscriptionPage('openai', false, { ...ordinaryKey, state: 'unavailable' }, { available, key });
+    assert.match(f.card(), /Not connected.*Use API key/);
+    f.replies.push(jsonResponse({ ...ordinaryKey, subscriptionAvailable: available }));
+    f.click('subscription-key');
+    await flushAsync();
+    assert.deepEqual(f.requests, [['PUT', '', { expectedRevision: 'key-revision', method: 'api_key' }]]);
+    assert.doesNotMatch(f.card(), /Use API key/);
+  });
+}
+
+for (const key of ['stored', 'env', 'missing'] as const) test('Disconnect with old selector and ' + key + ' key', async () => {
+  const f = await subscriptionPage('openai', false, connectedStatus, { key });
+  f.replies.push(jsonResponse({ ...blockedKey, subscriptionAvailable: true }), jsonResponse(ordinaryKey));
+  f.click('subscription-disconnect');
+  f.click('subscription-confirm');
+  await flushAsync();
+  const expected: unknown[] = [['DELETE', '', { expectedRevision: 'secret-revision' }]];
+  if (key !== 'missing') expected.push(['PUT', '', { expectedRevision: null, method: 'api_key' }]);
+  assert.deepEqual(f.requests, expected);
+  assert.doesNotMatch(f.card(), /Disconnect the|subscription-disconnect/);
+});
+
+for (const code of [409, 503]) for (const onboarding of [true, false]) {
+  test('saved key survives choice error ' + code + ' in ' + (onboarding ? 'onboarding' : 'settings'), async () => {
+    const status = { ...blockedKey };
+    const f = await subscriptionPage('openai', onboarding, status, { available: false, key: 'missing' });
+    if (!onboarding) f.click('prov-add-key');
+    const action = onboarding ? 'onboarding-provider-key' : 'prov-key-input';
+    f.page.listeners.input?.({ target: inputTarget({ 'data-action': action, 'data-provider': 'openai' }, 'synthetic-key') });
+    f.replies.push(jsonResponse({}, code));
+    Object.assign(status, { method: 'api_key', revision: 'changed', state: 'unavailable' });
+    f.click(onboarding ? 'onboarding-provider-continue' : 'prov-validate');
+    await flushAsync();
+    assert.ok(f.card().includes(savedChoice));
+    assert.match(f.card(), /subscription-key/);
+    assert.doesNotMatch(f.card(), /synthetic-key|Could not validate/);
+    f.replies.push(jsonResponse({ ...ordinaryKey, subscriptionAvailable: false }));
+    f.click('subscription-key');
+    await flushAsync();
+    assert.deepEqual(f.requests, [null, 'changed'].map(expectedRevision => ['PUT', '', { method: 'api_key', expectedRevision }]));
+    assert.doesNotMatch(f.card(), /The key was saved/);
+  });
+}
+
+test('a lost choice reply does not prompt another selection when the reread finds the key active', async () => {
+  for (const onboarding of [true, false]) {
+    const status = { ...blockedKey };
+    const f = await subscriptionPage('openai', onboarding, status, { available: false });
+    if (!onboarding) f.click('prov-add-key');
+    const action = onboarding ? 'onboarding-provider-key' : 'prov-key-input';
+    f.page.listeners.input?.({ target: inputTarget({ 'data-action': action, 'data-provider': 'openai' }, 'synthetic-key') });
+    f.replies.push(jsonResponse({}, 409));
+    Object.assign(status, ordinaryKey);
+    f.click(onboarding ? 'onboarding-provider-continue' : 'prov-validate');
+    await flushAsync();
+    assert.doesNotMatch(f.card(), /The key was saved|Use API key|synthetic-key/);
+    assert.match(f.card(), onboarding ? /is-ready">Ready/ : /Connected/);
+    assert.equal(f.requests.length, 1);
+  }
+});
+
+test('a failed switch after Disconnect retries against the new revision without another Delete', async () => {
+  const current = { ...connectedStatus };
+  const f = await subscriptionPage('openai', false, current, { key: 'env' });
+  f.replies.push(jsonResponse({ ...blockedKey, subscriptionAvailable: true }), jsonResponse({}, 409));
+  Object.assign(current, ordinaryKey, { state: 'unavailable' });
+  f.click('subscription-disconnect');
+  f.click('subscription-confirm');
+  await flushAsync();
+  assert.match(f.card(), /Environment managed.*Use API key/);
+  assert.doesNotMatch(f.card(), /The key was saved|subscription-disconnect/);
+  f.replies.push(jsonResponse(ordinaryKey));
+  f.click('subscription-key');
+  await flushAsync();
+  assert.deepEqual(f.requests, [
+    ['DELETE', '', { expectedRevision: 'secret-revision' }],
+    ['PUT', '', { expectedRevision: null, method: 'api_key' }],
+    ['PUT', '', { expectedRevision: 'key-revision', method: 'api_key' }],
+  ]);
+});
+
+test('a failed refresh preserves a known subscription and removes only the sign-in offer', async () => {
+  const options = { failure: undefined as number | undefined };
+  const f = await subscriptionPage('anthropic', false, connectedStatus, options);
+  options.failure = 503;
+  f.click('subscription-refresh');
+  await flushAsync();
+  assert.match(f.card(), /Connected.*subscription-key.*prov-change-key.*Refresh.*subscription-disconnect/);
+  assert.doesNotMatch(f.card(), /Replace token/);
+  options.failure = undefined;
+  f.click('subscription-refresh');
+  await flushAsync();
+  assert.match(f.card(), /Replace token/);
+  assert.doesNotMatch(f.card(), /Could not check/);
 });

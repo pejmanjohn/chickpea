@@ -394,9 +394,9 @@ Its Node requirement is in step 2. Before you deploy it:
 
 Updating keeps existing API keys. Earlier ChatGPT sign-ins cannot be used
 for new requests. In Admin, open **Model providers**. If the earlier sign-in
-blocks a saved OpenAI key, choose **Use API key** or **Use for chat** on the
-API key row. If there is no key, add one. To use a subscription where offered,
-connect it in Admin. An Agent pinned to the retired ChatGPT Image model needs
+blocks a saved OpenAI key, choose **Use API key** on the OpenAI card.
+If there is no key, add one. To use a subscription where offered, connect it
+in Admin. An Agent pinned to the retired ChatGPT Image model needs
 a new image model selected explicitly.
 
 For the core Cloudflare deployment, run the release's guarded command from the
