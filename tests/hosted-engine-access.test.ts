@@ -36,7 +36,7 @@ test('strict run funding coalesces by installation, expires from read start and 
   configurePlatformFunding({ funding: async (id: string) => {
     calls.push(id);
     return id === 'fixture_a' ? gate.promise : 'platform';
-  } } as PlatformFundingPort);
+  } } as unknown as PlatformFundingPort);
   const pending = Promise.all([funded(a), funded(scoped('fixture_a')), funded(b)]);
   time.now = 1999;
   gate.resolve('customer');
@@ -49,7 +49,7 @@ test('strict run funding coalesces by installation, expires from read start and 
   time.now++;
   assert.equal(current(a), false);
   const stale = funded(a);
-  configurePlatformFunding({ funding: async () => 'platform' } as PlatformFundingPort);
+  configurePlatformFunding({ funding: async () => 'platform' } as unknown as PlatformFundingPort);
   assert.equal(await stale, false);
   assert.equal(await funded(a), false);
 });
@@ -60,7 +60,7 @@ test('missing, failed, late, malformed and platform funding never default to cus
   assert.equal(await funded(a), false);
   for (const funding of [async () => undefined, async () => true, async () => 'platform', async () => { throw Error(); },
     async () => { time.now += 2000; return 'customer'; }]) {
-    configurePlatformFunding({ funding } as PlatformFundingPort);
+    configurePlatformFunding({ funding } as unknown as PlatformFundingPort);
     assert.equal(await funded(a), false);
     assert.equal(current(a), false);
   }

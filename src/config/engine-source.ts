@@ -10,7 +10,7 @@ import type { PlatformEnv } from './state-backend.ts';
 import { connectionOutcome, readConnectionInTransaction, readWorkspaceConnection, sameConnectionGeneration,
   type ConnectionStore, type ConnectionView, type Vendor } from './workspace-connection-record.ts';
 import { renewWorkspaceSubscription } from './workspace-renewal.ts';
-import { issueSource } from './engine-transport.ts';
+import { issueSource, hostedSlackSource } from './engine-transport.ts';
 
 const day = 86_400_000;
 type Subject = Parameters<typeof checkEngineAuthority>[1];
@@ -94,8 +94,14 @@ export function requestEngineRenewal(stores: TagStateStores, env: PlatformEnv, i
 }
 
 export async function authorizeEngineSource(stores: TagStateStores, env: PlatformEnv | undefined, subject: Subject,
-  _scoped = true, options: Options = {}): Promise<ScopedEngineDecision> {
-  if (!env || deploymentServesManyInstallations(env)) return 'route_changed';
+  scoped = false, options: Options = {}): Promise<ScopedEngineDecision> {
+  if (!env) return 'route_changed';
+  if (deploymentServesManyInstallations(env)) {
+    if (scoped !== true || subject.kind !== 'slack_turn' || !subject.hosted) return 'route_changed';
+    try { return await hostedSlackSource(stores, env, subject); }
+    catch { return 'route_changed'; }
+  }
+  if ('hosted' in subject) return 'route_changed';
   const store = storeFor(stores, env);
   const decide = () => store.db.transaction(() => {
     let view: ConnectionView | undefined;
@@ -139,6 +145,7 @@ export async function engineAuthorityReply(call: <T>(fn: (stores: TagStateStores
 }
 
 export async function authorizeEarlySource(stores: TagStateStores, env: PlatformEnv, input: EngineStart) {
+  if (deploymentServesManyInstallations(env)) return null;
   if (input.ordinary) return authorizeEngineStart(stores, env, input);
   const store = storeFor(stores, env);
   let deferred = false;

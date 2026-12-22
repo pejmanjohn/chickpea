@@ -461,7 +461,7 @@ for (const extra of [-1, 0, 1]) test('claim margin after a transient renewal ' +
   const f = await renewalGate(t, 300000 + extra);
   const before = f.read();
   const grant = await f.start();
-  if (extra > 0) assert.ok(typeof grant === 'object' && grant.source.revision === before.revision);
+  if (extra > 0) assert.ok(typeof grant === 'object' && grant.kind === 'workspace' && grant.source.revision === before.revision);
   else assert.equal(grant, 'route_changed');
   assert.equal(f.sends(), 1);
   assert.deepEqual(f.outcomes(), ['transient']);

@@ -1,3 +1,7 @@
+import { InstallationBindingLogic } from '../identity/installation-binding.ts';
+import { conversationThreadTs, slackTurnSurface } from '../slack/thread-key.ts';
+import { hostedSlackTurn, hostedClaudeRoute } from './hosted-engine.ts';
+import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { executionReply, resolveOccurrence } from '../routines/engine-execution.ts';
 import { isOccurrenceRef, occurrenceRef } from '../sandbox/native/engine-config.ts';
@@ -5,7 +9,7 @@ import { engineBounds } from '../slack/turn-jobs.ts';
 import { isDeepStrictEqual } from 'node:util';
 import type { SlackSubmission } from '../agents/slack-harness.ts';
 import { installationRefusesWork, InstallationNotAdmittedError } from './installation-admission.ts';
-import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
+import { deploymentServesManyInstallations, installationScopeOfObjectName, requireInstallationScope } from './installation-scope.ts';
 import { engineAccess, EngineReplyRefused } from '../agents/engine-route.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.ts';
@@ -38,6 +42,7 @@ export function enginePermitAuthority(env: PlatformEnv | undefined, check: Autho
 
 export interface EngineAuthorityRequest {
   kind?: 'slack_turn';
+  hosted?: { v: 1; harnessRevision: string; phase: 'check' | 'permit' };
   claimBy?: number;
   turnJobId: string;
   instanceId: string;
@@ -61,7 +66,7 @@ export interface OccurrenceAuthority {
 type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
 export type EngineDecision = EngineAuthorityDecision |
   { kind: 'workspace'; source: import('../sandbox/native/engine-source-contract.ts').ClaimSource };
-export type ScopedEngineDecision = EngineDecision;
+export type ScopedEngineDecision = EngineDecision | { kind: 'checked'; v: 1; dispatchStartedAt: number };
 export type EngineAuthorityReply = ScopedEngineDecision | { kind: 'occurrence'; v: 1; decision: ScopedEngineDecision };
 
 export type EngineAuthorityDecision =
@@ -127,20 +132,20 @@ function resolveSubject(stores: TagStateStores, subject: EngineAuthoritySubject)
   }
 }
 
-function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest, picture = false): Resolution {
+function resolveSlack(stores: TagStateStores, request: EngineAuthorityRequest, picture = false,
+  snapshot?: ReturnType<TagStateStores['turnJobs']['runnerView']>): Resolution {
   const { turnJobs } = stores;
   const { instanceId, submissionId, turnJobId } = request;
   if (!turnJobId || isOccurrenceRef(turnJobId)) return 'turn_ended';
   const liveTurnJobId = turnJobs.matchFlueObservation(instanceId, submissionId)?.turnJobId;
   if (!liveTurnJobId || liveTurnJobId !== turnJobId) return 'turn_ended';
   // A recorded stop can precede delivery, while the observation still matches.
-  const view = turnJobs.runnerView(turnJobId);
+  const view = snapshot ?? turnJobs.runnerView(turnJobId);
   const { job } = view;
   if (!job || picture && (view.status !== 'pending' || job.flueSettlement || job.recoveryReason ||
       job.stop?.role === 'held' || job.dispatchEnvelope?.instanceId !== instanceId)) return 'turn_ended';
   if (picture && !job.dispatchReceipt) {
-    const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
-    if (submissionId !== 'sub_ik_' + digest.slice(0, 32)) return 'not_staged';
+    if (submissionId !== slackSubmissionKey(instanceId, turnJobId)) return 'not_staged';
   }
   if (job.stop?.role === 'stopped') return 'stopped';
 
@@ -202,6 +207,48 @@ function checkPrincipal({ config, identity }: TagStateStores, request: EngineAut
     connectionActorMatches(actorMembershipId, membership,
       identity.resolveSlackIdentity(workspaceId, user.slackUserId, membership.organizationId)));
   return decideEngineAuthority(request, { liveTurnJobId, agent, activeMember });
+}
+
+/** Called inside the issuing owner's transaction, after both host answers.
+ * A hosted dispatch must be the exact stored Slack job even before its receipt.
+ * An actor-less Slack turn still goes through resolveSlack's restrictions. */
+export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv) {
+  const { turnJobId, instanceId, submissionId, hosted } = request;
+  const scope = requireInstallationScope(env);
+  if (!scope || hosted?.v !== 1 || request.kind !== 'slack_turn' || request.early !== undefined ||
+      request.claimBy !== undefined || installationScopeOfObjectName(instanceId)?.installationId !== scope.installationId ||
+      (hosted.phase !== 'check' && hosted.phase !== 'permit')) return 'not_staged';
+  const view = stores.turnJobs.runnerView(turnJobId);
+  const facts = resolveSlack(stores, request, false, view);
+  if (typeof facts === 'string') return facts;
+  const { plan, incarnation } = facts;
+  const { job, executor, status } = view;
+  const bound = InstallationBindingLogic.read(stores.config.db);
+  const org = stores.identity.getOrganization();
+  if (!bound || bound.installationId !== scope.installationId || !org || bound.organizationId !== org.id ||
+      org.slackTeamId !== request.workspaceId || plan.installation?.installationId !== scope.installationId) return 'not_owner';
+  if (!job || status !== 'pending' || executor !== 'runner' || job.stop?.role === 'held' || job.earlyEngine || job.recoveryReason ||
+      job.flueSettlement || !job.dispatchStartedAt || engineBounds(job.dispatchStartedAt).expiresAt <= Date.now() ||
+      job.dispatchEnvelope?.instanceId !== instanceId || job.agentInstanceId !== instanceId ||
+      job.dispatchEnvelope.idempotencyKey !== turnJobId || job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId ||
+      !hostedSlackTurn(job.turn) || turnJobId.startsWith('oauthresume:') || plan.harnessRevision !== hosted.harnessRevision ||
+      job.turn.workspaceId !== request.workspaceId || plan.conversation.channelId !== job.turn.channelId ||
+      plan.conversation.threadTs !== conversationThreadTs(job.turn, job.assignment.runtimeContract) ||
+      plan.conversation.surface !== (slackTurnSurface(job.turn) === 'direct' ? 'direct_message' : 'channel_thread') ||
+      submissionId !== slackSubmissionKey(instanceId, turnJobId)) return 'not_staged';
+  const principal = checkPrincipal(stores, request, incarnation);
+  if (principal !== 'allowed') return principal;
+  if (request.actorMembershipId && stores.identity.resolveSlackIdentity(request.workspaceId,
+      job.turn.userId, org.id)?.membership.id !== request.actorMembershipId) return 'member_inactive';
+  activateStoredModelCatalog(stores.settings.getSettings(catalogSettings), env);
+  if (!hostedClaudeRoute(env, plan) || plan.modelRoute?.incarnation !== incarnation ||
+      !isDeepStrictEqual(plan.modelRoute, job.assignment.modelRoute)) return 'route_changed';
+  return { plan, dispatchStartedAt: job.dispatchStartedAt };
+}
+
+function slackSubmissionKey(instanceId: string, turnJobId: string) {
+  const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
+  return 'sub_ik_' + digest.slice(0, 32);
 }
 
 export interface PictureAuthority {
@@ -275,8 +322,7 @@ function live(stores: TagStateStores, input: EngineStart,
       job.dispatchEnvelope.idempotencyKey !== turnJobId || !stores.turnJobs.isPersonTurn(turnJobId) ||
       job.turn.managementApprovalProposalId || job.turn.uiResponse || job.turn.interactionIntent?.disposition === 'react_only' ||
       job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId) return;
-  const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
-  if (submissionId !== 'sub_ik_' + digest.slice(0, 32)) return;
+  if (submissionId !== slackSubmissionKey(instanceId, turnJobId)) return;
   const generation = plan.modelRoute?.connection?.generation;
   if (generation) return { job, plan, generation, actor: plan.actorMembershipId };
 }
