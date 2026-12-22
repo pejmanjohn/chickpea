@@ -1,3 +1,4 @@
+import { turnSelections } from '../agents/turn-selections.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import {
   sealTurnEnvelope,
@@ -68,7 +69,7 @@ async function resolveImageModelId(
 ): Promise<string | null> {
   try {
     const resolution = await resolveAgentModelRoleFromStore({
-      frozenImageKey: !!input.plan.toolSelections?.openai,
+      frozenImageKey: !!turnSelections(input.plan)?.openai,
       role: 'image',
       workspaceId: input.plan.conversation.workspaceId,
       agent: { id: agent.id, kind: agent.kind },

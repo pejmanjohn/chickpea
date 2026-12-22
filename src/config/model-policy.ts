@@ -232,6 +232,7 @@ export type ModelRoleResolution =
   | { unset: true; reason: ModelRoleUnsetReason };
 
 export interface ModelRoleReader {
+  getModelConnections?: import('./store.ts').ConfigStore['getModelConnections'];
   getModelConnection?: import('./store.ts').ConfigStore['getModelConnection'];
   getWorkspaceModelRole(
     workspaceId: string,

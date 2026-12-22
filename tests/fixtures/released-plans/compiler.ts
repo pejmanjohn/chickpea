@@ -3,11 +3,14 @@
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { deriveRuntimePlanInstanceId, type RuntimePlanV2 } from '../../../src/agents/runtime-plan.ts';
+import { resolveAgentRunPlan } from '../../../src/agents/run-plan-resolution.ts';
+import { compileTestRunPlan } from '../../../src/agents/test-run-plan.ts';
+import { missingMethodError } from '../../helpers/mixed-build.ts';
 import { CfConfigStore, CfSettingsStore } from '../../../src/config/cf-state-proxies.ts';
 import { configureHostedGithub } from '../../../src/config/hosted-github.ts';
 import { configureHostedSandboxPolicy } from '../../../src/config/hosted-sandbox-policy.ts';
 import { configureInstallationAdmission } from '../../../src/config/installation-admission.ts';
-import { scopeInstallationEnv } from '../../../src/config/installation-scope.ts';
+import { installationOwnershipOf, scopeInstallationEnv } from '../../../src/config/installation-scope.ts';
 import { resolveModelCredentialAttribution } from '../../../src/config/model-credential-refs.ts';
 import { configurePlatformFunding } from '../../../src/config/platform-funding.ts';
 import type { PlatformEnv } from '../../../src/config/state-backend.ts';
@@ -39,7 +42,7 @@ export interface Scenario {
   reply: keyof typeof models;
   image: boolean;
   coding: boolean;
-  surface: 'channel' | 'dm' | 'web' | 'schedule';
+  surface: 'channel' | 'dm' | 'web' | 'schedule' | 'practice' | 'preview';
 }
 
 export async function withCompiler<T>(run: () => Promise<T>) {
@@ -107,34 +110,36 @@ export async function installation(input: Scenario) {
     settingGetMany: (names: string[]) => ok(settings.getSettings(names).map(value => value ?? null)),
     modelCredentialRead: (id: string) => ok(settings.readModelCredential(id)),
     async configModelConnection(vendor: 'anthropic' | 'openai') {
-      const view = await config.getModelConnection(vendor, env);
-      return ok(simulateUnavailable && !has(vendor) ? { ...view, usable: false } : view);
+      if (released) throw missingMethodError('configModelConnection');
+      return ok(await config.getModelConnection(vendor, env));
     },
+    configListAgentConnectionBindings: () => ok([]),
+    configListConnectionAccounts: () => ok([]),
     configGetAgentModelRole: () => ok(null),
     configGetWorkspaceModelRole(workspaceId: string, role: string) {
       const modelId = role === 'coding' ? models.openai : input.image ? 'openai/gpt-image-2.5-flare' : undefined;
       return ok(modelId && { workspaceId, role, modelId, revision: 1, createdAt: 1, updatedAt: 1 });
     },
   };
-  let simulateUnavailable = false;
   let batches = 0;
   let released = false;
+  let answer = answerStateReads;
   const rpc = { ...owner, stateReadBatch(reads: StateRead[]) {
     batches++;
-    return answerStateReads(reads, released ? { ...owner, configModelConnection: undefined } : owner);
+    return answer(reads, released ? { ...owner, configModelConnection: undefined } : owner);
   } } as unknown as TagStateRpc;
   const settingsStore = new CfSettingsStore(rpc);
   const configStore = new CfConfigStore(rpc);
-  async function compile(scenario: Scenario, unavailable = false, modelRoute?: RuntimePlanV2['modelRoute']): Promise<RuntimePlanV2> {
+  async function compile(scenario: Scenario, modelRoute?: RuntimePlanV2['modelRoute'], actorMembershipId?: string): Promise<RuntimePlanV2> {
     const { surface, coding } = scenario;
     input = scenario;
-    simulateUnavailable = unavailable;
     const model = models[reply];
     const modelCredential = await withCloudflareUserAgent(() =>
       resolveModelCredentialAttribution(model, env, settingsStore, undefined, { registerUsage: false }));
     const turn: NormalizedSlackTurn = {
       workspaceId: 'workspace', channelId: surface === 'web' ? 'Dweb_abcdefghijklmnop' : surface === 'dm' ? 'Ddirect' : 'Cchannel',
       eventId: 'event', text: 'Summarize.', userId: 'requester', messageTs: '1793440000.000200', threadTs: '1793440000.000100',
+      ...(actorMembershipId ? { actorMembershipId } : {}),
       contextMode: 'thread', source: surface === 'channel' ? 'app_mention' : 'dm_message',
     };
     const agent = { id: 'agent_example', kind: 'user' as const, revision: 1, name: 'Example', instructions: 'Answer.',
@@ -142,6 +147,22 @@ export async function installation(input: Scenario) {
       repositories: coding ? [{ id: 'grant', installationId: 1, accountLogin: 'sample', fullName: 'sample/app', enabled: true }] : [] };
     const assignment = { workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: agent.id, agent, model,
       ...(modelCredential ? { modelCredential } : {}) };
+    if (surface === 'practice' || surface === 'preview') {
+      return withCloudflareUserAgent(async () => {
+        const parts = await resolveAgentRunPlan({
+          assignment: { ...assignment, ...(modelRoute ? { modelRoute } : {}) }, model, workspaceId: turn.workspaceId,
+          connections: surface === 'preview' ? { admitted: [] } : { actorMembershipId: 'membership',
+            config: { listConnectionAccounts: async () => [], listAgentConnectionBindings: async () => [] } },
+          env, settings: settingsStore, roles: configStore,
+        });
+        const installation = installationOwnershipOf(env);
+        return compileTestRunPlan(parts, {
+          workspaceId: turn.workspaceId, actorMembershipId: 'membership', testRunId: 'testrun_' + surface,
+          coordinateToken: 'abcdefghijklmnopqrstuvwxyz', ...(installation ? { installation } : {}),
+          instructions: surface === 'preview' ? 'Report scheduled results.' : agent.instructions, memoryEpoch: 1,
+        });
+      });
+    }
     if (surface === 'schedule') {
       const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
       try {
@@ -173,7 +194,7 @@ export async function installation(input: Scenario) {
     assert.equal(!!decision.runtimePlan.codingWorkspace, coding);
     return decision.runtimePlan;
   }
-  return { db, env, configStore, compile, useReleasedOwner() { released = true; } };
+  return { db, env, configStore, compile, useReleasedOwner(reader = answerStateReads) { released = true; answer = reader; } };
 }
 
 export function scenarioName(s: Scenario) {
@@ -188,7 +209,7 @@ export async function matrix(visit: (s: Scenario, owner: Awaited<ReturnType<type
         const owner = await installation({ ...group, image: false, coding: false, surface: 'channel' });
         try {
           for (const image of [false, true]) for (const coding of [false, true])
-            for (const surface of ['channel', 'dm', 'web', 'schedule'] as const) {
+            for (const surface of ['channel', 'dm', 'web', 'schedule', 'practice', 'preview'] as const) {
               const scenario = { ...group, image, coding, surface };
               try { await visit(scenario, owner); }
               catch (error) { throw new Error(scenarioName(scenario), { cause: error }); }

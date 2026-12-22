@@ -119,10 +119,8 @@ test('without an engine route, the plan request and the plan are what they were 
           assert.equal(frozen.failure, GOLDEN[fixture.name], fixture.name + label);
           continue;
         }
-        assert.equal(frozen.plan.modelRoute?.harness, 'standard');
-        const { modelRoute, ...before } = frozen.plan;
-        before.harnessRevision = GOLDEN[fixture.name]!.split(' ')[1]!;
-        assert.equal(sha256(parseRuntimePlanV2(before)), GOLDEN[fixture.name]!.split(' ')[0], fixture.name + label);
+        assert.equal(frozen.plan.modelRoute, undefined);
+        assert.equal(sha256(parseRuntimePlanV2(frozen.plan)), GOLDEN[fixture.name]!.split(' ')[0], fixture.name + label);
         if (frozen.plan) {
           const stored = JSON.stringify(frozen.plan);
           assert.equal(JSON.stringify(parseRuntimePlanV2(JSON.parse(stored))), stored, `${fixture.name} round-trips`);

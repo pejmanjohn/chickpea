@@ -10,7 +10,7 @@ export async function selectionFromSettings(vendor: Vendor, result: StateRpcResu
   if (result.ok === false) return result;
   const pair = result.value;
   // Only explicit nulls mean absent settings. A short read must never grant an implicit key.
-  if (result.ok !== true || !Array.isArray(pair) || pair.length !== 2 ||
+  if (result.ok !== true || !Array.isArray(pair) ||
       ![pair[0], pair[1]].every(value => value === null || typeof value === 'string')) {
     return { ok: false, error: { code: 'internal', message: 'Invalid model selection response.' } };
   }

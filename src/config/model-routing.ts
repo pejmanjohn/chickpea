@@ -106,6 +106,24 @@ export async function freezeToolSelections(config: Reader, env?: PlatformEnv): P
   return { version: 1, anthropic, openai };
 }
 
+/** Only a positive answer for both vendors permits the pre-routing plan.
+ * A missing or unreadable answer keeps the full admission. */
+export async function assignmentForPlan(assignment: ResolvedAssignment,
+  config: Partial<Pick<ConfigStore, 'getModelConnections'>>, env?: PlatformEnv, selections?: FrozenToolSelections): Promise<ResolvedAssignment> {
+  if (assignment.modelRoute?.harness !== 'standard') return assignment;
+  if (selections) {
+    if (selections.anthropic !== 'implicit' || selections.openai !== 'implicit') return assignment;
+  } else {
+    const views = await config.getModelConnections?.(env).catch(() => undefined);
+    for (const vendor of ['anthropic', 'openai'] as const) {
+      const view = views?.[vendor];
+      if (view?.vendor !== vendor || view.method !== 'api_key' || view.revision !== null) return assignment;
+    }
+  }
+  const { modelRoute, ...plain } = assignment;
+  return plain;
+}
+
 /** A tool keeps its own provider and funding, even when the reply uses another. */
 export async function toolModelRoute(vendor: Vendor, selections: FrozenToolSelections, env?: PlatformEnv,
   funding?: 'customer' | 'platform') {

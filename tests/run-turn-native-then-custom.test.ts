@@ -913,3 +913,58 @@ test('a client resolved after the cap can no longer send or claim the opening', 
     assert.deepEqual(h.store.get(h.runId), presentation);
   } finally { h.db.close(); }
 });
+
+test('observed activity and the streaming relay both wait for the pending opening', async t => {
+  const turn = surfaceTurn('dm', '1790000093.000100');
+  const dm = { ...assignment, channelId: turn.channelId };
+  const work = new SqliteWorkStore(':memory:');
+  const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
+    turn, assignment: dm, sourceVisibility: 'private', admittedAt: Date.now(),
+  }));
+  const h = harness(turn, { runId: admitted.run.id });
+  const view = new SlackAgentViewPresentation({
+    client: h.client, state: h.state, runId: h.runId, runFencingToken: 0,
+    footer: { agentName: 'Native First', agentId: assignment.agentId },
+  });
+  const write = await view.beginActivity(activityStatus('preparing', 'Preparing', 'your request'), 'assistant_status');
+  assert.ok(write);
+  const updates = t.mock.method(SlackAgentViewPresentation.prototype, 'beginActivity');
+  const opening = Promise.withResolvers<void>();
+  const registry = new SlackStatusRegistry();
+  const registered = t.mock.method(registry, 'registerTurn');
+  const pending = Promise.withResolvers<void>();
+  const activity = activityStatus('reading', 'Reading', 'the thread');
+  const running = runTurn(turn, dm, undefined, {
+    client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
+    presentationState: { ...h.state, openingSettled: opening.promise },
+    statusRegistry: registry, workStore: work, usageRecordingEnabled: false, runAttempt: 1,
+    turnLatency: { lane: 'cloudflare', executor: 'runner' },
+    prepareProgressiveRelay: async () => { h.effects.push('relay'); return undefined; },
+    agentPrompt: async ({ prepareProgressiveRelay, runtimePlan }) => {
+      assert.ok(prepareProgressiveRelay && runtimePlan);
+      const status = registered.mock.calls[0]!.arguments[1].setStatus(activity);
+      const relay = prepareProgressiveRelay({ instanceId: deriveRuntimePlanInstanceId(runtimePlan),
+        receipt: { submissionId: 'submission', uid: 'uid', acceptedAt: new Date().toISOString() } });
+      pending.resolve();
+      await Promise.all([status, relay]);
+      return { text: 'Done.', requestedModel: dm.model ?? null, returnedModel: null,
+        reportedUsage: null, usageCompleteness: 'not_reported' };
+    },
+  });
+  try {
+    await Promise.race([pending.promise, running.then(() => assert.fail('no dispatch'))]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(updates.mock.callCount(), 0);
+    assert.equal(h.effects.length, 0);
+    await view.recordActivityReceipt(write.operationId, 'acknowledged');
+    opening.resolve();
+    await running;
+    assert.ok(h.effects.includes('relay'));
+    assert.ok(h.effects.includes('custom:' + activity.text));
+  } finally {
+    opening.resolve();
+    await running.catch(() => {});
+    h.db.close();
+    work.close();
+  }
+});

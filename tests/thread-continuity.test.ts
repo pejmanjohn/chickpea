@@ -1,3 +1,4 @@
+import { routeFor } from '../src/config/model-routing.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -656,21 +657,26 @@ test('a turn frozen before thread continuity still dispatches to its plan-addres
   }
 });
 
+// Only plans with a stored route use the early-start mirror.
+function routedPlan(overrides: Parameters<typeof plan>[0] = {}) {
+  return plan({ ...overrides, assignment: { ...overrides.assignment, modelRoute: routeFor('openai', 'workspace-key')! } });
+}
+
 test('the change-tool mirror follows the pinned receipt across a settlement crash and never falls back', async () => {
   const { openStateDb } = await import('../src/state/node-state-db.ts');
   const { TurnJobStoreLogic } = await import('../src/slack/turn-jobs.ts');
   const db = openStateDb(':memory:');
   try {
     const uid = 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAV';
-    const { continuityKey } = plan().conversation;
+    const { continuityKey } = routedPlan().conversation;
     // A previous installation holds a binding but has no mirror column.
     db.exec('CREATE TABLE slack_agent_bindings (continuity_key TEXT PRIMARY KEY, instance_id TEXT NOT NULL, uid TEXT NOT NULL, updated_at INTEGER NOT NULL)');
-    db.run('INSERT INTO slack_agent_bindings VALUES (?, ?, ?, ?)', continuityKey, deriveRuntimePlanInstanceId(plan()), uid, Date.now());
+    db.run('INSERT INTO slack_agent_bindings VALUES (?, ?, ?, ?)', continuityKey, deriveRuntimePlanInstanceId(routedPlan()), uid, Date.now());
     let clock = Date.now();
     let jobs = new TurnJobStoreLogic(db, () => ++clock);
     const dispatch = (id: string, expected?: boolean) => {
       jobs.enqueue({ id, evtKey: 'evt_' + id, msgKey: 'msg_' + id, turn: turn(), assignment: assignment() });
-      jobs.freezeRuntimePlan(id, plan());
+      jobs.freezeRuntimePlan(id, routedPlan());
       const envelope = jobs.prepareFlueDispatch(id, 'Question', { generation: id });
       assert.equal(envelope.schemaVersion, 2);
       assert.equal(envelope.uid, uid);
@@ -717,9 +723,9 @@ test('late receipts, retries, edits, handoffs and rotation cannot restore an old
   const jobs = new TurnJobStoreLogic(db, () => ++clock);
   const uid = 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAV';
   const rotatedUid = 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAW';
-  const key = plan().conversation.continuityKey;
+  const key = routedPlan().conversation.continuityKey;
   const pointer = () => db.get('SELECT mirror_job_id FROM slack_agent_bindings WHERE continuity_key = ?', key)?.mirror_job_id;
-  const prepare = (id: string, candidate = plan(), owner = assignment()) => {
+  const prepare = (id: string, candidate = routedPlan(), owner = assignment()) => {
     jobs.enqueue({ id, evtKey: 'evt_' + id, msgKey: 'msg_' + id, turn: turn(), assignment: owner });
     jobs.freezeRuntimePlan(id, candidate);
     const envelope = jobs.prepareFlueDispatch(id, 'Question', { generation: id });
@@ -756,12 +762,12 @@ test('late receipts, retries, edits, handoffs and rotation cannot restore an old
   jobs.markDelivered('older');
   jobs.markDelivered('newer');
   const edited = assignment({ agent: { ...AGENT, revision: 2, instructions: 'Updated' } });
-  assert.deepEqual(bits(prepare('edited', plan({ assignment: edited, instructions: 'Updated' }), edited)), [true, true]);
+  assert.deepEqual(bits(prepare('edited', routedPlan({ assignment: edited, instructions: 'Updated' }), edited)), [true, true]);
   receipt('edited');
   settle('edited', true);
   jobs.markDelivered('edited');
   const guest = assignment({ threadGuest: true, agentId: 'guest', agent: { ...AGENT, id: 'guest' } });
-  const other = prepare('guest', plan({ assignment: guest }), guest);
+  const other = prepare('guest', routedPlan({ assignment: guest }), guest);
   assert.equal(other.uid, null);
   assert.deepEqual(bits(other), [undefined, undefined]);
   receipt('guest', rotatedUid);

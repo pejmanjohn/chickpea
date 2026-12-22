@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
 import { normalizeContext } from '@earendil-works/pi-ai';
 
+import { turnSelections, hasImplicitKeys } from '../src/agents/turn-selections.ts';
 import { createSlackTurnInput, serializeSlackTurnInput, slackTurnSubmissionId, useAgentObjectStorageForTests, writeStagedTurnInput } from '../src/agents/turn-input.ts';
 import { nativeEngineInterceptor } from '../src/agents/native-engine-gate.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
@@ -196,7 +197,7 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
 
   async function image(plan: RuntimePlanV2) {
     const options = {
-      toolSelections: plan.toolSelections,
+      toolSelections: turnSelections(plan),
       fetchImpl: async () => {
         sent.push('image');
         return Response.json({ data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUg==' }] });
@@ -219,7 +220,7 @@ async function tools(t: TestContext, lane: RunPlanLane, funding: Funding, provid
     const binding = codingWorkerBindingForPlan(plan, 'work');
     const instanceId = codingWorkerInstanceId(binding);
     const submissionId = await codingWorkerSubmissionId(instanceId, taskKey);
-    const delegation = { taskKey, runId: 'run_' + taskKey, toolSelections: plan.toolSelections };
+    const delegation = { taskKey, runId: 'run_' + taskKey, toolSelections: turnSelections(plan) };
     await prepareCodingWorker(instanceId, binding, delegation, {
       env: async () => ({ [agentObjectBindingName(agentName)]: namespace }), record: async () => {},
     });
@@ -255,7 +256,7 @@ async function reply(t: TestContext, env: PlatformEnv, plan: RuntimePlanV2, trac
     turnJobId: 'reply', instanceId, submissionId, runtimePlan: plan,
     observation: { generation: 'reply', harnessRevision: plan.harnessRevision,
       workCorrelation: { runId: 'run', runExecutionId: 'execution', mode: 'observe' } },
-  })), 1);
+  })), 1, undefined, hasImplicitKeys(plan));
   useAgentObjectStorageForTests(() => ({ env, storage: { sql: {
     exec(query: string, ...args: unknown[]) { trace.push('staged'); return sql.exec(query, ...args); },
   } } }));
@@ -323,8 +324,9 @@ for (const funding of ['customer', 'platform'] as const) {
               saveConnection(store, { version: 2, ...scope, revision, method: key ? 'api_key' : null, key });
             });
             const selected = await lane.stores.config.getModelConnection(vendor, env);
-            assert.equal(selected.revision, revision);
-            assert.equal(selected.state, disconnected ? 'disconnected' : 'active');
+            assert.equal(selected.revision, disconnected ? null : revision);
+            assert.equal(selected.state, 'active');
+            if (disconnected) assert.equal(selected.method, 'api_key');
           }
         }
         if (mode === 'other installation') assert.ok(await workspaceSubscriptionEnabled(
@@ -332,12 +334,15 @@ for (const funding of ['customer', 'platform'] as const) {
       }
       trace.length = 0;
       const plan = await freeze('openai');
-      if (mode === 'connected Claude' || mode === 'Anthropic disconnected') assert.equal(plan.toolSelections?.anthropic, null);
+      if (mode === 'connected Claude') assert.equal(plan.toolSelections?.anthropic, null);
+      if (mode === 'Anthropic disconnected') assert.equal(turnSelections(plan)?.anthropic, 'implicit');
       if (mode === 'Anthropic key' || mode === 'reply provider key') {
         const selection = plan.toolSelections?.[mode === 'Anthropic key' ? 'anthropic' : 'openai'];
         assert.ok(selection && selection !== 'implicit' && selection.selectionRevision);
       }
-      assert.equal(plan.modelRoute?.payer, funding === 'customer' ? 'workspace-key' : 'platform-credit');
+      // A disconnect leaves no stored choice, so that mode freezes the released plan shape.
+      const stored = ['connected Claude', 'Anthropic key', 'reply provider key'].includes(mode);
+      assert.equal(plan.modelRoute?.payer, stored ? funding === 'customer' ? 'workspace-key' : 'platform-credit' : undefined);
       const hooks = registerHooks({
         resolve(specifier, context, next) {
           if (specifier.endsWith('/native-engine-provider.ts')) trace.push('load.native-engine-provider');
@@ -525,7 +530,9 @@ for (const vendor of ['openai', 'anthropic'] as const) {
       await stores.settings.setSetting(name, JSON.stringify({ ...active, subscription: undefined, retired: true }));
       await refuse('retired', 'rejected');
       await stores.settings.setSetting(name, JSON.stringify({ ...active, subscription: undefined, method: null }));
-      await refuse('disconnected', 'disconnected');
+      const restored = await freeze(reply, vendor);
+      assert.equal((await stores.config.getModelConnection(vendor, env)).revision, null);
+      assert.equal(turnSelections(restored)?.[vendor], 'implicit');
       await stores.settings.deleteSetting(name);
       await stores.settings.setSetting('provider.' + vendor + '.authMethod', 'subscription');
       await refuse('unavailable', 'legacy');
@@ -537,7 +544,7 @@ test('an older owner keeps the key turn, image and coding calls and denies a sub
   await withBothKeys(t, async ({ freeze, delegate, image, resolved, calls, sent, rollout }, { stores }) => {
     rollout.missing = true;
     const plan = await freeze('anthropic', 'openai');
-    assert.equal(plan.modelRoute?.payer, 'workspace-key');
+    assert.equal(plan.modelRoute, undefined);
     assert.equal((await image(plan)).ok, true);
     assert.deepEqual(calls.splice(0), []);
     await delegate(plan, 'task');
@@ -574,8 +581,8 @@ test('a worker upgrades its existing rows and keeps live selection for older pla
     storage.sql.exec('CREATE TABLE chickpea_coding_worker_run (submission_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, agent_id TEXT NOT NULL, staged_at INTEGER NOT NULL)');
     storage.sql.exec('INSERT INTO chickpea_coding_worker_run VALUES (?, ?, ?, ?)', 'old', 'parent', READY_AGENT, Date.now());
     assert.deepEqual(readStagedCodingWorkerRunFrom(storage.sql, 'old'), { runId: 'parent', agentId: READY_AGENT });
-    const { toolSelections, ...legacy } = await freeze('anthropic', 'openai');
-    assert.ok(toolSelections);
+    const legacy = structuredClone(await freeze('anthropic', 'openai'));
+    assert.equal(turnSelections(legacy), undefined);
     await seedSubscription((stores.config as unknown as ConfigStoreLogic).db, 'openai');
     rollout.live = true;
     assert.equal((await image(legacy)).ok, false);

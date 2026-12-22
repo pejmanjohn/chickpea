@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FlueError, SubmissionConflictError, type AgentInstanceHandle } from '@flue/runtime';
 
-import { compileRuntimePlanV2, implicitPlanForLegacyReader, deriveRuntimePlanInstanceId, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import { parseRoutineExecutionInitialData } from '../src/agents/routine-execution-data.ts';
-import { readStagedTurnInputJson, serializeSlackTurnInput, stageSlackTurnInputOnAgentObject, writeStagedTurnInput } from '../src/agents/turn-input.ts';
+import { compileRuntimePlanV2, deriveRuntimePlanInstanceId, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { lookupAttemptModelAccess } from '../src/agents/model-access-lookup.ts';
+import { slackTurnSubmissionId, useAgentObjectStorageForTests, readStagedTurnInputJson, serializeSlackTurnInput, writeStagedTurnInput } from '../src/agents/turn-input.ts';
 import { keyCandidate, saveConnection, workspaceScope } from '../src/config/workspace-connection-record.ts';
 import type { ConfigStoreLogic } from '../src/config/store.ts';
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import { seedSubscription, workspaceEnv } from './fixtures/workspace-subscription.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { withRunPlanLane } from './helpers/run-plan-lane.ts';
-import { routeFor } from '../src/config/model-routing.ts';
+import { getConfigStore } from '../src/config/state-backend.ts';
+import { assignmentForPlan, routeFor } from '../src/config/model-routing.ts';
 import { SqliteRoutineStore } from '../src/routines/store.ts';
 import { stageTurnInputForDispatch } from '../src/slack/stage-turn.ts';
 import { AgentPromptFailure, promptSlackThreadAgent, type SlackFlueDispatchState } from '../src/slack/flue-dispatch.ts';
@@ -22,7 +23,7 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import { dmTurn } from './helpers/admission-fixture.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
 import { releasedPlan, releasedSettlement } from './helpers/mixed-build.ts';
-import { runScheduledOccurrence, tryScheduledOccurrence, saveScheduledRoutine, SCHEDULED_DUE_AT } from './helpers/scheduled-occurrence.ts';
+import { tryScheduledOccurrence, saveScheduledRoutine, SCHEDULED_DUE_AT } from './helpers/scheduled-occurrence.ts';
 
 // Keep the Node owner and routine settings isolated even outside the test runner.
 process.env.TAG_DB_PATH = process.env.SLACK_STATE_DB_PATH = process.env.CHICKPEA_AUTH_DB_PATH = ':memory:';
@@ -76,103 +77,6 @@ function refuseSchedule(): never {
     details: 'The agent requires creation data matching its initialData schema: Routine execution creation data is invalid.. Creation data rides the instance\'s first message ({ initialData, ... } beside the message).' });
 }
 
-for (const [peers, oldOwner, oldAgent] of [
-  ['current', false, false], ['old owner', true, false], ['old Agent', false, true], ['both old', true, true],
-] as const) {
-  for (const kind of ['key', 'credit', 'web'] as const) {
-    test(`${kind} follow-up with ${peers} freezes, stages, answers and settles once`, async t => {
-      const { job, plan } = fixture(kind === 'credit' ? routeFor('openai', 'platform-credit')! : key, implicit, kind === 'web');
-      const events: string[] = [];
-      const { db, store, rows } = owner(oldOwner, events);
-      const sql = sqlStorage();
-      t.after(() => { db.close(); sql.db.close(); });
-      store.enqueueInTransaction(job);
-      const { runtimePlan, instanceId } = await rows.freezeRuntimePlan(job.id, plan);
-      assert.equal(runtimePlan.modelRoute?.payer, oldOwner ? undefined : plan.modelRoute!.payer);
-      let stageCalls = 0;
-      const stage = async (json: string) => {
-        stageCalls++;
-        if (oldAgent) releasedPlan(JSON.parse(json).runtimePlan);
-        const staged = writeStagedTurnInput(sql, json, Date.now());
-        events.push('stage');
-        assert.deepEqual(staged.runtimePlan.modelCredential, plan.modelCredential);
-        assert.equal(staged.runtimePlan.modelCredential?.fundingSource, kind === 'credit' ? 'platform' : undefined);
-        assert.equal(staged.runtimePlan.modelRoute?.payer, oldOwner || oldAgent ? undefined : plan.modelRoute!.payer);
-        assert.equal(staged.runtimePlan.toolSelections?.openai, oldOwner || oldAgent ? undefined : 'implicit');
-      };
-      const env = { AGENT: { idFromName: () => instanceId, get: () => ({ chickpeaStageTurnInput: stage }) } };
-      const state: SlackFlueDispatchState = {
-        prepare: async () => ({
-          schemaVersion: 1, agentName: 'chickpea-slack-v2', instanceId, idempotencyKey: job.id,
-          message: { kind: 'user', body: job.turn.text },
-          ...(kind === 'web' ? { uid: null, initialData: runtimePlan } : { uid: 'existing' }),
-        }),
-        reconcileExistingInstance: async () => assert.fail(),
-        recordReceipt: async receipt => { events.push('receipt'); return receipt; },
-        recordSettlement: async settlement => rows.recordFlueSettlement(job.id, settlement),
-        markRecoveryRequired: async () => assert.fail(),
-      };
-      const handle: AgentInstanceHandle = {
-        id: instanceId,
-        async dispatch(request) {
-          assert.ok(typeof request !== 'string');
-          if (kind === 'web') {
-            if (oldAgent) releasedPlan(request.initialData);
-            parseRuntimePlanV2(request.initialData);
-          }
-          events.push('dispatch');
-          return { uid: 'existing', submissionId: 'submission', acceptedAt: new Date().toISOString() };
-        },
-        async read() { return { uid: 'existing', submissionId: 'submission', text: 'Answered.', data: {} }; },
-        async abort() {},
-      };
-      const run = () => promptSlackThreadAgent({
-        turnId: job.id, message: job.turn.text, requestedModel: plan.model, conversationKey: plan.conversation.continuityKey,
-        state, runtimePlan, handle, stageTurnInput: input => stageSlackTurnInputOnAgentObject(env, 'AGENT', input),
-      });
-      assert.equal((await run()).text, 'Answered.');
-      assert.equal((await run()).text, 'Answered.', 'settlement replay');
-      assert.deepEqual(events, ['freeze', 'stage', 'dispatch', 'receipt', 'settle']);
-      assert.equal(stageCalls, oldAgent && !oldOwner ? 2 : 1);
-    });
-  }
-
-  test(`scheduled occurrence with ${peers} reaches one accepted dispatch`, async t => {
-    const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
-    t.after(() => store.close());
-    await saveScheduledRoutine(store, { taskText: 'Summarize changes.', provenance: null });
-    let attempts = 0;
-    const result = await runScheduledOccurrence(store, {
-      modelRoute: routeFor('anthropic', 'workspace-key')!,
-      admit(data) {
-        attempts++;
-        try {
-          if (oldAgent) releasedPlan((data as { runtimePlan: unknown }).runtimePlan);
-          parseRoutineExecutionInitialData(data);
-        } catch {
-          // Flue's parseCreationData rejection is before durable admission.
-          refuseSchedule();
-        }
-      },
-    });
-    assert.equal(result.runtimePlan.modelRoute?.payer, oldAgent ? undefined : 'workspace-key');
-    assert.equal(attempts, oldAgent ? 2 : 1);
-  });
-}
-
-test('a provider served by the deployment binding has no choice to keep and is projected for a released owner', async t => {
-  const { job, plan } = fixture(routeFor('cloudflare-workers-ai', 'deployment-binding')!);
-  assert.equal(plan.modelRoute?.payer, 'deployment-binding');
-  const { db, store, rows } = owner(true, []);
-  t.after(() => db.close());
-  store.enqueueInTransaction(job);
-  const { runtimePlan } = await rows.freezeRuntimePlan(job.id, plan);
-  assert.equal(runtimePlan.modelRoute, undefined);
-  assert.equal(runtimePlan.toolSelections, undefined);
-  assert.equal(runtimePlan.model, plan.model);
-  releasedPlan(runtimePlan);
-});
-
 test('native engine plans cannot be projected even without stored choices', async () => {
   const subscription = { ...key, payer: 'workspace-subscription' as const, harness: 'codex' as const, connection: binding,
     tableRevision: '1/openai/workspace-subscription/codex', sendPolicyId: 'codex.v1' };
@@ -225,7 +129,8 @@ async function refuseInteractive({ job, plan }: ReturnType<typeof fixture>) {
 // plan whose fields reveal nothing about the choice present at refusal.
 for (const vendor of ['openai', 'anthropic'] as const) {
   for (const method of ['subscription', 'disconnected', 'api_key'] as const) {
-    test(`every released-reader path preserves a stored ${vendor} ${method} choice`, () =>
+    test(method === 'disconnected' ? `released readers treat a legacy disconnected ${vendor} control as implicit` :
+      `every released-reader path preserves a stored ${vendor} ${method} choice`, () =>
       withRunPlanLane(async ({ stores }) => {
         const db = (stores.config as unknown as ConfigStoreLogic).db;
         const { identity, settings } = buildTagStateStores(db, workspaceEnv, { gatewayLeaseOwner: 'fixture' });
@@ -233,6 +138,8 @@ for (const vendor of ['openai', 'anthropic'] as const) {
         if (method === 'subscription') await seedSubscription(db, vendor);
         else db.transaction(() => {
           const scope = workspaceScope(store, vendor);
+          if (method === 'disconnected') return settings.setSetting('provider.' + vendor + '.connection',
+            JSON.stringify({ ...scope, version: 2, revision: crypto.randomUUID(), method: null }));
           if (method === 'api_key') settings.setSetting('provider.' + vendor + '.apiKey', 'fixture');
           const candidate = keyCandidate(store, scope);
           if (method === 'api_key') assert.ok(candidate);
@@ -240,9 +147,24 @@ for (const vendor of ['openai', 'anthropic'] as const) {
             method: method === 'api_key' ? method : null, key: candidate });
         });
         const view = await stores.config.getModelConnection(vendor);
+        if (method === 'disconnected') {
+          assert.deepEqual([view.method, view.revision], ['api_key', null]);
+          // No stored choice remains, so the turn is admitted with the released plan shape.
+          const { job } = fixture();
+          assert.ok(job.assignment.modelRoute);
+          assert.equal((await assignmentForPlan(job.assignment, stores.config)).modelRoute, undefined);
+          const frozen = await (await import('../src/config/model-routing.ts')).freezeToolSelections(stores.config);
+          assert.deepEqual([frozen.anthropic, frozen.openai], ['implicit', 'implicit']);
+          assert.equal((await assignmentForPlan(job.assignment, stores.config, undefined, frozen)).modelRoute, undefined);
+          return;
+        }
         assert.ok(view.revision);
-        assert.equal(view.method, method === 'disconnected' ? null : method);
+        assert.equal(view.method, method);
         await refuseInteractive(fixture());
+        const { job } = fixture();
+        assert.equal(await assignmentForPlan(job.assignment, stores.config), job.assignment);
+        const frozen = await (await import('../src/config/model-routing.ts')).freezeToolSelections(stores.config);
+        assert.equal(await assignmentForPlan(job.assignment, stores.config, undefined, frozen), job.assignment);
         const routine = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
         try {
           await saveScheduledRoutine(routine, { taskText: 'Summarize changes.', provenance: null });
@@ -259,7 +181,7 @@ for (const vendor of ['openai', 'anthropic'] as const) {
 }
 
 test('both selection responses must be readable, including the released settings pairs', async () => {
-  const { plan } = fixture();
+  const { job: { assignment } } = fixture();
   const empty = { ok: true, value: [null, null] };
   await withCloudflareUserAgent(async () => {
     for (const answers of [
@@ -275,7 +197,7 @@ test('both selection responses must be readable, including the released settings
         if (!answers) throw new Error('unavailable');
         return answers;
       } }) } };
-      assert.equal(await implicitPlanForLegacyReader(plan, env), undefined);
+      assert.equal(await assignmentForPlan(assignment, getConfigStore(env), env), assignment);
     }
   });
 });
@@ -285,8 +207,58 @@ test('deleting route fields without recompiling cannot pass the released revisio
   assert.throws(() => parseRuntimePlanV2(stripped), /harnessRevision/);
 });
 
-test('a lost receipt across Agent replacement adopts only the identical earlier creation request', async t => {
-  const { job, plan: candidate } = fixture(key, { ...implicit, anthropic: null }, true);
+for (const failure of ['lost response', 'different creation revision']) {
+  test(`a stage with a ${failure} is never replayed`, async t => {
+    const { job, plan } = fixture();
+    const instanceId = deriveRuntimePlanInstanceId(plan);
+    const sql = sqlStorage();
+    t.after(() => sql.db.close());
+    let calls = 0;
+    await assert.rejects(stageTurnInputForDispatch({
+      turnId: job.id, message: job.turn.text, requestedModel: plan.model, conversationKey: plan.conversation.continuityKey,
+      state: {} as SlackFlueDispatchState,
+      async stageTurnInput(input) {
+        calls++;
+        if (failure === 'different creation revision') releasedPlan(input.runtimePlan);
+        writeStagedTurnInput(sql, serializeSlackTurnInput(input), Date.now());
+        throw new Error('response lost');
+      },
+    }, { schemaVersion: 1, agentName: 'chickpea-slack-v2', instanceId, uid: null,
+      initialData: failure === 'lost response' ? plan : fixture(routeFor('openai', 'platform-credit')!).plan,
+      message: { kind: 'user', body: job.turn.text }, idempotencyKey: job.id },
+    plan, { generation: job.id }, undefined, Date.now()), AgentPromptFailure);
+    assert.equal(calls, 1);
+    assert.equal(!!readStagedTurnInputJson(sql, job.id), failure === 'lost response');
+  });
+}
+
+test('a conflict on the first dispatch never adopts a different creation plan', async () => {
+  const { job, plan } = fixture();
+  const instanceId = deriveRuntimePlanInstanceId(plan);
+  let calls = 0;
+  await assert.rejects(promptSlackThreadAgent({
+    turnId: job.id, message: job.turn.text, requestedModel: plan.model, conversationKey: plan.conversation.continuityKey,
+    runtimePlan: plan, async stageTurnInput() {},
+    state: {
+      prepare: async () => ({ schemaVersion: 1, agentName: 'chickpea-slack-v2', instanceId, uid: null,
+        initialData: plan, message: { kind: 'user', body: job.turn.text }, idempotencyKey: job.id }),
+      reconcileExistingInstance: async () => assert.fail(), markRecoveryRequired: async () => {},
+      recordReceipt: async () => assert.fail(), recordSettlement: async () => assert.fail(),
+    },
+    handle: {
+      id: instanceId, async read() { return assert.fail(); }, async abort() {},
+      async dispatch() { calls++; throw new SubmissionConflictError({ submissionId: 'conflict' }); },
+    },
+  }), error => error instanceof AgentPromptFailure && error.status === 409);
+  assert.equal(calls, 1);
+});
+
+for (const lost of ['receipt', 'dispatch']) test(`a lost ${lost} across Agent replacement keeps one staged plan and answer`, async t => {
+  const { job } = fixture(routeFor('openai', 'platform-credit')!, implicit, true);
+  const candidate = compileRuntimePlanV2({
+    turn: job.turn, assignment: await assignmentForPlan(job.assignment, {}, undefined, implicit),
+    instructions: job.assignment.agent.instructions, memoryEpoch: 1,
+  });
   const events: string[] = [];
   const { db, store, rows } = owner(false, events);
   const sql = sqlStorage();
@@ -303,25 +275,52 @@ test('a lost receipt across Agent replacement adopts only the identical earlier 
     reconcileExistingInstance: async () => assert.fail(),
     markRecoveryRequired: async () => assert.fail(),
   };
+  const submissionId = await slackTurnSubmissionId(instanceId, job.id);
+  const env = { TAG_STATE: { getByName: () => ({
+    async slackFlueObservationMatch(instance: string, submission: string) {
+      assert.deepEqual([instance, submission], [instanceId, submissionId]);
+      return { ok: true, value: { turnJobId: job.id } };
+    },
+  }) } };
+  useAgentObjectStorageForTests(() => ({ env, storage: { sql } }));
+  t.after(() => useAgentObjectStorageForTests(undefined));
   let accepted: unknown;
   let current = false;
   const handle: AgentInstanceHandle = {
     id: instanceId,
     async dispatch(request) {
       assert.ok(typeof request !== 'string');
-      if (!accepted) {
+      if (!current) {
         releasedPlan(request.initialData);
+        if (lost === 'dispatch') throw new Error('dispatch lost');
         events.push('dispatch');
         accepted = structuredClone(request);
         throw new Error('receipt lost');
       }
+      if (!accepted) {
+        assert.deepEqual(request.initialData, plan);
+        events.push('dispatch');
+        return { uid: 'existing', submissionId, acceptedAt: new Date().toISOString() };
+      }
       if (request.initialData && 'modelRoute' in (request.initialData as object)) {
-        throw new SubmissionConflictError({ submissionId: 'submission' });
+        throw new SubmissionConflictError({ submissionId });
       }
       assert.deepEqual(request, accepted);
-      return { uid: 'existing', submissionId: 'submission', acceptedAt: new Date().toISOString(), deduplicated: true };
+      return { uid: 'existing', submissionId, acceptedAt: new Date().toISOString(), deduplicated: true };
     },
-    async read() { return { uid: 'existing', submissionId: 'submission', text: 'Answered.', data: {} }; },
+    async read() {
+      const access = await withCloudflareUserAgent(() => lookupAttemptModelAccess(
+        { agentName: 'chickpea-slack-v2', instanceId, submissionId }, async () => env));
+      const staged = JSON.parse(readStagedTurnInputJson(sql, job.id)!).runtimePlan;
+      releasedPlan(staged);
+      assert.equal(access.modelRoute, undefined);
+      assert.ok('grant' in access && access.grant);
+      assert.equal(access.grant.credentialRefId, staged.modelCredential.credentialRefId);
+      assert.equal(access.grant.fundingSource, 'platform');
+      assert.equal(access.grant.runId, submissionId);
+      events.push('answer');
+      return { uid: 'existing', submissionId, text: 'Answered.', data: {} };
+    },
     async abort() {},
   };
   const run = () => promptSlackThreadAgent({
@@ -336,11 +335,11 @@ test('a lost receipt across Agent replacement adopts only the identical earlier 
     },
   });
   await assert.rejects(run, error => error instanceof AgentPromptFailure && error.retryable);
-  assert.ok(accepted);
+  assert.equal(!!accepted, lost === 'receipt');
   assert.deepEqual(state.dispatchEnvelope?.initialData, plan);
   current = true;
   assert.equal((await run()).text, 'Answered.');
-  assert.equal(state.dispatchReceipt?.deduplicated, true);
+  assert.equal(!!state.dispatchReceipt?.deduplicated, lost === 'receipt');
   assert.equal((await run()).text, 'Answered.');
-  assert.deepEqual(events, ['freeze', 'stage', 'dispatch', 'receipt', 'settle']);
+  assert.deepEqual(events, ['freeze', 'stage', 'dispatch', 'receipt', 'answer', 'settle']);
 });

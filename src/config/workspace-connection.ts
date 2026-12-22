@@ -116,14 +116,14 @@ Promise<ConnectionResult> {
         // A following action can still roll back. Commit cleanup first,
         // then reauthorize and compare a fresh snapshot for that action.
         if (expired && kind !== 'status') return cleaned;
-        if (!c.damaged || kind === 'status' || kind === 'prepare') return action(c);
-        if (kind !== 'disconnect' && kind !== 'start' && kind !== 'connect' &&
+        if (!c.damaged || kind === 'status' || kind === 'prepare' || kind === 'disconnect') return action(c);
+        if (kind !== 'start' && kind !== 'connect' &&
             !(request.kind === 'select' && request.method === 'api_key')) return new Refused('conflict');
         for (const part of ['access', 'refresh', 'pending'] as const) removePart(store, vendor, part);
-        // A repair never re-enables legacy projection, even if the device
-        // exchange later fails. Follow-up transitions compare this new fence.
+        // A failed or cancelled device repair must still block the key.
+        // Keep the subscription unavailable until a choice or Disconnect.
         expected = crypto.randomUUID();
-        return action(emptyConnection(scope, expected));
+        return action({ ...emptyConnection(scope, expected), method: 'subscription' });
       });
       if (result === cleaned) return transaction(action);
       if (result instanceof Refused) throw result;
@@ -141,7 +141,7 @@ Promise<ConnectionResult> {
       removePart(store, vendor, 'pending');
       delete c.pending;
     };
-    const select = (c: Connection, method: Connection['method']) => {
+    const select = (c: Connection, method: NonNullable<Connection['method']>) => {
       clearPending(c);
       c.method = method;
       c.revision = crypto.randomUUID();
@@ -154,16 +154,9 @@ Promise<ConnectionResult> {
       return save(c);
     };
     if (kind === 'status') return transaction(status);
-    if (kind === 'disconnect') return transaction(c => {
-      removePart(store, vendor, 'access');
-      removePart(store, vendor, 'refresh');
-      if (hosted) {
-        // Restore the implicit selection, including platform credit.
-        removePart(store, vendor, 'pending');
-        return save(emptyConnection(scope, null));
-      }
-      delete c.subscription;
-      return select(c, null);
+    if (kind === 'disconnect') return transaction(() => {
+      for (const part of ['access', 'refresh', 'pending'] as const) removePart(store, vendor, part);
+      return save(emptyConnection(scope, null));
     });
     if (hosted && (kind === 'connect' || kind === 'select' && request.method === 'subscription')) {
       const funding = await subscriptionFunding(store.env);

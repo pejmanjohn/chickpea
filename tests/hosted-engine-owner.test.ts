@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { compileRuntimePlanV2, implicitPlanForLegacyReader } from '../src/agents/runtime-plan.ts';
+import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { engineAuthorityRequest, prepareHostedFreeze } from '../src/config/engine-authority.ts';
@@ -8,7 +8,7 @@ import { authorizeEngineSource, rejectEngineCredential, requestEngineRenewal } f
 import { verifySource } from '../src/config/engine-transport-keys.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests, type PlatformFundingPort } from '../src/config/platform-funding.ts';
 import { installationOwnershipOf } from '../src/config/installation-scope.ts';
-import { routeAssignment } from '../src/config/model-routing.ts';
+import { assignmentForPlan, routeAssignment } from '../src/config/model-routing.ts';
 import { admitSlackTurn } from '../src/channels/slack-admission.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { createGatewaySlackWebClient } from '../src/slack/gateway/web-client.ts';
@@ -214,7 +214,8 @@ for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organi
         const result = await workspaceConnection({ db, env, identity: stores.identity, settings: stores.settings },
           attestConnectionAction(env, { actor, vendor: 'anthropic', expectedRevision: last.selectionRevision,
             ...(loss === 'key' ? { kind: 'select', method: 'api_key' } : { kind: 'disconnect' }) }));
-        assert.ok('status' in result);
+        assert.ok('status' in result && result.status.method === 'api_key');
+        assert.equal(result.status.revision === null, loss === 'disconnect');
         break;
       }
       case 'installation': db.run("UPDATE installation_binding SET installation_id = 'fixture_b'"); break;
@@ -464,14 +465,6 @@ test('caller installation hints never determine the source or the sealing ring',
   Object.assign(f.request, { installationId: 'fixture_b', deploymentId: 'fixture_b' });
   const source = await f.permit();
   assert.ok(source.installationId === 'fixture_a' && !verifySource(transportEnv('fixture_b'), source));
-}));
-
-test('legacy compatibility cannot rewrite a hosted native plan', t => withCloudflareUserAgent(async () => {
-  ports(t);
-  const { plan, env } = await staged(t);
-  const before = JSON.stringify(plan);
-  assert.ok(await implicitPlanForLegacyReader(plan, env) === undefined);
-  assert.ok(JSON.stringify(plan) === before);
 }));
 
 test('the owner refuses if funding disappears inside the last synchronous check', t => withCloudflareUserAgent(async () => {
@@ -1044,25 +1037,42 @@ for (const origin of ['ask', 'setup', 'handoff', 'oauth', 'web'] as const) {
   }));
 }
 
-test('released owner and Agent refuse the actual hosted dispatch without projection or stage replay', t =>
+test('released peers refuse the unchanged stored subscription plan without a plain retry', t =>
   withCloudflareUserAgent(async () => {
     linkedPorts(t);
     const f = await staged(t, 'fixture_a', true, 'app_mention');
     const { portsForBegin } = await import('../src/slack/legacy-turn-store.ts');
+    const { hasImplicitKeys } = await import('../src/agents/turn-selections.ts');
     const { releasedPlan } = await import('./helpers/mixed-build.ts');
-    const before = JSON.stringify(f.plan);
+    const stored = f.stores.turnJobs.getFrozenRuntimePlan(f.job.id)!.runtimePlan;
+    assert.equal(stored.modelRoute?.payer, 'workspace-subscription');
+    assert.equal(stored.modelRoute?.harness, 'claude-code');
+    assert.ok(stored.modelRoute?.connection?.selectionRevision);
+    assert.equal(hasImplicitKeys(f.plan), false);
+    assert.deepEqual(f.plan, stored);
+    assert.deepEqual(f.dispatch.initialData, stored);
     let writes = 0;
     const old = portsForBegin({ env: f.env, turnJobs: { freezeRuntimePlan() { writes++; } } } as never, {});
     await assert.rejects(async () => old.turnJobs.freezeRuntimePlan(f.job.id, f.plan), /lacks engine/);
     assert.equal(writes, 0);
-    let stages = 0;
+    // A peer change after the capability check can still reach a released parser.
+    const stages: unknown[] = [];
+    const agent = {
+      async chickpeaWake() { return true; },
+      async chickpeaStageTurnInput(json: string, ...rest: unknown[]) {
+        const { runtimePlan } = JSON.parse(json);
+        stages.push({ runtimePlan, implicit: rest[3] });
+        releasedPlan(runtimePlan);
+      },
+    };
+    const env = { ...f.env, [CHICKPEA_SLACK_AGENT_BINDING]: { idFromName: String, get: () => agent } };
     await assert.rejects(stageTurnInputForDispatch({
-      env: f.env, turnId: f.job.id, conversationKey: f.plan.conversation.continuityKey, requestedModel: model,
+      env, turnId: f.job.id, conversationKey: f.plan.conversation.continuityKey, requestedModel: model,
       message: f.job.turn.text, state: {} as never,
-      async stageTurnInput(input) { stages++; releasedPlan(input.runtimePlan); },
     }, f.dispatch, f.plan, { generation: f.job.id }, undefined, Date.now()), { status: 503 });
-    assert.equal(stages, 1);
-    assert.ok(before === JSON.stringify(f.plan));
+    assert.deepEqual(stages, [{ runtimePlan: JSON.parse(JSON.stringify(stored)), implicit: undefined }]);
+    assert.deepEqual(f.stores.turnJobs.getFrozenRuntimePlan(f.job.id)!.runtimePlan, stored);
+    assert.deepEqual(f.plan, stored);
   }));
 
 for (const loss of ['customer', 'enrolled', 'member', 'agent', 'disconnect', 'key', 'Stop', 'overflow'] as const) {
@@ -1087,6 +1097,19 @@ for (const loss of ['customer', 'enrolled', 'member', 'agent', 'disconnect', 'ke
       if (loss === 'Stop') f.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment),
         source: 'typed', stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
     }, loss === 'overflow' ? 'earlier '.repeat(550_000) : '');
+    if (loss === 'disconnect' || loss === 'key') {
+      // A later turn can use the saved key. The frozen turn still cannot.
+      const before = state.enrollment;
+      const { modelRoute: previous, ...fresh } = f.job.assignment;
+      const next = await routeAssignment(fresh, f.app.config, f.env, f.job.turn);
+      assert.equal(next.modelRoute?.payer, 'workspace-key');
+      const admitted = await assignmentForPlan(next, f.app.config, f.env);
+      assert.equal(admitted.modelRoute?.payer, loss === 'key' ? 'workspace-key' : undefined);
+      assert.equal(state.enrollment, before);
+      assert.equal(previous?.payer, 'workspace-subscription');
+      await f.denied();
+      assert.equal(r.commands.filter(command => command === 'claim').length, 1);
+    }
     if (steps) {
       assert.equal(steps.mock.callCount(), 1);
       await assert.rejects(steps.mock.calls[0]!.result!, /^Error: Slack worker failed\.$/);

@@ -677,35 +677,6 @@ export function compileRuntimePlan(
   return parseRuntimePlanV2(plan, { legacyArtifactThread: 'none' });
 }
 
-/** Only a released peer needs this read. A frozen plan can omit a choice
- * for the other vendor, or predate a choice made since admission. */
-export async function implicitPlanForLegacyReader(
-  plan: RuntimePlanV2,
-  env: import('../config/state-backend.ts').PlatformEnv | undefined,
-): Promise<RuntimePlanV2 | undefined> {
-  if (!plan.modelRoute || plan.runtimeModelRoute?.source === 'native_engine') return;
-  const { getConfigStore, getSettingsStore } = await import('../config/state-backend.ts');
-  try {
-    // One fresh batch, including the settings pairs for pre-routing owners.
-    const views = await getConfigStore(env).getModelConnections(env);
-    for (const vendor of ['anthropic', 'openai'] as const) {
-      const view = views[vendor];
-      if (view?.vendor !== vendor || typeof view.usable !== 'boolean' ||
-          view.method !== 'api_key' || view.revision !== null) return;
-    }
-  } catch { return; }
-
-  // Never re-sign an unvalidated plan. Preserve the admitted credential and
-  // every other input to the released policy hash.
-  const { modelRoute, toolSelections, ...previous } = parseRuntimePlanV2(plan, { legacyArtifactThread: 'none' });
-  const coding = previous.codingWorkspace?.codingModel;
-  if (coding?.modelUnavailable) {
-    const { legacyCodingModel } = await import('./run-plan-resolution.ts');
-    previous.codingWorkspace = { available: true, codingModel: await legacyCodingModel(plan, coding, getSettingsStore(env), env) };
-  }
-  return { ...previous, harnessRevision: computeHarnessRevision(previous) };
-}
-
 /** Whether a plan's run may use the requester's own connections; a plan from before V4 may. */
 export function runtimePlanUsesPersonalAccess(plan: Pick<RuntimePlanV2, 'usesPersonalAccess'>): boolean {
   return plan.usesPersonalAccess !== false;

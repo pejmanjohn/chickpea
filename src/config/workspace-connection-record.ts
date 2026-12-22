@@ -77,11 +77,19 @@ export function sameScope(a: ConnectionScope, b: ConnectionScope) {
   return a.installationId === b.installationId && a.workspaceId === b.workspaceId && a.vendor === b.vendor;
 }
 
+// Earlier Disconnects kept a revision with no method. Treat that as no
+// choice on both read and write, preserving any later device attempt.
+function parseControl(data: unknown) {
+  const control = v.parse(schema, data);
+  if (control.method === null) control.revision = null;
+  return control;
+}
+
 function decode(raw: string) {
   try {
     const data = JSON.parse(raw);
     if (data?.version === 2 && data.revision === null && !data.pending) return;
-    return v.parse(schema, data);
+    return parseControl(data);
   } catch { return; }
 }
 
@@ -113,7 +121,7 @@ export function modelSelection(vendor: Vendor, raw: string | undefined, legacy: 
   if (method === 'api_key' && key) return { ...view, installationId, workspaceId, method, revision,
     ...key, generation: revision, usable: true, state: 'active' };
   return { ...view, installationId, workspaceId, method, revision,
-    state: control.retired ? 'retired' : method ? 'unavailable' : 'disconnected' };
+    state: control.retired ? 'retired' : 'unavailable' };
 }
 
 export function emptyConnection(scope: ConnectionScope, revision: string | null): Connection {
@@ -158,7 +166,7 @@ export function baseGeneration(store: ConnectionStore, control: Connection) {
 // These helpers run only inside the synchronous transaction that read and compared the state.
 export function saveConnection(store: ConnectionStore, control: Connection) {
   const key = setting(control.vendor);
-  const parsed = v.parse(schema, control);
+  const parsed = parseControl(control);
   if (parsed.revision === null && !parsed.pending) {
     store.settings.deleteSetting(key);
     if (store.settings.getSetting(key) !== undefined) throw new Error('connection_delete_failed');
@@ -236,7 +244,7 @@ export function matchesBinding(view: ConnectionBinding, expected: ConnectionBind
 export function connectionView(store: ConnectionStore, c: Connection, expected?: ConnectionBinding): ConnectionView {
   const { installationId, workspaceId, vendor, revision, method, subscription, key } = c;
   const view: ConnectionView = { installationId, workspaceId, vendor, revision, method, usable: false,
-    state: c.retired ? 'retired' : method ? 'unavailable' : 'disconnected',
+    state: c.retired ? 'retired' : 'unavailable',
     ref: null, generation: null, accessRevision: null, endpointPolicyId: null };
   if (c.damaged) return { ...view, state: 'needs_reconnect' };
   // Pending work alone leaves the compatibility read in effect. Never save it.
@@ -244,7 +252,8 @@ export function connectionView(store: ConnectionStore, c: Connection, expected?:
     if (!revision) {
       const legacy = store.settings.getSetting('provider.' + vendor + '.authMethod');
       if (legacy === 'subscription') return { ...view, method: 'subscription', state: 'unavailable' };
-      if (legacy !== undefined && legacy !== 'api_key') return view;
+      if (legacy !== undefined && legacy !== 'api_key') return { ...view, state: 'disconnected' };
+      view.method = 'api_key';
     }
     if (key) Object.assign(view, key);
     const current = workspaceKeyEvidence(store.settings, store.env, c, key?.source);

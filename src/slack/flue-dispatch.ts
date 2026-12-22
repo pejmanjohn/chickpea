@@ -474,12 +474,11 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     );
   }
   input.state.dispatchEnvelope = envelope;
-  let creation = envelope.initialData;
+  const creation = envelope.initialData;
   if (!input.state.dispatchReceipt && input.runtimePlan) {
     const lastInputAt = Date.now();
     const { stageTurnInputForDispatch } = await import('./stage-turn.ts');
-    const previous = await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt, fresh);
-    if (creation && previous) creation = previous;
+    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt, fresh);
   }
   const agent = input.handle ? undefined : await slackThreadAgent();
   let handle = input.handle ?? slackThreadAgentHandle(agent!, envelope);
@@ -497,19 +496,7 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     let admitted: DispatchReceipt;
     try {
       const request = { message: envelope.message, idempotencyKey: envelope.idempotencyKey };
-      try {
-        admitted = await submit({ ...request, ...(creation ? { initialData: creation } : {}) });
-      } catch (error) {
-        // A lost receipt followed by an Agent upgrade can leave the previous
-        // creation shape under this key. Flue adopts only a deep-equal replay.
-        if (fresh || !(error instanceof SubmissionConflictError) || !creation ||
-            creation !== envelope.initialData || !input.runtimePlan ||
-            creation.harnessRevision !== input.runtimePlan.harnessRevision) throw error;
-        const { implicitPlanForLegacyReader } = await import('../agents/runtime-plan.ts');
-        const previous = await implicitPlanForLegacyReader(input.runtimePlan, input.env);
-        if (!previous) throw error;
-        admitted = await submit({ ...request, initialData: previous });
-      }
+      admitted = await submit({ ...request, ...(creation ? { initialData: creation } : {}) });
     } catch (error) {
       if (error instanceof WebTurnUnstaged) throw error;
       if (input.state.earlyEngine) throw new AgentPromptFailure('agent');
@@ -736,7 +723,9 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
       outcome: 'completed',
       settledAt: now(),
       result: settled,
-      ...settledToolState(reply.metadata),
+      // Across objects only a routed turn carries the early-start hints.
+      // Node observes the full result locally before the store checkpoints it.
+      ...(!isCloudflareTarget() || input.runtimePlan?.modelRoute ? settledToolState(reply.metadata) : {}),
     });
   } catch (settlementError) {
     await settlementNotSaved(settlementError);
