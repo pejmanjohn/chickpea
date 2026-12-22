@@ -549,6 +549,10 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     covered: 'external engine namespace, scoped to the routed installation',
     sites: ['const stub = env.ENGINE.get(env.ENGINE.idFromName(id));'],
   },
+  'config/hosted-refusal.ts': {
+    covered: "external engine namespace, the routed installation's turn object ID is hashed for a log reference; no stub is opened and nothing is called",
+    sites: ['return opaqueTurnRef(String(engine.idFromName(engineSandboxId(turnJobId, id))));'],
+  },
   'sandbox/native/engine-store.ts': {
     covered: 'external engine namespace, compare the local object ID with its scoped name and the canonical installation owner',
     sites: [
