@@ -1269,6 +1269,14 @@ test('full and portable exports exclude both controls, active seals and staged d
   const a = await f.start(f.read().revision);
   f.advance();
   assert.equal((await f.device('poll', a)).ready, true);
+  for (const key of ['chatgpt-plan.registration', 'openai.subscription.tokens']) {
+    f.state.settings.setSetting(key, 'retired-plaintext');
+  }
+  for (const key of ['chatgpt-plan.session', 'chatgpt-plan.candidate']) {
+    f.state.db.run(`INSERT INTO app_encrypted_credential_revisions (credential_key, revision, context_id,
+      envelope_version, envelope_algorithm, key_id, nonce, ciphertext, created_at, updated_at)
+      VALUES (?, 'r', 'ctx', 1, 'A256GCM', 'key', 'nonce', 'retired-ciphertext', 1, 1)`, key);
+  }
   const host = objectHostFunctions({ env: hosted('synthetic_installation'), storage: f.storage });
   for (const mode of ['portable', 'full'] as const) {
     let cursor: string | null = null;
@@ -1279,6 +1287,7 @@ test('full and portable exports exclude both controls, active seals and staged d
       cursor = page.nextCursor;
     } while (cursor);
     assert.ok(lines.length);
+    assert.doesNotMatch(lines, /chatgpt-plan\.|openai\.subscription\.|retired-plaintext|retired-ciphertext/);
     assert.doesNotMatch(lines, /workspace_subscription\.|provider\.(anthropic|openai)\.connection/);
     for (const row of [f.row('access', 'anthropic'), f.row('access'), f.row('refresh'), f.row('pending')]) {
       assert.ok(!lines.includes(row!.envelope.ciphertext));

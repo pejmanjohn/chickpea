@@ -9,7 +9,7 @@
     "2026-08-24-chickpea-cutover-v1"
   ],
   "tables": {
-    "app_settings": 3,
+    "app_settings": 4,
     "config_agent_archive_snapshots": 3,
     "config_agent_channel_grants": 1,
     "config_agent_connection_bindings": 2,
