@@ -4,7 +4,8 @@ import { FlueError, SubmissionConflictError, type AgentInstanceHandle } from '@f
 
 import { compileRuntimePlanV2, implicitPlanForLegacyReader, deriveRuntimePlanInstanceId, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { parseRoutineExecutionInitialData } from '../src/agents/routine-execution-data.ts';
-import { readStagedTurnInputJson, serializeSlackTurnInput, stageSlackTurnInputOnAgentObject, writeStagedTurnInput } from '../src/agents/turn-input.ts';
+import { lookupAttemptModelAccess } from '../src/agents/model-access-lookup.ts';
+import { slackTurnSubmissionId, useAgentObjectStorageForTests, readStagedTurnInputJson, serializeSlackTurnInput, stageSlackTurnInputOnAgentObject, writeStagedTurnInput } from '../src/agents/turn-input.ts';
 import { keyCandidate, saveConnection, workspaceScope } from '../src/config/workspace-connection-record.ts';
 import type { ConfigStoreLogic } from '../src/config/store.ts';
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
@@ -325,8 +326,54 @@ test('deleting route fields without recompiling cannot pass the released revisio
   assert.throws(() => parseRuntimePlanV2(stripped), /harnessRevision/);
 });
 
-test('a lost receipt across Agent replacement adopts only the identical earlier creation request', async t => {
-  const { job, plan: candidate } = fixture(key, implicit, true);
+for (const failure of ['lost response', 'different creation revision']) {
+  test(`a stage with a ${failure} is never replayed`, async t => {
+    const { job, plan } = fixture();
+    const instanceId = deriveRuntimePlanInstanceId(plan);
+    const sql = sqlStorage();
+    t.after(() => sql.db.close());
+    let calls = 0;
+    await assert.rejects(stageTurnInputForDispatch({
+      turnId: job.id, message: job.turn.text, requestedModel: plan.model, conversationKey: plan.conversation.continuityKey,
+      state: {} as SlackFlueDispatchState,
+      async stageTurnInput(input) {
+        calls++;
+        if (failure === 'different creation revision') releasedPlan(input.runtimePlan);
+        writeStagedTurnInput(sql, serializeSlackTurnInput(input), Date.now());
+        throw new Error('response lost');
+      },
+    }, { schemaVersion: 1, agentName: 'chickpea-slack-v2', instanceId, uid: null,
+      initialData: failure === 'lost response' ? plan : fixture(routeFor('openai', 'platform-credit')!).plan,
+      message: { kind: 'user', body: job.turn.text }, idempotencyKey: job.id },
+    plan, { generation: job.id }, undefined, Date.now()), AgentPromptFailure);
+    assert.equal(calls, 1);
+    assert.equal(!!readStagedTurnInputJson(sql, job.id), failure === 'lost response');
+  });
+}
+
+test('a conflict on the first dispatch never adopts a different creation plan', async () => {
+  const { job, plan } = fixture();
+  const instanceId = deriveRuntimePlanInstanceId(plan);
+  let calls = 0;
+  await assert.rejects(promptSlackThreadAgent({
+    turnId: job.id, message: job.turn.text, requestedModel: plan.model, conversationKey: plan.conversation.continuityKey,
+    runtimePlan: plan, async stageTurnInput() {},
+    state: {
+      prepare: async () => ({ schemaVersion: 1, agentName: 'chickpea-slack-v2', instanceId, uid: null,
+        initialData: plan, message: { kind: 'user', body: job.turn.text }, idempotencyKey: job.id }),
+      reconcileExistingInstance: async () => assert.fail(), markRecoveryRequired: async () => {},
+      recordReceipt: async () => assert.fail(), recordSettlement: async () => assert.fail(),
+    },
+    handle: {
+      id: instanceId, async read() { return assert.fail(); }, async abort() {},
+      async dispatch() { calls++; throw new SubmissionConflictError({ submissionId: 'conflict' }); },
+    },
+  }), error => error instanceof AgentPromptFailure && error.status === 409);
+  assert.equal(calls, 1);
+});
+
+for (const lost of ['receipt', 'dispatch']) test(`a lost ${lost} across Agent replacement keeps one staged plan and answer`, async t => {
+  const { job, plan: candidate } = fixture(routeFor('openai', 'platform-credit')!, implicit, true);
   const events: string[] = [];
   const { db, store, rows } = owner(false, events);
   const sql = sqlStorage();
@@ -343,25 +390,52 @@ test('a lost receipt across Agent replacement adopts only the identical earlier 
     reconcileExistingInstance: async () => assert.fail(),
     markRecoveryRequired: async () => assert.fail(),
   };
+  const submissionId = await slackTurnSubmissionId(instanceId, job.id);
+  const env = { TAG_STATE: { getByName: () => ({
+    async slackFlueObservationMatch(instance: string, submission: string) {
+      assert.deepEqual([instance, submission], [instanceId, submissionId]);
+      return { ok: true, value: { turnJobId: job.id } };
+    },
+  }) } };
+  useAgentObjectStorageForTests(() => ({ env, storage: { sql } }));
+  t.after(() => useAgentObjectStorageForTests(undefined));
   let accepted: unknown;
   let current = false;
   const handle: AgentInstanceHandle = {
     id: instanceId,
     async dispatch(request) {
       assert.ok(typeof request !== 'string');
-      if (!accepted) {
+      if (!current) {
         releasedPlan(request.initialData);
+        if (lost === 'dispatch') throw new Error('dispatch lost');
         events.push('dispatch');
         accepted = structuredClone(request);
         throw new Error('receipt lost');
       }
+      if (!accepted) {
+        assert.deepEqual(request.initialData, plan);
+        events.push('dispatch');
+        return { uid: 'existing', submissionId, acceptedAt: new Date().toISOString() };
+      }
       if (request.initialData && 'modelRoute' in (request.initialData as object)) {
-        throw new SubmissionConflictError({ submissionId: 'submission' });
+        throw new SubmissionConflictError({ submissionId });
       }
       assert.deepEqual(request, accepted);
-      return { uid: 'existing', submissionId: 'submission', acceptedAt: new Date().toISOString(), deduplicated: true };
+      return { uid: 'existing', submissionId, acceptedAt: new Date().toISOString(), deduplicated: true };
     },
-    async read() { return { uid: 'existing', submissionId: 'submission', text: 'Answered.', data: {} }; },
+    async read() {
+      const access = await withCloudflareUserAgent(() => lookupAttemptModelAccess(
+        { agentName: 'chickpea-slack-v2', instanceId, submissionId }, async () => env));
+      const staged = JSON.parse(readStagedTurnInputJson(sql, job.id)!).runtimePlan;
+      releasedPlan(staged);
+      assert.equal(access.modelRoute, undefined);
+      assert.ok('grant' in access && access.grant);
+      assert.equal(access.grant.credentialRefId, staged.modelCredential.credentialRefId);
+      assert.equal(access.grant.fundingSource, 'platform');
+      assert.equal(access.grant.runId, submissionId);
+      events.push('answer');
+      return { uid: 'existing', submissionId, text: 'Answered.', data: {} };
+    },
     async abort() {},
   };
   const run = () => promptSlackThreadAgent({
@@ -376,11 +450,11 @@ test('a lost receipt across Agent replacement adopts only the identical earlier 
     },
   });
   await assert.rejects(run, error => error instanceof AgentPromptFailure && error.retryable);
-  assert.ok(accepted);
+  assert.equal(!!accepted, lost === 'receipt');
   assert.deepEqual(state.dispatchEnvelope?.initialData, plan);
   current = true;
   assert.equal((await run()).text, 'Answered.');
-  assert.equal(state.dispatchReceipt?.deduplicated, true);
+  assert.equal(!!state.dispatchReceipt?.deduplicated, lost === 'receipt');
   assert.equal((await run()).text, 'Answered.');
-  assert.deepEqual(events, ['freeze', 'stage', 'dispatch', 'receipt', 'settle']);
+  assert.deepEqual(events, ['freeze', 'stage', 'dispatch', 'receipt', 'answer', 'settle']);
 });

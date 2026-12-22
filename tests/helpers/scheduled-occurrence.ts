@@ -186,7 +186,7 @@ export async function tryScheduledOccurrence(store: RoutineStore, input: Occurre
     fetch: async () => Response.json({ ok: true, messages: [], channel: SCHEDULED_CHANNEL, ts: '1795000200.000100' }),
   });
   if (input.posts) client.chat.postMessage = async request => {
-    input.posts!.push(request.text ?? '');
+    input.posts!.push('text' in request ? request.text ?? '' : '');
     return { ok: true, channel: SCHEDULED_CHANNEL, ts: '1795000200.000100' };
   };
   const dispatches: Array<{ message: RoutineAgentDispatchEnvelopeV2['message']; initialData: unknown }> = [];
