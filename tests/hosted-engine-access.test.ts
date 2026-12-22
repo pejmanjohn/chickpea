@@ -27,6 +27,19 @@ test('enrollment ages a positive answer from read start and rejects late success
   }
 });
 
+test('a clock before the read start makes both positive answers unusable', async t => {
+  const time = clock(t);
+  const { subscriptionRunFunded: funded, subscriptionFundingCurrent: current } = await import('../src/config/platform-funding.ts');
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  configurePlatformFunding({ funding: async () => 'customer' } as unknown as PlatformFundingPort);
+  time.now = 100;
+  assert.ok(await workspaceSubscriptionEnabled(a, 'anthropic'));
+  assert.ok(await funded(a));
+  time.now--;
+  assert.equal(engineEnrolled(a, { engine: 'claude-code' }), false);
+  assert.equal(current(a), false);
+});
+
 test('strict run funding coalesces by installation, expires from read start and never reuses a replaced port', async t => {
   const time = clock(t);
   const { subscriptionRunFunded: funded, subscriptionFundingCurrent: current } = await import('../src/config/platform-funding.ts');

@@ -23,7 +23,7 @@ import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { attestConnectionAction, workspaceConnection } from '../src/config/workspace-connection.ts';
 import { checkWindow, type OutboundEnv } from '../src/sandbox/native/engine-policy.ts';
-import { turnStopThreadKey } from '../src/slack/turn-jobs.ts';
+import { engineBounds, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 import { linkedRunner } from './fixtures/hosted-engine-run.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { releaseStoredAdmission } from '../src/slack/engine-admission.ts';
@@ -159,7 +159,7 @@ test('owner admits only exact scoped Slack authority, even without a receipt or 
     assert.equal(typeof await authorizeEngineSource(stores, env, request, false), 'string');
     assert.equal(typeof await authorizeEngineSource(stores, there.env, request, true), 'string');
     for (const wrong of [there.request, { submissionId: 'foreign' }, { instanceId: there.request.instanceId },
-      { kind: 'occurrence' }, { early: {} }, { hosted: undefined }, { hosted: { ...request.hosted, v: 2 } },
+      { kind: 'occurrence' }, { early: {} }, { claimBy: Date.now() + 1000 }, { hosted: undefined }, { hosted: { ...request.hosted, v: 2 } },
       { hosted: { ...request.hosted, harnessRevision: 'different' } }]) {
       assert.equal(typeof await authorizeEngineSource(stores, env, { ...request, ...wrong } as typeof request, true), 'string');
     }
@@ -190,7 +190,7 @@ for (const condition of ['enrolled', 'customer'] as const) {
   }));
 }
 
-for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organization', 'Stop', 'recovery'] as const) {
+for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organization', 'installation', 'Stop', 'recovery'] as const) {
   test('loss of ' + loss + ' denies the next permit without waiting for cache expiry', t => withCloudflareUserAgent(async () => {
     const state = ports(t);
     const { permit, denied, db, request, stores, job, env, plan } = await staged(t);
@@ -212,6 +212,7 @@ for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organi
         assert.ok('status' in result);
         break;
       }
+      case 'installation': db.run("UPDATE installation_binding SET installation_id = 'fixture_b'"); break;
       case 'organization': db.run("UPDATE installation_binding SET organization_id = 'different'"); break;
       case 'Stop': {
         stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(job.turn, job.assignment), source: 'typed',
@@ -234,6 +235,76 @@ for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organi
     }
   }));
 }
+
+test('the state owner refuses a suspended installation even with both decisions warm', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  await f.permit();
+  configureInstallationAdmission(async () => 'refused');
+  await f.denied();
+}));
+
+test('a transport seal consuming the entire issue budget cannot be signed', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const original = crypto.subtle.encrypt.bind(crypto.subtle);
+  let calls = 0;
+  Object.defineProperty(crypto.subtle, 'encrypt', { configurable: true, value: async (...args: Parameters<typeof original>) => {
+    const result = await original(...args);
+    calls++;
+    now += 15_000;
+    return result;
+  } });
+  try { await f.denied(); } finally { Reflect.deleteProperty(crypto.subtle, 'encrypt'); }
+  assert.equal(calls, 1);
+}));
+
+test('a live permit ends at the exact dispatch expiry', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const expires = engineBounds(f.stores.turnJobs.runnerView(f.job.id).job!.dispatchStartedAt!).expiresAt;
+  let now = expires - 1;
+  t.mock.method(Date, 'now', () => now);
+  await f.permit();
+  now++;
+  await f.denied();
+}));
+
+test('only a live runner job without early records or extra capabilities gets a permit', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  const job = view.job!;
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  await f.permit();
+  for (const patch of [
+    { recoveryReason: 'post_dispatch_redrive_required' }, { flueSettlement: { outcome: 'completed' } },
+    { stop: { role: 'held' } }, { earlyEngine: { version: 2, ordinary: true } },
+    { runtimePlan: { ...job.runtimePlan, codingWorkspace: { available: true } } },
+    { runtimePlan: { ...job.runtimePlan, imageCapability: { role: 'image', filled: true, acceptsImageInput: false } } },
+  ]) {
+    view.job = { ...job, ...patch } as typeof job;
+    await f.denied();
+  }
+  view.job = job;
+  delete view.executor;
+  await f.denied();
+}));
+
+test('a sign-in continuation job id cannot authorize an ordinary-looking Slack event', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  const turnJobId = 'oauthresume:fixture';
+  const submissionId = await slackTurnSubmissionId(f.request.instanceId, turnJobId);
+  view.job!.dispatchEnvelope!.idempotencyKey = turnJobId;
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  t.mock.method(f.stores.turnJobs, 'matchFlueObservation', () => ({ turnJobId }));
+  const decision = await authorizeEngineSource(f.stores, f.env, { ...f.request, turnJobId, submissionId }, true);
+  assert.ok(decision === 'not_staged');
+}));
 
 test('the default resolver without a Slack requester never authorizes a hosted assignment', t => withCloudflareUserAgent(async () => {
   ports(t);
@@ -259,7 +330,15 @@ for (const boundary of ['decrypt', 'encrypt'] as const) {
         return result;
       };
       Object.defineProperty(subtle, boundary, { configurable: true, value: wrapped });
-      try { await f.denied(); } finally { Reflect.deleteProperty(subtle, boundary); }
+      let reseals = 0;
+      if (boundary === 'decrypt') Object.defineProperty(subtle, 'encrypt', {
+        configurable: true, value: async () => { reseals++; throw new Error('unexpected seal'); },
+      });
+      try { await f.denied(); } finally {
+        Reflect.deleteProperty(subtle, boundary);
+        if (boundary === 'decrypt') Reflect.deleteProperty(subtle, 'encrypt');
+      }
+      assert.equal(reseals, 0);
       assert.equal(calls, 1);
     }));
   }
@@ -311,7 +390,7 @@ test('a failed, foreign or changed assignment cannot underwrite a matching plan'
   const assignment = view.job!.assignment;
   t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
   for (const change of [{ modelUnavailable: true }, { model: 'anthropic/other' }, { modelCredential: {} },
-    { workspaceId: 'foreign' }, { agent: { ...assignment.agent, id: 'foreign' } }]) {
+    { modelRoute: { ...assignment.modelRoute, payer: 'workspace-key' } }, { workspaceId: 'foreign' }, { agent: { ...assignment.agent, id: 'foreign' } }]) {
     view.job!.assignment = { ...assignment, ...change } as typeof assignment;
     await f.denied();
   }
