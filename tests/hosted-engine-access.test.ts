@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests,
+  workspaceSubscriptionEnabled, engineEnrolled } from '../src/config/installation-admission.ts';
+import { configurePlatformFunding, resetPlatformFundingForTests, type PlatformFundingPort } from '../src/config/platform-funding.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+
+const scoped = (installationId: string) => scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
+const a = scoped('fixture_a');
+function clock(t: TestContext) {
+  const time = { now: 0 };
+  const options = { now: () => time.now };
+  resetInstallationAdmissionForTests(options);
+  resetPlatformFundingForTests(options);
+  t.after(() => { resetInstallationAdmissionForTests(); resetPlatformFundingForTests(); });
+  return time;
+}
+
+test('enrollment ages a positive answer from read start and rejects late success even before the timer fires', async t => {
+  const time = clock(t);
+  for (const elapsed of [2999, 3000]) {
+    time.now = 0;
+    configureWorkspaceSubscriptionEnrollment(async () => { time.now = elapsed; return true; });
+    assert.equal(await workspaceSubscriptionEnabled(a, 'anthropic'), elapsed < 3000);
+    time.now = 30_000;
+    assert.equal(engineEnrolled(a, { engine: 'claude-code' }), false);
+  }
+});
+
+test('strict run funding coalesces by installation, expires from read start and never reuses a replaced port', async t => {
+  const time = clock(t);
+  const { subscriptionRunFunded: funded, subscriptionFundingCurrent: current } = await import('../src/config/platform-funding.ts');
+  const b = scoped('fixture_b');
+  const calls: string[] = [];
+  const gate = Promise.withResolvers<'customer'>();
+  configurePlatformFunding({ funding: async (id: string) => {
+    calls.push(id);
+    return id === 'fixture_a' ? gate.promise : 'platform';
+  } } as PlatformFundingPort);
+  const pending = Promise.all([funded(a), funded(scoped('fixture_a')), funded(b)]);
+  time.now = 1999;
+  gate.resolve('customer');
+  assert.deepEqual(await pending, [true, true, false]);
+  time.now = 29_999;
+  assert.equal(await funded(a), true);
+  assert.equal(current(a), true);
+  assert.equal(await funded(b), false);
+  assert.deepEqual(calls, ['fixture_a', 'fixture_b']);
+  time.now++;
+  assert.equal(current(a), false);
+  const stale = funded(a);
+  configurePlatformFunding({ funding: async () => 'platform' } as PlatformFundingPort);
+  assert.equal(await stale, false);
+  assert.equal(await funded(a), false);
+});
+
+test('missing, failed, late, malformed and platform funding never default to customer', async t => {
+  const time = clock(t);
+  const { subscriptionRunFunded: funded, subscriptionFundingCurrent: current } = await import('../src/config/platform-funding.ts');
+  assert.equal(await funded(a), false);
+  for (const funding of [async () => undefined, async () => true, async () => 'platform', async () => { throw Error(); },
+    async () => { time.now += 2000; return 'customer'; }]) {
+    configurePlatformFunding({ funding } as PlatformFundingPort);
+    assert.equal(await funded(a), false);
+    assert.equal(current(a), false);
+  }
+});

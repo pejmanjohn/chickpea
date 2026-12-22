@@ -268,6 +268,8 @@ const loggedAt = new Map<string, number>();
 /** The composition seam: the host's port, installed once at module scope; undefined removes it. */
 export function configurePlatformFunding(next: PlatformFundingPort | undefined): void {
   port = next;
+  runFunding.clear();
+  pendingFunding.clear();
   admittedAt.start.clear();
   admittedAt.continue.clear();
 }
@@ -298,6 +300,44 @@ export async function subscriptionFunding(env: PlatformEnv) {
   if (!id || !port) return;
   return askWithinBudget(current => current.funding(id),
     { event: 'subscription_funding_failed' }, 'subscription_funding_settled_late');
+}
+
+// Execution alone tolerates a short revocation window. Connecting or selecting
+// still requires a fresh affirmative answer, as before.
+const runFunding = new Map<string, { customer: boolean; at: number }>();
+const pendingFunding = new Map<string, Promise<boolean>>();
+
+function cachedRunFunding(id: string) {
+  const entry = runFunding.get(id);
+  const now = clock();
+  if (entry && now >= entry.at && now - entry.at < PLATFORM_ADMISSION_TTL_MS) return entry.customer;
+}
+
+export function subscriptionFundingCurrent(env: PlatformEnv) {
+  const scope = requireInstallationScope(env);
+  return !!scope && cachedRunFunding(scope.installationId) === true;
+}
+
+export async function subscriptionRunFunded(env: PlatformEnv): Promise<boolean> {
+  const id = requireInstallationScope(env)?.installationId;
+  if (!port || !id) return false;
+  const cached = cachedRunFunding(id);
+  if (cached !== undefined) return cached;
+  const pending = pendingFunding.get(id);
+  if (pending) return pending;
+  const start = clock();
+  const read = subscriptionFunding(env).then(answer => {
+    if (pendingFunding.get(id) !== read) return false;
+    pendingFunding.delete(id);
+    const now = clock();
+    const customer = answer === 'customer' && now >= start && now - start < PORT_CALL_BUDGET_MS;
+    runFunding.delete(id);
+    runFunding.set(id, { customer, at: customer ? start : now });
+    if (runFunding.size > MAX_CACHED_INSTALLATIONS) runFunding.delete(runFunding.keys().next().value!);
+    return customer;
+  });
+  pendingFunding.set(id, read);
+  return read;
 }
 
 /**
