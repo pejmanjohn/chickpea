@@ -23,7 +23,7 @@ import {
 import { SLACK_STREAM_ANSWER_TOOL_NAME } from '../src/slack/presentation-intent.ts';
 import { SLACK_PRESENT_TABLE_TOOL_NAME } from '../src/slack/table-presentation.ts';
 import { checkSlackBlocks } from '../src/slack/ui/block-kit-limits.ts';
-import { deliverInteractiveSurfaces, type UiSurfaceMessenger } from '../src/slack/ui/host-surfaces.ts';
+import { deliverInteractiveSurfaces, redrawUiSurface, type UiSurfaceMessenger } from '../src/slack/ui/host-surfaces.ts';
 import {
   createAskUserTool,
   createOfferActionsTool,
@@ -264,6 +264,30 @@ test('ask_user and offer_actions record one pending surface per turn and teach o
   const offer = createOfferActionsTool({ store: async () => state, scope });
   await assert.rejects(offer.run({ data: { actions: [{ label: 'Draft it' }] }, toolCallId: 'o1' }), /already posted its buttons/);
   state.close();
+});
+
+test('a later reply supersedes standalone next steps but never edits or closes steps in a post', async (t) => {
+  const state = new SqliteSlackStateStore(':memory:', () => NOW);
+  t.after(() => state.close());
+  const actions = { actions: [{ label: 'Ignore' }] };
+  const standalone = surface({ kind: 'actions', actions }, { messageTs: '2.000001' });
+  const post = surface({ kind: 'actions', actions, inMessage: true }, {
+    id: uiSurfaceId('job2', 'interactive'), turnJobId: 'job2', messageTs: '3.000001',
+  });
+  const updates: string[] = [];
+  const messenger: UiSurfaceMessenger = {
+    async update(ts) { updates.push(ts); },
+    async post() { assert.fail('no new message'); },
+  };
+  await redrawUiSurface(messenger, post);
+  assert.deepEqual(updates, []);
+  for (const record of [standalone, post]) await state.executeUiSurface!({ kind: 'put_surface', record });
+  await deliverInteractiveSurfaces({ turn: post, agentId: post.agentId, turnJobId: 'job3', state, messenger, answerText: 'Done.' });
+  assert.deepEqual(updates, [standalone.messageTs]);
+  for (const [record, status] of [[post, 'open'], [standalone, 'superseded']] as const) {
+    const read = await state.executeUiSurface!({ kind: 'get_surface', id: record.id });
+    assert.equal(read.kind === 'surface' && read.surface?.status, status);
+  }
 });
 
 test('delivery posts the turn surface once, skips a restated question, and closes older questions', async () => {

@@ -7,7 +7,7 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import { checkSlackBlocks } from '../src/slack/ui/block-kit-limits.ts';
 import { createUpdateCardTool } from '../src/slack/ui/card-outcome-tool.ts';
 import { findCard } from '../src/slack/ui/card-set.ts';
-import { cardSetMessageBlocks, readCardSetMessage, redrawCardSet } from '../src/slack/ui/card-set-message.ts';
+import { cardSetMessageBlocks, readCardSetMessage, redrawCardSet, redrawPostSteps } from '../src/slack/ui/card-set-message.ts';
 import { createDisplayTools } from '../src/slack/ui/display-tools.ts';
 import type { SlackUiMessage } from '../src/slack/ui/interaction-payload.ts';
 import { deliverInteractiveSurfaces, type UiSurfaceMessenger } from '../src/slack/ui/host-surfaces.ts';
@@ -471,6 +471,71 @@ test('a direct click keeps the clicked message, so a later update_card reads not
   assert.match(statusLines(sent[1]!.blocks, set.id)[0]!, /^:white_check_mark: \*Campaign A\*: Done \(\*Approve\* by <@U2>\)/);
 }));
 
+test("a pressed next step in a post stays pressed when a card outcome redraws the post from the set's copy", async () => withOutcomeTool(async ({ state, set, ref, tool }) => {
+  const steps = cardSet({
+    id: uiSurfaceId('job1', 'interactive'), createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + WEEK,
+    spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: 'Ignore' }] } },
+  });
+  await state.executeUiSurface!({ kind: 'put_surface', record: steps });
+  const stepsBlock = (message: SlackUiMessage) => message.blocks.find((block) => block.block_id === uiBlockId('ui', steps.id, 1));
+  const post = answerMessage(set);
+  post.blocks.splice(-1, 0, { type: 'actions', block_id: uiBlockId('ui', steps.id, 1), elements: [] });
+  const sent: SlackUiMessage[] = [];
+  const update = async (ts: string, rendered: { blocks: Block[] }) => { sent.push({ ts, ...rendered }); };
+  const read = async () => assert.fail('a direct click carries its message, and the set has a copy');
+
+  // A card click leaves the set a copy of the post, with the next step still open in it.
+  const claimed = await state.executeUiSurface!({
+    kind: 'claim_surface', id: set.id, namespace: 'ui', resolution: { byUserId: 'U2', at: Date.now(), choice: 1 },
+  });
+  await redrawCardSet({ state, surface: (claimed as { surface: UiSurfaceRecord }).surface, clicked: post, read, update });
+  assert.equal(stepsBlock((await storedSurface(state, set.id)).answerMessage!)?.type, 'actions');
+
+  await state.executeUiSurface!({ kind: 'resolve_surface', id: steps.id, resolution: { byUserId: 'U2', at: Date.now(), choice: 0 } });
+  assert.equal(await redrawPostSteps({ state, surface: await storedSurface(state, steps.id), clicked: sent[0]!, read, update }), true);
+  const pressed = stepsBlock(sent[1]!);
+  assert.equal(pressed?.type, 'context');
+  assert.deepEqual((await storedSurface(state, set.id)).answerMessage, sent[1], 'the set now holds the post as edited');
+  assert.equal((await storedSurface(state, steps.id)).answerMessage, undefined, 'next steps keep no copy');
+
+  const result = await tool(SCOPE, (next) => redrawCardSet({ state, surface: next, read, update }))
+    .run({ data: { cards: ref, card: 'Campaign B', tone: 'done', text: 'Done' } });
+  assert.match(result.output, /^Outcome shown/);
+  assert.deepEqual(stepsBlock(sent[2]!), pressed);
+}));
+
+test("a post steps redraw offers its copy only to card sets bound to that post, whatever ids the message's blocks name", async () => withOutcomeTool(async ({ state, set }) => {
+  const put = async (patch: Partial<UiSurfaceRecord>) => {
+    const record = cardSet({ createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + WEEK, ...patch });
+    await state.executeUiSurface!({ kind: 'put_surface', record });
+    return record;
+  };
+  const steps = await put({ id: uiSurfaceId('job1', 'interactive'), spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: 'Ignore' }] } } });
+  // Neither is part of this post: a card set in another message, and a question not delivered yet in another Channel.
+  const elsewhere = await put({ id: displaySurfaceId('job2', 0), turnJobId: 'job2', messageTs: '9.000001' });
+  const { messageTs: _bound, ...unbound } = cardSet({ createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + WEEK });
+  const waiting: UiSurfaceRecord = {
+    ...unbound, id: uiSurfaceId('job3', 'interactive'), turnJobId: 'job3', channelId: 'C2', status: 'pending_delivery',
+    spec: { kind: 'question', question: { question: 'Which?', answerFrom: 'thread', options: [{ label: 'One' }, { label: 'Two' }] } },
+  };
+  await state.executeUiSurface!({ kind: 'put_surface', record: waiting });
+  const names = (id: string) => ({ type: 'section', block_id: uiBlockId('ui', id, 1), text: { type: 'mrkdwn', text: 'x' } });
+  const post = answerMessage(set);
+  post.blocks.push(names(elsewhere.id), names(waiting.id), { type: 'actions', block_id: uiBlockId('ui', steps.id, 1), elements: [] });
+  await state.executeUiSurface!({ kind: 'resolve_surface', id: steps.id, resolution: { byUserId: 'U2', at: Date.now(), choice: 0 } });
+  const sent: SlackUiMessage[] = [];
+  assert.equal(await redrawPostSteps({
+    state, surface: await storedSurface(state, steps.id), clicked: post,
+    read: async () => assert.fail('a direct click carries its message'),
+    update: async (ts, rendered) => { sent.push({ ts, ...rendered }); },
+  }), true);
+  assert.deepEqual((await storedSurface(state, set.id)).answerMessage, sent[0], "the post's own card set holds the post as edited");
+  const other = await storedSurface(state, elsewhere.id);
+  assert.deepEqual([other.messageTs, other.answerMessage], ['9.000001', undefined]);
+  const question = await storedSurface(state, waiting.id);
+  assert.deepEqual([question.status, question.messageTs], ['pending_delivery', undefined], 'a surface the message only names is not bound or opened');
+}));
+
 test('the copy is bound to the set\'s own message, carries over a click, and is never stored over its cap', () => {
   const store = new UiSurfaceStoreLogic(openStateDb(':memory:'), () => NOW);
   const set = store.put(cardSet());
@@ -634,4 +699,36 @@ test('each status entry is its own line, and a status line drawn by an earlier b
   const redrawn = drawn(old, both);
   assert.equal(statusLines(redrawn.blocks, set.id).length, 2);
   assert.equal(redrawn.blocks.filter((block) => block.type === 'context').length, 3, 'two status lines and the footer');
+});
+
+test('a post redraw skips missing steps, bad blocks and overflow, and logs no content on refusal', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const surface = cardSet({
+    status: 'expired',
+    spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: 'Open', url: 'https://example.com' }] } },
+  });
+  const step = { type: 'actions', block_id: uiBlockId('ui', surface.id, 1) };
+  const message = { ts: ANSWER_TS, text: 'Private', blocks: [step] };
+  let updates = 0;
+  const redraw = async (read: Parameters<typeof redrawPostSteps>[0]['read'], record = surface) =>
+    redrawPostSteps({
+      state: {}, surface: record, read,
+      update: async () => {
+        updates++;
+        throw Object.assign(new Error('Private'), { data: { error: 'cant_update_message' } });
+      },
+    });
+  assert.equal(await redraw(async () => 'read_budget'), false);
+  assert.equal(await redraw(async () => ({ ...message, blocks: [FOOTER_BLOCK] })), false);
+  assert.equal(await redraw(async () => ({ ...message, blocks: [...Array(49).fill(ANSWER_BLOCK), step] })), false);
+  assert.equal(await redraw(async () => message, {
+    ...surface, status: 'open', spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: '' }] } },
+  }), false);
+  assert.equal(updates, 0);
+  assert.equal(await redraw(async () => message), false);
+  assert.equal(updates, 1);
+  assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [
+    ...['read_budget', 'steps_not_in_message', 'block_limit', 'block_check'].map((reason) => ['[chickpea] post steps redraw skipped', { reason }]),
+    ['[chickpea] post steps redraw failed', { error: 'cant_update_message' }],
+  ]);
 });

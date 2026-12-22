@@ -22,6 +22,7 @@ import {
   testRunSettlement,
   type SettledAgentSubmission,
 } from '../src/state/test-run-instance.ts';
+import { pressCaptured } from '../src/management/practice-press.ts';
 import { uiSurfaceId } from '../src/slack/ui/surface.ts';
 import type { UsageMicros } from '../src/usage/usage-display.ts';
 import { acrossStalledReads, cutAgentObject } from './helpers/cut-agent-object.ts';
@@ -200,7 +201,7 @@ test("a preview of a run with several posts settles each post's components under
   }), 'sub_1', undefined, 0, 'preview_1');
   assert.equal(settled.kind, 'answered');
   if (settled.kind !== 'answered') return;
-  const ignoreShown = { kind: 'next_steps', shows: 'thread', buttons: [{ label: 'Ignore', opens: 'press' }], state: 'open' };
+  const ignoreShown = { kind: 'next_steps', shows: 'post', buttons: [{ label: 'Ignore', opens: 'press' }], state: 'open' };
   assert.deepEqual(settled.components, [
     ignoreShown,
     { kind: 'table', shows: 'post', title: 'Errors by page', post: 2 },
@@ -209,6 +210,16 @@ test("a preview of a run with several posts settles each post's components under
   assert.deepEqual(settled.captured?.map(({ id }) => id), [
     uiSurfaceId('practice:preview_1', 'interactive'), uiSurfaceId('practice:preview_1', 'post:2:interactive'),
   ], "a press on a preview's component finds it by the id its real run gives it");
+  assert.deepEqual(settled.captured?.map(({ spec }) => spec), Array(2).fill({ ...ignore, inMessage: true }));
+  const pressed = pressCaptured(settled.captured!, { nextStep: 'Ignore', byUserId: 'U1' }, 1);
+  assert.equal(pressed.ok, true);
+  assert.deepEqual(pressed.captured.map(({ status }) => status), ['resolved', 'open']);
+  assert.match(pressed.question, /on your earlier post \(actions [a-f0-9]{8}\)\./);
+
+  const live = await testRunSettlement(answered('Here it is.', { slackScheduledSurface: [ignore] }), 'sub_1', undefined);
+  assert.equal(live.kind, 'answered');
+  assert.deepEqual(live.components, [{ ...ignoreShown, shows: 'thread' }]);
+  assert.deepEqual(live.captured?.[0]?.spec, ignore);
 });
 
 test('a turn that carried a pressed card and showed its outcome settles with that card settled, by you, and the other card still open', async () => {

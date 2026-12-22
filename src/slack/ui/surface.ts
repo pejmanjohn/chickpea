@@ -79,13 +79,16 @@ export interface FormSurfaceSpec {
 export interface ActionsSurfaceSpec {
   kind: 'actions';
   actions: OfferActionsSpec;
+  /** The scheduled post itself carries these buttons. */
+  inMessage?: true;
+  /** How that post begins: posts can share a thread, so a press names the one it came from. */
+  postStart?: string;
 }
 
 /**
  * Display components ride in the answer message itself. They are stored so a
  * retried delivery can still render them, and so card request buttons resolve
- * like any click. Only a card set redraws the answer message, when one of its
- * cards settles.
+ * like any click.
  */
 export type DisplaySurfaceSpec =
   | { kind: 'cards'; cards: PresentCardsSpec }
@@ -96,6 +99,10 @@ export const DISPLAY_SURFACE_KINDS = ['cards', 'chart', 'details'] as const;
 
 export function isDisplaySurface(spec: UiSurfaceSpec): spec is DisplaySurfaceSpec {
   return (DISPLAY_SURFACE_KINDS as readonly string[]).includes(spec.kind);
+}
+
+export function isInMessageSurface(spec: UiSurfaceSpec): boolean {
+  return isDisplaySurface(spec) || (spec.kind === 'actions' && spec.inMessage === true);
 }
 
 export type UiSurfaceSpec =
@@ -245,6 +252,16 @@ export function uiValue(surfaceId: string, index: number): string {
   return `${surfaceId}:${index}`;
 }
 
+/**
+ * A scheduled post's own next-step button. An older parser rejects this
+ * value, so an older Worker drops the press before it reads or redraws the
+ * surface, which would replace the whole post.
+ */
+export const POST_STEP_KIND = 'post_step';
+export function uiPostStepValue(surfaceId: string, index: number): string {
+  return `${surfaceId}:${index}:p`;
+}
+
 // The shared gateway forwards only `chickpea.ui.v1.` view callbacks.
 export const KEY_FORM_CALLBACK_ID = 'chickpea.ui.v1.key';
 const KEY_ADD_ACTION = /^chickpea\.host\.v1\.key_add\.\d{1,3}$/;
@@ -269,6 +286,7 @@ export function keySetupToolRanFromReplyData(value: unknown): boolean {
 const ACTION_ID = /^chickpea\.(ui|host)\.v1\.([a-z_]{1,24})(?:\.(\d{1,3}))?$/;
 const BLOCK_ID = /^chickpea\.(ui|host)\.v1\.([a-f0-9]{32})\.(\d{1,3})$/;
 const VALUE = /^([a-f0-9]{32}):(\d{1,3})$/;
+const POST_STEP_VALUE = /^([a-f0-9]{32}):(\d{1,3}):p$/;
 
 export interface ParsedUiControl {
   namespace: UiNamespace;
@@ -296,7 +314,7 @@ export function parseUiControl(input: {
     surfaceId: block[2]!,
   };
   if (input.value !== undefined && input.value !== null && input.value !== '') {
-    const value = VALUE.exec(input.value);
+    const value = (parsed.kind === POST_STEP_KIND ? POST_STEP_VALUE : VALUE).exec(input.value);
     if (!value || value[1] !== parsed.surfaceId) return undefined;
     parsed.valueIndex = Number(value[2]);
   }

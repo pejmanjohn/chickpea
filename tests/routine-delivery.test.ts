@@ -27,7 +27,7 @@ import type {
   RoutineStore,
 } from '../src/routines/types.ts';
 import type { RecordRoutineNoticeDeliveryInput } from '../src/routines/recovery-types.ts';
-import type { SlackStateStore } from '../src/slack/claim-store.ts';
+import { SqliteSlackStateStore, type SlackStateStore } from '../src/slack/claim-store.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../src/slack/ui/display-tools.ts';
 import type { ShadowWorkLifecycle } from '../src/work/lifecycle.ts';
@@ -120,6 +120,48 @@ test('routine delivery claims once, posts at top level, and records the Slack re
   assert.equal(rendered.text, 'Done.');
   assert.doesNotMatch(JSON.stringify(rendered.blocks), /Routine completed|Daily|View schedule|Configure/);
 });
+
+for (const reason of ['files', 'blocks', 'size', 'rejected'] as const) {
+  test(`next steps fall back to the thread (${reason})`, async (t) => {
+    const state = new SqliteSlackStateStore(':memory:', () => 1_000);
+    t.after(() => state.close());
+    const requests: Record<string, string>[] = [];
+    const client = new WebClient('xoxb-test', {
+      slackApiUrl: 'https://slack.invalid/api/', retryConfig: { retries: 0 },
+      fetch: async (_url, init) => {
+        requests.push(Object.fromEntries(new URLSearchParams(String(init?.body ?? ''))));
+        if (reason === 'rejected' && requests.length === 1) return Response.json({ ok: false, error: 'invalid_blocks' });
+        return Response.json({ ok: true, channel: 'C_TEST', ts: `1785000000.00010${requests.length}` });
+      },
+    });
+    const interactive = { kind: 'actions' as const, actions: { actions: [{ label: 'Ignore' }] } };
+    const message = reason === 'blocks' ? '# Finding\n'.repeat(49) : reason === 'size' ? '&'.repeat(2_400) : 'A finding.';
+    await deliverRoutineResult({
+      store: store([]), run, routine: { ...routine, workspaceId: 'T_TEST' },
+      access: { ...access, actorSlackUserId: 'U1' }, message, changeKeyHash: null, now: () => 1_000,
+      components: { value: { interactive }, state: () => state },
+      artifacts: reason === 'files' ? [{
+        schemaVersion: 2, fileId: 'F12345678', filename: 'report.csv', kind: 'file', byteLength: 100, stagedAt: 900, completedAt: 950,
+        permalink: 'https://example.slack.com/files/U12345678/F12345678/report.csv',
+        destination: { workspaceId: 'T_TEST', agentId: 'agent_default', channelId: 'C_TEST' },
+      }] : [],
+    }, client);
+    if (reason === 'rejected') assert.match(requests.shift()!.blocks!, /chickpea.ui.v1.post_step.0/);
+    assert.equal(requests.length, 2);
+    const [post, steps] = requests;
+    assert.doesNotMatch(JSON.stringify(post), /Ignore|post_step/);
+    if (reason === 'files') assert.match(post!.text!, /report.csv/);
+    assert.match(steps!.blocks!, /chickpea.ui.v1.actions.0/);
+    const listed = await state.executeUiSurface!({ kind: 'list_turn_surfaces', turnJobId: 'occurrence:rrun_test' });
+    assert.equal(listed.kind, 'surfaces');
+    const [surface] = listed.surfaces;
+    assert.deepEqual(surface?.spec, interactive);
+    assert.equal(surface?.status, 'open');
+    assert.equal(surface?.threadTs, steps!.thread_ts);
+    assert.equal(steps!.thread_ts, reason === 'rejected' ? '1785000000.000102' : '1785000000.000101');
+    assert.equal(surface?.messageTs, reason === 'rejected' ? '1785000000.000103' : '1785000000.000102');
+  });
+}
 
 test('scheduled results show content and one subtle footer', () => {
   const rendered = renderRoutineDelivery('DUE qa-unit-schedule', {

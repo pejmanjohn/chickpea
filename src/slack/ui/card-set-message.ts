@@ -16,6 +16,7 @@ import { isSlackRateLimitError, slackReadGateFor, slackRetryAfterMs, type SlackR
 import { checkSlackBlocks } from './block-kit-limits.ts';
 import type { SlackUiMessage } from './interaction-payload.ts';
 import { CARD_STATUS_BLOCK, CARD_STATUS_LINES, renderCardSet } from './render-display.ts';
+import { renderInteractiveSurface } from './render-interactive.ts';
 import { uiBlockId, type UiSurfaceRecord } from './surface.ts';
 
 type Block = Record<string, unknown>;
@@ -121,6 +122,67 @@ export async function readCardSetMessage(
   return 'not_in_thread';
 }
 
+interface MessageRedraw {
+  state: Pick<SlackStateStore, 'executeUiSurface'>;
+  surface: UiSurfaceRecord;
+  clicked?: SlackUiMessage;
+  read: () => Promise<SlackUiMessage | CardSetRedrawSkip>;
+  update: (messageTs: string, rendered: CardSetRedraw) => Promise<void>;
+}
+
+/**
+ * Next steps share a post with other components. Only the click or a fresh
+ * read supplies the surrounding blocks. A card set in the same post redraws
+ * from its own copy of the post, so each one is handed the post as edited:
+ * its old copy would put these buttons back as they were.
+ */
+export async function redrawPostSteps(input: MessageRedraw): Promise<boolean> {
+  const { surface } = input;
+  const skip = (reason: string) => {
+    console.warn('[chickpea] post steps redraw skipped', { reason });
+    return false;
+  };
+  try {
+    const message = input.clicked ?? await input.read();
+    if (typeof message === 'string') return skip(message);
+    if (surface.spec.kind !== 'actions' || message.ts !== surface.messageTs) return skip('wrong_message');
+    const ids = [1, 2].map((index) => uiBlockId('ui', surface.id, index));
+    const own = (block: Block) => typeof block.block_id === 'string' && ids.includes(block.block_id);
+    const at = message.blocks.findIndex(own);
+    if (at < 0) return skip('steps_not_in_message');
+    const drawn = renderInteractiveSurface(surface, surface.spec).blocks;
+    if (!checkSlackBlocks(drawn).ok) return skip('block_check');
+    const blocks = message.blocks.filter((block) => !own(block));
+    blocks.splice(at, 0, ...drawn);
+    if (blocks.length > MAX_MESSAGE_BLOCKS) return skip('block_limit');
+    await input.update(message.ts, { blocks });
+    await keepCardSetCopies(input.state, surface, { ts: message.ts, blocks });
+    return true;
+  } catch (error) {
+    console.warn('[chickpea] post steps redraw failed', { error: slackPlatformErrorCode(error) ?? 'unknown' });
+    return false;
+  }
+}
+
+/** Only a card set bound to the post keeps `message` as its copy. The message's own block ids name no surface to write to. */
+async function keepCardSetCopies(
+  state: MessageRedraw['state'],
+  edited: UiSurfaceRecord,
+  message: SlackUiMessage,
+): Promise<void> {
+  try {
+    const bound = await state.executeUiSurface?.({
+      kind: 'list_message_surfaces', workspaceId: edited.workspaceId, channelId: edited.channelId, messageTs: message.ts,
+    });
+    for (const { id, spec } of bound?.kind === 'surfaces' ? bound.surfaces : []) {
+      if (spec.kind !== 'cards') continue;
+      await state.executeUiSurface?.({ kind: 'bind_surface_message', id, messageTs: message.ts, message, channelId: edited.channelId });
+    }
+  } catch {
+    console.warn('[chickpea] card set answer copy not kept');
+  }
+}
+
 /**
  * Redraw a card set inside its answer message, from the clicked message,
  * else the set's stored copy, else one read. What was sent becomes the copy
@@ -129,14 +191,7 @@ export async function readCardSetMessage(
  * edits nothing logs one line saying why, with no message content, and
  * never throws, so it cannot undo the click or the outcome that asked for it.
  */
-export async function redrawCardSet(input: {
-  state: Pick<SlackStateStore, 'executeUiSurface'>;
-  surface: UiSurfaceRecord;
-  /** The message a direct click carried, as Slack holds it now. */
-  clicked?: SlackUiMessage;
-  read: () => Promise<SlackUiMessage | CardSetRedrawSkip>;
-  update: (messageTs: string, rendered: CardSetRedraw) => Promise<void>;
-}): Promise<boolean> {
+export async function redrawCardSet(input: MessageRedraw): Promise<boolean> {
   const { surface } = input;
   const keep = async (message: SlackUiMessage) => {
     try {

@@ -4619,7 +4619,9 @@
     "ActionsSurfaceSpec": {
       "object": {
         "actions": "#OfferActionsSpec",
-        "kind": "\"actions\""
+        "inMessage?": "true",
+        "kind": "\"actions\"",
+        "postStart?": "string"
       }
     },
     "ActivateChickpeaCutoverInput": {

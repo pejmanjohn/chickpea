@@ -595,6 +595,20 @@ back unchanged.
 Not yet verified live: how a card with no buttons and the status lines draw
 on mobile.
 
+A scheduled post's next-step buttons (`offer_actions`) ride in the post too,
+and a press, or a press on closed or expired buttons, edits it the same way:
+blocks only, with only the buttons' own blocks replaced
+(`chickpea.ui.v1.<surface>.1`, and `.2` for the link buttons that stay).
+The post comes from the click, else from one read by its timestamp within
+the shared read budget. Next steps keep no copy. When the post also carries
+a card set, the edit is stored as that set's copy, so a later card redraw
+does not put the pressed buttons back. A redraw that edits nothing logs
+`post steps redraw skipped` with a reason (a read reason above,
+`wrong_message`, `steps_not_in_message`, `block_check`, `block_limit`) or
+`post steps redraw failed` with Slack's error code, and never undoes the
+press. Buttons that posted under the post (it has files, has no room, or
+went as its text alone) are their own message and are redrawn whole.
+
 ### Message size is text plus a cost per header block
 
 Measured on Violet on September 26, 2026 with direct `chat.postMessage`

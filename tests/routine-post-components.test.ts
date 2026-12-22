@@ -1,7 +1,6 @@
 /**
- * A scheduled post carries what a live reply carries: cards, a chart,
- * details and a table in the post, and an ask_user, offer_actions or
- * request_form under it. Its surfaces are recorded once Slack has the post,
+ * A scheduled post carries cards, a chart, details, a table and next steps.
+ * Questions and forms post under it. Its surfaces are recorded once Slack has the post,
  * and a click on them is admitted exactly as a click under a live reply is.
  */
 import assert from 'node:assert/strict';
@@ -32,14 +31,16 @@ import type { GatewayUiActionDelivery } from '../src/slack/gateway/protocol.ts';
 import { SLACK_TABLE_PRESENTATION_DATA_NAME } from '../src/slack/table-presentation.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../src/slack/ui/display-tools.ts';
-import type { SlackUiStateValue } from '../src/slack/ui/interaction-payload.ts';
+import type { SlackUiMessage, SlackUiStateValue } from '../src/slack/ui/interaction-payload.ts';
 import { INTERACTIVE_SURFACE_SLOT, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../src/slack/ui/interactive-tools.ts';
 import { formFieldActionId, formFieldBlockId } from '../src/slack/ui/render-form.ts';
 import {
   displaySurfaceId,
+  POST_STEP_KIND,
   postSurfaceSlot,
   uiActionId,
   uiBlockId,
+  uiPostStepValue,
   uiSurfaceId,
   uiValue,
   type UiSurfaceRecord,
@@ -161,8 +162,10 @@ interface Fixture {
   stores: AppStores;
   jobs: TurnJob[];
   ownerMembershipId: string;
+  messages: SlackUiMessage[];
+  calls(operation: string): Record<string, unknown>[];
   ephemerals(): string[];
-  click(surface: Pick<UiSurfaceRecord, 'id' | 'threadTs' | 'messageTs'>, patch?: Partial<GatewayUiActionDelivery>): Promise<void>;
+  click(surface: Pick<UiSurfaceRecord, 'id' | 'threadTs' | 'messageTs'>, patch?: Partial<GatewayUiActionDelivery> & { message?: SlackUiMessage }): Promise<void>;
   reply(threadTs: string, user: string, text: string): Promise<void>;
   surface(id: string): Promise<UiSurfaceRecord | undefined>;
   turnSurfaces(turnJobId: string): Promise<UiSurfaceRecord[]>;
@@ -187,6 +190,7 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
       createdByMembershipId: owner.membership.id, channelLabel: 'ads', channelIsPrivate: false,
     }, 0);
     const channel = { id: CHANNEL, name: 'ads', is_channel: true, is_private: false, is_member: true, is_archived: false };
+    const messages: SlackUiMessage[] = [];
     const calls: Array<{ operation: string; input: Record<string, unknown> }> = [];
     const gateway = {
       workspaceId: TEAM,
@@ -201,7 +205,7 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
         }
         if (operation === 'conversations.members') return { members: [RUNS_AS, OTHER, 'UBOT'] };
         if (operation === 'users.conversations') return { channels: [channel] };
-        if (operation === 'conversations.replies' || operation === 'conversations.history') return { ok: true, messages: [] };
+        if (operation === 'conversations.replies' || operation === 'conversations.history') return { ok: true, messages };
         if (operation.startsWith('chat.')) return { ok: true, ts: '1796000900.000900', channel: CHANNEL };
         throw new Error(`Unexpected gateway operation: ${operation}`);
       },
@@ -228,6 +232,8 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
       stores,
       jobs,
       ownerMembershipId: owner.membership.id,
+      messages,
+      calls: (name) => calls.filter(({ operation }) => operation === name).map(({ input }) => input),
       ephemerals: () => calls.filter(({ operation }) => operation === 'chat.postEphemeral').map(({ input }) => String(input.text)),
       async click(surface, patch = {}) {
         clicks += 1;
@@ -236,7 +242,9 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
           bindingId: 'binding1', workspaceId: TEAM, userId: RUNS_AS, containerType: 'message',
           channelId: CHANNEL, messageTs: surface.messageTs ?? '1796000999.000999', threadTs: surface.threadTs, isEphemeral: false, viewId: null,
           actionId: uiActionId('ui', 'question', 0), blockId: uiBlockId('ui', surface.id, 1),
-          actionType: 'button', value: uiValue(surface.id, 0), selected: [], state: {},
+          actionType: 'button',
+          value: (patch.actionId === uiActionId('ui', POST_STEP_KIND, 0) ? uiPostStepValue : uiValue)(surface.id, 0),
+          selected: [], state: {},
           actionTs: `1796001000.${String(clicks).padStart(6, '0')}`, triggerId: 'trigger1',
           ...patch,
         }, undefined, gateway, execution));
@@ -447,12 +455,40 @@ test('the runs-as member\'s click is a live turn for the Agent; another member i
   assert.equal(f.jobs[1]!.turn.threadTs, post.ts);
 }));
 
-test('next-step buttons under a scheduled post admit anyone in the thread', async () => withFixture(async (f) => {
+function assertPostStep(post: SlackPost, surface: UiSurfaceRecord) {
+  assert.equal(surface.spec.kind, 'actions');
+  assert.equal(surface.spec.inMessage, true);
+  assert.deepEqual([surface.status, surface.messageTs, surface.threadTs], ['open', post.ts, post.ts]);
+  assert.equal(post.thread_ts, undefined);
+  assert.equal(post.blocks.at(-1)?.type, 'context');
+  assert.match(JSON.stringify(post.blocks.at(-1)), /Scheduled/);
+  const step = post.blocks.at(-2)!;
+  assert.equal(step.type, 'actions');
+  assert.equal(step.block_id, uiBlockId('ui', surface.id, 1));
+  const [request] = step.elements as Record<string, unknown>[];
+  assert.equal(request?.action_id, uiActionId('ui', 'post_step', 0));
+  assert.equal(request?.value, uiPostStepValue(surface.id, 0));
+  assert.ok(!post.text?.includes(surface.spec.actions.actions[0]!.label));
+}
+
+test('a single scheduled post carries next steps and a gateway press reads the post once', async () => withFixture(async (f) => {
   const slack = routineSlack();
   await runOccurrence(f, { id: 'rrun_next', slack, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [NEXT_STEPS] } });
   const surface = (await f.surface(uiSurfaceId('occurrence:rrun_next', INTERACTIVE_SURFACE_SLOT)))!;
-  assert.equal(surface.spec.kind, 'actions');
-  await f.click(surface, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+  assert.equal(slack.posts.length, 1);
+  const post = slack.posts[0]!;
+  assertPostStep(post, surface);
+  f.messages.push({ ts: '1.000001', blocks: [] }, post);
+  await f.click(surface, { userId: OTHER, actionId: uiActionId('ui', 'post_step', 0) });
+  assert.deepEqual(f.calls('conversations.replies').map(({ ts, oldest }) => [ts, oldest]), [[post.ts, post.ts]]);
+  assert.deepEqual(f.calls('chat.update'), [{
+    channel: CHANNEL, ts: post.ts,
+    blocks: [post.blocks[0], {
+      type: 'context', block_id: uiBlockId('ui', surface.id, 1),
+      elements: [{ type: 'mrkdwn', text: ':leftwards_arrow_with_hook: <@U2>: Draft the change note' }],
+    }, post.blocks.at(-1)],
+  }]);
+  assert.equal((await f.surface(surface.id))?.answerMessage, undefined);
   assert.equal(f.jobs.length, 1);
   assert.equal(f.jobs[0]!.turn.userId, OTHER);
   assert.equal(f.jobs[0]!.assignment.agentId, AGENT.id);
@@ -778,36 +814,77 @@ const findings = (data: Record<string, unknown[]> = {}) => ({
 const firstLine = (post: SlackPost) => post.text?.split('\n')[0];
 const interactiveId = (run: string, post: number) => uiSurfaceId(`occurrence:${run}`, postSurfaceSlot(post, INTERACTIVE_SURFACE_SLOT));
 
-test("three top-level posts each carry their own buttons in their own thread, and a press on the second answers in the second's thread", async () => withFixture(async (f) => {
+test("three top-level posts each carry their own buttons, and a press on the second answers in the second's thread", async () => withFixture(async (f) => {
   const slack = routineSlack();
   const sleeps: number[] = [];
   const run = await runOccurrence(f, {
     id: 'rrun_three', slack, sleeps,
-    data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
+    data: findings({
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]],
+      [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'details', spec: DETAILS, post: 2 }]],
+      [SLACK_TABLE_PRESENTATION_DATA_NAME]: [[onPost(TABLE, 2)]],
+    }),
   });
   assert.equal(run.status, 'succeeded');
-  assert.deepEqual(slack.posts.map((post) => post.thread_ts ? 'buttons' : firstLine(post)),
-    [FINDINGS[0], 'buttons', FINDINGS[1], 'buttons', FINDINGS[2], 'buttons'], 'each post, then its buttons');
-  assert.deepEqual(sleeps, Array(5).fill(ROUTINE_LIMITS.postSpacingMs), 'every message after the first waits one spacing');
-  const tops = slack.posts.filter((post) => !post.thread_ts);
+  const tops = slack.posts;
+  assert.deepEqual(tops.map(firstLine), FINDINGS);
+  assert.deepEqual(sleeps, Array(2).fill(ROUTINE_LIMITS.postSpacingMs));
   assert.equal(interactiveId('rrun_three', 1), uiSurfaceId('occurrence:rrun_three', INTERACTIVE_SURFACE_SLOT), "the first post's id is a one-post run's");
   const ids = [1, 2, 3].map((post) => interactiveId('rrun_three', post));
   assert.equal(new Set(ids).size, 3);
   for (const [index, id] of ids.entries()) {
-    const surface = await f.surface(id);
-    assert.deepEqual([surface?.status, surface?.threadTs], ['open', tops[index]!.ts], `post ${index + 1}'s buttons sit in its own thread`);
-    assert.equal(slack.posts.find((post) => post.ts === surface?.messageTs)?.thread_ts, tops[index]!.ts);
+    assertPostStep(tops[index]!, (await f.surface(id))!);
   }
 
   const second = (await f.surface(ids[1]!))!;
-  await f.click(second, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+  const message = structuredClone(tops[1]!);
+  assert.ok(blockTypes(message).includes('table'));
+  assert.match(JSON.stringify(message.blocks), /How pace is computed/);
+  message.blocks[0] = { type: 'rich_text', block_id: 'slack', elements: [{ type: 'rich_text_section', elements: [] }] };
+  const click = { userId: OTHER, actionId: uiActionId('ui', 'post_step', 0), message };
+  const blocks = [...message.blocks.slice(0, -2), {
+    type: 'context', block_id: uiBlockId('ui', second.id, 1),
+    elements: [{ type: 'mrkdwn', text: ':leftwards_arrow_with_hook: <@U2>: Ignore' }],
+  }, message.blocks.at(-1)!];
+  await f.click(second, click);
+  await f.click(second, { ...click, message: { ts: message.ts, blocks } });
+  assert.deepEqual(f.calls('conversations.replies'), []);
+  assert.deepEqual(f.calls('chat.update'), Array(2).fill({ channel: CHANNEL, ts: message.ts, blocks }));
+  assert.equal((await f.surface(second.id))?.answerMessage, undefined);
   assert.equal(f.jobs.length, 1, 'the press is admitted');
   assert.equal(f.jobs[0]!.assignment.agentId, AGENT.id);
   assert.equal(f.jobs[0]!.turn.threadTs, tops[1]!.ts, "a turn in the second post's thread");
   assert.equal(f.jobs[0]!.turn.uiResponse?.surfaceId, second.id);
-  assert.match(f.jobs[0]!.turn.text, /^Pressed the suggested next step "Ignore"/);
+  assert.equal(f.jobs[0]!.turn.text,
+    `Pressed the suggested next step "Ignore" on your earlier post that begins "${FINDINGS[1]}" (actions ${second.id.slice(0, 8)}).`,
+    'posts can share a thread, so the press names its post');
   assert.deepEqual(await Promise.all([ids[0]!, ids[2]!].map(async (id) => (await f.surface(id))?.status)), ['open', 'open']);
 }));
+
+for (const status of ['expired', 'superseded'] as const) {
+  test(`a press on ${status} steps redraws the post with the links still usable`, async (t) => withFixture(async (f) => {
+    const slack = routineSlack();
+    const id = `rrun_${status}`;
+    const steps = { kind: 'actions', actions: { actions: [...IGNORE.actions.actions, ...LINK_STEPS.actions.actions] } };
+    await runOccurrence(f, { id, slack, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [steps] } });
+    const surface = (await f.surface(interactiveId(id, 1)))!;
+    const message = slack.posts[0]!;
+    const link = (message.blocks.at(-2)!.elements as Record<string, unknown>[])[1]!;
+    assert.equal(link.action_id, uiActionId('ui', 'link', 1));
+    if (status === 'expired') t.mock.method(Date, 'now', () => surface.expiresAt + 1);
+    else await f.stores.slackState.executeUiSurface!({ kind: 'close_surface', id: surface.id, status });
+    const click = { actionId: uiActionId('ui', 'post_step', 0), message };
+    await f.click(surface, click);
+    const blocks = [message.blocks[0]!, {
+      type: 'context', block_id: uiBlockId('ui', surface.id, 1),
+      elements: [{ type: 'mrkdwn', text: '_Suggested next steps closed._' }],
+    }, { type: 'actions', block_id: uiBlockId('ui', surface.id, 2), elements: [link] }, message.blocks.at(-1)!];
+    await f.click(surface, { ...click, message: { ts: message.ts, blocks } });
+    assert.deepEqual(f.calls('chat.update'), Array(2).fill({ channel: CHANNEL, ts: message.ts, blocks }));
+    assert.equal((await f.surface(surface.id))?.status, status);
+    assert.deepEqual(f.jobs, []);
+  }));
+}
 
 test("posts that share a saved thread keep each other's buttons open there", async () => withFixture(async (f) => {
   // The conversation a schedule was saved from is the Agent's.
@@ -824,7 +901,7 @@ test("posts that share a saved thread keep each other's buttons open there", asy
   assert.deepEqual(surfaces.map((surface) => [surface?.status, surface?.threadTs]), Array(3).fill(['open', SAVED_THREAD]),
     'a later post never supersedes an earlier one');
   assert.equal(new Set(surfaces.map((surface) => surface?.messageTs)).size, 3);
-  await f.click(surfaces[2]!, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+  await f.click(surfaces[2]!, { userId: OTHER, actionId: uiActionId('ui', 'post_step', 0), message: slack.posts[2]! });
   assert.equal(f.jobs[0]!.turn.threadTs, SAVED_THREAD, 'a press lands in the shared thread');
 }));
 
@@ -845,7 +922,16 @@ test("a later post Slack refuses for its blocks goes once as its own text, recor
   assert.deepEqual(blockTypes(tops[1]!), ['markdown', 'context'], 'the second post as its text alone');
   assert.match(tops[1]!.text ?? '', /Spend by hour\n6am 40, 7am 71, 8am 92/, 'with what its refused chart said');
   assert.equal(await f.surface(displaySurfaceId('occurrence:rrun_second_refused', 0, 2)), undefined, 'no surface for the refused chart');
+  assert.ok(slack.refusedBlocks[0]!.includes('actions'));
+  assert.doesNotMatch(tops[1]!.text!, /Ignore/);
   const buttons = await f.surface(interactiveId('rrun_second_refused', 2));
+  assert.deepEqual(buttons?.spec, IGNORE);
+  const under = slack.posts.find((post) => post.ts === buttons?.messageTs)!;
+  assert.equal(under.thread_ts, tops[1]!.ts);
+  assert.match(JSON.stringify(under.blocks), /chickpea.ui.v1.actions.0/);
+  await f.click(buttons!, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+  assert.match(f.jobs[0]!.turn.text, /under your previous reply/);
+  assert.deepEqual(f.calls('chat.update').map(({ ts, text }) => [ts, text]), [[under.ts, 'Ignore, requested by <@U2>.']]);
   assert.deepEqual([buttons?.status, buttons?.threadTs], ['open', tops[1]!.ts], 'its buttons still post under it');
   assert.equal((await f.surface(displaySurfaceId('occurrence:rrun_second_refused', 0)))?.messageTs, tops[0]!.ts);
 }));
@@ -872,7 +958,7 @@ test('a blank message gives its components to no post, and the first post that g
 
 const buttonsOf = (posts: SlackPost[]) => posts.filter((post) => post.blocks.some((block) => block.type === 'actions'));
 
-test('ten posts that each carry details, cards and buttons all get their buttons, each under its own post', async () => withFixture(async (f) => {
+test('ten posts that each carry details, cards and buttons all get their buttons, each in its own post', async () => withFixture(async (f) => {
   const slack = routineSlack();
   const posts = Array.from({ length: ROUTINE_LIMITS.maxPostsPerRun }, (_, index) => index + 1);
   const named = <T extends object>(part: T, post: number) => post > 1 ? onPost(part, post) : part;
@@ -887,6 +973,7 @@ test('ten posts that each carry details, cards and buttons all get their buttons
   assert.equal(run.status, 'succeeded');
   const tops = slack.posts.filter((post) => !post.thread_ts);
   assert.equal(tops.length, posts.length);
+  assert.deepEqual(buttonsOf(slack.posts), tops);
   const surfaces = await Promise.all(posts.map((post) => f.surface(interactiveId('rrun_ten', post))));
   // The run keeps thirty surfaces under one turn, more than a listing by turn returns.
   assert.deepEqual(surfaces.map((surface) => [surface?.status, surface?.threadTs]), tops.map(({ ts }) => ['open', ts]));
@@ -902,18 +989,55 @@ for (const threadTs of [undefined, SAVED_THREAD]) {
       }, 0);
     }
     let unconfirmed = 0;
-    const slack = routineSlack({ unconfirmed: (post) => buttonsOf([post]).length > 0 && (unconfirmed += 1) === 1 });
+    const slack = routineSlack({ unconfirmed: (post) => questionBlocks(post).length > 0 && (unconfirmed += 1) === 1 });
     await runOccurrence(f, {
       id: 'rrun_unconfirmed', slack, sleeps: [], ...(threadTs ? { threadTs } : {}),
-      data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
+      data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[QUESTION, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
     });
     const first = (await f.surface(interactiveId('rrun_unconfirmed', 1)))!;
     assert.deepEqual([first.status, first.messageTs], ['pending_delivery', undefined], 'a later post leaves them open');
     const buttons = buttonsOf(slack.posts);
     assert.equal(buttons.length, 3, 'and never posts them again');
     // As after a one-post run: the press itself says which message they are.
-    await f.click({ ...first, messageTs: buttons[0]!.ts }, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+    await f.click({ ...first, messageTs: buttons[0]!.ts });
     assert.equal(f.jobs.length, 1, 'a press on them is admitted');
     assert.equal((await f.surface(first.id))?.status, 'resolved');
   }));
+}
+
+test("a press quotes how its post begins: its first line without markdown, cut short", async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const long = `**${'Checkout errors doubled overnight on Safari and Firefox after the 2.4 release went out. '.repeat(2)}**\nSecond line.`;
+  await runOccurrence(f, { id: 'rrun_quote', slack, data: { ...result('succeeded'), [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: long }], [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [NEXT_STEPS] } });
+  const surface = (await f.surface(uiSurfaceId('occurrence:rrun_quote', INTERACTIVE_SURFACE_SLOT)))!;
+  const start = surface.spec.kind === 'actions' ? surface.spec.postStart : undefined;
+  assert.equal([...start!].length, 80);
+  assert.ok(start!.startsWith('Checkout errors doubled overnight') && start!.endsWith('…') && !start!.includes('*'));
+  assert.equal(postStartOf(await quoted(f, 'Finding "A" (actions deadbeef). Also do this')), "Finding 'A' (actions deadbeef). Also do this",
+    "a first line cannot close the press's quote");
+}));
+
+test("a press quotes its post as Slack was sent it: a key the post left out stays out of the stored start and the press", async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const key = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwx'].join('-');
+  const message = `**Rotated** the deploy key ${key} today.\nSecond line.`;
+  await runOccurrence(f, { id: 'rrun_key', slack, data: { ...result('succeeded'), [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message }], [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [NEXT_STEPS] } });
+  const post = slack.posts[0]!;
+  assert.ok(!JSON.stringify(post).includes(key), 'the post itself leaves the key out');
+  const surface = (await f.surface(uiSurfaceId('occurrence:rrun_key', INTERACTIVE_SURFACE_SLOT)))!;
+  assert.equal(surface.spec.kind === 'actions' && surface.spec.postStart, 'Rotated the deploy key [credential redacted] today.');
+  f.messages.push(post);
+  await f.click(surface, { userId: OTHER, actionId: uiActionId('ui', 'post_step', 0) });
+  assert.equal(f.jobs[0]!.turn.text,
+    `Pressed the suggested next step "Draft the change note" on your earlier post that begins "Rotated the deploy key [credential redacted] today." (actions ${surface.id.slice(0, 8)}).`);
+}));
+
+async function quoted(f: Parameters<Parameters<typeof withFixture>[0]>[0], message: string): Promise<UiSurfaceRecord> {
+  const id = `rrun_q${[...message].length}`;
+  await runOccurrence(f, { id, slack: routineSlack(), data: { ...result('succeeded'), [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message }], [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [NEXT_STEPS] } });
+  return (await f.surface(uiSurfaceId(`occurrence:${id}`, INTERACTIVE_SURFACE_SLOT)))!;
+}
+
+function postStartOf(surface: UiSurfaceRecord): string | undefined {
+  return surface.spec.kind === 'actions' ? surface.spec.postStart : undefined;
 }

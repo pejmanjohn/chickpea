@@ -231,8 +231,10 @@ export class UiSurfaceStoreLogic {
   /**
    * Record where the surface was posted; the first binding wins. A card set
    * given its answer message keeps it as its copy, replacing any earlier one.
-   * Only the blocks around the set are ever drawn from a copy, and those are
-   * the same in every copy, so an older copy stored late redraws the same.
+   * Only the blocks around the set are ever drawn from a copy. Those change
+   * only when a scheduled post's next steps are redrawn, which stores the
+   * post again (redrawPostSteps); otherwise an older copy stored late
+   * redraws the same.
    */
   bindMessage(id: string, messageTs: string, message?: SlackUiMessage, channelId = ''): UiSurfaceRecord | undefined {
     if (!/^\d{1,16}\.\d{1,16}$/.test(messageTs)) throw new Error('Slack message timestamp is invalid.');
@@ -419,6 +421,7 @@ export class UiSurfaceStoreLogic {
     const closed: UiSurfaceRecord[] = [];
     for (const record of this.listOpen(scope, 20)) {
       if (record.turnJobId === options.exceptTurnJobId || !options.kinds.includes(record.spec.kind)) continue;
+      if (record.spec.kind === 'actions' && record.spec.inMessage) continue;
       const next = this.close(record.id, 'superseded', scope.channelId);
       if (next?.status === 'superseded') closed.push(next);
     }
