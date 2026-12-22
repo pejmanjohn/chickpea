@@ -323,7 +323,7 @@ for (const mode of ['google', 'anthropic', 'credit', 'subscription']) {
       const reads = () => getModelConnection.mock.calls.filter(call => call.arguments[0] === 'anthropic').length;
       const before = await picker.availability();
       assert.ok(before.catalog.chat.some(choice => choice.id.startsWith('google/')));
-      assert.equal(claudeModels(before).length, mode === 'google' ? 0 : enrolled ? 5 : 7);
+      assert.equal(claudeModels(before).length, mode === 'google' ? 0 : 7);
       assert.equal(before.providers.find(p => p.id === 'anthropic')?.access,
         mode === 'credit' ? 'platform' : mode === 'anthropic' ? 'api_key' : undefined);
       assert.equal(reads(), 1);

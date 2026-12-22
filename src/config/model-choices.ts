@@ -1,9 +1,9 @@
 import { engineBound } from './installation-admission.ts';
 import { routeFor, workerSelection, type ModelConnection, type Vendor } from './model-routing.ts';
-import { specs } from '../sandbox/native/engine-spec.ts';
+import { allowedForNewSubscription, specs } from '../sandbox/native/engine-spec.ts';
 import { imageModelProfileReady, pictureSelection } from '../images/provider.ts';
 import { findImageModel, listImageModels, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
-import { activeModelCatalogSnapshot, loadModelCatalog } from '../model-catalog/index.ts';
+import { activeModelCatalogSnapshot, loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import { getBuiltinModel } from '../model-catalog/pi-builtin-models.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
@@ -21,7 +21,7 @@ import { installationFunding, platformFundsProvider } from './platform-funding.t
 import { isProviderKeyId } from './provider-key-ids.ts';
 import { describeProviderKeySources } from './provider-keys.ts';
 import { getProviderFavorites, getWorkersAiEnabled } from './provider-models.ts';
-import type { RuntimeModelProvider } from './providers.ts';
+import { builtinModelSuggestions, type RuntimeModelProvider } from './providers.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import type { ConfigStore } from './store.ts';
@@ -46,9 +46,12 @@ export async function subscriptionModels(vendor: Vendor, env: PlatformEnv | unde
   }
   if (!subscriptionOffered(vendor, env)) return;
   const spec = specs[vendor === 'openai' ? 'codex' : 'claude-code'];
-  const suggestions = activeCatalogModels(spec.lane, env)
-    .map(({ canonical }) => canonical)
-    .filter(model => model !== 'openai/gpt-5.5' && spec.pattern.test(model));
+  // Some key suggestions are built into the runtime and have no catalog entry.
+  const suggestions = uniqueStrings([
+    ...activeCatalogModels(spec.lane, env).map(({ canonical }) => canonical),
+    ...builtinModelSuggestions(vendor),
+  ]).filter(model => allowedForNewSubscription(model) && spec.pattern.test(model) &&
+    resolveActiveCatalogRoute(model, spec.lane, env));
   return { source: 'workspace_subscription', configured: view.usable, suggestions };
 }
 

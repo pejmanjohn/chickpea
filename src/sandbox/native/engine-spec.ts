@@ -32,6 +32,11 @@ export interface EngineSpec {
 export const subscriptionProviders = ['anthropic', 'openai'] as const;
 export const expiringSubscription = 'openai';
 export const pictureProvider = 'openai';
+// GPT-5.5 remains decodable for already frozen standalone turns only.
+export function allowedForNewSubscription(model: string) {
+  return model !== 'openai/gpt-5.5';
+}
+
 export const specs = {
   'claude-code': {
     pattern: /^anthropic\/claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/, lane: 'anthropic_api_key',

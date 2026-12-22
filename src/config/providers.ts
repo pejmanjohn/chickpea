@@ -89,6 +89,10 @@ const CF_BINDING_PROVIDER: ProviderCatalogEntry = {
   suggestions: ['cloudflare/@cf/zai-org/glm-4.7-flash'],
 };
 
+export function builtinModelSuggestions(id: string): readonly string[] {
+  return BUILTIN_ENV_PROVIDERS.find(provider => provider.id === id)?.suggestions ?? [];
+}
+
 export function knownProviderIds(env: NodeJS.ProcessEnv = process.env): Set<string> {
   return new Set(
     listRuntimeModelProviders({ env })
