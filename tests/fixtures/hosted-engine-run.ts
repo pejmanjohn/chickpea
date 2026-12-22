@@ -43,12 +43,21 @@ const operation = { type: 'agent', operationKind: 'prompt', operationId: 'op' } 
 
 export function linkedRunner(t: TestContext, f: {
   fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
-}) {
+}, limits?: string) {
   const { instanceId, submissionId, turnJobId } = f.request;
   const installationId = requireInstallationScope(f.env)!.installationId;
   const target = engineSandboxId(turnJobId, installationId);
   const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
-  const runtime = setup(t);
+  // In the limits case the scripted model repeats the capability sentence it received.
+  const runtime = setup(t, limits ? async () => ({
+    async execute(turn, permit) {
+      await permit();
+      assert.ok(turn.instructions.includes(limits));
+      return limits.split(' Say so')[0]!;
+    },
+    async stop() { return true; },
+    async erase() {},
+  }) : undefined);
   const { container } = runtime;
   const tasks: Promise<unknown>[] = [];
   const waitUntil = (task: Promise<unknown>) => { tasks.push(task); };
@@ -148,7 +157,7 @@ export function linkedRunner(t: TestContext, f: {
       await assert.rejects(withModelRequestPurpose('compaction', async () => modelAccessRequest('claude-code', model, {})));
       assert.throws(() => modelAccessRequest('claude-code', { ...model, id: 'foreign' }, {}));
       const messages: Message[] = [
-        { role: 'system', content: 'Answer.', timestamp: 0, toolsAdded: [
+        { role: 'system', content: limits ?? 'Answer.', timestamp: 0, toolsAdded: [
           { name: 'read_slack_channel', description: 'Read', parameters: inputSchema },
         ] },
         { role: 'user', timestamp: 0, content: user },
@@ -163,7 +172,10 @@ export function linkedRunner(t: TestContext, f: {
         return reply!;
       };
       const first = await request();
-      if (first.stopReason !== 'toolUse') return first.stopReason;
+      if (first.stopReason !== 'toolUse') {
+        result = first.content.map(part => part.type === 'text' ? part.text : '').join('') || first.stopReason;
+        return;
+      }
       await runFeeInterceptor({ type: 'tool', toolName: 'read_slack_channel' } as never, context, tool);
       messages.push(first, { role: 'toolResult', toolName: 'read_slack_channel', toolCallId: 'toolu_1', isError: false,
         timestamp: 0, content: [{ type: 'text', text: 'shipped' }] });

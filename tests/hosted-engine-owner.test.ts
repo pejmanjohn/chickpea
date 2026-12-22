@@ -9,6 +9,9 @@ import { verifySource } from '../src/config/engine-transport-keys.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests, type PlatformFundingPort } from '../src/config/platform-funding.ts';
 import { installationOwnershipOf } from '../src/config/installation-scope.ts';
 import { routeAssignment } from '../src/config/model-routing.ts';
+import { admitSlackTurn } from '../src/channels/slack-admission.ts';
+import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
+import { createGatewaySlackWebClient } from '../src/slack/gateway/web-client.ts';
 import { runTurn, freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import { stageTurnInputForDispatch } from '../src/slack/stage-turn.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../src/slack/bounded-agent-observation.ts';
@@ -60,7 +63,7 @@ function ports(t: TestContext) {
 type SlackCase = 'app_mention' | 'dm_message' | 'implicit_thread_reply';
 async function staged(t: TestContext, installationId = 'fixture_a', linked = true, source?: SlackCase) {
   const job = turnJob('same_job');
-  const { turn, assignment } = job;
+  let { turn, assignment } = job;
   const { stores, env, binding } = await hostedClaude(t, { ...transportEnv(installationId), ENGINE: unusedEngineBinding }, turn.workspaceId);
   const { config, turnJobs, identity } = stores;
   const owner = identity.resolveSlackIdentity(turn.workspaceId, 'U12345678')!;
@@ -75,21 +78,49 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
   Object.assign(assignment, { model, agent });
   turn.text = 'Order?';
   if (source) {
-    config.ensureWorkspaceInstallation({ workspaceId: turn.workspaceId, transportMode: 'direct', botUserId: 'UBOT' });
+    const installation = config.ensureWorkspaceInstallation({ workspaceId: turn.workspaceId, transportMode: 'gateway',
+      gatewayBindingId: 'fixture', appId: 'A1', defaultAgentId: agent.id, botUserId: 'UBOT' });
     config.putAgentChannelGrant({ agentId: assignment.agentId, workspaceId: turn.workspaceId, channelId: turn.channelId,
       status: 'active', createdByMembershipId: owner.membership.id, channelLabel: 'orders' });
     turn.source = source;
-    turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
     if (source === 'implicit_thread_reply') turn.threadTs = '1799999999.000001';
     if (source === 'dm_message') {
       turn.channelId = assignment.channelId = 'D12345678';
       turn.channelType = 'im';
       turn.contextMode = 'dm_history';
     }
-    Object.assign(assignment, await routeAssignment(assignment, app.config, env, turn));
+    if (source === 'implicit_thread_reply') {
+      config.putAgentThreadRoute({ workspaceId: turn.workspaceId, channelId: turn.channelId, threadTs: turn.threadTs,
+        agentId: agent.id, agentGeneration: agent.configurationGeneration ?? agent.revision });
+    }
+    const gateway = {
+      workspaceId: turn.workspaceId,
+      async call(operation: string) {
+        if (operation === 'users.info') return { user: { id: turn.userId, name: 'Member', team_id: turn.workspaceId,
+          deleted: false, is_bot: false, is_app_user: false, is_restricted: false, is_ultra_restricted: false, is_stranger: false } };
+        if (operation === 'conversations.info') return { channel: { id: turn.channelId, name: 'orders', is_member: true, is_private: false, is_archived: false,
+          is_im: turn.channelType === 'im', user: turn.userId } };
+        if (operation === 'conversations.members') return { members: ['UBOT', turn.userId] };
+        if (operation === 'users.conversations') return { channels: [{ id: 'C_TEST' }] };
+        if (operation === 'chat.postMessage') return { ts: '1800000000.000999', channel: turn.channelId };
+        throw new Error('Unexpected Slack operation');
+      },
+    } as unknown as import('../src/slack/gateway/client.ts').GatewayDeploymentClient;
+    const admitted = await admitSlackTurn({ turn, eventId: turn.eventId, files: undefined, installation, stores: app,
+      credentials: { connectionRevision: null } as never, botUserId: 'UBOT', siblingBotUserIds: [], appBots: [],
+      threadRoute: (channel, ts) => app.config.getAgentThreadRoute(turn.workspaceId, channel, ts), platformEnv: env,
+      ui: undefined, ask: undefined, admitCoAddressedTurns: async () => {},
+      execution: { botUserId: 'UBOT', stores: app, transport: createGatewaySlackTransport(gateway),
+        client: createGatewaySlackWebClient(gateway), enqueueTurn: async queued => {
+          Object.assign(job, queued);
+          ({ turn, assignment } = job);
+          return { ok: true, value: null };
+        } },
+    });
+    assert.equal(admitted.kind, 'admitted');
     assert.equal(assignment.modelRoute?.payer, 'workspace-subscription');
   } else assignment.modelRoute = route;
-  turnJobs.enqueue(job);
+  if (!source || turnJobs.runnerView(job.id).status === 'missing') turnJobs.enqueue(job);
   assert.ok(turnJobs.assignRunner(job.id));
   turnJobs.confirmRunner(job.id);
   const persist = async (candidate: ReturnType<typeof compileRuntimePlanV2>) =>
@@ -601,8 +632,8 @@ test('a hosted subscription follow-up is never folded into a key or subscription
   }
 }));
 
-async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>>, tool = async () => {}, prior = '') {
-  const r = linkedRunner(t, f);
+async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>>, tool = async () => {}, prior = '', limits?: string) {
+  const r = linkedRunner(t, f, limits);
   const { turn, assignment } = f.job;
   const posts: string[] = [];
   const ok = async () => ({ ok: true, channel: turn.channelId, ts: '1800000000.000005', messages: [] });
@@ -611,7 +642,9 @@ async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>>,
     return ok();
   };
   const client = { apiCall: ok, assistant: { threads: { setStatus: ok } }, reactions: { add: ok, remove: ok },
-    conversations: { replies: ok, history: ok, info: ok }, users: { info: ok },
+    conversations: { replies: ok, history: ok, info: async () => ({ ok: true, channel: { id: turn.channelId, is_member: true } }),
+      members: async () => ({ ok: true, members: [turn.userId, 'UBOT'] }) },
+    users: { info: async () => ({ ok: true, user: { id: turn.userId, team_id: turn.workspaceId } }) },
     chat: { postMessage: post, startStream: post, appendStream: post, stopStream: post, update: post, delete: ok } };
   const env = { ...f.env, [CHICKPEA_SLACK_AGENT_BINDING]: {
     idFromName: (id: string) => id, get: () => ({ chickpeaWake: async () => 'history' }),
@@ -654,6 +687,26 @@ for (const source of ['app_mention', 'dm_message', 'implicit_thread_reply'] as c
     assert.deepEqual(r.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
     assert.deepEqual(r.sends, [true, true]);
     assert.deepEqual([state.enrollment, state.funding, r.seats.rows], [1, 1, 0]);
+  }));
+}
+
+for (const origin of ['ask', 'setup', 'handoff', 'oauth', 'web'] as const) {
+  test('a held subscription cannot answer a ' + origin + ' continuation', t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'dm_message');
+    const { mintWebConversationId } = await import('../src/slack/web-conversation-id.ts');
+    const { turn } = f.job;
+    if (origin === 'ask') Object.assign(turn, { agentAsk: {} });
+    if (origin === 'setup') Object.assign(turn, { setupWake: { notice: 'Setup completed.' } });
+    if (origin === 'handoff') Object.assign(turn, { frontDesk: { via: 'handoff' } });
+    if (origin === 'oauth') turn.eventId = 'oauthresume:fixture';
+    if (origin === 'web') turn.channelId = f.job.assignment.channelId = mintWebConversationId();
+    const { r, posts } = await slackReply(t, f);
+    assert.equal(r.phases.length, 0);
+    assert.equal(r.commands.length, 0);
+    const { AGENT_FAILURE_TEXT, WEB_CHAT_AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    const text = origin === 'web' ? WEB_CHAT_AGENT_FAILURE_TEXT : AGENT_FAILURE_TEXT;
+    assert.ok(posts.includes(origin === 'setup' ? 'Setup completed.\n\n' + text : text));
   }));
 }
 
@@ -704,6 +757,16 @@ for (const loss of ['customer', 'enrolled', 'member', 'agent', 'disconnect', 'ke
     assert.ok(posts.includes(loss === 'Stop' ? 'Stopped by <@U12345678>.' : AGENT_FAILURE_TEXT));
   }));
 }
+
+test('a scripted model can disclose the limits from its first launch in a Slack reply', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'dm_message');
+    const { HOSTED_CLAUDE_LIMITS } = await import('../src/agents/slack-thread.ts');
+    const { r, posts } = await slackReply(t, f, undefined, '', HOSTED_CLAUDE_LIMITS);
+    assert.equal(r.sends.length, 1);
+    assert.ok(posts.includes('Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn.'));
+  }));
 
 test('hosted Slack lists text handles and explicitly refuses pictures and native PDF without a second model', t =>
   withCloudflareUserAgent(async () => {

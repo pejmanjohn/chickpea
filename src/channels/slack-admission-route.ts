@@ -538,7 +538,7 @@ export async function resolveAdmissionAssignment(input: {
       );
       const current = await withAdmittedModelCredential(snapshot, platformEnv, stores,
         snapshot.model === admittedCredential.model ? admittedCredential : { model: snapshot.model, credential: attribution(snapshot.model) });
-      const frozenAssignment = await routeAssignment(current, reader, platformEnv);
+      const frozenAssignment = await routeAssignment(current, reader, platformEnv, turn);
       assignment = {
         ...frozenAssignment,
         ...(routedAssignment.runtimeContract

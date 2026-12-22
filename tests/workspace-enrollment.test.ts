@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
-  workspaceSubscriptionEnrollmentConfigured as configured, configureWorkspaceSubscriptionEnrollment as configure, engineEnrolled,
+  configureInstallationAdmission, workspaceSubscriptionEnrollmentConfigured as configured, configureWorkspaceSubscriptionEnrollment as configure, engineEnrolled,
   engineEnrollment, enginesConfigured, resetInstallationAdmissionForTests, workspaceSubscriptionEnabled as enabled,
 } from '../src/config/installation-admission.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
@@ -293,7 +293,7 @@ async function setupRequired(action: () => Promise<unknown>) {
     error.status === 'provider_setup_required' && error.providerId === 'anthropic');
 }
 
-for (const surface of ['Slack', 'web']) test(surface + ' cannot freeze a warm hosted subscription plan', async t => {
+for (const surface of ['Slack', 'web']) test(surface + ' cannot upgrade an assignment missing its admitted hosted route', async t => {
   const { turnJob } = await import('./fixtures/state-db/maintenance.ts');
   const { mintWebConversationId } = await import('../src/slack/web-conversation-id.ts');
   const { freezeRuntimePlanForTurn } = await import('../src/slack/run-turn.ts');
@@ -314,13 +314,18 @@ for (const surface of ['Slack', 'web']) test(surface + ' cannot freeze a warm ho
   assert.equal(routed.modelUnavailable, true);
   assert.equal(routed.modelRoute, undefined);
   assert.equal(getModelConnection.mock.callCount(), 2);
+  if (surface === 'web') {
+    const web = await withCloudflareUserAgent(() => routeAssignment(assignment, getConfigStore(env), env, turn));
+    assert.equal(web.modelUnavailable, true);
+    assert.equal(web.modelRoute, undefined);
+  }
 });
 
 test('live schedule authority refuses a warm hosted subscription before building an engine plan', async t => {
   const { scheduleKit } = await import('./helpers/funded-schedule.ts');
   const { WORKSPACE, AGENT } = await import('./helpers/agent-recipe-setup.ts');
   const { resolveRoutineAgentAuthority } = await import('../src/routines/agent-authority.ts');
-  const { config, add, join, dependencies, db } = await scheduleKit();
+  const { config, add, join, dependencies, db, manual, routines } = await scheduleKit();
   t.after(() => db.close());
   await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', runtimeContract: 'chickpea-v1' });
   const routine = await add();
@@ -328,10 +333,24 @@ test('live schedule authority refuses a warm hosted subscription before building
   await config.updateAgent(AGENT, { model }, (await config.getAgent(AGENT)).revision);
   const { env, getModelConnection } = await warmSelection(t, WORKSPACE);
   const { settings } = await readiness(t, env);
-  await setupRequired(() => resolveRoutineAgentAuthority(routine, env, {
+  const authority = () => resolveRoutineAgentAuthority(routine, env, {
     config: Object.assign(Object.create(config), { getModelConnection }), identity: dependencies.identity, settings,
+  });
+  await setupRequired(authority);
+  const { executeRoutineOccurrence } = await import('../src/routines/execution.ts');
+  configureInstallationAdmission(async () => 'admitted');
+  const run = await manual();
+  const now = run.queuedAt;
+  const admission = await routines.startAdmissionAttempt({ occurrenceId: run.id, owner: 'heartbeat',
+    invokeStartedAt: now, leaseUntil: now + 30_000 });
+  await withCloudflareUserAgent(() => executeRoutineOccurrence({ env, store: routines,
+    occurrenceId: run.id, attempt: admission.attempt }, {
+    now: () => now, settingsStore: settings, usageRecordingEnabled: false,
+    resolveAccess: async () => { await authority(); return assert.fail('schedule authorized'); },
   }));
-  assert.equal(getModelConnection.mock.callCount(), 1);
+  const failed = await routines.getRun(run.id);
+  assert.equal(failed?.publicError, 'The routine could not complete safely.');
+  assert.equal(getModelConnection.mock.callCount(), 2);
 });
 
 test('a management run marks a warm hosted subscription unavailable and builds no native plan', async t => {

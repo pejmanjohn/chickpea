@@ -199,7 +199,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // so attach the same non-secret credential attribution at admission time.
   // A model-resolution error still follows the existing sanitized-failure path.
   const { routeAssignment } = await import('../config/model-routing.ts');
-  if (!assignment.modelRoute && !assignment.modelUnavailable) assignment = await routeAssignment(assignment, stores.config, platformEnv);
+  if (!assignment.modelRoute && !assignment.modelUnavailable) assignment = await routeAssignment(assignment, stores.config, platformEnv, turn);
   const native = assignment.modelRoute?.payer === 'workspace-subscription';
   const { admissionJudges, approvalTurn } = await import('../slack/turn-judges.ts');
   const { localOnly, classify, approve } = admissionJudges(native || !!assignment.modelUnavailable);
@@ -578,7 +578,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
                 agents: stores.config,
                 grants: stores.config,
                 settings: stores.settings,
-              }, process.env, assignment.agentId, platformEnv)), stores.config, platformEnv);
+              }, process.env, assignment.agentId, platformEnv)), stores.config, platformEnv, turn);
         assignment = refreshed.modelRoute?.harness === 'standard'
           ? await withAdmittedModelCredential(refreshed, platformEnv, stores) : refreshed;
       }
