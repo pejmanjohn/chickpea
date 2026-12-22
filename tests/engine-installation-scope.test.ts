@@ -984,3 +984,34 @@ test('failed hosted reattachment cannot confirm Stop until destruction succeeds'
   assert.equal(a.f.container.api.running, false);
   assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
 });
+
+test('process-wide hosted tenancy refuses unscoped transport keys', () => {
+  const previous = process.env.CHICKPEA_TENANCY;
+  process.env.CHICKPEA_TENANCY = 'installation';
+  try {
+    assert.throws(() => transportRing(transport));
+    assert.throws(() => transportRing({ ...transport, CHICKPEA_TENANCY: 'standalone' }));
+  } finally {
+    if (previous === undefined) delete process.env.CHICKPEA_TENANCY;
+    else process.env.CHICKPEA_TENANCY = previous;
+  }
+});
+
+test('a wrong placeholder on an ID wake makes no daemon probe or attach post', async t => {
+  const l = hosted(t, 'claude-code');
+  const a = demand(l, 'a', await hostedSource('a'));
+  await a.start();
+  const { placeholder } = a.spend();
+  const wrong = placeholder.slice(0, -1) + (placeholder.endsWith('0') ? '1' : '0');
+  const restored = l.wake(a.ref);
+  await l.settle();
+  const { calls } = a.f.container;
+  const posts = calls.posted.length;
+  const probes = calls.fetched;
+  const check = { op: 'check' as const, installationId: 'a', placeholder };
+  assert.equal((await restored.engineEgress({ ...check, placeholder: wrong })).allow, false);
+  assert.equal(calls.posted.length, posts);
+  assert.equal(calls.fetched, probes);
+  assert.ok((await restored.engineEgress(check)).allow);
+  assert.ok(calls.posted.length > posts);
+});
