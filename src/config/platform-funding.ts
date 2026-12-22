@@ -318,6 +318,14 @@ function cachedRunFunding(id: string) {
   if (entry && runFundingHighWater - entry.at < entry.ttl) return now >= entry.at && entry.customer;
 }
 
+export function subscriptionFundingRetryAfter(env: PlatformEnv) {
+  const id = requireInstallationScope(env)?.installationId;
+  const entry = id && runFunding.get(id);
+  if (entry && entry.ttl === UNANSWERED_RUN_FUNDING_TTL_MS) {
+    return Math.max(0, entry.at + entry.ttl - Math.max(clock(), runFundingHighWater));
+  }
+}
+
 export function subscriptionFundingCurrent(env: PlatformEnv) {
   const scope = requireInstallationScope(env);
   return !!scope && cachedRunFunding(scope.installationId) === true;

@@ -230,6 +230,14 @@ function cachedDecision(key: string) {
   if (entry && enrollmentHighWater - entry.at < entry.ttl) return now >= entry.at && entry.enabled;
 }
 
+export function enrollmentRetryAfter(env: PlatformEnv, provider: Provider) {
+  const id = requireInstallationScope(env)?.installationId;
+  const entry = id && decisions.get(id + '/' + provider);
+  if (entry && entry.ttl === UNANSWERED_ENROLLMENT_TTL_MS) {
+    return Math.max(0, entry.at + entry.ttl - Math.max(clock(), enrollmentHighWater));
+  }
+}
+
 /** Only call for the requested subscription, never for every provider in a selection batch. */
 export async function workspaceSubscriptionEnabled(env: PlatformEnv | undefined, provider: Provider): Promise<boolean> {
   const current = reader;

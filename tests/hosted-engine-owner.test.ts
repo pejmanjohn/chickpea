@@ -619,6 +619,63 @@ for (const loss of ['customer', 'enrolled', 'member', 'disconnect', 'Stop'] as c
   }));
 }
 
+for (const host of ['enrollment', 'funding'] as const) {
+  test('the Agent waits out one unanswered ' + host + ' read without sending', t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const r = linkedRunner(t, await staged(t));
+    const started = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<boolean>();
+    const budget = host === 'enrollment' ? 3000 : 2000;
+    let reads = 0;
+    const read = async () => {
+      if (++reads > 1) return true;
+      started.resolve();
+      return answer.promise;
+    };
+    const result = r.run(async () => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      if (host === 'enrollment') configureWorkspaceSubscriptionEnrollment(read);
+      else configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
+        funding: async () => await read() ? 'customer' : 'platform',
+        admit: async () => assert.fail(), charge: async () => assert.fail() });
+    });
+    await started.promise;
+    const phases = r.phases.length;
+    const advance = async (ms: number) => {
+      state.now += ms;
+      t.mock.timers.tick(ms);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    };
+    await advance(budget);
+    answer.resolve(true);
+    await advance(4999);
+    assert.deepEqual([reads, r.sends.length, r.phases.length], [1, 1, phases]);
+    await advance(1);
+    t.mock.timers.reset();
+    assert.equal(await result, 'Order 43: shipped');
+    assert.deepEqual([reads, r.sends.length], [2, 2]);
+  }));
+
+  test('the Agent honours a definite ' + host + ' refusal for 30 seconds', t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const r = linkedRunner(t, await staged(t));
+    assert.equal(await r.run(async () => {
+      const attempt = currentHostedAttempt()!;
+      const flag = host === 'enrollment' ? 'enrolled' : 'customer';
+      state[flag] = false;
+      state.now = 30_000;
+      assert.equal(await attempt.refresh(), false);
+      state[flag] = true;
+      state.now += 29_999;
+      assert.equal(await attempt.refresh(), false);
+      assert.equal(state[host], 2);
+      state.now++;
+      assert.equal(await attempt.refresh(), true);
+      assert.equal(state[host], 3);
+    }), 'Order 43: shipped');
+  }));
+}
+
 test('hosted provider rejection cannot retire, refresh or rewrite the selected pair', t => withCloudflareUserAgent(async () => {
   linkedPorts(t);
   const f = await staged(t);

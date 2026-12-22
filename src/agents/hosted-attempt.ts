@@ -4,6 +4,8 @@ import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import { engineAuthorityRequest, requireEngineAdmission, type ScopedEngineDecision } from '../config/engine-authority.ts';
 import { verifyHostedSource } from '../config/hosted-source-verifier.ts';
 import { hostedClaudeRoute, warmHostedClaude } from '../config/hosted-engine.ts';
+import { engineEnrolled, enrollmentRetryAfter } from '../config/installation-admission.ts';
+import { subscriptionFundingRetryAfter } from '../config/platform-funding.ts';
 import { requireInstallationScope } from '../config/installation-scope.ts';
 import type { AttemptModelAccess } from '../config/model-access.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -48,18 +50,30 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
     return staged() && hostedClaudeRoute(env, plan) && (!dispatch || Date.now() < dispatch + ENGINE_TURN_MAX_MS);
   }
 
+  // Only an already running Agent can pause for an unanswered host read.
+  // No permit or link during the pause. Definite refusals end the attempt.
+  async function refresh(by = dispatch + ENGINE_TURN_MAX_MS) {
+    if (await warmHostedClaude(env)) return live();
+    if (!dispatch || !staged()) return false;
+    const delay = engineEnrolled(env, { engine: 'claude-code' })
+      ? subscriptionFundingRetryAfter(env) : enrollmentRetryAfter(env, 'anthropic');
+    if (delay === undefined || Date.now() + delay >= by) return false;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    return Date.now() < by && staged() && await warmHostedClaude(env) && live();
+  }
+
   async function check(phase: 'check' | 'permit'): Promise<ScopedEngineDecision> {
     const by = Math.min(Date.now() + 15_000, dispatch ? dispatch + ENGINE_TURN_MAX_MS : Infinity);
     return boundedOwnerWait(async () => {
       if (!staged()) throw refused();
       await requireEngineAdmission(env);
-      if (!await warmHostedClaude(env) || !live() || Date.now() >= by) throw refused();
+      if (!await refresh(by) || Date.now() >= by) throw refused();
       const reply = await engineAuthorityVia(tagStateStub(env), {
         ...engineAuthorityRequest(identity, plan, plan.actorMembershipId), kind: 'slack_turn',
         hosted: { v: 1, phase, harnessRevision: plan.harnessRevision, nonce: crypto.randomUUID() },
       });
       if (typeof reply === 'string') return reply === 'allowed' ? 'route_changed' : reply;
-      if (!await warmHostedClaude(env) || !live() || Date.now() >= by) throw refused();
+      if (!await refresh(by) || Date.now() >= by) throw refused();
       if (phase === 'check' && reply.kind === 'checked' && reply.v === 1 && Number.isSafeInteger(reply.dispatchStartedAt) &&
           reply.dispatchStartedAt > 0 && (!dispatch || reply.dispatchStartedAt === dispatch)) {
         dispatch = reply.dispatchStartedAt;
@@ -88,7 +102,7 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
     ...identity, installationId, dispatch, live, check,
     plan: Object.freeze({ agentId: plan.agentId, model: plan.model, runtimeModel: plan.runtimeModel,
       harnessRevision: plan.harnessRevision, harness: plan.modelRoute.harness }),
-    async refresh() { return await warmHostedClaude(env) && live(); },
+    refresh,
     async admitted() { await boundedOwnerWait(() => requireEngineAdmission(env)); },
     takeSource() {
       const source = next;
