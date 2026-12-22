@@ -264,7 +264,8 @@ async function refuseInteractive({ job, plan }: ReturnType<typeof fixture>) {
 // plan whose fields reveal nothing about the choice present at refusal.
 for (const vendor of ['openai', 'anthropic'] as const) {
   for (const method of ['subscription', 'disconnected', 'api_key'] as const) {
-    test(`every released-reader path preserves a stored ${vendor} ${method} choice`, () =>
+    test(method === 'disconnected' ? `released readers treat a legacy disconnected ${vendor} control as implicit` :
+      `every released-reader path preserves a stored ${vendor} ${method} choice`, () =>
       withRunPlanLane(async ({ stores }) => {
         const db = (stores.config as unknown as ConfigStoreLogic).db;
         const { identity, settings } = buildTagStateStores(db, workspaceEnv, { gatewayLeaseOwner: 'fixture' });
@@ -272,6 +273,8 @@ for (const vendor of ['openai', 'anthropic'] as const) {
         if (method === 'subscription') await seedSubscription(db, vendor);
         else db.transaction(() => {
           const scope = workspaceScope(store, vendor);
+          if (method === 'disconnected') return settings.setSetting('provider.' + vendor + '.connection',
+            JSON.stringify({ ...scope, version: 2, revision: crypto.randomUUID(), method: null }));
           if (method === 'api_key') settings.setSetting('provider.' + vendor + '.apiKey', 'fixture');
           const candidate = keyCandidate(store, scope);
           if (method === 'api_key') assert.ok(candidate);
@@ -279,8 +282,18 @@ for (const vendor of ['openai', 'anthropic'] as const) {
             method: method === 'api_key' ? method : null, key: candidate });
         });
         const view = await stores.config.getModelConnection(vendor);
+        if (method === 'disconnected') {
+          assert.deepEqual([view.method, view.revision], ['api_key', null]);
+          const getLegacyModelConnections = await releasedSelectionReader(stores.settings);
+          const { plan } = fixture();
+          const projected = await implicitPlanForLegacyReader(plan, undefined, { getLegacyModelConnections });
+          assert.ok(projected);
+          releasedPlan(projected);
+          assert.deepEqual(await implicitPlanForLegacyReader(plan, undefined), projected);
+          return;
+        }
         assert.ok(view.revision);
-        assert.equal(view.method, method === 'disconnected' ? null : method);
+        assert.equal(view.method, method);
         await refuseInteractive(fixture());
         const getLegacyModelConnections = await releasedSelectionReader(stores.settings);
         assert.equal(await implicitPlanForLegacyReader(fixture().plan, undefined, { getLegacyModelConnections }), undefined);
