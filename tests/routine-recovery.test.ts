@@ -58,6 +58,7 @@ const config = {
 } satisfies EffectiveSlackConfig;
 
 interface SlackMessage {
+  blocks?: Array<Record<string, unknown>>;
   ts: string;
   user: string;
   text: string;
@@ -110,6 +111,7 @@ function fakeSlack() {
         ts: `17964${String(sequence).padStart(5, '0')}.000200`,
         user: BOT,
         text: form.get('text') ?? '',
+        blocks: JSON.parse(form.get('blocks') ?? '[]'),
         ...(threadTs ? { thread_ts: threadTs } : {}),
         ...(metadata ? { metadata: JSON.parse(metadata) } : {}),
         token,
@@ -1517,6 +1519,28 @@ const surfaceOf = async (id: string) => {
   const response = await getSlackStateStore().executeUiSurface!({ kind: 'get_surface', id });
   return response.kind === 'surface' ? response.surface ?? undefined : undefined;
 };
+
+for (const carried of [true, false]) {
+  test(`a lost acknowledgement binds steps only when the post read back ${carried ? 'carries' : 'omits'} them`, async (t) => {
+    const h = await harness(t, `lost_steps_${carried}`);
+    h.slack.postModes.push('ok', 'accepted_lost');
+    const steps = { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] } };
+    const findings = findingsReply();
+    assert.equal(await h.execute({ reply: () => ({
+      ...findings, data: { ...findings.data, [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [{ ...steps, post: 2 }] },
+    }) }), 'resumable');
+    const post = h.slack.briefs()[1]!;
+    assert.match(JSON.stringify(post.blocks), /post_step/);
+    if (!carried) post.blocks = post.blocks!.filter(({ type }) => type !== 'actions');
+    h.clock.at += SETTLED + 30_000;
+    assert.equal(await h.execute(), 'completed');
+    const surface = await surfaceOf(uiSurfaceId(`occurrence:${h.run.id}`, postSurfaceSlot(2, INTERACTIVE_SURFACE_SLOT)));
+    assert.deepEqual(surface?.spec, carried ? { ...steps, inMessage: true } : steps);
+    const replies = h.slack.posts.filter(({ thread_ts }) => thread_ts === post.ts);
+    assert.equal(replies.length, carried ? 0 : 1);
+    assert.deepEqual([surface?.status, surface?.threadTs, surface?.messageTs], ['open', post.ts, carried ? post.ts : replies[0]!.ts]);
+  });
+}
 
 test('a later post read back after its acknowledgement was lost posts its own question under it, once', async (t) => {
   const h = await harness(t, 'lost_second_question');

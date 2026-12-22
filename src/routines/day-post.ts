@@ -17,7 +17,7 @@ import {
 } from '../slack/read-budget.ts';
 import { PACED_SLACK_READ_LIMIT } from '../slack/web-client-context.ts';
 import type { RoutineReportDateDelivery } from './day-post-types.ts';
-import { RoutineDeliveryBusyError, type ClaimedRoutineMessageInput } from './delivery.ts';
+import { RoutineDeliveryBusyError, routinePostSteps, type ClaimedRoutineMessageInput } from './delivery.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import { routineReportDay } from './report-date.ts';
 import { RoutineRuntimeError, type RoutineRuntimeAccess } from './runtime.ts';
@@ -316,6 +316,7 @@ export async function dayResults(
 /** A run's own post found in Slack, and today's post it replied under, if it did. */
 export interface RoutineFoundPost {
   messageTs: string;
+  stepBlockId?: string;
   dayThreadTs?: string;
 }
 
@@ -361,7 +362,8 @@ export async function readBackOwnPost(
   }, day.reportDate, { threads, topLevel }, post);
   if (typeof found === 'string') return found;
   // Found under one of today's posts; a saved thread is the routine's own destination.
-  return !saved && found.thread ? { messageTs: found.messageTs, dayThreadTs: found.thread } : { messageTs: found.messageTs };
+  const { thread, ...postFound } = found;
+  return !saved && thread ? { ...postFound, dayThreadTs: thread } : postFound;
 }
 
 /**
@@ -382,7 +384,7 @@ async function readBackScheduledPost(
   places: { threads: readonly string[]; topLevel: boolean } = { threads: [], topLevel: true },
   /** Which of the run's posts: 0, the first, carries no number. */
   post = 0,
-): Promise<{ messageTs: string; thread?: string } | 'absent' | 'unavailable'> {
+): Promise<(RoutineFoundPost & { thread?: string }) | 'absent' | 'unavailable'> {
   const now = input.now ?? Date.now;
   let source: 'context' | 'history' | 'replies' = 'context';
   let pages = 0;
@@ -407,7 +409,7 @@ async function readBackScheduledPost(
   const reads = places.topLevel ? input.readBack?.contextReads ?? [] : [];
   messages = reads.reduce((count, read) => count + read.messages.length, 0);
   const seen = scheduledPostIn(reads.flatMap((read) => read.messages), self, payload);
-  if (seen !== undefined) return settle(seen === 'unavailable' ? seen : { messageTs: seen });
+  if (seen !== undefined) return settle(seen);
   const topLevelRead = reads.some((read) => settled(read.at) && covers(read, from, to));
   if (topLevelRead && !places.threads.length) return settle('absent');
   if (!settled(now())) return settle('unavailable');
@@ -416,7 +418,7 @@ async function readBackScheduledPost(
   const gate = input.readBack?.gate() ?? UNGATED_SLACK_READS;
   const limit = gate.gated ? PACED_SLACK_READ_LIMIT : READ_BACK_PAGE_LIMIT;
   const window = { channel: input.routine.channelId, oldest: slackTs(from), latest: slackTs(to), inclusive: true, include_all_metadata: true, limit };
-  const read = async (method: 'conversations.history' | 'conversations.replies', thread?: string): Promise<string | 'absent' | 'unavailable'> => {
+  const read = async (method: 'conversations.history' | 'conversations.replies', thread?: string): Promise<RoutineFoundPost | 'absent' | 'unavailable'> => {
     let cursor: string | undefined;
     for (let page = 0; page < READ_BACK_MAX_PAGES; page += 1) {
       if (!(await gate.reserve(method)).ok) return 'unavailable' as const;
@@ -445,13 +447,13 @@ async function readBackScheduledPost(
     source = 'replies';
     const found = await read('conversations.replies', thread);
     if (found === 'unavailable') complete = false;
-    else if (found !== 'absent') return settle({ messageTs: found, thread });
+    else if (found !== 'absent') return settle({ ...found, thread });
   }
   if (places.topLevel && !topLevelRead) {
     source = 'history';
     const found = await read('conversations.history');
     if (found === 'unavailable') complete = false;
-    else if (found !== 'absent') return settle({ messageTs: found });
+    else if (found !== 'absent') return settle(found);
   }
   return settle(complete ? 'absent' : 'unavailable');
 }
@@ -487,6 +489,7 @@ interface ScheduledPostPayload {
 }
 
 interface SlackHistoryRow {
+  blocks?: unknown;
   ts?: unknown;
   user?: unknown;
   app_id?: unknown;
@@ -502,7 +505,7 @@ function scheduledPostIn(
   rows: readonly unknown[],
   self: PostingIdentity,
   payload: ScheduledPostPayload,
-): string | 'unavailable' | undefined {
+): RoutineFoundPost | 'unavailable' | undefined {
   let undetermined = false;
   for (const row of rows) {
     const message = (row ?? {}) as SlackHistoryRow;
@@ -512,7 +515,7 @@ function scheduledPostIn(
         message.metadata.event_payload?.post !== payload.post ||
         !Object.entries(payload).every(([key, value]) => message.metadata?.event_payload?.[key] === value)) continue;
     const ours = postedBy(message, self);
-    if (ours) return message.ts;
+    if (ours) return { messageTs: message.ts, ...routinePostSteps(message.blocks) };
     if (ours === undefined) undetermined = true;
   }
   return undetermined ? 'unavailable' : undefined;

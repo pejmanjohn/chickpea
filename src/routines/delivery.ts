@@ -267,7 +267,7 @@ async function routineResultPost(input: Parameters<typeof deliverRoutineResult>[
   return { message, completedFiles, footer, post };
 }
 
-/** Once the post exists, the surfaces of its buttons and forms are recorded under it. */
+/** Once the post exists, bind its surfaces and post any remaining controls under it. */
 function routineAfterDelivered(
   input: Parameters<typeof deliverRoutineResult>[0],
   post: RoutinePostComponents | undefined,
@@ -280,7 +280,7 @@ function routineAfterDelivered(
             // A post Slack refused carried the display components; what posts under it still stands.
             const surfaces = posted.textOnly ? post.surfaces.filter(({ spec }) => !isDisplaySurface(spec)) : post.surfaces;
             if (!surfaces.length) return;
-            // In a run of several posts, a post's buttons are one more message to pace.
+            // In a run of several posts, a separate control is one more message to pace.
             const pace = input.moreMessages?.length
               ? () => (input.sleep ?? sleep)(ROUTINE_LIMITS.postSpacingMs)
               : undefined;
@@ -291,6 +291,7 @@ function routineAfterDelivered(
               agent: posted.access.config.agent,
               surfaces,
               messageTs: posted.messageTs,
+              ...(posted.stepBlockId ? { stepBlockId: posted.stepBlockId } : {}),
               ...(posted.dayThreadTs ? { threadTs: posted.dayThreadTs } : {}),
               messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs, pace),
               answerText: message,
@@ -457,8 +458,14 @@ export interface RoutinePosted {
   access: RoutineRuntimeAccess;
   /** Slack refused the post's content, so its text alone was posted in its place. */
   textOnly: boolean;
+  stepBlockId?: string;
   /** Today's post this one replied under. */
   dayThreadTs?: string;
+}
+
+export function routinePostSteps(blocks: unknown): { stepBlockId?: string } {
+  const steps = Array.isArray(blocks) && blocks.find((block) => block?.type === 'actions');
+  return typeof steps?.block_id === 'string' ? { stepBlockId: steps.block_id } : {};
 }
 
 /** The client a routine posts with: its access's own, or one for its bot token. */
@@ -662,6 +669,7 @@ async function postClaimedRoutineMessage(
     if (index === 0) lifecycle = undefined;
     await postAt(index).afterDelivered?.({
       messageTs, client: poster, access: postedAs, textOnly: content !== postAt(index).rendered,
+      ...routinePostSteps(typeof content === 'string' ? undefined : content.blocks),
       ...(dayThreads[0] ? { dayThreadTs: dayThreads[0] } : {}),
     });
   }
