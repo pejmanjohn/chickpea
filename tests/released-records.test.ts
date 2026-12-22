@@ -191,3 +191,26 @@ test('released field lists reject unknown keys inside records, lists and encoded
   reject('agents/test-turn', { requester: extra });
   reject('agents/test-turn', { slack: extra });
 });
+
+test('a released owner sees no blank human message after deletion and redelivery', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'deleted-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'state.db');
+  const db = openStateDb(path);
+  const { config } = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture' });
+  const thread = ['workspace', 'Cchannel', '1793440000.000100'] as const;
+  const [workspaceId, channelId, rootTs] = thread;
+  const original = { workspaceId, channelId, rootTs, messageTs: rootTs, role: 'human' as const, text: 'Question' };
+  const reply = { ...original, messageTs: '1793440000.000200', text: 'Correction' };
+  const kept = config.putSlackPublicContext(original);
+  config.putSlackPublicContext(reply);
+  assert.ok(config.deleteSlackPublicContextMessage(...thread, reply.messageTs));
+  config.putSlackPublicContext(reply);
+  assert.equal(config.seedSlackPublicContext([reply]), 0);
+  db.close();
+
+  const old = (await previous('state/node-state-db')).openStateDb(path);
+  t.after(() => old.close());
+  const readers = (await previous('state/tag-state-stores')).buildTagStateStores(old, {}, { gatewayLeaseOwner: 'fixture' });
+  assert.deepEqual(readers.config.listSlackPublicContext(...thread), [kept]);
+});

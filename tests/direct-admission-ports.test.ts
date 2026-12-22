@@ -165,3 +165,19 @@ test('with no bot token, the record follows a reply and a delete in the store as
   assert.deepEqual(await admitted(t, 'local', deliveries, { credentials: 'app' }), overRpc, 'on local ports');
   assert.deepEqual(await admitted(t, 'store', deliveries, { credentials: 'app' }), overRpc, 'by the store');
 });
+
+test('deletion and redelivery use the same state calls as ordinary message reconciliation', async t => {
+  await withDirectWorker(t, async worker => {
+    withChickpeaThread(worker);
+    await admit(worker, 'rpc', worker.event(THREAD_REPLY));
+    const prefix = ['rpc:configGetWorkspaceInstallation', 'rpc:identityExecute', 'rpc:identityExecute', 'rpc:noteSlackDelivery'];
+    for (const [delivery, expected] of [
+      [DELETED_REPLY, [...prefix, 'rpc:uiSurfaceExecute', 'rpc:configDeleteSlackPublicContextMessage']],
+      [THREAD_REPLY, [...prefix, 'rpc:configGetAgentThreadRoute', 'rpc:configPutSlackPublicContext']],
+    ] as const) {
+      const start = worker.log.length;
+      await admit(worker, 'rpc', worker.event(delivery));
+      assert.deepEqual(worker.log.slice(start).filter(entry => entry.startsWith('rpc:')), expected);
+    }
+  }, { credentials: 'app' });
+});
