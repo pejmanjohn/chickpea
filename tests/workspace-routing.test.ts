@@ -223,12 +223,17 @@ for (const [vendor, engine, model] of [
           removePart(store, vendor, 'refresh');
         });
         state.settings.setSetting(setting(vendor), JSON.stringify(record));
-        const expected = { disconnected: 'disconnected', rejected: 'retired', expired: 'unavailable',
+        const expected = { disconnected: 'active', rejected: 'retired', expired: 'unavailable',
           unreadable: 'needs_reconnect' }[name] ?? 'active';
         assert.equal((await config.getModelConnection(vendor, env)).state, expected, name);
         const deployment = name === 'absent' ? { ...env, CHICKPEA_NATIVE_ENGINES: '[]' } : env;
         if (['disconnected', 'rejected', 'unreadable', 'replaced', 'absent'].includes(name)) {
           assert.equal(await resolveModelRoute(model, config, deployment, frozen), undefined, name);
+        }
+        if (name === 'disconnected') {
+          assert.deepEqual(await resolveModelRoute(model, config, deployment), initial);
+          assert.equal((await installationModelAccessGrant(vendor, deployment, 'practice'))?.providerId, vendor);
+          continue;
         }
         const { prepareCodingModel } = await import('../src/agents/coding-worker.ts');
         await assert.rejects(prepareCodingModel({
@@ -237,7 +242,6 @@ for (const [vendor, engine, model] of [
         }, deployment, { envelope: async () => ({ agent: { enabled: true } }) } as never), RuntimeModelReadinessError);
         const { requireStandardRoute } = await import('../src/config/model-routing.ts');
         await assert.rejects(requireStandardRoute(model, deployment), RuntimeModelReadinessError, name);
-        const { installationModelAccessGrant, withStatelessModelAccess } = await import('../src/config/installation-model-access.ts');
         assert.equal(await installationModelAccessGrant(vendor, deployment, 'practice'), undefined);
         for (const purpose of ['intent', 'attachment', 'compaction', 'vision'] as const) {
           await assert.rejects(withStatelessModelAccess(model, { env: deployment, runId: 'side', purpose },
@@ -272,7 +276,7 @@ for (const [vendor, engine, model] of [
   });
 }
 
-import { installationModelAccessGrant } from '../src/config/installation-model-access.ts';
+import { installationModelAccessGrant, withStatelessModelAccess } from '../src/config/installation-model-access.ts';
 import { routeAssignment } from '../src/config/model-routing.ts';
 import { isRetryableDependencyFailure } from '../src/slack/transport/types.ts';
 import { getSettingsStore } from '../src/config/state-backend.ts';

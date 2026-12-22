@@ -151,7 +151,7 @@ test('absent record permits only key-compatible legacy state, never a legacy sub
   assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
 });
 
-test('Claude connects and replaces by revision, switches explicitly and disconnect fences all stored keys', async t => {
+test('Claude connects and replaces by revision, switches explicitly and disconnect restores the saved key', async t => {
   const f = await fixture(t);
   await f.request('anthropic', 'PUT', '/subscription', { token: 'invalid', expectedRevision: null }, 400);
   const first = await f.claude();
@@ -178,11 +178,90 @@ test('Claude connects and replaces by revision, switches explicitly and disconne
   const again = await f.request('anthropic', 'PUT', '', { method: 'subscription', expectedRevision: selected.revision });
   assert.equal(f.read('anthropic').method, 'subscription');
   const disconnected = await f.request('anthropic', 'DELETE', '', { expectedRevision: again.revision });
-  assert.ok(disconnected.revision && disconnected.revision !== again.revision);
-  assert.equal(f.read('anthropic').revision, disconnected.revision);
-  assert.equal(f.read('anthropic').usable, false);
-  assert.equal(f.read('anthropic').method, null);
+  assert.deepEqual(disconnected, { method: 'api_key', revision: null, state: 'active', pending: false });
+  assert.equal(f.read('anthropic').revision, null);
+  assert.equal(f.read('anthropic').usable, true);
+  assert.equal(f.read('anthropic').source, 'stored');
   assert.equal(f.row('access', 'anthropic'), undefined);
+});
+
+for (const vendor of ['anthropic', 'openai'] as const) for (const saved of [true, false]) {
+  test(vendor + ' disconnect restores every row and read with ' + (saved ? 'a saved key' : 'no key'), async t => {
+    const f = await fixture(t);
+    if (saved) f.saveKey(vendor);
+    // Keep the Admin middleware's per-request authorization history separate
+    // so we can compare every table, including all pre-existing audit events.
+    const audit = t.mock.method(f.state.identity, 'recordAuthAudit', () => {});
+    const { db } = f.state;
+    const rows = () => Object.fromEntries(db.all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .map(({ name }) => [name, db.all('SELECT * FROM "' + String(name).replaceAll('"', '""') + '"')]));
+    const before = rows();
+    const view = f.read(vendor);
+    const status = await f.request(vendor, 'GET');
+    const choice = await f.stores.config.getModelConnection(vendor);
+    const { revision } = vendor === 'openai' ? await f.connect() : await f.claude();
+    assert.ok(f.row('access', vendor));
+    if (vendor === 'openai') assert.ok(f.row('refresh'));
+    const result = await f.request(vendor, 'DELETE', '', { expectedRevision: revision });
+    assert.deepEqual(rows(), before);
+    assert.deepEqual(result, status);
+    assert.deepEqual(await f.request(vendor, 'GET'), status);
+    assert.deepEqual(f.read(vendor), view);
+    assert.deepEqual(await f.stores.config.getModelConnection(vendor), choice);
+    assert.equal(view.method, 'api_key');
+    assert.equal(view.revision, null);
+    assert.equal(view.usable, saved);
+    assert.deepEqual(rows(), before);
+    assert.deepEqual(audit.mock.calls.map(call => call.arguments[0].event),
+      Array(vendor === 'openai' ? 6 : 4).fill('authorization'));
+  });
+}
+
+for (const signedIn of [true, false]) {
+  test('disconnect clears an explicit key choice with sign-in ' + signedIn, async t => {
+    const f = await fixture(t);
+    f.saveKey();
+    const before = f.read();
+    const expectedRevision = signedIn ? (await f.connect()).revision : null;
+    const selected = await f.request('openai', 'PUT', '', { method: 'api_key', expectedRevision });
+    assert.ok(selected.revision);
+    assert.equal(!!f.row('access'), signedIn);
+    await f.request('openai', 'DELETE', '', { expectedRevision: selected.revision });
+    assert.deepEqual(f.read(), before);
+    assert.equal(f.state.settings.getSetting(record.setting('openai')), undefined);
+    for (const part of ['access', 'refresh', 'pending']) assert.equal(f.row(part), undefined);
+  });
+}
+
+test('disconnect discards a ready device attempt and its current pair before completion', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  const before = f.read();
+  const { revision } = await f.connect();
+  const pending = await f.start(revision);
+  f.advance();
+  assert.ok((await f.device('poll', pending)).ready);
+  assert.ok(f.row('pending'));
+  await f.request('openai', 'DELETE', '', { expectedRevision: revision });
+  await f.device('complete', { ...pending, revision: null }, 409);
+  assert.deepEqual(f.read(), before);
+  assert.equal(f.state.settings.getSetting(record.setting('openai')), undefined);
+  for (const part of ['access', 'refresh', 'pending']) assert.equal(f.row(part), undefined);
+});
+
+test('a legacy disconnected control reads as implicit without rewriting it', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  const before = f.read();
+  const scope = record.workspaceScope(f.state, 'openai');
+  const raw = JSON.stringify({ version: 2, ...scope, revision: crypto.randomUUID(), method: null });
+  const name = record.setting('openai');
+  f.state.settings.setSetting(name, raw);
+  assert.deepEqual(f.read(), before);
+  assert.deepEqual(record.modelSelection('openai', raw, undefined), record.modelSelection('openai', undefined, undefined));
+  assert.equal(f.state.settings.getSetting(name), raw);
+  await f.request('openai', 'DELETE', '', { expectedRevision: null });
+  assert.equal(f.state.settings.getSetting(name), undefined);
 });
 
 test('subscription without sign-in is unavailable even when the first saved key or environment key appears', async t => {
@@ -1036,11 +1115,11 @@ test('corrupt settings and orphaned seals support digest-fenced repair, includin
   f.state.db.run("UPDATE app_encrypted_credential_revisions SET revision = 'broken!' WHERE credential_key = 'workspace_subscription.anthropic.access'");
   await f.request('anthropic', 'DELETE', '', { expectedRevision: orphan.revision }, 409);
   const repaired = await f.request('anthropic', 'DELETE', '', { expectedRevision: f.read('anthropic').revision });
-  assert.equal(repaired.state, 'disconnected');
+  assert.deepEqual(repaired, { method: 'api_key', revision: null, state: 'unavailable', pending: false });
   assert.equal(f.row('access', 'anthropic'), undefined);
 });
 
-test('changed installation scope allows fresh device sign-in or disconnect, without inheriting a saved key', async t => {
+test('changed installation scope fences a failed repair until explicit disconnect restores the key', async t => {
   const f = await fixture(t);
   await f.connect();
   f.saveKey();
@@ -1061,7 +1140,7 @@ test('changed installation scope allows fresh device sign-in or disconnect, with
   assert.equal(f.read().usable, true);
   changeScope('c');
   const result = await f.request('openai', 'DELETE', '', { expectedRevision: f.read().revision });
-  assert.equal(result.state, 'disconnected');
+  assert.deepEqual(result, { method: 'api_key', revision: null, state: 'active', pending: false });
   for (const part of ['access', 'refresh', 'pending']) assert.equal(f.row(part), undefined);
 });
 
@@ -1642,7 +1721,8 @@ for (const change of ['clock', 'expiry mirror', 'disconnect']) test('before refr
   }
   assert.equal(await task, change === 'disconnect' ? 'stale' : 'transient');
   assert.equal(f.calls.length, sends);
-  assert.equal(data().subscription?.lease, undefined);
+  if (change === 'disconnect') assert.equal(f.state.settings.getSetting(key), undefined);
+  else assert.equal(data().subscription?.lease, undefined);
 });
 
 test('device code with an interrupted response stream discloses nothing', async t => {

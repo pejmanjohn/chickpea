@@ -299,13 +299,7 @@ for (const scenario of cases) {
       occurrenceId, owner: 'heartbeat', invokeStartedAt: at, leaseUntil: at + 30_000,
     });
     if (scenario === 'subscription disconnected') {
-      // A disconnect saves a revision with no method. Deleting the row means legacy key mode.
-      const key = 'provider.anthropic.connection';
-      const selected = JSON.parse((await lane.stores.settings.getSetting(key))!);
       await (await import('./helpers/funded-schedule.ts')).clearFunding(config, AGENT);
-      await lane.stores.settings.setSetting(key, JSON.stringify({
-        ...selected, subscription: undefined, method: null, revision: crypto.randomUUID(),
-      }));
     }
     if (scenario === 'old claimer') lane.db.run('UPDATE routine_runs SET engine_run_json=? WHERE id=?', JSON.stringify({ v: 1, agentId: AGENT, runsAsMembershipId: payer }), occurrenceId);
     if (scenario === 'old executor') lane.db.run('UPDATE routine_runs SET engine_run_json=? WHERE id=?', JSON.stringify({ v: 2, agentId: AGENT, runsAsMembershipId: payer }), occurrenceId);
@@ -405,7 +399,11 @@ for (const scenario of cases) {
       async abort() { events.push('abort'); await handle.abort(); },
     };
     const execute = () => executeRoutineOccurrence(input, {
-      handle: proxy, usageRecordingEnabled: true, resolveModel: unexpected, resolveCredential: unexpected,
+      handle: proxy, usageRecordingEnabled: true, resolveCredential: unexpected,
+      resolveModel: scenario === 'subscription disconnected' ? async (...args) => {
+        events.push('standard');
+        return (await import('../src/config/runtime-model.ts')).resolveRuntimeModel(...args);
+      } : unexpected,
       now: () => expired ? run().deadlineAt : Date.now(),
       ...(workspace ? { resolveWorkspaceDecision: (...args: Parameters<typeof resolveCodingWorkspaceDecision>) =>
         withCloudflareUserAgent(() => resolveCodingWorkspaceDecision(...args)) } : {}),
@@ -572,6 +570,7 @@ for (const scenario of cases) {
         return;
       }
       if (scenario === 'subscription disconnected') {
+        assert.deepEqual(events, ['standard']);
         assert.equal(run().status, 'failed');
         assert.ok(!events.includes('dispatch'));
         return;

@@ -323,8 +323,9 @@ for (const funding of ['customer', 'platform'] as const) {
               saveConnection(store, { version: 2, ...scope, revision, method: key ? 'api_key' : null, key });
             });
             const selected = await lane.stores.config.getModelConnection(vendor, env);
-            assert.equal(selected.revision, revision);
-            assert.equal(selected.state, disconnected ? 'disconnected' : 'active');
+            assert.equal(selected.revision, disconnected ? null : revision);
+            assert.equal(selected.state, 'active');
+            if (disconnected) assert.equal(selected.method, 'api_key');
           }
         }
         if (mode === 'other installation') assert.ok(await workspaceSubscriptionEnabled(
@@ -332,7 +333,8 @@ for (const funding of ['customer', 'platform'] as const) {
       }
       trace.length = 0;
       const plan = await freeze('openai');
-      if (mode === 'connected Claude' || mode === 'Anthropic disconnected') assert.equal(plan.toolSelections?.anthropic, null);
+      if (mode === 'connected Claude') assert.equal(plan.toolSelections?.anthropic, null);
+      if (mode === 'Anthropic disconnected') assert.equal(plan.toolSelections?.anthropic, 'implicit');
       if (mode === 'Anthropic key' || mode === 'reply provider key') {
         const selection = plan.toolSelections?.[mode === 'Anthropic key' ? 'anthropic' : 'openai'];
         assert.ok(selection && selection !== 'implicit' && selection.selectionRevision);
@@ -525,7 +527,9 @@ for (const vendor of ['openai', 'anthropic'] as const) {
       await stores.settings.setSetting(name, JSON.stringify({ ...active, subscription: undefined, retired: true }));
       await refuse('retired', 'rejected');
       await stores.settings.setSetting(name, JSON.stringify({ ...active, subscription: undefined, method: null }));
-      await refuse('disconnected', 'disconnected');
+      const restored = await freeze(reply, vendor);
+      assert.equal((await stores.config.getModelConnection(vendor, env)).revision, null);
+      assert.equal(restored.toolSelections?.[vendor], 'implicit');
       await stores.settings.deleteSetting(name);
       await stores.settings.setSetting('provider.' + vendor + '.authMethod', 'subscription');
       await refuse('unavailable', 'legacy');

@@ -317,6 +317,7 @@ function expireAbortWindow(t: TestContext) {
 // history or memory in the same group, in order, under one test deadline.
 const slackGroups = {
   routing: 'a Slack turn of an engine Agent runs through the production provider, interceptor, authorization and engine host',
+  disconnect: 'Disconnect fences the next subscription permit and restores ordinary Slack turns',
   members: 'Slack engine member controls, creator messages and subscription funding',
   tools: 'Slack engine tools, streaming, plan changes and memory replay',
   media: 'Slack engine pictures, files and image generation',
@@ -1954,6 +1955,54 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.deepEqual([resolutions, pi.requests], [0, []]);
           }
         });
+      }
+
+      async function disconnect() {
+        const { rotateInstallationModelCredential } = await import('../src/config/model-credential-refs.ts');
+        const { attestConnectionAction, workspaceConnection } = await import('../src/config/workspace-connection.ts');
+        const { setting } = await import('../src/config/workspace-connection-record.ts');
+        const { membership: owner } = lane.owner;
+        const actor = { membershipId: owner.id, organizationId: owner.organizationId, userId: owner.userId,
+          installationId: null, session: 'a'.repeat(64) };
+        const remove = () => withCloudflareUserAgent(async () => {
+          const env = laneEnv!;
+          const expectedRevision = (await state.config.getModelConnection('anthropic', env)).revision;
+          assert.ok(expectedRevision);
+          const result = await workspaceConnection({ ...state, db: lane.db, env }, attestConnectionAction(env, {
+            vendor: 'anthropic', actor, kind: 'disconnect', expectedRevision,
+          }));
+          assert.ok('status' in result);
+        });
+        delete process.env.ANTHROPIC_API_KEY;
+        await enrollEngine('ready');
+        await remove();
+        const missing = await say({ user: OWNER, text: 'Check the parcel.' });
+        assert.deepEqual(missing.finals, [[PUBLIC_CHANNEL, missing.root, AGENT_FAILURE_TEXT]]);
+        assert.deepEqual([missing.link, missing.launches, resolutions, pi.requests], [[], [], 0, []]);
+
+        const saved = await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'offline-saved' },
+          { env: laneEnv, settings: lane.stores.settings, usage: lane.stores.usage });
+        await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+        orders.answers.push('arrived');
+        standIn.seen.interrupt = async point => {
+          if (point !== 'result') return;
+          standIn.seen.interrupt = undefined;
+          await remove();
+        };
+        const running = await say({ user: OWNER, text: 'Check order 43.' });
+        assert.deepEqual(running.traces.flatMap(trace => trace.spans)
+          .filter(span => span.phase === 'authorize_permit').map(span => span.outcome), ['ok', 'refused']);
+        assert.equal(running.reports.length, 1);
+        assert.deepEqual([running.turnRow.credential, resolutions, pi.requests], [null, 0, []]);
+        assert.equal(state.settings.getSetting(setting('anthropic')), undefined);
+        assert.deepEqual(lane.db.all("SELECT * FROM app_encrypted_credential_revisions WHERE credential_key LIKE 'workspace_subscription.%'"), []);
+
+        pi.script.push(() => [{ type: 'text', text: 'Ready.' }]);
+        const next = await say({ user: OWNER, text: 'Are you ready?' });
+        assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, next.root, 'Ready.']]);
+        assert.deepEqual(next.turnRow, { ...PI_TURN, credential: saved.credentialRefId, version: saved.version });
+        assert.ok(resolutions > 0);
+        assert.deepEqual([next.link, next.launches, next.stagedReads], [[], [], []]);
       }
 
       async function tools() {
@@ -3890,7 +3939,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
       }
 
       try {
-        await ({ routing, members, tools, media, runner, failures, management })[name]();
+        await ({ routing, disconnect, members, tools, media, runner, failures, management })[name]();
         assert.deepEqual(await pendingTurns(), []);
       } finally {
         setNodeTurnRelayWakeDefaults(undefined);
