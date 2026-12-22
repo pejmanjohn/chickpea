@@ -36,9 +36,11 @@ import { INTERACTIVE_SURFACE_SLOT, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../
 import { formFieldActionId, formFieldBlockId } from '../src/slack/ui/render-form.ts';
 import {
   displaySurfaceId,
+  POST_STEP_KIND,
   postSurfaceSlot,
   uiActionId,
   uiBlockId,
+  uiPostStepValue,
   uiSurfaceId,
   uiValue,
   type UiSurfaceRecord,
@@ -240,7 +242,9 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
           bindingId: 'binding1', workspaceId: TEAM, userId: RUNS_AS, containerType: 'message',
           channelId: CHANNEL, messageTs: surface.messageTs ?? '1796000999.000999', threadTs: surface.threadTs, isEphemeral: false, viewId: null,
           actionId: uiActionId('ui', 'question', 0), blockId: uiBlockId('ui', surface.id, 1),
-          actionType: 'button', value: uiValue(surface.id, 0), selected: [], state: {},
+          actionType: 'button',
+          value: (patch.actionId === uiActionId('ui', POST_STEP_KIND, 0) ? uiPostStepValue : uiValue)(surface.id, 0),
+          selected: [], state: {},
           actionTs: `1796001000.${String(clicks).padStart(6, '0')}`, triggerId: 'trigger1',
           ...patch,
         }, undefined, gateway, execution));
@@ -463,7 +467,7 @@ function assertPostStep(post: SlackPost, surface: UiSurfaceRecord) {
   assert.equal(step.block_id, uiBlockId('ui', surface.id, 1));
   const [request] = step.elements as Record<string, unknown>[];
   assert.equal(request?.action_id, uiActionId('ui', 'post_step', 0));
-  assert.equal(request?.value, uiValue(surface.id, 0));
+  assert.equal(request?.value, uiPostStepValue(surface.id, 0));
   assert.ok(!post.text?.includes(surface.spec.actions.actions[0]!.label));
 }
 
@@ -851,7 +855,9 @@ test("three top-level posts each carry their own buttons, and a press on the sec
   assert.equal(f.jobs[0]!.assignment.agentId, AGENT.id);
   assert.equal(f.jobs[0]!.turn.threadTs, tops[1]!.ts, "a turn in the second post's thread");
   assert.equal(f.jobs[0]!.turn.uiResponse?.surfaceId, second.id);
-  assert.equal(f.jobs[0]!.turn.text, `Pressed the suggested next step "Ignore" on your earlier post (actions ${second.id.slice(0, 8)}).`);
+  assert.equal(f.jobs[0]!.turn.text,
+    `Pressed the suggested next step "Ignore" on your earlier post that begins "${FINDINGS[1]}" (actions ${second.id.slice(0, 8)}).`,
+    'posts can share a thread, so the press names its post');
   assert.deepEqual(await Promise.all([ids[0]!, ids[2]!].map(async (id) => (await f.surface(id))?.status)), ['open', 'open']);
 }));
 
@@ -998,3 +1004,13 @@ for (const threadTs of [undefined, SAVED_THREAD]) {
     assert.equal((await f.surface(first.id))?.status, 'resolved');
   }));
 }
+
+test("a press quotes how its post begins: its first line without markdown, cut short", async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const long = `**${'Checkout errors doubled overnight on Safari and Firefox after the 2.4 release went out. '.repeat(2)}**\nSecond line.`;
+  await runOccurrence(f, { id: 'rrun_quote', slack, data: { ...result('succeeded'), [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: long }], [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [NEXT_STEPS] } });
+  const surface = (await f.surface(uiSurfaceId('occurrence:rrun_quote', INTERACTIVE_SURFACE_SLOT)))!;
+  const start = surface.spec.kind === 'actions' ? surface.spec.postStart : undefined;
+  assert.equal([...start!].length, 80);
+  assert.ok(start!.startsWith('Checkout errors doubled overnight') && start!.endsWith('…') && !start!.includes('*'));
+}));

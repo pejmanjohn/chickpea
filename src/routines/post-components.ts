@@ -159,6 +159,16 @@ export function prepareRoutinePostComponents(input: {
   };
 }
 
+const POST_START_CHARS = 80;
+
+/** The post's first line without its markdown, cut short. */
+function postStart(text: string): { postStart?: string } {
+  const line = text.split('\n').map((part) => part.replace(/^[\s#>*\-•]+/, '').replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim()).find(Boolean);
+  if (!line) return {};
+  const chars = [...line];
+  return { postStart: chars.length > POST_START_CHARS ? `${chars.slice(0, POST_START_CHARS - 1).join('')}…` : line };
+}
+
 /**
  * Once the scheduled post exists, record its surfaces in its thread: the
  * post's own for a top-level post, else the saved thread. The occurrence
@@ -190,7 +200,7 @@ export async function recordRoutinePostSurfaces(input: {
     const own: UiSurfaceRecord[] = [];
     for (const surface of input.surfaces) {
       const spec = surface.spec.kind === 'actions' && input.stepBlockIds?.includes(uiBlockId('ui', surface.id, 1))
-        ? { ...surface.spec, inMessage: true as const }
+        ? { ...surface.spec, inMessage: true as const, ...postStart(input.answerText) }
         : surface.spec;
       const stored = await state.executeUiSurface({ kind: 'put_surface', record: { ...surface, spec, threadTs, conversationThreadTs: threadTs } });
       if (isInMessageSurface(spec)) {

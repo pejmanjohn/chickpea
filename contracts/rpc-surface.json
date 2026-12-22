@@ -4242,7 +4242,8 @@
       "object": {
         "actions": "#OfferActionsSpec",
         "inMessage?": "true",
-        "kind": "\"actions\""
+        "kind": "\"actions\"",
+        "postStart?": "string"
       }
     },
     "ActivateChickpeaCutoverInput": {

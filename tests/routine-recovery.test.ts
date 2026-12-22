@@ -1537,7 +1537,7 @@ for (const carried of [true, false]) {
     h.clock.at += SETTLED + 30_000;
     assert.equal(await h.execute(), 'completed');
     const surface = await surfaceOf(uiSurfaceId(`occurrence:${h.run.id}`, postSurfaceSlot(2, INTERACTIVE_SURFACE_SLOT)));
-    assert.deepEqual(surface?.spec, carried ? { ...steps, inMessage: true } : steps);
+    assert.deepEqual(surface?.spec, carried ? { ...steps, inMessage: true, postStart: FINDINGS[1] } : steps);
     const replies = h.slack.posts.filter(({ thread_ts }) => thread_ts === post.ts);
     assert.equal(replies.length, carried ? 0 : 1);
     assert.deepEqual([surface?.status, surface?.threadTs, surface?.messageTs], ['open', post.ts, carried ? post.ts : replies[0]!.ts]);
