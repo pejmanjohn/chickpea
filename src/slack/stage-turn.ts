@@ -92,7 +92,7 @@ export async function stageTurnInputForDispatch(
     // first SQLite write. Never replay an ambiguous stage or a native start.
     if (!(error instanceof AgentPromptFailure) || !(error.cause instanceof Error) ||
         !/^Runtime plan runtime plan has unknown field (modelRoute|toolSelections)\.$/.test(error.cause.message)) throw error;
-    const previous = implicitPlanForLegacyReader(runtimePlan);
+    const previous = await implicitPlanForLegacyReader(runtimePlan, input.env);
     if (!previous || (envelope.initialData && envelope.initialData.harnessRevision !== runtimePlan.harnessRevision)) throw error;
     turnInput.runtimePlan = previous;
     if (turnInput.observation) turnInput.observation.harnessRevision = previous.harnessRevision;

@@ -424,7 +424,7 @@ async function executeObservedOccurrence(
             error.details.startsWith('The agent requires creation data matching its initialData schema: Routine execution creation data is invalid.');
           if (!refused && !(error instanceof SubmissionConflictError)) throw error;
           const { implicitPlanForLegacyReader } = await import('../agents/runtime-plan.ts');
-          const previous = implicitPlanForLegacyReader(runtimePlan);
+          const previous = await implicitPlanForLegacyReader(runtimePlan, input.env);
           if (!previous) throw error;
           admitted = await handle.dispatch({
             message, idempotencyKey, initialData: { ...executionInitialData(prepared.envelope), runtimePlan: previous },

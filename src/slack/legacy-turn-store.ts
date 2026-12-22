@@ -33,8 +33,8 @@ export function portsForBegin(ports: TurnExecutionPorts, begin: Pick<RunnerTurnB
         if (!current && plan.runtimeModelRoute?.source === 'native_engine') throw new Error('State store lacks engine support.');
         // No released owner advertises nativeTurns without also reading routed plans.
         if (current || !plan.modelRoute) return rows.freezeRuntimePlan(id, plan);
-        return import('../agents/runtime-plan.ts').then(({ implicitPlanForLegacyReader }) =>
-          rows.freezeRuntimePlan(id, implicitPlanForLegacyReader(plan) ?? plan));
+        return import('../agents/runtime-plan.ts').then(async ({ implicitPlanForLegacyReader }) =>
+          rows.freezeRuntimePlan(id, await implicitPlanForLegacyReader(plan, ports.env) ?? plan));
       },
     },
   };

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { deriveRuntimePlanInstanceId, implicitPlanForLegacyReader, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { portsForBegin } from '../src/slack/legacy-turn-store.ts';
 import { stageTurnInputForDispatch } from '../src/slack/stage-turn.ts';
 import type { SlackFlueDispatchState } from '../src/slack/flue-dispatch.ts';
 import type { TurnExecutionPorts } from '../src/slack/turn-executor.ts';
-import { readFileSync } from 'node:fs';
 import { resolveModelRoute } from '../src/config/model-routing.ts';
 import { RuntimeModelReadinessError } from '../src/config/installation-model-access.ts';
 import { installation, matrix, models, scenarioName, withCompiler, type Scenario } from './fixtures/released-plans/compiler.ts';
@@ -38,7 +38,7 @@ test('every plan accepted by the released compiler survives an update field for 
     }
     const plan = await owner.compile(scenario, false, route);
     assert.ok(plan.modelRoute);
-    const previous = await withCloudflareUserAgent(async () => implicitPlanForLegacyReader(plan));
+    const previous = await withCloudflareUserAgent(() => implicitPlanForLegacyReader(plan, owner.env));
     assert.ok(previous);
     checkReleasedPlan(scenario, previous);
     equal++;
@@ -64,7 +64,7 @@ for (const example of examples) for (const peer of ['owner', 'Agent']) for (cons
         assert.equal(plan.imageCapability?.filled, example.image);
         const instanceId = deriveRuntimePlanInstanceId(plan);
         const accepted: RuntimePlanV2[] = [];
-        const accept = (value: RuntimePlanV2) => {
+        const accept = (value: unknown) => {
           releasedPlan(value);
           accepted.push(parseRuntimePlanV2(value));
         };

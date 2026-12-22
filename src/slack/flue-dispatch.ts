@@ -506,7 +506,7 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
             creation !== envelope.initialData || !input.runtimePlan ||
             creation.harnessRevision !== input.runtimePlan.harnessRevision) throw error;
         const { implicitPlanForLegacyReader } = await import('../agents/runtime-plan.ts');
-        const previous = implicitPlanForLegacyReader(input.runtimePlan);
+        const previous = await implicitPlanForLegacyReader(input.runtimePlan, input.env);
         if (!previous) throw error;
         admitted = await submit({ ...request, initialData: previous });
       }
