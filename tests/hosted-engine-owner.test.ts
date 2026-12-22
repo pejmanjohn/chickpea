@@ -817,6 +817,60 @@ test('even in a live turn the caller cannot replace the launch, present a bare l
   assert.equal(attempts, 1);
 }));
 
+async function runKeyTurn(b: Awaited<ReturnType<typeof staged>>) {
+  const { config, settings } = localGatewayAppStores(b.stores);
+  const { modelRoute: previous, ...assignment } = b.job.assignment;
+  const { modelRoute } = await routeAssignment(assignment, config, b.env);
+  assert.equal(modelRoute?.payer, 'workspace-key');
+  const runId = b.request.submissionId;
+  const grant = await installationModelAccessGrant('anthropic', b.env, runId, settings, modelRoute);
+  assert.ok(grant?.fundingSource === 'customer' && modelRoute);
+  configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
+  const modelAccess = createModelAccessInterceptor({ lookup: async () => ({ grant, modelRoute, runId,
+    env: b.env, agentId: assignment.agentId, runKind: 'interactive' }), installationGrants: async () => assert.fail() });
+  const context = { agentName: 'chickpea-slack-v2', instanceId: b.request.instanceId, submissionId: runId };
+  const { model: keyModel, sent } = scriptedProvider([callsTools('read_slack_channel'), answers], { providerId: 'anthropic' });
+  await modelAccess({ type: 'agent', operationKind: 'prompt', operationId: 'reply' }, context, async () => {
+    const ask = () => registeredPiProvider('anthropic')!.streamSimple({ ...keyModel, id: model.split('/')[1]! },
+      normalizeContext({ messages: [{ role: 'user', content: 'Order?', timestamp: 1 }] }), {}).result();
+    assert.equal((await ask()).stopReason, 'toolUse');
+    await runFeeInterceptor({ type: 'tool', toolName: 'read_slack_channel' } as never, context, async () => {});
+    assert.equal((await ask()).stopReason, 'stop');
+  });
+  assert.equal(sent.length, 2);
+  return { modelAccess, context };
+}
+
+for (const mode of ['off', 'unanswered']) for (const exit of ['disconnect', 'api_key']) {
+  test(exit + ' with enrollment ' + mode + ' restores key execution without enrollment or companion calls', t =>
+    withCloudflareUserAgent(async () => {
+      linkedPorts(t);
+      const f = await staged(t);
+      const member = f.stores.identity.getMembership(f.request.actorMembershipId!)!;
+      const store = { db: f.db, env: f.env, identity: f.stores.identity, settings: f.stores.settings };
+      const read = t.mock.fn(async () => {
+        if (mode === 'unanswered') throw new Error('offline');
+        return false;
+      });
+      configureWorkspaceSubscriptionEnrollment(read);
+      const result = await workspaceConnection(store, attestConnectionAction(f.env, {
+        ...(exit === 'disconnect' ? { kind: 'disconnect' } : { kind: 'select', method: 'api_key' }),
+        vendor: 'anthropic', expectedRevision: f.plan.modelRoute!.connection!.selectionRevision, actor: {
+          session: '0'.repeat(64), userId: member.userId, membershipId: member.id,
+          organizationId: member.organizationId, installationId: 'fixture_a',
+        },
+      }));
+      assert.ok('status' in result && result.status.method === 'api_key');
+      const { resetModelAccessForTests } = await import('../src/config/model-access.ts');
+      t.after(resetModelAccessForTests);
+      const get = t.mock.method(unusedEngineBinding, 'get');
+      read.mock.resetCalls();
+      await runKeyTurn(f);
+      assert.equal(read.mock.callCount(), 0);
+      assert.equal(get.mock.callCount(), 0);
+    }));
+}
+
 test('the ledger behind the funding port has identical fee rows and no model debit on either installation', t =>
   withCloudflareUserAgent(async () => {
     const state = ports(t);
@@ -845,26 +899,7 @@ test('the ledger behind the funding port has identical fee rows and no model deb
     const { posts, r } = await slackReply(t, a);
     assert.ok(posts.includes('Order 43: shipped'));
     const before = state.enrollment;
-    const { config, settings } = localGatewayAppStores(b.stores);
-    const { modelRoute: previous, ...assignment } = b.job.assignment;
-    const { modelRoute } = await routeAssignment(assignment, config, b.env);
-    assert.equal(modelRoute?.payer, 'workspace-key');
-    const runId = b.request.submissionId;
-    const grant = await installationModelAccessGrant('anthropic', b.env, runId, settings, modelRoute);
-    assert.ok(grant?.fundingSource === 'customer' && modelRoute);
-    configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
-    const modelAccess = createModelAccessInterceptor({ lookup: async () => ({ grant, modelRoute, runId,
-      env: b.env, agentId: assignment.agentId, runKind: 'interactive' }), installationGrants: async () => assert.fail() });
-    const context = { agentName: 'chickpea-slack-v2', instanceId: b.request.instanceId, submissionId: runId };
-    const { model: keyModel, sent } = scriptedProvider([callsTools('read_slack_channel'), answers], { providerId: 'anthropic' });
-    await modelAccess({ type: 'agent', operationKind: 'prompt', operationId: 'reply' }, context, async () => {
-      const ask = () => registeredPiProvider('anthropic')!.streamSimple({ ...keyModel, id: model.split('/')[1]! },
-        normalizeContext({ messages: [{ role: 'user', content: 'Order?', timestamp: 1 }] }), {}).result();
-      assert.equal((await ask()).stopReason, 'toolUse');
-      await runFeeInterceptor({ type: 'tool', toolName: 'read_slack_channel' } as never, context, async () => {});
-      assert.equal((await ask()).stopReason, 'stop');
-    });
-    assert.equal(sent.length, 2);
+    const { modelAccess, context } = await runKeyTurn(b);
     assert.equal(state.enrollment, before);
     assert.deepEqual(attempts, ['fixture_a/chat', 'fixture_a/task', 'fixture_b/chat', 'fixture_b/task']);
     // Each attempt repeats chat once under the same fee identity. Only the

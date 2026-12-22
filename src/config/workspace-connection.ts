@@ -15,7 +15,7 @@ import { HOSTED_KEY_VERSION, workspaceStateKey } from './workspace-credential-ke
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import {
   baseGeneration, connectionView, credential, emptyConnection, keyCandidate, loadConnection, putPart, removePart, sameScope,
-  saveConnection, sealProof, workspaceRing, workspaceScope, workspaceSealContext,
+  saveConnection, sealProof, setting, workspaceRing, workspaceScope, workspaceSealContext,
   type Connection, type ConnectionScope, type ConnectionStore, type Vendor,
 } from './workspace-connection-record.ts';
 
@@ -54,10 +54,15 @@ class Refused extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
 
+export function leavesSubscription(action: ConnectionAction) {
+  return action.kind === 'disconnect' || action.kind === 'select' && action.method === 'api_key';
+}
+
 function authorize(store: ConnectionStore, { action, proof, authenticatedAt }: ConnectionRequest) {
   const { actor, vendor } = action;
   const hosted = deploymentServesManyInstallations(store.env);
-  if (hosted && (vendor !== 'anthropic' || !engineEnrolled(store.env, { engine: 'claude-code' }))) throw new Refused('forbidden');
+  if (hosted && (vendor !== 'anthropic' || !leavesSubscription(action) &&
+      !engineEnrolled(store.env, { engine: 'claude-code' }))) throw new Refused('forbidden');
   const age = Date.now() - authenticatedAt;
   if (!Number.isSafeInteger(age) || age < -1000 || age >= 30_000 || !/^[a-f0-9]{64}$/.test(proof) ||
       !timingSafeEqual(Buffer.from(proof), Buffer.from(attestConnectionAction(store.env, action, authenticatedAt).proof))) {
@@ -93,14 +98,20 @@ Promise<ConnectionResult> {
     const requireEnrollment = async () => {
       if (vendor !== 'anthropic' || !await workspaceSubscriptionEnabled(store.env, vendor)) throw new Refused('forbidden');
     };
-    if (hosted) await requireEnrollment();
+    // Only an authenticated owner may inspect a stored choice after revocation.
+    // Never let absence of a control turn this into first-time key selection.
+    const leaving = hosted && leavesSubscription(request);
+    if (hosted && !leaving) await requireEnrollment();
     const scope = authorize(store, assertion);
+    const storedExit = () => store.settings.getSetting(setting(vendor)) !== undefined;
+    if (leaving && !storedExit()) await requireEnrollment();
     const session = digest(scope, actor.membershipId, actor.userId, actor.session);
     let expected = request.kind === 'status' ? null : request.expectedRevision;
     const transaction = <T>(action: (c: Connection) => T): T => {
       const cleaned = Symbol('expired');
       const result = store.db.transaction(() => {
         if (!sameScope(scope, authorize(store, assertion))) throw new Refused('forbidden');
+        if (leaving && !storedExit() && !engineEnrolled(store.env, { engine: 'claude-code' })) throw new Refused('forbidden');
         let expired: string | undefined;
         const c = loadConnection(store, scope, id => { expired = id; });
         if (hosted && c.damaged) {

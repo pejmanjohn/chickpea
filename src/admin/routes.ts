@@ -3598,7 +3598,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         // Only a browser session may discover installation enrollment.
         if (hostedConnection.has(c) && (!principal.credentialId || principal.machine !== false ||
             principal.authenticatorKind !== 'better_auth' || c.req.raw.headers.has('authorization') ||
-            !await workspaceSubscriptionEnabled(c.env, 'anthropic'))) return c.json({ error: 'not_found' }, 404);
+            !await workspaceSubscriptionEnabled(c.env, 'anthropic') &&
+              !(permissionForRole(principal.role).has('admin.configure') && c.req.path.endsWith('/connection') &&
+                (c.req.method === 'DELETE' || c.req.method === 'PUT')))) return c.json({ error: 'not_found' }, 404);
         principalByContext.set(c, principal);
         setRequestPrincipal(c.req.raw, principal);
         const permission = permissionForAdminRequest(c, principal);

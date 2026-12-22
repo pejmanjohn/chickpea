@@ -412,7 +412,8 @@ for (const mode of ['absent', 'off', 'throwing', 'other installation', 'other pr
       }
     }
     assert.equal(f.authenticate.mock.callCount(), mode === 'enabled' ? 0 : 4);
-    assert.equal(f.requests.length, 0);
+    // Only the authenticated DELETE reaches the owner to check for a stored control.
+    assert.deepEqual(f.requests.map(r => r.action.kind), mode === 'enabled' ? [] : ['disconnect']);
     assert.equal(f.calls.length, 0);
     assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
     const foreign = { ...f.state, env: { ...f.state.env, ...hosted('other_installation') } };
@@ -443,13 +444,56 @@ for (const enabled of [true, false]) {
 }
 
 async function saveHostedKey(f: Awaited<ReturnType<typeof fixture>>) {
-  const credentialRefId = 'fabricated_key_reference';
+  const credentialRefId = crypto.randomUUID();
   const { installationId } = record.workspaceScope(f.state, 'anthropic');
   const envelope = await encryptModelProviderKeyEnvelope(f.ring, { purpose: 'model_provider_key',
     installationId, providerId: 'anthropic', credentialRefId, credentialVersion: 1 }, 'fabricated_key');
   assert.ok(f.state.settings.publishModelCredential({ providerId: 'anthropic', credentialRefId,
     expectedVersion: 0, version: 1, activeFrom: Date.now(), envelope }));
 }
+
+for (const mode of ['off', 'unanswered']) for (const exit of ['disconnect', 'api_key']) {
+  test('a stored hosted choice permits only ' + exit + ' with enrollment ' + mode, async t => {
+    const f = await fixture(t, true);
+    configureWorkspaceSubscriptionEnrollment(async () => true);
+    t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+    funding(t);
+    await saveHostedKey(f);
+    const { revision } = await f.claude();
+    configureWorkspaceSubscriptionEnrollment(async () => {
+      if (mode === 'unanswered') throw new Error('offline');
+      return false;
+    });
+    const leave = (expectedRevision: string | null, status = 200) => exit === 'disconnect'
+      ? f.request('anthropic', 'DELETE', '', { expectedRevision }, status)
+      : f.request('anthropic', 'PUT', '', { method: 'api_key', expectedRevision }, status);
+    const before = f.requests.length;
+    await f.request('anthropic', 'GET', '', undefined, 404);
+    await f.claude(revision, 404);
+    await f.request('anthropic', 'PUT', '', { method: 'subscription', expectedRevision: revision }, 404);
+    assert.equal(f.requests.length, before);
+    await leave(null, 409);
+    const { action } = f.requests.at(-1)!;
+    assert.ok(action.kind === 'disconnect' || action.kind === 'select');
+    const crossed = attestConnectionAction(f.state.env, { ...action, expectedRevision: revision,
+      actor: { ...action.actor, installationId: 'other_installation' } });
+    assert.deepEqual(await workspaceConnection(f.state, crossed), { error: 'forbidden' });
+    assert.equal(f.read('anthropic').revision, revision);
+    assert.equal((await leave(revision)).method, 'api_key');
+    assert.equal(f.read('anthropic').method, 'api_key');
+    assert.equal(!!f.row('access', 'anthropic'), exit !== 'disconnect');
+  });
+}
+
+test('a saved key alone cannot create a hosted choice while disabled', async t => {
+  const f = await fixture(t, true);
+  await saveHostedKey(f);
+  configureWorkspaceSubscriptionEnrollment(async () => false);
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  await f.request('anthropic', 'PUT', '', { method: 'api_key', expectedRevision: null }, 404);
+  assert.ok(f.requests.length <= 1);
+  assert.equal(f.state.settings.getSetting(record.setting('anthropic')), undefined);
+});
 
 for (const payer of ['platform', 'customer'] as const) {
   test('hosted disconnect restores the original Anthropic route for ' + payer, async t => {

@@ -10,7 +10,7 @@ import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { SettingsStoreLogic } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
-import { attestConnectionAction, intakeContext, workspaceConnection, type ConnectionAction, type ConnectionResult } from '../config/workspace-connection.ts';
+import { attestConnectionAction, intakeContext, leavesSubscription, workspaceConnection, type ConnectionAction, type ConnectionResult } from '../config/workspace-connection.ts';
 import { workspaceRing } from '../config/workspace-connection-record.ts';
 import { IdentityStoreLogic } from '../identity/store.ts';
 import { readBoundedRequestBody } from '../security/request-body-limit.ts';
@@ -42,7 +42,8 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
   const vendor = c.req.param('id');
   const unavailableRoute = () => c.json({ error: 'not_found' }, 404);
   const enabled = () => workspaceSubscriptionEnabled(c.env, 'anthropic');
-  if (hosted && (vendor !== 'anthropic' || c.req.method === 'POST' || !await enabled())) return unavailableRoute();
+  const mayLeave = c.req.path.endsWith('/connection') && (c.req.method === 'DELETE' || c.req.method === 'PUT');
+  if (hosted && (vendor !== 'anthropic' || c.req.method === 'POST' || !mayLeave && !await enabled())) return unavailableRoute();
   if (!principal?.credentialId || principal.machine !== false || principal.authenticatorKind !== 'better_auth' ||
       !permissionForRole(principal.role).has('admin.configure') || c.req.raw.headers.has('authorization')) {
     return c.json({ error: 'forbidden' }, 403);
@@ -62,7 +63,7 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
     const env: PlatformEnv = c.env ?? (isCloudflareTarget() ? {} : process.env);
     const run = async (action: ConnectionAction) => {
       const result = await execute(env, action);
-      if (hosted && !await enabled()) throw disabled;
+      if (hosted && (!leavesSubscription(action) || 'error' in result && result.error === 'forbidden') && !await enabled()) throw disabled;
       return result;
     };
     const { membershipId, userId, organizationId, credentialId } = principal;
@@ -73,13 +74,15 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
     if (method === 'GET' || method === 'HEAD') return respond(await run({ vendor, actor, kind: 'status' }));
     if (!/^application\/json(?:\s*;|$)/i.test(c.req.header('content-type') ?? '')) return invalid();
     const bounded = await readBoundedRequestBody(c.req.raw, 8192);
-    if (hosted && !await enabled()) return unavailableRoute();
+    const disabledChoice = hosted && !await enabled();
+    if (disabledChoice && (!mayLeave || !bounded.ok)) return unavailableRoute();
     if (!bounded.ok) return c.json({ error: 'request_too_large' }, 413);
     let body: unknown;
     try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bounded.body ?? undefined)); }
-    catch { return invalid(); }
+    catch { return disabledChoice ? unavailableRoute() : invalid(); }
     if (method === 'DELETE') {
       const parsed = v.safeParse(v.strictObject(expected), body);
+      if (disabledChoice && !parsed.success) return unavailableRoute();
       return parsed.success ? respond(await run({ vendor, actor, kind: 'disconnect', ...parsed.output })) : invalid();
     }
     if (method === 'PUT' && c.req.path.endsWith('/subscription')) {
@@ -98,6 +101,7 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
     }
     if (method === 'PUT') {
       const parsed = v.safeParse(v.strictObject({ ...expected, method: v.picklist(['api_key', 'subscription']) }), body);
+      if (disabledChoice && (!parsed.success || parsed.output.method !== 'api_key')) return unavailableRoute();
       return parsed.success ? respond(await run({ vendor, actor, kind: 'select', ...parsed.output })) : invalid();
     }
     const kind = c.req.param('action');
