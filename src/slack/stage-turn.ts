@@ -64,6 +64,12 @@ export async function stageTurnInputForDispatch(
     return proof;
   };
   if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && envelope.schemaVersion === 2) {
+    if (runtimePlan.installation) {
+      // Only the Agent's ordinary history projection belongs on this launch.
+      if (input.firstStart?.history) turnInput.shadow = { reason: 'thread_history', lastInputAt, renderMs: 0 };
+      await stage();
+      return;
+    }
     let body: import('../agents/submission-digest.ts').Submission | undefined;
     try {
       const { shadowSubmission } = await import('../agents/submission-shadow.ts');

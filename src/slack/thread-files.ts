@@ -12,8 +12,12 @@ export const FILE_HANDLE_PATTERN = /^file:([1-9][0-9]{0,2})$/;
 export const MAX_THREAD_FILES = 20;
 const SLACK_MIME_TYPE = /^[a-z0-9.+-]{1,40}\/[a-z0-9.+-]{1,80}$/;
 
+export function hostedNative(plan: Pick<RuntimePlanV2, 'installation' | 'runtimeModelRoute'> | undefined) {
+  return !!plan?.installation && plan.runtimeModelRoute?.source === 'native_engine';
+}
+
 export function canViewSlackPictures(plan: RuntimePlanV2 | undefined): boolean {
-  return plan?.runtimeModelRoute?.source === 'native_engine';
+  return plan?.runtimeModelRoute?.source === 'native_engine' && !hostedNative(plan);
 }
 
 export function fileHandle(ordinal: number): FileHandle {

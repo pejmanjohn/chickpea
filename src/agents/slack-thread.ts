@@ -242,7 +242,7 @@ import {
   bindCurrentRequestConversation,
   parseCurrentRequestEnvelope,
 } from '../memory/tool-policy.ts';
-import { canViewSlackPictures } from '../slack/thread-files.ts';
+import { canViewSlackPictures, hostedNative } from '../slack/thread-files.ts';
 import { useReadSlackFileTool } from '../slack/slack-file-tool.ts';
 import { useSlackAttachmentContext } from '../slack/attachment-context.ts';
 import { slackPresentationIntentCapability } from '../slack/presentation-intent.ts';
@@ -1430,7 +1430,7 @@ export function useRuntimePlanAgent(
     // A native engine launches once per turn, for the turn's requester, so a later message waits for its own turn
     // unless that same client accepts it at a tool boundary.
     native: plan.runtimeModelRoute?.source === 'native_engine',
-    blocked: () => fileCompletion.unresolved() || fileCompletion.state().repairRequested,
+    blocked: () => hostedNative(plan) || fileCompletion.unresolved() || fileCompletion.state().repairRequested,
     fold: async (request) => getSlackStateStore(await resolveAgentPlatformEnv()).foldTurn?.(request),
     answerRelease: async () => answerReleaseSetting(await resolveAgentPlatformEnv(), plan.conversation.channelId),
   });
@@ -1510,6 +1510,7 @@ export function useRuntimePlanAgent(
   }
   const runtimeInstructions = options.instructionsInSystemBase !== true;
   if (runtimeInstructions) useInstruction(RUNTIME_PLAN_INSTRUCTIONS.honesty);
+  if (hostedNative(plan)) useInstruction(HOSTED_CLAUDE_LIMITS);
   useInstruction(runtimePlanConnectedServicesInstruction(plan));
   if (options.slackCapabilities) {
     useInstruction(runtimePlanSlackCapabilitiesInstruction(options.slackCapabilities));
@@ -1650,7 +1651,8 @@ export function useRuntimePlanAgent(
         ).read(handle));
       }
       useInstruction(buildArtifactToolsInstruction({
-        imageTool: plan.imageCapability?.filled === true,
+        imageTool: !hostedNative(plan) && plan.imageCapability?.filled === true,
+        picturesDisabled: hostedNative(plan),
         canEdit: plan.imageCapability?.acceptsImageInput === true,
         webChat,
       }));
@@ -1747,16 +1749,19 @@ function parseSlackRuntimePlan(value: unknown): RuntimePlanV2 {
   return plan;
 }
 
+export const HOSTED_CLAUDE_LIMITS =
+  'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn. Say so if requested. Read text files with read_slack_file.';
+
 /**
  * The coding-workspace tools mount when the plan has the coding-workspace
  * capability. Only the Cloudflare target has one, and an export-only file
  * repair may not change or run anything in it.
  */
 export function runtimePlanWorkspaceToolsMounted(
-  plan: Pick<RuntimePlanV2, 'codingWorkspace'>,
+  plan: Pick<RuntimePlanV2, 'codingWorkspace' | 'installation' | 'runtimeModelRoute'>,
   repairing: boolean,
 ): boolean {
-  return plan.codingWorkspace !== undefined && isCloudflareTarget() && !repairing;
+  return !hostedNative(plan) && plan.codingWorkspace !== undefined && isCloudflareTarget() && !repairing;
 }
 
 /** Persistent coordinator state: the thread's workspace names, open set, and retirements. */
@@ -1870,7 +1875,7 @@ async function createRuntimePlanWorkspace(
   generation: number,
   input: RuntimePlanWorkspaceInput,
 ): Promise<{ session: WorkspaceSession; end: () => Promise<void> } | undefined> {
-  if (!isCloudflareTarget() || !plan.codingWorkspace) {
+  if (!isCloudflareTarget() || !plan.codingWorkspace || hostedNative(plan)) {
     return undefined;
   }
   try {
@@ -2246,7 +2251,7 @@ export function createRuntimePlanArtifactTools(
     getSettingsStore(await resolveAgentPlatformEnv()), destination,
   );
   const imageInventory = options.imageInventory ?? conversationThreadImageInventory(plan.conversation, options.threadImages);
-  const engineSchedule = options.schedule && plan.runtimeModelRoute?.source === 'native_engine';
+  const engineSchedule = !!options.schedule && !hostedNative(plan) && plan.runtimeModelRoute?.source === 'native_engine';
   const recovery = {
     inventory: imageInventory,
     resolveTransport: binding.resolveTransport,
@@ -2263,7 +2268,7 @@ export function createRuntimePlanArtifactTools(
     reuseImage: async (input: { record: ThreadImageRecord; filename: string; byteLength: number }) =>
       reuseImageWithReceipt({ ...input, destination, accumulator, writeReceipts: writeArtifactReceipts }),
   };
-  const imageOptions = imageCapability?.filled && reserveImageCall ? {
+  const imageOptions = !hostedNative(plan) && imageCapability?.filled && reserveImageCall ? {
     pictures: canViewSlackPictures(plan),
     acceptsImageInput: imageCapability.acceptsImageInput,
     ...(imageCapability.maxOutputsPerCall === undefined ? {} : {
@@ -2381,7 +2386,7 @@ export function createRuntimePlanArtifactTools(
       : []),
     ...(!options.fileCompletion?.repairing && imageOptions ? [createImageArtifactTool(imageOptions)] : []),
     ...(!options.fileCompletion?.repairing && (imageOptions || engineSchedule) ? [createRecoverImageTool(recovery)] : []),
-    ...browserTools.filter(tool => !engineSchedule || canViewSlackPictures(plan) || tool.name !== 'browser_look'),
+    ...browserTools.filter(tool => (!engineSchedule && !hostedNative(plan)) || canViewSlackPictures(plan) || tool.name !== 'browser_look'),
     ...(uploadTool ? [uploadTool] : []),
   ];
 }

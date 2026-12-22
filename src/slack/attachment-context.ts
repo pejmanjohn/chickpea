@@ -24,7 +24,7 @@ import {
   runWithAttachmentModelContext,
 } from './attachment-model-context.ts';
 import { safeFilename } from './message-text.ts';
-import { canViewSlackPictures, type FileHandle, parseThreadFileIds, READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
+import { canViewSlackPictures, hostedNative, type FileHandle, parseThreadFileIds, READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
 import type { GatewayAttachmentClient } from './gateway/client.ts';
 import { createSlackAttachmentClient } from './attachment-client.ts';
 
@@ -95,6 +95,7 @@ interface SlackAttachmentPromptOptions {
 }
 
 interface SlackAttachmentAnalysisInput {
+  plan?: RuntimePlanV2;
   intake: Exclude<SlackAttachmentIntake, { kind: 'none' }>;
   threadFileIds?: readonly string[];
   gateway: GatewayAttachmentClient;
@@ -196,6 +197,21 @@ export async function createSlackAttachmentAnalysis(
       totalBytes: 0,
       totalCharacters: 0,
     };
+  }
+
+  if (hostedNative(input.plan)) {
+    // No side prompt or visual payload. Keep the same text and archive
+    // handles the normal Slack file reader can open in the main turn.
+    const readable: NormalizedSlackAttachment[] = [];
+    const failures = [...normalized.failures];
+    for (const file of normalized.attachments) {
+      if (file.kind === 'image') failures.push(unsupportedImageFailure(file));
+      else if (file.kind === 'pdf' && file.pdfCompleteness === 'native_required') failures.push(nativePdfFailure(file));
+      else readable.push(file);
+    }
+    const result = resultFromNormalization({ ...normalized, attachments: readable, failures });
+    for (const entry of result.manifest) if (entry.code === 'analyzed') entry.code = 'available';
+    return result;
   }
 
   if (normalized.attachments.length === 0) {
@@ -430,11 +446,11 @@ export function useSlackAttachmentContext(
 
   useAgentStart(async ({ append, harness, log, signal }) => {
     const env = await resolvePlatformEnv();
-    const model = await prepareModel(env);
+    const model = hostedNative(plan) ? undefined : await prepareModel(env);
     let result: SlackAttachmentAnalysisResult;
     try {
       result = await createSlackAttachmentAnalysis({
-        intake,
+        plan, intake,
         ...(threadFileIds ? { threadFileIds } : {}),
         gateway: createGateway(env),
         ...(model ? { model } : {}),

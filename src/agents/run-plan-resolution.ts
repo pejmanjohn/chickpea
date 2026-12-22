@@ -117,10 +117,12 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
   const { assignment, env, settings } = input;
   const resolveModel = input.resolveModel ?? resolveRuntimeModel;
   const connections = input.connections;
+  const hosted = deploymentServesManyInstallations(env) && assignment.modelRoute?.payer === 'workspace-subscription';
   // Independent reads, in one round to the state store.
   const [workspaceDecision, connectionContext, resolved, imageRole, browserCapability, websiteLogins] =
     await Promise.all([
-      input.decideCodingWorkspace?.() ?? resolveCodingWorkspaceDecision(assignment, env, settings),
+      hosted ? { capability: 'unavailable', unavailableFallback: false } as const
+        : input.decideCodingWorkspace?.() ?? resolveCodingWorkspaceDecision(assignment, env, settings),
       connections && 'actorMembershipId' in connections
         ? resolveConnectionAccountContext({
             config: connections.config,
@@ -130,7 +132,7 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
           })
         : undefined,
       input.resolvedModel ? undefined : resolveModel(assignment.agentId, input.model, { settings, ...(env ? { env } : {}) }),
-      resolveAgentModelRoleFromStore({
+      hosted ? undefined : resolveAgentModelRoleFromStore({
         imageSelection: input.imageSelection,
         frozenImageKey: input.toolSelections?.openai === null ? null : !!input.toolSelections?.openai,
         role: 'image',
@@ -169,7 +171,7 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
   return {
     assignment,
     ...runtimeModel,
-    imageCapability: imageCapabilityForResolution(imageRole),
+    imageCapability: imageRole ? imageCapabilityForResolution(imageRole) : { role: 'image', filled: false, acceptsImageInput: false },
     ...(codingModel ? { codingWorkspace: { codingModel } } : available ? { directCodingWorkspace: true } : {}),
     sandboxUnavailableFallback: workspaceDecision.unavailableFallback,
     ...(browserCapability ? { browserCapability } : {}),

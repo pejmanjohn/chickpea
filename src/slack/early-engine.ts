@@ -48,6 +48,10 @@ export async function readsHistory(env: PromptSlackAgentInput['env'], plan: Runt
   try {
     const { CHICKPEA_SLACK_AGENT_BINDING } = await import('./bounded-agent-observation.ts');
     if (!await agentReadsHistory(env, CHICKPEA_SLACK_AGENT_BINDING, instanceId, turnJobId)) return false;
+    if (deploymentServesManyInstallations(env)) {
+      assertInstallationOwnership(plan.installation, env);
+      return plan.modelRoute?.harness === 'claude-code' && plan.modelRoute.payer === 'workspace-subscription';
+    }
     const { turn, engine, hostId } = identity(env, plan, turnJobId, instanceId, await slackTurnSubmissionId(instanceId, turnJobId));
     const result = await within(connectEngine(env, hostId).engineLink({
       op: 'prepare', turn, engine, readyBy: Date.now() + 15_000,

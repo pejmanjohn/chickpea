@@ -1408,7 +1408,7 @@ async function runTurnAttempt(
           ? { modelRepairText: agentFailureTextIn(turn.channelId) }
         : held && (held.modelRoute || /^(anthropic|openai)\//.test(held.model)) && !skipMemory && !options.flueDispatch?.flueSettlement
           ? (await import('../config/model-routing.ts')).resolveModelRoute(held.model,
-              options.appStores?.config ?? getConfigStore(platformEnv), platformEnv, held.modelRoute)
+              options.appStores?.config ?? getConfigStore(platformEnv), platformEnv, held.modelRoute, undefined, turn)
             .then(route => route && (held.modelRoute || route.harness === 'standard') ? undefined : { modelRepairText: agentFailureTextIn(turn.channelId) })
           : undefined,
     ]);
@@ -3444,7 +3444,8 @@ export async function freezeRuntimePlanForTurn(input: {
       return view;
     },
   };
-  const assignment = await routeAssignment({ ...input.assignment, model: canonicalModel }, choices, input.platformEnv);
+  const assignment = await routeAssignment({ ...input.assignment, model: canonicalModel }, choices, input.platformEnv,
+    input.assignment.modelRoute ? input.turn : undefined);
   const route = assignment.modelRoute;
   if (!route || assignment.modelUnavailable) {
     throw (await import('../config/installation-model-access.ts')).providerSetupRequired(canonicalModel.split('/')[0]!, true);
@@ -3510,6 +3511,12 @@ export async function freezeRuntimePlanForTurn(input: {
     }),
     ...(frontDesk ? { frontDesk } : {}),
   });
+  if (installation && route.payer === 'workspace-subscription') {
+    const { warmHostedClaude, hostedClaudeRoute } = await import('../config/hosted-engine.ts');
+    if (!input.platformEnv || !await warmHostedClaude(input.platformEnv) || !hostedClaudeRoute(input.platformEnv, candidate)) {
+      throw new (await import('../agents/engine-route.ts')).EngineReplyRefused();
+    }
+  }
   const decision = input.persist
     ? await input.persist(candidate)
       : {

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import type { TestContext } from 'node:test';
-import { normalizeContext, type Message } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, normalizeContext, type Message } from '@earendil-works/pi-ai';
 import { lookupAttemptModelAccess } from '../../src/agents/model-access-lookup.ts';
 import { nativeEngineInterceptor } from '../../src/agents/native-engine-gate.ts';
 import type { RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
@@ -42,7 +42,7 @@ const id = (name: string) => ({ name, toString: () => createHash('sha256').updat
 const operation = { type: 'agent', operationKind: 'prompt', operationId: 'op' } as const;
 
 export function linkedRunner(t: TestContext, f: {
-  env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
+  fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
 }) {
   const { instanceId, submissionId, turnJobId } = f.request;
   const installationId = requireInstallationScope(f.env)!.installationId;
@@ -55,6 +55,8 @@ export function linkedRunner(t: TestContext, f: {
   const settle = async () => { while (tasks.length) await Promise.all(tasks.splice(0)); };
   const phases: string[] = [], commands: string[] = [], records: string[] = [];
   const sends: boolean[] = [];
+  let carriedHistory = false;
+  container.state.history = true;
   const outbound = engineOutbound({ now: Date.now, async fetch(input, init) {
     const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
     sends.push(headers.get('authorization') === 'Bearer sk-ant-oat01-' + 'synthetic'.repeat(5));
@@ -84,6 +86,10 @@ export function linkedRunner(t: TestContext, f: {
   }), companion, { containerId: String(id(target)), installationId, engine: 'claude-code' });
   container.state.beforeFetch = async body => {
     const wire = JSON.parse(body);
+    if (wire.request?.command.kind === 'start') {
+      const prior = JSON.stringify(wire.request.command.turn.history ?? []);
+      carriedHistory = prior.includes('Earlier order') && prior.includes('Number 43');
+    }
     if (!(wire.kind === 'claim' ? wire.firstPermit : wire.request?.command.kind === 'permit')) return;
     const response = await spend();
     assert.equal(response.status, 200);
@@ -115,7 +121,11 @@ export function linkedRunner(t: TestContext, f: {
   const stage = (plan = f.plan) => writeStagedTurnInput(sql, serializeSlackTurnInput(createSlackTurnInput({
     turnJobId, instanceId, submissionId, runtimePlan: plan, observation,
   })), 1);
-  stage();
+  const stageInput = async (input: import('../../src/agents/turn-input.ts').SlackTurnInputV1) => {
+    assert.ok(!input.early);
+    writeStagedTurnInput(sql, serializeSlackTurnInput(input), 1);
+  };
+  if (!f.fromSlack) stage();
   const work = createWorkModelInvocationInterceptor({
     resolveTarget: async () => ({ turnJobId, instanceId, submissionId, ...observation }),
   });
@@ -127,7 +137,7 @@ export function linkedRunner(t: TestContext, f: {
   const envelope = serializeCurrentRequestEnvelope('Order?', false, 'U12345678', '1800000000.000001', { schemaVersion: 2 });
   const user = '<slack_message type="slack.message" turnJobId="' + turnJobId +
     '" slackUserId="U12345678" messageTs="1800000000.000001">\nOrder?\n' + envelope + '\n</slack_message>';
-  async function run(tool = async () => {}) {
+  async function run(tool = async () => {}, prior = '') {
     useAgentObjectStorageForTests(() => ({ env, storage: { sql } }));
     let result = '';
     await work(operation, context, () => access(operation, context, () => nativeEngineInterceptor(operation, context, async () => {
@@ -143,6 +153,9 @@ export function linkedRunner(t: TestContext, f: {
         ] },
         { role: 'user', timestamp: 0, content: user },
       ];
+      if (prior) messages.unshift({ role: 'user', timestamp: 0,
+        content: user.replace(turnJobId, 'previous').replace('messageTs=', 'requesterText="Earlier order" messageTs=') },
+        fauxAssistantMessage(prior));
       const request = async () => {
         const stream = () => provider.streamSimple(model, normalizeContext({ messages }), {}).result();
         let reply: Awaited<ReturnType<typeof stream>> | undefined;
@@ -164,5 +177,6 @@ export function linkedRunner(t: TestContext, f: {
     await settle();
     return result;
   }
-  return { run, env, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
+  const invoke = (toolName: string, next: () => Promise<void>) => access({ type: 'tool', toolName } as never, context, next);
+  return { run, invoke, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
 }

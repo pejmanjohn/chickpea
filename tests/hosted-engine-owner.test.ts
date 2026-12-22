@@ -3,12 +3,15 @@ import { test, type TestContext } from 'node:test';
 import { compileRuntimePlanV2, implicitPlanForLegacyReader } from '../src/agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
-import { engineAuthorityRequest } from '../src/config/engine-authority.ts';
+import { engineAuthorityRequest, prepareHostedFreeze } from '../src/config/engine-authority.ts';
 import { authorizeEngineSource, rejectEngineCredential, requestEngineRenewal } from '../src/config/engine-source.ts';
 import { verifySource } from '../src/config/engine-transport-keys.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests, type PlatformFundingPort } from '../src/config/platform-funding.ts';
 import { installationOwnershipOf } from '../src/config/installation-scope.ts';
 import { routeAssignment } from '../src/config/model-routing.ts';
+import { runTurn, freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
+import { stageTurnInputForDispatch } from '../src/slack/stage-turn.ts';
+import { CHICKPEA_SLACK_AGENT_BINDING } from '../src/slack/bounded-agent-observation.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { frozenSubscription, unusedEngineBinding } from './fixtures/engine-binding.ts';
@@ -54,7 +57,8 @@ function ports(t: TestContext) {
   return state;
 }
 
-async function staged(t: TestContext, installationId = 'fixture_a', linked = true) {
+type SlackCase = 'app_mention' | 'dm_message' | 'implicit_thread_reply';
+async function staged(t: TestContext, installationId = 'fixture_a', linked = true, source?: SlackCase) {
   const job = turnJob('same_job');
   const { turn, assignment } = job;
   const { stores, env, binding } = await hostedClaude(t, { ...transportEnv(installationId), ENGINE: unusedEngineBinding }, turn.workspaceId);
@@ -65,16 +69,37 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
   config.createAgent({ id: assignment.agentId, name: 'Reader', instructions: 'Read.', enabled: true,
     creatorMembershipId: owner.membership.id, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
   const agent = config.getAgent(assignment.agentId);
+  const app = localGatewayAppStores(stores);
   const route = { ...frozenSubscription(turn.workspaceId, 'claude-code'), connection: binding,
     ...(agent.credentialIncarnation ? { incarnation: agent.credentialIncarnation } : {}) };
-  Object.assign(assignment, { model, agent, modelRoute: route });
-  const plan = compileRuntimePlanV2({ turn, assignment, installation: installationOwnershipOf(env)!,
-    instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel({ engine: 'claude-code' }, model) });
+  Object.assign(assignment, { model, agent });
+  turn.text = 'Order?';
+  if (source) {
+    config.ensureWorkspaceInstallation({ workspaceId: turn.workspaceId, transportMode: 'direct', botUserId: 'UBOT' });
+    config.putAgentChannelGrant({ agentId: assignment.agentId, workspaceId: turn.workspaceId, channelId: turn.channelId,
+      status: 'active', createdByMembershipId: owner.membership.id, channelLabel: 'orders' });
+    turn.source = source;
+    turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
+    if (source === 'implicit_thread_reply') turn.threadTs = '1799999999.000001';
+    if (source === 'dm_message') {
+      turn.channelId = assignment.channelId = 'D12345678';
+      turn.channelType = 'im';
+      turn.contextMode = 'dm_history';
+    }
+    Object.assign(assignment, await routeAssignment(assignment, app.config, env, turn));
+    assert.equal(assignment.modelRoute?.payer, 'workspace-subscription');
+  } else assignment.modelRoute = route;
   turnJobs.enqueue(job);
   assert.ok(turnJobs.assignRunner(job.id));
   turnJobs.confirmRunner(job.id);
-  const { instanceId } = turnJobs.freezeRuntimePlan(job.id, plan);
-  turnJobs.prepareFlueDispatch(job.id, turn.text, { generation: job.id, executor: 'runner',
+  const persist = async (candidate: ReturnType<typeof compileRuntimePlanV2>) =>
+    turnJobs.freezeRuntimePlan(job.id, candidate, await prepareHostedFreeze(stores, env));
+  const decision = source ? (await freezeRuntimePlanForTurn({ turn, assignment, memoryEpoch: Promise.resolve(1),
+    configStore: app.config, settingsStore: app.settings, platformEnv: env, persist })).decision
+    : await persist(compileRuntimePlanV2({ turn, assignment, installation: installationOwnershipOf(env)!,
+      instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel({ engine: 'claude-code' }, model) }));
+  const { instanceId, runtimePlan: plan } = decision;
+  const dispatch = turnJobs.prepareFlueDispatch(job.id, turn.text, { generation: job.id, executor: 'runner',
     runnerKey: turnJobs.runnerThreadKey(job.id, slackAgentThreadKey)! });
   const submissionId = await slackTurnSubmissionId(instanceId, job.id);
   const request = { ...engineAuthorityRequest({ turnJobId: job.id, instanceId, submissionId }, plan, turn.actorMembershipId),
@@ -89,7 +114,7 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
     const result = await issue();
     assert.ok(typeof result === 'string' && result !== 'allowed');
   };
-  return { env, plan, stores, request, job, issue, permit, denied, db: config.db };
+  return { env, plan, stores, request, job, issue, permit, denied, db: config.db, app, decision, dispatch, fromSlack: !!source };
 }
 
 test('owner admits only exact scoped Slack authority, even without a receipt or a linked member', t => withCloudflareUserAgent(async () => {
@@ -179,7 +204,7 @@ for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organi
   }));
 }
 
-test('hosted assignment cannot yet reach end to end execution through the default resolver', t => withCloudflareUserAgent(async () => {
+test('the default resolver without a Slack requester never authorizes a hosted assignment', t => withCloudflareUserAgent(async () => {
   ports(t);
   const { env, stores, job } = await staged(t);
   const result = await routeAssignment(job.assignment, localGatewayAppStores(stores).config, env);
@@ -471,7 +496,7 @@ test('the ledger behind the funding port has identical fee rows and no model deb
         return post.run(row.installationId, row.runId, row.tier, row.agentId).changes ? { kind: 'posted' } : { kind: 'duplicate' };
       },
     });
-    const a = await staged(t), b = await staged(t, 'fixture_b');
+    const a = await staged(t, 'fixture_a', true, 'app_mention'), b = await staged(t, 'fixture_b');
     const member = b.stores.identity.getMembership(b.request.actorMembershipId!)!;
     const store = { db: b.db, env: b.env, identity: b.stores.identity, settings: b.stores.settings };
     const result = await workspaceConnection(store, attestConnectionAction(b.env, { kind: 'select', vendor: 'anthropic',
@@ -480,8 +505,8 @@ test('the ledger behind the funding port has identical fee rows and no model deb
         installationId: 'fixture_b',
       } }));
     assert.ok('status' in result && result.status.method === 'api_key');
-    const runner = linkedRunner(t, a);
-    assert.equal(await runner.run(), 'Order 43: shipped');
+    const { posts } = await slackReply(t, a);
+    assert.ok(posts.includes('Order 43: shipped'));
     const before = state.enrollment;
     const { config, settings } = localGatewayAppStores(b.stores);
     const { modelRoute: previous, ...assignment } = b.job.assignment;
@@ -507,4 +532,202 @@ test('the ledger behind the funding port has identical fee rows and no model deb
     assert.deepEqual(ledger.prepare('SELECT * FROM fees ORDER BY installation, tier').all().map(r => ({ ...r })),
       [a, b].flatMap(f => ['chat', 'task'].map(tier => ({ installation: f.plan.installation!.installationId,
         run: f.request.submissionId, tier, agent: f.plan.agentId }))));
+  }));
+
+test('owner must revalidate the installed assignment inside the freeze transaction', t => withCloudflareUserAgent(async () => {
+  const state = linkedPorts(t);
+  const a = await staged(t), b = await staged(t, 'fixture_b');
+  for (const [f, other] of [[a, b], [b, a]] as const) {
+    const { turnJobs } = f.stores;
+    const id = 'pending_freeze';
+    turnJobs.enqueue({ ...f.job, id, evtKey: id, msgKey: id });
+    assert.ok(turnJobs.assignRunner(id));
+    turnJobs.confirmRunner(id);
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan));
+    const verify = await prepareHostedFreeze(f.stores, f.env);
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, other.plan, verify));
+    state.now += 30_000;
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan, verify));
+    const warmed = await prepareHostedFreeze(f.stores, f.env);
+    f.db.run("DELETE FROM app_settings WHERE key = 'provider.anthropic.connection'");
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan, warmed));
+    assert.equal(turnJobs.getFrozenRuntimePlan(id), undefined);
+    state.now += 30_000;
+    const before = state.enrollment;
+    await assert.rejects(prepareHostedFreeze(f.stores, f.env));
+    assert.equal(state.enrollment, before);
+  }
+}));
+
+test('a hosted native plan cannot mount or invoke coding, picture or screenshot tools', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const { canViewSlackPictures } = await import('../src/slack/thread-files.ts');
+  const { createRuntimePlanArtifactTools, runtimePlanWorkspaceToolsMounted } = await import('../src/agents/slack-thread.ts');
+  const { createArtifactReceiptAccumulator } = await import('../src/slack/artifact-receipts.ts');
+  const forged = { ...f.plan, codingWorkspace: { available: true as const },
+    imageCapability: { role: 'image' as const, filled: true, acceptsImageInput: true },
+    browserCapability: { provider: 'browserbase' as const } };
+  assert.equal(canViewSlackPictures(f.plan), false);
+  assert.equal(runtimePlanWorkspaceToolsMounted(forged, false), false);
+  const tools = createRuntimePlanArtifactTools(forged, createArtifactReceiptAccumulator(() => {}), () => {});
+  assert.ok(tools.every(tool => !['generate_image', 'recover_image', 'browser_look'].includes(tool.name)));
+  const r = linkedRunner(t, f);
+  assert.equal(await r.run(async () => {
+    const { currentPictureReceiver, currentUploadReceiver } = await import('../src/agents/native-engine-provider.ts');
+    assert.equal(currentPictureReceiver(), undefined);
+    assert.equal(currentUploadReceiver(), undefined);
+    for (const tool of ['workspace_task', 'workspace_open', 'generate_image', 'recover_image', 'browser_look']) {
+      await assert.rejects(r.invoke(tool, async () => assert.fail()), { code: 'scope_missing' });
+    }
+  }), 'Order 43: shipped');
+  assert.equal(r.sends.length, 2);
+}));
+
+test('a hosted subscription follow-up is never folded into a key or subscription head, or vice versa', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const rows = f.stores.turnJobs;
+  for (const pair of ['sk', 'ss', 'ks']) {
+    const threadTs = '180000000' + (['sk', 'ss', 'ks'].indexOf(pair) + 1) + '.000001';
+    for (let i = 0; i < 2; ++i) {
+      const id = pair + i;
+      const assignment = { ...f.job.assignment };
+      if (pair[i] === 'k') delete assignment.modelRoute;
+      rows.enqueue({ id, msgKey: id, evtKey: id, assignment, turn: { ...f.job.turn, eventId: id,
+        threadTs, messageTs: threadTs.slice(0, -1) + (i + 1), source: i ? 'implicit_thread_reply' : 'app_mention' } });
+    }
+    assert.equal(rows.fold({ phase: 'start', headId: pair + 0 }).messages.length, 0);
+  }
+}));
+
+async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>>, tool = async () => {}, prior = '') {
+  const r = linkedRunner(t, f);
+  const { turn, assignment } = f.job;
+  const posts: string[] = [];
+  const ok = async () => ({ ok: true, channel: turn.channelId, ts: '1800000000.000005', messages: [] });
+  const post = async (input: { text?: string; markdown_text?: string; chunks?: { text?: string }[] }) => {
+    posts.push(input.text ?? input.markdown_text ?? input.chunks?.map(c => c.text).join('') ?? '');
+    return ok();
+  };
+  const client = { apiCall: ok, assistant: { threads: { setStatus: ok } }, reactions: { add: ok, remove: ok },
+    conversations: { replies: ok, history: ok, info: ok }, users: { info: ok },
+    chat: { postMessage: post, startStream: post, appendStream: post, stopStream: post, update: post, delete: ok } };
+  const env = { ...f.env, [CHICKPEA_SLACK_AGENT_BINDING]: {
+    idFromName: (id: string) => id, get: () => ({ chickpeaWake: async () => 'history' }),
+  } };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ ok: true, channel: { id: turn.channelId, is_member: true },
+    members: ['UBOT', turn.userId], user: { id: turn.userId, team_id: turn.workspaceId } });
+  t.after(() => { globalThis.fetch = originalFetch; });
+  await runTurn(turn, assignment, env, {
+    installationContext: { workspaceId: turn.workspaceId, transportMode: 'direct', botUserId: 'UBOT',
+      botToken: 'synthetic', sharedAppReads: false, client: client as never }, turnId: f.job.id, appStores: f.app, settingsStore: f.app.settings,
+    locallyStopped: () => f.stores.turnJobs.runnerView(f.job.id).job?.stop?.role === 'stopped',
+    stopEnding: { finish: async () => ({ stopperUserId: turn.userId, unread: 0, pullRequests: [], windingDown: false }) },
+    runtimePlanDecision: f.decision, usageRecordingEnabled: false, publicUrl: 'https://example.invalid',
+    async agentPrompt(input) {
+      assert.equal(input.runtimePlan?.harnessRevision, f.plan.harnessRevision);
+      await stageTurnInputForDispatch({ ...input, stageTurnInput: r.stageInput }, f.dispatch, f.plan,
+        r.observation, undefined, Date.now(), true);
+      const text = await r.run(tool, prior);
+      if (!text || text === 'error' || text === 'aborted') {
+        const { AgentPromptFailure } = await import('../src/slack/flue-dispatch.ts');
+        throw new AgentPromptFailure('agent');
+      }
+      return { text, requestedModel: model, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' };
+    },
+  });
+  return { r, posts: posts.join('') };
+}
+
+for (const source of ['app_mention', 'dm_message', 'implicit_thread_reply'] as const) {
+  test('Slack ' + source + ' freezes, stages and delivers a scoped two-step reply', t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const thread = source === 'implicit_thread_reply';
+    const f = await staged(t, 'fixture_a', true, source);
+    assert.equal(f.plan.codingWorkspace, undefined);
+    assert.equal(f.plan.imageCapability?.filled, false);
+    const { r, posts } = await slackReply(t, f, async () => {}, thread ? 'Number 43' : '');
+    assert.ok(posts.includes('Order 43: shipped'), 'missing delivered answer');
+    assert.equal(r.history(), thread);
+    assert.deepEqual(r.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
+    assert.deepEqual(r.sends, [true, true]);
+    assert.deepEqual([state.enrollment, state.funding, r.seats.rows], [1, 1, 0]);
+  }));
+}
+
+test('released owner and Agent refuse the actual hosted dispatch without projection or stage replay', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'app_mention');
+    const { portsForBegin } = await import('../src/slack/legacy-turn-store.ts');
+    const { releasedPlan } = await import('./helpers/mixed-build.ts');
+    const before = JSON.stringify(f.plan);
+    let writes = 0;
+    const old = portsForBegin({ env: f.env, turnJobs: { freezeRuntimePlan() { writes++; } } } as never, {});
+    await assert.rejects(async () => old.turnJobs.freezeRuntimePlan(f.job.id, f.plan), /lacks engine/);
+    assert.equal(writes, 0);
+    let stages = 0;
+    await assert.rejects(stageTurnInputForDispatch({
+      env: f.env, turnId: f.job.id, conversationKey: f.plan.conversation.continuityKey, requestedModel: model,
+      message: f.job.turn.text, state: {} as never,
+      async stageTurnInput(input) { stages++; releasedPlan(input.runtimePlan); },
+    }, f.dispatch, f.plan, { generation: f.job.id }, undefined, Date.now()), { status: 503 });
+    assert.equal(stages, 1);
+    assert.ok(before === JSON.stringify(f.plan));
+  }));
+
+for (const loss of ['customer', 'enrolled', 'member', 'agent', 'disconnect', 'key', 'Stop', 'overflow'] as const) {
+  test('Slack ends with the existing text after ' + loss, t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, loss === 'overflow' ? 'implicit_thread_reply' : 'dm_message');
+    const { r, posts } = await slackReply(t, f, async () => {
+      if (loss === 'customer' || loss === 'enrolled') { state[loss] = false; state.now += 30_000; }
+      if (loss === 'member') f.db.run("UPDATE identity_memberships SET status = 'removed'");
+      if (loss === 'agent') f.db.run("UPDATE config_agents SET credential_incarnation = 'changed'");
+      if (loss === 'disconnect' || loss === 'key') {
+        const member = f.stores.identity.getMembership(f.request.actorMembershipId!)!;
+        const actor = { membershipId: member.id, userId: member.userId, organizationId: member.organizationId,
+          session: '0'.repeat(64), installationId: f.plan.installation!.installationId };
+        const result = await workspaceConnection({ db: f.db, env: f.env, identity: f.stores.identity, settings: f.stores.settings },
+          attestConnectionAction(f.env, { actor, vendor: 'anthropic', expectedRevision: f.plan.modelRoute!.connection!.selectionRevision,
+            ...(loss === 'key' ? { kind: 'select', method: 'api_key' } : { kind: 'disconnect' }) }));
+        assert.ok('status' in result);
+      }
+      if (loss === 'Stop') f.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment),
+        source: 'typed', stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
+    }, loss === 'overflow' ? 'earlier '.repeat(550_000) : '');
+    assert.equal(r.sends.length, loss === 'overflow' ? 0 : 1);
+    assert.equal(r.seats.rows, 0);
+    const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    assert.ok(posts.includes(loss === 'Stop' ? 'Stopped by <@U12345678>.' : AGENT_FAILURE_TEXT));
+  }));
+}
+
+test('hosted Slack lists text handles and explicitly refuses pictures and native PDF without a second model', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const { plan } = await staged(t);
+    const { createSlackAttachmentAnalysis, formatSlackAttachmentSignal } = await import('../src/slack/attachment-context.ts');
+    const { HOSTED_CLAUDE_LIMITS } = await import('../src/agents/slack-thread.ts');
+    assert.equal(HOSTED_CLAUDE_LIMITS, 'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn. Say so if requested. Read text files with read_slack_file.');
+    let calls = 0;
+    const result = await createSlackAttachmentAnalysis({
+      plan, gateway: {} as never, intake: { kind: 'ready', request: 'Read', fileIds: ['F1', 'F2', 'F3'], count: 3 },
+      async prompt() { calls++; return { text: 'unexpected' }; },
+      normalize: async () => ({ attachments: [
+        { ordinal: 1, fileId: 'F1', label: 'A', filename: 'a.txt', kind: 'text', text: 'hello', handle: 'file:1',
+          representation: 'text_original', contentType: 'text/plain' },
+        { ordinal: 2, fileId: 'F2', label: 'B', filename: 'b.png', kind: 'image', representation: 'image_original',
+          contentType: 'image/png', image: { type: 'image', data: 'aQ==', mimeType: 'image/png' } },
+        { ordinal: 3, fileId: 'F3', label: 'C', filename: 'c.pdf', kind: 'pdf', representation: 'pdf_original',
+          contentType: 'application/pdf', bytes: new Uint8Array(), text: '', pdfCompleteness: 'native_required' },
+      ], failures: [], totalBytes: 10, totalCharacters: 5 }),
+    });
+    assert.equal(calls, 0);
+    const { body } = formatSlackAttachmentSignal(result);
+    assert.match(body, /handle=file:1 .*read_slack_file/);
+    assert.match(body, /This Agent’s model cannot read images/);
+    assert.match(body, /Provide a text-searchable PDF so its contents can be verified completely/);
   }));

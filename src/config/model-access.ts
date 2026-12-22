@@ -391,6 +391,11 @@ export function createModelAccessInterceptor(
       if (!cell.compactionTurns.delete(operation.turnId)) return next();
       return cells.run(Object.freeze({ ...cell, purpose: 'compaction' }), next);
     }
+    if (operation.type === 'tool' && cells.getStore()?.claude &&
+        (operation.toolName.startsWith('workspace_') ||
+          ['generate_image', 'recover_image', 'browser_look'].includes(operation.toolName))) {
+      throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
+    }
     if (operation.type !== 'agent') return next();
     const active = cells.getStore();
     if (active?.claude && (context.instanceId !== active.claude.instanceId ||
