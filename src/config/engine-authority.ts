@@ -1,6 +1,7 @@
 import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import { conversationThreadTs, slackTurnSurface } from '../slack/thread-key.ts';
-import { hostedSlackTurn, hostedClaudeRoute, warmHostedClaude } from './hosted-engine.ts';
+import type { HostedReason } from './hosted-refusal.ts';
+import { hostedSlackTurn, routeRefusal, warmHostedClaude } from './hosted-engine.ts';
 import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { executionReply, resolveOccurrence } from '../routines/engine-execution.ts';
@@ -210,6 +211,11 @@ function checkPrincipal({ config, identity }: TagStateStores, request: EngineAut
   return decideEngineAuthority(request, { liveTurnJobId, agent, activeMember });
 }
 
+// Keep the field that failed inside the owner. Only the original decision crosses RPC.
+function refused(decision: Exclude<EngineAuthorityDecision, 'allowed'>, reason: HostedReason = decision) {
+  return { decision, reason };
+}
+
 /** Called inside the issuing owner's transaction, after both host answers.
  * A hosted dispatch must be the exact stored Slack job even before its receipt.
  * An actor-less Slack turn still goes through resolveSlack's restrictions. */
@@ -218,16 +224,19 @@ export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuth
   const scope = requireInstallationScope(env);
   if (!scope || hosted?.v !== 1 || request.kind !== 'slack_turn' || request.early !== undefined ||
       request.claimBy !== undefined || installationScopeOfObjectName(instanceId)?.installationId !== scope.installationId ||
-      (hosted.phase !== 'check' && hosted.phase !== 'permit')) return 'not_staged';
+      (hosted.phase !== 'check' && hosted.phase !== 'permit')) return refused('not_staged');
   const view = stores.turnJobs.runnerView(turnJobId);
   const facts = resolveSlack(stores, request, false, view);
-  if (typeof facts === 'string') return facts;
+  if (typeof facts === 'string') return refused(facts);
   const { plan } = facts;
   const { job } = view;
-  if (!job?.dispatchStartedAt || engineBounds(job.dispatchStartedAt).expiresAt <= Date.now() ||
-      job.dispatchEnvelope?.instanceId !== instanceId || job.agentInstanceId !== instanceId ||
-      job.dispatchEnvelope.idempotencyKey !== turnJobId || job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId ||
-      plan.harnessRevision !== hosted.harnessRevision || submissionId !== slackSubmissionKey(instanceId, turnJobId)) return 'not_staged';
+  if (!job?.dispatchStartedAt) return refused('not_staged', 'dispatch_invalid');
+  if (engineBounds(job.dispatchStartedAt).expiresAt <= Date.now()) return refused('not_staged', 'expired');
+  if (job.dispatchEnvelope?.instanceId !== instanceId || job.agentInstanceId !== instanceId) return refused('not_staged', 'dispatch_instance');
+  if (job.dispatchEnvelope.idempotencyKey !== turnJobId) return refused('not_staged', 'dispatch_key');
+  if (job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId) return refused('not_staged', 'dispatch_receipt');
+  if (plan.harnessRevision !== hosted.harnessRevision) return refused('not_staged', 'harness_revision');
+  if (submissionId !== slackSubmissionKey(instanceId, turnJobId)) return refused('not_staged', 'submission');
   const checked = hostedAssignment(stores, request, env, plan, view);
   return checked === 'allowed' ? { plan, dispatchStartedAt: job.dispatchStartedAt } : checked;
 }
@@ -247,33 +256,38 @@ export async function prepareHostedFreeze(stores: TagStateStores, env: PlatformE
 }
 
 function hostedAssignment(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv,
-  plan: RuntimePlanV2, view: ReturnType<TagStateStores['turnJobs']['runnerView']>): EngineAuthorityDecision {
+  plan: RuntimePlanV2, view: ReturnType<TagStateStores['turnJobs']['runnerView']>): 'allowed' | ReturnType<typeof refused> {
   const scope = requireInstallationScope(env);
   const { job, executor, status } = view;
   const bound = InstallationBindingLogic.read(stores.config.db);
   const org = stores.identity.getOrganization();
   if (!scope || !bound || bound.installationId !== scope.installationId || !org || bound.organizationId !== org.id ||
-      org.slackTeamId !== request.workspaceId || plan.installation?.installationId !== scope.installationId) return 'not_owner';
+      org.slackTeamId !== request.workspaceId || plan.installation?.installationId !== scope.installationId) return refused('not_owner');
   if (!job || status !== 'pending' || executor !== 'runner' || job.stop?.role === 'held' || job.earlyEngine || job.recoveryReason ||
       job.flueSettlement || !hostedSlackTurn(job.turn) || request.turnJobId.startsWith('oauthresume:') ||
       job.assignment.agentId !== plan.agentId || job.turn.actorMembershipId !== plan.actorMembershipId ||
       job.turn.workspaceId !== request.workspaceId || plan.conversation.channelId !== job.turn.channelId ||
       plan.conversation.threadTs !== conversationThreadTs(job.turn, job.assignment.runtimeContract) ||
-      plan.conversation.surface !== (slackTurnSurface(job.turn) === 'direct' ? 'direct_message' : 'channel_thread')) return 'not_staged';
-  if (job.stop?.role === 'stopped') return 'stopped';
+      plan.conversation.surface !== (slackTurnSurface(job.turn) === 'direct' ? 'direct_message' : 'channel_thread')) return refused('not_staged');
+  if (job.stop?.role === 'stopped') return refused('stopped');
   const incarnation = job.assignment.agent.credentialIncarnation;
   const { assignment } = job;
-  if (assignment.modelUnavailable || assignment.modelCredential || assignment.model !== plan.model ||
-      assignment.agent.id !== plan.agentId || assignment.workspaceId !== request.workspaceId) return 'route_changed';
+  if (assignment.modelUnavailable) return refused('route_changed', 'assignment_unavailable');
+  if (assignment.modelCredential) return refused('route_changed', 'credential');
+  if (assignment.model !== plan.model) return refused('route_changed', 'assignment_model');
+  if (assignment.agent.id !== plan.agentId) return refused('route_changed', 'assignment_agent');
+  if (assignment.workspaceId !== request.workspaceId) return refused('route_changed', 'assignment_workspace');
   // A conversation need not have a linked principal. If the sender does
   // have a membership, its current status still gates this permit.
   const sender = stores.identity.resolveSlackIdentity(request.workspaceId, job.turn.userId, org.id)?.membership;
-  if (request.actorMembershipId && sender?.id !== request.actorMembershipId) return 'member_inactive';
+  if (request.actorMembershipId && sender?.id !== request.actorMembershipId) return refused('member_inactive');
   const principal = checkPrincipal(stores, sender ? { ...request, actorMembershipId: sender.id } : request, incarnation);
-  if (principal !== 'allowed') return principal;
+  if (principal !== 'allowed') return refused(principal);
   activateStoredModelCatalog(stores.settings.getSettings(catalogSettings), env);
-  if (!hostedClaudeRoute(env, plan) || plan.modelRoute?.incarnation !== incarnation ||
-      !isDeepStrictEqual(plan.modelRoute, job.assignment.modelRoute)) return 'route_changed';
+  const reason = routeRefusal(env, plan);
+  if (reason) return refused('route_changed', reason);
+  if (plan.modelRoute?.incarnation !== incarnation) return refused('route_changed', 'assignment_incarnation');
+  if (!isDeepStrictEqual(plan.modelRoute, assignment.modelRoute)) return refused('route_changed', 'assignment_route');
   return 'allowed';
 }
 

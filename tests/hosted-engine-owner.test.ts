@@ -1651,7 +1651,7 @@ for (const failure of ['transport_key', 'access_open', 'transport_seal'] as cons
   test('owner names ' + failure + ' only in its permit log', t => withCloudflareUserAgent(async () => {
     linkedPorts(t);
     const f = await staged(t);
-    const env: typeof f.env = { ...f.env, ENGINE: { idFromName: () => 'object', get: () => assert.fail() } };
+    const env: import('../src/config/state-backend.ts').PlatformEnv = { ...f.env, ENGINE: { idFromName: () => 'object', get: () => assert.fail() } };
     if (failure === 'transport_key') delete env.CHICKPEA_ENGINE_TRANSPORT_KEY;
     else t.mock.method(crypto.subtle, failure === 'access_open' ? 'decrypt' : 'encrypt', async () => {
       throw new Error('private failure details');

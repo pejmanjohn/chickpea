@@ -4,7 +4,7 @@ import type { PlatformEnv } from './state-backend.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 
 export type HostedSite = 'lookup' | 'bind' | 'agent' | 'model' | 'tool' | 'refresh' | 'live' |
-  'check' | 'permit' | 'source' | 'admission' | 'provider' | 'engine' | 'turn' | 'host';
+  'check' | 'permit' | 'source' | 'admission' | 'provider' | 'engine' | 'turn' | 'host' | 'owner_permit';
 export type HostedReason =
   | 'generation' | 'instance' | 'submission' | 'agent' | 'runtime_model' | 'payer' | 'scope' | 'installation'
   | 'session' | 'task' | 'operation' | 'conversation' | 'no_prompt'
@@ -18,6 +18,11 @@ export type HostedReason =
   | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'stopped' | 'agent_changed' | 'member_inactive'
   | 'untagged' | 'invalid_decision' | 'reply_kind' | 'check_version' | 'dispatch_invalid' | 'dispatch_changed'
   | 'source_pending' | 'source_missing' | 'source_replayed' | 'source_future' | 'source_expired'
+  | 'connection_method' | 'connection_unusable' | 'connection_generation' | 'selection_revision'
+  | 'connection_ref' | 'connection_endpoint' | 'access_revision' | 'access_missing' | 'access_expiry'
+  | 'access_nonce' | 'access_ciphertext' | 'access_open' | 'access_fields' | 'transport_seal' | 'transport_proof'
+  | 'assignment_unavailable' | 'assignment_model' | 'assignment_agent' | 'assignment_workspace'
+  | 'assignment_route' | 'assignment_incarnation' | 'dispatch_instance' | 'dispatch_receipt' | 'dispatch_key'
   | 'source_shape' | 'source_installation' | 'source_provider' | 'source_workspace' | 'source_ref'
   | 'source_generation' | 'source_selection' | 'source_expiry' | 'transport_key' | 'source_proof';
 

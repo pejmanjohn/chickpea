@@ -5,8 +5,9 @@ import { bindingDigest, type ClaimSource, type PictureSource } from '../sandbox/
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import { hostedSlackAuthority, requireEngineAdmission, type EngineAuthorityRequest, type ScopedEngineDecision } from './engine-authority.ts';
-import { hostedClaudeCurrent, warmHostedClaude } from './hosted-engine.ts';
+import { hostedSlackAuthority, requireEngineAdmission, type EngineAuthorityDecision, type EngineAuthorityRequest, type ScopedEngineDecision } from './engine-authority.ts';
+import { currentRefusal, warmRefusal } from './hosted-engine.ts';
+import { hostedRefusal, type HostedReason } from './hosted-refusal.ts';
 import { validClaudeToken } from './engine-credential.ts';
 import { matchesConnection } from './model-routing.ts';
 import { readConnectionInTransaction, readWorkspaceConnection, workspaceRing, workspaceSealContext, type ConnectionBinding, type ConnectionStore } from './workspace-connection-record.ts';
@@ -48,62 +49,116 @@ export async function issueSource(store: ConnectionStore, expected: ConnectionBi
   return { ...source, proof: transportProof(transport, source) };
 }
 
+// Explain an already failed comparison without returning the binding to the caller.
+function mismatch(live: ConnectionBinding, expected: {
+  installationId: string; workspaceId: string; generation: string | null; selectionRevision: string | null;
+  ref: string | null; endpointPolicyId: string | null;
+}): HostedReason | undefined {
+  if (live.installationId !== expected.installationId) return 'connection_installation';
+  if (live.workspaceId !== expected.workspaceId) return 'workspace';
+  if (live.generation !== expected.generation) return 'connection_generation';
+  if (live.revision !== expected.selectionRevision) return 'selection_revision';
+  if (live.ref !== expected.ref) return 'connection_ref';
+  if (live.endpointPolicyId !== expected.endpointPolicyId) return 'connection_endpoint';
+}
+
 // The only hosted issuer. Its caller supplies neither a binding nor an
 // authorization callback. Never carry an open transaction across a wait.
 export async function hostedSlackSource(stores: TagStateStores, env: PlatformEnv,
   request: EngineAuthorityRequest): Promise<ScopedEngineDecision> {
-  const installationId = requireInstallationScope(env)?.installationId;
-  if (!installationId || request.kind !== 'slack_turn' || request.hosted?.v !== 1) return 'route_changed';
-  const store = { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
-  const by = Date.now() + 15_000;
-  const selected = readWorkspaceConnection(store, 'anthropic');
-  if (selected.method !== 'subscription' || !selected.usable) return 'route_changed';
-  // A stuck registry lookup must not keep the issuing call alive. A late
-  // result can settle the shared admission read but cannot resume this issue.
-  const timeout = Promise.withResolvers<false>();
-  const timer = setTimeout(() => timeout.resolve(false), Math.max(0, by - Date.now()));
-  try {
-    if (await Promise.race([requireEngineAdmission(env), timeout.promise]) === false) return 'route_changed';
-  } finally {
-    clearTimeout(timer);
+  let stage: HostedReason = 'scope';
+  function deny(reason: HostedReason, decision: Exclude<EngineAuthorityDecision, 'allowed'> = 'route_changed') {
+    if (request.hosted?.phase === 'permit') hostedRefusal('owner_permit', reason, request.turnJobId, env);
+    return decision;
   }
-  function decide() {
-    const authority = hostedSlackAuthority(stores, request, env);
-    if (typeof authority === 'string') return authority;
-    const view = readConnectionInTransaction(store, 'anthropic', selected);
-    if (!view.usable || !view.envelope || view.expiresAt || view.installationId !== installationId ||
-        !matchesConnection(authority.plan.modelRoute!, view) || Date.now() >= by || !hostedClaudeCurrent(env)) return 'route_changed';
-    return { ...authority, envelope: view.envelope };
+  try { return await issue(); }
+  catch { return deny(stage); }
+
+  async function issue(): Promise<ScopedEngineDecision> {
+    const installationId = requireInstallationScope(env)?.installationId;
+    if (!installationId || request.kind !== 'slack_turn' || request.hosted?.v !== 1) return deny('scope');
+    const store = { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
+    const by = Date.now() + 15_000;
+    stage = 'connection_unusable';
+    const selected = readWorkspaceConnection(store, 'anthropic');
+    if (selected.method !== 'subscription') return deny('connection_method');
+    if (!selected.usable) return deny('connection_unusable');
+    // A late admission answer cannot resume this issue.
+    stage = 'admission';
+    const timeout = Promise.withResolvers<false>();
+    const timer = setTimeout(() => timeout.resolve(false), Math.max(0, by - Date.now()));
+    try {
+      if (await Promise.race([requireEngineAdmission(env), timeout.promise]) === false) return deny('timeout');
+    } finally {
+      clearTimeout(timer);
+    }
+    function decide() {
+      stage = 'owner_error';
+      const authority = hostedSlackAuthority(stores, request, env);
+      if ('decision' in authority) return deny(authority.reason, authority.decision);
+      stage = 'connection_unusable';
+      const view = readConnectionInTransaction(store, 'anthropic', selected);
+      if (!view.usable) {
+        if (view.method !== selected.method) return deny('connection_method');
+        const changed = mismatch(view, { ...selected, selectionRevision: selected.revision });
+        if (changed) return deny(changed);
+        return deny(view.accessRevision !== selected.accessRevision ? 'access_revision' : 'connection_unusable');
+      }
+      if (!view.envelope) return deny('access_missing');
+      if (view.expiresAt) return deny('access_expiry');
+      if (view.installationId !== installationId) return deny('connection_installation');
+      const route = authority.plan.modelRoute!;
+      if (!matchesConnection(route, view)) return deny(route.connection && mismatch(view, route.connection) || 'route');
+      if (Date.now() >= by) return deny('timeout');
+      const reason = currentRefusal(env);
+      if (reason) return deny(reason);
+      return { ...authority, envelope: view.envelope };
+    }
+    stage = 'owner_error';
+    const cold = await warmRefusal(env);
+    if (cold) return deny(cold);
+    const initial = store.db.transaction(decide);
+    if (typeof initial === 'string') return initial;
+    if (request.hosted.phase === 'check') return { kind: 'checked', v: 1, dispatchStartedAt: initial.dispatchStartedAt };
+    const { workspaceId, ref, generation, revision: selectionRevision, accessRevision: revision } = selected;
+    if (!generation) return deny('connection_generation');
+    if (!selectionRevision) return deny('selection_revision');
+    if (!revision) return deny('access_revision');
+    if (!ref) return deny('connection_ref');
+    const live = () => {
+      const current = decide();
+      if (typeof current === 'string') return current;
+      if (current.dispatchStartedAt !== initial.dispatchStartedAt) return deny('dispatch_changed');
+      if (current.envelope.nonce !== initial.envelope.nonce) return deny('access_nonce');
+      if (current.envelope.ciphertext !== initial.envelope.ciphertext) return deny('access_ciphertext');
+      return 'allowed';
+    };
+    stage = 'access_open';
+    const fields = await decryptSlackSecretEnvelope(workspaceRing(loadCredentialKeyring(env), 'access', env),
+      workspaceSealContext(selected, 'access', generation, revision), initial.envelope);
+    if (!validClaudeToken(fields.token) || Object.keys(fields).length !== 1) return deny('access_fields');
+    stage = 'owner_error';
+    const afterOpen = await warmRefusal(env);
+    if (afterOpen) return deny(afterOpen);
+    const checked = store.db.transaction(live);
+    if (checked !== 'allowed') return checked;
+    const identity = { installationId, workspaceId, provider: 'anthropic' as const, ref, generation, revision, selectionRevision };
+    stage = 'transport_key';
+    const transport = transportRing(env);
+    stage = 'transport_seal';
+    const accessEnvelope = await encryptSlackSecretEnvelope(transport, transportContext(identity), fields);
+    stage = 'owner_error';
+    const afterSeal = await warmRefusal(env);
+    if (afterSeal) return deny(afterSeal);
+    return store.db.transaction(() => {
+      const authorizedAt = Date.now();
+      const final = live();
+      if (final !== 'allowed') return final;
+      stage = 'transport_proof';
+      const source = { version: 1, source: 'workspace-subscription', ...identity,
+        accessEnvelope: { ...accessEnvelope, keyId: 'transport_v1' }, bindingDigest: bindingDigest(identity),
+        expiresAt: null, authorizedAt } as const;
+      return { kind: 'workspace', source: { ...source, proof: transportProof(transport, source) } };
+    });
   }
-  if (!await warmHostedClaude(env)) return 'route_changed';
-  const initial = store.db.transaction(decide);
-  if (typeof initial === 'string') return initial;
-  if (request.hosted.phase === 'check') return { kind: 'checked', v: 1, dispatchStartedAt: initial.dispatchStartedAt };
-  const { workspaceId, ref, generation, revision: selectionRevision, accessRevision: revision } = selected;
-  if (!generation || !selectionRevision || !revision || !ref) return 'route_changed';
-  const live = () => {
-    const current = decide();
-    if (typeof current === 'string') return current;
-    return current.dispatchStartedAt === initial.dispatchStartedAt &&
-      current.envelope.nonce === initial.envelope.nonce && current.envelope.ciphertext === initial.envelope.ciphertext
-      ? 'allowed' : 'route_changed';
-  };
-  const fields = await decryptSlackSecretEnvelope(workspaceRing(loadCredentialKeyring(env), 'access', env),
-    workspaceSealContext(selected, 'access', generation, revision), initial.envelope);
-  if (!validClaudeToken(fields.token) || Object.keys(fields).length !== 1 || !await warmHostedClaude(env)) return 'route_changed';
-  const checked = store.db.transaction(live);
-  if (checked !== 'allowed') return checked;
-  const identity = { installationId, workspaceId, provider: 'anthropic' as const, ref, generation, revision, selectionRevision };
-  const transport = transportRing(env);
-  const accessEnvelope = await encryptSlackSecretEnvelope(transport, transportContext(identity), fields);
-  if (!await warmHostedClaude(env)) return 'route_changed';
-  return store.db.transaction(() => {
-    const authorizedAt = Date.now();
-    const final = live();
-    if (final !== 'allowed') return final;
-    const source = { version: 1, source: 'workspace-subscription', ...identity,
-      accessEnvelope: { ...accessEnvelope, keyId: 'transport_v1' }, bindingDigest: bindingDigest(identity),
-      expiresAt: null, authorizedAt } as const;
-    return { kind: 'workspace', source: { ...source, proof: transportProof(transport, source) } };
-  });
 }

@@ -1,3 +1,4 @@
+import { hostedRefusal } from './hosted-refusal.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { specs, type EngineId } from '../sandbox/native/engine-spec.ts';
@@ -98,9 +99,13 @@ export async function authorizeEngineSource(stores: TagStateStores, env: Platfor
   scoped = false, options: Options = {}): Promise<ScopedEngineDecision> {
   if (!env) return 'route_changed';
   if (deploymentServesManyInstallations(env)) {
-    if (scoped !== true || subject.kind !== 'slack_turn' || !subject.hosted) return 'route_changed';
-    try { return await hostedSlackSource(stores, env, subject); }
-    catch { return 'route_changed'; }
+    if (scoped !== true || subject.kind !== 'slack_turn' || !subject.hosted) {
+      if (subject.kind === 'slack_turn' && subject.hosted?.phase === 'permit') {
+        hostedRefusal('owner_permit', 'scope', subject.turnJobId, env);
+      }
+      return 'route_changed';
+    }
+    return hostedSlackSource(stores, env, subject);
   }
   if ('hosted' in subject) return 'route_changed';
   const store = storeFor(stores, env);

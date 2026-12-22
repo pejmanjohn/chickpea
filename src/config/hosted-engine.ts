@@ -26,7 +26,7 @@ export async function warmRefusal(env: PlatformEnv) {
   if (!await workspaceSubscriptionEnabled(env, 'anthropic')) return 'unenrolled';
 }
 
-function currentRefusal(env: PlatformEnv) {
+export function currentRefusal(env: PlatformEnv) {
   if (!engineBound(env)) return 'unbound';
   if (!engineEnrolled(env, { engine: 'claude-code' })) return 'unenrolled';
   if (!subscriptionFundingCurrent(env)) return 'unfunded';
