@@ -212,7 +212,7 @@ for (const vendor of ['anthropic', 'openai'] as const) for (const saved of [true
     assert.equal(view.revision, null);
     assert.equal(view.usable, saved);
     assert.deepEqual(rows(), before);
-    assert.deepEqual(audit.mock.calls.map(call => call.arguments[0].event),
+    assert.deepEqual(audit.mock.calls.map(call => call.arguments[0]?.event),
       Array(vendor === 'openai' ? 6 : 4).fill('authorization'));
   });
 }
@@ -262,6 +262,22 @@ test('a legacy disconnected control reads as implicit without rewriting it', asy
   assert.equal(f.state.settings.getSetting(name), raw);
   await f.request('openai', 'DELETE', '', { expectedRevision: null });
   assert.equal(f.state.settings.getSetting(name), undefined);
+});
+
+test('an old revision cannot persist a null choice when a device attempt is cancelled', async t => {
+  const f = await fixture(t);
+  f.saveKey();
+  const attempt = await f.start();
+  const name = record.setting('openai');
+  const pending = JSON.parse(f.state.settings.getSetting(name)!);
+  pending.revision = crypto.randomUUID();
+  f.state.settings.setSetting(name, JSON.stringify(pending));
+  assert.deepEqual(await f.request('openai', 'GET'), {
+    method: 'api_key', revision: null, state: 'active', pending: true, attemptId: attempt.attemptId,
+  });
+  await f.device('cancel', attempt);
+  assert.equal(f.state.settings.getSetting(name), undefined);
+  assert.equal(f.row('pending'), undefined);
 });
 
 test('subscription without sign-in is unavailable even when the first saved key or environment key appears', async t => {

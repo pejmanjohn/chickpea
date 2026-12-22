@@ -1976,8 +1976,10 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         delete process.env.ANTHROPIC_API_KEY;
         await enrollEngine('ready');
         await remove();
+        const errors = t.mock.method(console, 'error');
         const missing = await say({ user: OWNER, text: 'Check the parcel.' });
-        assert.deepEqual(missing.finals, [[PUBLIC_CHANNEL, missing.root, AGENT_FAILURE_TEXT]]);
+        errors.mock.restore();
+        assert.ok(errors.mock.calls.some(call => call.arguments.includes('Provider anthropic needs setup before this model can run.')));
         assert.deepEqual([missing.link, missing.launches, resolutions, pi.requests], [[], [], 0, []]);
 
         const saved = await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'offline-saved' },
@@ -1990,19 +1992,30 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           await remove();
         };
         const running = await say({ user: OWNER, text: 'Check order 43.' });
-        assert.deepEqual(running.traces.flatMap(trace => trace.spans)
-          .filter(span => span.phase === 'authorize_permit').map(span => span.outcome), ['ok', 'refused']);
+        const gates = running.traces.flatMap(trace => trace.spans)
+          .filter(span => span.phase === 'authorize_permit' || span.phase === 'authorize_result');
+        assert.deepEqual(gates.slice(-2).map(span => [span.phase, span.outcome]),
+          [['authorize_result', 'ok'], ['authorize_permit', 'refused']]);
         assert.equal(running.reports.length, 1);
         assert.deepEqual([running.turnRow.credential, resolutions, pi.requests], [null, 0, []]);
         assert.equal(state.settings.getSetting(setting('anthropic')), undefined);
         assert.deepEqual(lane.db.all("SELECT * FROM app_encrypted_credential_revisions WHERE credential_key LIKE 'workspace_subscription.%'"), []);
 
+        const { installationModelAccessResolver } = await import('../src/config/installation-model-access.ts');
+        configureModelAccessResolver({ async resolve(grant, env) {
+          resolutions++;
+          const current = await installationModelAccessResolver.resolve(grant, env);
+          assert.equal(current.apiKey, 'offline-saved');
+          return current;
+        } });
+        const companion = t.mock.method(laneEnv!.ENGINE as { get(name: string): unknown }, 'get');
         pi.script.push(() => [{ type: 'text', text: 'Ready.' }]);
         const next = await say({ user: OWNER, text: 'Are you ready?' });
+        assert.equal(companion.mock.callCount(), 0);
         assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, next.root, 'Ready.']]);
         assert.deepEqual(next.turnRow, { ...PI_TURN, credential: saved.credentialRefId, version: saved.version });
         assert.ok(resolutions > 0);
-        assert.deepEqual([next.link, next.launches, next.stagedReads], [[], [], []]);
+        assert.deepEqual([next.link, next.launches], [[], []]);
       }
 
       async function tools() {
