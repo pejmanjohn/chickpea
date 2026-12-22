@@ -4372,6 +4372,7 @@
   function onboardingProviderConfigured(id) {
     var provider = onboardingRuntimeProvider(id);
     var connection = state.providerConnections[id];
+    if (connection && connection.readFailed) return false;
     if (connection && connection.status.method === "subscription") return !!selectedSubscription(id);
     return !!(provider && provider.configured);
   }
@@ -4461,12 +4462,13 @@
     if (!connection) return '<div class="onboarding-provider-setup">' + key + '</div>';
     var id = provider.id;
     var account = subscriptionName(id);
+    if (connection.savedKey) key = subscriptionButton(id, "key", "Use API key", "primary", connection.busy);
     var form = subscriptionSignInHtml(id, connection);
     if (form) return '<div class="onboarding-provider-setup">' + form + '</div>';
     var description = id === "openai" ? "Sign in with your ChatGPT subscription using a short code on OpenAI." :
       "Sign in by pasting a token from a terminal on a computer where you use Claude.";
-    return '<div class="onboarding-provider-setup"><div class="subscription-choices"><div><strong>API key</strong><p>Paste an ' +
-      provider.name + ' API key to use ' + providerMeta(id).sub + '.</p>' + key + '</div><div><strong>' + account + ' subscription</strong><p>' + description + '</p>' +
+    return '<div class="onboarding-provider-setup"><div class="subscription-choices"><div><strong>API key</strong>' +
+      (connection.savedKey ? '<p>Saved in Chickpea</p>' : '<p>Paste an ' + provider.name + ' API key to use ' + providerMeta(id).sub + '.</p>') + key + '</div><div><strong>' + account + ' subscription</strong><p>' + description + '</p>' +
       subscriptionNoticeHtml() + subscriptionButton(id, "start", "Sign in with " + account, "primary", state.onboardingBusy) + '</div></div></div>';
 
   }
@@ -15742,9 +15744,10 @@
     var rejected = !connected && (selected && ui.status.revision || ui.status.state === "needs_reconnect");
     var busy = !!ui.busy;
     var signIn = subscriptionSignInHtml(id, ui);
-    var body = ui.paste || ui.retrySignIn && ui.error ? "" : signIn;
-    var label = rejected ? "Needs attention" : ui.attempt || ui.busy === "start" ? "Waiting for sign-in" :
-      ui.error && !ui.retrySignIn ? "Unavailable" : (selected ? connected : key) ? "Connected" : "Not connected";
+    var body = ui.paste || ui.error && !ui.readFailed ? "" : signIn;
+    var label = ui.readFailed ? "Unavailable" : rejected ? "Needs attention" :
+      ui.attempt || ui.busy === "start" ? "Waiting for sign-in" :
+      (selected ? connected : key) ? "Connected" : "Not connected";
     var identity = providerCardIdentityHtml(id, meta);
     if (body || ui.confirm) identity = providerCardIdentityHtml(id, { name: meta.name, sub: title, frag: models });
     var head = '<div class="prov-head">' + identity +
@@ -17502,7 +17505,7 @@
       }).catch(function (error) {
         if (stale()) return;
         state.providerConnections[id] = error.status === 404 || error.status === 403 ? null :
-          { status: previous ? previous.status : {}, error: "Could not check this connection. Refresh to try again." };
+          { status: previous ? previous.status : {}, readFailed: true, error: "Could not check this connection. Refresh to try again." };
       });
     }));
   }
@@ -17638,6 +17641,10 @@
       delete state.providerModels[id];
       render();
       if (action !== "cancel") {
+        if (action === "key" && state.view === "onboarding") {
+          var runtime = onboardingRuntimeProvider(id);
+          if (runtime) runtime.configured = true;
+        }
         refreshModels().then(render);
         if (id === "openai") refreshImageConfigurationAfterOpenAiConnection();
         if (state.view === "settings" && !state.workspaceDefaultBusy) {
@@ -18264,6 +18271,13 @@
       ? Promise.resolve(null)
       : saveProviderKey(providerId, key);
     validate.then(function () {
+      var connection = state.providerConnections[providerId];
+      if (!configured && connection && connection.status.method !== "api_key") {
+        // Saving a key where a subscription is offered still leaves the choice to the person.
+        connection.savedKey = true;
+        state.onboardingProviderKey = "";
+        return;
+      }
       var runtime = onboardingRuntimeProvider(providerId);
       if (runtime) configured = runtime.configured = true;
       return postJson("/admin/api/onboarding/provider", "POST", {
@@ -18271,8 +18285,9 @@
         providerId: providerId
       });
     }).then(function (body) {
-      state.onboarding = body;
       state.onboardingBusy = false;
+      if (!body) { render(); return; }
+      state.onboarding = body;
       state.onboardingProviderKey = "";
       state.onboardingModelSelected = "";
       render();

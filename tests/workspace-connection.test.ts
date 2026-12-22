@@ -1959,6 +1959,8 @@ test('hosted availability needs fresh customer funding and enrollment after that
   const read = funding(t);
   const status = () => f.request('anthropic', 'GET');
   assert.equal((await status()).subscriptionAvailable, true);
+  const { subscriptionOffered } = await import('../src/config/model-choices.ts');
+  assert.equal(subscriptionOffered('anthropic', { ...f.state.env, ENGINE: undefined }), false);
   read.mock.mockImplementationOnce(async () => 'platform');
   assert.equal((await status()).subscriptionAvailable, false);
   read.mock.mockImplementationOnce(async () => { throw new Error('offline'); });

@@ -23405,7 +23405,7 @@ async function subscriptionPage(id: 'openai' | 'anthropic', onboarding = false, 
     ...(onboarding && { onboarding: { ...onboardingAt('choose_model'), stage: 'choose_provider' as const, providerId: null } }),
     modelProviders: [{ id, configured: false, source: 'missing', suggestions: [id === 'openai' ? 'openai/gpt-5.6-sol' : OFFERED_MODEL] }],
     providers: [{ id, status: options.key ?? ('revision' in status && status.revision ? 'stored' : 'missing'),
-      modelCount: options.count === undefined ? 2 : options.count, platformFunded: options.credit }],
+      modelCount: options.count === undefined ? 2 : options.count, platformFunded: !!options.credit }],
     settingsLoadFetch(path, method, body) {
       const base = '/admin/api/providers/' + id + '/connection';
       if (!path.startsWith(base)) return;
@@ -23520,8 +23520,8 @@ test('Claude paste, copy, rejection and successful retry use only the token endp
 
 for (const outcome of ['complete', 'cancel', 'expired', 'refused', 'navigation']) {
   test('ChatGPT device sign-in ' + outcome, async () => {
-    const f = await subscriptionPage('openai');
-    assert.match(f.card(), /Not connected.*Connect subscription.*Add API key/);
+    const f = await subscriptionPage('openai', false, undefined, { key: outcome === 'refused' ? 'stored' : 'missing' });
+    if (outcome !== 'refused') assert.match(f.card(), /Not connected.*Connect subscription.*Add API key/);
     f.replies.push(jsonResponse(waitingStatus, 202));
     f.click('subscription-start');
     await flushAsync();
@@ -23555,7 +23555,8 @@ for (const outcome of ['complete', 'cancel', 'expired', 'refused', 'navigation']
     } else {
       assert.match(f.card(), outcome === 'expired' ? /expired after 15 minutes/ : /Sign-in was refused/);
       assert.match(f.card(), /Start again/);
-      assert.doesNotMatch(f.card(), /TEST-CODE|authorization_/);
+      if (outcome === 'refused') assert.match(f.card(), /badge-on.*Change key.*Sign-in was refused/);
+      assert.doesNotMatch(f.card(), /TEST-CODE|authorization_|Needs attention/);
     }
   });
 }
@@ -23784,4 +23785,30 @@ test('onboarding can save a first key over a retired selection without offering 
   await flushAsync();
   assert.deepEqual(f.requests, [['PUT', '', { expectedRevision: null, method: 'api_key' }]]);
   assert.equal(f.page.onboardingProviderPosts.at(-1)?.providerId, 'openai');
+});
+
+test('a failed device poll preserves the key controls even when the attempt changed in another tab', async () => {
+  const f = await subscriptionPage('openai', false, keyStatus);
+  f.replies.push(jsonResponse(waitingStatus, 202), jsonResponse({ error: 'conflict' }, 409), jsonResponse(keyStatus));
+  f.click('subscription-start');
+  await flushAsync();
+  f.page.runNextTimer();
+  await flushAsync();
+  assert.match(f.card(), /badge-on.*Change key.*This connection changed.*Refresh/);
+});
+
+test('onboarding leaves a blocked key choice to the person when sign-in is offered', async () => {
+  const f = await subscriptionPage('openai', true, blockedKey);
+  f.page.listeners.input?.({ target: inputTarget({ 'data-action': 'onboarding-provider-key', 'data-provider': 'openai' }, 'synthetic-key') });
+  f.click('onboarding-provider-continue');
+  await flushAsync();
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.page.onboardingProviderPosts, []);
+  assert.match(f.card(true), /Use API key.*Sign in with ChatGPT/);
+  assert.doesNotMatch(f.card(true), /synthetic-key/);
+  f.replies.push(jsonResponse({ ...keyStatus, subscriptionConnected: false, subscriptionAvailable: true }));
+  f.click('subscription-key');
+  await flushAsync();
+  assert.deepEqual(f.requests, [['PUT', '', { expectedRevision: null, method: 'api_key' }]]);
+  assert.match(f.card(), /is-ready">Ready/);
 });

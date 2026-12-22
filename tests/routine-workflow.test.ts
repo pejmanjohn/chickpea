@@ -3533,6 +3533,8 @@ test('a queued routine with the earlier auth route stops before model resolution
   const events: string[] = [];
   await executeRoutineOccurrence({ env: {}, store: queued, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt },
     { ...offlineDependencies(events), handle: fakeHandle({ reply: successfulReply() }) });
-  assert.equal((await store.getRun(fixture.run.id))?.failureClass, 'credential_unavailable');
+  const failed = await store.getRun(fixture.run.id);
+  assert.equal(failed?.failureClass, 'credential_unavailable');
+  assert.equal(failed?.publicError, 'The model provider needs setup before this routine can run.');
   assert.ok(!events.includes('model'));
 });
