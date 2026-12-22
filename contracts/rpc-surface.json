@@ -8590,6 +8590,7 @@
                     "\"unavailable\""
                   ]
                 },
+                "subscriptionConnected": "boolean",
                 "userCode?": "string",
                 "verificationUri?": "string"
               }
