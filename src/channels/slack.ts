@@ -2373,9 +2373,12 @@ async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiActi
     return refuse('unavailable');
   }
   const messenger = surfaceMessenger(client, surface.channelId);
-  const redraw = (next: UiSurfaceRecord | undefined) => next?.spec.kind === 'cards'
-    ? redrawClickedCardSet(input, next)
-    : redrawUiSurface(messenger, next);
+  const redraw = (next: UiSurfaceRecord | undefined) => {
+    if (next?.spec.kind === 'cards' || (next?.spec.kind === 'actions' && next.spec.inMessage)) {
+      return redrawClickedMessage(input, next);
+    }
+    return redrawUiSurface(messenger, next);
+  };
   if (!surface.messageTs) {
     surface = await uiSurfaceRecord(state, {
       kind: 'bind_surface_message', id: surface.id, messageTs: action.messageTs,
@@ -2461,19 +2464,15 @@ async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiActi
   return refuse(answered ? 'answered' : outcome, current);
 }
 
-/**
- * A card set redraws inside the answer it rides in: from the clicked message
- * when the click carried it (a direct click), else from the set's copy of
- * it, else read back from the thread within the shared read budget (the
- * gateway forwards no message).
- */
-async function redrawClickedCardSet(
+// The gateway forwards no message. Only card sets keep a copy.
+async function redrawClickedMessage(
   context: SlackUiContext & { action: SlackUiAction },
   surface: UiSurfaceRecord,
 ): Promise<void> {
   const { action, client, stores, platformEnv } = context;
-  const { readCardSetMessage, redrawCardSet } = await import('../slack/ui/card-set-message.ts');
-  await redrawCardSet({
+  const { readCardSetMessage, redrawCardSet, redrawPostSteps } = await import('../slack/ui/card-set-message.ts');
+  const redraw = surface.spec.kind === 'cards' ? redrawCardSet : redrawPostSteps;
+  await redraw({
     state: stores.slackState,
     surface,
     ...(action.message ? { clicked: action.message } : {}),

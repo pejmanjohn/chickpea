@@ -7,7 +7,7 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import { checkSlackBlocks } from '../src/slack/ui/block-kit-limits.ts';
 import { createUpdateCardTool } from '../src/slack/ui/card-outcome-tool.ts';
 import { findCard } from '../src/slack/ui/card-set.ts';
-import { cardSetMessageBlocks, readCardSetMessage, redrawCardSet } from '../src/slack/ui/card-set-message.ts';
+import { cardSetMessageBlocks, readCardSetMessage, redrawCardSet, redrawPostSteps } from '../src/slack/ui/card-set-message.ts';
 import { createDisplayTools } from '../src/slack/ui/display-tools.ts';
 import type { SlackUiMessage } from '../src/slack/ui/interaction-payload.ts';
 import { deliverInteractiveSurfaces, type UiSurfaceMessenger } from '../src/slack/ui/host-surfaces.ts';
@@ -634,4 +634,36 @@ test('each status entry is its own line, and a status line drawn by an earlier b
   const redrawn = drawn(old, both);
   assert.equal(statusLines(redrawn.blocks, set.id).length, 2);
   assert.equal(redrawn.blocks.filter((block) => block.type === 'context').length, 3, 'two status lines and the footer');
+});
+
+test('a post redraw skips missing steps, bad blocks and overflow, and logs no content on refusal', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const surface = cardSet({
+    status: 'expired',
+    spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: 'Open', url: 'https://example.com' }] } },
+  });
+  const step = { type: 'actions', block_id: uiBlockId('ui', surface.id, 1) };
+  const message = { ts: ANSWER_TS, text: 'Private', blocks: [step] };
+  let updates = 0;
+  const redraw = async (read: Parameters<typeof redrawPostSteps>[0]['read'], record = surface) =>
+    redrawPostSteps({
+      surface: record, read,
+      update: async () => {
+        updates++;
+        throw Object.assign(new Error('Private'), { data: { error: 'cant_update_message' } });
+      },
+    });
+  assert.equal(await redraw(async () => 'read_budget'), false);
+  assert.equal(await redraw(async () => ({ ...message, blocks: [FOOTER_BLOCK] })), false);
+  assert.equal(await redraw(async () => ({ ...message, blocks: [...Array(49).fill(ANSWER_BLOCK), step] })), false);
+  assert.equal(await redraw(async () => message, {
+    ...surface, status: 'open', spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: '' }] } },
+  }), false);
+  assert.equal(updates, 0);
+  assert.equal(await redraw(async () => message), false);
+  assert.equal(updates, 1);
+  assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [
+    ...['read_budget', 'steps_not_in_message', 'block_limit', 'block_check'].map((reason) => ['[chickpea] post steps redraw skipped', { reason }]),
+    ['[chickpea] post steps redraw failed', { error: 'cant_update_message' }],
+  ]);
 });

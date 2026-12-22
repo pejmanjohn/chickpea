@@ -79,13 +79,14 @@ export interface FormSurfaceSpec {
 export interface ActionsSurfaceSpec {
   kind: 'actions';
   actions: OfferActionsSpec;
+  /** The scheduled post itself carries these buttons. */
+  inMessage?: true;
 }
 
 /**
  * Display components ride in the answer message itself. They are stored so a
  * retried delivery can still render them, and so card request buttons resolve
- * like any click. Only a card set redraws the answer message, when one of its
- * cards settles.
+ * like any click.
  */
 export type DisplaySurfaceSpec =
   | { kind: 'cards'; cards: PresentCardsSpec }
@@ -96,6 +97,10 @@ export const DISPLAY_SURFACE_KINDS = ['cards', 'chart', 'details'] as const;
 
 export function isDisplaySurface(spec: UiSurfaceSpec): spec is DisplaySurfaceSpec {
   return (DISPLAY_SURFACE_KINDS as readonly string[]).includes(spec.kind);
+}
+
+export function isInMessageSurface(spec: UiSurfaceSpec): boolean {
+  return isDisplaySurface(spec) || (spec.kind === 'actions' && spec.inMessage === true);
 }
 
 export type UiSurfaceSpec =

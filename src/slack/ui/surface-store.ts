@@ -419,6 +419,7 @@ export class UiSurfaceStoreLogic {
     const closed: UiSurfaceRecord[] = [];
     for (const record of this.listOpen(scope, 20)) {
       if (record.turnJobId === options.exceptTurnJobId || !options.kinds.includes(record.spec.kind)) continue;
+      if (record.spec.kind === 'actions' && record.spec.inMessage) continue;
       const next = this.close(record.id, 'superseded', scope.channelId);
       if (next?.status === 'superseded') closed.push(next);
     }
