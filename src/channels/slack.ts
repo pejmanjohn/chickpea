@@ -264,6 +264,7 @@ import {
   isKeyFormAction,
   KEY_FORM_CALLBACK_ID,
   parseUiControl,
+  POST_STEP_KIND,
   type HostAgentChoiceSpec,
   type UiSurfaceRecord,
   type UiSurfaceResolution,
@@ -2374,7 +2375,8 @@ async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiActi
   }
   const messenger = surfaceMessenger(client, surface.channelId);
   const redraw = (next: UiSurfaceRecord | undefined) => {
-    if (next?.spec.kind === 'cards' || (next?.spec.kind === 'actions' && next.spec.inMessage)) {
+    // A post's own button redraws in the post, even should its surface have lost the mark.
+    if (next?.spec.kind === 'cards' || (next?.spec.kind === 'actions' && (next.spec.inMessage || control.kind === POST_STEP_KIND))) {
       return redrawClickedMessage(input, next);
     }
     return redrawUiSurface(messenger, next);

@@ -6,7 +6,9 @@ import { cardOfSlot, cardRequestButtonAt } from './card-set.ts';
 import {
   cardSetRef,
   parseUiOptionValue,
+  POST_STEP_KIND,
   uiActionId,
+  uiPostStepValue,
   uiBlockId,
   uiValue,
   type ActionsSurfaceSpec,
@@ -325,9 +327,9 @@ function renderActions(record: UiSurfaceRecord, { actions: spec, inMessage }: Ac
           ? linkButton({ action, index })
           : {
               type: 'button',
-              action_id: uiActionId('ui', inMessage ? 'post_step' : 'actions', index),
+              action_id: uiActionId('ui', inMessage ? POST_STEP_KIND : 'actions', index),
               text: plain(action.label),
-              value: uiValue(record.id, index),
+              value: (inMessage ? uiPostStepValue : uiValue)(record.id, index),
               ...(action.recommended ? { style: 'primary' } : {}),
             }),
       }],
@@ -387,7 +389,7 @@ export function interactiveAnswer(
   }
   if (spec.kind === 'actions') {
     const index = control.valueIndex;
-    if ((control.kind !== 'actions' && control.kind !== 'post_step') || index === undefined) return undefined;
+    if ((control.kind !== 'actions' && control.kind !== POST_STEP_KIND) || index === undefined) return undefined;
     const chosen = spec.actions.actions[index];
     return chosen && !chosen.url ? { choice: index } : undefined;
   }
@@ -459,7 +461,9 @@ export function interactiveTurnText(
   const reference = `(${spec.kind} ${record.id.slice(0, 8)})`;
   if (spec.kind === 'actions') {
     const label = spec.actions.actions[answer.choice]?.label ?? 'a suggested next step';
-    const place = spec.inMessage ? 'on your earlier post' : 'under your previous reply';
+    const place = !spec.inMessage ? 'under your previous reply'
+      : spec.postStart ? `on your earlier post that begins "${escapeSlackControlCharacters(spec.postStart)}"`
+      : 'on your earlier post';
     return `Pressed the suggested next step "${label}" ${place} ${reference}.`;
   }
   const question = spec.question;

@@ -14,8 +14,10 @@ import {
 import { renderUiSurface, uiResponseTurnText } from '../src/slack/ui/render.ts';
 import {
   parseUiControl,
+  POST_STEP_KIND,
   uiActionId,
   uiBlockId,
+  uiPostStepValue,
   uiSurfaceId,
   uiValue,
   type UiSurfaceRecord,
@@ -56,6 +58,17 @@ test('surface ids are stable per turn and slot, and controls parse only structur
   ]) {
     assert.equal(parseUiControl(input), undefined, JSON.stringify(input));
   }
+});
+
+test("a scheduled post's own button carries a value older builds refuse, and only that button carries it", () => {
+  const id = uiSurfaceId('occurrence:rrun_1', 'interactive');
+  const block = uiBlockId('ui', id, 1);
+  assert.deepEqual(parseUiControl({ actionId: uiActionId('ui', POST_STEP_KIND, 2), blockId: block, value: uiPostStepValue(id, 2) }),
+    { namespace: 'ui', kind: POST_STEP_KIND, surfaceId: id, valueIndex: 2 });
+  assert.equal(parseUiControl({ actionId: uiActionId('ui', POST_STEP_KIND, 2), blockId: block, value: uiValue(id, 2) }), undefined);
+  assert.equal(parseUiControl({ actionId: uiActionId('ui', 'actions', 2), blockId: block, value: uiPostStepValue(id, 2) }), undefined);
+  // The value check of builds before it (803d7fb1): their parser returns nothing, so the press is dropped unread.
+  assert.doesNotMatch(uiPostStepValue(id, 2), /^([a-f0-9]{32}):(\d{1,3})$/);
 });
 
 // ── store ─────────────────────────────────────────────────────────────────
@@ -221,6 +234,12 @@ test('property: seeded adversarial approval cards always pass the Slack limits c
   }
 });
 
+test('the checker takes a post-step value only on a post-step button', () => {
+  const id = 'a'.repeat(32);
+  const step = { type: 'button', text: { type: 'plain_text', text: 'Ignore' }, action_id: uiActionId('ui', POST_STEP_KIND, 0), value: uiPostStepValue(id, 0) };
+  assert.deepEqual(checkSlackBlocks([{ type: 'actions', elements: [step] }]).issues, []);
+});
+
 test('the checker names malformed payloads instead of throwing', () => {
   const id = 'a'.repeat(32);
   const button = (patch: Record<string, unknown>) => ({
@@ -229,6 +248,7 @@ test('the checker names malformed payloads instead of throwing', () => {
   const expectations: Array<[unknown[], RegExp]> = [
     [Array.from({ length: 51 }, () => ({ type: 'divider' })), /51 blocks exceed/],
     [[button({ value: 'Approve the proposal' })], /not a structural host value/],
+    [[button({ value: uiPostStepValue(id, 0) })], /not a structural host value/],
     [[button({ action_id: 'chickpea.ui.v1.Approve' })], /not a structural host action id/],
     [[button({ text: { type: 'mrkdwn', text: 'Go' } })], /must be plain_text/],
     [[button({ text: { type: 'plain_text', text: 'x'.repeat(76) } })], /limit is 75/],
