@@ -24,6 +24,7 @@ import {
 import {
   displaySurfaceId,
   isDisplaySurface,
+  isInMessageSurface,
   UI_SURFACE_TTL_MS,
   uiSurfaceId,
   type DisplaySurfaceSpec,
@@ -69,8 +70,8 @@ export async function redrawUiSurface(
   messenger: Pick<UiSurfaceMessenger, 'update'>,
   surface: UiSurfaceRecord | undefined,
 ): Promise<void> {
-  // Display components live inside the answer message; a card set redraws there (redrawCardSet).
-  if (!surface?.messageTs || isDisplaySurface(surface.spec)) return;
+  // An update here would replace the whole post.
+  if (!surface?.messageTs || isInMessageSurface(surface.spec)) return;
   await messenger.update(surface.messageTs, renderUiSurface(surface)).catch(() => {
     console.warn('[chickpea] Slack card redraw failed');
   });
@@ -367,7 +368,7 @@ export async function deliverInteractiveSurfaces(input: {
   }
   for (const surface of await listing) {
     if (surface.namespace !== 'ui' || surface.status !== 'pending_delivery' || surface.messageTs ||
-        isDisplaySurface(surface.spec)) continue;
+        isInMessageSurface(surface.spec)) continue;
     if (surface.threadTs !== input.turn.threadTs || surface.channelId !== channelId) {
       await uiSurfaceRecord(state, { kind: 'close_surface', id: surface.id, status: 'failed', channelId });
       continue;

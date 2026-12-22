@@ -267,7 +267,7 @@ async function routineResultPost(input: Parameters<typeof deliverRoutineResult>[
   return { message, completedFiles, footer, post };
 }
 
-/** Once the post exists, the surfaces of its buttons and forms are recorded under it. */
+/** Once the post exists, bind its surfaces and post any remaining controls under it. */
 function routineAfterDelivered(
   input: Parameters<typeof deliverRoutineResult>[0],
   post: RoutinePostComponents | undefined,
@@ -280,7 +280,7 @@ function routineAfterDelivered(
             // A post Slack refused carried the display components; what posts under it still stands.
             const surfaces = posted.textOnly ? post.surfaces.filter(({ spec }) => !isDisplaySurface(spec)) : post.surfaces;
             if (!surfaces.length) return;
-            // In a run of several posts, a post's buttons are one more message to pace.
+            // In a run of several posts, a separate control is one more message to pace.
             const pace = input.moreMessages?.length
               ? () => (input.sleep ?? sleep)(ROUTINE_LIMITS.postSpacingMs)
               : undefined;
@@ -291,6 +291,7 @@ function routineAfterDelivered(
               agent: posted.access.config.agent,
               surfaces,
               messageTs: posted.messageTs,
+              ...(posted.stepBlockIds ? { stepBlockIds: posted.stepBlockIds } : {}),
               ...(posted.dayThreadTs ? { threadTs: posted.dayThreadTs } : {}),
               messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs, pace),
               answerText: message,
@@ -457,8 +458,17 @@ export interface RoutinePosted {
   access: RoutineRuntimeAccess;
   /** Slack refused the post's content, so its text alone was posted in its place. */
   textOnly: boolean;
+  /** The ids of the post's actions blocks, as sent or as Slack holds them. */
+  stepBlockIds?: string[];
   /** Today's post this one replied under. */
   dayThreadTs?: string;
+}
+
+/** Next steps ride in a post only when their own block is among these (recordRoutinePostSurfaces). */
+export function routinePostSteps(blocks: unknown): { stepBlockIds?: string[] } {
+  const ids: string[] = (Array.isArray(blocks) ? blocks : [])
+    .flatMap((block) => block?.type === 'actions' && typeof block.block_id === 'string' ? [block.block_id] : []);
+  return ids.length ? { stepBlockIds: ids } : {};
 }
 
 /** The client a routine posts with: its access's own, or one for its bot token. */
@@ -662,6 +672,7 @@ async function postClaimedRoutineMessage(
     if (index === 0) lifecycle = undefined;
     await postAt(index).afterDelivered?.({
       messageTs, client: poster, access: postedAs, textOnly: content !== postAt(index).rendered,
+      ...routinePostSteps(typeof content === 'string' ? undefined : content.blocks),
       ...(dayThreads[0] ? { dayThreadTs: dayThreads[0] } : {}),
     });
   }
@@ -898,7 +909,8 @@ export function renderRoutineDelivery(
   /** The table and display components that ride with the post, as with a reply's last message. */
   extras?: RenderedSlackReplyExtras,
 ): RenderedSlackMessage {
-  return renderSlackReplyPart(message, 'markdown', {
+  // Beside closing blocks, the fallback text is drawn from this text as given: keys are taken out first, as a reply's are.
+  return renderSlackReplyPart(canonicalSlackReplyText(message, 'markdown'), 'markdown', {
     footer: { ...footer, includeConfigureLink: false, scheduled: true },
     ...slackReplyClosingExtras(extras),
   });

@@ -316,11 +316,10 @@ async function reconcileRoutineResult(
     if (authorization.kind !== 'authorized') return;
     await routeRoutineThread(input.threadRecord, input.routine, authorization.access.config.agent, { messageTs: found.messageTs, threadTs });
     await afterDelivered?.({
-      messageTs: found.messageTs,
+      ...found,
       client: routineSlackClient(authorization.access),
       access: authorization.access,
       textOnly: false,
-      ...(found.dayThreadTs ? { dayThreadTs: found.dayThreadTs } : {}),
     });
   } catch {
     console.warn('[chickpea] a scheduled post read back was not recorded in its thread');

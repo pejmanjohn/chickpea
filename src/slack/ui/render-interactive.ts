@@ -6,7 +6,9 @@ import { cardOfSlot, cardRequestButtonAt } from './card-set.ts';
 import {
   cardSetRef,
   parseUiOptionValue,
+  POST_STEP_KIND,
   uiActionId,
+  uiPostStepValue,
   uiBlockId,
   uiValue,
   type ActionsSurfaceSpec,
@@ -303,7 +305,7 @@ function renderQuestion(record: UiSurfaceRecord, question: AskUserSpec, withHead
 
 // ── next-step actions ─────────────────────────────────────────────────────
 
-function renderActions(record: UiSurfaceRecord, spec: OfferActionsSpec): RenderedInteractive {
+function renderActions(record: UiSurfaceRecord, { actions: spec, inMessage }: ActionsSurfaceSpec): RenderedInteractive {
   const links = spec.actions
     .map((action, index) => ({ action, index }))
     .filter(({ action }) => action.url);
@@ -325,9 +327,9 @@ function renderActions(record: UiSurfaceRecord, spec: OfferActionsSpec): Rendere
           ? linkButton({ action, index })
           : {
               type: 'button',
-              action_id: uiActionId('ui', 'actions', index),
+              action_id: uiActionId('ui', inMessage ? POST_STEP_KIND : 'actions', index),
               text: plain(action.label),
-              value: uiValue(record.id, index),
+              value: (inMessage ? uiPostStepValue : uiValue)(record.id, index),
               ...(action.recommended ? { style: 'primary' } : {}),
             }),
       }],
@@ -341,11 +343,14 @@ function renderActions(record: UiSurfaceRecord, spec: OfferActionsSpec): Rendere
     text = `${label}, requested by <@${record.resolution.byUserId}>.`;
     blocks.push({ type: 'context', elements: [mrkdwn(`:leftwards_arrow_with_hook: <@${record.resolution.byUserId}>: ${label}`)] });
   }
+  if (!blocks.length && (inMessage || !links.length)) {
+    blocks.push({ type: 'context', elements: [mrkdwn('_Suggested next steps closed._')] });
+  }
+  if (inMessage) blocks[0]!.block_id = uiBlockId('ui', record.id, 1);
   // Link buttons stay usable after the requests close.
   if (links.length) {
     blocks.push({ type: 'actions', block_id: uiBlockId('ui', record.id, 2), elements: links.map(linkButton) });
   }
-  if (!blocks.length) blocks.push({ type: 'context', elements: [mrkdwn('_Suggested next steps closed._')] });
   return { text, blocks };
 }
 
@@ -356,7 +361,7 @@ export function renderInteractiveSurface(
 ): RenderedInteractive {
   return spec.kind === 'question'
     ? renderQuestion(record, spec.question, options.withHeader ?? true)
-    : renderActions(record, spec.actions);
+    : renderActions(record, spec);
 }
 
 // ── clicks ────────────────────────────────────────────────────────────────
@@ -384,7 +389,7 @@ export function interactiveAnswer(
   }
   if (spec.kind === 'actions') {
     const index = control.valueIndex;
-    if (control.kind !== 'actions' || index === undefined) return undefined;
+    if ((control.kind !== 'actions' && control.kind !== POST_STEP_KIND) || index === undefined) return undefined;
     const chosen = spec.actions.actions[index];
     return chosen && !chosen.url ? { choice: index } : undefined;
   }
@@ -456,7 +461,10 @@ export function interactiveTurnText(
   const reference = `(${spec.kind} ${record.id.slice(0, 8)})`;
   if (spec.kind === 'actions') {
     const label = spec.actions.actions[answer.choice]?.label ?? 'a suggested next step';
-    return `Pressed the suggested next step "${label}" under your previous reply ${reference}.`;
+    const place = !spec.inMessage ? 'under your previous reply'
+      : spec.postStart ? `on your earlier post that begins "${escapeSlackControlCharacters(spec.postStart)}"`
+      : 'on your earlier post';
+    return `Pressed the suggested next step "${label}" ${place} ${reference}.`;
   }
   const question = spec.question;
   const values = answer.values ?? [String(answer.choice)];

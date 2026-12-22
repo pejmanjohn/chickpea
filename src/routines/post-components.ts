@@ -1,4 +1,7 @@
 import type { CustomAgentConfig } from '../config/types.ts';
+import { canonicalSlackReplyText, slackEscapedTextLength, slackMarkdownBlockTextLimit, slackMarkdownPartFits } from '../slack/message-format.ts';
+import { checkSlackBlocks } from '../slack/ui/block-kit-limits.ts';
+import { renderInteractiveSurface } from '../slack/ui/render-interactive.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
 import { renderSlackReplyTable, type RenderedSlackReplyExtras } from '../slack/reply-continuations.ts';
 import { routineOccurrenceRunKey } from './schedule-signal.ts';
@@ -12,7 +15,8 @@ import {
 } from '../slack/ui/interactive-tools.ts';
 import {
   displaySurfaceId,
-  isDisplaySurface,
+  isInMessageSurface,
+  uiBlockId,
   postSurfaceSlot,
   UI_SURFACE_TTL_MS,
   uiSurfaceId,
@@ -73,7 +77,7 @@ type RoutinePlace = Pick<RoutineDefinition, 'workspaceId' | 'channelId' | 'desti
 
 /** A scheduled post's components, compiled before it is posted. */
 export interface RoutinePostComponents {
-  /** The table and display blocks that ride in the post, with their text fallback. */
+  /** The post's closing blocks. Only the table and display components contribute fallback text. */
   extras?: RenderedSlackReplyExtras;
   /** Every surface the post carries or posts under it; its thread is set once the post exists. */
   surfaces: UiSurfaceRecord[];
@@ -126,33 +130,54 @@ export function prepareRoutinePostComponents(input: {
     const rendered = renderDisplayComponents([surface]);
     return rendered ? [{ surface, rendered }] : [];
   });
+  const interactive = input.components.interactive;
+  const control = interactive && record(uiSurfaceId(runKey, postSurfaceSlot(post, INTERACTIVE_SURFACE_SLOT)), interactive, at);
+  const blocks = display.flatMap(({ rendered }) => rendered.blocks);
+  if (!input.withFiles && control?.spec.kind === 'actions') {
+    const steps = renderInteractiveSurface(control, { ...control.spec, inMessage: true }).blocks;
+    const labels = control.spec.actions.actions.map(({ label }) => label).join('');
+    // Slack expands markdown into blocks. Leave room for the footer, table and the link row after a press.
+    const linkRow = control.spec.actions.actions.some(({ url }) => url) ? 1 : 0;
+    const closing = 1 + (input.components.table ? 1 : 0) + blocks.length + steps.length + linkRow;
+    if (checkSlackBlocks(steps).ok && slackMarkdownPartFits(canonicalSlackReplyText(input.message, 'markdown'), {
+      maxBlocks: 50 - closing,
+      maxCountedLength: slackMarkdownBlockTextLimit - slackEscapedTextLength(labels),
+    })) blocks.push(...steps);
+  }
   const extras = renderSlackReplyTable({
     ...(input.components.table ? { table: input.components.table } : {}),
-    ...(display.length
-      ? {
-          components: {
-            blocks: display.flatMap(({ rendered }) => rendered.blocks),
-            fallbackText: display.map(({ rendered }) => rendered.fallbackText).join('\n\n'),
-          },
-        }
-      : {}),
+    ...(blocks.length ? {
+      components: { blocks, fallbackText: display.map(({ rendered }) => rendered.fallbackText).join('\n\n') },
+    } : {}),
   }, input.message);
-  const interactive = input.components.interactive;
   return {
     ...(extras ? { extras } : {}),
     surfaces: [
       ...(input.withFiles ? [] : display.map(({ surface }) => surface)),
-      ...(interactive ? [record(uiSurfaceId(runKey, postSurfaceSlot(post, INTERACTIVE_SURFACE_SLOT)), interactive, at)] : []),
+      ...(control ? [control] : []),
     ],
   };
+}
+
+const POST_START_CHARS = 80;
+
+/**
+ * The post's first line as posted (keys taken out), without its markdown,
+ * cut short. Its double quotes become single, so it cannot close the
+ * press's quote around it.
+ */
+function postStart(text: string): { postStart?: string } {
+  const line = canonicalSlackReplyText(text, 'markdown').split('\n').map((part) => part.replace(/^[\s#>*\-•]+/, '').replace(/[*_~`]/g, '').replace(/"/g, "'").replace(/\s+/g, ' ').trim()).find(Boolean);
+  if (!line) return {};
+  const chars = [...line];
+  return { postStart: chars.length > POST_START_CHARS ? `${chars.slice(0, POST_START_CHARS - 1).join('')}…` : line };
 }
 
 /**
  * Once the scheduled post exists, record its surfaces in its thread: the
  * post's own for a top-level post, else the saved thread. The occurrence
  * owns them, and a requester-only question waits for the runs-as member.
- * Display components are bound to the post they ride in. The interactive
- * surface then posts under the post, as a reply's does.
+ * Only the blocks Slack took are part of the post. Other controls post under it.
  * Never throws: the post already stands.
  */
 export async function recordRoutinePostSurfaces(input: {
@@ -162,6 +187,8 @@ export async function recordRoutinePostSurfaces(input: {
   agent: Pick<CustomAgentConfig, 'id'>;
   surfaces: readonly UiSurfaceRecord[];
   messageTs: string;
+  /** The ids of the actions blocks the post carries. */
+  stepBlockIds?: readonly string[];
   /** The report date's post this one replied under, whose thread it is in. */
   threadTs?: string;
   /** Posts and edits in the post's thread as the bot and persona that posted it. */
@@ -176,8 +203,11 @@ export async function recordRoutinePostSurfaces(input: {
     // The run's other posts keep theirs under the same turn, so this post's are handed on as stored here.
     const own: UiSurfaceRecord[] = [];
     for (const surface of input.surfaces) {
-      const stored = await state.executeUiSurface({ kind: 'put_surface', record: { ...surface, threadTs, conversationThreadTs: threadTs } });
-      if (isDisplaySurface(surface.spec)) {
+      const spec = surface.spec.kind === 'actions' && input.stepBlockIds?.includes(uiBlockId('ui', surface.id, 1))
+        ? { ...surface.spec, inMessage: true as const, ...postStart(input.answerText) }
+        : surface.spec;
+      const stored = await state.executeUiSurface({ kind: 'put_surface', record: { ...surface, spec, threadTs, conversationThreadTs: threadTs } });
+      if (isInMessageSurface(spec)) {
         await state.executeUiSurface({ kind: 'bind_surface_message', id: surface.id, messageTs: input.messageTs });
       } else if (stored.kind === 'surface' && stored.surface) {
         own.push(stored.surface);

@@ -251,7 +251,8 @@ async function repliedComponents(
   });
   const onPosts = posts.map(({ post, named }) => {
     const display = parseDisplayComponents(data[SLACK_DISPLAY_COMPONENTS_DATA_NAME], named);
-    const interactive = parseScheduledSurface(data[SLACK_SCHEDULED_SURFACE_DATA_NAME], named);
+    const parsed = parseScheduledSurface(data[SLACK_SCHEDULED_SURFACE_DATA_NAME], named);
+    const interactive = routineResult && parsed?.kind === 'actions' ? { ...parsed, inMessage: true as const } : parsed;
     const at = (post - 1) * (MAX_DISPLAY_COMPONENTS + 1);
     return {
       post,

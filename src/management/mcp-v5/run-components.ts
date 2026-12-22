@@ -6,7 +6,7 @@ import type { AskUserSpec } from '../../slack/ui/presentation-tools.ts';
 import { QUESTION_OTHER_CHOICE, type InteractiveAnswer } from '../../slack/ui/render-interactive.ts';
 import { uiResponseTurnText } from '../../slack/ui/render.ts';
 import type { SlackTablePresentation } from '../../slack/table-presentation.ts';
-import type { CardSettlement, UiSurfaceRecord, UiSurfaceSpec } from '../../slack/ui/surface.ts';
+import { isInMessageSurface, type CardSettlement, type UiSurfaceRecord, type UiSurfaceSpec } from '../../slack/ui/surface.ts';
 import { SLACK_QUOTE_LABEL, type zRunButton, type zRunCard, type zRunComponent, type zRunPress, type zStartedBy } from './run-history-schemas.ts';
 
 /**
@@ -95,7 +95,7 @@ export async function capturedComponents(input: {
 async function componentOf(surface: RunSurface, reader: ComponentReader): Promise<RunComponent> {
   const spec = surface.spec;
   const kind = COMPONENT_KIND[spec.kind]!;
-  const shows = kind === 'cards' || kind === 'chart' || kind === 'details' ? 'post' : 'thread';
+  const shows = isInMessageSurface(spec) ? 'post' : 'thread';
   switch (spec.kind) {
     case 'cards': {
       const settlements = cardSettlementsOf(surface);
