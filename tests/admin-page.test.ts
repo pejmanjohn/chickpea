@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { test } from 'node:test';
@@ -414,7 +415,6 @@ type ProviderSummaryFixture = {
   enabled?: boolean;
   activeAuthMethod?: 'api_key' | 'subscription';
   subscriptionAvailable?: boolean;
-  subscriptionProtocol?: 'chatgpt-plan' | 'codex';
   subscription?: OpenAiSubscriptionStatusFixture;
   platformFunded?: boolean;
 };
@@ -594,12 +594,8 @@ function runAdminPageHarness(
     workersAiEnabledError?: { status: number; error: string; message?: string };
     anthropicModels?: Array<{ id: string; display_name?: string }>;
     openaiModels?: Array<{ id: string }>;
-    openAiModelsAfterMethodSwitch?: Array<{ id: string }>;
     providerKeyReject?: { status: number; detail: string };
     providerSettingsError?: { status: number; error: string };
-    openAiSubscriptionStartResult?: Record<string, unknown>;
-    deferOpenAiSubscriptionStart?: boolean;
-    openAiSubscriptionPollResult?: Record<string, unknown>;
     sandboxStatus?: SandboxStatusFixture;
     sandboxMutationError?: { status: number; error: string; message?: string };
     browserStatus?: Record<string, unknown>;
@@ -637,7 +633,8 @@ function runAdminPageHarness(
     githubStatus?: GithubStatusFixture;
     /** Hosted per-account disconnect answers with this error instead of ending the account. */
     githubAccountDisconnectError?: { status: number; error: string };
-    settingsLoadFetch?: (path: string, method: string) => Promise<FakeResponse> | undefined;
+    token?: { value: string };
+    settingsLoadFetch?: (path: string, method: string, body?: string) => Promise<FakeResponse> | undefined;
     websiteLoginsFetch?: (path: string, method: string, body: string | undefined) => Promise<FakeResponse> | undefined;
     connectedAppsFetch?: (path: string, method: string, body: string | undefined) => Promise<FakeResponse> | undefined;
     /** Answers the shared Notion sign-in routes: reusable sign-ins, reuse, and an Agent's pages. */
@@ -780,10 +777,6 @@ function runAdminPageHarness(
   channelListCalls: string[];
   providerKeyPosts: Array<{ id: string; key: string }>;
   providerKeyDeletes: string[];
-  openAiSubscriptionPosts: Array<{ action: string; body: Record<string, unknown> }>;
-  openAiAuthMethodPuts: Array<'api_key' | 'subscription'>;
-  openAiSubscriptionDisconnects(): number;
-  resolveOpenAiSubscriptionStart(): void;
   runNextTimer(): void;
   scheduledTimerCount(): number;
   favoritesPuts: Array<{ id: string; favorites: string[] }>;
@@ -1080,10 +1073,7 @@ function runAdminPageHarness(
   const scheduledApiCalls: string[] = [];
   const providerKeyPosts: Array<{ id: string; key: string }> = [];
   const providerKeyDeletes: string[] = [];
-  const openAiSubscriptionPosts: Array<{ action: string; body: Record<string, unknown> }> = [];
-  const openAiAuthMethodPuts: Array<'api_key' | 'subscription'> = [];
-  let openAiSubscriptionDisconnects = 0;
-  let openAiSubscriptionStartResolver: ((response: FakeResponse) => void) | undefined;
+
   const favoritesPuts: Array<{ id: string; favorites: string[] }> = [];
   const workersAiEnabledPuts: boolean[] = [];
   const workspaceDefaultPuts: Array<{ modelId: string; effort?: string | null; expectedRevision: number }> = [];
@@ -1207,7 +1197,6 @@ function runAdminPageHarness(
   const slackTestError = options.slackTestError;
   const slackDisconnectError = options.slackDisconnectError;
   const modelProviders = options.modelProviders;
-  const openAiModelsAfterMethodSwitch = options.openAiModelsAfterMethodSwitch;
   const effectiveError = options.effectiveError;
   const agentWriteError = options.agentWriteError;
   let agentArchiveConflicts = options.agentArchiveConflicts ?? 0;
@@ -1474,6 +1463,7 @@ function runAdminPageHarness(
       return activeElement;
     },
     getElementById(id: string) {
+      if (id === 'claude-sign-in-token') return options.token;
       if (id === 'app') return app;
       if (id === 'modal-root') return modalRoot;
       if (modelDomEnabled && id === 'p-model' && appHtml.includes('id="p-model"')) return currentModelInput();
@@ -1743,7 +1733,7 @@ function runAdminPageHarness(
       const websiteLoginsResponse = websiteLoginsFetch(path, method, options?.body);
       if (websiteLoginsResponse) return websiteLoginsResponse;
     }
-    const settingsLoadResponse = settingsLoadFetch?.(path, method);
+    const settingsLoadResponse = settingsLoadFetch?.(path, method, options?.body);
     if (settingsLoadResponse) return settingsLoadResponse;
     if (path.startsWith('/admin/api/usage/')) {
       usageApiCalls.push(path);
@@ -3112,75 +3102,6 @@ function runAdminPageHarness(
       const id = modelsMatch[1] as string;
       return Promise.resolve(jsonResponse({ provider: id, models: modelsState[id] ?? [], cached: false }));
     }
-    if (path === '/admin/api/providers/openai/auth-method' && method === 'PUT') {
-      const body = JSON.parse(options?.body ?? '{}') as { method: 'api_key' | 'subscription' };
-      openAiAuthMethodPuts.push(body.method);
-      const openAi = providerState.find((provider) => provider.id === 'openai');
-      if (openAi) openAi.activeAuthMethod = body.method;
-      if (openAiModelsAfterMethodSwitch) {
-        modelsState.openai = openAiModelsAfterMethodSwitch;
-      }
-      return Promise.resolve(jsonResponse({ activeAuthMethod: body.method }));
-    }
-    const subscriptionMatch = path.match(/^\/admin\/api\/providers\/openai\/subscription(?:\/(start|poll|cancel|confirm-account))?$/);
-    if (subscriptionMatch) {
-      const action = subscriptionMatch[1] ?? 'connection';
-      const openAi = providerState.find((provider) => provider.id === 'openai');
-      if (method === 'DELETE') {
-        openAiSubscriptionDisconnects += 1;
-        if (openAi) {
-          openAi.subscription = { state: 'disconnected', updatedAt: 1_800_000_020_000 };
-        }
-        return Promise.resolve(jsonResponse({ status: openAi?.subscription }));
-      }
-      if (method === 'GET') {
-        return Promise.resolve(jsonResponse({ status: openAi?.subscription ?? { state: 'disconnected', updatedAt: 0 } }));
-      }
-      const body = JSON.parse(options?.body ?? '{}') as Record<string, unknown>;
-      openAiSubscriptionPosts.push({ action, body });
-      if (action === 'start') {
-        if (openAi) openAi.subscription = { state: 'authorizing', updatedAt: 1_800_000_000_000 };
-        const startResponse = jsonResponse(harnessOptions.openAiSubscriptionStartResult ?? {
-          state: 'authorizing',
-          verificationUri: 'https://auth.openai.com/codex/device',
-          userCode: 'CHICK-PEA',
-          expiresAt: 1_800_000_060_000,
-          nextPollAt: 1_800_000_005_000,
-          attemptCapability: 'browser-attempt-capability-1234567890',
-        });
-        if (harnessOptions.deferOpenAiSubscriptionStart) {
-          return new Promise<FakeResponse>((resolve) => { openAiSubscriptionStartResolver = resolve; });
-        }
-        return Promise.resolve(startResponse);
-      }
-      if (action === 'poll') {
-        const result = harnessOptions.openAiSubscriptionPollResult ?? {
-          state: 'connected',
-          updatedAt: 1_800_000_005_000,
-          accountFingerprint: 'oas_safe_fixture',
-          connectedAt: 1_800_000_005_000,
-        };
-        if (openAi && result.state !== 'pending') {
-          openAi.subscription = result as OpenAiSubscriptionStatusFixture;
-        }
-        return Promise.resolve(jsonResponse(result));
-      }
-      if (action === 'confirm-account') {
-        const connected = {
-          state: 'connected' as const,
-          updatedAt: 1_800_000_010_000,
-          accountFingerprint: 'oas_replacement_fixture',
-          connectedAt: 1_800_000_010_000,
-        };
-        if (openAi) {
-          openAi.subscription = connected;
-        }
-        return Promise.resolve(jsonResponse(connected));
-      }
-      const restored = { state: 'disconnected' as const, updatedAt: 1_800_000_010_000 };
-      if (openAi) openAi.subscription = restored;
-      return Promise.resolve(jsonResponse(restored));
-    }
     const keyMatch = path.match(/^\/admin\/api\/providers\/([^/]+)\/key$/);
     if (keyMatch) {
       const id = keyMatch[1] as string;
@@ -3410,22 +3331,6 @@ function runAdminPageHarness(
     channelListCalls,
     providerKeyPosts,
     providerKeyDeletes,
-    openAiSubscriptionPosts,
-    openAiAuthMethodPuts,
-    openAiSubscriptionDisconnects: () => openAiSubscriptionDisconnects,
-    resolveOpenAiSubscriptionStart() {
-      const resolve = openAiSubscriptionStartResolver;
-      assert.ok(resolve, 'OpenAI subscription start is not pending');
-      openAiSubscriptionStartResolver = undefined;
-      resolve(jsonResponse(harnessOptions.openAiSubscriptionStartResult ?? {
-        state: 'authorizing',
-        verificationUri: 'https://auth.openai.com/codex/device',
-        userCode: 'CHICK-PEA',
-        expiresAt: 1_800_000_060_000,
-        nextPollAt: 1_800_000_005_000,
-        attemptCapability: 'browser-attempt-capability-1234567890',
-      }));
-    },
     runNextTimer() {
       const entry = scheduledTimers.entries().next().value as [number, () => void] | undefined;
       assert.ok(entry, 'no timer is scheduled');
@@ -15981,7 +15886,7 @@ test('onboarding skips channel publication, validates a provider, requires a mod
     /data-provider="openrouter"[\s\S]*<\/div><p class="onboarding-provider-divider">Or try without a key<\/p><div class="onboarding-provider-card"><button type="button" class="onboarding-provider-row" data-action="onboarding-provider-select" data-provider="cloudflare" aria-pressed="false">/,
   );
   assert.match(harness.app.innerHTML, /<span class="onboarding-provider-name">Cloudflare Workers AI<\/span><span class="onboarding-provider-summary">Included with this deployment\. Good for a first try; replies are simpler\.<\/span><\/span><span class="onboarding-provider-status is-ready">Ready<\/span><\/button><\/div><\/div>/);
-  assert.match(harness.app.innerHTML, new RegExp('<span class="onboarding-provider-name">OpenAI</span><span class="onboarding-provider-summary">GPT models with an API key or a ChatGPT subscription</span></span>' + PROVIDER_NEEDS_KEY));
+  assert.match(harness.app.innerHTML, new RegExp('<span class="onboarding-provider-name">OpenAI</span><span class="onboarding-provider-summary">GPT models through the OpenAI API</span></span>' + PROVIDER_NEEDS_KEY));
   assert.match(harness.app.innerHTML, new RegExp('<span class="onboarding-provider-name">Anthropic</span><span class="onboarding-provider-summary">Claude models through the Anthropic API</span></span>' + PROVIDER_NEEDS_KEY));
   assert.match(harness.app.innerHTML, /<p class="onboarding-lede">Chickpea uses this provider’s models to reply\. You can change it later\.<\/p>/);
   assert.doesNotMatch(harness.app.innerHTML, /aria-pressed="true"|onboarding-provider-card selected|onboarding-provider-setup|Use Cloudflare Workers AI instead/);
@@ -16120,113 +16025,6 @@ test('reduced motion stops the confetti, the setup bar and the waiting dots', ()
     const hidden = `${selector.split(' ')[0]} { display: none; }`;
     assert.ok(block.includes(selector) || block.includes(hidden), `${selector} stops under reduced motion`);
   }
-});
-
-test('Node onboarding sends OpenAI subscription setup through Settings and accepts the selected subscription', async () => {
-  const onboarding: OnboardingFixture = {
-    stage: 'choose_provider',
-    revision: '{"version":1,"state":"active"}',
-    workspace: { id: 'T_DESIGN', name: 'Acme Inc' },
-    channel: null,
-    slackAppId: 'A_CHICKPEA',
-    tryStartedAt: null,
-    completedAt: null,
-  };
-  const missing = runAdminPageHarness({
-    initialPath: '/admin/onboarding',
-    modelProviders: [
-      { id: 'openai', configured: false, source: 'missing', suggestions: [] },
-    ],
-    onboarding,
-  });
-  await flushAsync();
-  missing.listeners.click?.({
-    target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'openai' }),
-  });
-
-  assert.match(missing.app.innerHTML, /Have a ChatGPT subscription\?/);
-  assert.match(
-    missing.app.innerHTML,
-    /href="\/admin\/settings\/providers\?return=onboarding">Connect ChatGPT subscription<\/a>/,
-  );
-  assert.match(missing.app.innerHTML, /OpenAI API key/);
-  assert.match(missing.app.innerHTML, /GPT models with an API key or a ChatGPT subscription/);
-  const missingOpenAi = onboardingProviderCards(missing.app.innerHTML).get('openai')!;
-  assert.ok(missingOpenAi.indexOf('id="onboarding-provider-key"') < missingOpenAi.indexOf('Have a ChatGPT subscription?'), 'the subscription option sits under the key field');
-  assert.match(missingOpenAi, /<a class="btn btn-soft" href="\/admin\/settings\/providers\?return=onboarding">Connect ChatGPT subscription<\/a><\/div><\/div><\/div>$/);
-
-  const connected = runAdminPageHarness({
-    initialPath: '/admin/onboarding',
-    modelProviders: [{
-      id: 'openai',
-      configured: true,
-      source: 'ChatGPT subscription',
-      suggestions: ['openai/gpt-5.6-sol'],
-    }],
-    onboarding,
-  });
-  await flushAsync();
-  connected.listeners.click?.({
-    target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'openai' }),
-  });
-  assert.match(connected.app.innerHTML, /<span class="onboarding-provider-name">OpenAI<\/span><span class="onboarding-provider-summary">GPT models through the OpenAI API<\/span><\/span><span class="onboarding-provider-status is-ready">Ready<\/span>/);
-  assert.doesNotMatch(connected.app.innerHTML, /id="onboarding-provider-key"|onboarding-provider-setup|ChatGPT subscription/);
-  assert.match(connected.app.innerHTML, /data-action="onboarding-provider-continue">Continue with OpenAI<\/button>/);
-
-  connected.listeners.click?.({
-    target: actionTarget({ 'data-action': 'onboarding-provider-continue' }),
-  });
-  assert.match(connected.app.innerHTML, /data-action="onboarding-provider-continue" disabled>Continuing&hellip;<\/button>/);
-  await flushAsync();
-  assert.equal(connected.onboardingProviderPosts.at(-1)?.providerId, 'openai');
-  assert.match(connected.app.innerHTML, /<option value="openai\/gpt-5\.6-sol">gpt-5\.6-sol<\/option>/);
-
-  connected.listeners.change?.({
-    target: inputTarget({ 'data-action': 'onboarding-model-select' }, 'openai/gpt-5.6-sol'),
-  });
-  connected.listeners.click?.({
-    target: actionTarget({ 'data-action': 'onboarding-model-continue' }),
-  });
-  await flushAsync();
-  assert.equal(connected.onboardingTryPosts.at(-1)?.modelId, 'openai/gpt-5.6-sol');
-  assert.match(connected.app.innerHTML, /Connect your coding agent/);
-});
-
-test('subscription onboarding on Cloudflare offers ChatGPT under the API key field', async () => {
-  const settings = runAdminPageHarness({
-    initialPath: '/admin/settings/providers',
-    initialSearch: '?return=onboarding',
-  });
-  await flushAsync();
-  assert.match(settings.app.innerHTML, /Connect a ChatGPT subscription and select it for chat/);
-  assert.match(settings.app.innerHTML, /href="\/admin\/onboarding">Return to setup<\/a>/);
-
-  const cloudflare = runAdminPageHarness({
-    cloudflare: true,
-    initialPath: '/admin/onboarding',
-    onboarding: {
-      stage: 'choose_provider',
-      revision: '{"version":1,"state":"active"}',
-      workspace: { id: 'T_DESIGN', name: 'Acme Inc' },
-      channel: null,
-      slackAppId: 'A_CHICKPEA',
-      tryStartedAt: null,
-      completedAt: null,
-    },
-    modelProviders: [
-      { id: 'openai', configured: false, source: 'missing', suggestions: ['openai/gpt-5.6-terra'] },
-    ],
-  });
-  await flushAsync();
-  cloudflare.listeners.click?.({
-    target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'openai' }),
-  });
-  const openai = onboardingProviderCards(cloudflare.app.innerHTML).get('openai')!;
-  assert.match(openai, /OpenAI API key/);
-  assert.match(openai, /Connect your plan with a local coding agent, then return here to choose a model\./);
-  const keyField = openai.indexOf('id="onboarding-provider-key"');
-  const chatGpt = openai.indexOf('return=onboarding">Connect ChatGPT</a>');
-  assert.ok(keyField >= 0 && chatGpt > keyField, 'the ChatGPT option follows the key field in the OpenAI row');
 });
 
 test('onboarding refreshes the image catalog and server-selected image default after adding an OpenAI key', async () => {
@@ -19130,8 +18928,6 @@ test('Settings renders all four providers in the Shelf grid on every target', as
   assert.match(html, /data-provider-card="openai"/);
   assert.match(html, /data-provider-card="openrouter"/);
   assert.match(html, /data-provider-card="workers-ai"/);
-  // Anthropic (stored) shows the Stored chip + model count; OpenAI offers both
-  // chat authentication methods on Node.
   assert.match(html, /<span class="prov-name">Anthropic<\/span>/);
   assert.match(html, /data-provider-card="anthropic"[\s\S]*?<span class="dot"><\/span>Connected<\/span>/);
   assert.match(html, /10 models available\./);
@@ -19139,12 +18935,8 @@ test('Settings renders all four providers in the Shelf grid on every target', as
   assert.doesNotMatch(html, /of 1 connected/);
   assert.match(html, /Connect the model credentials Chickpea can use/);
   assert.match(html, /<span class="openai-auth-title">API key<\/span>/);
-  assert.match(html, /data-provider-card="openai"[\s\S]*?<span class="dot"><\/span>Needs attention<\/span>/);
-  assert.match(html, /ChatGPT subscription/);
-  assert.match(html, /Connect subscription/);
-  assert.match(html, /Usage shares the connected ChatGPT account&rsquo;s subscription limits/);
-  assert.match(html, /Flare and Sunburst use the API key/);
-  assert.match(html, /ChatGPT Image uses the connected subscription/);
+  assert.match(providerCard(html, 'openai'), /Key needed/);
+  assert.doesNotMatch(providerCard(html, 'openai'), /subscription/);
   assert.match(html, /data-action="prov-add-key" data-provider="openai"/);
   // OpenRouter (env) is read-only and starts in the compact selected-model summary.
   assert.match(html, /data-provider-card="openrouter"[\s\S]*?<span class="dot"><\/span>Connected<\/span>/);
@@ -19158,421 +18950,6 @@ test('Settings renders all four providers in the Shelf grid on every target', as
   // Cloudflare remains visible on Node so the provider set is stable and easy
   // to scan. Its controls explain that the binding is deployment-specific.
   assert.match(html, /<span class="prov-name">Cloudflare Workers AI<\/span>/);
-});
-
-test('Settings shows the selected OpenAI chat method without exposing account identifiers', async () => {
-  const harness = runAdminPageHarness({
-    providers: [
-      { id: 'anthropic', status: 'missing', modelCount: null },
-      {
-        id: 'openai',
-        status: 'stored',
-        modelCount: 2,
-        activeAuthMethod: 'api_key',
-        subscriptionAvailable: true,
-        subscription: {
-          state: 'connected',
-          updatedAt: 1_800_000_005_000,
-          accountFingerprint: 'oas_safe_fixture',
-          connectedAt: 1_800_000_005_000,
-        },
-      },
-      { id: 'openrouter', status: 'missing', modelCount: null },
-      { id: 'workers-ai', status: 'missing', modelCount: null },
-    ],
-  });
-  await flushAsync();
-  const click = harness.listeners.click;
-  assert.ok(click);
-  click({ target: actionTarget({ 'data-action': 'open-settings' }) });
-  await flushAsync();
-
-  assert.doesNotMatch(harness.app.innerHTML, /of 1 connected/);
-  assert.match(harness.app.innerHTML, /<span class="openai-auth-title">API key<\/span>/);
-  assert.match(harness.app.innerHTML, /Saved in Chickpea/);
-  assert.match(harness.app.innerHTML, /<details class="provider-action-menu">/);
-  assert.match(harness.app.innerHTML, /<summary[^>]*aria-label="Manage OpenAI API key"/);
-  assert.match(harness.app.innerHTML, /ChatGPT subscription/);
-  assert.match(harness.app.innerHTML, /data-action="openai-auth-method" data-method="api_key"[^>]*>Selected/);
-  assert.match(harness.app.innerHTML, /data-action="openai-auth-method" data-method="subscription"[^>]*>Use for chat/);
-  assert.match(harness.app.innerHTML, /This installation shares one connected ChatGPT account for supported chat models and ChatGPT Image/);
-  assert.doesNotMatch(harness.app.innerHTML, /oas_safe_fixture/);
-});
-
-test('Settings offers the official Cloudflare ChatGPT flow and keeps API-key images explicit', async () => {
-  const harness = runAdminPageHarness({
-    cloudflare: true,
-    installationOwner: true,
-    providers: [
-      { id: 'anthropic', status: 'missing', modelCount: null },
-      { id: 'openai', status: 'missing', modelCount: null, activeAuthMethod: 'api_key', subscriptionAvailable: true, subscriptionProtocol: 'chatgpt-plan', subscription: { state: 'disconnected', updatedAt: 0 } },
-      { id: 'openrouter', status: 'missing', modelCount: null },
-      { id: 'workers-ai', status: 'env', modelCount: null },
-    ],
-  });
-  await flushAsync();
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'open-settings' }) });
-  await flushAsync();
-
-  assert.match(harness.app.innerHTML, /Use your ChatGPT plan/);
-  assert.match(harness.app.innerHTML, /data-action="chatgpt-plan-open"/);
-  assert.match(harness.app.innerHTML, /Image generation requires an OpenAI API key/);
-  assert.doesNotMatch(harness.app.innerHTML, /data-action="openai-subscription-start"/);
-});
-
-test('ChatGPT setup copies a public request and follows account confirmation from another tab', async () => {
-  let status: OpenAiSubscriptionStatusFixture = { state: 'disconnected', updatedAt: 0, connectedAt: 0 };
-  const mutations: string[] = [];
-  let modelReads = 0;
-  const harness = runAdminPageHarness({
-    cloudflare: true, installationOwner: true, initialPath: '/admin/settings/providers',
-    providers: [{ id: 'openai', status: 'stored', modelCount: 2, activeAuthMethod: 'api_key', subscriptionAvailable: true, subscriptionProtocol: 'chatgpt-plan', subscription: status }],
-    settingsLoadFetch(path, method) {
-      if (method !== 'GET') mutations.push(path);
-      if (path === '/admin/api/providers/openai/subscription') return Promise.resolve(jsonResponse({ status }));
-      if (path === '/admin/api/providers/openai/models') modelReads++;
-      return undefined;
-    },
-  });
-  await flushAsync();
-  const click = (action: string) => harness.listeners.click?.({ target: actionTarget({ 'data-action': action }) });
-  click('chatgpt-plan-open');
-  assert.match(harness.app.innerHTML, /role="dialog" aria-modal="true"/);
-  assert.match(harness.app.innerHTML, /Codex, Claude Code, or Cursor running on this computer/);
-  assert.doesNotMatch(harness.app.innerHTML, /Download sign-in helper|node chickpea-chatgpt/);
-  click('chatgpt-plan-copy'); await flushAsync();
-  assert.deepEqual(harness.clipboardWrites, ['Connect my ChatGPT account to this Chickpea installation using http://localhost/connect-chatgpt.md. Handle setup, open sign-in in my browser, and help me choose a model.']);
-  assert.match(harness.app.innerHTML, /Copied\. Paste this into your coding agent/);
-  assert.match(harness.app.innerHTML, /Waiting for setup to start/);
-  assert.deepEqual(mutations, [], 'copying a request does not authorize or change the provider');
-  let unchangedRenders = 0;
-  let renderedHtml = harness.app.innerHTML;
-  Object.defineProperty(harness.app, 'innerHTML', {
-    configurable: true,
-    get() { return renderedHtml; },
-    set(value: string) { unchangedRenders++; renderedHtml = value; },
-  });
-  harness.runNextTimer(); await flushAsync();
-  assert.equal(unchangedRenders, 0, 'unchanged polling preserves dialog controls and text selection');
-  status = { ...status, pending: { state: 'awaiting_signin', challenge: 'test-challenge' } };
-  harness.runNextTimer(); await flushAsync();
-  assert.match(harness.app.innerHTML, /Finish signing in to ChatGPT/);
-  status = { ...status, pending: { state: 'confirm', email: 'owner@example.test', challenge: 'test-challenge' } };
-  harness.runNextTimer(); await flushAsync();
-  assert.match(harness.app.innerHTML, /Use this account/);
-  const readsBefore = modelReads;
-  status = { state: 'connected', email: 'owner@example.test', updatedAt: 1, connectedAt: 100 };
-  harness.runNextTimer(); await flushAsync();
-  assert.match(harness.app.innerHTML, /Connected as <strong>owner@example.test/);
-  assert.match(harness.app.innerHTML, /data-action="chatgpt-plan-model"/);
-  assert.ok(modelReads > readsBefore, 'cross-tab completion reloads the account model catalog');
-  click('chatgpt-plan-model');
-  assert.doesNotMatch(harness.app.innerHTML, /data-role="chatgpt-plan-dialog"/);
-  assert.deepEqual(mutations, [], 'closing and choosing a model do not mutate credentials');
-});
-
-test('ChatGPT setup offers manual copy when clipboard fails and closing stops polling', async () => {
-  const harness = runAdminPageHarness({
-    cloudflare: true, installationOwner: true, initialPath: '/admin/settings/providers', clipboard: 'reject',
-    providers: [{ id: 'openai', status: 'missing', modelCount: null, subscriptionAvailable: true, subscriptionProtocol: 'chatgpt-plan', subscription: { state: 'disconnected', updatedAt: 0 } }],
-  });
-  await flushAsync();
-  const before = harness.scheduledTimerCount();
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'chatgpt-plan-open' }) });
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'chatgpt-plan-copy' }) });
-  await flushAsync();
-  assert.match(harness.app.innerHTML, /Could not copy automatically/);
-  assert.match(harness.app.innerHTML, /textarea[^>]+readonly/);
-  harness.listeners.keydown?.({ target: actionTarget({ 'data-action': 'chatgpt-plan-close' }), key: 'Escape', preventDefault() {} });
-  assert.doesNotMatch(harness.app.innerHTML, /data-role="chatgpt-plan-dialog"/);
-  assert.equal(harness.scheduledTimerCount(), before);
-});
-
-test('ChatGPT reconnect does not report success when another tab cancels', async () => {
-  let status: OpenAiSubscriptionStatusFixture = { state: 'connected', updatedAt: 1, connectedAt: 10, pending: { state: 'confirm', email: 'owner@example.test' } };
-  const harness = runAdminPageHarness({
-    cloudflare: true, installationOwner: true, initialPath: '/admin/settings/providers',
-    providers: [{ id: 'openai', status: 'missing', modelCount: null, subscriptionAvailable: true, subscriptionProtocol: 'chatgpt-plan', subscription: status }],
-    settingsLoadFetch(path) { return path === '/admin/api/providers/openai/subscription' ? Promise.resolve(jsonResponse({ status })) : undefined; },
-  });
-  await flushAsync();
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'chatgpt-plan-open' }) });
-  status = { state: 'connected', updatedAt: 1, connectedAt: 10 };
-  harness.runNextTimer(); await flushAsync();
-  assert.match(harness.app.innerHTML, /Sign-in ended/);
-  assert.doesNotMatch(harness.app.innerHTML, /data-action="chatgpt-plan-model"/);
-});
-
-test('Settings lets Cloudflare recover a persisted subscription selection with an API key', async () => {
-  const harness = runAdminPageHarness({
-    cloudflare: true,
-    initialPath: '/admin/settings/providers',
-    providers: [
-      { id: 'anthropic', status: 'missing', modelCount: null },
-      { id: 'openai', status: 'stored', modelCount: 2, activeAuthMethod: 'subscription', subscriptionAvailable: false, subscription: { state: 'connected', updatedAt: 1 } },
-      { id: 'openrouter', status: 'missing', modelCount: null },
-      { id: 'workers-ai', status: 'env', modelCount: null },
-    ],
-  });
-  await flushAsync();
-
-  assert.match(harness.app.innerHTML, /Select the API key to enable OpenAI chat on this installation/);
-  assert.match(harness.app.innerHTML, /data-action="openai-auth-method" data-method="api_key"[^>]*>Use API key for chat/);
-  assert.doesNotMatch(harness.app.innerHTML, /ChatGPT|Connect subscription|openai-subscription/);
-
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'openai-auth-method', 'data-method': 'api_key' }) });
-  await flushAsync();
-  assert.deepEqual(harness.openAiAuthMethodPuts, ['api_key']);
-  assert.match(harness.app.innerHTML, /Saved in Chickpea/);
-  assert.doesNotMatch(harness.app.innerHTML, /Use API key for chat/);
-});
-
-test('Settings completes a transient OpenAI subscription device authorization and switches chat explicitly', async () => {
-  let imageCatalogGets = 0;
-  let imageRoleGets = 0;
-  let subscriptionConnected = false;
-  const harness = runAdminPageHarness({
-    initialPath: '/admin/settings/providers',
-    providers: [
-      { id: 'anthropic', status: 'missing', modelCount: null },
-      { id: 'openai', status: 'stored', modelCount: 2, activeAuthMethod: 'api_key', subscriptionAvailable: true, subscription: { state: 'disconnected', updatedAt: 0 } },
-      { id: 'openrouter', status: 'missing', modelCount: null },
-      { id: 'workers-ai', status: 'missing', modelCount: null },
-    ],
-    settingsLoadFetch(path, method) {
-      if (method === 'POST' && path === '/admin/api/providers/openai/subscription/poll') {
-        subscriptionConnected = true;
-        return undefined;
-      }
-      if (method === 'GET' && path === '/admin/api/image-models') {
-        imageCatalogGets += 1;
-        return Promise.resolve(jsonResponse(imageCatalogFixture(true, subscriptionConnected)));
-      }
-      if (method === 'GET' && path === '/admin/api/workspace-model-roles/image') {
-        imageRoleGets += 1;
-        return Promise.resolve(jsonResponse(workspaceImageRoleFixture(
-          subscriptionConnected ? CHATGPT_IMAGE_MODEL : null,
-          subscriptionConnected ? 1 : 0,
-        )));
-      }
-      return undefined;
-    },
-  });
-  await flushAsync();
-  const click = harness.listeners.click;
-  assert.ok(click);
-  const initialImageCatalogGets = imageCatalogGets;
-  const initialImageRoleGets = imageRoleGets;
-
-  click({ target: actionTarget({ 'data-action': 'openai-subscription-start' }) });
-  await flushAsync();
-  assert.deepEqual(harness.openAiSubscriptionPosts, [{ action: 'start', body: {} }]);
-  assert.match(harness.app.innerHTML, /CHICK-PEA/);
-  assert.match(harness.app.innerHTML, /the 9-character code shown on this Chickpea page/);
-  assert.match(harness.app.innerHTML, /OpenAI calls this sign-in &ldquo;Codex CLI&rdquo;; no terminal is needed/);
-  assert.match(harness.app.innerHTML, /Keep this Chickpea tab open to finish connecting/);
-  assert.equal(harness.scheduledTimerCount(), 1);
-  assert.doesNotMatch(harness.app.innerHTML, /browser-attempt-capability/);
-  assert.equal(harness.sessionStorageValue('browser-attempt-capability-1234567890'), null);
-
-  harness.runNextTimer();
-  await flushAsync();
-  assert.deepEqual(harness.openAiSubscriptionPosts.at(-1), {
-    action: 'poll',
-    body: { attemptCapability: 'browser-attempt-capability-1234567890' },
-  });
-  assert.match(harness.app.innerHTML, /ChatGPT subscription[\s\S]*Connected/);
-  assert.ok(imageCatalogGets > initialImageCatalogGets, 'successful subscription connection refreshes image models');
-  assert.ok(imageRoleGets > initialImageRoleGets, 'successful subscription connection refreshes the image role');
-  assert.match(harness.app.innerHTML, new RegExp(`<option value="${CHATGPT_IMAGE_MODEL.replace('/', '\\/')}" selected>`));
-  assert.doesNotMatch(harness.app.innerHTML, /browser-attempt-capability|oas_safe_fixture/);
-
-  click({ target: actionTarget({ 'data-action': 'openai-auth-method', 'data-method': 'subscription' }) });
-  await flushAsync();
-  assert.deepEqual(harness.openAiAuthMethodPuts, ['subscription']);
-  assert.match(harness.app.innerHTML, /data-action="openai-auth-method" data-method="subscription"[^>]*>Selected/);
-});
-
-test('Settings cancels an OpenAI device authorization with its transient capability', async () => {
-  const harness = runAdminPageHarness({ initialPath: '/admin/settings/providers' });
-  await flushAsync();
-  const click = harness.listeners.click;
-  assert.ok(click);
-
-  click({ target: actionTarget({ 'data-action': 'openai-subscription-start' }) });
-  await flushAsync();
-  click({ target: actionTarget({ 'data-action': 'openai-subscription-cancel' }) });
-  await flushAsync();
-
-  assert.deepEqual(harness.openAiSubscriptionPosts.at(-1), {
-    action: 'cancel',
-    body: { attemptCapability: 'browser-attempt-capability-1234567890' },
-  });
-  assert.equal(harness.scheduledTimerCount(), 0);
-  assert.doesNotMatch(harness.app.innerHTML, /CHICK-PEA|browser-attempt-capability/);
-});
-
-test('Settings explains when a reloaded pending OpenAI authorization can be retried', async () => {
-  const harness = runAdminPageHarness({
-    initialPath: '/admin/settings/providers',
-    providers: [
-      { id: 'anthropic', status: 'missing', modelCount: null },
-      { id: 'openai', status: 'missing', modelCount: null, activeAuthMethod: 'api_key', subscriptionAvailable: true, subscription: { state: 'authorizing', updatedAt: 1 } },
-      { id: 'openrouter', status: 'missing', modelCount: null },
-      { id: 'workers-ai', status: 'missing', modelCount: null },
-    ],
-  });
-  await flushAsync();
-
-  assert.match(harness.app.innerHTML, /Continue in the original sign-in tab, or wait for that code to expire before starting again here/);
-  assert.match(harness.app.innerHTML, /data-action="openai-subscription-start"[^>]*>Start again<\/button>/);
-});
-
-test('Settings cancels transient OpenAI authorization on navigation and expiry', async () => {
-  const navigating = runAdminPageHarness({ initialPath: '/admin/settings/providers' });
-  await flushAsync();
-  navigating.listeners.click?.({ target: actionTarget({ 'data-action': 'openai-subscription-start' }) });
-  await flushAsync();
-  navigating.listeners.click?.({ target: actionTarget({ 'data-action': 'settings-section', 'data-section': 'github' }) });
-  await flushAsync();
-  assert.deepEqual(navigating.openAiSubscriptionPosts.at(-1), {
-    action: 'cancel',
-    body: { attemptCapability: 'browser-attempt-capability-1234567890' },
-  });
-  assert.equal(navigating.scheduledTimerCount(), 0);
-
-  const expired = runAdminPageHarness({
-    initialPath: '/admin/settings/providers',
-    openAiSubscriptionStartResult: {
-      state: 'authorizing',
-      verificationUri: 'https://auth.openai.com/codex/device',
-      userCode: 'EXPIRED-CODE',
-      expiresAt: 1,
-      nextPollAt: 1,
-      attemptCapability: 'expired-attempt-capability',
-    },
-  });
-  await flushAsync();
-  expired.listeners.click?.({ target: actionTarget({ 'data-action': 'openai-subscription-start' }) });
-  await flushAsync();
-  assert.deepEqual(expired.openAiSubscriptionPosts.at(-1), {
-    action: 'cancel',
-    body: { attemptCapability: 'expired-attempt-capability' },
-  });
-  assert.match(expired.app.innerHTML, /sign-in code expired/);
-  assert.doesNotMatch(expired.app.innerHTML, /EXPIRED-CODE|expired-attempt-capability/);
-});
-
-test('Settings cancels a delayed OpenAI start response after navigation without opening sign-in', async () => {
-  const harness = runAdminPageHarness({
-    initialPath: '/admin/settings/providers',
-    deferOpenAiSubscriptionStart: true,
-  });
-  await flushAsync();
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'openai-subscription-start' }) });
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'settings-section', 'data-section': 'github' }) });
-  harness.resolveOpenAiSubscriptionStart();
-  await flushAsync();
-
-  assert.deepEqual(harness.openAiSubscriptionPosts.at(-1), {
-    action: 'cancel',
-    body: { attemptCapability: 'browser-attempt-capability-1234567890' },
-  });
-  assert.deepEqual(harness.openedUrls, []);
-  assert.equal(harness.scheduledTimerCount(), 0);
-  assert.doesNotMatch(harness.app.innerHTML, /CHICK-PEA|browser-attempt-capability/);
-});
-
-test('Settings confirms an OpenAI account change without rendering account fingerprints', async () => {
-  let imageCatalogGets = 0;
-  let imageRoleGets = 0;
-  const harness = runAdminPageHarness({
-    initialPath: '/admin/settings/providers',
-    openAiSubscriptionPollResult: {
-      state: 'account_change_confirmation_required',
-      updatedAt: 1_800_000_005_000,
-      accountFingerprint: 'old_account_fingerprint',
-      candidateAccountFingerprint: 'new_account_fingerprint',
-    },
-    settingsLoadFetch(path, method) {
-      if (method === 'GET' && path === '/admin/api/image-models') {
-        imageCatalogGets += 1;
-        return Promise.resolve(jsonResponse(imageCatalogFixture(true, true)));
-      }
-      if (method === 'GET' && path === '/admin/api/workspace-model-roles/image') {
-        imageRoleGets += 1;
-        return Promise.resolve(jsonResponse(workspaceImageRoleFixture(FLARE_IMAGE_MODEL, 3)));
-      }
-      return undefined;
-    },
-  });
-  await flushAsync();
-  const click = harness.listeners.click;
-  const change = harness.listeners.change;
-  assert.ok(click && change);
-  change({ target: valueTarget({ 'data-action': 'workspace-image-model' }, SUNBURST_IMAGE_MODEL) });
-  await flushAsync();
-  const initialImageCatalogGets = imageCatalogGets;
-  const initialImageRoleGets = imageRoleGets;
-  assert.match(harness.app.innerHTML, new RegExp(`<option value="${SUNBURST_IMAGE_MODEL.replace('/', '\\/')}" selected>`));
-  assert.doesNotMatch(harness.app.innerHTML, /data-action="workspace-image-model-save" disabled/);
-  click({ target: actionTarget({ 'data-action': 'openai-subscription-start' }) });
-  await flushAsync();
-  harness.runNextTimer();
-  await flushAsync();
-
-  assert.match(harness.app.innerHTML, /Confirm account change/);
-  assert.doesNotMatch(harness.app.innerHTML, /old_account_fingerprint|new_account_fingerprint|browser-attempt-capability/);
-  click({ target: actionTarget({ 'data-action': 'openai-subscription-confirm' }) });
-  await flushAsync();
-  assert.deepEqual(harness.openAiSubscriptionPosts.at(-1), {
-    action: 'confirm-account',
-    body: { attemptCapability: 'browser-attempt-capability-1234567890' },
-  });
-  assert.match(harness.app.innerHTML, /ChatGPT account updated/);
-  assert.ok(imageCatalogGets > initialImageCatalogGets, 'confirmed account replacement refreshes image models');
-  assert.ok(imageRoleGets > initialImageRoleGets, 'confirmed account replacement refreshes the image role');
-  assert.match(harness.app.innerHTML, new RegExp(`<option value="${SUNBURST_IMAGE_MODEL.replace('/', '\\/')}" selected>`));
-  assert.doesNotMatch(harness.app.innerHTML, /data-action="workspace-image-model-save" disabled/);
-});
-
-test('Settings disconnects a ChatGPT subscription without silently changing the selected chat method', async () => {
-  const harness = runAdminPageHarness({
-    initialPath: '/admin/settings/providers',
-    providers: [
-      { id: 'anthropic', status: 'missing', modelCount: null },
-      { id: 'openai', status: 'stored', modelCount: 2, activeAuthMethod: 'subscription', subscriptionAvailable: true, subscription: { state: 'connected', updatedAt: 1 } },
-      { id: 'openrouter', status: 'missing', modelCount: null },
-      { id: 'workers-ai', status: 'missing', modelCount: null },
-    ],
-  });
-  await flushAsync();
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'openai-subscription-disconnect' }) });
-  await flushAsync();
-
-  assert.equal(harness.openAiSubscriptionDisconnects(), 1);
-  assert.deepEqual(harness.openAiAuthMethodPuts, []);
-  assert.match(harness.app.innerHTML, /ChatGPT subscription disconnected/);
-  assert.match(harness.app.innerHTML, /Needs attention/);
-});
-
-test('Settings explains that removing an inactive OpenAI API key affects only API-key image profiles', async () => {
-  const harness = runAdminPageHarness({
-    initialPath: '/admin/settings/providers',
-    providers: [
-      { id: 'anthropic', status: 'missing', modelCount: null },
-      { id: 'openai', status: 'stored', modelCount: 2, activeAuthMethod: 'subscription', subscriptionAvailable: true, subscription: { state: 'connected', updatedAt: 1 } },
-      { id: 'openrouter', status: 'missing', modelCount: null },
-      { id: 'workers-ai', status: 'missing', modelCount: null },
-    ],
-  });
-  await flushAsync();
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'prov-remove', 'data-provider': 'openai' }) });
-
-  assert.match(harness.app.innerHTML, /Chat continues using the selected ChatGPT subscription/);
-  assert.match(harness.app.innerHTML, /Flare and Sunburst become unavailable until an API key is available/);
-  assert.match(harness.app.innerHTML, /ChatGPT Image continues using the connected subscription/);
-  assert.doesNotMatch(harness.app.innerHTML, /will stop answering/);
 });
 
 test('Settings provider action menus dismiss on sibling, outside click, and Escape', async () => {
@@ -19648,12 +19025,11 @@ test('Settings validates a pasted key and collapses the row to a stored status',
   await flushAsync();
 
   assert.deepEqual(harness.providerKeyPosts, [{ id: 'openai', key: 'sk-live-openai' }]);
-  // Saving an API key keeps both chat methods available and leaves the key selected.
+  // No connection route means only the key is available.
   assert.match(harness.app.innerHTML, /<span class="prov-name">OpenAI<\/span>/);
   assert.doesNotMatch(harness.app.innerHTML, /of 1 connected/);
   assert.match(harness.app.innerHTML, /Saved in Chickpea/);
-  assert.match(harness.app.innerHTML, /ChatGPT subscription/);
-  assert.match(harness.app.innerHTML, /data-action="openai-auth-method" data-method="api_key"[^>]*>Selected/);
+  assert.doesNotMatch(providerCard(harness.app.innerHTML, 'openai'), /subscription/);
   assert.ok(imageCatalogGets > initialImageCatalogGets, 'successful OpenAI key connection refreshes image models');
   assert.ok(imageRoleGets > initialImageRoleGets, 'successful OpenAI key connection refreshes the image role');
   assert.match(harness.app.innerHTML, new RegExp(`<option value="${FLARE_IMAGE_MODEL.replace('/', '\\/')}" selected>`));
@@ -19715,7 +19091,7 @@ test('Settings ignores subscription status unless the server explicitly reports 
   await flushAsync();
 
   assert.doesNotMatch(harness.app.innerHTML, /of 1 connected/);
-  assert.match(harness.app.innerHTML, /Add an OpenAI API key, then select it to enable OpenAI chat on this installation/);
+  assert.match(providerCard(harness.app.innerHTML, 'openai'), /Key needed/);
   assert.match(harness.app.innerHTML, /data-action="prov-add-key" data-provider="openai"/);
   assert.doesNotMatch(harness.app.innerHTML, /ChatGPT subscription|openai-subscription|Use for OpenAI calls|Use API key for chat|>Selected|oas_safe_fixture/);
 });
@@ -22014,6 +21390,8 @@ test('hosted Admin leaves out guidance only a self-hoster can follow; standalone
 
     const subscription = runAdminPageHarness({
       ...hosting,
+      settingsLoadFetch: path => path.endsWith('/openai/connection')
+        ? Promise.resolve(jsonResponse({ ...connectedStatus, subscriptionAvailable: true })) : undefined,
       initialPath: '/admin/settings/providers',
       providers: [
         { id: 'anthropic', status: 'missing', modelCount: null },
@@ -22025,8 +21403,8 @@ test('hosted Admin leaves out guidance only a self-hoster can follow; standalone
     await flushAsync();
     subscription.listeners.click?.({ target: actionTarget({ 'data-action': 'prov-remove', 'data-provider': 'openai' }) });
     const removeWithPlan = subscription.app.innerHTML;
-    assert.match(removeWithPlan, /ChatGPT Image continues using the connected subscription\./, mode);
-    selfHostedOnly(removeWithPlan, /continues using the connected subscription\. An <span[^>]*>OPENAI_API_KEY<\/span> in the environment, if set, still applies\./,
+    assert.match(removeWithPlan, /Chat continues using the selected ChatGPT subscription\./, mode);
+    selfHostedOnly(removeWithPlan, /continues using the selected ChatGPT subscription\. An <span[^>]*>OPENAI_API_KEY<\/span> in the environment, if set, still applies\./,
       'the environment key that still applies beside the plan');
 
     // Settings > GitHub: the App-wide disconnect panel and its confirmation.
@@ -23992,4 +23370,269 @@ test('a chat turn that changed the Agent rereads its page, and leaves an unsaved
   harness.listeners.click?.({ target: actionTarget({ 'data-action': 'agent-overflow-toggle' }) });
   assert.match(harness.app.innerHTML, /data-action="profile-instructions">My unsaved edit\.<\/textarea>/);
   assert.doesNotMatch(harness.app.innerHTML, /Cap lists at five deals/);
+});
+function providerCard(html: string, id: string) {
+  const start = html.indexOf('<article class="prov-row provider-card" data-provider-card="' + id + '">');
+  assert.ok(start >= 0);
+  return html.slice(start, html.indexOf('</article>', start) + '</article>'.length);
+}
+
+test('key-only provider cards retain their exact markup', async () => {
+  for (const missing of [true, false]) {
+    const options = {
+      cloudflare: true, selfHosted: false,
+      providers: ['openai', 'anthropic'].map(id => ({ id, status: 'missing' as const, modelCount: null })),
+      modelProviders: ['openai', 'anthropic'].map(id => ({ id, configured: false, source: 'missing', suggestions: [] })),
+      settingsLoadFetch(path: string) {
+        if (path.endsWith('/connection')) return Promise.resolve(missing
+          ? jsonResponse({ error: 'not_found' }, 404) : jsonResponse({ subscriptionAvailable: false }));
+      },
+    };
+    const settings = runAdminPageHarness({ ...options, initialPath: '/admin/settings/providers' });
+    const onboarding = runAdminPageHarness({ ...options, initialPath: '/admin/onboarding',
+      onboarding: { ...onboardingAt('choose_model'), stage: 'choose_provider', providerId: null, modelId: null } });
+    await flushAsync();
+    const hashes = ['openai', 'anthropic'].flatMap(id => {
+      onboarding.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': id }) });
+      return [providerCard(settings.app.innerHTML, id), onboardingProviderCards(onboarding.app.innerHTML).get(id)!]
+        .map(card => createHash('sha256').update(card).digest('hex'));
+    });
+    // Settings and expanded onboarding cards rendered at cf07c84cb, in provider order.
+    assert.deepEqual(hashes, [
+      '9868b33e35de632d2b41025f4052e91707d8510aa9cdffa55fd78dc52beab6b5',
+      '9bc27fbf900c7ce534e9ca9b90a04c4579708a671f5c3ac8f8a7e4149ef62627',
+      'cb87c75fcf3c3511e55b0dc70270164572eab092af82ef99a7955bb06d157799',
+      'ee58520431f2bb24fbe023bfa92225077dff1d7aa6924346b6a853a5b701b93f'
+    ]);
+  }
+});
+
+const personalNotice = 'Subscriptions are for personal agents only.';
+const providerNow = 1_800_000_000_000;
+const connectedStatus = { method: 'subscription', state: 'active', revision: 'secret-revision', subscriptionConnected: true };
+const keyStatus = { method: 'api_key', state: 'active', revision: 'key-revision', subscriptionConnected: true };
+const waitingStatus = { method: 'api_key', state: 'unavailable', revision: null, pending: true, attemptId: 'private-attempt',
+  verificationUri: 'https://auth.openai.com/codex/device', userCode: 'TEST-CODE', nextPollAt: providerNow + 5000, expiresAt: providerNow + 900000 };
+
+async function subscriptionPage(id: 'openai' | 'anthropic', onboarding = false, status: object = { method: 'api_key', state: 'unavailable', revision: null }) {
+  const requests: unknown[] = [];
+  const replies: FakeResponse[] = [];
+  const token = { value: '' };
+  const page = runAdminPageHarness({
+    cloudflare: true, now: providerNow, token,
+    initialPath: onboarding ? '/admin/onboarding' : '/admin/settings/providers',
+    ...(onboarding && { onboarding: { ...onboardingAt('choose_model'), stage: 'choose_provider' as const, providerId: null } }),
+    modelProviders: [{ id, configured: false, source: 'missing', suggestions: [id === 'openai' ? 'openai/gpt-5.6-sol' : OFFERED_MODEL] }],
+    providers: [{ id, status: 'revision' in status && status.revision ? 'stored' : 'missing', modelCount: 2 }],
+    settingsLoadFetch(path, method, body) {
+      const base = '/admin/api/providers/' + id + '/connection';
+      if (!path.startsWith(base)) return;
+      if (method === 'GET') return Promise.resolve(jsonResponse({ ...status, subscriptionAvailable: true }));
+      requests.push([method, path.slice(base.length), JSON.parse(body!)]);
+      return Promise.resolve(replies.shift() ?? jsonResponse({ error: 'unexpected_request' }, 500));
+    },
+  });
+  await flushAsync();
+  function click(action: string) {
+    page.listeners.click?.({ target: actionTarget({ 'data-action': action, 'data-provider': id }) });
+  }
+  if (onboarding) click('onboarding-provider-select');
+  function card(notice = false) {
+    const html = onboarding ? onboardingProviderCards(page.app.innerHTML).get(id)! : providerCard(page.app.innerHTML, id);
+    assert.equal(page.app.innerHTML.split(personalNotice).length - 1, Number(notice));
+    assert.doesNotMatch(html.replace(/<[^>]+>/g, ''), /harness|engine|container|payment|Paid by|Codex CLI|\bPi\b|secret-revision|private-attempt|private-token/i);
+    return html;
+  }
+  return { page, card, click, token, replies, requests };
+}
+
+for (const id of ['anthropic', 'openai'] as const) {
+  const claude = id === 'anthropic';
+  const account = claude ? 'Claude' : 'ChatGPT';
+  test(id + ' onboarding signs in inline and continues without posting a key', async () => {
+    const f = await subscriptionPage(id, true);
+    assert.match(f.card(true), /API key or sign-in/);
+    assert.ok(f.card(true).includes('Sign in with ' + account));
+    assert.doesNotMatch(f.card(true), /return=onboarding/);
+    f.replies.push(...(claude ? [] : [jsonResponse(waitingStatus, 202), jsonResponse({ ...waitingStatus, ready: true })]), jsonResponse(connectedStatus));
+    f.click('subscription-start');
+    await flushAsync();
+    if (claude) {
+      assert.match(f.card(true), /claude setup-token/);
+      f.token.value = 'private-token';
+      f.click('subscription-save');
+    } else {
+      assert.match(f.card(true), /TEST-CODE/);
+      f.page.runNextTimer();
+    }
+    await flushAsync();
+    assert.match(f.card(), /is-ready">Ready/);
+    assert.ok(f.page.app.innerHTML.includes('Signed in with your ' + account + ' subscription. Continue below to choose a model.'));
+    f.click('onboarding-provider-continue');
+    await flushAsync();
+    assert.deepEqual(f.page.providerKeyPosts, []);
+    assert.equal(f.page.onboardingProviderPosts.at(-1)?.providerId, id);
+    assert.match(f.page.app.innerHTML, /onboarding-model-select/);
+  });
+
+  test(id + ' switches without disconnecting, replaces, cancels, keeps and confirms separately', async () => {
+    const f = await subscriptionPage(id, false, connectedStatus);
+    assert.match(f.card(), claude ? /Replace token/ : /Reauthenticate/);
+    assert.match(f.card(), /Connected for .*models\./);
+    f.replies.push(jsonResponse(keyStatus), jsonResponse(connectedStatus));
+    f.click('subscription-key');
+    await flushAsync();
+    assert.match(f.card(), /Connected · not selected for chat/);
+    assert.match(f.card(), /active for all .* models/);
+    f.click('subscription-select');
+    await flushAsync();
+    assert.deepEqual(f.requests, [['PUT', '', { expectedRevision: 'secret-revision', method: 'api_key' }],
+      ['PUT', '', { expectedRevision: 'key-revision', method: 'subscription' }]]);
+    if (claude) {
+      f.click('subscription-start');
+      assert.match(f.card(true), /Paste sign-in token/);
+      f.click('subscription-cancel');
+    }
+    f.click('subscription-disconnect');
+    assert.ok(f.card().includes('Disconnect the ' + account + ' subscription?'));
+    f.click('subscription-keep');
+    assert.doesNotMatch(f.card(), /Disconnect the/);
+    assert.equal(f.requests.length, 2);
+    f.click('subscription-disconnect');
+    f.replies.push(jsonResponse({ method: 'api_key', state: 'active', revision: null }));
+    f.click('subscription-confirm');
+    await flushAsync();
+    assert.deepEqual(f.requests.at(-1), ['DELETE', '', { expectedRevision: 'secret-revision' }]);
+    assert.match(f.card(), /Connect subscription/);
+  });
+
+  test(id + ' rejected saved subscription shows a single repair action', async () => {
+    const f = await subscriptionPage(id, false, { ...connectedStatus, state: 'retired', subscriptionConnected: false });
+    assert.ok(f.card().includes('Reconnect the ' + account + ' account before using the subscription for chat.'));
+    assert.match(f.card(), claude ? /Paste a new token/ : /Start again/);
+  });
+}
+
+test('Claude paste, copy, rejection and successful retry use only the token endpoint', async () => {
+  const f = await subscriptionPage('anthropic');
+  assert.match(f.card(), /Not connected.*Connect subscription.*Add API key/);
+  f.click('subscription-start');
+  assert.match(f.card(true), /claude setup-token.*type="password".*Validate &amp; save/);
+  f.click('subscription-copy');
+  await flushAsync();
+  assert.deepEqual(f.page.clipboardWrites, ['claude setup-token']);
+  f.token.value = 'private-token';
+  f.replies.push(jsonResponse({ error: 'invalid_request' }, 400), jsonResponse(connectedStatus));
+  f.click('subscription-save');
+  assert.match(f.card(true), /Saving/);
+  await flushAsync();
+  assert.match(f.card(), /That value was not accepted.*Paste a new token/);
+  f.click('subscription-start');
+  f.token.value = 'replacement';
+  f.click('subscription-save');
+  await flushAsync();
+  assert.deepEqual(f.requests, ['private-token', 'replacement'].map(token => ['PUT', '/subscription', { expectedRevision: null, token }]));
+  assert.match(f.card(), /Replace token/);
+});
+
+for (const outcome of ['complete', 'cancel', 'expired', 'refused', 'navigation']) {
+  test('ChatGPT device sign-in ' + outcome, async () => {
+    const f = await subscriptionPage('openai');
+    assert.match(f.card(), /Not connected.*Connect subscription.*Add API key/);
+    f.replies.push(jsonResponse(waitingStatus, 202));
+    f.click('subscription-start');
+    await flushAsync();
+    assert.deepEqual(f.requests, [['POST', '/device/start', { expectedRevision: null }]]);
+    assert.match(f.card(true), /TEST-CODE.*Expires in 15 min.*Copy code.*Waiting for you to finish on OpenAI….*Open OpenAI.*Cancel/);
+    f.click('subscription-copy');
+    await flushAsync();
+    assert.deepEqual(f.page.clipboardWrites, ['TEST-CODE']);
+    const body = { expectedRevision: null, attemptId: 'private-attempt' };
+    if (outcome === 'cancel' || outcome === 'navigation') {
+      f.replies.push(jsonResponse({ ...waitingStatus, pending: false }));
+      f.click(outcome === 'cancel' ? 'subscription-cancel' : 'open-profiles');
+      await flushAsync();
+      assert.deepEqual(f.requests.at(-1), ['POST', '/device/cancel', body]);
+      assert.doesNotMatch(f.page.app.innerHTML, /TEST-CODE/);
+      return;
+    }
+    f.replies.push(jsonResponse({ nextPollAt: providerNow + 10000, ...body }, 202));
+    f.page.runNextTimer();
+    await flushAsync();
+    assert.match(f.card(true), /TEST-CODE/);
+    assert.deepEqual(f.requests.at(-1), ['POST', '/device/poll', body]);
+    f.replies.push(outcome === 'complete' ? jsonResponse({ ready: true }) :
+      jsonResponse({ error: outcome === 'expired' ? 'authorization_expired' : 'authorization_failed' }, outcome === 'expired' ? 410 : 502),
+      jsonResponse(connectedStatus));
+    f.page.runNextTimer();
+    await flushAsync();
+    if (outcome === 'complete') {
+      assert.deepEqual(f.requests.at(-1), ['POST', '/device/complete', body]);
+      assert.match(f.card(), /Reauthenticate/);
+    } else {
+      assert.match(f.card(), outcome === 'expired' ? /expired after 15 minutes/ : /Sign-in was refused/);
+      assert.match(f.card(), /Start again/);
+      assert.doesNotMatch(f.card(), /TEST-CODE|authorization_/);
+    }
+  });
+}
+
+test('the Agent Model tab uses subscription suggestions and role-specific recovery', async () => {
+  for (const configured of [true, false]) for (const workspaceAdminUi of [true, false]) {
+    const page = runAdminPageHarness({
+      initialPath: '/admin/agents/agent_release', initialSearch: '?tab=model', workspaceAdminUi,
+      providers: [], agents: [{ ...releaseAgent, model: OFFERED_MODEL, canEdit: true }],
+      modelProviders: [{ ...ANTHROPIC_WITHOUT_KEY, source: 'workspace_subscription', configured }],
+    });
+    await flushAsync();
+    if (configured) {
+      page.listeners.click?.({ target: actionTarget({ 'data-action': 'profile-model' }) });
+      await flushAsync();
+      assert.match(agentModelField(page.app.innerHTML), /via your subscription/);
+    } else {
+      const field = agentModelField(page.app.innerHTML);
+      assert.match(field, /Needs sign-in.*subscription disconnected/);
+      if (workspaceAdminUi) assert.match(field, /Reconnect in Model providers/);
+      else {
+        assert.match(field, /Ask a workspace Owner or Admin.*Use Workspace default/);
+        assert.doesNotMatch(field, /open-settings/);
+      }
+    }
+    assert.ok(!page.app.innerHTML.includes(personalNotice));
+  }
+});
+
+test('a lost tab can cancel the pending device sign-in without seeing another tab’s code', async () => {
+  const f = await subscriptionPage('openai', false, { method: 'api_key', state: 'unavailable',
+    revision: null, pending: true, attemptId: 'private-attempt' });
+  assert.match(f.card(), /Finish it in the original tab or cancel it here/);
+  f.replies.push(jsonResponse({ method: 'api_key', state: 'unavailable', revision: null, pending: false }));
+  f.click('subscription-cancel');
+  await flushAsync();
+  assert.deepEqual(f.requests, [['POST', '/device/cancel', { expectedRevision: null, attemptId: 'private-attempt' }]]);
+  assert.match(f.card(), /Connect subscription/);
+});
+
+test('replacement sends the current revision and a conflict offers a refresh without exposing data', async () => {
+  const f = await subscriptionPage('anthropic', false, connectedStatus);
+  f.click('subscription-start');
+  f.token.value = 'private-token';
+  f.replies.push(jsonResponse({ error: 'conflict', message: 'secret-revision' }, 409));
+  f.click('subscription-save');
+  await flushAsync();
+  assert.equal(f.token.value, '');
+  assert.deepEqual(f.requests, [['PUT', '/subscription', { expectedRevision: 'secret-revision', token: 'private-token' }]]);
+  assert.match(f.card(), /This connection changed.*Refresh/);
+  f.click('subscription-refresh');
+  await flushAsync();
+  assert.match(f.card(), /Replace token/);
+});
+
+test('disconnect without a fallback key explains the interruption before sending anything', async () => {
+  for (const id of ['anthropic', 'openai'] as const) {
+    const f = await subscriptionPage(id, false, { ...connectedStatus, revision: null });
+    f.click('subscription-disconnect');
+    assert.match(f.card(), /Agents using .* will stop replying until you reconnect or switch to an API key.*Keep.*Disconnect/);
+    assert.deepEqual(f.requests, []);
+  }
 });

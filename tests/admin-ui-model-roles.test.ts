@@ -618,7 +618,8 @@ test('Settings hints at connecting OpenAI instead of rendering an empty image se
   const html = harness.app.innerHTML;
   assert.match(html, /id="workspace-image-model-heading">Default image model<\/h2>/);
   assert.doesNotMatch(html, /data-action="workspace-image-model"/);
-  assert.match(html, /Connect an OpenAI API key or ChatGPT subscription/);
+  assert.match(html, /Add an OpenAI API key/);
+  assert.doesNotMatch(html, /ChatGPT subscription/);
 });
 
 test('saving the default image model sends the current revision and re-renders the readback', async () => {
@@ -1404,4 +1405,16 @@ test('removing a provider key leaves out a default coding model on another provi
   click({ target: actionTarget({ 'data-action': 'prov-remove', 'data-provider': 'openai' }) });
   assert.match(harness.app.innerHTML, /Remove the stored OpenAI key\?/);
   assert.doesNotMatch(harness.app.innerHTML, /Default coding model<\/b> uses/);
+});
+
+test('the subscription picture picker describes edits and a single output', async () => {
+  const imageModels = imageCatalog(true);
+  imageModels.models = [{ ...imageModels.models.at(-1)!, id: 'openai/gpt-image-2', name: 'GPT Image 2', acceptsImageInput: true }];
+  const page = runHarness({ initialPath: '/admin/agents/agent_release?tab=model', imageModels });
+  await flushAsync();
+  page.listeners.click?.({ target: comboTarget({ 'data-action': 'profile-image-model' }) });
+  await flushAsync();
+  const picker = page.app.innerHTML.slice(page.app.innerHTML.indexOf('id="p-image-model"'));
+  assert.match(picker, /GPT Image 2.*ChatGPT subscription · generation and edits · one per call/);
+  assert.doesNotMatch(picker, /generation only|Flare|Sunburst/);
 });
