@@ -8,6 +8,7 @@ export type SlackCredentialPurpose =
   | 'gateway_deployment_key'
   | 'gateway_delivery_key'
   | 'managed_connector_project_key'
+  | 'chatgpt_plan' // Historical RPC value. No current connection writes or opens it.
   | 'website_login'
   | 'agent_slack_app'
   | 'slack_configuration_token'
