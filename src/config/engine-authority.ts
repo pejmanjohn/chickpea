@@ -67,7 +67,7 @@ type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
 export type EngineDecision = EngineAuthorityDecision |
   { kind: 'workspace'; source: import('../sandbox/native/engine-source-contract.ts').ClaimSource };
 export type ScopedEngineDecision = EngineDecision | { kind: 'checked'; v: 1; dispatchStartedAt: number };
-export type EngineAuthorityReply = ScopedEngineDecision | { kind: 'occurrence'; v: 1; decision: ScopedEngineDecision };
+export type EngineAuthorityReply = ScopedEngineDecision | { kind: 'occurrence'; v: 1; decision: EngineDecision };
 
 export type EngineAuthorityDecision =
   | 'allowed' | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'stopped'

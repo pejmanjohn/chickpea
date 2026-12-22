@@ -141,7 +141,9 @@ export async function engineAuthorityReply(call: <T>(fn: (stores: TagStateStores
   const result = call(stores => stores);
   if (!result.ok) return result;
   const decision = await authorizeEngineSource(result.value, env, request, scoped, { waitUntil: task => state.waitUntil(task) });
-  return { ok: true, value: request.kind === 'occurrence' ? { kind: 'occurrence', v: 1, decision } : decision };
+  if (request.kind !== 'occurrence') return { ok: true, value: decision };
+  return { ok: true, value: { kind: 'occurrence', v: 1,
+    decision: typeof decision === 'object' && decision.kind === 'checked' ? 'turn_ended' : decision } };
 }
 
 export async function authorizeEarlySource(stores: TagStateStores, env: PlatformEnv, input: EngineStart) {
