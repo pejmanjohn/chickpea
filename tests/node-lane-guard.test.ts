@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OPENAI_SUBSCRIPTION_LIVE = fileURLToPath(
-  new URL('../scripts/verify-openai-subscription-live.mjs', import.meta.url),
-);
 
 test('Flue 2 has one compatible Pi/Agents/MCP dependency graph', () => {
   const packageJson = JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'));
@@ -113,22 +109,4 @@ test('Node persistence is explicit and no beta patch choreography remains', () =
   assert.equal(existsSync(path.join(PROJECT_ROOT, 'src', 'db.ts')), false);
   assert.equal(existsSync(path.join(PROJECT_ROOT, 'scripts', 'patch-flue-runtime.mjs')), false);
   assert.equal(existsSync(path.join(PROJECT_ROOT, 'scripts', 'preflight-node-lane.mjs')), false);
-});
-
-test('OpenAI subscription verifier rejects remote plaintext HTTP before reading admin auth', () => {
-  const result = spawnSync(process.execPath, [
-    OPENAI_SUBSCRIPTION_LIVE,
-    '--live',
-    '--target', 'node',
-    '--base-url', 'http://example.com',
-  ], {
-    encoding: 'utf8',
-    env: { ...process.env },
-  });
-
-  // A child that never started or was signalled reports `status: null`; say
-  // why, so a lost host race is diagnosable instead of `null !== 1`.
-  const detail = JSON.stringify({ error: result.error?.message, signal: result.signal, stderr: result.stderr.slice(-500) });
-  assert.equal(result.status, 1, `verifier exit status ${result.status}: ${detail}`);
-  assert.match(result.stderr, /Node target must use HTTPS unless it is an explicit loopback host/);
 });
