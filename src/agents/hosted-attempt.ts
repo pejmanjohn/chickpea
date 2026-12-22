@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FlueExecutionContext } from '@flue/runtime';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import { engineAuthorityRequest, requireEngineAdmission, type ScopedEngineDecision } from '../config/engine-authority.ts';
-import { verifySource } from '../config/engine-transport-keys.ts';
+import { verifyHostedSource } from '../config/hosted-source-verifier.ts';
 import { hostedClaudeRoute, warmHostedClaude } from '../config/hosted-engine.ts';
 import { requireInstallationScope } from '../config/installation-scope.ts';
 import type { AttemptModelAccess } from '../config/model-access.ts';
@@ -68,7 +68,7 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
       if (phase !== 'permit' || reply.kind !== 'workspace' || !dispatch || next) throw refused();
       const { source } = reply;
       const binding = plan.modelRoute!.connection!;
-      if (!verifySource(env, source) || source.installationId !== installationId || source.provider !== 'anthropic' ||
+      if (!verifyHostedSource(env, source) || source.installationId !== installationId ||
           source.workspaceId !== binding.workspaceId || source.ref !== binding.ref || source.generation !== binding.generation ||
           source.selectionRevision !== binding.selectionRevision || source.expiresAt !== null) throw refused();
       if (received.has(source.proof)) throw refused();

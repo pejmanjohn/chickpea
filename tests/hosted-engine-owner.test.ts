@@ -448,7 +448,7 @@ test('a hung owner cannot hold Agent authorization beyond 15 seconds', async t =
   gate.resolve();
 });
 
-for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', 'revision', 'installation', 'digest', 'ambiguous'] as const) {
+for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', 'revision', 'installation', 'digest', 'ambiguous', 'forged proof'] as const) {
   test('a crossed or ambiguous ' + attack + ' never authorizes another request', t => withCloudflareUserAgent(async () => {
     linkedPorts(t);
     const a = await staged(t), b = await staged(t, 'fixture_b');
@@ -466,6 +466,9 @@ for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', '
         previous = result.nonce;
         if (attack === 'replayed permit' && typeof result.decision === 'object' && result.decision.kind === 'workspace') {
           result.decision.source = saved ??= result.decision.source;
+        }
+        if (attack === 'forged proof' && typeof result.decision === 'object' && result.decision.kind === 'workspace') {
+          result.decision.source.proof = '0'.repeat(64);
         }
         if (attack === 'source' && typeof result.decision === 'object' && result.decision.kind === 'workspace') {
           result.decision.source = await other.permit();
@@ -486,6 +489,7 @@ for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', '
       const result = await r.run().catch(() => 'refused');
       assert.notEqual(result, 'Order 43: shipped');
       assert.equal(r.sends.length, 0);
+      if (attack === 'forged proof') assert.deepEqual(r.commands, ['stop', 'release']);
       assert.ok(r.commands.filter(c => c === 'claim').length <= 1);
     }
   }));

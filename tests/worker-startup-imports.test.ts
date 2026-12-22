@@ -257,6 +257,10 @@ test('transport opening is companion-only and resealing is state-owner-only', ()
   assert.deepEqual(directImporters(primitives), [state, outbound, 'src/sandbox/native/engine-worker.ts'].sort());
   assert.deepEqual(directImporters('src/sandbox/native/codex-picture.ts'), ['src/sandbox/native/engine-policies.ts']);
   assert.equal(daemon.get(primitives), undefined);
+  const verifier = 'src/config/hosted-source-verifier.ts';
+  assert.deepEqual(directImporters(verifier), ['src/agents/hosted-attempt.ts']);
+  assert.equal(daemon.get(verifier), undefined);
+  assert.equal(reachable([verifier], true).get(primitives), undefined);
   for (const entry of ['src/admin/routes.ts', 'src/slack/run-turn.ts', 'src/agents/slack-thread.ts']) {
     assert.equal(reachable([entry], true).get(state), undefined);
   }
