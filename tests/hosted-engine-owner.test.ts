@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { compileRuntimePlanV2, implicitPlanForLegacyReader } from '../src/agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { engineAuthorityRequest } from '../src/config/engine-authority.ts';
@@ -17,6 +17,9 @@ import { frozenSubscription, unusedEngineBinding } from './fixtures/engine-bindi
 import { hostedClaude, transportEnv } from './fixtures/hosted-claude.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
+import { attestConnectionAction, workspaceConnection } from '../src/config/workspace-connection.ts';
+import { checkWindow, type OutboundEnv } from '../src/sandbox/native/engine-policy.ts';
+import { turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 
 const model = 'anthropic/claude-sonnet-4-6';
 function ports(t: TestContext) {
@@ -68,7 +71,10 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
     assert.ok(typeof result === 'object' && result.kind === 'workspace' && verifySource(env, result.source));
     return result.source;
   };
-  const denied = async () => assert.equal(typeof await issue(), 'string');
+  const denied = async () => {
+    const result = await issue();
+    assert.ok(typeof result === 'string' && result !== 'allowed');
+  };
   return { env, plan, stores, request, job, issue, permit, denied, db: config.db };
 }
 
@@ -96,36 +102,66 @@ for (const condition of ['enrolled', 'customer'] as const) {
   test(condition + ' lost at read start denies at 30 seconds without another warm host call', t => withCloudflareUserAgent(async () => {
     const state = ports(t);
     const f = await staged(t);
+    const start = Date.now();
+    t.mock.method(Date, 'now', () => start + state.now);
     await f.permit();
     state[condition] = false;
     state.now = 29_999;
-    await f.permit();
+    const last = await f.permit();
     assert.deepEqual([state.enrollment, state.funding], [1, 1]);
     state.now++;
     await f.denied();
+    const window = () => checkWindow({ CHICKPEA_ENGINE_UNTIL: String(start + 60_000) } as OutboundEnv,
+      new AbortController().signal, last);
+    state.now = 44_998;
+    window();
+    state.now++;
+    assert.throws(window, /Grant ended/);
   }));
 }
 
-for (const loss of ['member', 'agent', 'selection', 'disconnect', 'organization', 'Stop', 'recovery'] as const) {
+for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organization', 'Stop', 'recovery'] as const) {
   test('loss of ' + loss + ' denies the next permit without waiting for cache expiry', t => withCloudflareUserAgent(async () => {
-    ports(t);
-    const { permit, denied, db, request, stores } = await staged(t);
-    await permit();
+    const state = ports(t);
+    const { permit, denied, db, request, stores, job, env, plan } = await staged(t);
+    const start = Date.now();
+    t.mock.method(Date, 'now', () => start + state.now);
+    const last = await permit();
     switch (loss) {
       case 'member': db.run("UPDATE identity_memberships SET status = 'removed'"); break;
       case 'agent': db.run("UPDATE config_agents SET credential_incarnation = ? WHERE id = ?", 'agent_' + '0'.repeat(32), request.agentId); break;
       case 'selection': db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'", crypto.randomUUID()); break;
-      case 'disconnect': db.run("DELETE FROM app_settings WHERE key = 'provider.anthropic.connection'"); break;
+      case 'key':
+      case 'disconnect': {
+        const member = stores.identity.getMembership(request.actorMembershipId!)!;
+        const actor = { membershipId: member.id, userId: member.userId, organizationId: member.organizationId,
+          session: '0'.repeat(64), installationId: plan.installation!.installationId };
+        const result = await workspaceConnection({ db, env, identity: stores.identity, settings: stores.settings },
+          attestConnectionAction(env, { actor, vendor: 'anthropic', expectedRevision: last.selectionRevision,
+            ...(loss === 'key' ? { kind: 'select', method: 'api_key' } : { kind: 'disconnect' }) }));
+        assert.ok('status' in result);
+        break;
+      }
       case 'organization': db.run("UPDATE installation_binding SET organization_id = 'different'"); break;
       case 'Stop': {
-        const view = stores.turnJobs.runnerView(request.turnJobId);
-        Object.assign(view.job!, { stop: { role: 'stopped' } });
-        t.mock.method(stores.turnJobs, 'runnerView', () => view);
+        stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(job.turn, job.assignment), source: 'typed',
+          stopperUserId: job.turn.userId, cutoffTs: '1800000000.000002' });
+        assert.equal(stores.turnJobs.runnerView(job.id).job?.stop?.role, 'stopped');
         break;
       }
       case 'recovery': db.run("UPDATE turn_jobs SET status = 'recovery_required'"); break;
     }
     await denied();
+    assert.equal(state.now, 0);
+    state.now = 15_000;
+    assert.throws(() => checkWindow({ CHICKPEA_ENGINE_UNTIL: String(start + 60_000) } as OutboundEnv,
+      new AbortController().signal, last), /Grant ended/);
+    if (loss === 'key' || loss === 'disconnect') {
+      const before = [state.enrollment, state.funding];
+      state.now = 30_000;
+      await denied();
+      assert.deepEqual([state.enrollment, state.funding], before);
+    }
   }));
 }
 
@@ -196,4 +232,57 @@ test('only a person on the stored Slack surface can authorize, independent of in
   job.turn = original;
   job.runtimePlan!.conversation.surface = 'test';
   await f.denied();
+}));
+
+test('a failed, foreign or changed assignment cannot underwrite a matching plan', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  const assignment = view.job!.assignment;
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  for (const change of [{ modelUnavailable: true }, { model: 'anthropic/other' }, { modelCredential: {} },
+    { workspaceId: 'foreign' }, { agent: { ...assignment.agent, id: 'foreign' } }]) {
+    view.job!.assignment = { ...assignment, ...change } as typeof assignment;
+    await f.denied();
+  }
+}));
+
+test('a Slack sender absent from the plan cannot bypass an existing removed membership', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t, 'fixture_a', false);
+  await f.permit();
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  view.job!.turn.userId = 'U12345678';
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  f.db.run("UPDATE identity_memberships SET status = 'removed'");
+  await f.denied();
+}));
+
+test('caller installation hints never determine the source or the sealing ring', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  Object.assign(f.request, { installationId: 'fixture_b', deploymentId: 'fixture_b' });
+  const source = await f.permit();
+  assert.ok(source.installationId === 'fixture_a' && !verifySource(transportEnv('fixture_b'), source));
+}));
+
+test('legacy compatibility cannot rewrite a hosted native plan', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const { plan, env } = await staged(t);
+  const before = JSON.stringify(plan);
+  assert.ok(await implicitPlanForLegacyReader(plan, env) === undefined);
+  assert.ok(JSON.stringify(plan) === before);
+}));
+
+test('the owner refuses if funding disappears inside the last synchronous check', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const original = f.stores.turnJobs.runnerView.bind(f.stores.turnJobs);
+  let count = 0;
+  t.mock.method(f.stores.turnJobs, 'runnerView', (id: string) => {
+    if (++count === 3) configurePlatformFunding(undefined);
+    return original(id);
+  });
+  await f.denied();
+  assert.equal(count, 3);
 }));

@@ -236,10 +236,15 @@ export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuth
       plan.conversation.threadTs !== conversationThreadTs(job.turn, job.assignment.runtimeContract) ||
       plan.conversation.surface !== (slackTurnSurface(job.turn) === 'direct' ? 'direct_message' : 'channel_thread') ||
       submissionId !== slackSubmissionKey(instanceId, turnJobId)) return 'not_staged';
-  const principal = checkPrincipal(stores, request, incarnation);
+  const { assignment } = job;
+  if (assignment.modelUnavailable || assignment.modelCredential || assignment.model !== plan.model ||
+      assignment.agent.id !== plan.agentId || assignment.workspaceId !== request.workspaceId) return 'route_changed';
+  // A conversation need not have a linked principal. If the sender does
+  // have a membership, its current status still gates this permit.
+  const sender = stores.identity.resolveSlackIdentity(request.workspaceId, job.turn.userId, org.id)?.membership;
+  if (request.actorMembershipId && sender?.id !== request.actorMembershipId) return 'member_inactive';
+  const principal = checkPrincipal(stores, sender ? { ...request, actorMembershipId: sender.id } : request, incarnation);
   if (principal !== 'allowed') return principal;
-  if (request.actorMembershipId && stores.identity.resolveSlackIdentity(request.workspaceId,
-      job.turn.userId, org.id)?.membership.id !== request.actorMembershipId) return 'member_inactive';
   activateStoredModelCatalog(stores.settings.getSettings(catalogSettings), env);
   if (!hostedClaudeRoute(env, plan) || plan.modelRoute?.incarnation !== incarnation ||
       !isDeepStrictEqual(plan.modelRoute, job.assignment.modelRoute)) return 'route_changed';
