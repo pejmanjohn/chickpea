@@ -80,7 +80,9 @@ function refuseSchedule(): never {
 test('native engine plans cannot be projected even without stored choices', async () => {
   const subscription = { ...key, payer: 'workspace-subscription' as const, harness: 'codex' as const, connection: binding,
     tableRevision: '1/openai/workspace-subscription/codex', sendPolicyId: 'codex.v1' };
-  await refuseInteractive(fixture(subscription));
+  const native = fixture(subscription);
+  assert.equal(await assignmentForPlan(native.job.assignment, {}, undefined, implicit), native.job.assignment);
+  await refuseInteractive(native);
 });
 
 async function refuseInteractive({ job, plan }: ReturnType<typeof fixture>) {
@@ -185,6 +187,7 @@ test('both selection responses must be readable, including the released settings
   const empty = { ok: true, value: [null, null] };
   await withCloudflareUserAgent(async () => {
     for (const answers of [
+      [{ ok: true, value: { vendor: 'anthropic', usable: false, method: 'api_key', revision: null } }, null, empty, empty],
       [null, null, empty],
       [null, null, { ok: true, value: [null] }, empty],
       [null, null, empty, { ok: true, value: ['damaged', null] }],

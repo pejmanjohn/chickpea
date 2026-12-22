@@ -10,7 +10,7 @@ import { executeSlackMemoryUpdate } from '../src/management/slack-memory-actions
 import { routeFor } from '../src/config/model-routing.ts';
 import { sealTurnEnvelope } from '../src/agents/turn-envelope.ts';
 import { sha256Hex } from '../src/security/digest.ts';
-import { turnSelections } from '../src/agents/turn-selections.ts';
+import { hasImplicitKeys, turnSelections } from '../src/agents/turn-selections.ts';
 import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { installation, withCompiler, type Scenario } from './fixtures/released-plans/compiler.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
@@ -264,6 +264,7 @@ for (const vendor of ['anthropic', 'openai'] as const) for (const method of ['su
           }
           const plan = plans[0]!;
           assert.ok(plan.toolSelections);
+          if (!root) assert.equal(hasImplicitKeys(plan), false);
           assert.equal(plan.toolSelections[vendor] === null, method !== 'api_key');
           await answer(state, plan, 0, writer, writer);
           await answer(state, plan, 1, writer, writer);
@@ -296,11 +297,81 @@ test('hints from a previous writer do not enter a new standard envelope', () => 
     const plan = await owner.compile(scenario);
     await answer(state, plan, 0, current, current);
     const settled = state.rows.getFlueSettlement('turn0')!;
+    assert.equal(settled.outcome, 'completed');
+    // A previous runner can still send hints, even on a replay.
+    assert.deepEqual(state.rows.recordFlueSettlement('turn0', {
+      ...settled, outcome: 'completed', workspaceChangeToolsKept: true, fileRepairRequested: false,
+    }), settled);
     state.db.run('UPDATE turn_jobs SET flue_settlement_json = ? WHERE id = ?', JSON.stringify({
       ...settled, workspaceChangeToolsKept: true, fileRepairRequested: false,
     }), 'turn0');
     assert.equal(state.rows.getAgentBinding(plan.conversation.continuityKey)?.workspaceChangeToolsKept, true);
     await answer(state, plan, 1, current, current);
     releasedFields('Flue dispatch envelope', state.rows.getDispatchEnvelope('turn1'));
+    assert.equal(state.db.get('SELECT mirror_job_id FROM slack_agent_bindings')?.mirror_job_id, 'turn1');
   } finally { state.close(); owner.db.close(); rmSync(dir, { recursive: true, force: true }); }
+}));
+
+test('only the matching admission can carry implicit keys across a stage or a retry', () => withCompiler(async () => {
+  const current = await build();
+  const { agent, plans } = current;
+  const scenario = { ...examples[3]!, keys: 'both' as const };
+  const owner = await installation(scenario);
+  const dir = mkdtempSync(join(tmpdir(), 'held-'));
+  const state = open(dir, current);
+  const { sql, rows } = state;
+  try {
+    const fresh = await owner.compile(scenario);
+    assert.ok(hasImplicitKeys(fresh));
+    assert.equal(hasImplicitKeys(structuredClone(fresh)), false);
+    await answer(state, fresh, 0, current, current);
+    const held = rows.getFrozenRuntimePlan('turn0')!.runtimePlan;
+    const different = await owner.compile({ ...scenario, image: false });
+    assert.notEqual(different.harnessRevision, held.harnessRevision);
+    assert.equal(hasImplicitKeys(await owner.compile({ ...scenario, image: false }, undefined, undefined, held)), false);
+
+    const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
+    await seedSubscription(owner.db, 'openai');
+    const routed = await owner.compile(scenario);
+    assert.ok(routed.modelRoute);
+    assert.equal(hasImplicitKeys(routed), false);
+    // Even a store that reuses the original object cannot lend its mark to a later admission.
+    const reused = await owner.compile(scenario, undefined, undefined, fresh);
+    assert.deepEqual(reused, fresh);
+    assert.equal(hasImplicitKeys(reused), false);
+    assert.ok(hasImplicitKeys(fresh));
+
+    const make = (turnJobId: string, runtimePlan: RuntimePlanV2) => agent.createSlackTurnInput({
+      turnJobId, runtimePlan, instanceId: plans.deriveRuntimePlanInstanceId(runtimePlan),
+    });
+    const input = make('held', held);
+    const json = agent.serializeSlackTurnInput(input);
+    const flag = () => sql.db.prepare("SELECT implicit_keys FROM chickpea_turn_inputs WHERE turn_job_id = 'held'").get()?.implicit_keys;
+    const env = { AGENT: { idFromName: String, get: () => ({
+      async chickpeaStageTurnInput(value: string, _at: number, _shadow: unknown, _candidate: unknown, evidence?: true) {
+        assert.equal(evidence, undefined);
+        agent.writeStagedTurnInput(sql, value, 1, undefined, evidence);
+      },
+    }) } };
+    await agent.stageSlackTurnInputOnAgentObject(env, 'AGENT', input);
+    assert.equal(flag(), null);
+    agent.writeStagedTurnInput(sql, json, 2, undefined, true);
+    assert.equal(flag(), null);
+    assert.equal(turnSelections(agent.readStagedSlackTurnInput('held', () => json)!.runtimePlan), undefined);
+    agent.writeStagedTurnInput(sql, agent.serializeSlackTurnInput(make('routed', routed)), 3);
+    sql.db.exec("UPDATE chickpea_turn_inputs SET implicit_keys = 1 WHERE turn_job_id = 'routed'");
+    agent.useAgentObjectStorageForTests(() => ({ storage: { sql } }));
+    await withCloudflareUserAgent(async () => {
+      const read = (id: string) => agent.readStagedSlackTurnInput(id)!.runtimePlan;
+      assert.equal(turnSelections(read('held')), undefined);
+      assert.equal(hasImplicitKeys(read('routed')), false);
+      sql.db.exec("UPDATE chickpea_turn_inputs SET implicit_keys = 2 WHERE turn_job_id = 'held'");
+      assert.equal(turnSelections(read('held')), undefined);
+    });
+  } finally {
+    agent.useAgentObjectStorageForTests(undefined);
+    state.close();
+    owner.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 }));

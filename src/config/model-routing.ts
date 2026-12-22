@@ -117,7 +117,7 @@ export async function assignmentForPlan(assignment: ResolvedAssignment,
     const views = await config.getModelConnections?.(env).catch(() => undefined);
     for (const vendor of ['anthropic', 'openai'] as const) {
       const view = views?.[vendor];
-      if (view?.vendor !== vendor || view.method !== 'api_key' || view.revision !== null) return assignment;
+      if (view?.vendor !== vendor || view.method !== 'api_key' || view.revision !== null || !view.usable) return assignment;
     }
   }
   const { modelRoute, ...plain } = assignment;

@@ -3530,8 +3530,12 @@ export async function freezeRuntimePlanForTurn(input: {
   ) {
     throw new Error('Frozen RuntimePlanV2 belongs to another Slack conversation.');
   }
+  const { hasImplicitKeys, rememberImplicitKeys } = await import('../agents/turn-selections.ts');
   if (!admitted.modelRoute && decision.runtimePlan.harnessRevision === candidate.harnessRevision) {
-    (await import('../agents/turn-selections.ts')).rememberImplicitKeys(decision.runtimePlan);
+    rememberImplicitKeys(decision.runtimePlan);
+  } else if (hasImplicitKeys(decision.runtimePlan)) {
+    // A store may reuse another admission's object. Leave that turn's mark alone.
+    return { decision: { ...decision, runtimePlan: { ...decision.runtimePlan } }, unavailableFallback: parts.sandboxUnavailableFallback };
   }
   return { decision, unavailableFallback: parts.sandboxUnavailableFallback };
 }

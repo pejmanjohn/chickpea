@@ -130,7 +130,8 @@ export async function installation(input: Scenario) {
   } } as unknown as TagStateRpc;
   const settingsStore = new CfSettingsStore(rpc);
   const configStore = new CfConfigStore(rpc);
-  async function compile(scenario: Scenario, modelRoute?: RuntimePlanV2['modelRoute'], actorMembershipId?: string): Promise<RuntimePlanV2> {
+  async function compile(scenario: Scenario, modelRoute?: RuntimePlanV2['modelRoute'], actorMembershipId?: string,
+    held?: RuntimePlanV2): Promise<RuntimePlanV2> {
     const { surface, coding } = scenario;
     input = scenario;
     const model = models[reply];
@@ -188,7 +189,10 @@ export async function installation(input: Scenario) {
     const { decision } = await withCloudflareUserAgent(() => withTurnReads(prefetchTurnReads(env, job),
       () => freezeRuntimePlanForTurn({
         turn, assignment, platformEnv: env, settingsStore, configStore, memoryEpoch: Promise.resolve(1),
-        persist: runtimePlan => ({ runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) }),
+        persist: candidate => {
+          const runtimePlan = held ?? candidate;
+          return { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) };
+        },
       })));
     assert.equal(batches, before + 1);
     assert.equal(!!decision.runtimePlan.codingWorkspace, coding);
