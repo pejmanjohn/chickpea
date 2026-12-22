@@ -3456,7 +3456,7 @@ export async function freezeRuntimePlanForTurn(input: {
   } : undefined;
   const selections = !engine && await turnReads()?.hasModelSelections?.()
     ? await freezeToolSelections(choices, input.platformEnv) : undefined;
-  const imageSelection = selections?.openai === null ? openai : undefined;
+  const imageSelection = openai;
   const [parts, previous] = await Promise.all([
     (input.resolveRunPlan ?? resolveAgentRunPlanParts)({
       assignment,

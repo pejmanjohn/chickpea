@@ -553,6 +553,8 @@ import {
 } from '../browser/logins.ts';
 import {
   findImageModel,
+  listImageModels,
+  WORKSPACE_PICTURE_ID,
   type ImageModelId,
 } from '../model-catalog/image-profiles.ts';
 import {
@@ -7621,6 +7623,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       c.env as PlatformEnv | undefined,
     );
     return c.json({
+      // Existing key choices still work on the subscription. Keep their
+      // display names separate from the choices available for a new pin.
+      ...(models.some(model => model.id === WORKSPACE_PICTURE_ID) && {
+        keyModelNames: Object.fromEntries(listImageModels('openai')
+          .filter(model => model.authMethod === 'api_key').map(model => [model.id, model.name])),
+      }),
       models: models.map((model) => ({
         ...model,
         lowerCost: LOWER_COST_IMAGE_MODEL_IDS.has(model.id),

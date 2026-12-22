@@ -5,7 +5,7 @@ import { currentImageAttempt, recordOrphanRequest } from '../config/model-access
 import type { ModelConnection } from '../config/model-routing.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
-import type { ImageModelProfile } from '../model-catalog/image-profiles.ts';
+import { findImageModel, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
 import { pictureSource } from '../sandbox/native/engine-source-contract.ts';
 import {
   pictureAddress, pictureDigest, pictureModel, pictureRequest, type PictureReply, type PictureRpc,
@@ -38,7 +38,7 @@ function pictureResult(answer: PictureReply): ImageCallResult {
   }
 }
 
-export function workspacePictureClient(profile: ImageModelProfile, env: PlatformEnv, selected: ModelConnection,
+export function workspacePictureClient(env: PlatformEnv, selected: ModelConnection,
   subject: PictureAuthority['subject']): OpenAiImagesClient {
   async function send(call: ImageGenerateRequest, inputs: ImageInput[]): Promise<ImageCallResult> {
     const { signal } = call;
@@ -91,7 +91,9 @@ export function workspacePictureClient(profile: ImageModelProfile, env: Platform
     } catch { return missing; } // A missing method on either peer cannot select a different payer.
   }
   return {
-    profile: { ...profile, maxOutputs: 1, maxEditInputs: 5, supportsOutputControls: false, model: pictureModel },
+    // An older envelope may still name a key model. The client always
+    // describes the actual subscription request, including its limits.
+    profile: findImageModel(WORKSPACE_PICTURE_ID)!,
     generate: request => send(request, []),
     edit: request => request.inputs.length ? send(request, request.inputs) : Promise.resolve(missing),
   };

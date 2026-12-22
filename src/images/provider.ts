@@ -117,7 +117,7 @@ export async function resolveImageProvider(
       const subject = options.pictureSubject?.();
       if (!subject) return missing;
       const { workspacePictureClient } = await import('./workspace-picture.ts');
-      const client = workspacePictureClient(profile, env, view, subject);
+      const client = workspacePictureClient(env, view, subject);
       return { ok: true, profile: client.profile, client };
     }
     if (workspace || selections) return missing;

@@ -245,7 +245,7 @@ export interface ModelRoleReader {
 }
 
 export interface ResolveAgentModelForRoleInput {
-  /** null denies a key. An absent choice keeps the existing key-first lookup. */
+  /** A frozen key stays on its route. Null denies a key. */
   frozenImageKey?: boolean | null | undefined;
   imageSelection?: ModelRoleReader['getModelConnection'];
   role: NonChatModelRole;
@@ -284,17 +284,30 @@ export async function resolveAgentModelForRole(
     return { unset: true, reason: 'credential_missing' };
   }
   const providerId = providerPrefix(resolved.modelId);
-  const workspace = input.role === 'image' && resolved.modelId === WORKSPACE_PICTURE_ID;
-  const unavailable = workspace ? 'credential_missing' : await roleProviderUnavailable(input, resolved.modelId);
-  if (unavailable === 'credential_missing' && input.role === 'image' &&
-      (workspace || findImageModel(resolved.modelId)?.authMethod === 'api_key') &&
-      !input.frozenImageKey && !input.hasProviderCredential && pictureCompanion(input.env)) {
+  const image = input.role === 'image' && findImageModel(resolved.modelId);
+  // Only the effective picture model changes. A saved key pin survives a
+  // switch and the current selection takes precedence over a present key.
+  if (image && !input.frozenImageKey && !input.hasProviderCredential && pictureCompanion(input.env)) {
+    const missing = { unset: true, reason: 'credential_missing' } as const;
+    if (!input.imageSelection && input.frozenImageKey !== null && image.authMethod === 'api_key') {
+      // A legacy caller without a selection reader only needs a candidate.
+      // Keep its key lookup local. The sender always checks the live route.
+      const unavailable = await roleProviderUnavailable(input, resolved.modelId);
+      if (!unavailable) return { ...resolved, providerId };
+      if (unavailable !== 'credential_missing') return { unset: true, reason: unavailable };
+    }
     try {
       const view = input.imageSelection ? await input.imageSelection('openai', input.env) :
         await (await import('./model-routing.ts')).workerSelection('openai', input.env);
-      if (await usablePictureSubscription(view, input.env)) return { ...resolved, providerId, workspacePicture: true };
-    } catch { return { unset: true, reason: unavailable }; }
+      if (view.method === 'subscription') {
+        return await usablePictureSubscription(view, input.env)
+          ? { ...resolved, modelId: WORKSPACE_PICTURE_ID, providerId, workspacePicture: true } : missing;
+      }
+      if (!input.imageSelection || input.frozenImageKey === null || view.method !== 'api_key' || !view.usable) return missing;
+    } catch { return missing; }
   }
+  if (image && image.authMethod === 'subscription') return { unset: true, reason: 'credential_missing' };
+  const unavailable = await roleProviderUnavailable(input, resolved.modelId);
   if (unavailable) return { unset: true, reason: unavailable };
   return { ...resolved, providerId };
 }
@@ -303,10 +316,6 @@ async function roleProviderUnavailable(
   input: ResolveAgentModelForRoleInput,
   modelId: string,
 ): Promise<ModelProviderUnavailableReason | undefined> {
-  const imageProfile = input.role === 'image' ? findImageModel(modelId) : undefined;
-  if (imageProfile?.authMethod === 'api_key' && input.frozenImageKey === null && pictureCompanion(input.env)) {
-    return 'credential_missing';
-  }
   const providerId = providerPrefix(modelId);
   if (input.hasProviderCredential) {
     return (await input.hasProviderCredential(providerId)) ? undefined : 'credential_missing';
@@ -320,7 +329,7 @@ async function roleProviderUnavailable(
 
 /** Read both role rows, then resolve. The store is the only role authority. */
 export async function resolveAgentModelRoleFromStore(input: {
-  /** null denies a key. An absent choice keeps the existing key-first lookup. */
+  /** A frozen key stays on its route. Null denies a key. */
   frozenImageKey?: boolean | null | undefined;
   role: NonChatModelRole;
   workspaceId: string;

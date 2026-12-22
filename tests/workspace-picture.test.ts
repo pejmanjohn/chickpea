@@ -12,7 +12,7 @@ import { issueSource } from '../src/config/engine-transport.ts';
 import { verifySource } from '../src/config/engine-transport-keys.ts';
 import { configureModelAccessResolver, configureModelRequestRecorder, resetModelAccessForTests } from '../src/config/model-access.ts';
 import { routeFor } from '../src/config/model-routing.ts';
-import { imageCapabilityForResolution, resolveAgentModelForRole } from '../src/config/model-policy.ts';
+import { imageCapabilityForResolution, resolveAgentModelForRole, resolveAgentModelRoleFromStore } from '../src/config/model-policy.ts';
 import { bindEngineEnv, configureWorkspaceSubscriptionEnrollment, workspaceSubscriptionEnabled } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
@@ -768,5 +768,79 @@ test('GPT Image 2 never spends a frozen or live key and a subscription hides key
     }
     assert.equal(f.counters.keys, 0);
     assert.equal(f.requests.length, 0);
+  }));
+});
+
+test('saved OpenAI picture choices keep their names outside the subscription picker', async t => {
+  const f = await fixture(t);
+  const { createAdminRoutes } = await import('../src/admin/routes.ts');
+  const { testAdminAuthority, testAdminHeaders } = await import('./helpers/admin-auth.ts');
+  const app = createAdminRoutes({ store: f.ports.config, settings: f.ports.settings, ...testAdminAuthority('fixture') });
+  await withCloudflareUserAgent(async () => {
+    const read = async () => {
+      const response = await app.request('/admin/api/image-models', { headers: testAdminHeaders('fixture') }, f.env);
+      assert.equal(response.status, 200);
+      return await response.json() as { models: { id: string }[]; keyModelNames?: Record<string, string> };
+    };
+    const catalog = await read();
+    assert.deepEqual(catalog.models.map(m => m.id), ['openai/gpt-image-2']);
+    assert.deepEqual(catalog.keyModelNames, {
+      'openai/gpt-image-2.5-flare': 'GPT Image 2.5 Flare', 'openai/gpt-image-2.5-sunburst': 'GPT Image 2.5 Sunburst',
+      'openai/gpt-image-2.6-flare': 'GPT Image 2.6 Flare', 'openai/gpt-image-2.6-sunburst': 'GPT Image 2.6 Sunburst',
+    });
+    f.switchToKey();
+    assert.equal((await read()).keyModelNames, undefined);
+  });
+});
+
+for (const pinned of [false, true]) test('picture requests follow subscription, key, subscription for a saved ' +
+  (pinned ? 'Agent override' : 'Workspace default'), async t => {
+  const f = await fixture(t);
+  const { listImageModels, WORKSPACE_PICTURE_ID } = await import('../src/model-catalog/image-profiles.ts');
+  await withEnv({ OPENAI_API_KEY: 'fixture' }, () => withCloudflareUserAgent(async () => {
+    for (const original of listImageModels('openai').filter(m => m.authMethod === 'api_key')) {
+      const reader = f.ports.config;
+      const workspaceId = f.turn.workspaceId;
+      const agent = { id: f.plan.agentId, kind: 'user' as const };
+      const saved = pinned
+        ? await reader.putAgentModelRole({ agentId: agent.id, role: 'image', modelId: original.id })
+        : await reader.putWorkspaceModelRole({ workspaceId, role: 'image', modelId: original.id });
+      const resolve = () => resolveAgentModelRoleFromStore({
+        role: 'image', agent, workspaceId, reader, env: f.env, settings: f.ports.settings,
+      });
+      for (const phase of ['subscription', 'key', 'reselected'] as const) {
+        const subscription = phase !== 'key';
+        if (!subscription) f.switchToKey();
+        const keys = f.counters.keys;
+        const requests = f.copies.length;
+        const role = await resolve();
+        assert.ok(!('unset' in role));
+        assert.equal(role.source, pinned ? 'pinned' : 'workspace_default');
+        assert.equal(role.modelId, subscription ? WORKSPACE_PICTURE_ID : original.id);
+        assert.equal(imageCapabilityForResolution(role).maxOutputsPerCall, subscription ? 1 : undefined);
+        // Exercise both an old envelope naming the pin and a new one
+        // naming the effective model, with and without a frozen selection.
+        const result = await resolveImageProvider(phase === 'subscription' ? original.id : role.modelId, f.env, f.ports.settings, {
+          pictureSubject: () => f.subject, ...(phase === 'subscription' && { toolSelections: selections }),
+        });
+        assert.ok(result.ok);
+        assert.equal(result.profile.id, role.modelId);
+        assert.equal(result.profile.authMethod, subscription ? 'subscription' : 'api_key');
+        const made = phase === 'reselected'
+          ? await result.client.edit({ ...generation, inputs: [{ mimeType: 'image/png', bytes: Buffer.from(pixel, 'base64') }] })
+          : await result.client.generate(generation);
+        assert.ok(made.ok);
+        assert.equal(made.appliedModel, role.modelId);
+        assert.equal(f.counters.keys - keys, subscription ? 0 : 1);
+        assert.equal(f.copies.length - requests, subscription ? 1 : 0);
+        assert.deepEqual(await (pinned ? reader.getAgentModelRole(agent.id, 'image') :
+          reader.getWorkspaceModelRole(workspaceId, 'image')), saved);
+        if (!subscription) {
+          const current = loadConnection(f.store, workspaceScope(f.store, 'openai'));
+          delete current.key;
+          saveConnection(f.store, { ...current, method: 'subscription', revision: crypto.randomUUID() });
+        }
+      }
+    }
   }));
 });
