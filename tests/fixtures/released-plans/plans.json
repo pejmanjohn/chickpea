@@ -1,4 +1,4 @@
-{"revision":"803d7fb15b1fcd492c3b0b49793648fd9576c8f8","cases":{
+{"revision":"391122a6abba9bff7a06340f1fc16c69c2e7dfbf","cases":{
   "none/customer/anthropic/-/-/channel": "provider_setup_required/anthropic",
   "none/customer/anthropic/-/-/dm": "provider_setup_required/anthropic",
   "none/customer/anthropic/-/-/web": "provider_setup_required/anthropic",
