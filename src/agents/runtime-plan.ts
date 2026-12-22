@@ -686,7 +686,9 @@ export function compileRuntimePlan(
 export function implicitPlanForLegacyReader(plan: RuntimePlanV2): RuntimePlanV2 | undefined {
   const { modelRoute, toolSelections, ...previous } = plan;
   if (!modelRoute || modelRoute.harness !== 'standard' ||
-      (modelRoute.payer !== 'workspace-key' && modelRoute.payer !== 'platform-credit') ||
+      // A deployment binding offers no choice, so its route is implicit too.
+      (modelRoute.payer !== 'workspace-key' && modelRoute.payer !== 'platform-credit' &&
+        modelRoute.payer !== 'deployment-binding') ||
       modelRoute.connection || modelRoute.incarnation || plan.runtimeModelRoute?.source === 'native_engine' ||
       plan.codingWorkspace?.codingModel?.modelUnavailable ||
       (toolSelections && (toolSelections.anthropic !== 'implicit' || toolSelections.openai !== 'implicit'))) return;

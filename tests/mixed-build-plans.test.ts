@@ -30,7 +30,8 @@ function fixture(route = key, choices: RuntimePlanV2['toolSelections'] = implici
   const agent = { id: 'agent_support', kind: 'user' as const, revision: 1, name: 'Support', instructions: 'Answer.',
     enabled: true, skills: [], mcpServers: [], apiConnections: [], repositories: [] };
   const assignment = { workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: agent.id, agent,
-    model: 'openai/gpt-5.5', modelRoute: route,
+    model: route.provider === 'openai' ? 'openai/gpt-5.5' : route.provider + '/@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    modelRoute: route,
     ...(route.payer === 'platform-credit' ? { modelCredential: {
       credentialRefId: 'platform:openai', providerId: 'openai', version: 1, sourceKind: 'platform' as const,
       label: 'Chickpea', scopeLabel: null, unknownRotation: false,
@@ -145,6 +146,19 @@ for (const [peers, oldOwner, oldAgent] of [
     assert.equal(attempts, oldAgent ? 2 : 1);
   });
 }
+
+test('a provider served by the deployment binding has no choice to keep and is projected for a released owner', async t => {
+  const { job, plan } = fixture(routeFor('cloudflare-workers-ai', 'deployment-binding')!);
+  assert.equal(plan.modelRoute?.payer, 'deployment-binding');
+  const { db, store, rows } = owner(true, []);
+  t.after(() => db.close());
+  store.enqueueInTransaction(job);
+  const { runtimePlan } = await rows.freezeRuntimePlan(job.id, plan);
+  assert.equal(runtimePlan.modelRoute, undefined);
+  assert.equal(runtimePlan.toolSelections, undefined);
+  assert.equal(runtimePlan.model, plan.model);
+  releasedPlan(runtimePlan);
+});
 
 test('a denied, committed or subscription choice cannot be projected onto the released plan', async () => {
   const subscription = { ...key, payer: 'workspace-subscription' as const, harness: 'codex' as const, connection: binding,
