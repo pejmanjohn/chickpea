@@ -31,6 +31,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionContext, FlueExecutionInterceptor, FlueObservation, LlmTurnPurpose } from '@flue/runtime';
 
+import { hostedRefusal } from './hosted-refusal.ts';
 import { requireInstallationAdmitted } from './installation-admission.ts';
 import { deploymentServesManyInstallations, installationScopeOf } from './installation-scope.ts';
 import {
@@ -371,25 +372,37 @@ export interface ModelAccessInterceptorOptions {
 
 // Flue supplies submissionId on the outer operation only. Its root session
 // prompt and model operations share a separate operation and conversation.
-function rootPrompt(context: FlueExecutionContext) {
-  const { operationId, conversationId } = context;
-  if (context.submissionId === undefined && context.agentName === 'chickpea-slack-v2' &&
-      context.harness === 'default' && context.session === 'default' && context.taskId === undefined &&
-      operationId && conversationId) return { operationId, conversationId };
+function hostedContextRefusal(
+  cell: ModelAccessCell, context: FlueExecutionContext,
+  operation: Extract<Parameters<FlueExecutionInterceptor>[0], { type: 'model' | 'agent' }>,
+) {
+  const attempt = cell.claude!;
+  if (context.instanceId !== attempt.instanceId) return 'instance';
+  if (context.submissionId !== undefined) {
+    if (context.submissionId !== attempt.submissionId) return 'submission';
+    if (operation.type === 'agent' && context.agentName !== 'chickpea-slack-v2') return 'agent';
+    return;
+  }
+  if (context.agentName !== 'chickpea-slack-v2') return 'agent';
+  if (context.harness !== 'default') return 'harness';
+  if (context.session !== 'default') return 'session';
+  if (context.taskId !== undefined) return 'task';
+  const prompt = cell.sessionPrompt;
+  if (operation.type === 'agent' && (prompt || operation.operationKind !== 'prompt')) return 'submission';
+  if (operation.type === 'model' && !prompt) return 'no_prompt';
+  const operationId = operation.type === 'agent' ? operation.operationId : prompt?.operationId;
+  if (!context.operationId || context.operationId !== operationId) return 'operation';
+  if (!context.conversationId || (prompt && context.conversationId !== prompt.conversationId)) return 'conversation';
 }
 
-function matchesSubmission(cell: ModelAccessCell, context: FlueExecutionContext) {
-  if (context.submissionId !== undefined) return context.submissionId === cell.claude?.submissionId;
-  const prompt = rootPrompt(context);
-  return prompt && prompt.operationId === cell.sessionPrompt?.operationId &&
-    prompt.conversationId === cell.sessionPrompt.conversationId;
+function modelScopeError() {
+  return new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
 }
 
 /**
- * Binds each top-level agent operation to its run's grant. Nested operations
- * of the same instance (prompt and skill, and joined submissions) run inside
- * its cell, so `operationKind` is not consulted. An agent operation of
- * another instance never inherits a cell, even one started from inside it.
+ * Binds each top-level agent operation to its run's grant. Ordinary nested
+ * operations share their instance's cell. A hosted subscription permits
+ * only the bound submission and its own root session prompt.
  */
 export function createModelAccessInterceptor(
   options: ModelAccessInterceptorOptions,
@@ -397,32 +410,49 @@ export function createModelAccessInterceptor(
   return async (operation, context, next) => {
     if (operation.type === 'model') {
       const cell = cells.getStore();
-      if (cell?.claude && (context.instanceId !== cell.claude.instanceId ||
-          !matchesSubmission(cell, context) || !await cell.claude.refresh() ||
-          cell.compactionTurns.has(operation.turnId))) {
-        throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
+      const claude = cell?.claude;
+      if (claude) {
+        const reason = hostedContextRefusal(cell, context, operation);
+        if (reason) hostedRefusal('model', reason, claude.turnJobId, cell.env);
+        if (reason || !await claude.refresh('model')) throw modelScopeError();
+        if (cell.compactionTurns.has(operation.turnId)) {
+          hostedRefusal('model', 'compaction', claude.turnJobId, cell.env);
+          throw modelScopeError();
+        }
       }
       if (!cell || (cell.hosted && cell.bound.size === 0 && !currentHostedAttempt())) {
-        throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
+        if (cell?.hosted || context.agentName === 'chickpea-slack-v2') {
+          try {
+            const { currentFlueObservationContext } = await import('../work/model-invocation.ts');
+            const env = cell?.env ?? (await import('../agents/turn-input.ts')).agentObjectEnv() as PlatformEnv;
+            if (cell?.hosted || deploymentServesManyInstallations(env)) {
+              hostedRefusal('model', cell ? 'no_attempt' : 'no_cell', currentFlueObservationContext()?.target?.turnJobId, env);
+            }
+          } catch { /* Preserve the original scope error. */ }
+        }
+        throw modelScopeError();
       }
       if (!cell.compactionTurns.delete(operation.turnId)) return next();
       return cells.run(Object.freeze({ ...cell, purpose: 'compaction' }), next);
     }
-    if (operation.type === 'tool' && cells.getStore()?.claude &&
+    const active = cells.getStore();
+    if (operation.type === 'tool' && active?.claude &&
         (operation.toolName.startsWith('workspace_') ||
           ['generate_image', 'recover_image', 'browser_look'].includes(operation.toolName))) {
-      throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
+      hostedRefusal('tool', 'restricted_tool', active.claude.turnJobId, active.env);
+      throw modelScopeError();
     }
     if (operation.type !== 'agent') return next();
-    const active = cells.getStore();
-    if (active?.claude && context.instanceId === active.claude.instanceId && !active.sessionPrompt &&
-        operation.operationKind === 'prompt') {
-      const sessionPrompt = rootPrompt(context);
-      if (sessionPrompt?.operationId === operation.operationId) return cells.run({ ...active, sessionPrompt }, next);
-    }
-    if (active?.claude && (context.instanceId !== active.claude.instanceId ||
-        context.submissionId !== active.claude.submissionId || context.agentName !== 'chickpea-slack-v2')) {
-      throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
+    if (active?.claude) {
+      const reason = hostedContextRefusal(active, context, operation);
+      if (reason) {
+        hostedRefusal('agent', reason, active.claude.turnJobId, active.env);
+        throw modelScopeError();
+      }
+      if (context.submissionId === undefined) {
+        const sessionPrompt = { operationId: operation.operationId, conversationId: context.conversationId! };
+        return cells.run({ ...active, sessionPrompt }, next);
+      }
     }
     if (active && (context.instanceId === undefined || context.instanceId === active.instanceId)) return next();
     const attempt = await options.lookup(context);
@@ -445,7 +475,7 @@ export function createModelAccessInterceptor(
       'earlyRequestId' in attempt ? attempt.earlyRequestId : undefined,
       attempt.modelRoute ?? attempt.toolSelections,
     );
-    if (claude && !await claude.refresh()) throw providerNotOffered('claude-code');
+    if (claude && !await claude.refresh('bind')) throw providerNotOffered('claude-code');
     const chatFee = cell.fees?.postChatFee();
     try {
       if (claude) return await runInCell({ ...cell, claude }, next);
@@ -838,10 +868,12 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
   if (!cell) throw new ModelAccessError('scope_missing', `No model access is in scope for provider ${registeredId}.`);
   if (cell.engineModel &&
       (cell.engineModel !== `${registeredId}/${model.id}` || registeredId !== model.provider)) {
+    if (cell.claude) hostedRefusal('provider', 'model_mismatch', cell.claude.turnJobId, cell.env);
     throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
   }
   const providerId = modelAccessProviderId(registeredId);
   if (!providerId && cell.hosted && !(registeredId === 'claude-code' && currentHostedAttempt()?.live())) {
+    if (cell.claude && !currentHostedAttempt()) hostedRefusal('provider', 'compaction', cell.claude.turnJobId, cell.env);
     throw providerNotOffered(registeredId);
   }
   const bound = providerId ? cell.bound.get(providerId) : undefined;
@@ -945,7 +977,7 @@ function sendRequest<TModel extends Model<Api>>(
       await cell.fees?.beforeRequest();
       if (cell.claude) {
         await cell.claude.admitted();
-        if (!await cell.claude.refresh()) throw providerNotOffered('claude-code');
+        if (!await cell.claude.refresh('provider')) throw providerNotOffered('claude-code');
       } else if (installationId) await requireInstallationAdmitted(installationId);
       const ready = platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model;
       source = start(ready);

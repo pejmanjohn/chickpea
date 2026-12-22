@@ -30,6 +30,7 @@
  *
  * Routine intent has no persisted Agent binding. Refuse it until one exists.
  */
+import { hostedRefusal } from '../config/hosted-refusal.ts';
 import { retiredModel, retiredPlan } from '../config/retired-model.ts';
 import { turnSelections } from './turn-selections.ts';
 import { workspaceVendor } from '../config/model-route-record.ts';
@@ -167,8 +168,15 @@ export async function lookupAttemptModelAccess(
     if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) {
       throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
     }
-    assertRuntimePlanInstallation(plan, instanceId);
-    assertInstallationOwnership(plan.installation, env);
+    try {
+      assertRuntimePlanInstallation(plan, instanceId);
+      assertInstallationOwnership(plan.installation, env);
+    } catch (error) {
+      if (plan.installation || deploymentServesManyInstallations(env)) {
+        hostedRefusal('lookup', 'installation', currentFlueObservationContext()?.target?.turnJobId, env);
+      }
+      throw error;
+    }
     if (env && deploymentServesManyInstallations(env) && submissionId) {
       return (await import('./hosted-attempt.ts')).hostedAccess(env, plan, instanceId, submissionId);
     }
@@ -298,9 +306,21 @@ async function slackTurnPlan(
   if (staged?.instanceId !== instanceId) return;
   const plan = staged.runtimePlan;
   const pending = observed?.target === target && observed.live;
-  const live = !pending ? target : plan.runtimeModelRoute?.source === 'native_engine' && deploymentServesManyInstallations(env)
-    ? await (await import('./hosted-attempt.ts')).boundedOwnerWait(() => pending) : await pending;
-  if (!live || live.turnJobId !== target.turnJobId) return;
+  const hosted = pending && plan.runtimeModelRoute?.source === 'native_engine' && deploymentServesManyInstallations(env);
+  let live;
+  if (hosted) {
+    const { boundedOwnerWait } = await import('./hosted-attempt.ts');
+    const by = Date.now() + 15_000;
+    try { live = await boundedOwnerWait(() => pending, by); }
+    catch (error) {
+      hostedRefusal('lookup', Date.now() >= by ? 'timeout' : 'owner_error', target.turnJobId, env);
+      throw error;
+    }
+  } else live = pending ? await pending : target;
+  if (!live || live.turnJobId !== target.turnJobId) {
+    if (hosted) hostedRefusal('lookup', live ? 'active_turn' : 'turn_ended', target.turnJobId, env);
+    return;
+  }
   return { plan, earlyRequestId: staged.early?.executionId };
 }
 

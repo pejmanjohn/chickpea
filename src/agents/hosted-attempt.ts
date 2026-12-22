@@ -2,8 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FlueExecutionContext } from '@flue/runtime';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import { engineAuthorityRequest, requireEngineAdmission, type ScopedEngineDecision } from '../config/engine-authority.ts';
-import { verifyHostedSource } from '../config/hosted-source-verifier.ts';
-import { hostedClaudeRoute, warmHostedClaude } from '../config/hosted-engine.ts';
+import { hostedSourceRefusal } from '../config/hosted-source-verifier.ts';
+import { routeRefusal, warmRefusal } from '../config/hosted-engine.ts';
+import { hostedRefusal, type HostedReason, type HostedSite } from '../config/hosted-refusal.ts';
 import { engineEnrolled, enrollmentRetryAfter } from '../config/installation-admission.ts';
 import { subscriptionFundingRetryAfter } from '../config/platform-funding.ts';
 import { requireInstallationScope } from '../config/installation-scope.ts';
@@ -23,12 +24,25 @@ const pending = new WeakMap<AttemptModelAccess, HostedAttempt>();
 /** The only minted attempt is consumed once, inside the outer Agent operation. */
 export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instanceId: string, submissionId: string) {
   const target = currentFlueObservationContext()?.target;
-  if (!target?.generation || target.instanceId !== instanceId || target.submissionId !== submissionId ||
-      !plan.runtimeModel || plan.modelRoute?.payer !== 'workspace-subscription') throw refused();
+  function deny(reason: HostedReason) {
+    hostedRefusal('lookup', reason, target?.turnJobId, env);
+    return refused();
+  }
+  if (!target?.generation) throw deny('generation');
+  if (target.instanceId !== instanceId) throw deny('instance');
+  if (target.submissionId !== submissionId) throw deny('submission');
+  if (!plan.runtimeModel) throw deny('runtime_model');
+  if (plan.modelRoute?.payer !== 'workspace-subscription') throw deny('payer');
   const { turnJobId, generation } = target;
   const identity = { turnJobId, instanceId, submissionId };
-  const installationId = requireInstallationScope(env)?.installationId;
-  if (!installationId || plan.installation?.installationId !== installationId) throw refused();
+  let installationId: string | undefined;
+  try { installationId = requireInstallationScope(env)?.installationId; }
+  catch (error) {
+    hostedRefusal('lookup', 'scope', turnJobId, env);
+    throw error;
+  }
+  if (!installationId) throw deny('scope');
+  if (plan.installation?.installationId !== installationId) throw deny('installation');
   let dispatch = 0;
   let ended = false;
   let next: ClaimSource | undefined;
@@ -36,60 +50,130 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   // Even then the owner must have sealed a new authorization.
   const received = new Set<string>();
 
-  function staged() {
+  function staged(): HostedReason | undefined {
     const active = currentFlueObservationContext();
     const input = readStagedSlackTurnInput(turnJobId);
-    return !ended && active?.instanceId === instanceId && active.submissionId === submissionId &&
-      active.target?.turnJobId === turnJobId && input?.instanceId === instanceId &&
-      input.submissionId === submissionId && !input.early && input.observation?.generation === generation &&
-      input.runtimePlan.harnessRevision === plan.harnessRevision && isDeepStrictEqual(input.runtimePlan, plan) &&
-      requireInstallationScope(agentObjectEnv() as PlatformEnv)?.installationId === installationId;
+    if (ended) return 'ended';
+    if (active?.instanceId !== instanceId) return 'active_instance';
+    if (active.submissionId !== submissionId) return 'active_submission';
+    if (active.target?.turnJobId !== turnJobId) return 'active_turn';
+    if (!input) return 'stage_missing';
+    if (input.instanceId !== instanceId) return 'stage_instance';
+    if (input.submissionId !== submissionId) return 'stage_submission';
+    if (input.early) return 'early';
+    if (input.observation?.generation !== generation) return 'stage_generation';
+    if (input.runtimePlan.harnessRevision !== plan.harnessRevision) return 'harness_revision';
+    if (!isDeepStrictEqual(input.runtimePlan, plan)) return 'stage_plan';
+    if (requireInstallationScope(agentObjectEnv() as PlatformEnv)?.installationId !== installationId) return 'object_scope';
+  }
+
+  function liveRefusal(): HostedReason | undefined {
+    return staged() ?? routeRefusal(env, plan) ??
+      (dispatch && Date.now() >= dispatch + ENGINE_TURN_MAX_MS ? 'expired' : undefined);
   }
 
   function live() {
-    return staged() && hostedClaudeRoute(env, plan) && (!dispatch || Date.now() < dispatch + ENGINE_TURN_MAX_MS);
+    try {
+      const reason = liveRefusal();
+      return !reason || hostedRefusal('live', reason, turnJobId, env);
+    } catch (error) {
+      hostedRefusal('live', 'stage_read', turnJobId, env);
+      throw error;
+    }
   }
 
   // Only an already running Agent can pause for an unanswered host read.
-  // No permit or link during the pause. Definite refusals end the attempt.
-  async function refresh(by = dispatch + ENGINE_TURN_MAX_MS) {
-    if (await warmHostedClaude(env)) return live();
-    if (!dispatch || !staged()) return false;
+  // Report the terminal result, never an intermediate cache miss.
+  async function refreshRefusal(by: number): Promise<HostedReason | undefined> {
+    const reason = await warmRefusal(env);
+    if (!reason) return liveRefusal();
+    if (!dispatch) return reason;
+    const invalid = staged();
+    if (invalid) return invalid;
     const delay = engineEnrolled(env, { engine: 'claude-code' })
       ? subscriptionFundingRetryAfter(env) : enrollmentRetryAfter(env, 'anthropic');
-    if (delay === undefined || Date.now() + delay >= by) return false;
+    if (delay === undefined || Date.now() + delay >= by) return reason;
     await new Promise(resolve => setTimeout(resolve, delay));
-    return Date.now() < by && staged() && await warmHostedClaude(env) && live();
+    if (Date.now() >= by) return 'timeout';
+    return staged() ?? await warmRefusal(env) ?? liveRefusal();
+  }
+
+  async function refresh(site: HostedSite = 'refresh') {
+    try {
+      const reason = await refreshRefusal(dispatch + ENGINE_TURN_MAX_MS);
+      return !reason || hostedRefusal(site, reason, turnJobId, env);
+    } catch (error) {
+      hostedRefusal(site, 'stage_read', turnJobId, env);
+      throw error;
+    }
   }
 
   async function check(phase: 'check' | 'permit'): Promise<ScopedEngineDecision> {
     const by = Math.min(Date.now() + 15_000, dispatch ? dispatch + ENGINE_TURN_MAX_MS : Infinity);
-    return boundedOwnerWait(async () => {
-      if (!staged()) throw refused();
-      await requireEngineAdmission(env);
-      if (!await refresh(by) || Date.now() >= by) throw refused();
-      const reply = await engineAuthorityVia(tagStateStub(env), {
-        ...engineAuthorityRequest(identity, plan, plan.actorMembershipId), kind: 'slack_turn',
-        hosted: { v: 1, phase, harnessRevision: plan.harnessRevision, nonce: crypto.randomUUID() },
-      });
-      if (typeof reply === 'string') return reply === 'allowed' ? 'route_changed' : reply;
-      if (!await refresh(by) || Date.now() >= by) throw refused();
-      if (phase === 'check' && reply.kind === 'checked' && reply.v === 1 && Number.isSafeInteger(reply.dispatchStartedAt) &&
-          reply.dispatchStartedAt > 0 && (!dispatch || reply.dispatchStartedAt === dispatch)) {
-        dispatch = reply.dispatchStartedAt;
-        return 'allowed';
+    // Only the winning side of the deadline race logs, even if a late RPC settles.
+    let reason: HostedReason = 'stage_read';
+    function fail(why: HostedReason): never {
+      reason = why;
+      throw refused();
+    }
+    async function revalidate() {
+      reason = 'stage_read';
+      const failure = await refreshRefusal(by);
+      if (failure) fail(failure);
+      if (Date.now() >= by) fail('timeout');
+    }
+    try {
+      const decision = await boundedOwnerWait(async () => {
+        const invalid = staged();
+        if (invalid) fail(invalid);
+        reason = 'admission';
+        await requireEngineAdmission(env);
+        await revalidate();
+        reason = 'owner_error';
+        const reply = await engineAuthorityVia(tagStateStub(env), {
+          ...engineAuthorityRequest(identity, plan, plan.actorMembershipId), kind: 'slack_turn',
+          hosted: { v: 1, phase, harnessRevision: plan.harnessRevision, nonce: crypto.randomUUID() },
+        });
+        if (typeof reply === 'string') return reply;
+        await revalidate();
+        if (phase === 'check') {
+          if (reply?.kind !== 'checked') fail('reply_kind');
+          if (reply.v !== 1) fail('check_version');
+          if (!Number.isSafeInteger(reply.dispatchStartedAt) || reply.dispatchStartedAt <= 0) fail('dispatch_invalid');
+          if (dispatch && reply.dispatchStartedAt !== dispatch) fail('dispatch_changed');
+          dispatch = reply.dispatchStartedAt;
+        } else {
+          if (reply?.kind !== 'workspace') fail('reply_kind');
+          if (!dispatch) fail('dispatch_invalid');
+          if (next) fail('source_pending');
+          const { source } = reply;
+          const failure = hostedSourceRefusal(env, source, plan.modelRoute!.connection!);
+          if (failure) fail(failure);
+          if (source.installationId !== installationId) fail('source_installation');
+          if (received.has(source.proof)) fail('source_replayed');
+          received.add(source.proof);
+          next = source;
+        }
+      }, by);
+      if (decision === undefined) return 'allowed';
+      switch (decision) {
+        case 'not_staged': case 'route_changed': case 'not_owner': case 'turn_ended':
+        case 'stopped': case 'agent_changed': case 'member_inactive':
+          hostedRefusal(phase, decision, turnJobId, env);
+          return decision;
+        default:
+          hostedRefusal(phase, decision === 'allowed' ? 'untagged' : 'invalid_decision', turnJobId, env);
+          return decision === 'allowed' ? 'route_changed' : decision;
       }
-      if (phase !== 'permit' || reply.kind !== 'workspace' || !dispatch || next) throw refused();
-      const { source } = reply;
-      const binding = plan.modelRoute!.connection!;
-      if (!verifyHostedSource(env, source) || source.installationId !== installationId ||
-          source.workspaceId !== binding.workspaceId || source.ref !== binding.ref || source.generation !== binding.generation ||
-          source.selectionRevision !== binding.selectionRevision || source.expiresAt !== null) throw refused();
-      if (received.has(source.proof)) throw refused();
-      received.add(source.proof);
-      next = source;
-      return 'allowed';
-    }, by);
+    } catch (error) {
+      hostedRefusal(phase, Date.now() >= by ? 'timeout' : reason, turnJobId, env);
+      throw error;
+    }
+  }
+
+  function denySource(reason: HostedReason) {
+    hostedRefusal('source', reason, turnJobId, env);
+    return refused();
   }
 
   if (await check('check') !== 'allowed' || !live()) throw refused();
@@ -103,12 +187,21 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
     plan: Object.freeze({ agentId: plan.agentId, model: plan.model, runtimeModel: plan.runtimeModel,
       harnessRevision: plan.harnessRevision, harness: plan.modelRoute.harness }),
     refresh,
-    async admitted() { await boundedOwnerWait(() => requireEngineAdmission(env)); },
+    async admitted() {
+      const by = Date.now() + 15_000;
+      try { await boundedOwnerWait(() => requireEngineAdmission(env), by); }
+      catch (error) {
+        hostedRefusal('admission', Date.now() >= by ? 'timeout' : 'admission', turnJobId, env);
+        throw error;
+      }
+    },
     takeSource() {
       const source = next;
       next = undefined;
-      if (!source || !live() || Date.now() < source.authorizedAt - 1000 ||
-          Date.now() >= source.authorizedAt + 15_000) throw refused();
+      if (!source) throw denySource('source_missing');
+      if (!live()) throw refused();
+      if (Date.now() < source.authorizedAt - 1000) throw denySource('source_future');
+      if (Date.now() >= source.authorizedAt + 15_000) throw denySource('source_expired');
       return source;
     },
     close() { ended = true; next = undefined; },
@@ -127,7 +220,7 @@ export interface HostedAttempt {
   dispatch: number;
   live(): boolean;
   check(phase: 'check' | 'permit'): Promise<ScopedEngineDecision>;
-  refresh(): Promise<boolean>;
+  refresh(site?: HostedSite): Promise<boolean>;
   admitted(): Promise<void>;
   takeSource(): ClaimSource;
   close(): void;
@@ -137,8 +230,12 @@ export function takeAttempt(access: AttemptModelAccess, context: FlueExecutionCo
   const attempt = pending.get(access);
   pending.delete(access);
   if (!attempt) return;
-  if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME || context.instanceId !== attempt.instanceId ||
-      context.submissionId !== attempt.submissionId) throw refused();
+  const reason = context.agentName !== CHICKPEA_SLACK_AGENT_NAME ? 'agent' :
+    context.instanceId !== attempt.instanceId ? 'instance' : context.submissionId !== attempt.submissionId ? 'submission' : undefined;
+  if (reason) {
+    hostedRefusal('bind', reason, attempt.turnJobId, access.env);
+    throw refused();
+  }
   return attempt;
 }
 

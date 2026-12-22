@@ -1,0 +1,41 @@
+import { engineSandboxId } from '../sandbox/native/engine-config.ts';
+import { installationScopeOf } from './installation-scope.ts';
+import type { PlatformEnv } from './state-backend.ts';
+import { opaqueTurnRef } from '../observability/runtime-latency.ts';
+
+export type HostedSite = 'lookup' | 'bind' | 'agent' | 'model' | 'tool' | 'refresh' | 'live' |
+  'check' | 'permit' | 'source' | 'admission' | 'provider';
+export type HostedReason =
+  | 'generation' | 'instance' | 'submission' | 'agent' | 'runtime_model' | 'payer' | 'scope' | 'installation'
+  | 'session' | 'task' | 'operation' | 'conversation' | 'no_prompt'
+  | 'no_cell' | 'no_attempt' | 'compaction' | 'restricted_tool' | 'model_mismatch'
+  | 'ended' | 'active_instance' | 'active_submission' | 'active_turn' | 'stage_missing' | 'stage_read'
+  | 'stage_instance' | 'stage_submission' | 'early' | 'stage_generation' | 'harness_revision' | 'stage_plan'
+  | 'object_scope' | 'unbound' | 'unenrolled' | 'unfunded' | 'expired' | 'timeout' | 'admission' | 'owner_error'
+  | 'connection_installation' | 'workspace' | 'web' | 'surface' | 'provider' | 'harness' | 'credential'
+  | 'coding' | 'image' | 'runtime_source' | 'runtime_engine' | 'model_pattern' | 'route' | 'catalog'
+  | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'stopped' | 'agent_changed' | 'member_inactive'
+  | 'untagged' | 'invalid_decision' | 'reply_kind' | 'check_version' | 'dispatch_invalid' | 'dispatch_changed'
+  | 'source_pending' | 'source_missing' | 'source_replayed' | 'source_future' | 'source_expired'
+  | 'source_shape' | 'source_installation' | 'source_provider' | 'source_workspace' | 'source_ref'
+  | 'source_generation' | 'source_selection' | 'source_expiry' | 'transport_key' | 'source_proof';
+
+// Match linkReference(stub.id) without opening a stub or making an RPC.
+// Before binding, fall back to the main trace's hashed turn job, if known.
+function reference(env: PlatformEnv | undefined, turnJobId: string | undefined) {
+  try {
+    const id = installationScopeOf(env)?.installationId;
+    const engine = env?.ENGINE as { idFromName?(name: string): unknown } | undefined;
+    if (id && turnJobId && engine?.idFromName) {
+      return opaqueTurnRef(String(engine.idFromName(engineSandboxId(turnJobId, id))));
+    }
+  } catch { /* The missing binding may itself be the refusal. */ }
+  return opaqueTurnRef(turnJobId) ?? null;
+}
+
+export function hostedRefusal(site: HostedSite, reason: HostedReason, turnJobId: string | undefined, env: PlatformEnv | undefined) {
+  try {
+    console.warn({ event: 'chickpea.native_engine.hosted_refusal', site, reason, turnRef: reference(env, turnJobId) });
+  } catch { /* A diagnostic must not replace the refusal. */ }
+  return false;
+}

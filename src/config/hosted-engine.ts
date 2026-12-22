@@ -16,24 +16,51 @@ export function hostedSlackTurn(turn: NormalizedSlackTurn) {
 
 /** Only after the selected provider is known. Each isolate owns both decisions. */
 export async function warmHostedClaude(env: PlatformEnv) {
-  return engineBound(env) && await workspaceSubscriptionEnabled(env, 'anthropic') &&
-    await subscriptionRunFunded(env) && await workspaceSubscriptionEnabled(env, 'anthropic');
+  return !await warmRefusal(env);
+}
+
+export async function warmRefusal(env: PlatformEnv) {
+  if (!engineBound(env)) return 'unbound';
+  if (!await workspaceSubscriptionEnabled(env, 'anthropic')) return 'unenrolled';
+  if (!await subscriptionRunFunded(env)) return 'unfunded';
+  if (!await workspaceSubscriptionEnabled(env, 'anthropic')) return 'unenrolled';
+}
+
+function currentRefusal(env: PlatformEnv) {
+  if (!engineBound(env)) return 'unbound';
+  if (!engineEnrolled(env, { engine: 'claude-code' })) return 'unenrolled';
+  if (!subscriptionFundingCurrent(env)) return 'unfunded';
 }
 
 export function hostedClaudeCurrent(env: PlatformEnv) {
-  return engineBound(env) && engineEnrolled(env, { engine: 'claude-code' }) && subscriptionFundingCurrent(env);
+  return !currentRefusal(env);
 }
 
 export function hostedClaudeRoute(env: PlatformEnv, plan: RuntimePlanV2) {
+  return !routeRefusal(env, plan);
+}
+
+export function routeRefusal(env: PlatformEnv, plan: RuntimePlanV2) {
   const route = plan.modelRoute;
   const id = requireInstallationScope(env)?.installationId;
-  return !!id && plan.installation?.installationId === id && route?.connection?.installationId === id &&
-    route.connection.workspaceId === plan.conversation.workspaceId && !isWebConversationId(plan.conversation.channelId) &&
-    (plan.conversation.surface === 'channel_thread' || plan.conversation.surface === 'direct_message') &&
-    route.provider === 'anthropic' && route.payer === 'workspace-subscription' && route.harness === 'claude-code' &&
-    !plan.modelCredential && !plan.codingWorkspace && !plan.imageCapability?.filled &&
-    plan.runtimeModelRoute?.source === 'native_engine' && plan.runtimeModelRoute.engine === route.harness &&
-    plan.runtimeModel === 'claude-code/' + plan.model.split('/')[1] && pins['claude-code'].pattern.test(plan.model) &&
-    hostedClaudeCurrent(env) && routeFor('anthropic', route.payer, env)?.harness === route.harness &&
-    !!resolveActiveCatalogRoute(plan.model, pins['claude-code'].lane, env);
+  if (!id) return 'scope';
+  if (plan.installation?.installationId !== id) return 'installation';
+  if (route?.connection?.installationId !== id) return 'connection_installation';
+  if (route.connection.workspaceId !== plan.conversation.workspaceId) return 'workspace';
+  if (isWebConversationId(plan.conversation.channelId)) return 'web';
+  if (plan.conversation.surface !== 'channel_thread' && plan.conversation.surface !== 'direct_message') return 'surface';
+  if (route.provider !== 'anthropic') return 'provider';
+  if (route.payer !== 'workspace-subscription') return 'payer';
+  if (route.harness !== 'claude-code') return 'harness';
+  if (plan.modelCredential) return 'credential';
+  if (plan.codingWorkspace) return 'coding';
+  if (plan.imageCapability?.filled) return 'image';
+  if (plan.runtimeModelRoute?.source !== 'native_engine') return 'runtime_source';
+  if (plan.runtimeModelRoute.engine !== route.harness) return 'runtime_engine';
+  if (plan.runtimeModel !== 'claude-code/' + plan.model.split('/')[1]) return 'runtime_model';
+  if (!pins['claude-code'].pattern.test(plan.model)) return 'model_pattern';
+  const refusal = currentRefusal(env);
+  if (refusal) return refusal;
+  if (routeFor('anthropic', route.payer, env)?.harness !== route.harness) return 'route';
+  if (!resolveActiveCatalogRoute(plan.model, pins['claude-code'].lane, env)) return 'catalog';
 }
