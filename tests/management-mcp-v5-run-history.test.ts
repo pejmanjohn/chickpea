@@ -1439,6 +1439,7 @@ test('a question, next steps and a form read as components with their answer; a 
   assert.deepEqual(kinds, ['next_steps', 'form']);
   assert.deepEqual(withSteps.components.items[0].buttons, [{ label: 'Open the report', opens: 'link' }, { label: 'Draft the change note', opens: 'press' }]);
   assert.equal(withSteps.components.items[0].state, 'open');
+  assert.equal(withSteps.components.items[0].shows, 'thread');
   assert.equal(withSteps.components.items[1].press.answer, 'submitted');
   assert.ok(!JSON.stringify(withSteps).includes('dana@example.com'), 'a form\'s values never leave');
   const submitted = structured(await w.call('get_agent_run', { runId: withSteps.components.items[1].press.runId })) as Detail;
@@ -1463,6 +1464,19 @@ test('a Slack link finds a plain ask by its message or its reply; exactly one of
   assert.equal(code(await w.call('get_agent_run', { runId: row!.runId, slackUrl: permalink(OWNER_DM, mine.messageTs) })), 'invalid_input');
   assert.equal(code(await w.call('get_agent_run', { slackUrl: 'https://example.com/not-slack' })), 'invalid_input');
   assert.equal(code(await w.call('get_agent_run', { slackUrl: `https://acme.slack.com/archives/${OWNER_DM}` })), 'invalid_input', 'a Channel link names no message');
+});
+
+test('a scheduled post lists its own next steps beside its cards', async (t) => {
+  const w = await linkWorld(t, 'scheduled-steps');
+  const { post, postTs } = await budgetPost(w);
+  await w.surface({
+    turnJobId: `occurrence:${post.routineRunId}`, channelId: ADS, threadTs: postTs, messageTs: postTs,
+    spec: { kind: 'actions', inMessage: true, actions: { actions: [{ label: 'Ignore' }] } },
+  });
+  const detail = structured(await w.call('get_agent_run', { slackUrl: permalink(ADS, postTs) })) as Detail;
+  assert.deepEqual(detail.components.items.find((item: Detail) => item.kind === 'next_steps'), {
+    kind: 'next_steps', shows: 'post', buttons: [{ label: 'Ignore', opens: 'press' }], state: 'open',
+  });
 });
 
 test('on Cloud a Channel schedule run has no Work ledger row: its post\'s link still opens it, judged by the schedule\'s own record and the Channel now', async (t) => {
