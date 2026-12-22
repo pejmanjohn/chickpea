@@ -149,12 +149,13 @@ for (const vendor of ['openai', 'anthropic'] as const) {
         const view = await stores.config.getModelConnection(vendor);
         if (method === 'disconnected') {
           assert.deepEqual([view.method, view.revision], ['api_key', null]);
-          const getLegacyModelConnections = await releasedSelectionReader(stores.settings);
-          const { plan } = fixture();
-          const projected = await implicitPlanForLegacyReader(plan, undefined, { getLegacyModelConnections });
-          assert.ok(projected);
-          releasedPlan(projected);
-          assert.deepEqual(await implicitPlanForLegacyReader(plan, undefined), projected);
+          // No stored choice remains, so the turn is admitted with the released plan shape.
+          const { job } = fixture();
+          assert.ok(job.assignment.modelRoute);
+          assert.equal((await assignmentForPlan(job.assignment, stores.config)).modelRoute, undefined);
+          const frozen = await (await import('../src/config/model-routing.ts')).freezeToolSelections(stores.config);
+          assert.deepEqual([frozen.anthropic, frozen.openai], ['implicit', 'implicit']);
+          assert.equal((await assignmentForPlan(job.assignment, stores.config, undefined, frozen)).modelRoute, undefined);
           return;
         }
         assert.ok(view.revision);

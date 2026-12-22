@@ -223,8 +223,10 @@ for (const scenario of examples) for (const peers of ['owner', 'Agent', 'both'])
 }
 
 // Re-run with BASE_SOURCE pointing at the previous writer to compare its
-// serialized records as well as guarding all six stored choices in isolation.
-for (const vendor of ['anthropic', 'openai'] as const) for (const method of ['subscription', 'disconnected', 'api_key'] as const) {
+// serialized records as well as guarding the four stored choices in isolation.
+// A Disconnect leaves no stored choice, so it belongs with the installations
+// that never chose and is covered there.
+for (const vendor of ['anthropic', 'openai'] as const) for (const method of ['subscription', 'api_key'] as const) {
   test(`a stored ${vendor} ${method} keeps the routed turn and continuation`, async () => {
     async function records(root?: string) {
       const writer = await build(root);
@@ -248,10 +250,10 @@ for (const vendor of ['anthropic', 'openai'] as const) for (const method of ['su
             const key = method === 'api_key' ? await withCloudflareUserAgent(async () => keyCandidate(store, scope)) : undefined;
             if (method === 'api_key') assert.ok(key);
             db.transaction(() => saveConnection(store, { ...scope, version: 2, revision: '11111111-1111-4111-8111-111111111111',
-              method: method === 'disconnected' ? null : method, key }));
+              method, key }));
           }
           const view = await owner.configStore.getModelConnection(vendor);
-          assert.equal(view.method, method === 'disconnected' ? null : method);
+          assert.equal(view.method, method);
           assert.ok(view.revision);
           const plans = [];
           for (const surface of ['channel', 'dm', 'web', 'schedule', 'practice', 'preview'] as const) {

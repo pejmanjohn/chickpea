@@ -335,12 +335,13 @@ for (const funding of ['customer', 'platform'] as const) {
       trace.length = 0;
       const plan = await freeze('openai');
       if (mode === 'connected Claude') assert.equal(plan.toolSelections?.anthropic, null);
-      if (mode === 'Anthropic disconnected') assert.equal(plan.toolSelections?.anthropic, 'implicit');
+      if (mode === 'Anthropic disconnected') assert.equal(turnSelections(plan)?.anthropic, 'implicit');
       if (mode === 'Anthropic key' || mode === 'reply provider key') {
         const selection = plan.toolSelections?.[mode === 'Anthropic key' ? 'anthropic' : 'openai'];
         assert.ok(selection && selection !== 'implicit' && selection.selectionRevision);
       }
-      const stored = ['connected Claude', 'Anthropic key', 'Anthropic disconnected', 'reply provider key'].includes(mode);
+      // A disconnect leaves no stored choice, so that mode freezes the released plan shape.
+      const stored = ['connected Claude', 'Anthropic key', 'reply provider key'].includes(mode);
       assert.equal(plan.modelRoute?.payer, stored ? funding === 'customer' ? 'workspace-key' : 'platform-credit' : undefined);
       const hooks = registerHooks({
         resolve(specifier, context, next) {
@@ -531,7 +532,7 @@ for (const vendor of ['openai', 'anthropic'] as const) {
       await stores.settings.setSetting(name, JSON.stringify({ ...active, subscription: undefined, method: null }));
       const restored = await freeze(reply, vendor);
       assert.equal((await stores.config.getModelConnection(vendor, env)).revision, null);
-      assert.equal(restored.toolSelections?.[vendor], 'implicit');
+      assert.equal(turnSelections(restored)?.[vendor], 'implicit');
       await stores.settings.deleteSetting(name);
       await stores.settings.setSetting('provider.' + vendor + '.authMethod', 'subscription');
       await refuse('unavailable', 'legacy');
