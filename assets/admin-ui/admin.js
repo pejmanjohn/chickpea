@@ -15817,7 +15817,7 @@
         body += '<p class="field-error">Reconnect the ' + name + ' account before using the subscription for chat.</p>';
       } else {
         body += '<div class="provider-card-copy"><strong>' + title + '</strong><p>' +
-          (connected ? 'This installation shares one connected ' + name + ' account for ' : 'Connect a ' + name + ' account to use its subscription for ') + models + '.</p>' +
+          (connected ? 'This workspace shares one connected ' + name + ' account for ' : 'Connect a ' + name + ' account to use its subscription for ') + models + '.</p>' +
           '<p class="provider-card-muted">Usage shares the connected ' + name + ' account’s subscription limits.</p></div>';
       }
       var start = connected || rejected
