@@ -117,7 +117,7 @@ function fakeSlack(members: () => readonly string[], channel: { shared?: boolean
   return { client, calls, posts };
 }
 
-async function harness(t: TestContext, suffix: string) {
+async function harness(t: TestContext, suffix: string, env?: import('../src/config/state-backend.ts').PlatformEnv) {
   const installation = hostedInstallation(`inst_preview_${suffix}`);
   const instances = new FakeTestRunInstances();
   const clock = new TestClock(EVENING);
@@ -125,6 +125,7 @@ async function harness(t: TestContext, suffix: string) {
   const memory = new SqliteMemoryStateStore(':memory:', () => NOW);
   let routines: RoutineStore | undefined;
   const f = await authorityFixture(suffix, {
+    ...(env ? { env } : {}),
     settings,
     memory,
     modelReadiness: async () => async () => undefined,
@@ -183,6 +184,7 @@ async function harness(t: TestContext, suffix: string) {
   let runs = 0;
   return {
     f,
+    seams,
     slack,
     members,
     channel,
@@ -713,3 +715,35 @@ for (const [engine, model] of [['claude-code', 'anthropic/claude-sonnet-4-6'], [
     assert.equal(h.instances.dispatched.length, 1);
   });
 }
+
+test('an enrolled hosted preview cannot dispatch even with a prefilled Claude route', async t => {
+  const { hostedClaude, transportEnv } = await import('./fixtures/hosted-claude.ts');
+  const { unusedEngineBinding, frozenSubscription } = await import('./fixtures/engine-binding.ts');
+  const { configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests } =
+    await import('../src/config/installation-admission.ts');
+  const { configurePlatformFunding, resetPlatformFundingForTests } = await import('../src/config/platform-funding.ts');
+  const { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } = await import('./helpers/platform-funding.ts');
+  const { warmHostedClaude } = await import('../src/config/hosted-engine.ts');
+  const env = { ...transportEnv('fixture_preview'), ENGINE: unusedEngineBinding };
+  const h = await harness(t, 'prefilled', env);
+  const routine = await h.schedule();
+  const f = await hostedClaude(t, env, h.f.workspaceId);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+    admit: async () => assert.fail(), charge: async () => assert.fail() });
+  t.after(() => { resetInstallationAdmissionForTests(); resetPlatformFundingForTests(); });
+  assert.ok(await warmHostedClaude(f.env));
+  const resolve = h.seams.access!.authority!;
+  let prepared = false;
+  h.seams.access!.authority = async (row, current) => {
+    const access = await resolve(row, current);
+    access.assignment.model = 'anthropic/claude-sonnet-4-6';
+    access.assignment.modelRoute = { ...frozenSubscription(h.f.workspaceId, 'claude-code'), connection: f.binding };
+    prepared = true;
+    return access;
+  };
+  await assert.rejects(h.preview(routine.id), (e: any) => e.error?.code === 'model_unavailable' &&
+    e.error.message === "Research can't run right now. This deployment cannot resolve its model.");
+  assert.ok(prepared);
+  assert.equal(h.instances.dispatched.length, 0);
+});

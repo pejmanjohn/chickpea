@@ -44,7 +44,7 @@ export function createManagementModelSources(input: {
       // always requires its own strict decision, independent of this fallback.
       const funding = claude && env ? await subscriptionFunding(env) ?? 'customer' : undefined;
       const [providers, image] = await Promise.all([
-        chatModelPickerProviders({ settings, env, runtimeProviders, funding }),
+        chatModelPickerProviders({ settings, env, runtimeProviders, ...(funding && { funding }) }),
         availableRoleModels('image', settings, env, funding),
       ]);
       // Admin's picker leaves out the REST Workers AI provider and refuses a
@@ -53,7 +53,7 @@ export function createManagementModelSources(input: {
         .filter(({ id, configured }) => (configured || claude && id === 'anthropic') && id !== 'cloudflare-workers-ai')
         .flatMap(({ suggestions }) => suggestions));
       const [unavailable, openAiAuthMethod] = await Promise.all([
-        resolveModelReadiness({ settings, env, runtimeProviders, funding }),
+        resolveModelReadiness({ settings, env, runtimeProviders, ...(funding && { funding }) }),
         resolveOpenAiAuthMethod(settings),
       ]);
       const ready = await Promise.all(candidates.map(async (id) => !(await unavailable(id))));

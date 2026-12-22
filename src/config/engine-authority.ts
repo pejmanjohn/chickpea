@@ -1,6 +1,6 @@
 import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import { conversationThreadTs, slackTurnSurface } from '../slack/thread-key.ts';
-import { hostedSlackTurn, hostedClaudeRoute } from './hosted-engine.ts';
+import { hostedSlackTurn, hostedClaudeRoute, warmHostedClaude } from './hosted-engine.ts';
 import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { executionReply, resolveOccurrence } from '../routines/engine-execution.ts';
@@ -16,7 +16,7 @@ import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.t
 import { sha256HexNode } from '../security/digest.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { matchesConnection, routingEnv, workspaceVendor } from './model-routing.ts';
-import { readConnectionInTransaction } from './workspace-connection-record.ts';
+import { readConnectionInTransaction, readWorkspaceConnection } from './workspace-connection-record.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { activeConnectionMembership, connectionActorMatches } from '../connections/runtime.ts';
@@ -222,21 +222,46 @@ export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuth
   const view = stores.turnJobs.runnerView(turnJobId);
   const facts = resolveSlack(stores, request, false, view);
   if (typeof facts === 'string') return facts;
-  const { plan, incarnation } = facts;
+  const { plan } = facts;
+  const { job } = view;
+  if (!job?.dispatchStartedAt || engineBounds(job.dispatchStartedAt).expiresAt <= Date.now() ||
+      job.dispatchEnvelope?.instanceId !== instanceId || job.agentInstanceId !== instanceId ||
+      job.dispatchEnvelope.idempotencyKey !== turnJobId || job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId ||
+      plan.harnessRevision !== hosted.harnessRevision || submissionId !== slackSubmissionKey(instanceId, turnJobId)) return 'not_staged';
+  const checked = hostedAssignment(stores, request, env, plan, view);
+  return checked === 'allowed' ? { plan, dispatchStartedAt: job.dispatchStartedAt } : checked;
+}
+
+/** Bind the check to this owner's stores. The synchronous half runs inside
+ * the same transaction as the first write, including during a retry. */
+export async function prepareHostedFreeze(stores: TagStateStores, env: PlatformEnv) {
+  const store = { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
+  const selected = readWorkspaceConnection(store, 'anthropic');
+  if (selected.method !== 'subscription' || !selected.usable || !await warmHostedClaude(env)) throw new EngineReplyRefused();
+  return (turnJobId: string, plan: RuntimePlanV2) => {
+    const view = readConnectionInTransaction(store, 'anthropic', selected);
+    if (!view.usable || !view.envelope || view.expiresAt || !plan.modelRoute || !matchesConnection(plan.modelRoute, view)) return false;
+    const request = engineAuthorityRequest({ turnJobId, instanceId: '', submissionId: '' }, plan, plan.actorMembershipId);
+    return hostedAssignment(stores, request, env, plan, stores.turnJobs.runnerView(turnJobId)) === 'allowed';
+  };
+}
+
+function hostedAssignment(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv,
+  plan: RuntimePlanV2, view: ReturnType<TagStateStores['turnJobs']['runnerView']>): EngineAuthorityDecision {
+  const scope = requireInstallationScope(env);
   const { job, executor, status } = view;
   const bound = InstallationBindingLogic.read(stores.config.db);
   const org = stores.identity.getOrganization();
-  if (!bound || bound.installationId !== scope.installationId || !org || bound.organizationId !== org.id ||
+  if (!scope || !bound || bound.installationId !== scope.installationId || !org || bound.organizationId !== org.id ||
       org.slackTeamId !== request.workspaceId || plan.installation?.installationId !== scope.installationId) return 'not_owner';
   if (!job || status !== 'pending' || executor !== 'runner' || job.stop?.role === 'held' || job.earlyEngine || job.recoveryReason ||
-      job.flueSettlement || !job.dispatchStartedAt || engineBounds(job.dispatchStartedAt).expiresAt <= Date.now() ||
-      job.dispatchEnvelope?.instanceId !== instanceId || job.agentInstanceId !== instanceId ||
-      job.dispatchEnvelope.idempotencyKey !== turnJobId || job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId ||
-      !hostedSlackTurn(job.turn) || turnJobId.startsWith('oauthresume:') || plan.harnessRevision !== hosted.harnessRevision ||
+      job.flueSettlement || !hostedSlackTurn(job.turn) || request.turnJobId.startsWith('oauthresume:') ||
+      job.assignment.agentId !== plan.agentId || job.turn.actorMembershipId !== plan.actorMembershipId ||
       job.turn.workspaceId !== request.workspaceId || plan.conversation.channelId !== job.turn.channelId ||
       plan.conversation.threadTs !== conversationThreadTs(job.turn, job.assignment.runtimeContract) ||
-      plan.conversation.surface !== (slackTurnSurface(job.turn) === 'direct' ? 'direct_message' : 'channel_thread') ||
-      submissionId !== slackSubmissionKey(instanceId, turnJobId)) return 'not_staged';
+      plan.conversation.surface !== (slackTurnSurface(job.turn) === 'direct' ? 'direct_message' : 'channel_thread')) return 'not_staged';
+  if (job.stop?.role === 'stopped') return 'stopped';
+  const incarnation = job.assignment.agent.credentialIncarnation;
   const { assignment } = job;
   if (assignment.modelUnavailable || assignment.modelCredential || assignment.model !== plan.model ||
       assignment.agent.id !== plan.agentId || assignment.workspaceId !== request.workspaceId) return 'route_changed';
@@ -249,7 +274,7 @@ export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuth
   activateStoredModelCatalog(stores.settings.getSettings(catalogSettings), env);
   if (!hostedClaudeRoute(env, plan) || plan.modelRoute?.incarnation !== incarnation ||
       !isDeepStrictEqual(plan.modelRoute, job.assignment.modelRoute)) return 'route_changed';
-  return { plan, dispatchStartedAt: job.dispatchStartedAt };
+  return 'allowed';
 }
 
 function slackSubmissionKey(instanceId: string, turnJobId: string) {

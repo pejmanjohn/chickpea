@@ -1,3 +1,4 @@
+import { engineEnv } from '../config/installation-admission.ts';
 import { ENGINE_TURN_MAX_MS } from '../sandbox/native/engine-clock.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
@@ -1169,6 +1170,7 @@ export class TurnJobStoreLogic {
     } catch {
       return none;
     }
+    if (headAssignment.modelRoute?.payer === 'workspace-subscription' && engineEnv(this.db)) return none;
     // A follow-up can come from another member. The head still belongs to its admitted requester.
     if (head.runtime_source === 'native_engine' && (head.frozen_actor ?? undefined) !== headTurn.actorMembershipId) return none;
     let confirmed = 0;
@@ -1289,6 +1291,7 @@ export class TurnJobStoreLogic {
         break;
       }
       if (runnerKeyOf({ turn, assignment }) !== runnerKey) continue;
+      if (assignment.modelRoute?.payer === 'workspace-subscription' && engineEnv(this.db)) break;
       if (isEditTurn(turn)) {
         if (group.has(turn.messageTs)) continue;
         break;
@@ -2149,10 +2152,16 @@ export class TurnJobStoreLogic {
   }
 
   /** First successful write owns the plan and target for every later retry. */
-  freezeRuntimePlan(id: string, candidate: RuntimePlanV2): FrozenRuntimePlanDecision {
+  freezeRuntimePlan(id: string, candidate: RuntimePlanV2,
+    verify?: (id: string, plan: RuntimePlanV2) => boolean): FrozenRuntimePlanDecision {
     const plan = parseRuntimePlanV2(candidate);
     return this.db.transaction(() => {
       const current = this.getFrozenRuntimePlan(id);
+      const winner = current?.runtimePlan ?? plan;
+      if (engineEnv(this.db) && (winner.runtimeModelRoute?.source === 'native_engine' ||
+          winner.modelRoute?.payer === 'workspace-subscription') && !verify?.(id, winner)) {
+        throw new Error('Slack turn access ended.');
+      }
       if (current) return current;
       const instanceId = deriveRuntimePlanInstanceId(plan);
       this.objects?.recordAgentInstance('slack_agent', instanceId);

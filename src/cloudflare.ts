@@ -3058,6 +3058,14 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     if (op.kind === 'webConversationLevel') {
       return { ok: true, value: BUILD_WEB_CONVERSATION_LEVEL as ThreadRunnerTurnResult<K> };
     }
+    if (op.kind === 'freezeRuntimePlan' && op.candidate.modelRoute?.payer === 'workspace-subscription' &&
+        requireInstallationScope(this.env as PlatformEnv)) {
+      const owner = this.call(stores => stores);
+      if (!owner.ok) return owner;
+      const { prepareHostedFreeze } = await import('./config/engine-authority.ts');
+      const verify = await prepareHostedFreeze(owner.value, this.env as PlatformEnv);
+      return this.call(stores => stores.turnJobs.freezeRuntimePlan(op.id, op.candidate, verify) as ThreadRunnerTurnResult<K>);
+    }
     const result = this.call((stores) =>
       applyThreadRunnerTurnOp(stores, op as ThreadRunnerTurnOp, this.env as PlatformEnv, task => this.engineBackground(task)) as ThreadRunnerTurnResult<K>);
     // A turn's end renews the hold from it, as the runner's and the Agent
