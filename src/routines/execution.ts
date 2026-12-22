@@ -1,7 +1,5 @@
 import {
   AgentRunError,
-  FlueError,
-  SubmissionConflictError,
   init,
   type AgentInstanceHandle,
   type AgentReply,
@@ -414,22 +412,9 @@ async function executeObservedOccurrence(
       let admitted: DispatchReceipt;
       try {
         const { message, initialData, idempotencyKey } = prepared.envelope;
-        try {
-          admitted = await handle.dispatch({ message, initialData, idempotencyKey });
-        } catch (error) {
-          // Schedules have no stage. Flue validates creation data before
-          // admission. A lost receipt can also leave the old data under this
-          // key, which Flue will only adopt on a deep-equal replay.
-          const refused = error instanceof FlueError && error.type === 'invalid_request' &&
-            error.details.startsWith('The agent requires creation data matching its initialData schema: Routine execution creation data is invalid.');
-          if (!refused && !(error instanceof SubmissionConflictError)) throw error;
-          const { implicitPlanForLegacyReader } = await import('../agents/runtime-plan.ts');
-          const previous = await implicitPlanForLegacyReader(runtimePlan, input.env);
-          if (!previous) throw error;
-          admitted = await handle.dispatch({
-            message, idempotencyKey, initialData: { ...executionInitialData(prepared.envelope), runtimePlan: previous },
-          });
-        }
+        // Model access reads the stored envelope. A different creation plan
+        // cannot make a released Agent understand it. Let the next heartbeat retry.
+        admitted = await handle.dispatch({ message, initialData, idempotencyKey });
       } catch (error) {
         if (now() < prepared.run.deadlineAt) return 'resumable';
         throw error;

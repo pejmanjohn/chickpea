@@ -22,7 +22,7 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import { dmTurn } from './helpers/admission-fixture.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
 import { releasedPlan, releasedSettlement } from './helpers/mixed-build.ts';
-import { runScheduledOccurrence, tryScheduledOccurrence, saveScheduledRoutine, SCHEDULED_DUE_AT } from './helpers/scheduled-occurrence.ts';
+import { runScheduledOccurrence, tryScheduledOccurrence, saveScheduledRoutine, SCHEDULED_DUE_AT, SCHEDULED_OCCURRENCE } from './helpers/scheduled-occurrence.ts';
 
 // Keep the Node owner and routine settings isolated even outside the test runner.
 process.env.TAG_DB_PATH = process.env.SLACK_STATE_DB_PATH = process.env.CHICKPEA_AUTH_DB_PATH = ':memory:';
@@ -137,26 +137,47 @@ for (const [peers, oldOwner, oldAgent] of [
     });
   }
 
-  test(`scheduled occurrence with ${peers} reaches one accepted dispatch`, async t => {
+}
+
+for (const refusal of ['schema', 'conflict']) {
+  test(`a routine waits after a creation ${refusal} and the next heartbeat delivers the same occurrence once`, async t => {
     const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
     t.after(() => store.close());
-    await saveScheduledRoutine(store, { taskText: 'Summarize changes.', provenance: null });
+    const routine = await saveScheduledRoutine(store, { once: true, taskText: 'Summarize changes.', provenance: null });
+    const posts: string[] = [];
     let attempts = 0;
-    const result = await runScheduledOccurrence(store, {
-      modelRoute: routeFor('anthropic', 'workspace-key')!,
-      admit(data) {
+    let old = true;
+    const input = {
+      modelRoute: routeFor('anthropic', 'workspace-key')!, posts,
+      admit(data: unknown) {
         attempts++;
-        try {
-          if (oldAgent) releasedPlan((data as { runtimePlan: unknown }).runtimePlan);
-          parseRoutineExecutionInitialData(data);
-        } catch {
-          // Flue's parseCreationData rejection is before durable admission.
-          refuseSchedule();
+        if (old) {
+          if (refusal === 'conflict') throw new SubmissionConflictError({ submissionId: 'submission' });
+          try { releasedPlan(parseRoutineExecutionInitialData(data).runtimePlan); }
+          catch { refuseSchedule(); }
         }
       },
-    });
-    assert.equal(result.runtimePlan.modelRoute?.payer, oldAgent ? undefined : 'workspace-key');
-    assert.equal(attempts, oldAgent ? 2 : 1);
+      readPlan(data: unknown) {
+        const plan = parseRoutineExecutionInitialData(data).runtimePlan;
+        if (old) releasedPlan(plan);
+        assert.equal(plan.modelRoute?.payer, 'workspace-key');
+        return 'Results.';
+      },
+    };
+    assert.equal(await tryScheduledOccurrence(store, input), 'resumable');
+    const waiting = (await store.getRun(SCHEDULED_OCCURRENCE))!;
+    assert.equal(waiting.status, 'running');
+    assert.equal(waiting.flueAgentSettlement, null);
+    assert.equal((await store.getRoutine(routine.id))?.state, 'active');
+    assert.equal(attempts, 1);
+    assert.deepEqual(posts, []);
+    old = false;
+    const result = await runScheduledOccurrence(store, input);
+    assert.deepEqual(result.runtimePlan, parseRoutineExecutionInitialData(waiting.flueAgentEnvelope!.initialData).runtimePlan);
+    const done = (await store.getRun(waiting.id))!;
+    assert.deepEqual([done.status, done.deliveryStatus, done.deliveryAttempts, attempts, posts.length],
+      ['succeeded', 'delivered', 1, 2, 1]);
+    assert.match(posts[0]!, /Results/);
   });
 }
 
