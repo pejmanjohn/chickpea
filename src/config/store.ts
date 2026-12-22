@@ -104,7 +104,7 @@ import { NOTION_ID_PATTERN } from '../connections/notion-pages.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb } from '../state/node-state-db.ts';
 import { schemaInstallRequired, type SqlParam, type StateDb } from '../state/state-db.ts';
-import { addColumnIfMissing, tableExists } from '../state/schema-links.ts';
+import { addColumnIfMissing, tableColumns, tableExists } from '../state/schema-links.ts';
 import { agentModelEffortAfterPatch, isModelEffort, type ModelEffort } from './model-effort.ts';
 import { canonicalMcpServerUrl, sameMcpServerUrl } from './mcp-url.ts';
 import { MemoryStoreLogic } from '../memory/store.ts';
@@ -752,7 +752,7 @@ export class ConfigStoreLogic {
       // Existing installs already carry the extension marker. Their column
       // upgrades must run after the marker-guarded table creation path too.
       addColumnIfMissing(this.db, 'config_slack_public_context', 'content_version_ts', 'TEXT');
-      addColumnIfMissing(this.db, 'config_slack_public_context', 'deleted', 'INTEGER');
+      this.installSlackPublicContextDeletions();
       // Thread-record authorship: additive and nullable, so older code that
       // never reads them keeps working (an app row reads as a human row there).
       for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json']) {
@@ -1869,6 +1869,37 @@ export class ConfigStoreLogic {
     });
   }
 
+  // Older readers select every context row. Keep only the key and original
+  // activity time of deleted messages, outside the record those readers see.
+  private installSlackPublicContextDeletions(): void {
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS config_slack_public_context_deletions (
+        workspace_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        root_ts TEXT NOT NULL,
+        message_ts TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts)
+      )`,
+    );
+    this.db.transaction(() => {
+      if (tableColumns(this.db, 'config_slack_public_context').has('deleted')) {
+        this.db.run(
+          `INSERT OR IGNORE INTO config_slack_public_context_deletions
+           SELECT workspace_id, channel_id, root_ts, message_ts, updated_at
+           FROM config_slack_public_context WHERE deleted = 1`,
+        );
+      }
+      // A build unaware of fences could have accepted a replay in the meantime.
+      this.db.run(
+        `DELETE FROM config_slack_public_context
+         WHERE (workspace_id, channel_id, root_ts, message_ts) IN (
+           SELECT workspace_id, channel_id, root_ts, message_ts FROM config_slack_public_context_deletions
+         )`,
+      );
+    });
+  }
+
   listSlackPublicContext(
     workspaceId: string,
     channelId: string,
@@ -1878,7 +1909,7 @@ export class ConfigStoreLogic {
     this.pruneExpiredSlackPublicContext(now);
     const rows = this.db.all(
       `SELECT * FROM config_slack_public_context
-       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND deleted IS NULL
+       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?
        ORDER BY CAST(message_ts AS REAL), message_ts`,
       workspaceId,
       channelId,
@@ -1903,7 +1934,7 @@ export class ConfigStoreLogic {
          AND CAST(message_ts AS REAL) <= ?
          AND root_ts IN (
            SELECT root_ts FROM config_slack_public_context
-           WHERE workspace_id = ? AND channel_id = ? AND deleted IS NULL
+           WHERE workspace_id = ? AND channel_id = ?
            GROUP BY root_ts HAVING MAX(updated_at) >= ?
          )
        ORDER BY CAST(message_ts AS REAL) DESC, message_ts DESC LIMIT ?`,
@@ -1931,7 +1962,7 @@ export class ConfigStoreLogic {
          AND CAST(message_ts AS REAL) >= ?
          AND root_ts IN (
            SELECT root_ts FROM config_slack_public_context
-           WHERE workspace_id = ? AND channel_id = ? AND deleted IS NULL
+           WHERE workspace_id = ? AND channel_id = ?
            GROUP BY root_ts HAVING MAX(updated_at) >= ?
          )
        GROUP BY agent_id
@@ -1956,11 +1987,15 @@ export class ConfigStoreLogic {
     // relabel the message. The Agent's own edits come through the delivery path.
     // A delivery takes the row even from a copy that already carries Slack's
     // edit: Slack's events for a post can all land before its delivery's write.
-    this.db.run(
+    const write = this.db.run(
       `INSERT INTO config_slack_public_context (
         workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
         author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM config_slack_public_context_deletions
+        WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?
+      )
       ON CONFLICT(workspace_id, channel_id, root_ts, message_ts) DO UPDATE SET
         role = excluded.role,
         text = excluded.text,
@@ -1974,14 +2009,26 @@ export class ConfigStoreLogic {
         file_refs_json = COALESCE(excluded.file_refs_json, config_slack_public_context.file_refs_json),
         gap_before_ts = COALESCE(config_slack_public_context.gap_before_ts, excluded.gap_before_ts),
         updated_at = excluded.updated_at
-      WHERE config_slack_public_context.deleted IS NULL AND
-        (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
+      WHERE (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
         (excluded.role = 'agent' OR config_slack_public_context.content_version_ts IS NULL OR
          (excluded.content_version_ts IS NOT NULL AND
           CAST(excluded.content_version_ts AS REAL) >= CAST(config_slack_public_context.content_version_ts AS REAL)))`,
       ...slackPublicContextValues(input, row),
       now,
+      input.workspaceId, input.channelId, input.rootTs, input.messageTs,
     );
+    if (!write.changes) {
+      const { workspaceId, channelId, rootTs, messageTs } = input;
+      const deleted = this.db.get(
+        `SELECT updated_at FROM config_slack_public_context_deletions
+         WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?`,
+        workspaceId, channelId, rootTs, messageTs,
+      );
+      if (deleted) {
+        this.pruneExpiredSlackPublicContext(now);
+        return { workspaceId, channelId, rootTs, messageTs, role: 'human', text: '', updatedAt: Number(deleted.updated_at) };
+      }
+    }
     // Retention is root-scoped: one recent message keeps the bounded public
     // handoff ledger for that root intact, while a root with no activity for
     // 30 days is removed as a unit. The write above makes the current root
@@ -2024,10 +2071,15 @@ export class ConfigStoreLogic {
           `INSERT INTO config_slack_public_context (
             workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
             author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM config_slack_public_context_deletions
+            WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?
+          )
           ON CONFLICT(workspace_id, channel_id, root_ts, message_ts) DO NOTHING`,
           ...slackPublicContextValues(input, row),
           now,
+          input.workspaceId, input.channelId, input.rootTs, input.messageTs,
         ).changes;
         roots.add(JSON.stringify([input.workspaceId, input.channelId, input.rootTs]));
       }
@@ -2046,19 +2098,22 @@ export class ConfigStoreLogic {
   }
 
   /** Keep the newest rows of one thread within the bound; the root row always stays. */
-  private trimSlackPublicContextRoot(workspaceId: string, channelId: string, rootTs: string): void {
+  private trimSlackPublicContextRoot(
+    workspaceId: string, channelId: string, rootTs: string,
+    table: 'config_slack_public_context' | 'config_slack_public_context_deletions' = 'config_slack_public_context',
+  ): void {
     const rootStored = Boolean(this.db.get(
-      `SELECT 1 AS present FROM config_slack_public_context
+      `SELECT 1 AS present FROM ${table}
        WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = root_ts`,
       workspaceId,
       channelId,
       rootTs,
     ));
     this.db.run(
-      `DELETE FROM config_slack_public_context
+      `DELETE FROM ${table}
        WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts <> root_ts
          AND message_ts NOT IN (
-           SELECT message_ts FROM config_slack_public_context
+           SELECT message_ts FROM ${table}
            WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts <> root_ts
            ORDER BY CAST(message_ts AS REAL) DESC, message_ts DESC
            LIMIT ?
@@ -2081,6 +2136,21 @@ export class ConfigStoreLogic {
   private pruneExpiredSlackPublicContext(now: number): void {
     if (now - this.slackPublicContextPrunedAt < SLACK_PUBLIC_CONTEXT_PRUNE_INTERVAL_MS) return;
     this.slackPublicContextPrunedAt = now;
+    // A recent visible row keeps every fence on that thread. If the
+    // last message was removed, its timestamp still bounds the replay window.
+    this.db.run(
+      `DELETE FROM config_slack_public_context_deletions
+       WHERE (workspace_id, channel_id, root_ts) IN (
+         SELECT workspace_id, channel_id, root_ts FROM config_slack_public_context_deletions
+         GROUP BY workspace_id, channel_id, root_ts HAVING MAX(updated_at) < ?
+       ) AND NOT EXISTS (
+         SELECT 1 FROM config_slack_public_context AS live
+         WHERE live.workspace_id = config_slack_public_context_deletions.workspace_id
+           AND live.channel_id = config_slack_public_context_deletions.channel_id
+           AND live.root_ts = config_slack_public_context_deletions.root_ts AND live.updated_at >= ?
+       )`,
+      now - SLACK_PUBLIC_CONTEXT_RETENTION_MS, now - SLACK_PUBLIC_CONTEXT_RETENTION_MS,
+    );
     this.db.run(
       `DELETE FROM config_slack_public_context
        WHERE (workspace_id, channel_id, root_ts) IN (
@@ -2099,19 +2169,24 @@ export class ConfigStoreLogic {
     rootTs: string,
     messageTs: string,
   ): boolean {
-    // Slack can redeliver the original after the delete. Keep its key under the
-    // same thread bound and expiry so neither an upsert nor a seed revives it.
-    return this.db.run(
-      `UPDATE config_slack_public_context
-       SET deleted = 1, role = 'human', text = '', agent_id = NULL, content_version_ts = NULL,
-           author_kind = NULL, author_id = NULL, author_name = NULL, files_json = NULL,
-           images_json = NULL, file_refs_json = NULL, gap_before_ts = NULL
-       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ? AND deleted IS NULL`,
-      workspaceId,
-      channelId,
-      rootTs,
-      messageTs,
-    ).changes === 1;
+    return this.db.transaction(() => {
+      const key = [workspaceId, channelId, rootTs, messageTs];
+      const saved = this.db.run(
+        `INSERT OR REPLACE INTO config_slack_public_context_deletions
+         SELECT workspace_id, channel_id, root_ts, message_ts, updated_at FROM config_slack_public_context
+         WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?`,
+        ...key,
+      );
+      if (!saved.changes) return false;
+      this.db.run(
+        `DELETE FROM config_slack_public_context
+         WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?`,
+        ...key,
+      );
+      // Fences have the same bound without evicting messages a released reader keeps.
+      this.trimSlackPublicContextRoot(workspaceId, channelId, rootTs, 'config_slack_public_context_deletions');
+      return true;
+    });
   }
 
   deleteSlackPublicContextRoot(
@@ -2119,6 +2194,11 @@ export class ConfigStoreLogic {
     channelId: string,
     rootTs: string,
   ): number {
+    this.db.run(
+      `DELETE FROM config_slack_public_context_deletions
+       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?`,
+      workspaceId, channelId, rootTs,
+    );
     return this.db.run(
       `DELETE FROM config_slack_public_context
        WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?`,
@@ -3918,7 +3998,6 @@ export class ConfigStoreLogic {
         file_refs_json TEXT,
         gap_before_ts TEXT,
         updated_at INTEGER NOT NULL,
-        deleted INTEGER,
         PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts)
       )`,
     );

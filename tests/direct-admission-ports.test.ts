@@ -125,7 +125,7 @@ function outcome(worker: DirectWorker) {
     claims: rows('SELECT key FROM slack_claims ORDER BY key').map((row) => row.key),
     threads: rows('SELECT key FROM slack_threads ORDER BY key').map((row) => row.key),
     activeWork: rows('SELECT key, generation FROM slack_active_work ORDER BY key, generation'),
-    record: rows(`SELECT channel_id, root_ts, message_ts, role, text, agent_id, author_kind, author_id, deleted
+    record: rows(`SELECT channel_id, root_ts, message_ts, role, text, agent_id, author_kind, author_id
       FROM config_slack_public_context ORDER BY channel_id, root_ts, message_ts`),
     slack: worker.log.filter((entry) => entry.startsWith('slack:')).sort(),
     failures: worker.failures,
@@ -158,10 +158,10 @@ test('the scenarios admit turns and leave their record', async (t) => {
 test('with no bot token, the record follows a reply and a delete in the store as over its RPCs', async (t) => {
   const deliveries = [withChickpeaThread, THREAD_REPLY, DELETED_REPLY, THREAD_REPLY, EDITED_DM];
   const overRpc = await admitted(t, 'rpc', deliveries, { credentials: 'app' }) as {
-    turns: unknown[]; record: Array<{ text: unknown; deleted: unknown }>;
+    turns: unknown[]; record: Array<{ text: unknown }>;
   };
   assert.deepEqual(overRpc.turns, [], 'nothing is admitted without a bot');
-  assert.deepEqual(overRpc.record.map(({ text, deleted }) => [text, deleted]), [['hello again', null], ['', 1]]);
+  assert.deepEqual(overRpc.record.map(({ text }) => text), ['hello again']);
   assert.deepEqual(await admitted(t, 'local', deliveries, { credentials: 'app' }), overRpc, 'on local ports');
   assert.deepEqual(await admitted(t, 'store', deliveries, { credentials: 'app' }), overRpc, 'by the store');
 });

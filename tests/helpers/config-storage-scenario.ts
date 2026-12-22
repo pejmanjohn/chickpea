@@ -50,6 +50,7 @@ const ARCHIVIST = 'agent_scenario_archivist';
 const TEMPORARY = 'agent_scenario_temporary';
 const REPORTER = 'agent_scenario_reporter';
 
+export { WORKSPACE as SCENARIO_WORKSPACE };
 const ROOT_TS = '1792080000.000100';
 const TRANSFER_TS = '1792080030.000150';
 const APP_TS = '1792080060.000200';
@@ -1275,6 +1276,9 @@ function writeThreads(config: ConfigStoreLogic): void {
     handoff: { transferMessageTs: SECOND_TRANSFER_TS, previousAgentId: RESEARCHER },
   }, 1);
   for (const entry of PUBLIC_CONTEXT) config.putSlackPublicContext(entry);
+  const removed = { ...PUBLIC_CONTEXT[0]!, messageTs: '1792080000.000900', text: 'Withdrawn' };
+  config.putSlackPublicContext(removed);
+  must(config.deleteSlackPublicContextMessage(WORKSPACE, CHANNEL_RESEARCH, ROOT_TS, removed.messageTs), 'delete reply');
   must(config.seedSlackPublicContext([...SEEDED_CONTEXT]) === SEEDED_CONTEXT.length, 'seed public context');
 }
 

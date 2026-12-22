@@ -471,6 +471,11 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
   stores.config.putSlackPublicContext({
     ...conversation, rootTs: threadTs, messageTs: threadTs, role: 'human', text: 'Plan my week', authorId: 'U_PERSON',
   });
+  const removed = '1793440000.000800';
+  stores.config.putSlackPublicContext({
+    ...conversation, rootTs: threadTs, messageTs: removed, role: 'human', text: 'Withdrawn',
+  });
+  assert.ok(stores.config.deleteSlackPublicContextMessage(conversation.workspaceId, conversation.channelId, threadTs, removed));
   stores.config.putAgentThreadRoute({
     ...conversation, threadTs, agentId: AGENT_ID, agentGeneration: agent.configurationGeneration ?? agent.revision,
   });
@@ -537,6 +542,10 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
     ...snapshotKeys.map((key) => ({ table: 'agent_snapshots', where: 'thread_key = ?', params: [key] })),
     {
       table: 'config_slack_public_context', where: 'workspace_id = ? AND channel_id = ? AND root_ts = ?',
+      params: [conversation.workspaceId, conversation.channelId, threadTs],
+    },
+    {
+      table: 'config_slack_public_context_deletions', where: 'workspace_id = ? AND channel_id = ? AND root_ts = ?',
       params: [conversation.workspaceId, conversation.channelId, threadTs],
     },
     {

@@ -304,6 +304,7 @@ const runnerJobs: ConversationPurge = {
 export const STATE_STORE_CONVERSATION_PURGES: readonly ConversationPurge[] = [
   agentSnapshots,
   channelRows('config_slack_public_context'),
+  channelRows('config_slack_public_context_deletions'),
   channelRows('config_agent_thread_routes'),
   channelRows('ui_surfaces'),
   appSettings,

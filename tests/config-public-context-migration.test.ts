@@ -19,7 +19,7 @@ test('an existing extension marker still upgrades retained context before writes
     // Simulate the pre-change table while retaining the already-installed
     // extension marker and data: table creation now takes its early return.
     db.exec('ALTER TABLE config_slack_public_context DROP COLUMN content_version_ts');
-    db.exec('ALTER TABLE config_slack_public_context DROP COLUMN deleted');
+    db.exec('DROP TABLE config_slack_public_context_deletions');
     assert.equal(db.all('PRAGMA table_info(config_slack_public_context)').some((row) => row.name === 'content_version_ts'), false);
 
     const upgraded = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
@@ -68,15 +68,82 @@ test('deleting a recorded reply clears its contents and prevents replay and rese
     assert.equal(reopened.seedSlackPublicContext([input]), 0);
     reopened.putSlackPublicContext({ ...input, contentVersionTs: '108.1' });
     assert.deepEqual(reopened.listSlackPublicContext('T1', 'C1', '100.1'), []);
-    assert.deepEqual(db.all('SELECT * FROM config_slack_public_context').map((row) => ({ ...row })), [{
+    assert.deepEqual(db.all('SELECT * FROM config_slack_public_context'), []);
+    assert.deepEqual(db.all('SELECT * FROM config_slack_public_context_deletions').map((row) => ({ ...row })), [{
       workspace_id: 'T1', channel_id: 'C1', root_ts: '100.1', message_ts: '101.1',
-      role: 'human', text: '', agent_id: null, content_version_ts: null, author_kind: null,
-      author_id: null, author_name: null, files_json: null, images_json: null, file_refs_json: null,
-      gap_before_ts: null, updated_at: original.updatedAt, deleted: 1,
+      updated_at: original.updatedAt,
     }]);
     reopened.putSlackPublicContext({ ...input, channelId: 'C2' });
     assert.equal(reopened.listSlackPublicContext('T1', 'C2', '100.1')[0]?.text, input.text);
     reopened.deleteSlackPublicContextRoot('T1', 'C1', '100.1');
     assert.equal(reopened.seedSlackPublicContext([input]), 1);
   } finally { db.close(); }
+});
+
+const reply = { workspaceId: 'workspace', channelId: 'Cchannel', rootTs: '100.1', messageTs: '101.1',
+  role: 'human' as const, text: 'Withdrawn' };
+
+test('an earlier inline deletion moves once, leaving ordinary context intact', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const open = () => new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  const original = open();
+  const kept = original.putSlackPublicContext({ ...reply, messageTs: reply.rootTs });
+  const removed = original.putSlackPublicContext(reply);
+  db.exec('ALTER TABLE config_slack_public_context ADD COLUMN deleted INTEGER');
+  db.run("UPDATE config_slack_public_context SET text = '', deleted = 1 WHERE message_ts = ?", reply.messageTs);
+  for (let i = 0; i < 2; i++) {
+    const store = open();
+    store.putSlackPublicContext(reply);
+    assert.equal(store.seedSlackPublicContext([reply]), 0);
+    assert.deepEqual(store.listSlackPublicContext(reply.workspaceId, reply.channelId, reply.rootTs), [kept]);
+    assert.deepEqual(db.all('SELECT updated_at FROM config_slack_public_context_deletions').map(r => r.updated_at), [removed.updatedAt]);
+    assert.equal(db.all('SELECT * FROM config_slack_public_context').length, 1);
+    // A writer from before the fence can reinsert the original between installs.
+    if (!i) db.run(
+      `INSERT INTO config_slack_public_context (workspace_id, channel_id, root_ts, message_ts, role, text, updated_at)
+       VALUES (?, ?, ?, ?, 'human', ?, ?)`,
+      reply.workspaceId, reply.channelId, reply.rootTs, reply.messageTs, reply.text, removed.updatedAt,
+    );
+  }
+});
+
+test('a deletion expires with its thread, including when no visible messages remain', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  for (const rootTs of [reply.rootTs, '100.2']) {
+    store.putSlackPublicContext({ ...reply, rootTs });
+    assert.ok(store.deleteSlackPublicContextMessage(reply.workspaceId, reply.channelId, rootTs, reply.messageTs));
+  }
+  const day = 86_400_000;
+  t.mock.timers.tick(20 * day);
+  store.putSlackPublicContext({ ...reply, messageTs: '102.1' });
+  const sweep = () => {
+    store.listSlackPublicContext(reply.workspaceId, reply.channelId, reply.rootTs);
+    return db.all('SELECT root_ts FROM config_slack_public_context_deletions').map(row => row.root_ts);
+  };
+  t.mock.timers.tick(11 * day);
+  assert.deepEqual(sweep(), [reply.rootTs]);
+  assert.equal(store.seedSlackPublicContext([reply]), 0);
+  t.mock.timers.tick(20 * day);
+  assert.deepEqual(sweep(), []);
+  assert.deepEqual(db.all('SELECT * FROM config_slack_public_context'), []);
+});
+
+test('deletions keep the root and newest keys within the thread limit', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  for (let i = 100; i <= 300; i++) {
+    const messageTs = i + '.1';
+    store.putSlackPublicContext({ ...reply, messageTs });
+    assert.ok(store.deleteSlackPublicContextMessage(reply.workspaceId, reply.channelId, reply.rootTs, messageTs));
+  }
+  const keys = db.all('SELECT message_ts FROM config_slack_public_context_deletions').map(row => row.message_ts);
+  assert.equal(keys.length, 200);
+  assert.ok(keys.includes(reply.rootTs));
+  assert.ok(keys.includes('300.1'));
+  assert.ok(!keys.includes('101.1'));
 });
