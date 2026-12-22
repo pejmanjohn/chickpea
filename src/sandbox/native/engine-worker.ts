@@ -1,3 +1,4 @@
+import { linkReference, linkStage, traceCompanionLink } from './engine-link-log.ts';
 import { collectPicture, deniedPicture, sendPicture } from './engine-policies.ts';
 import type { PictureCall, PictureReply, PictureRpc } from './picture-contract.ts';
 import { verifySource } from '../../config/engine-transport-keys.ts';
@@ -45,6 +46,7 @@ interface EngineContext extends DurableObjectState {
 
 export class NativeEngine extends DurableObject<CompanionEnv> implements EngineRpc, PictureRpc {
   readonly #installationId: string | undefined;
+  readonly #turnRef: string | undefined;
   readonly #router?: SpareRouter;
   readonly #state?: EngineState;
   readonly #unnamedStorage?: EngineStorage;
@@ -53,6 +55,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   constructor(ctx: EngineContext, env: CompanionEnv) {
     super(ctx, env);
     const containerId = ctx.id.toString();
+    this.#turnRef = linkReference(containerId);
     const installationId = this.#installationId = env.CHICKPEA_TENANCY === 'installation'
       ? companionInstallation(ctx, env.ENGINE) : undefined;
     const routes = env.CHICKPEA_TENANCY === 'standalone' || installationId ? companionRoutes(env.CHICKPEA_NATIVE_ENGINES) : [];
@@ -113,9 +116,13 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   }
 
   engineLink(input: EngineLinkCall, maxThinkingTokens?: number) {
+    return traceCompanionLink(this.#turnRef, input, () => this.#link(input, maxThinkingTokens, arguments.length));
+  }
+
+  #link(input: EngineLinkCall, maxThinkingTokens: number | undefined, arity: number) {
     const call = joinThinkingBudget(input, maxThinkingTokens);
-    if (!this.#state || arguments.length > 2 || !call || !this.#verified(call)) {
-      if (call?.op === 'render') pageRefused(arguments.length > 2 || !this.#installationId ? 'invalid' : 'route');
+    if (!this.#state || arity > 2 || !call || !this.#verified(call)) {
+      if (call?.op === 'render') pageRefused(arity > 2 || !this.#installationId ? 'invalid' : 'route');
       return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
     }
     if (this.#installationId) {
@@ -126,6 +133,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
         return Promise.resolve({ ok: false, reason: 'no_grant' } as const);
       }
     }
+    linkStage('route');
     return (this.#router?.link(call) ?? this.#state.link(call)).catch(() => {
       // EngineState.link never throws, so a render lost here failed in the router or its relay hop.
       if ((call as EngineLinkCall | undefined)?.op === 'render') pageRefused('relay');

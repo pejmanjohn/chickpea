@@ -1,3 +1,4 @@
+import { linkStage } from './engine-link-log.ts';
 import { installationScopeOfObjectName } from '../../config/installation-scope.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -142,6 +143,7 @@ export class SpareRouter {
     const timing = new EngineTiming();
     const finish = timing.start('boot', 'spare_bind');
     const owner = engineOwnerId(turn.installation, this.deps.store.installationId);
+    linkStage('pop');
     const reply = await within(this.io.owner(owner).pop(owner, ref, engine, prepare.readyBy), 3000);
     const bound = reply === null ? null : v.parse(binding, reply);
     if (bound && (bound.ref !== ref || bound.ticket.owner !== owner || bound.ticket.engine !== engine || bound.ticket.provider !== specs[engine].provider ||

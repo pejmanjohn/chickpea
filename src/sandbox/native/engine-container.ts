@@ -1,3 +1,4 @@
+import { linkStage } from './engine-link-log.ts';
 import { envelopeDigest } from './engine-source-contract.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
@@ -715,10 +716,12 @@ export class EngineState {
   private async take({ owner, ref, expiresAt }: Live['claim'], epoch: string, end: number, phase: Slot['phase']) {
     const { now, store, cap } = this.deps;
     const take = () => within(this.deps.owner(owner).claim(ref, expiresAt, cap(), epoch, this.deps.spareAddress?.()), Math.min(3000, end - now()));
+    linkStage('take', 1);
     try { return await take(); }
     catch (error) {
       const slot = await store.read();
       if (slot.phase !== phase || ('epoch' in slot && slot.epoch !== epoch) || now() >= end) throw error;
+      linkStage('take', 2);
       return take();
     }
   }
@@ -1269,6 +1272,7 @@ export class EngineState {
   }
 
   private async boot(slot: Live | BlankBoot, initial: Extract<DaemonRequest, { kind: 'prepare' }> | undefined, timing: CompanionTiming, by = Infinity) {
+    linkStage('boot');
     const { container, outbound } = this.deps;
     const { epoch, image, key } = slot;
     if (image !== container.images.engine) throw new Error('Image changed.');
