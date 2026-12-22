@@ -276,7 +276,7 @@ test('check_agent names a granted tool its server doesn\'t list now, changes not
     .find(({ connectionId }) => connectionId === 'drift')!;
   assert.equal(none.status, 'failing');
   assert.equal(none.detail, 'Lists 1 tool; none of them is one this Agent may use (drift_alpha, drift_beta, drift_gamma), so it can\'t use Drift now.');
-  assert.equal(none.fix?.label, 'Choose its tools in Admin');
+  assert.deepEqual(none.fix, { label: 'Review available tools', tool: 'get_agent', arguments: { agentId: AGENT } });
 });
 
 // Defect caught: a failed reconnect link read as the service being broken, so the agent asked for link after link.

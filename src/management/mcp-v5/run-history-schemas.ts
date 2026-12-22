@@ -137,6 +137,8 @@ export const RUN_STEP_REASON_TEXT = {
 /** A real run's write step: what Chickpea saw the tool do, never what it was sent or what it returned. */
 export const zRunStep = zRunStepBase.extend({
   kind: z.literal('tool'),
+  responseCut: z.enum(['saved', 'partial']).optional()
+    .describe('The Agent saw an excerpt. saved: it could read the whole response in its sandbox during the run. partial: the rest was unavailable.'),
   outcome: z.enum(['ok', 'refused', 'failed', 'unknown'])
     .describe('ok: the tool returned without error. refused: Chickpea or the tool held the change back. failed: the call answered an error. unknown: Chickpea never saw its answer.'),
   reason: z.enum(['not_allowed', 'not_executed', 'failed', 'unknown']).optional().describe('Why, when the outcome is not ok.'),
@@ -148,7 +150,7 @@ export const zRunStep = zRunStepBase.extend({
 export const zRunSteps = z.union([
   z.array(zRunStep),
   z.strictObject({ state: z.literal('not_kept') }),
-]).describe('The write steps the run took, in order, the first 25: each call that could change something outside the conversation, with the service and tool by name and whether it wrote. Reads are not steps; read names the services read. Chickpea\'s observation of each call: when it and a card\'s outcome disagree, trust the step. Kept 90 days; not_kept when none was recorded.');
+]).describe('Calls that could change something and reads with a cut response, in order, up to 25. The read field names services read. When a step and a card disagree, trust the step. Kept 90 days. not_kept means none was recorded.');
 
 const zOutcome = z.enum(['answered', 'failed', 'stopped', 'running', 'unknown']);
 

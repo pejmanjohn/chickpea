@@ -18,6 +18,7 @@ import {
 import { githubAuthorizationHeader } from './github-auth.ts';
 import {
   admitGithubRequest,
+  GITHUB_SECONDARY_LIMIT_MIN_SECONDS,
   githubAnswerText,
   githubSecondaryLimitSeconds,
   githubWriteRateLimited,
@@ -73,10 +74,34 @@ export async function githubSandboxOutbound(
   rawEnv: unknown,
   ctx: SandboxOutboundContext,
 ): Promise<Response> {
+  return forwardGithub(request, rawEnv, ctx);
+}
+
+// Git stops on a single 429, including during negotiation. Retain only a
+// small upload-pack request, never a push, to try again after the hold.
+function retryableFetch(request: Request): boolean {
+  const url = new URL(request.url);
+  if (url.hostname !== 'github.com') return false;
+  if (request.method === 'GET') {
+    return url.pathname.endsWith('/info/refs') && url.search === '?service=git-upload-pack';
+  }
+  const size = Number(request.headers.get('content-length'));
+  return request.method === 'POST' && url.pathname.endsWith('/git-upload-pack') && size > 0 && size <= 64 * 1024;
+}
+
+async function forwardGithub(
+  request: Request,
+  rawEnv: unknown,
+  ctx: SandboxOutboundContext,
+  retry?: { turnId: string; installationId: string | undefined },
+): Promise<Response> {
   try {
     const { env, stub, context } = await egressScope(rawEnv, ctx);
     const capturedTurnId = context.turnId;
     if (!capturedTurnId) return denySandboxOutbound();
+    if (retry && (retry.turnId !== capturedTurnId || retry.installationId !== context.installationId)) {
+      return denySandboxOutbound();
+    }
     const policy = context.policy;
     if (!policy.mode) return denySandboxOutbound();
     // Only a Slack turn's container writes; a practice run's, or any mode this release doesn't know, reads.
@@ -152,18 +177,40 @@ export async function githubSandboxOutbound(
     if ((await stub.getTurnId()) !== capturedTurnId) return denySandboxOutbound();
     const headers = new Headers(request.headers);
     headers.set('Authorization', githubAuthorizationHeader(request.url, credential));
+    const again = !retry && decision.effect === 'read' && retryableFetch(request) ? request.clone() : undefined;
     const response = await fetch(new Request(request, { headers, redirect: 'manual' }));
-    if (context.installationId) {
+    if (context.installationId || (again && response.status === 429)) {
       const seconds = await githubSecondaryLimitSeconds({
         status: response.status,
         retryAfter: response.headers.get('retry-after'),
         body: () => githubAnswerText(response),
         now: Date.now(),
       });
-      if (seconds !== undefined) {
+      if (context.installationId && seconds !== undefined) {
         await latchGithubRequests({ store: settings, installationId: context.installationId, seconds, now: Date.now() });
       }
+      if (response.status === 429 && (again || retry)) {
+        const wait = seconds ?? GITHUB_SECONDARY_LIMIT_MIN_SECONDS;
+        const reset = Number(response.headers.get('x-ratelimit-reset'));
+        const quotaExhausted = response.headers.get('x-ratelimit-remaining') === '0';
+        const canWait = wait <= GITHUB_SECONDARY_LIMIT_MIN_SECONDS && (!quotaExhausted || reset * 1000 <= Date.now() + wait * 1000);
+        console.info({
+          event: 'chickpea.sandbox.git_fetch_throttled',
+          phase: request.method === 'GET' ? 'discovery' : 'fetch',
+          retry: retry ? 'exhausted' : canWait ? 'waiting' : 'long_hold',
+          retryAfter: response.headers.has('retry-after'),
+          quotaExhausted,
+          githubRequestIdPresent: response.headers.has('x-github-request-id'),
+        });
+        if (again && canWait && !again.signal.aborted) {
+          void response.body?.cancel().catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+          if (again.signal.aborted) return denySandboxOutbound();
+          return forwardGithub(again, rawEnv, ctx, { turnId: capturedTurnId, installationId: context.installationId });
+        }
+      }
     }
+    if (again?.body) void again.body.cancel().catch(() => {});
     await recordPullRequestProgress(request, response, stub, capturedTurnId);
     return response;
   } catch {

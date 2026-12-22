@@ -22,6 +22,8 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { actualBodyLimit } from '../security/request-body-limit.ts';
 // Setup origins never come from a forwarded header.
 import { strictRequestOrigin as requestOrigin } from '../http/request-origin.ts';
+import { SLACK_SETTING_KEYS } from '../slack/credentials.ts';
+import { createWorkspaceNameReader } from '../slack/workspace-name.ts';
 import {
   AgentConnectionCredentialConflictError,
   AgentRevisionConflictError,
@@ -128,6 +130,7 @@ import {
   getRoutineStore,
   getSettingsStore,
   getSlackStateStore,
+  getSlackCredentialResolutionDependencies,
   getUsageStore,
   getWorkStore,
   type PlatformEnv,
@@ -466,7 +469,7 @@ export function createManagementSetupRoutes(
     if (KEY_FORM_ACTIONS.has(setup.action) && await setupTargetChanged(setup, dependencies)) {
       return staleLinkPage(c, setup, 410);
     }
-    return c.html(await renderSetupSummary(setup, {
+    return c.html(await renderSetupSummary(setup, dependencies, {
       destination: await setupDestination(setup, dependencies),
       kept: await workingKeyKept(setup, dependencies),
       pending: await savedKeyNotInUse(setup, dependencies),
@@ -690,16 +693,20 @@ export function createManagementSetupRoutes(
           return c.redirect(`/setup/${encodeURIComponent(setupId)}`, 303);
         }
         if (setup.status !== 'pending') return genericDenied(c);
-        const selection = managedSetupSelection(setup, fields, dependencies.catalog);
+        const upgrade = fields.upgradeToWrite === '1';
+        if (upgrade && (!setup.target.replacement || !setup.target.connectionId || fields.access !== 'read')) {
+          throw new ManagedAuthorizationError('invalid');
+        }
+        const selection = managedSetupSelection(setup, upgrade ? { ...fields, access: 'write' } : fields, dependencies.catalog);
         const workspaceId = await setupWorkspaceId(setup, dependencies.identity);
         if (!workspaceId || !selection) {
           throw new ManagedAuthorizationError('invalid');
         }
         if (setup.target.replacement && setup.target.connectionId) {
-          // A reconnect keeps its account's owner and access, so the page locks both.
+          // Only the separate, opt-in upgrade may widen the provider sign-in.
           const reconnecting = await reconnectAccount(setup, dependencies);
           if (!reconnecting || selection.ownerKind !== reconnecting.ownerKind ||
-              selection.accessLane !== managedAccountAccessLane(
+              fields.access !== managedAccountAccessLane(
                 reconnecting,
                 setup.target.provider,
                 dependencies.catalog,
@@ -833,7 +840,7 @@ export function createManagementSetupRoutes(
         }
         const app = oauthAppFields(fields);
         if (app === 'invalid') {
-          return c.html(await renderSetupSummary(activeSetup, {
+          return c.html(await renderSetupSummary(activeSetup, dependencies, {
             oauthApp: await setupOAuthApp(c, activeSetup, dependencies, {
               ...(fields.issuer ? { issuer: fields.issuer } : {}),
               ...(fields.tokenHost ? { tokenEndpointHost: fields.tokenHost } : {}),
@@ -878,7 +885,7 @@ export function createManagementSetupRoutes(
         } catch (error) {
           // Not a failure: the page asks for the person's app, at the server the sign-in found.
           if (error instanceof McpOAuthError && error.code === 'oauth_client_required' && error.clientRequirement) {
-            return c.html(await renderSetupSummary(activeSetup, {
+            return c.html(await renderSetupSummary(activeSetup, dependencies, {
               oauthApp: await setupOAuthApp(c, activeSetup, dependencies, {
                 issuer: error.clientRequirement.issuer,
                 requirement: error.clientRequirement.reason,
@@ -1005,11 +1012,9 @@ export function createManagementSetupRoutes(
                   completedByUserId: principal.userId,
                   completedByMembershipId: principal.membershipId,
                   ownerKind: account.ownerKind,
-                  accessLane: managedAccountAccessLane(
-                    account,
-                    setup.target.provider,
-                    dependencies.catalog,
-                  ),
+                  accessLane: account.policy.kind === 'managed' && account.policy.signIn
+                    ? account.policy.signIn.accessLane
+                    : managedAccountAccessLane(account, setup.target.provider, dependencies.catalog),
                 },
                 dependencies,
                 options,
@@ -1492,6 +1497,7 @@ async function completeManagementMcpOAuthCallback(
 }
 
 export interface SetupDependencies {
+  workspaceName?: (teamId: string) => Promise<string | undefined>;
   management: ManagementStore;
   config: ConfigStore;
   settings: SettingsStore;
@@ -1514,12 +1520,26 @@ export interface SetupDependencies {
   keyFence?: { taken: () => Promise<boolean>; lost: () => boolean };
 }
 
+const readWorkspaceName = createWorkspaceNameReader();
+
+async function setupWorkspaceName(setup: ManagementSetupRecord, dependencies: SetupDependencies) {
+  if (!dependencies.workspaceName) return (await dependencies.settings.getSetting(SLACK_SETTING_KEYS.teamName))?.trim();
+  const teamId = await setupWorkspaceId(setup, dependencies.identity);
+  return teamId ? dependencies.workspaceName(teamId) : undefined;
+}
+
 function setupDependencies(c: Context, options: ManagementSetupRoutesOptions): SetupDependencies {
   const platformEnv = options.platformEnv ?? c.env as PlatformEnv | undefined;
+  const config = options.config ?? getConfigStore(platformEnv);
+  const settings = options.settings ?? getSettingsStore(platformEnv);
   return {
     management: options.management ?? getManagementStore(platformEnv),
-    config: options.config ?? getConfigStore(platformEnv),
-    settings: options.settings ?? getSettingsStore(platformEnv),
+    config, settings,
+    ...(!options.settings && !options.config ? {
+      workspaceName: (teamId: string) => readWorkspaceName(teamId, {
+        settings, config, env: platformEnv, credentials: () => getSlackCredentialResolutionDependencies(platformEnv),
+      }),
+    } : {}),
     identity: options.identity ?? getIdentityStore(platformEnv),
     usage: options.usage ?? getUsageStore(platformEnv),
     catalog: options.managedConnectorCatalog ?? MANAGED_CONNECTOR_CATALOG,
@@ -1740,6 +1760,7 @@ async function managedConnectionPageInput(
       setup,
       agent,
       writeAvailable,
+      workspaceName: await setupWorkspaceName(setup, dependencies),
       ...(sharedSignIn ? { sharedSignIn } : {}),
       ...(reusable ? { reusable } : {}),
       ...(reconnecting
@@ -1834,6 +1855,7 @@ async function catalogConnectionPageInput(
     return {
       setup,
       agent,
+      workspaceName: await setupWorkspaceName(setup, dependencies),
       ...(reconnecting
         ? {
             locked: {
@@ -3647,6 +3669,7 @@ async function markSetupFailure(
 
 async function renderSetupSummary(
   setup: ManagementSetupRecord,
+  dependencies: SetupDependencies,
   input: {
     failure?: string | undefined;
     destination?: SetupDestination | undefined;
@@ -3657,15 +3680,17 @@ async function renderSetupSummary(
     authorizationCode?: AuthorizationCodePage | undefined;
   } = {},
 ): Promise<string> {
+  const team = await setupWorkspaceName(setup, dependencies);
+  const workspace = team ? `Chickpea for ${team}` : 'Chickpea delegated setup';
   if (input.authorizationCode) {
-    return renderAuthorizationCodePage(setup, input.authorizationCode,
+    return renderAuthorizationCodePage(setup, input.authorizationCode, workspace,
       input.failure ?? (setup.status === 'failed' ? authorizationCodeFailureText(setup) : undefined));
   }
   const failure = input.failure ?? (setup.status === 'failed'
     ? storedFailureText(setup, input.kept === true, input.pending === true)
     : undefined);
-  if (input.oauthApp) return renderOAuthAppPage(setup, input.oauthApp, failure);
-  if (input.clientCredentials) return renderClientCredentialsPage(setup, input.clientCredentials, failure);
+  if (input.oauthApp) return renderOAuthAppPage(setup, input.oauthApp, workspace, failure);
+  if (input.clientCredentials) return renderClientCredentialsPage(setup, input.clientCredentials, workspace, failure);
   const action = setup.action === 'api_oauth' || setup.action === 'mcp_oauth' ||
       setup.action === 'repository_access'
     ? 'authorize'
@@ -3690,7 +3715,7 @@ async function renderSetupSummary(
   return renderSetupPanelPage({
     title: heading,
     surface: 'setup-summary',
-    content: `<p class="eyebrow">Chickpea delegated setup</p>
+    content: `<p class="eyebrow">${escapeHtml(workspace)}</p>
     <h1>${escapeHtml(heading)}</h1>
     <dl><div><dt>Provider</dt><dd>${escapeHtml(setup.target.provider)}</dd></div>
     <div><dt>Target</dt><dd>${escapeHtml(setup.target.agentName ?? setup.target.targetLabel)}</dd></div>
@@ -3864,7 +3889,7 @@ function issuerDisplay(issuer: string): string | undefined {
   return url.host + (url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, ''));
 }
 
-function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, failure: string | undefined): string {
+function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, workspace: string, failure: string | undefined): string {
   const label = setup.target.targetLabel;
   const host = app.issuer ? issuerDisplay(app.issuer) : undefined;
   const notice = app.requirement && host
@@ -3877,7 +3902,7 @@ function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, fai
   return renderSetupPanelPage({
     title: heading,
     surface: 'setup-oauth-app',
-    content: `<p class="eyebrow">Chickpea delegated setup</p>
+    content: `<p class="eyebrow">${escapeHtml(workspace)}</p>
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(label)} signs in with an OAuth app you register with the service. Give the app the redirect URI below, then enter its client ID, and its client secret if it has one.</p>
     <dl><div><dt>MCP server</dt><dd>${escapeHtml(app.serverUrl)}</dd></div>
@@ -3978,7 +4003,7 @@ function sameRegistrableDomain(left: string, right: string): boolean {
   return registrable(left) === registrable(right);
 }
 
-function renderClientCredentialsPage(setup: ManagementSetupRecord, page: ClientCredentialsPage, failure: string | undefined): string {
+function renderClientCredentialsPage(setup: ManagementSetupRecord, page: ClientCredentialsPage, workspace: string, failure: string | undefined): string {
   const label = setup.target.targetLabel;
   const heading = page.replacing ? `Replace ${label}'s client secret` : `Connect ${label}`;
   const access = page.methods.every((method) => method === 'GET' || method === 'HEAD') ? 'Read only' : 'Read and write';
@@ -3994,7 +4019,7 @@ function renderClientCredentialsPage(setup: ManagementSetupRecord, page: ClientC
   return renderSetupPanelPage({
     title: heading,
     surface: 'setup-oauth-app',
-    content: `<p class="eyebrow">Chickpea delegated setup</p>
+    content: `<p class="eyebrow">${escapeHtml(workspace)}</p>
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(`${label} gets its token with the app's client ID and secret; no one signs in.`)}</p>
     <dl><div><dt>The sign-in's token is sent only to</dt><dd>${page.tokenSentTo.map(escapeHtml).join('<br>')}</dd></div>
@@ -4249,7 +4274,7 @@ function hostAndPath(url: string): string {
 
 const REDIRECT_COPY_SCRIPT = '<script nonce="setup">(function(){var input=document.getElementById("oauth-redirect-uri"),button=document.getElementById("oauth-redirect-copy");if(!input||!button)return;button.addEventListener("click",function(){var done=function(){button.textContent="Copied"};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(input.value).then(done,function(){input.select()})}else{input.select()}})})();</script>';
 
-function renderAuthorizationCodePage(setup: ManagementSetupRecord, page: AuthorizationCodePage, failure: string | undefined): string {
+function renderAuthorizationCodePage(setup: ManagementSetupRecord, page: AuthorizationCodePage, workspace: string, failure: string | undefined): string {
   const label = setup.target.targetLabel;
   const heading = `Connect ${label}`;
   const access = page.methods.every((method) => method === 'GET' || method === 'HEAD') ? 'Read only' : 'Read and write';
@@ -4274,7 +4299,7 @@ function renderAuthorizationCodePage(setup: ManagementSetupRecord, page: Authori
   return renderSetupPanelPage({
     title: heading,
     surface: 'setup-oauth-app',
-    content: `<p class="eyebrow">Chickpea delegated setup</p>
+    content: `<p class="eyebrow">${escapeHtml(workspace)}</p>
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(`${label} signs in with an OAuth app you register with the service. Give the app the redirect URI below, then enter its client ID, and its client secret if it has one.`)}</p>
     <dl><div><dt>The sign-in's token is sent only to</dt><dd>${page.tokenSentTo.map(escapeHtml).join('<br>')}</dd></div>
@@ -4639,7 +4664,7 @@ async function formFailure(
   dependencies: SetupDependencies,
   failure = setupFailedText(setup),
 ): Promise<Response> {
-  return c.html(await renderSetupSummary(setup, {
+  return c.html(await renderSetupSummary(setup, dependencies, {
     failure,
     destination: await setupDestination(setup, dependencies),
     oauthApp: await setupOAuthApp(c, setup, dependencies),

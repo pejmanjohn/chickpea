@@ -36,6 +36,8 @@ export interface RecordConnectorUsageInput {
   providerTool: string | null;
   providerVersion: string | null;
   effectClass: ManagedEffectClass;
+  /** The request asked the provider to validate a change without applying it. */
+  checkOnly?: true;
   outcome: ConnectorUsageOutcome;
   retryClassification: ConnectorRetryClassification;
   startedAt: number;

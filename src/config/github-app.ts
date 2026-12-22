@@ -592,7 +592,7 @@ export async function getRepositoryInstallation(
 export async function listInstallationRepos(
   conn: GithubConnection,
   installationId: number,
-  opts: { q?: string; page?: number } = {},
+  opts: { q?: string; page?: number; singlePage?: true } = {},
   fetchImpl: FetchImpl = fetch,
 ): Promise<GithubRepositoryPage> {
   const app = requireAppConnection(conn);
@@ -617,11 +617,12 @@ export async function listInstallationRepos(
   // A filtered search must reach past the first pages: the q filter applies
   // AFTER fetching, so a shallow cap would make repositories beyond it
   // unfindable even by exact name. Unfiltered listings stay shallow.
-  const maxPages = opts.q?.trim() ? 10 : 3;
+  const maxPages = opts.singlePage ? 1 : opts.q?.trim() ? 10 : 3;
+  const perPage = opts.singlePage ? 40 : 100;
   let lastPageFull = false;
   for (let offset = 0; offset < maxPages; offset += 1) {
     const page = firstPage + offset;
-    const query = new URLSearchParams({ per_page: '100', page: String(page) });
+    const query = new URLSearchParams({ per_page: String(perPage), page: String(page) });
     const response = await githubFetch(
       `${GITHUB_API_BASE}/installation/repositories?${query.toString()}`,
       { headers: githubHeaders(`Bearer ${token}`) },
@@ -636,9 +637,9 @@ export async function listInstallationRepos(
       appTotalCount = raw.total_count;
     }
     repositories.push(...rawRepositories.map(parseRepository));
-    lastPageFull = rawRepositories.length >= 100;
-    if (rawRepositories.length < 100) break;
-    if (appTotalCount !== undefined && repositories.length >= appTotalCount) {
+    lastPageFull = rawRepositories.length >= perPage;
+    if (!lastPageFull) break;
+    if (appTotalCount !== undefined && (firstPage - 1) * perPage + repositories.length >= appTotalCount) {
       lastPageFull = false;
       break;
     }

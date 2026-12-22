@@ -66,12 +66,12 @@ export const WORKERS_AI_DEFAULT_FAVORITES = [
   '@cf/meta/llama-4-scout-17b-16e-instruct',
 ] as const;
 
-const PROVIDER_FAVORITES_SETTING_KEYS = {
+export const PROVIDER_FAVORITES_SETTING_KEYS = {
   openrouter: 'provider.openrouter.favorites',
   'workers-ai': 'provider.workers-ai.favorites',
 } as const;
 
-const WORKERS_AI_ENABLED_SETTING_KEY = 'provider.workers-ai.enabled';
+export const WORKERS_AI_ENABLED_SETTING_KEY = 'provider.workers-ai.enabled';
 
 const MODEL_CACHE_TTL_MS = 60 * 60 * 1000;
 const DEFAULT_PROVIDER_FETCH_TIMEOUT_MS = 8_000;
@@ -173,6 +173,7 @@ export function cachedProviderModelCount(
   return cachedModelCounts.get(modelCacheKey(id, env));
 }
 
+
 export async function getProviderFavorites(
   id: FavoriteProviderId,
   store: SettingsStore,
@@ -184,8 +185,11 @@ export async function getProviderFavorites(
   }
   if (id === 'workers-ai') {
     const seeded = [...WORKERS_AI_DEFAULT_FAVORITES];
-    await store.setSetting(settingKey, JSON.stringify(seeded));
-    return seeded;
+    if (await store.applySettingsPatch({
+      expected: { key: settingKey, value: null },
+      set: [{ key: settingKey, value: JSON.stringify(seeded) }],
+    })) return seeded;
+    return parseFavorites(await store.getSetting(settingKey) ?? '[]');
   }
   return [];
 }
@@ -571,7 +575,7 @@ function providerErrorDetail(body: unknown, response: Response): string {
   return `${response.status} ${response.statusText}`.trim();
 }
 
-function parseFavorites(raw: string): string[] {
+export function parseFavorites(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed) ? uniqueNonEmptyStrings(parsed) : [];
@@ -580,7 +584,7 @@ function parseFavorites(raw: string): string[] {
   }
 }
 
-function uniqueNonEmptyStrings(values: readonly unknown[]): string[] {
+export function uniqueNonEmptyStrings(values: readonly unknown[]): string[] {
   const seen = new Set<string>();
   const normalized: string[] = [];
   for (const value of values) {

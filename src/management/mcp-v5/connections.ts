@@ -23,8 +23,8 @@ import {
   requireVersion,
   type ChangeResult,
 } from './changes.ts';
-import { fail } from './conventions.ts';
-import { addManagedTools } from './managed-add-tools.ts';
+import { fail, versionToken } from './conventions.ts';
+import { updateManagedTools } from './managed-add-tools.ts';
 import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 import type { ManagementKeyPart } from '../agent-connections.ts';
@@ -1092,11 +1092,11 @@ export async function updateConnection(
   input: In<typeof schemas.updateConnectionInput>,
 ): Promise<ChangeResult> {
   const context = await deps.context();
-  // addTools on an API or MCP connection is applied below; on any other, it adds a managed service's catalog reads.
-  if (input.changes.addTools) {
+  if (input.changes.addTools || input.changes.managedTools) {
     const read = await readAgent(deps, context, input.agentId);
     const lane = [...read.agent.apiConnections, ...read.agent.mcpServers].some(({ id }) => id === input.connectionId);
-    if (!lane) return addManagedTools(deps, context, read, input);
+    if (!lane) return updateManagedTools(deps, context, read, input);
+    if (input.changes.managedTools) fail('invalid_input', 'Only a managed service has managedTools. Nothing changed.');
   }
   const saved = await applyChange(deps, context, {
     tool: 'update_connection',
@@ -1216,29 +1216,88 @@ function grantId(fullName: string): string {
   return `repo_${name.replace(/[^a-z0-9]+/g, '_').slice(0, 100)}_${digest}`;
 }
 
-/**
- * The Agent's repositories afterwards. A repository it has keeps its grant;
- * a new one waits for GitHub access through a setup link. Every repository of
- * an account names a GitHub installation, which only Admin chooses.
- */
-function repositoryGrants(deps: FiveZeroDeps, agent: SnapshotAgent, asked: ReadonlyArray<{ repository: string }>): Grant[] {
-  const unique = new Map(asked.map(({ repository }) => [repository.toLowerCase(), repository]));
-  return [...unique.values()].map((repository) => {
+async function repositoryAccounts(deps: FiveZeroDeps, context: ManagementActorContext, agentId: string) {
+  await deps.service.settingsReader(context);
+  await forManagedAgent(deps.service.agentReader(context, agentId));
+  const installations = await deps.service.repositoryAccounts(context).catch(() => {
+    fail('temporarily_unavailable', 'Chickpea could not check the connected GitHub accounts.');
+  });
+  return installations.map(({ id, accountLogin }) => ({
+    id, accountLogin,
+    repository: accountLogin + '/*',
+    accountVersion: versionToken('repository_account', accountLogin, id, JSON.stringify([context.organizationId, agentId])),
+  }));
+}
+
+export async function listRepositoryAccounts(deps: FiveZeroDeps, input: In<typeof schemas.repositoryAccountsInput>) {
+  const accounts = await repositoryAccounts(deps, await deps.context(), input.agentId);
+  const start = input.offset ?? 0;
+  const page = accounts.slice(start, start + 40);
+  return {
+    accounts: page.map(({ repository, accountVersion }) => ({ repository, accountVersion })),
+    ...(start + page.length < accounts.length ? { nextOffset: start + page.length } : {}),
+  };
+}
+
+export async function listRepositories(deps: FiveZeroDeps, input: In<typeof schemas.repositoriesInput>) {
+  const context = await deps.context();
+  const accounts = await repositoryAccounts(deps, context, input.agentId);
+  const selected = accounts.find(account => account.accountVersion === input.accountVersion);
+  const connection = await deps.service.githubConnection(context);
+  const { connectionHoldsInstallation, listInstallationRepos } = await import('../../config/github-app.ts');
+  if (!selected || !connection || !connectionHoldsInstallation(connection, selected.id)) {
+    fail('changed_since_read', 'Choose the connected account again with list_repository_accounts.');
+  }
+  const page = input.page ?? 1;
+  const result = await listInstallationRepos(connection, selected.id, { page, singlePage: true, q: input.query ?? '' })
+    .catch(() => fail('temporarily_unavailable', 'Chickpea could not read that GitHub account. Check its installation.'));
+  return {
+    repositories: result.repositories.map(({ fullName, private: restricted, defaultBranch }) => ({
+      repository: fullName, private: restricted, defaultBranch,
+    })),
+    ...(result.truncated ? { nextPage: page + 1 } : {}),
+  };
+}
+
+async function repositoryGrants(
+  deps: FiveZeroDeps, context: ManagementActorContext, agent: SnapshotAgent,
+  asked: In<typeof schemas.setAgentRepositoriesInput>['repositories'],
+): Promise<Grant[]> {
+  const unique = new Map(asked.map((entry) => [entry.repository.toLowerCase(), entry]));
+  const grants: Grant[] = [];
+  let accounts: Awaited<ReturnType<typeof repositoryAccounts>> | undefined;
+  for (const { repository, accountVersion } of unique.values()) {
     const [owner] = repository.split('/') as [string];
-    if (repository.endsWith('/*')) {
-      const held = agent.repositories.find((grant) => grant.allRepos === true && grant.accountLogin.toLowerCase() === owner.toLowerCase());
-      if (held) return { ...held, enabled: true };
-      const origin = adminOrigin(deps.baseUrl);
-      return fail('invalid_input', `Every repository of ${owner} is granted in Admin, which picks the GitHub installation. Nothing changed.`, {
-        nextStep: 'Name the repositories one by one as owner/repo, or send the person to the Agent in Admin.',
-        ...(origin ? { fix: { label: 'Open the Agent in Admin', url: `${origin}${ADMIN_PATH}/agents/${encodeURIComponent(agent.id)}` } } : {}),
+    const wildcard = repository.endsWith('/*');
+    if (!wildcard && unique.has(owner.toLowerCase() + '/*')) {
+      fail('invalid_input', 'Choose either specific repositories or every repository for this GitHub account.');
+    }
+    const held = agent.repositories.find((grant) => wildcard
+      ? grant.allRepos && grant.accountLogin.toLowerCase() === owner.toLowerCase()
+      : !grant.allRepos && grant.fullName.toLowerCase() === repository.toLowerCase());
+    if (held && (!wildcard || (held.enabled && !accountVersion))) {
+      grants.push({ ...held, enabled: true });
+    } else if (!wildcard) {
+      grants.push({ id: grantId(repository), installationId: null, accountLogin: owner, fullName: repository, enabled: true });
+    } else {
+      if (!accountVersion) {
+        const origin = adminOrigin(deps.baseUrl);
+        fail('invalid_input', 'Choose the GitHub account before granting all its repositories.', {
+          nextStep: 'An Owner or Admin can use list_repository_accounts. Ask before granting every repository.',
+          ...(origin ? { fix: { label: 'Open the Agent in Admin', url: `${origin}${ADMIN_PATH}/agents/${encodeURIComponent(agent.id)}` } } : {}),
+        });
+      }
+      accounts ??= await repositoryAccounts(deps, context, agent.id);
+      const selected = accounts.find((entry) =>
+        entry.repository.toLowerCase() === repository.toLowerCase() && entry.accountVersion === accountVersion);
+      if (!selected) fail('changed_since_read', 'Choose the connected account again with list_repository_accounts.');
+      grants.push({
+        id: held?.id ?? grantId(repository), installationId: selected.id, accountLogin: selected.accountLogin,
+        fullName: '', allRepos: true, enabled: true,
       });
     }
-    const held = agent.repositories.find((grant) => grant.allRepos !== true && grant.fullName.toLowerCase() === repository.toLowerCase());
-    return held
-      ? { ...held, enabled: true }
-      : { id: grantId(repository), installationId: null, accountLogin: owner, fullName: repository, enabled: true };
-  });
+  }
+  return grants;
 }
 
 export async function setAgentRepositories(
@@ -1256,7 +1315,7 @@ export async function setAgentRepositories(
         kind: 'update_agent',
         agentId: agent.id,
         expectedRevision: agent.revision,
-        patch: { repositories: repositoryGrants(deps, agent, input.repositories) },
+        patch: { repositories: await repositoryGrants(deps, context, agent, input.repositories) },
       }];
     },
   });

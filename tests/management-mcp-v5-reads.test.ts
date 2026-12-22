@@ -38,6 +38,7 @@ const SCHEMES = [{ type: 'oauth2', scopes: ['chickpea:workspace'] }];
 const CARD_TOOLS: Readonly<Record<string, string>> = {
   ...Object.fromEntries([
     'propose_agent', 'propose_agent_change', 'create_agent', 'undo_change', 'archive_agent',
+    'change_agent_setup', 'change_sandbox_settings', 'remove_unused_connection', 'set_slack_app_mode', 'update_onboarding',
     'delete_agent', 'remove_connection', 'remove_website_login', 'delete_schedule', 'remove_model_provider_key', 'update_member',
   ].map((tool) => [tool, CARD_URIS['agent-card']])),
   connect_service: CARD_URIS['connect-card'],
@@ -175,7 +176,8 @@ for (const protocol of [LEGACY, MODERN]) {
       } else {
         // check_agent's and test_connection's connection checks send one request each to hosts the workspace configured,
         // and inspect_connection contacts the URL it is given.
-        const openWorld = ['check_agent', 'test_connection', 'inspect_connection'].includes(tool.name);
+        const openWorld = ['check_agent', 'test_connection', 'inspect_connection', 'get_connection_access', 'list_repository_accounts',
+          'get_agent_setup', 'get_installation', 'list_provider_models', 'list_repositories', 'list_scheduled_activity'].includes(tool.name);
         assert.deepEqual(annotations, openWorld ? { ...READ_5, openWorldHint: true } : READ_5, tool.name);
       }
       assert.deepEqual(tool.securitySchemes, SCHEMES, `${tool.name}: descriptor securitySchemes`);
@@ -215,6 +217,22 @@ test('the profile id is frozen: one derivation, pinned, never reused across memb
   assert.match(versionToken('agent', 'agent_a', 3, 'org_fixed'), /^[a-f0-9]{16}$/);
 });
 
+test('an editor can open service pickers but only the creator sees DM settings and only admins can add sign-ins', async (t) => {
+  const { f, call } = await harness(t, 'picker-links', 'member');
+  await createFixtureAgent(f, 'agent_shared', { editPolicy: 'all_workspace_members' });
+  await createFixtureAgent(f, 'agent_mine', { creatorMembershipId: f.admin.membership.id });
+  const links = async (agentId: string) => structured(await call('get_agent', { agentId })).links as Record<string, string>;
+  const shared = await links('agent_shared');
+  assert.equal(shared.addWebsiteLogin, undefined);
+  assert.equal(shared.dmAccess, undefined);
+  assert.equal(shared.websites, shared.admin + '?tab=websites');
+  assert.equal(shared.connections, shared.admin + '?tab=connections');
+  assert.equal(shared.repositories, shared.admin + '?tab=repositories');
+  const mine = await links('agent_mine');
+  assert.equal(mine.dmAccess, mine.admin + '#p-unplaced-dm-access');
+  assert.equal(mine.addWebsiteLogin, undefined);
+});
+
 test('get_account and get_workspace name the person, their workspace and role, and no internal ID', async (t) => {
   const { f, principal, call } = await harness(t, 'account');
   const account = structured(await call('get_account'));
@@ -228,7 +246,7 @@ test('get_account and get_workspace name the person, their workspace and role, a
   assert.equal(workspace.agentCount, 1);
   assert.equal(workspace.adminUrl, 'https://chickpea.example.test/admin');
   const adminOnly = (workspace.adminOnly as Array<{ what: string }>).map(({ what }) => what);
-  assert.ok(adminOnly.includes('Model providers') && adminOnly.includes('Agent pictures'), adminOnly.join(', '));
+  assert.ok(adminOnly.includes('Model provider sign-in and private setup') && adminOnly.includes('Agent pictures'), adminOnly.join(', '));
   assertNoInternalIds(JSON.stringify({ account, workspace }), f);
 });
 
@@ -368,6 +386,8 @@ test('list_agents, get_agent and the other reads carry handles and versions, nev
   const agent = structured(await call('get_agent', { agentId: 'agent_research' }));
   assert.match(agent.version as string, /^[a-f0-9]{16}$/);
   assert.equal(agent.instructions, 'Find and cite sources.');
+  assert.deepEqual((agent.links as Record<string, unknown>).picture, 'https://chickpea.example.test/admin/agents/agent_research#agent-avatar');
+  assert.deepEqual((agent.links as Record<string, unknown>).addWebsiteLogin, 'https://chickpea.example.test/admin/agents/agent_research?tab=websites&setup=website-login');
   assert.deepEqual(agent.channels, [{ channelId: 'C_SUPPORT', name: 'support' }]);
   assert.deepEqual(agent.slack, { presence: 'not_in_slack', ownApp: false, groupDms: 'unknown' });
 

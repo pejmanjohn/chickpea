@@ -1,4 +1,4 @@
-import { planDependencies, planStatus, preparePlanConnection, pollPlanHandoff, completePlanHandoff, confirmPlanConnection, cancelPlanConnection, disconnectPlan, resolvePlanSession } from '../chatgpt-plan/connection.ts';
+import { planDependencies, planStatus, preparePlanConnection, pollPlanHandoff, completePlanHandoff, confirmPlanConnection, cancelPlanConnection, disconnectPlan } from '../chatgpt-plan/connection.ts';
 import {
   agentAppPresenceHooks, agentDmPlacementFacts, agentSlackAppsHost,
 } from '../slack/agent-apps/index.ts';
@@ -87,6 +87,7 @@ import { channelLabelKey, createUsageAdminApi } from './usage-api.ts';
 import { createRunReviewAdminApi } from './run-review-api.ts';
 import { platformBilling } from '../config/platform-billing.ts';
 import { runReview } from '../review/port.ts';
+import { browseProviderModels } from '../config/browse-provider-models.ts';
 import { installationFunding, platformFundsProvider } from '../config/platform-funding.ts';
 import {
   activeCatalogModels,
@@ -450,7 +451,7 @@ import {
   resolveOpenAiAuthMethod,
   saveOpenAiAuthMethod,
 } from '../config/openai-auth.ts';
-import { isProviderKeyId, PROVIDER_KEY_IDS, type ProviderKeyId } from '../config/provider-key-ids.ts';
+import { isProviderKeyId, PROVIDER_KEY_IDS } from '../config/provider-key-ids.ts';
 import {
   deleteProviderApiKey,
   describeProviderKeySources,
@@ -464,7 +465,6 @@ import {
   getWorkersAiEnabled,
   isAdminProviderId,
   isFavoriteProviderId,
-  listProviderModels,
   primeProviderModelCache,
   ProviderKeyRejectedError,
   ProviderModelsUnavailableError,
@@ -622,7 +622,6 @@ import {
   readModelCatalogLkg,
   readModelCatalogMode,
   refreshModelCatalog,
-  resolveActiveCatalogRoute,
   type ModelCatalogRefreshResult,
   type RefreshModelCatalogOptions,
 } from '../model-catalog/index.ts';
@@ -730,6 +729,7 @@ import {
 import { createDirectSlackTransport } from '../slack/transport/direct.ts';
 import { ownerUserGroupToken, ownerUserGroupTokenWorks } from '../slack/user-group-authority.ts';
 import { createGatewaySlackTransport } from '../slack/transport/gateway.ts';
+import { createWorkspaceNameReader } from '../slack/workspace-name.ts';
 import { GATEWAY_HTTP_SETTING, parseHttpDeliveryState } from '../slack/gateway/http-delivery.ts';
 import { createGatewayDeploymentClient, resolveChickpeaGatewayUrl } from '../slack/gateway/runtime.ts';
 import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
@@ -1140,8 +1140,6 @@ interface AdminRoutesOptions {
 
 const MAX_SLACK_INSTALLATION_ADMIN_BODY_BYTES = 64 * 1_024;
 const MAX_AUTH_SETUP_BODY_BYTES = 8_192;
-const SLACK_WORKSPACE_NAME_TIMEOUT_MS = 3_000;
-const SLACK_WORKSPACE_NAME_RETRY_MS = 60_000;
 const SLACK_INSTALL_BROWSER_COOKIE = '__Secure-chickpea_slack_install';
 const SLACK_OIDC_BROWSER_COOKIE = '__Secure-chickpea_slack_oidc';
 const SLACK_RECOVERY_BROWSER_COOKIE = '__Secure-chickpea_slack_recovery_browser';
@@ -1731,6 +1729,7 @@ const managedAuthorizationStartSchema = v.union([
   }),
   v.strictObject({
     workspaceId: v.pipe(v.string(), v.trim(), v.regex(/^[A-Z0-9_]{2,32}$/)),
+    access: v.optional(v.literal('write')),
     connectionAccountId: v.pipe(
       v.string(),
       v.trim(),
@@ -2684,69 +2683,14 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     return updated;
   };
-  // Installs store no workspace name until something asks Slack for it here.
-  // Onboarding reads poll, so asking Slack holds off the next ask for a
-  // minute, unless the answer names the workspace.
-  const slackWorkspaceNameAskedAt = new Map<string, number>();
+  const readWorkspaceName = createWorkspaceNameReader();
   const slackWorkspaceName = async (c: Context, teamId: string): Promise<string | undefined> => {
-    if (options.slackAdmissionService && !options.slackCredentials && !options.slackTransport) {
-      return undefined;
-    }
-    const storedTeamName = (await settings(c).getSetting(SLACK_SETTING_KEYS.teamName))?.trim();
-    if (storedTeamName) return storedTeamName;
-    const askedAt = slackWorkspaceNameAskedAt.get(teamId);
-    if (askedAt !== undefined && Date.now() - askedAt < SLACK_WORKSPACE_NAME_RETRY_MS) return undefined;
-    const teamName = await askSlackWorkspaceName(c, teamId);
-    if (teamName) slackWorkspaceNameAskedAt.delete(teamId);
-    return teamName;
-  };
-  const askSlackWorkspaceName = async (c: Context, teamId: string): Promise<string | undefined> => {
-    const settingsStore = settings(c);
-    const installation = await store(c).getWorkspaceInstallation(teamId);
-    if (installation || options.slackTransport) {
-      try {
-        const transport = await agentSlackTransport(c, teamId);
-        slackWorkspaceNameAskedAt.set(teamId, Date.now());
-        // The transport takes no signal, so stop waiting rather than cancel.
-        const bound = AbortSignal.timeout(options.slackWorkspaceNameTimeoutMs ?? SLACK_WORKSPACE_NAME_TIMEOUT_MS);
-        const live = await Promise.race([
-          transport.getWorkspaceInfo?.(),
-          new Promise<undefined>((resolve) => bound.addEventListener('abort', () => resolve(undefined), { once: true })),
-        ]);
-        if (live?.teamId === teamId && live.teamName?.trim()) {
-          const teamName = live.teamName.trim().slice(0, 120);
-          await settingsStore.setSetting(SLACK_SETTING_KEYS.teamName, teamName);
-          return teamName;
-        }
-      } catch {
-        // Workspace metadata is presentation-only. Keep the connected install
-        // usable when Slack or the private gateway cannot answer this backfill.
-      }
-    }
-
-    const credentials = slackCredentialDependencies(c);
-    if (!credentials) return undefined;
-    try {
-      const resolved = await resolveSlackInstallationCredentials(
-        slackInstallationCredentialId(c.env as PlatformEnv | undefined),
-        c.env as PlatformEnv | undefined,
-        credentials,
-      );
-      if (!resolved.botToken) return undefined;
-      slackWorkspaceNameAskedAt.set(teamId, Date.now());
-      const live = await slackAuthTest(
-        resolved.botToken,
-        AbortSignal.timeout(options.slackWorkspaceNameTimeoutMs ?? SLACK_WORKSPACE_NAME_TIMEOUT_MS),
-      );
-      if (live.ok && live.teamId === teamId && live.teamName?.trim()) {
-        const teamName = live.teamName.trim().slice(0, 120);
-        await settingsStore.setSetting(SLACK_SETTING_KEYS.teamName, teamName);
-        return teamName;
-      }
-      return undefined;
-    } catch {
-      return undefined;
-    }
+    if (options.slackAdmissionService && !options.slackCredentials && !options.slackTransport) return undefined;
+    return readWorkspaceName(teamId, {
+      settings: settings(c), config: store(c), env: c.env as PlatformEnv | undefined,
+      credentials: () => slackCredentialDependencies(c),
+      transport: options.slackTransport, timeoutMs: options.slackWorkspaceNameTimeoutMs,
+    });
   };
   const slackWorkspaceDescriptor = async (c: Context): Promise<{
     teamId: string;
@@ -3929,7 +3873,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     authResponseHeaders(c);
     const context = await slackAdmissionContext(c).catch(() => undefined);
     if (!context) return c.notFound();
-    return c.html(renderSlackSignInPage(safeSlackLoginDestination(c.req.query('destination'))), 401);
+    const workspace = await slackWorkspaceDescriptor(c).catch(() => undefined);
+    return c.html(renderSlackSignInPage(safeSlackLoginDestination(c.req.query('destination')), workspace?.teamName), 401);
   });
   app.post('/auth/slack/oidc/start', async (c) => {
     authResponseHeaders(c);
@@ -5530,13 +5475,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ? [...replacementPolicy.allowedCapabilities]
         : managedCatalog.capabilities(
             connector.toolkit,
-            'access' in parsed.output ? parsed.output.access : 'read',
+            parsed.output.access ?? 'read',
           ).map(({ id }) => id);
       const providerContext = await resolvedManagedProviderContext(c);
       authorizationProviders = providerContext.providers;
       const provider = providerContext.providers.get('composio');
       const accessLane = replacement && replacementPolicy
-        ? await connectionAccounts(c, providerContext.providers).signInAccessLane(replacement.account)
+        ? await connectionAccounts(c, providerContext.providers).signInAccessLane(replacement.account, parsed.output.access)
         : managedAccessLane(connector, capabilities);
       if (!provider?.authorize || managedProviderAvailability(provider, {
         toolkit: connector.toolkit,
@@ -8298,46 +8243,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     try {
       const platformEnv = c.env as PlatformEnv | undefined;
       const settingsStore = settings(c);
-      const { catalogLane, creditsListServedModels } = id === 'workers-ai'
-        ? { catalogLane: undefined, creditsListServedModels: false }
-        : PROVIDER_MODEL_LISTS[id];
-      const funding = creditsListServedModels ? await installationFunding(platformEnv) : undefined;
-      if (funding === 'platform') {
-        const served = (await chatPickerProviders(c, funding)).find((provider) => provider.id === id)?.suggestions ?? [];
-        return c.json({ provider: id, models: served.map((model) => ({ id: model.slice(id.length + 1) })), cached: true });
-      }
-      if (id === 'openai' && !deploymentServesManyInstallations(platformEnv) &&
-          await resolveOpenAiAuthMethod(settingsStore) === 'subscription') {
-        if (isCloudflareTarget()) {
-          const bundle = await resolvePlanSession(planDependencies(platformEnv, settingsStore));
-          return c.json({ provider: id, models: bundle.models.map(model => ({ id: model.id, display_name: model.name })), cached: true });
-        }
-        await refreshCatalog(c, c.req.query('refresh') === '1');
-        const snapshot = activeModelCatalogSnapshot(platformEnv);
-        return c.json({
-          provider: id,
-          models: activeCatalogModels('openai_subscription', c.env as PlatformEnv | undefined).map((model) => ({ id: model.id })),
-          cached: true,
-          source: snapshot.source,
-        });
-      }
-      if (catalogLane) {
-        await refreshCatalog(c, c.req.query('refresh') === '1');
-      }
-      const result = await listProviderModels(id, {
-        store: settingsStore,
+      return c.json(await browseProviderModels(id, settingsStore, platformEnv, {
         refresh: c.req.query('refresh') === '1',
-        ...(platformEnv !== undefined ? { env: platformEnv } : {}),
-      });
-      const models = catalogLane
-        ? result.models.flatMap((model) => {
-            const specifier = `${id}/${model.id}`;
-            if (resolveActiveCatalogRoute(specifier, catalogLane, platformEnv) === undefined) return [];
-            const name = chatModelName(specifier, platformEnv) ?? model.display_name;
-            return [name ? { ...model, display_name: name } : model];
-          })
-        : result.models;
-      return c.json({ provider: id, models, cached: result.cached });
+        refreshCatalog: force => refreshCatalog(c, force),
+        served: async () => (await chatPickerProviders(c, 'platform')).find(provider => provider.id === id)?.suggestions ?? [],
+      }));
     } catch (err) {
       if (err instanceof OpenAiSubscriptionError) return openAiSubscriptionRouteError(c, err);
       if (err instanceof ProviderModelsUnavailableError) {
@@ -11508,9 +11418,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     return {
       connected,
       teamId,
-      // Setting up names the workspace on a fresh install's first read.
-      teamName: teamInfo.teamName ??
-        (connected && teamId ? await slackWorkspaceName(c, teamId) : undefined),
+      teamName: connected && teamId ? await slackWorkspaceName(c, teamId) : teamInfo.teamName,
       appId: installation?.appId,
     };
   };
@@ -14690,22 +14598,6 @@ interface ProviderSummary {
   status: ProviderKeySource;
   modelCount: number | null;
 }
-
-/**
- * How Admin lists a key-backed provider's models: the active catalog lane
- * that filters the list, when one does, and whether a credits installation
- * sees only the models Chickpea's models serve instead.
- */
-const PROVIDER_MODEL_LISTS: Record<
-  ProviderKeyId,
-  { catalogLane?: 'anthropic_api_key' | 'openai_api_key'; creditsListServedModels: boolean }
-> = {
-  anthropic: { catalogLane: 'anthropic_api_key', creditsListServedModels: true },
-  openai: { catalogLane: 'openai_api_key', creditsListServedModels: true },
-  // Its favorites editor searches the whole public list.
-  openrouter: { creditsListServedModels: false },
-  google: { creditsListServedModels: true },
-};
 
 function providerSummary(
   id: AdminProviderId,
