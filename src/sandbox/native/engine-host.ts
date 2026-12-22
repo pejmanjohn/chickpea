@@ -2,6 +2,7 @@ import { sourceGeneration, validSource, type ClaimSource } from './engine-source
 import { requireInstallationScope } from '../../config/installation-scope.ts';
 import type { EarlyReference } from '../../agents/turn-input.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
+import type { HostedReason } from '../../config/hosted-refusal.ts';
 import { currentHostedAttempt } from '../../config/model-access.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -144,9 +145,12 @@ function createHost(
   const installationId = requireInstallationScope(env)?.installationId;
   const id = engineSandboxId(turnJobId, installationId);
   const attempt = installationId && currentHostedAttempt() || undefined;
-  if (attempt && (attempt.installationId !== installationId || attempt.turnJobId !== turnJobId)) {
-    throw new EngineLinkRefused('no_grant');
+  function refuse(reason: HostedReason) {
+    attempt?.report('host', reason);
+    return new EngineLinkRefused('no_grant');
   }
+  if (attempt && attempt.installationId !== installationId) throw refuse('installation');
+  if (attempt && attempt.turnJobId !== turnJobId) throw refuse('active_turn');
   let deploymentId: string | undefined;
   const connect = () => connectEngine(env, id, owner?.turn);
   let connections = 0;
@@ -218,16 +222,25 @@ function createHost(
       const paid = call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit';
       if (paid && (call.op === 'claim' || call.op === 'exchange')) {
         if (attempt) source = attempt.takeSource();
-        if (!source || engineSpec(call.request.job.harness)?.provider !== source.provider + '/') return { ok: false, reason: 'no_grant' };
+        if (!source || engineSpec(call.request.job.harness)?.provider !== source.provider + '/') {
+          attempt?.report('host', source ? 'source_provider' : 'source_missing');
+          return { ok: false, reason: 'no_grant' };
+        }
         call.source = source;
         if (call.op === 'claim') {
           const connection = sourceGeneration(source);
-          if (call.turn.installation !== undefined && call.turn.installation !== source.installationId ||
-              call.turn.connection !== undefined && call.turn.connection !== connection) return { ok: false, reason: 'no_grant' };
+          const wrongInstallation = call.turn.installation !== undefined && call.turn.installation !== source.installationId;
+          if (wrongInstallation || call.turn.connection !== undefined && call.turn.connection !== connection) {
+            attempt?.report('host', wrongInstallation ? 'source_installation' : 'source_generation');
+            return { ok: false, reason: 'no_grant' };
+          }
           call.turn.installation = source.installationId;
           call.turn.connection = connection;
         } else {
-          if (!revision) return { ok: false, reason: 'no_grant' };
+          if (!revision) {
+            attempt?.report('host', 'revision_missing');
+            return { ok: false, reason: 'no_grant' };
+          }
           call.expectedRevision = revision;
         }
       }
@@ -301,13 +314,18 @@ function createHost(
     open(turn, expiresAt, trace, early) {
       turn = { ...turn };
       timing ??= trace;
-      if (releasing || turn.turnJobId !== turnJobId) throw new EngineLinkRefused('no_grant');
+      if (releasing) throw refuse('ended');
+      if (turn.turnJobId !== turnJobId) throw refuse('active_turn');
       if (attempt) {
         const engine = decodeEngine(turn);
-        if (early || firstJobId || openedAttempts.has(attempt) || !attempt.live() ||
-            turn.instanceId !== attempt.instanceId || turn.flueSubmissionId !== attempt.submissionId ||
-            turn.agentId !== attempt.plan.agentId || engine !== attempt.plan.harness ||
-            specs[engine].provider + turn.apiModel !== attempt.plan.model) throw new EngineLinkRefused('no_grant');
+        if (early) throw refuse('early');
+        if (firstJobId || openedAttempts.has(attempt)) throw refuse('relaunch');
+        if (!attempt.live()) throw new EngineLinkRefused('no_grant');
+        if (turn.instanceId !== attempt.instanceId) throw refuse('instance');
+        if (turn.flueSubmissionId !== attempt.submissionId) throw refuse('submission');
+        if (turn.agentId !== attempt.plan.agentId) throw refuse('agent');
+        if (engine !== attempt.plan.harness) throw refuse('harness');
+        if (specs[engine].provider + turn.apiModel !== attempt.plan.model) throw refuse('model_mismatch');
         openedAttempts.add(attempt);
         turn.installation = attempt.installationId;
       }

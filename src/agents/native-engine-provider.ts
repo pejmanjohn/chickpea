@@ -9,6 +9,7 @@ import type { FlueExecutionInterceptor } from '@flue/runtime';
 import { noteStoppedPrompt } from '../observability/prompt.ts';
 import { standaloneEnginesConfigured, InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
+import type { HostedReason } from '../config/hosted-refusal.ts';
 import { currentHostedAttempt, engineCatalogAttempt, currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
@@ -236,7 +237,10 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
     const observedEnv = env();
     const claude = currentHostedAttempt();
     const platformEnv = claude ? engineCatalogAttempt()?.env : configured(observedEnv) ? observedEnv : undefined;
-    if (claude && !platformEnv) throw new Error('Slack turn access ended.');
+    if (claude && !platformEnv) {
+      claude.report('engine', 'object_scope');
+      throw new Error('Slack turn access ended.');
+    }
     if (!platformEnv) return next();
     // An operation nested in the turn's own shares its engine.
     if (operation.type !== 'agent' || turns.getStore()) return next();
@@ -251,17 +255,34 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
     if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) return next();
     const observed = currentFlueObservationContext();
     const { instanceId, submissionId } = context;
-    if (!observed?.target || !instanceId || !submissionId) return next();
+    if (!observed?.target || !instanceId || !submissionId) {
+      claude?.report('engine', !observed?.target ? 'active_turn' : !instanceId ? 'instance' : 'submission');
+      return next();
+    }
     const { turnJobId } = observed.target;
-    const input = staged(turnJobId);
+    let input;
+    try { input = staged(turnJobId); }
+    catch (error) {
+      claude?.report('engine', 'stage_read');
+      throw error;
+    }
     const plan = input?.runtimePlan;
     const route = plan?.runtimeModelRoute;
-    if (!plan?.runtimeModel || route?.source !== 'native_engine') return next();
+    if (!plan?.runtimeModel || route?.source !== 'native_engine') {
+      claude?.report('engine', !plan ? 'stage_missing' : !plan.runtimeModel ? 'runtime_model' : 'runtime_source');
+      return next();
+    }
     if (claude) {
-      if (instanceId !== claude.instanceId || submissionId !== claude.submissionId || turnJobId !== claude.turnJobId ||
-          input?.early || plan.harnessRevision !== claude.plan.harnessRevision || !await claude.refresh()) {
-        throw new Error('Slack turn access ended.');
-      }
+      const refuse = (reason: HostedReason) => {
+        claude.report('engine', reason);
+        return new Error('Slack turn access ended.');
+      };
+      if (instanceId !== claude.instanceId) throw refuse('instance');
+      if (submissionId !== claude.submissionId) throw refuse('submission');
+      if (turnJobId !== claude.turnJobId) throw refuse('active_turn');
+      if (input?.early) throw refuse('early');
+      if (plan.harnessRevision !== claude.plan.harnessRevision) throw refuse('harness_revision');
+      if (!await claude.refresh('engine')) throw new Error('Slack turn access ended.');
     } else await requireEngineAdmission(platformEnv);
     // The render resolves the model at once, so its provider exists before the render does.
     registerNativeEngineModel(route.engine, plan.runtimeModel.slice(route.engine.length + 1));

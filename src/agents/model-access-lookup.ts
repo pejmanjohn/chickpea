@@ -117,6 +117,8 @@ export async function lookupAttemptModelAccess(
         const match = await slackTurnPlan(instanceId, submissionId, env);
         plan = match?.plan;
         earlyRequestId = match?.earlyRequestId;
+      } else if (deploymentServesManyInstallations(env)) {
+        hostedRefusal('lookup', !instanceId ? 'instance' : 'submission', currentFlueObservationContext()?.target?.turnJobId, env);
       }
       break;
     case CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME:
@@ -172,7 +174,7 @@ export async function lookupAttemptModelAccess(
       assertRuntimePlanInstallation(plan, instanceId);
       assertInstallationOwnership(plan.installation, env);
     } catch (error) {
-      if (plan.installation || deploymentServesManyInstallations(env)) {
+      if (deploymentServesManyInstallations(env)) {
         hostedRefusal('lookup', 'installation', currentFlueObservationContext()?.target?.turnJobId, env);
       }
       throw error;
@@ -298,12 +300,26 @@ async function slackTurnPlan(
   const target = observed?.target && observed.instanceId === instanceId && observed.submissionId === submissionId
     ? observed.target
     : await getSlackStateStore(env).matchFlueObservation?.(instanceId, submissionId);
-  if (!target) return undefined;
-  const staged = readStagedSlackTurnInput(
-    target.turnJobId,
-    isCloudflareTarget() ? undefined : (turnJobId) => getSlackStateStore(env).readTurnInputJson?.(turnJobId),
-  );
-  if (staged?.instanceId !== instanceId) return;
+  if (!target) {
+    if (deploymentServesManyInstallations(env)) hostedRefusal('lookup', 'active_turn', undefined, env);
+    return;
+  }
+  let staged;
+  try {
+    staged = readStagedSlackTurnInput(
+      target.turnJobId,
+      isCloudflareTarget() ? undefined : (turnJobId) => getSlackStateStore(env).readTurnInputJson?.(turnJobId),
+    );
+  } catch (error) {
+    if (deploymentServesManyInstallations(env)) hostedRefusal('lookup', 'stage_read', target.turnJobId, env);
+    throw error;
+  }
+  if (staged?.instanceId !== instanceId) {
+    if (deploymentServesManyInstallations(env)) {
+      hostedRefusal('lookup', staged ? 'stage_instance' : 'stage_missing', target.turnJobId, env);
+    }
+    return;
+  }
   const plan = staged.runtimePlan;
   const pending = observed?.target === target && observed.live;
   const hosted = pending && plan.runtimeModelRoute?.source === 'native_engine' && deploymentServesManyInstallations(env);

@@ -241,6 +241,9 @@ export type ModelRequestRecorder = (record: ModelRequestRecord, env: PlatformEnv
 const RECORD_BUDGET_MS = 2_000;
 
 const cells = new AsyncLocalStorage<ModelAccessCell>();
+// A prompt's async scope ends before the submission's. Never release its
+// binding to a sibling or a later prompt on the same minted attempt.
+const boundPrompts = new WeakSet<NonNullable<ModelAccessCell['claude']>>();
 export function engineCatalogAttempt(): { env: PlatformEnv | undefined; model: string | undefined } | undefined {
   const cell = cells.getStore();
   if (cell?.hosted) return { env: cell.env, model: currentHostedAttempt()?.live() ? cell.engineModel : undefined };
@@ -378,18 +381,14 @@ function hostedContextRefusal(
 ) {
   const attempt = cell.claude!;
   if (context.instanceId !== attempt.instanceId) return 'instance';
-  if (context.submissionId !== undefined) {
-    if (context.submissionId !== attempt.submissionId) return 'submission';
-    if (operation.type === 'agent' && context.agentName !== 'chickpea-slack-v2') return 'agent';
-    return;
-  }
+  if (context.submissionId !== undefined && context.submissionId !== attempt.submissionId) return 'submission';
   if (context.agentName !== 'chickpea-slack-v2') return 'agent';
+  const prompt = cell.sessionPrompt;
+  if (operation.type === 'model' && !prompt) return 'no_prompt';
+  if (operation.type === 'agent' && (boundPrompts.has(attempt) || operation.operationKind !== 'prompt')) return 'submission';
   if (context.harness !== 'default') return 'harness';
   if (context.session !== 'default') return 'session';
   if (context.taskId !== undefined) return 'task';
-  const prompt = cell.sessionPrompt;
-  if (operation.type === 'agent' && (prompt || operation.operationKind !== 'prompt')) return 'submission';
-  if (operation.type === 'model' && !prompt) return 'no_prompt';
   const operationId = operation.type === 'agent' ? operation.operationId : prompt?.operationId;
   if (!context.operationId || context.operationId !== operationId) return 'operation';
   if (!context.conversationId || (prompt && context.conversationId !== prompt.conversationId)) return 'conversation';
@@ -413,10 +412,10 @@ export function createModelAccessInterceptor(
       const claude = cell?.claude;
       if (claude) {
         const reason = hostedContextRefusal(cell, context, operation);
-        if (reason) hostedRefusal('model', reason, claude.turnJobId, cell.env);
+        if (reason) claude.report('model', reason);
         if (reason || !await claude.refresh('model')) throw modelScopeError();
         if (cell.compactionTurns.has(operation.turnId)) {
-          hostedRefusal('model', 'compaction', claude.turnJobId, cell.env);
+          claude.report('model', 'compaction');
           throw modelScopeError();
         }
       }
@@ -439,20 +438,19 @@ export function createModelAccessInterceptor(
     if (operation.type === 'tool' && active?.claude &&
         (operation.toolName.startsWith('workspace_') ||
           ['generate_image', 'recover_image', 'browser_look'].includes(operation.toolName))) {
-      hostedRefusal('tool', 'restricted_tool', active.claude.turnJobId, active.env);
+      active.claude.report('tool', 'restricted_tool');
       throw modelScopeError();
     }
     if (operation.type !== 'agent') return next();
     if (active?.claude) {
       const reason = hostedContextRefusal(active, context, operation);
       if (reason) {
-        hostedRefusal('agent', reason, active.claude.turnJobId, active.env);
+        active.claude.report('agent', reason);
         throw modelScopeError();
       }
-      if (context.submissionId === undefined) {
-        const sessionPrompt = { operationId: operation.operationId, conversationId: context.conversationId! };
-        return cells.run({ ...active, sessionPrompt }, next);
-      }
+      boundPrompts.add(active.claude);
+      const sessionPrompt = { operationId: operation.operationId, conversationId: context.conversationId! };
+      return cells.run({ ...active, sessionPrompt }, next);
     }
     if (active && (context.instanceId === undefined || context.instanceId === active.instanceId)) return next();
     const attempt = await options.lookup(context);
@@ -868,12 +866,12 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
   if (!cell) throw new ModelAccessError('scope_missing', `No model access is in scope for provider ${registeredId}.`);
   if (cell.engineModel &&
       (cell.engineModel !== `${registeredId}/${model.id}` || registeredId !== model.provider)) {
-    if (cell.claude) hostedRefusal('provider', 'model_mismatch', cell.claude.turnJobId, cell.env);
+    if (cell.claude) cell.claude.report('provider', 'model_mismatch');
     throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
   }
   const providerId = modelAccessProviderId(registeredId);
   if (!providerId && cell.hosted && !(registeredId === 'claude-code' && currentHostedAttempt()?.live())) {
-    if (cell.claude && !currentHostedAttempt()) hostedRefusal('provider', 'compaction', cell.claude.turnJobId, cell.env);
+    if (cell.claude && !currentHostedAttempt()) cell.claude.report('provider', 'compaction');
     throw providerNotOffered(registeredId);
   }
   const bound = providerId ? cell.bound.get(providerId) : undefined;

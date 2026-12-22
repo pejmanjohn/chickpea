@@ -1,4 +1,5 @@
 import { decodeEngine, specs, encodeEngine } from '../sandbox/native/engine-spec.ts';
+import type { HostedReason } from '../config/hosted-refusal.ts';
 import { currentHostedAttempt } from '../config/model-access.ts';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import {
@@ -121,9 +122,20 @@ export interface OpenEngineTurn {
 export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const { plan, turnJobId, instanceId, submissionId } = input;
   const claude = currentHostedAttempt();
-  if (claude && (claude.turnJobId !== turnJobId || claude.instanceId !== instanceId ||
-      claude.submissionId !== submissionId || plan.harnessRevision !== claude.plan.harnessRevision ||
-      input.early || input.authority || input.host || !claude.live())) throw new EngineLinkRefused('no_grant');
+  if (claude) {
+    const refuse = (reason: HostedReason) => {
+      claude.report('turn', reason);
+      return new EngineLinkRefused('no_grant');
+    };
+    if (claude.turnJobId !== turnJobId) throw refuse('active_turn');
+    if (claude.instanceId !== instanceId) throw refuse('instance');
+    if (claude.submissionId !== submissionId) throw refuse('submission');
+    if (plan.harnessRevision !== claude.plan.harnessRevision) throw refuse('harness_revision');
+    if (input.early) throw refuse('early');
+    if (input.authority) throw refuse('alternate_authority');
+    if (input.host) throw refuse('alternate_host');
+    if (!claude.live()) throw new EngineLinkRefused('no_grant');
+  }
   const authority = input.authority ?? liveEngineAuthority(input.env);
   const host = input.host ?? engineHost(input.env, turnJobId);
   const route = () => claude ? claude.live() ? { engine: 'claude-code' as const } : undefined : authority.route(plan.agentId, plan.model);

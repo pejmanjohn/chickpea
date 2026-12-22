@@ -50,6 +50,17 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   // Even then the owner must have sealed a new authorization.
   const received = new Set<string>();
 
+  // The same refusal can surface during catalog, tool and model interception.
+  // Keep the first site per reason for this attempt, including late callbacks.
+  const reported = new Set<HostedReason>();
+  function report(site: HostedSite, reason: HostedReason): false {
+    if (!reported.has(reason)) {
+      reported.add(reason);
+      hostedRefusal(site, reason, turnJobId, env);
+    }
+    return false;
+  }
+
   function staged(): HostedReason | undefined {
     const active = currentFlueObservationContext();
     const input = readStagedSlackTurnInput(turnJobId);
@@ -75,9 +86,9 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   function live() {
     try {
       const reason = liveRefusal();
-      return !reason || hostedRefusal('live', reason, turnJobId, env);
+      return !reason || report('live', reason);
     } catch (error) {
-      hostedRefusal('live', 'stage_read', turnJobId, env);
+      report('live', 'stage_read');
       throw error;
     }
   }
@@ -101,9 +112,9 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   async function refresh(site: HostedSite = 'refresh') {
     try {
       const reason = await refreshRefusal(dispatch + ENGINE_TURN_MAX_MS);
-      return !reason || hostedRefusal(site, reason, turnJobId, env);
+      return !reason || report(site, reason);
     } catch (error) {
-      hostedRefusal(site, 'stage_read', turnJobId, env);
+      report(site, 'stage_read');
       throw error;
     }
   }
@@ -159,20 +170,20 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
       switch (decision) {
         case 'not_staged': case 'route_changed': case 'not_owner': case 'turn_ended':
         case 'stopped': case 'agent_changed': case 'member_inactive':
-          hostedRefusal(phase, decision, turnJobId, env);
+          report(phase, decision);
           return decision;
         default:
-          hostedRefusal(phase, decision === 'allowed' ? 'untagged' : 'invalid_decision', turnJobId, env);
+          report(phase, decision === 'allowed' ? 'untagged' : 'invalid_decision');
           return decision === 'allowed' ? 'route_changed' : decision;
       }
     } catch (error) {
-      hostedRefusal(phase, Date.now() >= by ? 'timeout' : reason, turnJobId, env);
+      report(phase, Date.now() >= by ? 'timeout' : reason);
       throw error;
     }
   }
 
   function denySource(reason: HostedReason) {
-    hostedRefusal('source', reason, turnJobId, env);
+    report('source', reason);
     return refused();
   }
 
@@ -183,7 +194,7 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   Object.defineProperty(access, 'env', { enumerable: false });
   Object.freeze(access);
   pending.set(access, Object.freeze({
-    ...identity, installationId, dispatch, live, check,
+    ...identity, installationId, dispatch, live, check, report,
     plan: Object.freeze({ agentId: plan.agentId, model: plan.model, runtimeModel: plan.runtimeModel,
       harnessRevision: plan.harnessRevision, harness: plan.modelRoute.harness }),
     refresh,
@@ -191,7 +202,7 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
       const by = Date.now() + 15_000;
       try { await boundedOwnerWait(() => requireEngineAdmission(env), by); }
       catch (error) {
-        hostedRefusal('admission', Date.now() >= by ? 'timeout' : 'admission', turnJobId, env);
+        report('admission', Date.now() >= by ? 'timeout' : 'admission');
         throw error;
       }
     },
@@ -218,6 +229,7 @@ export interface HostedAttempt {
     runtimeModel: string; harness: string;
   }>;
   dispatch: number;
+  report(site: HostedSite, reason: HostedReason): false;
   live(): boolean;
   check(phase: 'check' | 'permit'): Promise<ScopedEngineDecision>;
   refresh(site?: HostedSite): Promise<boolean>;
@@ -233,7 +245,7 @@ export function takeAttempt(access: AttemptModelAccess, context: FlueExecutionCo
   const reason = context.agentName !== CHICKPEA_SLACK_AGENT_NAME ? 'agent' :
     context.instanceId !== attempt.instanceId ? 'instance' : context.submissionId !== attempt.submissionId ? 'submission' : undefined;
   if (reason) {
-    hostedRefusal('bind', reason, attempt.turnJobId, access.env);
+    attempt.report('bind', reason);
     throw refused();
   }
   return attempt;

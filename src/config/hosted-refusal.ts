@@ -4,10 +4,11 @@ import type { PlatformEnv } from './state-backend.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 
 export type HostedSite = 'lookup' | 'bind' | 'agent' | 'model' | 'tool' | 'refresh' | 'live' |
-  'check' | 'permit' | 'source' | 'admission' | 'provider';
+  'check' | 'permit' | 'source' | 'admission' | 'provider' | 'engine' | 'turn' | 'host';
 export type HostedReason =
   | 'generation' | 'instance' | 'submission' | 'agent' | 'runtime_model' | 'payer' | 'scope' | 'installation'
   | 'session' | 'task' | 'operation' | 'conversation' | 'no_prompt'
+  | 'alternate_authority' | 'alternate_host' | 'relaunch' | 'revision_missing'
   | 'no_cell' | 'no_attempt' | 'compaction' | 'restricted_tool' | 'model_mismatch'
   | 'ended' | 'active_instance' | 'active_submission' | 'active_turn' | 'stage_missing' | 'stage_read'
   | 'stage_instance' | 'stage_submission' | 'early' | 'stage_generation' | 'harness_revision' | 'stage_plan'
