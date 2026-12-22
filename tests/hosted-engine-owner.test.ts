@@ -244,6 +244,25 @@ test('the state owner refuses a suspended installation even with both decisions 
   await f.denied();
 }));
 
+test('a hung admission read cannot keep the owner waiting past the issue deadline', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const gate = Promise.withResolvers<'admitted'>();
+  configureInstallationAdmission(() => gate.promise);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const pending = f.issue().then(result => result === 'route_changed' ? 'refused' : 'unexpected');
+  const observe = () => Promise.race([pending, new Promise<string>(resolve => setImmediate(() => resolve('pending')))]);
+  try {
+    t.mock.timers.tick(14_999);
+    assert.equal(await observe(), 'pending');
+    t.mock.timers.tick(1);
+    assert.equal(await observe(), 'refused');
+  } finally {
+    gate.resolve('admitted');
+    await pending;
+  }
+}));
+
 test('a transport seal consuming the entire issue budget cannot be signed', t => withCloudflareUserAgent(async () => {
   ports(t);
   const f = await staged(t);

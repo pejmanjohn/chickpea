@@ -56,7 +56,15 @@ export async function hostedSlackSource(stores: TagStateStores, env: PlatformEnv
   const by = Date.now() + 15_000;
   const selected = readWorkspaceConnection(store, 'anthropic');
   if (selected.method !== 'subscription' || !selected.usable) return 'route_changed';
-  await requireEngineAdmission(env);
+  // A stuck registry lookup must not keep the issuing call alive. A late
+  // result can settle the shared admission read but cannot resume this issue.
+  const timeout = Promise.withResolvers<false>();
+  const timer = setTimeout(() => timeout.resolve(false), Math.max(0, by - Date.now()));
+  try {
+    if (await Promise.race([requireEngineAdmission(env), timeout.promise]) === false) return 'route_changed';
+  } finally {
+    clearTimeout(timer);
+  }
   function decide() {
     const authority = hostedSlackAuthority(stores, request, env);
     if (typeof authority === 'string') return authority;
