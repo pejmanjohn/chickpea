@@ -291,7 +291,7 @@ function routineAfterDelivered(
               agent: posted.access.config.agent,
               surfaces,
               messageTs: posted.messageTs,
-              ...(posted.stepBlockId ? { stepBlockId: posted.stepBlockId } : {}),
+              ...(posted.stepBlockIds ? { stepBlockIds: posted.stepBlockIds } : {}),
               ...(posted.dayThreadTs ? { threadTs: posted.dayThreadTs } : {}),
               messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs, pace),
               answerText: message,
@@ -458,14 +458,17 @@ export interface RoutinePosted {
   access: RoutineRuntimeAccess;
   /** Slack refused the post's content, so its text alone was posted in its place. */
   textOnly: boolean;
-  stepBlockId?: string;
+  /** The ids of the post's actions blocks, as sent or as Slack holds them. */
+  stepBlockIds?: string[];
   /** Today's post this one replied under. */
   dayThreadTs?: string;
 }
 
-export function routinePostSteps(blocks: unknown): { stepBlockId?: string } {
-  const steps = Array.isArray(blocks) && blocks.find((block) => block?.type === 'actions');
-  return typeof steps?.block_id === 'string' ? { stepBlockId: steps.block_id } : {};
+/** Next steps ride in a post only when their own block is among these (recordRoutinePostSurfaces). */
+export function routinePostSteps(blocks: unknown): { stepBlockIds?: string[] } {
+  const ids: string[] = (Array.isArray(blocks) ? blocks : [])
+    .flatMap((block) => block?.type === 'actions' && typeof block.block_id === 'string' ? [block.block_id] : []);
+  return ids.length ? { stepBlockIds: ids } : {};
 }
 
 /** The client a routine posts with: its access's own, or one for its bot token. */

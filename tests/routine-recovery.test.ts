@@ -1531,7 +1531,9 @@ for (const carried of [true, false]) {
     }) }), 'resumable');
     const post = h.slack.briefs()[1]!;
     assert.match(JSON.stringify(post.blocks), /post_step/);
-    if (!carried) post.blocks = post.blocks!.filter(({ type }) => type !== 'actions');
+    // Only the steps' own block says the post carries them, wherever it sits among the post's blocks.
+    const another = { type: 'actions', block_id: 'another', elements: [] };
+    post.blocks = carried ? [another, ...post.blocks!] : [another, ...post.blocks!.filter(({ type }) => type !== 'actions')];
     h.clock.at += SETTLED + 30_000;
     assert.equal(await h.execute(), 'completed');
     const surface = await surfaceOf(uiSurfaceId(`occurrence:${h.run.id}`, postSurfaceSlot(2, INTERACTIVE_SURFACE_SLOT)));

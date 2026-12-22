@@ -316,7 +316,7 @@ export async function dayResults(
 /** A run's own post found in Slack, and today's post it replied under, if it did. */
 export interface RoutineFoundPost {
   messageTs: string;
-  stepBlockId?: string;
+  stepBlockIds?: string[];
   dayThreadTs?: string;
 }
 

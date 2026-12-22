@@ -173,7 +173,8 @@ export async function recordRoutinePostSurfaces(input: {
   agent: Pick<CustomAgentConfig, 'id'>;
   surfaces: readonly UiSurfaceRecord[];
   messageTs: string;
-  stepBlockId?: string;
+  /** The ids of the actions blocks the post carries. */
+  stepBlockIds?: readonly string[];
   /** The report date's post this one replied under, whose thread it is in. */
   threadTs?: string;
   /** Posts and edits in the post's thread as the bot and persona that posted it. */
@@ -188,7 +189,7 @@ export async function recordRoutinePostSurfaces(input: {
     // The run's other posts keep theirs under the same turn, so this post's are handed on as stored here.
     const own: UiSurfaceRecord[] = [];
     for (const surface of input.surfaces) {
-      const spec = surface.spec.kind === 'actions' && input.stepBlockId === uiBlockId('ui', surface.id, 1)
+      const spec = surface.spec.kind === 'actions' && input.stepBlockIds?.includes(uiBlockId('ui', surface.id, 1))
         ? { ...surface.spec, inMessage: true as const }
         : surface.spec;
       const stored = await state.executeUiSurface({ kind: 'put_surface', record: { ...surface, spec, threadTs, conversationThreadTs: threadTs } });
