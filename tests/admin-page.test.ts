@@ -23946,14 +23946,14 @@ test('a failed switch after Disconnect retries against the new revision without 
 });
 
 test('a failed refresh preserves a known subscription and removes only the sign-in offer', async () => {
-  const options = { failure: undefined as number | undefined };
+  const options: { failure?: number } = {};
   const f = await subscriptionPage('anthropic', false, connectedStatus, options);
   options.failure = 503;
   f.click('subscription-refresh');
   await flushAsync();
   assert.match(f.card(), /Connected.*subscription-key.*prov-change-key.*Refresh.*subscription-disconnect/);
   assert.doesNotMatch(f.card(), /Replace token/);
-  options.failure = undefined;
+  delete options.failure;
   f.click('subscription-refresh');
   await flushAsync();
   assert.match(f.card(), /Replace token/);

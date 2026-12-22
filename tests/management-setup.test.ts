@@ -873,7 +873,7 @@ for (const scenario of ['first key', 'blocked', 'offered', 'member'] as const) t
     });
     const app = createManagementSetupRoutes({
       admin,
-      platformEnv,
+      ...(platformEnv && { platformEnv }),
       management,
       config,
       settings,
