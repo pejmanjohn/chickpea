@@ -425,6 +425,25 @@ test('a hosted installation whose Workspace default is still a Workers AI model 
 });
 
 
+test('after a rejected sign-in the same model repair rules apply as for a missing key', async t => {
+  const settings = new SqliteSettingsStore(statePath);
+  const key = 'provider.anthropic.connection';
+  t.after(async () => { await settings.deleteSetting(key); settings.close(); });
+  const inherited = inheriting('anthropic/claude-sonnet-4-6');
+  await settings.setSetting(key, JSON.stringify({
+    version: 2, vendor: 'anthropic', installationId: 'fixture', workspaceId: inherited.workspaceId,
+    revision: crypto.randomUUID(), method: 'subscription', retired: true,
+  }));
+  for (const pinned of [true, false]) {
+    const assignment: ResolvedAssignment = pinned
+      ? { ...inherited, modelAttribution: { source: 'pinned', providerId: 'anthropic' } } : inherited;
+    const result = await message(assignment, { actor: agent.creatorMembershipId! });
+    assert.deepEqual(result.posts.map(replyText), [pinned ? AGENT_FAILURE_TEXT : WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT]);
+    assert.equal(result.dispatched, 0);
+    assert.equal(result.keyReads, 0);
+  }
+});
+
 test('a missing subscription is terminal for both members and a retry or replay of its delivery never posts again', async t => {
   const store = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
   t.after(() => store.close());

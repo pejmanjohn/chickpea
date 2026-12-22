@@ -1448,7 +1448,7 @@ for (const choice of imageCatalog(true).models.filter(m => m.authMethod === 'api
   test('subscription, key, subscription preserves the saved picture choice ' + choice.name, async () => {
     const key = imageCatalog(true);
     key.models = key.models.filter(m => m.authMethod === 'api_key');
-    const imageRole = { workspaceId: 'T_DESIGN', role: 'image', modelId: choice.id, revision: 3 };
+    const imageRole: ImageRoleFixture = { workspaceId: 'T_DESIGN', role: 'image', modelId: choice.id, revision: 3 };
     for (const imageModels of [subscriptionImages(), key, subscriptionImages()]) {
       const subscription = !!imageModels.keyModelNames;
       const page = runHarness({ initialPath: '/admin/settings/providers', imageRole, imageModels });
