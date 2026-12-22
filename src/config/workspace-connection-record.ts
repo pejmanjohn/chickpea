@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import type { IdentityStoreLogic } from '../identity/store.ts';
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
 import type { CredentialKeyring, SlackSecretEnvelope } from '../slack/secret-envelope.ts';
@@ -304,6 +305,11 @@ export function connectionOutcome(store: ConnectionStore, used: ConnectionBindin
   if (outcome.kind !== 'rejected') return false;
   try {
     return store.db.transaction(() => {
+      if (requireInstallationScope(store.env)) {
+        const bound = InstallationBindingLogic.read(store.db);
+        if (!bound || bound.installationId !== used.installationId ||
+            bound.organizationId !== store.identity.getOrganization()?.id) return false;
+      }
       const c = loadConnection(store, workspaceScope(store, used.vendor));
       if (c.method !== 'subscription' || !c.subscription || !connectionView(store, c, used).usable) return false;
       retireSubscription(store, c);

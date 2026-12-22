@@ -800,7 +800,10 @@ test('only the issuing installation accepts a signed rejection, once, even with 
     const a = await staged(t), b = await staged(t, 'fixture_b');
     const { source, digest, proof, deliver } = await heldRejection(t, a);
     const other = await b.permit();
+    const { rejectionProof } = await import('../src/config/engine-transport-keys.ts');
+    const foreign = rejectionProof(b.env, digest);
     const reads = state.enrollment;
+    assert.equal(await rejectEngineCredential(a.stores, a.env, 'claude-code', digest, foreign), false);
     const tampered = (proof.startsWith('a') ? 'b' : 'a') + proof.slice(1);
     assert.equal(await rejectEngineCredential(a.stores, a.env, 'claude-code', digest, tampered), false);
     assert.equal(await rejectEngineCredential(a.stores, a.env, 'claude-code', digest, source.proof), false);
@@ -816,7 +819,8 @@ test('only the issuing installation accepts a signed rejection, once, even with 
     await b.permit();
   }));
 
-for (const change of ['off', 'unanswered', 'selection', 'access', 'key', 'reconnect'] as const) {
+for (const change of ['off', 'unanswered', 'late enrollment', 'selection', 'access', 'key', 'reconnect',
+  'installation', 'organization', 'reselection'] as const) {
   test('a late hosted rejection cannot retire after ' + change, t => withCloudflareUserAgent(async () => {
     const state = linkedPorts(t);
     const f = await staged(t);
@@ -825,7 +829,10 @@ for (const change of ['off', 'unanswered', 'selection', 'access', 'key', 'reconn
     const expectedRevision = source.selectionRevision;
     if (change === 'off') state.enrolled = false; // The original positive is still cached.
     if (change === 'unanswered') configureWorkspaceSubscriptionEnrollment(async () => { throw new Error('offline'); });
-    if (change === 'selection') f.db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'", crypto.randomUUID());
+    if (change === 'late enrollment') configureWorkspaceSubscriptionEnrollment(async () => { state.now += 3000; return true; });
+    const reselect = () => f.db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'", crypto.randomUUID());
+    if (change === 'selection') reselect();
+    if (change === 'reselection') configureWorkspaceSubscriptionEnrollment(async () => { reselect(); return true; });
     if (change === 'key') {
       const selected = await workspaceConnection(store, attestConnectionAction(f.env, {
         kind: 'select', actor, vendor: 'anthropic', method: 'api_key', expectedRevision,
@@ -852,6 +859,13 @@ for (const change of ['off', 'unanswered', 'selection', 'access', 'key', 'reconn
       const { seedHostedClaude } = await import('./fixtures/hosted-claude.ts');
       configureWorkspaceSubscriptionEnrollment(async () => { await seedHostedClaude(store); return true; });
     }
+    if (change === 'installation' || change === 'organization') {
+      configureWorkspaceSubscriptionEnrollment(async () => {
+        if (change === 'installation') f.db.run("UPDATE installation_binding SET installation_id = 'fixture_b'");
+        else f.db.run("UPDATE installation_binding SET organization_id = 'other'");
+        return true;
+      });
+    }
     const before = read();
     assert.equal(await deliver(), false);
     const after = read();
@@ -860,9 +874,54 @@ for (const change of ['off', 'unanswered', 'selection', 'access', 'key', 'reconn
       assert.notEqual(after.accessRevision, before.accessRevision);
       assert.equal(after.revision, expectedRevision);
       assert.equal(after.generation, source.generation);
+    } else if (change === 'reselection') {
+      assert.notEqual(after.revision, expectedRevision);
+      assert.equal(after.accessRevision, source.revision);
     } else assert.deepEqual(after, before);
   }));
 }
+
+test('a crossed installation echo cannot pass a rejection to the owner even with a valid proof', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const r = linkedRunner(t, { ...f, failure: refusal() });
+    const send = r.links.engineLink.bind(r.links);
+    const rejected = t.mock.method(r.rpc, 'engineRejected');
+    let crossed = false;
+    r.links.engineLink = async (call, max) => {
+      const result = await send(call, max);
+      if (!result.ok || result.report?.refusal?.kind !== 'rejected') return result;
+      crossed = true;
+      return { ...result, installationId: 'fixture_b' };
+    };
+    assert.equal(await r.run(), 'error');
+    assert.ok(crossed);
+    assert.equal(rejected.mock.callCount(), 0);
+    await f.permit();
+  }));
+
+test('outbound cannot sign a rejection for a spend whose claim proof was replaced', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const r = linkedRunner(t, { ...f, failure: refusal() });
+    const egress = r.engine.engineEgress.bind(r.engine);
+    let changed = false;
+    t.mock.method(r.engine, 'engineEgress', async (...args: Parameters<typeof egress>) => {
+      const result = await egress(...args);
+      if (result.allow && 'source' in result && result.source) {
+        changed = true;
+        return { ...result, source: { ...result.source, proof: '0'.repeat(64) } };
+      }
+      return result;
+    });
+    const rejected = t.mock.method(r.rpc, 'engineRejected');
+    assert.equal(await r.run(), 'error');
+    assert.ok(changed);
+    assert.equal(rejected.mock.callCount(), 0);
+    await f.permit();
+  }));
 
 test('a guest with the placeholder and exact spend coordinates cannot report a fabricated rejection', t =>
   withCloudflareUserAgent(async () => {
@@ -873,7 +932,7 @@ test('a guest with the placeholder and exact spend coordinates cannot report a f
     const r = linkedRunner(t, { ...f, failure: async (): Promise<Response> => {
       const placeholder = r.container.launches[0]!.placeholder;
       const checked = await r.engine.engineEgress({ op: 'check', placeholder, installationId });
-      assert.ok(checked.allow && checked.seal && checked.bindingDigest && checked.deploymentId);
+      assert.ok(checked.allow && 'seal' in checked && checked.seal && checked.bindingDigest && checked.deploymentId);
       const { seq, seal, deploymentId, bindingDigest } = checked;
       const result = await r.engine.engineEgress({ op: 'report', installationId, deploymentId, bindingDigest, seal, placeholder,
         report: { seq, responseId: '', state: 'unknown', refusal: { v: 1, kind: 'rejected', id: bindingDigest },

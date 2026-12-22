@@ -223,6 +223,18 @@ async function readEnrollment(current: WorkspaceSubscriptionReader, installation
   return undefined;
 }
 
+// A delayed rejection can outlive the enrollment that authorized its send.
+// Do not rely on a cached positive when removing a sign-in.
+export async function confirmClaudeEnrollment(env: PlatformEnv) {
+  const current = reader;
+  const id = requireInstallationScope(env)?.installationId;
+  if (!current || !id) return false;
+  const start = clock();
+  const enabled = await readEnrollment(current, id, 'anthropic');
+  const elapsed = clock() - start;
+  return current === reader && enabled === true && elapsed >= 0 && elapsed < ENROLLMENT_TIMEOUT_MS;
+}
+
 function cachedDecision(key: string) {
   const entry = decisions.get(key);
   const now = clock();

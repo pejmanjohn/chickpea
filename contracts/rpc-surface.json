@@ -2705,6 +2705,11 @@
             {
               "name": "id",
               "type": "string"
+            },
+            {
+              "name": "proof",
+              "optional": true,
+              "type": "string"
             }
           ],
           "returns": {

@@ -49,16 +49,10 @@ export function linkedRunner(t: TestContext, f: {
   const target = engineSandboxId(turnJobId, installationId);
   const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
   // In the limits case the scripted model repeats the capability sentence it received.
-  const runtime = setup(t, f.failure ? async () => ({
-    async execute(_turn, permit) {
-      await permit();
-      throw new Error('Model request failed.');
-    },
-    async stop() { return true; },
-    async erase() {},
-  }) : limits ? async () => ({
+  const runtime = setup(t, f.failure || limits ? async () => ({
     async execute(turn, permit) {
       await permit();
+      if (!limits) throw new Error('Model request failed.');
       assert.ok(turn.instructions.includes(limits));
       return limits.split(' Say so')[0]!;
     },
@@ -211,5 +205,5 @@ export function linkedRunner(t: TestContext, f: {
     sql.exec('DELETE FROM chickpea_turn_inputs WHERE turn_job_id = ?', turnJobId);
     stage(plan);
   };
-  return { engine, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
+  return { get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
 }

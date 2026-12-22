@@ -1994,11 +1994,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     }));
   }
 
-  async engineRejected(engine: Parameters<TagStateRpc['engineRejected']>[0], id: string) {
+  async engineRejected(engine: Parameters<TagStateRpc['engineRejected']>[0], id: string, proof?: string) {
     const { rejectEngineCredential } = await import('./config/engine-source.ts');
     const result = this.call(stores => stores);
     if (!result.ok) return result;
-    return { ok: true as const, value: await rejectEngineCredential(result.value, this.env as PlatformEnv, engine, id) };
+    return { ok: true as const, value: await rejectEngineCredential(result.value, this.env as PlatformEnv, engine, id, proof) };
   }
 
   async pictureAuthority(request: Parameters<TagStateRpc['pictureAuthority']>[0]) {

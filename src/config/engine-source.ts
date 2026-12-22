@@ -10,7 +10,8 @@ import type { PlatformEnv } from './state-backend.ts';
 import { connectionOutcome, readConnectionInTransaction, readWorkspaceConnection, sameConnectionGeneration,
   type ConnectionStore, type ConnectionView, type Vendor } from './workspace-connection-record.ts';
 import { renewWorkspaceSubscription } from './workspace-renewal.ts';
-import { issueSource, hostedSlackSource } from './engine-transport.ts';
+import { confirmClaudeEnrollment } from './installation-admission.ts';
+import { issueSource, hostedSlackSource, verifyRejection } from './engine-transport.ts';
 
 const day = 86_400_000;
 type Subject = Parameters<typeof checkEngineAuthority>[1];
@@ -172,8 +173,17 @@ export async function authorizeEarlySource(stores: TagStateStores, env: Platform
   return { early: start.early, source };
 }
 
-export async function rejectEngineCredential(stores: TagStateStores, env: PlatformEnv, engine: EngineId, id: string) {
+export async function rejectEngineCredential(stores: TagStateStores, env: PlatformEnv, engine: EngineId, id: string, proof?: string) {
   const store = storeFor(stores, env);
+  if (deploymentServesManyInstallations(env)) {
+    if (engine !== 'claude-code' || !verifyRejection(env, id, proof)) return false;
+    const used = readWorkspaceConnection(store, 'anthropic');
+    if (used.method !== 'subscription' || !used.usable || bindingDigest(identity(used)) !== id ||
+        !await confirmClaudeEnrollment(env)) return false;
+    // The outcome transaction compares this exact binding again after the wait.
+    return connectionOutcome(store, used, { kind: 'rejected' });
+  }
+  if (proof !== undefined) return false;
   const current = subscription(store, engine);
   if (!current || current.vendor !== 'anthropic' || bindingDigest(identity(current)) !== id) return false;
   return connectionOutcome(store, current, { kind: 'rejected' });

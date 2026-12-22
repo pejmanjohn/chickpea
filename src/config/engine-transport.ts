@@ -11,6 +11,8 @@ import { validClaudeToken } from './engine-credential.ts';
 import { matchesConnection } from './model-routing.ts';
 import { readConnectionInTransaction, readWorkspaceConnection, workspaceRing, workspaceSealContext, type ConnectionBinding, type ConnectionStore } from './workspace-connection-record.ts';
 
+export { verifyRejection } from './engine-transport-keys.ts';
+
 // State owner only. Recheck the frozen authority on both sides of asynchronous cryptography.
 export function issueSource(store: ConnectionStore, expected: ConnectionBinding): Promise<ClaimSource>;
 export function issueSource(store: ConnectionStore, expected: ConnectionBinding, requestDigest: string): Promise<PictureSource>;
