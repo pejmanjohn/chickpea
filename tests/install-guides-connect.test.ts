@@ -92,3 +92,16 @@ test('SETUP_AGENT.md: step 9 no longer calls the MCP connection optional', async
   assert.doesNotMatch(step, /\boptional\b/i);
   assert.match(step, /management MCP server/);
 });
+
+test('Cloudflare onboarding names each sign-in control and explains how to resume on a key', async () => {
+  const install = await guide('cloudflare');
+  assert.match(install, /\*\*Sign in with ChatGPT\*\*/);
+  assert.match(install, /\*\*Sign in with Claude\*\*/);
+  const update = await readFile(new URL('../UPDATE_CHICKPEA_CLOUDFLARE.md', import.meta.url), 'utf8');
+  assert.match(update, /\*\*Use API key\*\*/);
+});
+
+test('the example environment includes the OpenAI validation and discovery override', async () => {
+  const example = await readFile(new URL('../.env.example', import.meta.url), 'utf8');
+  assert.match(example, /^# Optional API root override for \/admin key validation and model discovery\.\nOPENAI_API_URL=$/m);
+});

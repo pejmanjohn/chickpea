@@ -394,8 +394,8 @@ Complete the chosen provider's setup using the normal credential form or an
 explicitly authorized secure local handoff. Ask for only the credentials that
 provider needs. A coding-agent subscription is not a provider API key.
 
-If the user chooses a subscription and the provider offers it, use **Connect
-subscription** on the onboarding card. For ChatGPT, let the user enter the
+If the user chooses a subscription and the provider offers it, use **Sign in with ChatGPT**
+or **Sign in with Claude** on the onboarding card. For ChatGPT, let the user enter the
 displayed code on the linked sign-in page. For Claude, let the user follow
 the steps and paste the token into the form. Keep credentials out of chat.
 Check the connection in Admin and help the user choose an available model.
