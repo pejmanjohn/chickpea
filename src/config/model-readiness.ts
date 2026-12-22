@@ -36,6 +36,8 @@ export async function resolveModelReadiness(input: {
   env: PlatformEnv | undefined;
   runtimeProviders?: RuntimeModelProvider[] | Promise<RuntimeModelProvider[]>;
   funding?: ModelRequestFundingSource;
+  /** A picker can share its read. Null rules out Claude if the read failed. */
+  anthropicSelection?: import('./model-routing.ts').ModelConnection | null;
 }): Promise<ModelReadiness> {
   const { settings, env } = input;
   await loadModelCatalog(settings, env);
@@ -58,10 +60,13 @@ export async function resolveModelReadiness(input: {
   const selections = new Map<string, ReturnType<typeof workerSelection>>();
   return async (modelId, purpose) => {
     const vendor = modelId.split('/')[0]!;
+    if (vendor === 'anthropic' && input.anthropicSelection === null) return { unavailable: 'credential_missing' };
     if (workspaceVendor(vendor)) {
       let read = selections.get(vendor);
       if (!read) {
-        read = workerSelection(vendor, env, settings).then(async view => {
+        const selected = vendor === 'anthropic' && input.anthropicSelection
+          ? Promise.resolve(input.anthropicSelection) : workerSelection(vendor, env, settings);
+        read = selected.then(async view => {
           if (view.method !== 'subscription' || !view.revision || env?.TAG_STATE) return view;
           const { getConfigStore } = await import('./state-backend.ts');
           const live = await readSelection(getConfigStore(env), vendor, env);

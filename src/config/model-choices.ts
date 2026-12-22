@@ -62,6 +62,7 @@ type ChatModelPickerInput = {
   settings: SettingsStore;
   env: PlatformEnv | undefined;
   runtimeProviders: RuntimeModelProvider[];
+  anthropicSelection?: import('./model-routing.ts').ModelConnection | null;
   funding?: ModelRequestFundingSource;
 };
 
@@ -153,7 +154,7 @@ async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatM
   if (funding !== 'platform') return providers;
   // Chickpea's models are a lane like the ChatGPT subscription. They need no
   // key or starred model, and serve only the models with a price.
-  const unavailable = await resolveModelReadiness({ settings, env, runtimeProviders, funding });
+  const unavailable = await resolveModelReadiness({ ...input, funding });
   const funded = providers.filter(({ id }) => !isProviderKeyId(id) || platformFundsProvider(id));
   return Promise.all(funded.map(async (provider) => {
     const candidates = uniqueStrings([

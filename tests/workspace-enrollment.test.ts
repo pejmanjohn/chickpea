@@ -293,6 +293,46 @@ test('subscription readiness never waits for the general funding answer', async 
   });
 });
 
+for (const mode of ['key', 'credit', 'subscription']) {
+  test('an unreadable Claude selection leaves the rest of the picker intact on ' + mode, async t => {
+    const { localGatewayAppStores } = await import('../src/state/tag-state-stores.ts');
+    const { createManagementModelSources } = await import('../src/management/model-sources.ts');
+    const { encryptModelProviderKeyEnvelope } = await import('../src/slack/secret-envelope.ts');
+    const { loadWorkerCredentialKeyring } = await import('../src/slack/worker-credential-keyring.ts');
+    const { env, stores, getModelConnection } = await warmSelection(t, 'workspace', mode === 'subscription');
+    if (mode !== 'subscription') {
+      stores.settings.deleteSetting('provider.anthropic.connection');
+      const key = 'workspace_subscription.anthropic.access';
+      assert.ok(stores.settings.deleteEncryptedCredentialRevision(key, stores.settings.getEncryptedCredentialRevision(key)!.revision));
+    }
+    if (mode === 'credit') configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
+      funding: async () => 'platform', admit: async () => assert.fail(), charge: async () => assert.fail() });
+    const credentialRefId = 'other_key_reference';
+    const envelope = await encryptModelProviderKeyEnvelope(loadWorkerCredentialKeyring(env), {
+      purpose: 'model_provider_key', installationId: 'deployment', providerId: 'google', credentialRefId, credentialVersion: 1,
+    }, 'fabricated_key');
+    assert.ok(stores.settings.publishModelCredential({ providerId: 'google', credentialRefId, expectedVersion: 0,
+      version: 1, activeFrom: Date.now(), envelope }));
+    const { settings } = localGatewayAppStores(stores);
+    await withCloudflareUserAgent(async () => {
+      const picker = createManagementModelSources({ env, settings });
+      const before = await picker.availability();
+      assert.ok(before.catalog.chat.some(choice => choice.id.startsWith('google/')));
+      getModelConnection.mock.resetCalls();
+      getModelConnection.mock.mockImplementation(async vendor => {
+        if (vendor === 'anthropic') throw new Error('offline');
+        return stores.config.getModelConnection(vendor, env);
+      });
+      const after = await picker.availability();
+      if (mode === 'key') assert.deepEqual(after, before);
+      assert.deepEqual(after.catalog.chat, before.catalog.chat.filter(choice => !choice.id.startsWith('anthropic/')));
+      assert.deepEqual(after.catalog.image, before.catalog.image);
+      assert.deepEqual(after.providers, before.providers.map(p => p.id === 'anthropic' ? { id: p.id } : p));
+      assert.equal(getModelConnection.mock.calls.filter(call => call.arguments[0] === 'anthropic').length, 1);
+    });
+  });
+}
+
 test('an enrolled Claude subscription is ready only under strict customer funding', async t => {
   const { env, getModelConnection } = await warmSelection(t, 'workspace');
   const { check } = await readiness(t, env);
@@ -307,12 +347,13 @@ for (const savedKey of [false, true]) test('Claude choices include the subscript
   const { createManagementModelSources } = await import('../src/management/model-sources.ts');
   const { installationModelAccessGrant } = await import('../src/config/installation-model-access.ts');
   const { listInstallationModelProviders } = await import('../src/config/provider-keys.ts');
-  const { env, stores } = await warmSelection(t, 'workspace', savedKey);
+  const { env, stores, getModelConnection } = await warmSelection(t, 'workspace', savedKey);
   const { settings } = localGatewayAppStores(stores);
   await withCloudflareUserAgent(async () => {
     const providers = await listInstallationModelProviders(env, settings);
     assert.equal(providers.some(provider => provider.id === 'anthropic' && provider.configured), savedKey);
     const choices = await createManagementModelSources({ env, settings }).availability();
+    assert.equal(getModelConnection.mock.calls.filter(call => call.arguments[0] === 'anthropic').length, 1);
     assert.ok(choices.catalog.chat.some(choice => choice.id === 'anthropic/claude-sonnet-5'));
     assert.equal(choices.providers.find(p => p.id === 'anthropic')?.access, undefined);
     assert.equal(choices.providers.some(p => p.access === 'chatgpt_plan'), false);

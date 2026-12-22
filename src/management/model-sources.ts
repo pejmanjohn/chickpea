@@ -38,13 +38,18 @@ export function createManagementModelSources(input: {
     async availability() {
       await loadModelCatalog(settings, env);
       const runtimeProviders = await listInstallationModelProviders(env, settings);
-      const claude = deploymentServesManyInstallations(env) && engineBound(env) &&
-        (await workerSelection('anthropic', env, settings)).method === 'subscription';
+      // An unreadable choice rules out Claude alone. A saved key does not
+      // establish which method is active, even on a platform-funded list.
+      const selection = deploymentServesManyInstallations(env) && engineBound(env)
+        ? await workerSelection('anthropic', env, settings).catch(() => null) : undefined;
+      const claude = selection?.method === 'subscription';
       // Bound the other lists in this response too. Subscription readiness
       // always requires its own strict decision, independent of this fallback.
       const funding = claude && env ? await subscriptionFunding(env) ?? 'customer' : undefined;
+      const picker = { settings, env, runtimeProviders, ...(funding && { funding }),
+        ...(selection !== undefined && { anthropicSelection: selection }) };
       const [providers, image] = await Promise.all([
-        chatModelPickerProviders({ settings, env, runtimeProviders, ...(funding && { funding }) }),
+        chatModelPickerProviders(picker),
         availableRoleModels('image', settings, env, funding),
       ]);
       // Admin's picker leaves out the REST Workers AI provider and refuses a
@@ -53,7 +58,7 @@ export function createManagementModelSources(input: {
         .filter(({ id, configured }) => (configured || claude && id === 'anthropic') && id !== 'cloudflare-workers-ai')
         .flatMap(({ suggestions }) => suggestions));
       const [unavailable, openAiAuthMethod] = await Promise.all([
-        resolveModelReadiness({ settings, env, runtimeProviders, ...(funding && { funding }) }),
+        resolveModelReadiness(picker),
         resolveOpenAiAuthMethod(settings),
       ]);
       const ready = await Promise.all(candidates.map(async (id) => !(await unavailable(id))));
@@ -66,7 +71,7 @@ export function createManagementModelSources(input: {
       const access = new Map<ManagementModelProviderId, ManagementModelAccess>();
       for (const provider of providers) {
         const id = managementProviderId(provider.id);
-        if (id && provider.configured && !(claude && id === 'anthropic')) access.set(id, providerAccess(id, provider));
+        if (id && provider.configured && !(id === 'anthropic' && (claude || selection === null))) access.set(id, providerAccess(id, provider));
       }
       // A deployment serving many offers its installations no Workers AI.
       const offered: ManagementModelProviderId[] = deploymentServesManyInstallations(env)
