@@ -1,7 +1,7 @@
 import { linkReference, linkStage, traceCompanionLink } from './engine-link-log.ts';
 import { collectPicture, deniedPicture, sendPicture } from './engine-policies.ts';
 import type { PictureCall, PictureReply, PictureRpc } from './picture-contract.ts';
-import { verifySource } from '../../config/engine-transport-keys.ts';
+import { verifyRejection, verifySource } from '../../config/engine-transport-keys.ts';
 import { installationScopeOfObjectName, scopeInstallationEnv } from '../../config/installation-scope.ts';
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
@@ -100,6 +100,13 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     return sendPicture(this.env, this.#pictures.storage, this.#pictures.here, call);
   }
 
+  #transport(installationId: string) {
+    return scopeInstallationEnv({
+      CHICKPEA_TENANCY: this.env.CHICKPEA_TENANCY,
+      CHICKPEA_ENGINE_TRANSPORT_KEY: this.env.CHICKPEA_ENGINE_TRANSPORT_KEY,
+    }, { installationId });
+  }
+
   #verified(call: EngineLinkCall) {
     const installationId = this.#installationId;
     if (!installationId) return !('source' in call) ||
@@ -109,10 +116,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     // Reject a crossed source before schema validation hashes its binding.
     if (call.source?.installationId !== installationId || call.source.expiresAt !== null ||
         call.deploymentId !== installationId || call.op === 'claim' && call.turn?.installation !== installationId) return false;
-    return verifySource(scopeInstallationEnv({
-      CHICKPEA_TENANCY: this.env.CHICKPEA_TENANCY,
-      CHICKPEA_ENGINE_TRANSPORT_KEY: this.env.CHICKPEA_ENGINE_TRANSPORT_KEY,
-    }, { installationId }), call.source);
+    return verifySource(this.#transport(installationId), call.source);
   }
 
   engineLink(input: EngineLinkCall, maxThinkingTokens?: number) {
@@ -154,6 +158,10 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   async engineEgress(call: EngineEgressCall, local = false) {
     const installationId = this.#installationId;
     if (!this.#state || call?.installationId !== installationId) return { allow: false } as const;
+    if (installationId && call.op === 'report' && call.report?.refusal?.kind === 'rejected') {
+      const { id, proof } = call.report.refusal;
+      if (!verifyRejection(this.#transport(installationId), id, proof)) return { allow: false } as const;
+    }
     if (local && this.#router?.startup(call)) return { allow: true, seq: 0, ...(installationId ? { installationId } : {}) } as const;
     // Outbound runs in a different invocation. Return only opaque correlation
     // with an allowed check or spend, without another RPC or storage read.

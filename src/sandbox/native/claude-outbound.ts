@@ -1,4 +1,4 @@
-import { openTransport } from '../../config/engine-transport-outbound.ts';
+import { hostedRejectionProof, openTransport } from '../../config/engine-transport-outbound.ts';
 import type { EngineReport } from './engine-contract.ts';
 import { validPlaceholder } from './engine-spec.ts';
 import { isRecord, checkWindow, localReply, modelRequest, readCapped, refusalClass, type Arrival, type OutboundPolicy, type Outcome, type UsageReport } from './engine-policy.ts';
@@ -401,6 +401,7 @@ export const messagesPolicy: OutboundPolicy = {
     const limits = countedAs(headers);
     return { ...(requestId ? { requestId } : {}), ...(limits ? { limits } : {}) };
   },
+  rejectionProof: hostedRejectionProof,
   async refusal({ body, status }, limits) {
     const fields = await refusalClass(body, status === 401, ({ message }) => {
       const planRefusal = typeof message === 'string' ? PLAN_REFUSALS.find(([, text]) => text.test(message))?.[0] : undefined;

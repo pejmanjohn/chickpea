@@ -30,7 +30,7 @@ const report = v.strictObject({
   refusal: v.exactOptional(v.variant('kind', [
     v.strictObject({ v: v.literal(1), kind: v.literal('plan_limit') }),
     v.strictObject({ v: v.literal(1), kind: v.literal('renew'), id: hex }),
-    v.strictObject({ v: v.literal(1), kind: v.literal('rejected'), id: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)) }),
+    v.strictObject({ v: v.literal(1), kind: v.literal('rejected'), id: hex, proof: v.exactOptional(hex) }),
   ])),
   state: v.picklist(['started', 'final', 'unknown']),
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),

@@ -7,7 +7,7 @@ export interface EngineOutboundDeps {
   now(): number;
 }
 
-export interface OutboundEnv {
+export type OutboundEnv = {
   CHICKPEA_ENGINE_TRANSPORT_KEY?: string;
   CHICKPEA_NATIVE_ENGINES?: string;
   ENGINE: {
@@ -16,7 +16,7 @@ export interface OutboundEnv {
   };
   CHICKPEA_TENANCY: string;
   CHICKPEA_ENGINE_UNTIL: string;
-}
+};
 
 export type Arrival = Extract<EngineEgressResult, { allow: true }>;
 export type UsageReport = Omit<EngineReport, 'seq'>;
@@ -67,6 +67,7 @@ export interface OutboundPolicy {
   identify(request: Request): Identified | Outcome | undefined;
   interrupted?(latest: UsageReport | undefined): UsageReport | undefined;
   metadata?(headers: Headers): Metadata;
+  rejectionProof?(env: OutboundEnv, source: ClaimSource): string;
   refusal(response: Response, limits?: Limits): Promise<{
     fields: RefusalClass; rejected?: boolean; renew?: boolean; exhausted: boolean;
   }>;

@@ -2,13 +2,18 @@ import { decryptSlackSecretEnvelope } from '../slack/secret-envelope.ts';
 import { codexAuth, codexClaims } from '../sandbox/native/codex-auth.ts';
 import { constantTimeTextEqual } from '../security/constant-time.ts';
 import { is } from 'valibot';
-import { transportContext, transportRing, transportProof } from './engine-transport-keys.ts';
+import { rejectionProof, verifySource, transportContext, transportRing, transportProof } from './engine-transport-keys.ts';
 import { pictureSource, validSource, type ClaimSource, type PictureSource } from '../sandbox/native/engine-source-contract.ts';
 
 // Only the trusted outbound handler may call this, after durable consumption.
 export async function openTransport(env: unknown, source: ClaimSource) {
   if (!validSource(source)) throw new Error('invalid_engine_source');
   return open(env, source);
+}
+
+export function hostedRejectionProof(env: Record<string, unknown>, source: ClaimSource) {
+  if (source.provider !== 'anthropic' || !verifySource(env, source)) throw new Error('invalid_engine_source');
+  return rejectionProof(env, source.bindingDigest);
 }
 
 export function verifiedPicture(env: unknown, source: unknown): source is PictureSource {

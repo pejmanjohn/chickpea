@@ -125,10 +125,6 @@ async function answer(
     await interrupted();
     return denied('denied_grant');
   }
-  const challengeReport = (kind: 'rejected' | 'renew') => storeReport({
-    state: 'unknown', responseId: '', refusal: { v: 1, kind, id: bindingDigest },
-    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  });
   // The object installed these props and acknowledged them at both check
   // and spend. Never select a decryption key from the returned source.
   const transport = installationId ? scopeInstallationEnv({
@@ -147,7 +143,13 @@ async function answer(
     // A rejected credential must not wait on a possibly stalled error stream.
     const { fields, rejected, renew, exhausted } = await policy.refusal(upstream, sent.limits);
     if (rejected || renew) {
-      await challengeReport(renew ? 'renew' : 'rejected');
+      const proof = installationId && rejected ? policy.rejectionProof?.(transport, source) : undefined;
+      if (installationId && !proof) return denied('denied_grant');
+      await storeReport({
+        state: 'unknown', responseId: '', refusal: { v: 1, kind: renew ? 'renew' : 'rejected', id: bindingDigest,
+          ...(proof ? { proof } : {}) },
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      });
     } else if (spend.occurrenceReport === 1 && exhausted) {
       await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });

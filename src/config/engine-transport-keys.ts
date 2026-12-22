@@ -47,3 +47,19 @@ export function verifySource(env: unknown, value: unknown): value is ClaimSource
     return validSource(value) && constantTimeTextEqual(value.proof, transportProof(transportRing(env), value));
   } catch { return false; }
 }
+
+// A claim authorizes a send. Its proof must never double as evidence of the
+// provider's answer. Only the spent binding, not the envelope, survives cleanup.
+export function rejectionProof(env: Record<string, unknown>, digest: string) {
+  if (!requireInstallationScope(env)) throw new Error('invalid_engine_transport');
+  return createHmac('sha256', transportRing(env).proof)
+    .update(JSON.stringify(['hosted-claude-rejected-v1', digest])).digest('hex');
+}
+
+export function verifyRejection(env: Record<string, unknown>, digest: string, proof?: string) {
+  try {
+    return typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) &&
+      typeof proof === 'string' && /^[a-f0-9]{64}$/.test(proof) &&
+      constantTimeTextEqual(proof, rejectionProof(env, digest));
+  } catch { return false; }
+}
