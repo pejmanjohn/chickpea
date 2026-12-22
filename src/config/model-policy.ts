@@ -17,7 +17,7 @@ import { describeProviderKeySources } from './provider-keys.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
-import { findImageModel } from '../model-catalog/image-profiles.ts';
+import { findImageModel, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
 import { imageModelProfileReady, pictureCompanion, usablePictureSubscription } from '../images/provider.ts';
 import type {
   RuntimePlanCodingModelV1,
@@ -280,9 +280,10 @@ export async function resolveAgentModelForRole(
       : undefined;
   if (!resolved) return { unset: true, reason: 'role_unset' };
   const providerId = providerPrefix(resolved.modelId);
-  const unavailable = await roleProviderUnavailable(input, resolved.modelId);
+  const workspace = input.role === 'image' && resolved.modelId === WORKSPACE_PICTURE_ID;
+  const unavailable = workspace ? 'credential_missing' : await roleProviderUnavailable(input, resolved.modelId);
   if (unavailable === 'credential_missing' && input.role === 'image' &&
-      findImageModel(resolved.modelId)?.authMethod === 'api_key' &&
+      (workspace || findImageModel(resolved.modelId)?.authMethod === 'api_key') &&
       !input.frozenImageKey && !input.hasProviderCredential && pictureCompanion(input.env)) {
     try {
       const view = input.imageSelection ? await input.imageSelection('openai', input.env) :

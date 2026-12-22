@@ -15,7 +15,7 @@ import {
 import { describeProviderKeySources } from '../config/provider-keys.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
-import { findImageModel, type ImageModelProfile } from '../model-catalog/image-profiles.ts';
+import { findImageModel, WORKSPACE_PICTURE_ID, type ImageModelProfile } from '../model-catalog/image-profiles.ts';
 import { openAiSubscriptionAvailable } from '../openai-subscription/availability.ts';
 import { getOpenAiSubscriptionAuthorizationStatus } from '../openai-subscription/device-auth.ts';
 import { OpenAiSubscriptionError } from '../openai-subscription/errors.ts';
@@ -51,22 +51,30 @@ export async function usablePictureSubscription(view: ModelConnection, env: Plat
     (await import('../config/model-routing.ts')).routeFor('openai', 'workspace-subscription', env)?.harness === 'codex';
 }
 
+// A picker pass must not combine both methods if the selection changes mid-read.
+export async function pictureSelection(env?: PlatformEnv): Promise<ModelConnection | null | undefined> {
+  if (!pictureCompanion(env)) return undefined;
+  try { return await (await import('../config/model-routing.ts')).workerSelection('openai', env); }
+  catch { return null; }
+}
+
 /** Read-only readiness for one concrete profile; it never decrypts a bearer. */
 export async function imageModelProfileReady(
   profile: ImageModelProfile,
   env?: PlatformEnv,
   store?: SettingsStore,
   funding?: 'customer' | 'platform',
+  selection?: ModelConnection | null,
 ): Promise<boolean> {
-  if (profile.authMethod === 'subscription') {
-    if (!openAiSubscriptionAvailable() || !store) return false;
-    return (await getOpenAiSubscriptionAuthorizationStatus(store)).state === 'connected';
-  }
   if (pictureCompanion(env)) {
-    try {
-      const view = await (await import('../config/model-routing.ts')).workerSelection('openai', env);
-      if (view.method !== 'api_key' || !view.usable) return usablePictureSubscription(view, env);
-    } catch { return false; }
+    const view = selection === undefined ? await pictureSelection(env) : selection;
+    if (!view) return false;
+    if (profile.id === WORKSPACE_PICTURE_ID) return usablePictureSubscription(view, env);
+    if (view.method !== 'api_key' || !view.usable) return false;
+  }
+  if (profile.authMethod === 'subscription') {
+    if (profile.id === WORKSPACE_PICTURE_ID || !openAiSubscriptionAvailable() || !store) return false;
+    return (await getOpenAiSubscriptionAuthorizationStatus(store)).state === 'connected';
   }
   const unavailable = await modelProviderUnavailable(
     pricedModelRoute(profile.id, 'image_tokens'),
@@ -95,14 +103,17 @@ export async function resolveImageProvider(
   if (!profile) {
     return { ok: false, reason: 'unknown-model', detail: 'unknown_image_model' };
   }
-  if (profile.authMethod === 'subscription' && !openAiSubscriptionAvailable()) {
+  const workspace = profile.id === WORKSPACE_PICTURE_ID;
+  if (!workspace && profile.authMethod === 'subscription' && !openAiSubscriptionAvailable()) {
     return { ok: false, reason: 'misconfigured', detail: 'unsupported_runtime' };
   }
   const { resolveModelRoute, stateModelRoute, toolModelRoute, workerSelection } = await import('../config/model-routing.ts');
-  const selections = profile.authMethod === 'subscription' ? undefined : options.toolSelections;
+  const selections = options.toolSelections;
   const missing = { ok: false, reason: 'misconfigured', detail: 'missing_api_key' } as const;
   let route;
-  if (profile.authMethod === 'api_key' && !selections?.openai && pictureCompanion(env)) {
+  // A workspace picture pin must never fall through to a key or the older client.
+  if (workspace && (selections?.openai || !pictureCompanion(env))) return missing;
+  if ((workspace || profile.authMethod === 'api_key') && !selections?.openai && pictureCompanion(env)) {
     // A null frozen choice denies keys. Only a fresh affirmative subscription
     // read and the state owner's per-request grant can authorize a picture.
     let view: ModelConnection;
@@ -119,10 +130,10 @@ export async function resolveImageProvider(
       const client = workspacePictureClient(profile, env, view, subject);
       return { ok: true, profile: client.profile, client };
     }
-    if (selections) return missing;
+    if (workspace || selections) return missing;
     route = await resolveModelRoute(modelId, { getModelConnection: async () => view }, env);
   } else {
-    route = selections ? await toolModelRoute(providerId, selections, env) : await stateModelRoute(modelId, env);
+    route = selections && profile.authMethod === 'api_key' ? await toolModelRoute(providerId, selections, env) : await stateModelRoute(modelId, env);
   }
   if (route?.harness !== 'standard') return { ok: false, reason: 'misconfigured', detail: 'missing_api_key' };
   if (profile.authMethod === 'subscription') {

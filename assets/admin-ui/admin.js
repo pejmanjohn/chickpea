@@ -8190,7 +8190,7 @@
       models.filter(function (model) { return model.providerId === providerId; })
         .forEach(function (model) {
           var note = model.authMethod === "subscription"
-            ? " \u00b7 ChatGPT subscription \u00b7 generation only" + (model.maxOutputs === 1 ? " \u00b7 one per call" : "")
+            ? " · ChatGPT subscription" + (model.acceptsImageInput ? " · generation and edits" : " · generation only") + (model.maxOutputs === 1 ? " \u00b7 one per call" : "")
             : model.lowerCost ? " \u00b7 lower cost" : "";
           html += '<button type="button" class="combo-opt ' + (current === model.id ? "active" : "") + '" data-action="pick-image-model" data-model="' + esc(model.id) + '">' + modelOptionHtml(model.id, model.name, note) + '</button>';
         });
@@ -15422,7 +15422,7 @@
     var sentence = "When an Agent makes an image, the prompt text it writes and any images people post in that Slack thread are sent to " +
       (providers.length ? providers.join(", ") : "the model provider") + ".";
     var detail = selected && selected.authMethod === "subscription"
-      ? " " + selected.name + " uses the connected ChatGPT subscription and generates one image per call. It is generation only, and exact output settings are unavailable."
+      ? " " + selected.name + " uses the connected ChatGPT subscription and generates one image per call." + (selected.acceptsImageInput ? " It can edit images. Exact output settings are unavailable." : " It is generation only, and exact output settings are unavailable.")
       : lowerCostNames.length ? " " + joinNames(lowerCostNames) + (lowerCostNames.length === 1 ? " costs" : " cost") +
         " less per image than the newer models, except at high quality and above." : "";
     return '<p class="hint">' + esc(sentence + detail) + '</p>';
@@ -15474,7 +15474,7 @@
       values.map(function (modelId) {
         var model = imageModelById(modelId);
         var label = modelOptionLabel(modelId, model ? model.name : "") +
-          (model && model.authMethod === "subscription" ? " · ChatGPT subscription · generation only" + (model.maxOutputs === 1 ? " · one per call" : "") : "");
+          (model && model.authMethod === "subscription" ? " · ChatGPT subscription" + (model.acceptsImageInput ? " · generation and edits" : " · generation only") + (model.maxOutputs === 1 ? " · one per call" : "") : "");
         return '<option value="' + esc(modelId) + '"' + (modelId === draft ? ' selected' : '') + '>' + esc(label) + '</option>';
       }).join("");
     var changed = draft !== chosen;

@@ -16,8 +16,11 @@ export const IMAGE_EDIT_INPUT_CAP = 16;
 /** Generations and edits return at most 10 images per call (`n`, OpenAI Images API reference). */
 export const IMAGE_OUTPUT_CAP = 10;
 
+export const WORKSPACE_PICTURE_ID = 'openai/gpt-image-2' as const;
+
 export const IMAGE_MODEL_IDS = [
   OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
+  WORKSPACE_PICTURE_ID,
   'openai/gpt-image-2.6-flare',
   'openai/gpt-image-2.6-sunburst',
   'openai/gpt-image-2.5-flare',
@@ -40,7 +43,7 @@ export interface ImageModelProfile extends ImageModel<typeof OPENAI_IMAGES_API> 
 }
 
 function apiKeyImageProfile(
-  id: Exclude<ImageModelId, typeof OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID>,
+  id: Exclude<ImageModelId, typeof OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID | typeof WORKSPACE_PICTURE_ID>,
   name: string,
 ): ImageModelProfile {
   const profile: ImageModelProfile = {
@@ -67,22 +70,20 @@ function apiKeyImageProfile(
   return Object.freeze(profile);
 }
 
-function subscriptionImageProfile(): ImageModelProfile {
+function subscriptionImageProfile(workspace = false): ImageModelProfile {
   const profile: ImageModelProfile = {
-    id: OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
+    id: workspace ? WORKSPACE_PICTURE_ID : OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
     type: 'image',
-    name: 'ChatGPT Image',
+    name: workspace ? 'GPT Image 2' : 'ChatGPT Image',
     api: OPENAI_IMAGES_API,
     provider: 'openai',
     baseUrl: OPENAI_SUBSCRIPTION_BASE,
-    // This is only the bounded request hint verified by the private proof. The
-    // catalog id and returned appliedModel stay generic because the response
-    // did not attest which image model actually rendered the output.
-    model: 'gpt-image-2.5-flare',
-    input: ['text'],
+    // Only the older service uses a request hint without attesting a model.
+    model: workspace ? WORKSPACE_PICTURE_ID.slice('openai/'.length) : 'gpt-image-2.5-flare',
+    input: workspace ? ['text', 'image'] : ['text'],
     output: ['image'],
     authMethod: 'subscription',
-    maxEditInputs: 0,
+    maxEditInputs: workspace ? 5 : 0,
     maxOutputs: 1,
     supportsOutputControls: false,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -97,6 +98,7 @@ function subscriptionImageProfile(): ImageModelProfile {
 // for this small role, and an Owner-facing picker must not show chat models.
 const IMAGE_MODEL_PROFILES: readonly ImageModelProfile[] = Object.freeze([
   subscriptionImageProfile(),
+  subscriptionImageProfile(true),
   apiKeyImageProfile('openai/gpt-image-2.6-flare', 'GPT Image 2.6 Flare'),
   apiKeyImageProfile('openai/gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst'),
   apiKeyImageProfile('openai/gpt-image-2.5-flare', 'GPT Image 2.5 Flare'),

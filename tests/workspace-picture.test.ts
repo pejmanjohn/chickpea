@@ -714,3 +714,34 @@ test('an older state owner without picture authority fails closed before contact
   assert.deepEqual(await (await f.client()).generate(generation), missing);
   assert.equal(f.copies.length + f.requests.length + f.recorded.length + f.counters.keys, 0);
 });
+test('the subscription picker offers only the model the picture request actually sends', async t => {
+  const f = await fixture(t);
+  const { availableRoleModels, modelRoleChoiceError } = await import('../src/config/model-choices.ts');
+  await withCloudflareUserAgent(async () => {
+    const choices = () => availableRoleModels('image', f.ports.settings, f.env);
+    const id = 'openai/gpt-image-2';
+    assert.deepEqual(await choices(), [{ id, name: 'GPT Image 2', providerId: 'openai',
+      authMethod: 'subscription', acceptsImageInput: true, maxOutputs: 1, supportsOutputControls: false }]);
+    const choose = (modelId: string) => modelRoleChoiceError({
+      role: 'image', modelId, settingsStore: f.ports.settings, platformEnv: f.env,
+    });
+    assert.equal(await choose(id), undefined);
+    assert.ok(await choose(modelId));
+    const role = await resolveAgentModelForRole({ role: 'image', agent: { id: 'fixture', kind: 'user' },
+      agentRole: { modelId: id }, env: f.env, settings: f.ports.settings, frozenImageKey: null });
+    assert.deepEqual(imageCapabilityForResolution(role), f.plan.imageCapability);
+    const resolve = () => resolveImageProvider(id, f.env, f.ports.settings, {
+      pictureSubject: () => f.subject, toolSelections: selections,
+    });
+    const result = await resolve();
+    assert.ok(result.ok);
+    const made = await result.client.generate(generation);
+    assert.ok(made.ok);
+    assert.equal(made.appliedModel, id);
+    assert.equal(f.counters.keys, 0);
+    f.switchToKey();
+    assert.equal((await resolve()).ok, false);
+    assert.ok(await choose(id));
+    await withEnv({ OPENAI_API_KEY: 'fixture' }, async () => assert.equal((await choices()).length, 4));
+  });
+});

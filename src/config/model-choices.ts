@@ -1,6 +1,6 @@
 import { planDependencies, planStatus } from '../chatgpt-plan/connection.ts';
-import { imageModelProfileReady } from '../images/provider.ts';
-import { findImageModel, listImageModels } from '../model-catalog/image-profiles.ts';
+import { imageModelProfileReady, pictureSelection } from '../images/provider.ts';
+import { findImageModel, listImageModels, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
 import { activeModelCatalogSnapshot, loadModelCatalog } from '../model-catalog/index.ts';
 import { getBuiltinModel } from '../model-catalog/pi-builtin-models.ts';
 import { openAiSubscriptionAvailable } from '../openai-subscription/availability.ts';
@@ -212,10 +212,11 @@ export async function availableRoleModels(
   funding?: ModelRequestFundingSource,
 ): Promise<RoleModelChoice[]> {
   if (role !== 'image') return [];
+  const selection = await pictureSelection(platformEnv);
   const models = [];
   for (const provider of IMAGE_ROLE_PROVIDER_IDS) {
     for (const profile of listImageModels(provider)) {
-      if (!await imageModelProfileReady(profile, platformEnv, settingsStore, funding)) continue;
+      if (!await imageModelProfileReady(profile, platformEnv, settingsStore, funding, selection)) continue;
       models.push({
         id: profile.id,
         name: profile.name,
@@ -252,6 +253,7 @@ export async function modelRoleChoiceError(input: {
   const profile = findImageModel(input.modelId);
   if (!profile) return `${input.modelId} is not an image model.`;
   if (profile.authMethod === 'subscription') {
+    if (profile.id === WORKSPACE_PICTURE_ID) return 'Select a connected ChatGPT subscription before choosing GPT Image 2.';
     return openAiSubscriptionAvailable()
       ? `Connect a ChatGPT subscription before choosing ${input.modelId}.`
       : `${input.modelId} is not available on this installation.`;
