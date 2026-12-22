@@ -18,7 +18,7 @@ if (!process.argv[2] || process.argv[2] === '--test') {
     // Share only test inputs and adapters. The archive supplies every product module.
     for (const file of [here + '/fields.json', here + '/compiler.ts', 'tests/helpers/scheduled-occurrence.ts',
       'tests/helpers/mixed-build.ts', 'tests/helpers/released-store-workload.ts', 'tests/helpers/agent-object-sql.ts',
-      'tests/helpers/config-storage-scenario.ts']) {
+      'tests/helpers/config-storage-scenario.ts', 'tests/helpers/direct-worker.ts', 'tests/helpers/released-admission.ts']) {
       cpSync(file, join(dir, file));
     }
     if (process.argv[2] === '--test') {

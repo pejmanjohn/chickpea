@@ -90,6 +90,8 @@ export async function withDirectWorker(
   run: (worker: DirectWorker) => Promise<void>,
   options: {
     note?: () => Promise<unknown>;
+    /** Allow a different build to reopen this exact database. */
+    storage?: FakeObjectStorage;
     /** Deployment variables, such as CHICKPEA_SLACK_ADMISSION. */
     env?: Record<string, unknown>;
     admission?: StoreAdmission;
@@ -108,7 +110,7 @@ export async function withDirectWorker(
     [workerCredentialKeySlot(keyring.currentKeyId)]: keyring.keys[keyring.currentKeyId],
     ...options.env,
   };
-  const storage = new FakeObjectStorage();
+  const storage = options.storage ?? new FakeObjectStorage();
   const db = new DoSqlStateDb(storage.asDurableObjectStorage());
   const stores = buildTagStateStores(db, platform as PlatformEnv, { gatewayLeaseOwner: 'test' });
   const call = <T>(fn: () => T) => {

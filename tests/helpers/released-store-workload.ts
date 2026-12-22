@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { effectiveSlackConfigFromAssignment } from '../../src/config/effective-config.ts';
 import { hashRoutineValue } from '../../src/routines/ids.ts';
 import { WorkspaceManagementService } from '../../src/management/service.ts';
+import { sha256Hex } from '../../src/security/digest.ts';
 import { TestRunLifecycle } from '../../src/state/test-run-lifecycle.ts';
 import { practicePlanDigest } from '../../src/management/mcp-v5/test-runs.ts';
 import { TestRunUsageRecorder } from '../../src/usage/test-run-usage.ts';
@@ -16,7 +17,7 @@ import { DoSqlStateDb } from '../../src/state/do-state-db.ts';
 import type { FakeObjectStorage } from './installation-objects.ts';
 import { codingWorkerInstanceId, codingWorkerBindingForPlan } from '../../src/sandbox/coding-worker-binding.ts';
 import { codingWorkerSubmissionId, readStagedCodingWorkerBindingFrom, readStagedCodingWorkerRunFrom } from '../../src/agents/coding-worker-staging.ts';
-import { parseSlackTurnInput, readStagedTurnInputJson } from '../../src/agents/turn-input.ts';
+import { parseSlackTurnInput, readStagedTurnInputJson, readStagedTurnInputJsonBySubmission } from '../../src/agents/turn-input.ts';
 import type { BindingId, WorkId } from '../../src/work/types.ts';
 import type { RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
 import { installation, withCompiler } from '../fixtures/released-plans/compiler.ts';
@@ -122,10 +123,19 @@ async function messages(stores: TagStateStores) {
     file = next.presentation;
   }
   const web = await stores.webChat();
-  const target = { workspaceId, channelId: web.open(person).channelId };
+  const initial = web.open(person);
+  const target = { workspaceId, channelId: web.restart(workspaceId, initial.channelId)!.channelId };
+  assert.ok(web.issueTrigger(workspaceId, target.channelId));
   assert.ok(web.appendPersonMessage({ ...target, clientMessageId: 'start', text: 'Summarize.' }).ok);
-  assert.ok(web.execute({ ...target, op: 'post', botUserId: 'agent', text: 'Answered.' }).ok);
-  return { target, afterReplay };
+  const staged = web.execute({ ...target, op: 'stage_file', name: 'report.txt', chunks: ['ZG9uZQ=='] });
+  assert.ok(staged.ok && staged.file);
+  const fileId = staged.file.id;
+  assert.ok(web.execute({ ...target, op: 'post', botUserId: 'agent', text: 'Answered.', fileIds: [fileId] }).ok);
+  const action = { op: 'answer', person, action: 'press', key: 'button', fingerprint: 'press', owner: 'request' } as const;
+  assert.ok(web.panel(action).ok);
+  assert.ok(web.panel({ ...action, answer: '{"revision":1}' }).ok);
+  const fence = { workspace_id: workspaceId, channel_id: channelId, root_ts: rootTs, message_ts: reply.messageTs, updated_at: Date.now() };
+  return { target, afterReplay, action, fileId, fence };
 }
 
 export async function workload(storage: FakeObjectStorage, turns: (stores: TagStateStores, plan: RuntimePlanV2) => Promise<void>) {
@@ -143,6 +153,11 @@ export async function workload(storage: FakeObjectStorage, turns: (stores: TagSt
       const shared = config.listWorkspaceInstallations().flatMap(w => config.listConnectionAccounts(w.workspaceId))
         .find(account => account.id === 'connection_scenario_notes_shared')!;
       assert.equal(config.releaseSignInReference({ connectionAccountId: shared.id, expectedRevision: shared.revision }).kind, 'released');
+      stores.gatewayInbox.admit({
+        protocolVersion: 1, kind: 'event.deliver', deliveryId: 'delivery:Event', bindingId: 'binding_scenario',
+        workspaceId: thread[0], envelope: { workspaceId: thread[0], eventId: 'Event', eventTime: Date.now(),
+          event: { type: 'app_mention', channel: thread[1], user: 'requester', ts: '1.1', event_ts: '1.1', text: 'Hello' } },
+      });
       const approvals = await changes(stores);
       const plan = await owner.compile(scenario, undefined, 'member');
       await turns(stores, plan);
@@ -184,6 +199,12 @@ export async function readWorkload(dir: string, storage: FakeObjectStorage, ids:
       const stores = buildTagStateStores(db, {}, options);
       const { config, settings, identity, turnJobs, management, routines } = stores;
       const { who, applied, pending } = ids.approvals;
+      const inbox = stores.gatewayInbox.claimPending();
+      assert.equal(inbox.length, 1);
+      const body = 'Use metric units.';
+      const replay = stores.memory.putAgentMemory({ agentId, body, expectedRevision: 0,
+        idempotencyKey: 'turn1', idempotencyDigest: await sha256Hex(body) });
+      assert.equal(replay.revision, 1);
       const usage = stores.usage.getOperation(ids.operationId);
       assert.ok(usage);
       const schedule = routines.getRun(SCHEDULED_OCCURRENCE)!;
@@ -191,6 +212,11 @@ export async function readWorkload(dir: string, storage: FakeObjectStorage, ids:
       const web = await stores.webChat();
       const history = web.read({ ...ids.target, viewerSlackUserId: person.slackUserId });
       assert.ok(history.ok);
+      const file = web.panel({ ...ids.target, op: 'file', viewerSlackUserId: person.slackUserId, fileId: ids.fileId });
+      assert.ok(file.ok && file.op === 'file' && file.file);
+      const answer = web.panel(ids.action);
+      assert.ok(answer.ok && answer.op === 'answer' && answer.state === 'answered');
+      assert.equal(answer.answer, '{"revision":1}');
       const context = config.listSlackPublicContext(...thread);
       assert.deepEqual(context.map(row => row.text), ['Edited']);
       const proposals = [applied, pending].map(id => management.getChangeSetProposal(id)!);
@@ -198,11 +224,14 @@ export async function readWorkload(dir: string, storage: FakeObjectStorage, ids:
       const assignments = turnJobs.listPending().map(job => effectiveSlackConfigFromAssignment(job.assignment));
       assert.equal(assignments.length, 2);
       const turns = ['turn0', 'turn1'].map(id => {
-        const staged = parseSlackTurnInput(readStagedTurnInputJson(sql, id)!);
+        const receipt = turnJobs.getFlueReceipt(id)!;
+        const json = readStagedTurnInputJson(sql, id)!;
+        assert.equal(readStagedTurnInputJsonBySubmission(sql, receipt.submissionId), json);
+        const staged = parseSlackTurnInput(json);
         const frozen = turnJobs.getFrozenRuntimePlan(id)!;
         assert.deepEqual(staged.runtimePlan, frozen.runtimePlan);
         return { staged, frozen, envelope: turnJobs.getTurnEnvelope(id), dispatch: turnJobs.getDispatchEnvelope(id),
-          receipt: turnJobs.getFlueReceipt(id), settlement: turnJobs.getFlueSettlement(id),
+          receipt, settlement: turnJobs.getFlueSettlement(id),
           binding: turnJobs.getAgentBinding(frozen.runtimePlan.conversation.continuityKey) };
       });
       const instance = codingWorkerInstanceId(codingWorkerBindingForPlan(turns[0]!.staged.runtimePlan, 'work'));
@@ -215,7 +244,7 @@ export async function readWorkload(dir: string, storage: FakeObjectStorage, ids:
         user: identity.getUser(who.userId), membership: identity.getMembership(who.membershipId),
         auth: identity.getAuthControl(), operations: identity.listAuthOperations(), owner: identity.getOwnerClaim(),
         organization: identity.getOrganization(), external: identity.listExternalIdentities(),
-        assignments, turns, context, proposals, undo: management.getUndo(applied), schedule, definition, history,
+        tombstones: web.tombstones(thread[0]), inbox, replay, answer, file, assignments, turns, context, proposals, undo: management.getUndo(applied), schedule, definition, history,
         confirmation: routines.getConfirmation(hashRoutineValue('delete')), revisions: routines.listRevisions(ids.scheduleId),
         admissions: routines.listAdmissions(SCHEDULED_OCCURRENCE), audit: routines.listAuditEvents(),
         workRecord: stores.work.getWork(definition.workId as WorkId), workBinding: stores.work.getBinding(definition.bindingId as BindingId),

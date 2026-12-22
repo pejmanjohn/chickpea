@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
+import { opaqueId } from '../src/work/admission.ts';
 import { routeFor } from '../src/config/model-routing.ts';
 import { sha256Hex } from '../src/security/digest.ts';
 import { hasImplicitKeys, turnSelections } from '../src/agents/turn-selections.ts';
@@ -123,7 +124,8 @@ async function answer(state: Pick<ReturnType<typeof open>, 'rows' | 'sql' | 'mem
             async apply(args) {
               const op = args.operations[0]!;
               assert.equal(op.kind, 'update_agent_memory');
-              const saved = state.memory.putAgentMemory({ agentId: plan.agentId, expectedRevision: op.expectedRevision, body: op.body });
+              const saved = state.memory.putAgentMemory({ agentId: plan.agentId, expectedRevision: op.expectedRevision, body: op.body,
+                idempotencyKey: id, idempotencyDigest: await sha256Hex(op.body) });
               return { ok: true, result: { operationId: id, status: 'completed', outcomes: [{
                 operationKind: op.kind, disposition: 'applied', changed: [{ kind: 'memory', id: saved.agentId, revision: saved.revision }],
               }] } };
@@ -395,7 +397,17 @@ if (process.env.RELEASED_SOURCE) test('every owner and Agent table survives a ch
   const released: typeof head = await import(pathToFileURL(join(root, 'tests/helpers/released-store-workload.ts')).href);
   const dir = mkdtempSync(join(tmpdir(), 'stores-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const currentAdmission = await import('./helpers/released-admission.ts');
+  const releasedAdmission: typeof currentAdmission = await import(pathToFileURL(join(root, 'tests/helpers/released-admission.ts')).href);
   let nextId = 0;
+  let nextByte = 0;
+  // Synthetic keys, nonces and opaque handles only. Use the same byte stream
+  // so encrypted rows must match in full, including the authenticated data.
+  t.mock.method(crypto, 'getRandomValues', (view: ArrayBufferView) => {
+    const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = ++nextByte;
+    return view;
+  });
   // Give each writer the same sequence so foreign keys, derived identifiers
   // and digests are compared intact. withCompiler fixes the clock.
   const uuid = () => ('00000000-0000-4000-8000-' + String(++nextId).padStart(12, '0')) as ReturnType<typeof crypto.randomUUID>;
@@ -405,7 +417,7 @@ if (process.env.RELEASED_SOURCE) test('every owner and Agent table survives a ch
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   async function write(writer: Build, harness: typeof head, label: string) {
     const folder = join(dir, label);
-    nextId = 0;
+    nextId = nextByte = 0;
     mkdirSync(folder);
     const storage = () => new FakeObjectStorage('owner', new DatabaseSync(join(folder, 'owner.db')));
     const writerDb = storage();
@@ -431,29 +443,82 @@ if (process.env.RELEASED_SOURCE) test('every owner and Agent table survives a ch
     const agent = tables('agent.db');
     const readerDb = storage();
     const read = await released.readWorkload(folder, readerDb, ids).finally(() => readerDb.database.close());
-    // The web store mints one channel from random bytes. Keep every reference
-    // to that exact channel linked and leave all other strings untouched.
     assert.match(ids.target.channelId, /^Dweb_[a-z2-7]{16}$/);
-    const result = { ids, read, owner, agent };
-    return JSON.parse(JSON.stringify(result, (_key, value) =>
-      value === ids.target.channelId ? '<web channel>' : value)) as typeof result;
+    const admission = writer === main ? releasedAdmission : currentAdmission;
+    const directDb = () => new FakeObjectStorage('direct', new DatabaseSync(join(folder, 'direct.db')));
+    const directWriter = directDb();
+    const direct = await admission.directWorkload(t, directWriter).finally(() => directWriter.database.close());
+    const directRows = tables('direct.db');
+    const directReader = directDb();
+    const continued = await withCloudflareUserAgent(() => releasedAdmission.readDirect(directReader, direct))
+      .finally(() => directReader.database.close());
+    const { env: _, ...references } = direct;
+    return { ids, read, owner, agent, directRows, continued, references };
   }
   const expected = await write(main, released, 'released');
   const actual = await write(current, head, 'candidate');
   assert.deepEqual(actual.ids.afterReplay, ['Edited']);
   assert.deepEqual(expected.ids.afterReplay, ['Edited', 'Withdrawn']);
-  assert.deepEqual(actual.ids.fees, expected.ids.fees);
+  assert.deepEqual({ ...actual.ids, afterReplay: expected.ids.afterReplay }, expected.ids);
+  assert.equal(actual.references.replayed, false);
+  assert.equal(expected.references.replayed, true);
+  const { owner, agent, directRows } = actual;
   for (const store of ['owner', 'agent'] as const) {
     for (const [name, table] of Object.entries(actual[store])) {
       const old = expected[store][name];
-      console.log('table', name, table.rows.length, old?.rows.length ?? '-', ...['indexes', 'columns', 'rows'].filter(k =>
-        !isDeepStrictEqual(table[k as keyof typeof table], old?.[k as keyof typeof table])));
+      const direct = actual.directRows[name];
+      const prior = expected.directRows[name];
+      console.log('table', name, table.rows.length + (direct?.rows.length ?? 0),
+        (old?.rows.length ?? 0) + (prior?.rows.length ?? 0), ...['indexes', 'columns', 'rows'].filter(k =>
+          !isDeepStrictEqual(table[k as keyof typeof table], old?.[k as keyof typeof table]) ||
+          !isDeepStrictEqual(direct?.[k as keyof typeof table], prior?.[k as keyof typeof table])));
     }
   }
-  const { owner, agent } = actual;
-  const deletions = owner.config_slack_public_context_deletions!;
-  assert.equal(deletions.rows.length, 1);
-  delete owner.config_slack_public_context_deletions;
+  for (const run of [actual, expected]) {
+    for (const name of ['slack_claims', 'slack_threads', 'agent_snapshots', 'slack_turn_inputs', 'slack_active_work',
+      'runs', 'run_executions', 'usage_model_requests', 'usage_run_steps', 'usage_daily_rollups', 'ui_surfaces',
+      'identity_browser_sessions', 'management_receipt_outbox', 'board_tasks', 'usage_credentials',
+      'app_encrypted_credential_revisions', 'identity_slack_credential_revisions', 'usage_connector_attempts']) {
+      assert.ok(run.directRows[name]!.rows.length, name);
+    }
+    for (const name of ['web_chat_answers', 'web_chat_files', 'agent_memory_mutation_receipts', 'gateway_inbox']) {
+      assert.ok(run.owner[name]!.rows.length, name);
+    }
+    // Both databases use the same owner schema. Check that before comparing
+    // the additions once, then compare the rows from each workload separately.
+    assert.deepEqual(Object.keys(run.directRows), Object.keys(run.owner));
+    for (const [name, table] of Object.entries(run.directRows)) {
+      assert.deepEqual(table.columns, run.owner[name]!.columns);
+      assert.deepEqual(table.indexes, run.owner[name]!.indexes);
+    }
+    assert.equal(run.directRows.usage_daily_rollups!.rows[0]!.metered_operation_count, 1);
+    const { resumed } = run.references;
+    const suffix = run === actual ? ':2' : '';
+    const attempt = opaqueId('delivery', resumed.executionId + ':slack_chat_stream' + suffix);
+    const pending = run.directRows.runs!.rows.find(row => row.id === resumed.runId)!;
+    assert.equal(resumed.attempt, attempt);
+    assert.equal(pending.delivery_attempt_id, attempt);
+    assert.equal(run.continued.delivered.deliveryAttemptId, attempt);
+    const events = run.directRows.audit_events!.rows.filter(row =>
+      row.subject_id === resumed.runId && row.event_type === 'work.delivery_started');
+    assert.equal(events.length, 1);
+    const event = events[0]!;
+    assert.equal(event.event_id, 'work:delivery_started:' + attempt);
+    assert.equal(event.idempotency_key, event.event_id);
+    assert.deepEqual(JSON.parse(String(event.metadata_json)), { deliveryAttemptId: attempt, runId: resumed.runId });
+    // Only the checked attempt and its three audit references differ.
+    // Main has already recovered this exact pending stream on each file.
+    delete event.event_id;
+    delete event.idempotency_key;
+    delete event.metadata_json;
+    delete pending.delivery_attempt_id;
+    resumed.attempt = 'verified';
+    run.continued.delivered.deliveryAttemptId = 'verified';
+  }
+  for (const [tables, fence] of [[owner, actual.ids.fence], [directRows, actual.references.fence]] as const) {
+    assert.deepEqual(tables.config_slack_public_context_deletions!.rows, [fence]);
+    delete tables.config_slack_public_context_deletions;
+  }
 
   // Permit only the specific additive columns and non-unique indexes.
   // The released readers above must produce identical results without them.
@@ -463,7 +528,7 @@ if (process.env.RELEASED_SOURCE) test('every owner and Agent table survives a ch
     assert.deepEqual(columns[column], [type, 0, null, 0]);
     delete columns[column];
     assert.ok(rows.length);
-    for (const row of rows) {
+    for (const row of [...rows, ...(tables === owner ? directRows[table]!.rows : [])]) {
       assert.deepEqual(row[column], value);
       delete row[column];
     }
@@ -488,12 +553,20 @@ if (process.env.RELEASED_SOURCE) test('every owner and Agent table survives a ch
   }
   // listPending decodes this open object. Compare the effective configuration
   // main built from it with and without the extra route.
-  for (const row of owner.turn_jobs!.rows) {
-    const assignment = JSON.parse(String(row.assignment_json));
-    assert.deepEqual(assignment.modelRoute, routeFor('openai', 'workspace-key'));
-    delete assignment.modelRoute;
-    row.assignment_json = JSON.stringify(assignment);
+  for (const [tables, route] of [
+    [owner, routeFor('openai', 'workspace-key')], [directRows, routeFor('local-stub', 'deployment-binding')],
+  ] as const) {
+    assert.ok(route);
+    for (const row of tables.turn_jobs!.rows) {
+      const assignment = JSON.parse(String(row.assignment_json));
+      assert.deepEqual(assignment.modelRoute, route);
+      delete assignment.modelRoute;
+      row.assignment_json = JSON.stringify(assignment);
+    }
   }
+  assert.deepEqual(actual.continued, expected.continued);
+  assert.deepEqual({ ...actual.references, replayed: true }, expected.references);
+  for (const [name, table] of Object.entries(directRows)) assert.deepEqual(table.rows, expected.directRows[name]!.rows, name);
   assert.deepEqual(actual.read, expected.read);
   assert.deepEqual(owner, expected.owner);
   assert.deepEqual(agent, expected.agent);
