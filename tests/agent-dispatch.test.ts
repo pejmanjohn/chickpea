@@ -1685,7 +1685,7 @@ test('a rejected Anthropic key and a failed subscription turn use the same safe 
     await assert.rejects(() => promptSlackThreadAgent(promptInput(state(), handle({
       async read() {
         throw new AgentRunError({ outcome: 'failed', submissionId: RECEIPT.submissionId,
-          cause: { type: 'operation_failed', message: 'prompt failed: ' + reason } });
+          cause: { type: 'operation_failed', message: 'dispatch(' + RECEIPT.submissionId + ') failed: ' + reason } });
       },
     }))), (error: unknown) => error instanceof AgentPromptFailure && agentFailureText(error) === AGENT_FAILURE_TEXT);
   }

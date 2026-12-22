@@ -199,8 +199,11 @@ function withAdmin(h: Awaited<ReturnType<typeof harness>>): Hono {
 
 test('src/app.ts mounts the setup router before Admin, as withAdmin does', () => {
   const source = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8');
-  const setup = source.indexOf('createManagementSetupRoutes(');
-  assert.ok(setup > 0 && source.indexOf('createAdminRoutes(', setup) > setup,
+  // Setup can call Admin in process, so construction order differs from mount order.
+  assert.match(source, /const admin = createAdminRoutes\(/);
+  const setup = source.indexOf(".route('/', createManagementSetupRoutes(");
+  const admin = source.indexOf(".route('/', admin)");
+  assert.ok(setup > 0 && admin > setup,
     "a setup link's OAuth return reaches the setup router before Admin's /oauth/callback");
 });
 
