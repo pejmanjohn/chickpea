@@ -1885,14 +1885,16 @@ export class ConfigStoreLogic {
     this.db.transaction(() => {
       if (tableColumns(this.db, 'config_slack_public_context').has('deleted')) {
         this.db.run(
-          `INSERT OR IGNORE INTO config_slack_public_context_deletions
+          `-- contract: Preserve earlier inline deletions as keys before removing their blank context rows.
+           INSERT OR IGNORE INTO config_slack_public_context_deletions
            SELECT workspace_id, channel_id, root_ts, message_ts, updated_at
            FROM config_slack_public_context WHERE deleted = 1`,
         );
       }
       // A build unaware of fences could have accepted a replay in the meantime.
       this.db.run(
-        `DELETE FROM config_slack_public_context
+        `-- contract: Remove only exact fenced messages, including replays accepted by an older writer.
+         DELETE FROM config_slack_public_context
          WHERE (workspace_id, channel_id, root_ts, message_ts) IN (
            SELECT workspace_id, channel_id, root_ts, message_ts FROM config_slack_public_context_deletions
          )`,

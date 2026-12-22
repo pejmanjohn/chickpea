@@ -83,15 +83,30 @@ test('deleting a recorded reply clears its contents and prevents replay and rese
 const reply = { workspaceId: 'workspace', channelId: 'Cchannel', rootTs: '100.1', messageTs: '101.1',
   role: 'human' as const, text: 'Withdrawn' };
 
-test('an earlier inline deletion moves once, leaving ordinary context intact', t => {
+function reinsert(db: ReturnType<typeof openStateDb>, updatedAt: number) {
+  db.run(
+    `INSERT INTO config_slack_public_context (workspace_id, channel_id, root_ts, message_ts, role, text, updated_at)
+     VALUES (?, ?, ?, ?, 'human', ?, ?)`,
+    reply.workspaceId, reply.channelId, reply.rootTs, reply.messageTs, reply.text, updatedAt,
+  );
+}
+
+const key = [reply.workspaceId, reply.channelId, reply.rootTs, reply.messageTs] as const;
+
+for (const legacy of [false, true]) test(`reinstall removes a replay after an ${legacy ? 'inline' : 'ordinary'} deletion`, t => {
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const open = () => new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
   const original = open();
   const kept = original.putSlackPublicContext({ ...reply, messageTs: reply.rootTs });
   const removed = original.putSlackPublicContext(reply);
-  db.exec('ALTER TABLE config_slack_public_context ADD COLUMN deleted INTEGER');
-  db.run("UPDATE config_slack_public_context SET text = '', deleted = 1 WHERE message_ts = ?", reply.messageTs);
+  if (legacy) {
+    db.exec('ALTER TABLE config_slack_public_context ADD COLUMN deleted INTEGER');
+    db.run("UPDATE config_slack_public_context SET text = '', deleted = 1 WHERE message_ts = ?", reply.messageTs);
+  } else {
+    assert.ok(!db.all('PRAGMA table_info(config_slack_public_context)').some(row => row.name === 'deleted'));
+    assert.ok(original.deleteSlackPublicContextMessage(...key));
+  }
   for (let i = 0; i < 2; i++) {
     const store = open();
     store.putSlackPublicContext(reply);
@@ -100,12 +115,47 @@ test('an earlier inline deletion moves once, leaving ordinary context intact', t
     assert.deepEqual(db.all('SELECT updated_at FROM config_slack_public_context_deletions').map(r => r.updated_at), [removed.updatedAt]);
     assert.equal(db.all('SELECT * FROM config_slack_public_context').length, 1);
     // A writer from before the fence can reinsert the original between installs.
-    if (!i) db.run(
-      `INSERT INTO config_slack_public_context (workspace_id, channel_id, root_ts, message_ts, role, text, updated_at)
-       VALUES (?, ?, ?, ?, 'human', ?, ?)`,
-      reply.workspaceId, reply.channelId, reply.rootTs, reply.messageTs, reply.text, removed.updatedAt,
-    );
+    if (!i) reinsert(db, removed.updatedAt);
   }
+});
+
+test('an Agent delivery cannot restore its own deleted message', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  const { id } = store.createAgent({ id: 'agent_example', name: 'Example', enabled: true, instructions: 'Answer.',
+    skills: [], mcpServers: [], apiConnections: [], repositories: [] });
+  const answer = { ...reply, role: 'agent' as const, agentId: id };
+  store.putSlackPublicContext(answer);
+  assert.ok(store.deleteSlackPublicContextMessage(...key));
+  store.putSlackPublicContext(answer);
+  assert.deepEqual(store.listSlackPublicContext(reply.workspaceId, reply.channelId, reply.rootTs), []);
+});
+
+test('a second delete removes a replay even when its fence already exists', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  const saved = store.putSlackPublicContext(reply);
+  assert.ok(store.deleteSlackPublicContextMessage(...key));
+  reinsert(db, saved.updatedAt);
+  assert.ok(store.deleteSlackPublicContextMessage(...key));
+  assert.deepEqual(db.all('SELECT * FROM config_slack_public_context'), []);
+  assert.equal(db.all('SELECT * FROM config_slack_public_context_deletions').length, 1);
+});
+
+test('removing one root keeps the other thread fenced in the same channel', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  const other = { ...reply, rootTs: '100.2', messageTs: '101.2' };
+  for (const entry of [reply, other]) {
+    store.putSlackPublicContext(entry);
+    assert.ok(store.deleteSlackPublicContextMessage(entry.workspaceId, entry.channelId, entry.rootTs, entry.messageTs));
+  }
+  store.deleteSlackPublicContextRoot(reply.workspaceId, reply.channelId, reply.rootTs);
+  assert.equal(store.seedSlackPublicContext([other]), 0);
+  assert.equal(store.seedSlackPublicContext([reply]), 1);
 });
 
 test('a deletion expires with its thread, including when no visible messages remain', t => {
@@ -113,19 +163,22 @@ test('a deletion expires with its thread, including when no visible messages rem
   t.after(() => db.close());
   t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
   const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
-  for (const rootTs of [reply.rootTs, '100.2']) {
+  for (const rootTs of [reply.rootTs, '100.2', '100.3']) {
     store.putSlackPublicContext({ ...reply, rootTs });
     assert.ok(store.deleteSlackPublicContextMessage(reply.workspaceId, reply.channelId, rootTs, reply.messageTs));
   }
   const day = 86_400_000;
   t.mock.timers.tick(20 * day);
   store.putSlackPublicContext({ ...reply, messageTs: '102.1' });
+  const later = { ...reply, rootTs: '100.3', messageTs: '103.1' };
+  store.putSlackPublicContext(later);
+  assert.ok(store.deleteSlackPublicContextMessage(later.workspaceId, later.channelId, later.rootTs, later.messageTs));
   const sweep = () => {
     store.listSlackPublicContext(reply.workspaceId, reply.channelId, reply.rootTs);
-    return db.all('SELECT root_ts FROM config_slack_public_context_deletions').map(row => row.root_ts);
+    return db.all('SELECT root_ts FROM config_slack_public_context_deletions ORDER BY root_ts').map(row => row.root_ts);
   };
   t.mock.timers.tick(11 * day);
-  assert.deepEqual(sweep(), [reply.rootTs]);
+  assert.deepEqual(sweep(), [reply.rootTs, '100.3', '100.3']);
   assert.equal(store.seedSlackPublicContext([reply]), 0);
   t.mock.timers.tick(20 * day);
   assert.deepEqual(sweep(), []);
