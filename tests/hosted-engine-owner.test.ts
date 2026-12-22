@@ -881,24 +881,40 @@ for (const change of ['off', 'unanswered', 'late enrollment', 'selection', 'acce
   }));
 }
 
-test('a crossed installation echo cannot pass a rejection to the owner even with a valid proof', t =>
-  withCloudflareUserAgent(async () => {
+for (const invalid of ['crossed installation echo', 'missing proof']) {
+  test('the hosted link drops a rejection with ' + invalid, t => withCloudflareUserAgent(async () => {
     linkedPorts(t);
     const f = await staged(t);
     const r = linkedRunner(t, { ...f, failure: refusal() });
     const send = r.links.engineLink.bind(r.links);
     const rejected = t.mock.method(r.rpc, 'engineRejected');
-    let crossed = false;
+    let changed = false;
     r.links.engineLink = async (call, max) => {
       const result = await send(call, max);
       if (!result.ok || result.report?.refusal?.kind !== 'rejected') return result;
-      crossed = true;
-      return { ...result, installationId: 'fixture_b' };
+      changed = true;
+      if (invalid === 'crossed installation echo') return { ...result, installationId: 'fixture_b' };
+      const { proof, ...refusal } = result.report.refusal;
+      return { ...result, report: { ...result.report, refusal } };
     };
     assert.equal(await r.run(), 'error');
-    assert.ok(crossed);
+    assert.ok(changed);
     assert.equal(rejected.mock.callCount(), 0);
     await f.permit();
+  }));
+}
+
+test('replacing an enrollment reader invalidates a rejection confirmation already in flight', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const { deliver } = await heldRejection(t, f);
+    configureWorkspaceSubscriptionEnrollment(async () => {
+      configureWorkspaceSubscriptionEnrollment(async () => false);
+      return true;
+    });
+    assert.equal(await deliver(), false);
+    assert.ok(rejectionFixture(f).read().usable);
   }));
 
 test('outbound cannot sign a rejection for a spend whose claim proof was replaced', t =>
