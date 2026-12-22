@@ -9,7 +9,7 @@ import { nativeEngineInterceptor } from '../../src/agents/native-engine-gate.ts'
 import type { RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
 import { createSlackTurnInput, serializeSlackTurnInput, useAgentObjectStorageForTests, writeStagedTurnInput } from '../../src/agents/turn-input.ts';
 import type { EngineAuthorityRequest } from '../../src/config/engine-authority.ts';
-import { engineAuthorityReply } from '../../src/config/engine-source.ts';
+import { engineAuthorityReply, rejectEngineCredential } from '../../src/config/engine-source.ts';
 import { requireInstallationScope } from '../../src/config/installation-scope.ts';
 import { configureModelRequestRecorder, createModelAccessInterceptor, modelAccessRequest, resetModelAccessForTests,
   withModelRequestPurpose } from '../../src/config/model-access.ts';
@@ -42,14 +42,21 @@ const id = (name: string) => ({ name, toString: () => createHash('sha256').updat
 const operation = { type: 'agent', operationKind: 'prompt', operationId: 'op' } as const;
 
 export function linkedRunner(t: TestContext, f: {
-  fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
+  failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
 }, limits?: string) {
   const { instanceId, submissionId, turnJobId } = f.request;
   const installationId = requireInstallationScope(f.env)!.installationId;
   const target = engineSandboxId(turnJobId, installationId);
   const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
   // In the limits case the scripted model repeats the capability sentence it received.
-  const runtime = setup(t, limits ? async () => ({
+  const runtime = setup(t, f.failure ? async () => ({
+    async execute(_turn, permit) {
+      await permit();
+      throw new Error('Model request failed.');
+    },
+    async stop() { return true; },
+    async erase() {},
+  }) : limits ? async () => ({
     async execute(turn, permit) {
       await permit();
       assert.ok(turn.instructions.includes(limits));
@@ -69,6 +76,7 @@ export function linkedRunner(t: TestContext, f: {
   const outbound = engineOutbound({ now: Date.now, async fetch(input, init) {
     const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
     sends.push(headers.get('authorization') === 'Bearer sk-ant-oat01-' + 'synthetic'.repeat(5));
+    if (f.failure) return f.failure();
     const events = [{ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 4 } } },
       { type: 'message_delta', usage: { output_tokens: 1 } }];
     return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
@@ -101,7 +109,7 @@ export function linkedRunner(t: TestContext, f: {
     }
     if (!(wire.kind === 'claim' ? wire.firstPermit : wire.request?.command.kind === 'permit')) return;
     const response = await spend();
-    assert.equal(response.status, 200);
+    if (!f.failure) assert.equal(response.status, 200);
     await response.text();
     assert.equal((await spend()).status, 520);
   };
@@ -115,6 +123,9 @@ export function linkedRunner(t: TestContext, f: {
     },
   };
   const rpc = {
+    async engineRejected(engine: 'claude-code' | 'codex', digest: string, proof?: string) {
+      return { ok: true, value: await rejectEngineCredential(f.stores, f.env, engine, digest, proof) };
+    },
     async engineAuthority(request: EngineAuthorityRequest, scoped?: true) {
       phases.push(request.hosted?.phase ?? 'legacy');
       return engineAuthorityReply(fn => ({ ok: true, value: fn(f.stores) }), f.env, request, scoped, { waitUntil } as never);
@@ -200,5 +211,5 @@ export function linkedRunner(t: TestContext, f: {
     sql.exec('DELETE FROM chickpea_turn_inputs WHERE turn_job_id = ?', turnJobId);
     stage(plan);
   };
-  return { run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
+  return { engine, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
 }

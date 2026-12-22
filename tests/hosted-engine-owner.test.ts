@@ -715,7 +715,178 @@ for (const host of ['enrollment', 'funding'] as const) {
   }));
 }
 
-test('hosted provider rejection cannot retire, refresh or rewrite the selected pair', t => withCloudflareUserAgent(async () => {
+function rejectionFixture(f: Awaited<ReturnType<typeof staged>>) {
+  const { db, env, stores, request } = f;
+  const store = { db, env, identity: stores.identity, settings: stores.settings };
+  const member = stores.identity.getMembership(request.actorMembershipId!)!;
+  const actor = { membershipId: member.id, userId: member.userId, organizationId: member.organizationId,
+    session: '0'.repeat(64), installationId: f.plan.installation!.installationId };
+  const read = () => readWorkspaceConnection(store, 'anthropic');
+  const status = () => workspaceConnection(store, attestConnectionAction(env, { kind: 'status', actor, vendor: 'anthropic' }));
+  return { store, read, status, actor };
+}
+
+function refusal(status = 401, type = 'authentication_error', message = 'Token revoked') {
+  return async () => Response.json({ type: 'error', error: { type, message } }, { status });
+}
+
+test('hosted Claude rejection retires only its subscription and the next turn needs setup before any lookup', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'app_mention');
+    const { store, read, status } = rejectionFixture(f);
+    const before = read();
+    const key = store.settings.readModelCredential('anthropic');
+    assert.ok(key && before.usable);
+    store.settings.setSetting('provider.openai.connection', JSON.stringify({ version: 2, method: 'api_key', vendor: 'openai',
+      workspaceId: before.workspaceId, installationId: before.installationId, revision: crypto.randomUUID(),
+      key: { source: 'stored', ref: 'other', endpointPolicyId: 'a'.repeat(64) } }));
+    const other = store.settings.getSetting('provider.openai.connection');
+    const { r, posts } = await slackReply(t, { ...f, failure: refusal() });
+    const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    assert.ok(posts.includes(AGENT_FAILURE_TEXT));
+    assert.deepEqual(r.sends, [true]);
+    assert.equal(r.seats.rows, 0);
+    assert.deepEqual(await status(), { status: { method: 'subscription', revision: before.revision,
+      state: 'retired', subscriptionConnected: false, pending: false } });
+    assert.equal(store.settings.getEncryptedCredentialRevision(before.ref!), undefined);
+    assert.deepEqual(store.settings.readModelCredential('anthropic'), key);
+    assert.equal(store.settings.getSetting('provider.openai.connection'), other);
+    const get = t.mock.method(unusedEngineBinding, 'get');
+    const { modelRoute, ...fresh } = f.job.assignment;
+    const assignment = await routeAssignment(fresh, f.app.config, f.env, f.job.turn);
+    assert.equal(assignment.modelUnavailable, true);
+    await assert.rejects(freezeRuntimePlanForTurn({ turn: f.job.turn, assignment, platformEnv: f.env,
+      configStore: f.app.config, settingsStore: f.app.settings, memoryEpoch: Promise.resolve(1),
+      persist: () => assert.fail('unexpected plan') }), { status: 'provider_setup_required', providerId: 'anthropic' });
+    assert.equal(get.mock.callCount(), 0);
+  }));
+
+for (const [name, failure] of Object.entries({
+  plan: refusal(401, 'authentication_error', 'This token is only authorized for use with Claude Code'),
+  usage: refusal(401, 'authentication_error', 'Third-party apps now draw from your extra usage'),
+  limit: refusal(429, 'rate_limit_error'), model: refusal(403), outage: refusal(503),
+  network: async () => { throw new Error('offline'); },
+  timeout: async () => { throw new DOMException('late', 'TimeoutError'); },
+  malformed: async () => new Response('{', { status: 401 }), unrelated: refusal(401, 'api_error'),
+})) test('hosted Claude keeps its sign-in after ' + name, t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const { read } = rejectionFixture(f);
+  const before = read();
+  const r = linkedRunner(t, { ...f, failure });
+  const rejected = t.mock.method(r.rpc, 'engineRejected');
+  assert.equal(await r.run(), 'error');
+  assert.deepEqual(r.sends, [true]);
+  assert.equal(rejected.mock.callCount(), 0);
+  assert.deepEqual(read(), before);
+  await f.permit();
+}));
+
+async function heldRejection(t: TestContext, f: Awaited<ReturnType<typeof staged>>) {
+  const source = await f.permit();
+  const r = linkedRunner(t, { ...f, failure: refusal() });
+  const held = t.mock.method(r.rpc, 'engineRejected', async () => ({ ok: true, value: false }));
+  assert.equal(await r.run(), 'error');
+  assert.deepEqual(r.sends, [true]);
+  const [engine, digest, proof] = held.mock.calls[0]?.arguments ?? [];
+  assert.ok(engine === 'claude-code' && digest === source.bindingDigest && proof);
+  return { source, digest, proof, deliver: () => rejectEngineCredential(f.stores, f.env, engine, digest, proof) };
+}
+
+test('only the issuing installation accepts a signed rejection, once, even with a shared transport root', t =>
+  withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const a = await staged(t), b = await staged(t, 'fixture_b');
+    const { source, digest, proof, deliver } = await heldRejection(t, a);
+    const other = await b.permit();
+    const reads = state.enrollment;
+    const tampered = (proof.startsWith('a') ? 'b' : 'a') + proof.slice(1);
+    assert.equal(await rejectEngineCredential(a.stores, a.env, 'claude-code', digest, tampered), false);
+    assert.equal(await rejectEngineCredential(a.stores, a.env, 'claude-code', digest, source.proof), false);
+    assert.equal(await rejectEngineCredential(a.stores, a.env, 'codex', digest, proof), false);
+    assert.equal(await rejectEngineCredential(b.stores, b.env, 'claude-code', digest, proof), false);
+    assert.equal(await rejectEngineCredential(b.stores, b.env, 'claude-code', other.bindingDigest, proof), false);
+    assert.equal(await rejectEngineCredential(b.stores, a.env, 'claude-code', digest, proof), false);
+    assert.equal(state.enrollment, reads);
+    await a.permit();
+    assert.equal(await deliver(), true);
+    assert.equal(await deliver(), false);
+    assert.equal(rejectionFixture(a).read().state, 'retired');
+    await b.permit();
+  }));
+
+for (const change of ['off', 'unanswered', 'selection', 'access', 'key', 'reconnect'] as const) {
+  test('a late hosted rejection cannot retire after ' + change, t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const f = await staged(t);
+    const { read, actor, store } = rejectionFixture(f);
+    const { source, deliver } = await heldRejection(t, f);
+    const expectedRevision = source.selectionRevision;
+    if (change === 'off') state.enrolled = false; // The original positive is still cached.
+    if (change === 'unanswered') configureWorkspaceSubscriptionEnrollment(async () => { throw new Error('offline'); });
+    if (change === 'selection') f.db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'", crypto.randomUUID());
+    if (change === 'key') {
+      const selected = await workspaceConnection(store, attestConnectionAction(f.env, {
+        kind: 'select', actor, vendor: 'anthropic', method: 'api_key', expectedRevision,
+      }));
+      assert.ok('status' in selected && selected.status.method === 'api_key');
+    }
+    if (change === 'reconnect') {
+      const { intakeContext } = await import('../src/config/workspace-connection.ts');
+      const { workspaceRing, workspaceScope } = await import('../src/config/workspace-connection-record.ts');
+      const { encryptSlackSecretEnvelope } = await import('../src/slack/secret-envelope.ts');
+      const { loadWorkerCredentialKeyring } = await import('../src/slack/worker-credential-keyring.ts');
+      const scope = workspaceScope(store, 'anthropic');
+      const revision = crypto.randomUUID();
+      const envelope = await encryptSlackSecretEnvelope(workspaceRing(loadWorkerCredentialKeyring(f.env), 'pending', f.env),
+        intakeContext(scope, actor.session, expectedRevision, revision), { token: 'sk-ant-oat01-' + 'replacement'.repeat(4) });
+      const connected = await workspaceConnection(store, attestConnectionAction(f.env, {
+        kind: 'connect', actor, vendor: 'anthropic', expectedRevision, revision, scope, envelope,
+      }));
+      assert.ok('status' in connected && connected.status.subscriptionConnected);
+      assert.notEqual(read().generation, source.generation);
+    }
+    if (change === 'access') {
+      // Change only the access revision during the last asynchronous wait.
+      const { seedHostedClaude } = await import('./fixtures/hosted-claude.ts');
+      configureWorkspaceSubscriptionEnrollment(async () => { await seedHostedClaude(store); return true; });
+    }
+    const before = read();
+    assert.equal(await deliver(), false);
+    const after = read();
+    assert.ok(after.usable);
+    if (change === 'access') {
+      assert.notEqual(after.accessRevision, before.accessRevision);
+      assert.equal(after.revision, expectedRevision);
+      assert.equal(after.generation, source.generation);
+    } else assert.deepEqual(after, before);
+  }));
+}
+
+test('a guest with the placeholder and exact spend coordinates cannot report a fabricated rejection', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const installationId = f.plan.installation!.installationId;
+    let accepted: boolean | undefined;
+    const r = linkedRunner(t, { ...f, failure: async (): Promise<Response> => {
+      const placeholder = r.container.launches[0]!.placeholder;
+      const checked = await r.engine.engineEgress({ op: 'check', placeholder, installationId });
+      assert.ok(checked.allow && checked.seal && checked.bindingDigest && checked.deploymentId);
+      const { seq, seal, deploymentId, bindingDigest } = checked;
+      const result = await r.engine.engineEgress({ op: 'report', installationId, deploymentId, bindingDigest, seal, placeholder,
+        report: { seq, responseId: '', state: 'unknown', refusal: { v: 1, kind: 'rejected', id: bindingDigest },
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } });
+      accepted = result.allow;
+      return refusal(503)();
+    } });
+    assert.equal(await r.run(), 'error');
+    assert.equal(accepted, false);
+    await f.permit();
+  }));
+
+test('a bare hosted digest cannot retire, refresh or rewrite the selected pair', t => withCloudflareUserAgent(async () => {
   linkedPorts(t);
   const f = await staged(t);
   const store = { db: f.db, env: f.env, identity: f.stores.identity, settings: f.stores.settings };
@@ -1034,7 +1205,7 @@ test('a hosted subscription follow-up is never folded into a key or subscription
   }
 }));
 
-async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>>, tool = async () => {}, prior = '', limits?: string) {
+async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & { failure?: () => Promise<Response> }, tool = async () => {}, prior = '', limits?: string) {
   const r = linkedRunner(t, f, limits);
   const { turn, assignment } = f.job;
   const posts: string[] = [];
