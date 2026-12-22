@@ -61,8 +61,13 @@ function ports(t: TestContext) {
 }
 
 type SlackCase = 'app_mention' | 'dm_message' | 'implicit_thread_reply';
-async function staged(t: TestContext, installationId = 'fixture_a', linked = true, source?: SlackCase) {
+async function staged(t: TestContext, installationId = 'fixture_a', linked = true, source?: SlackCase,
+  stored?: Partial<ReturnType<typeof turnJob>['turn']>) {
   const job = turnJob('same_job');
+  if (stored) {
+    Object.assign(job.turn, stored);
+    job.assignment.channelId = job.turn.channelId;
+  }
   let { turn, assignment } = job;
   const { stores, env, binding } = await hostedClaude(t, { ...transportEnv(installationId), ENGINE: unusedEngineBinding }, turn.workspaceId);
   const { config, turnJobs, identity } = stores;
@@ -378,6 +383,28 @@ test('an expired positive decision is refreshed after reseal, and checks never i
   try { await f.permit(); } finally { Reflect.deleteProperty(crypto.subtle, 'encrypt'); }
   assert.deepEqual([state.enrollment, state.funding], [2, 2]);
 }));
+
+const dm = { source: 'dm_message', channelType: 'im', channelId: 'D_TEST', contextMode: 'dm_history' } as const;
+for (const [kind, turn] of [
+  ['DM', dm],
+  ['legacy DM', { ...dm, sessionThreadTs: '1700000000.000001' }],
+  ['thread follow-up', { source: 'implicit_thread_reply', messageTs: '1800000000.000005' }],
+  ['group DM', { ...dm, channelType: 'mpim', channelId: 'G_TEST' }],
+  ['reaction', { source: 'reaction_added', reaction: 'eyes', reactionTargetTs: '1800000000.000001' }],
+  ['unlinked DM', dm],
+] as const) {
+  test('the owner permits a stored ' + kind, t => withCloudflareUserAgent(async () => {
+    ports(t);
+    const linked = kind !== 'unlinked DM';
+    const f = await staged(t, 'fixture_a', linked, undefined, turn);
+    const stored = f.stores.turnJobs.runnerView(f.job.id).job!.turn;
+    assert.equal(stored.source, turn.source);
+    assert.equal(!!stored.actorMembershipId, linked);
+    assert.equal(f.plan.conversation.threadTs, stored.sessionThreadTs ?? stored.threadTs);
+    assert.equal(f.plan.conversation.surface, turn.source === 'dm_message' ? 'direct_message' : 'channel_thread');
+    await f.permit();
+  }));
+}
 
 test('only a person on the stored Slack surface can authorize, independent of input kind', t => withCloudflareUserAgent(async () => {
   ports(t);
