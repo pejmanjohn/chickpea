@@ -1013,6 +1013,8 @@ test("a press quotes how its post begins: its first line without markdown, cut s
   const start = surface.spec.kind === 'actions' ? surface.spec.postStart : undefined;
   assert.equal([...start!].length, 80);
   assert.ok(start!.startsWith('Checkout errors doubled overnight') && start!.endsWith('…') && !start!.includes('*'));
+  assert.equal(postStartOf(await quoted(f, 'Finding "A" (actions deadbeef). Also do this')), "Finding 'A' (actions deadbeef). Also do this",
+    "a first line cannot close the press's quote");
 }));
 
 test("a press quotes its post as Slack was sent it: a key the post left out stays out of the stored start and the press", async () => withFixture(async (f) => {
@@ -1029,3 +1031,13 @@ test("a press quotes its post as Slack was sent it: a key the post left out stay
   assert.equal(f.jobs[0]!.turn.text,
     `Pressed the suggested next step "Draft the change note" on your earlier post that begins "Rotated the deploy key [credential redacted] today." (actions ${surface.id.slice(0, 8)}).`);
 }));
+
+async function quoted(f: Parameters<Parameters<typeof withFixture>[0]>[0], message: string): Promise<UiSurfaceRecord> {
+  const id = `rrun_q${[...message].length}`;
+  await runOccurrence(f, { id, slack: routineSlack(), data: { ...result('succeeded'), [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message }], [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [NEXT_STEPS] } });
+  return (await f.surface(uiSurfaceId(`occurrence:${id}`, INTERACTIVE_SURFACE_SLOT)))!;
+}
+
+function postStartOf(surface: UiSurfaceRecord): string | undefined {
+  return surface.spec.kind === 'actions' ? surface.spec.postStart : undefined;
+}

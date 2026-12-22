@@ -161,9 +161,13 @@ export function prepareRoutinePostComponents(input: {
 
 const POST_START_CHARS = 80;
 
-/** The post's first line as posted (keys taken out), without its markdown, cut short. */
+/**
+ * The post's first line as posted (keys taken out), without its markdown,
+ * cut short. Its double quotes become single, so it cannot close the
+ * press's quote around it.
+ */
 function postStart(text: string): { postStart?: string } {
-  const line = canonicalSlackReplyText(text, 'markdown').split('\n').map((part) => part.replace(/^[\s#>*\-•]+/, '').replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim()).find(Boolean);
+  const line = canonicalSlackReplyText(text, 'markdown').split('\n').map((part) => part.replace(/^[\s#>*\-•]+/, '').replace(/[*_~`]/g, '').replace(/"/g, "'").replace(/\s+/g, ' ').trim()).find(Boolean);
   if (!line) return {};
   const chars = [...line];
   return { postStart: chars.length > POST_START_CHARS ? `${chars.slice(0, POST_START_CHARS - 1).join('')}…` : line };
