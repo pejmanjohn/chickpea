@@ -84,6 +84,8 @@ import {
 } from '../config/mcp-policy-instructions.ts';
 import { isMetaAdsMcpConnection } from '../config/meta-ads-policy.ts';
 import { resolveProfileSkills } from '../config/profile-skills.ts';
+import { providerSetupRequired } from '../config/installation-model-access.ts';
+import { retiredPlan } from '../config/retired-model.ts';
 import { resolveRuntimeModel } from '../config/runtime-model.ts';
 import { resolveSandboxSettings, type SandboxContainerLimits } from '../config/sandbox-settings.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -2034,6 +2036,7 @@ export async function prepareRuntimePlanModel(
   env: PlatformEnv | undefined,
   turn?: TurnEnvelopeContext,
 ) {
+  if (retiredPlan(plan)) throw providerSetupRequired('openai', true);
   if (!turn) return prepareRuntimePlanModelOnce(plan, env);
   return turn.memo('runtime-model', () => prepareRuntimePlanModelOnce(plan, env, turn));
 }

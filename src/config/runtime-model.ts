@@ -257,6 +257,8 @@ function materializeFrozenRuntimeModelRoute(
 }
 
 interface RuntimeModelDependencies {
+  /** A tool already admitted on its own standard route keeps that selection for this attempt. */
+  admittedRoute?: import('./model-route-record.ts').FrozenModelRoute | undefined;
   settings: SettingsStore;
   env?: PlatformEnv;
   /**
@@ -293,7 +295,9 @@ export async function resolveRuntimeModel(
     requireNoDeploymentModelKeys(dependencies.env);
     if (!isProviderKeyId(providerId)) throw providerNotOffered(providerId);
   }
-  if (providerId === 'openai' && await resolveOpenAiAuthMethod(dependencies.settings) !== 'api_key') {
+  const admitted = dependencies.admittedRoute;
+  if (providerId === 'openai' && !(admitted?.provider === providerId && admitted.harness === 'standard') &&
+      await resolveOpenAiAuthMethod(dependencies.settings) !== 'api_key') {
     throw providerSetupRequired('openai', true);
   }
   const keyProvider = isProviderKeyId(providerId) ? providerId : undefined;
