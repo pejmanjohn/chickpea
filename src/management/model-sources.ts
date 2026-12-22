@@ -10,7 +10,8 @@ import {
 import { resolveModelEfforts } from '../config/model-effort-capability.ts';
 import { resolveModelReadiness } from '../config/model-readiness.ts';
 import { resolveOpenAiAuthMethod } from '../config/openai-auth.ts';
-import { engineBound } from '../config/installation-admission.ts';
+import { engineBound, engineEnrolled, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
+import { modelSelection } from '../config/workspace-connection-record.ts';
 import { subscriptionFunding } from '../config/platform-funding.ts';
 import { workerSelection } from '../config/model-routing.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
@@ -38,10 +39,13 @@ export function createManagementModelSources(input: {
     async availability() {
       await loadModelCatalog(settings, env);
       const runtimeProviders = await listInstallationModelProviders(env, settings);
-      // An unreadable choice rules out Claude alone. A saved key does not
-      // establish which method is active, even on a platform-funded list.
       const selection = deploymentServesManyInstallations(env) && engineBound(env)
-        ? await workerSelection('anthropic', env, settings).catch(() => null) : undefined;
+        ? await workerSelection('anthropic', env, settings).catch(async () => {
+          // A cold cache cannot distinguish an enrolled workspace from one
+          // using the ordinary catalog. This fallback is only for the picker.
+          await workspaceSubscriptionEnabled(env, 'anthropic');
+          return engineEnrolled(env, { engine: 'claude-code' }) ? null : modelSelection('anthropic', undefined, undefined);
+        }) : undefined;
       const claude = selection?.method === 'subscription';
       // Bound the other lists in this response too. Subscription readiness
       // always requires its own strict decision, independent of this fallback.

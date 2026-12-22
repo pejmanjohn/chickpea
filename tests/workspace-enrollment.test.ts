@@ -293,14 +293,16 @@ test('subscription readiness never waits for the general funding answer', async 
   });
 });
 
-for (const mode of ['key', 'credit', 'subscription']) {
+for (const mode of ['google', 'anthropic', 'credit', 'subscription']) {
   test('an unreadable Claude selection leaves the rest of the picker intact on ' + mode, async t => {
     const { localGatewayAppStores } = await import('../src/state/tag-state-stores.ts');
     const { createManagementModelSources } = await import('../src/management/model-sources.ts');
     const { encryptModelProviderKeyEnvelope } = await import('../src/slack/secret-envelope.ts');
     const { loadWorkerCredentialKeyring } = await import('../src/slack/worker-credential-keyring.ts');
-    const { env, stores, getModelConnection } = await warmSelection(t, 'workspace', mode === 'subscription');
-    if (mode !== 'subscription') {
+    const enrolled = mode === 'subscription';
+    const { env, stores, getModelConnection } = await warmSelection(t, 'workspace', enrolled || mode === 'anthropic');
+    if (!enrolled) {
+      configure(async () => false);
       stores.settings.deleteSetting('provider.anthropic.connection');
       const key = 'workspace_subscription.anthropic.access';
       assert.ok(stores.settings.deleteEncryptedCredentialRevision(key, stores.settings.getEncryptedCredentialRevision(key)!.revision));
@@ -316,19 +318,36 @@ for (const mode of ['key', 'credit', 'subscription']) {
     const { settings } = localGatewayAppStores(stores);
     await withCloudflareUserAgent(async () => {
       const picker = createManagementModelSources({ env, settings });
+      const claudeModels = (list: Awaited<ReturnType<typeof picker.availability>>) =>
+        list.catalog.chat.filter(choice => choice.id.startsWith('anthropic/'));
+      const reads = () => getModelConnection.mock.calls.filter(call => call.arguments[0] === 'anthropic').length;
       const before = await picker.availability();
       assert.ok(before.catalog.chat.some(choice => choice.id.startsWith('google/')));
+      assert.equal(claudeModels(before).length, mode === 'google' ? 0 : 7);
+      assert.equal(before.providers.find(p => p.id === 'anthropic')?.access,
+        mode === 'credit' ? 'platform' : mode === 'anthropic' ? 'api_key' : undefined);
+      assert.equal(reads(), 1);
       getModelConnection.mock.resetCalls();
       getModelConnection.mock.mockImplementation(async vendor => {
         if (vendor === 'anthropic') throw new Error('offline');
         return stores.config.getModelConnection(vendor, env);
       });
-      const after = await picker.availability();
-      if (mode === 'key') assert.deepEqual(after, before);
-      assert.deepEqual(after.catalog.chat, before.catalog.chat.filter(choice => !choice.id.startsWith('anthropic/')));
-      assert.deepEqual(after.catalog.image, before.catalog.image);
-      assert.deepEqual(after.providers, before.providers.map(p => p.id === 'anthropic' ? { id: p.id } : p));
-      assert.equal(getModelConnection.mock.calls.filter(call => call.arguments[0] === 'anthropic').length, 1);
+      // The failed lookup can be the first request in this isolate.
+      const enrollment = t.mock.fn(async (id: string, provider: Vendor) =>
+        enrolled && id === 'deployment' && provider === 'anthropic');
+      configure(enrollment);
+      for (const cache of ['cold', 'warm']) {
+        const after = await picker.availability();
+        assert.equal(reads(), 1, cache);
+        assert.deepEqual(enrollment.mock.calls.map(c => c.arguments), [['deployment', 'anthropic']], cache);
+        getModelConnection.mock.resetCalls();
+        if (!enrolled) assert.deepEqual(after, before, cache);
+        else {
+          assert.deepEqual(after.catalog.chat, before.catalog.chat.filter(choice => !choice.id.startsWith('anthropic/')), cache);
+          assert.deepEqual(after.catalog.image, before.catalog.image, cache);
+          assert.deepEqual(after.providers, before.providers, cache);
+        }
+      }
     });
   });
 }
