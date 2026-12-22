@@ -535,6 +535,33 @@ test('hosted cleanup needs a matching stored dispatch and an explicit Stop', t =
   assert.deepEqual(calls, ['release']);
 }));
 
+for (const first of ['completed', 'failed', 'evicted'] as const) {
+  test('the companion fences the same job after the first Agent ' + first, t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const r = linkedRunner(t, await staged(t));
+    const send = r.links.engineLink.bind(r.links);
+    const claims: string[] = [];
+    let gone = false;
+    r.links.engineLink = async (call, max) => {
+      if (gone) throw new Error('Agent gone');
+      if (call.op === 'claim') claims.push(JSON.stringify(call.request.job));
+      return send(call, max);
+    };
+    if (first === 'completed') assert.equal(await r.run(), 'Order 43: shipped');
+    else await assert.rejects(r.run(async () => {
+      gone = first === 'evicted';
+      throw new Error('Interrupted');
+    }), /Interrupted/);
+    assert.equal(r.sends.length, first === 'completed' ? 2 : 1);
+    assert.equal(r.seats.rows, gone ? 2 : 0);
+    gone = false;
+    assert.equal(await r.run(), first === 'evicted' ? 'Order 43: shipped' : 'error');
+    assert.ok(claims.length === 2 && claims[0] === claims[1]);
+    assert.equal(r.sends.length, first === 'failed' ? 1 : 2);
+    assert.equal(r.seats.rows, 0);
+  }));
+}
+
 test('only an exact first job can stop a dispatched turn after eviction and revocation', t => withCloudflareUserAgent(async () => {
   const state = linkedPorts(t);
   const f = await staged(t);
@@ -727,11 +754,13 @@ test('the ledger behind the funding port has identical fee rows and no model deb
     const ledger = new DatabaseSync(':memory:');
     t.after(() => ledger.close());
     ledger.exec('CREATE TABLE fees (installation, run, tier, agent, UNIQUE(installation,run,tier))');
+    const attempts: string[] = [];
     const post = ledger.prepare('INSERT OR IGNORE INTO fees VALUES (?, ?, ?, ?)');
     configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
       admit: async () => assert.fail(),
       async charge() { post.run('unexpected', 'unexpected', 'model', 'unexpected'); },
       async postFee(row) {
+        attempts.push(row.installationId + '/' + row.tier);
         return post.run(row.installationId, row.runId, row.tier, row.agentId).changes ? { kind: 'posted' } : { kind: 'duplicate' };
       },
     });
@@ -744,7 +773,7 @@ test('the ledger behind the funding port has identical fee rows and no model deb
         installationId: 'fixture_b',
       } }));
     assert.ok('status' in result && result.status.method === 'api_key');
-    const { posts } = await slackReply(t, a);
+    const { posts, r } = await slackReply(t, a);
     assert.ok(posts.includes('Order 43: shipped'));
     const before = state.enrollment;
     const { config, settings } = localGatewayAppStores(b.stores);
@@ -768,6 +797,12 @@ test('the ledger behind the funding port has identical fee rows and no model deb
     });
     assert.equal(sent.length, 2);
     assert.equal(state.enrollment, before);
+    assert.deepEqual(attempts, ['fixture_a/chat', 'fixture_a/task', 'fixture_b/chat', 'fixture_b/task']);
+    // Each attempt repeats chat once under the same fee identity. Only the
+    // original reaches a qualifying tool. The host deduplicates the retry.
+    assert.equal(await r.run(), 'error');
+    await modelAccess({ type: 'agent', operationKind: 'prompt', operationId: 'retry' }, context, async () => {});
+    assert.deepEqual(attempts.slice(4), ['fixture_a/chat', 'fixture_b/chat']);
     assert.deepEqual(ledger.prepare('SELECT * FROM fees ORDER BY installation, tier').all().map(r => ({ ...r })),
       [a, b].flatMap(f => ['chat', 'task'].map(tier => ({ installation: f.plan.installation!.installationId,
         run: f.request.submissionId, tier, agent: f.plan.agentId }))));
