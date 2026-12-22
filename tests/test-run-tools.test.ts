@@ -17,6 +17,7 @@ import {
   PRACTICE_TEXT_REPLY_REST,
   practiceText,
   practiceAgent,
+  practicePlanDigest,
   practiceSlackFacts,
 } from '../src/management/mcp-v5/test-runs.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
@@ -29,6 +30,7 @@ import type { CustomAgentConfig } from '../src/config/types.ts';
 import type { SlackMember } from '../src/slack/transport/types.ts';
 import { WEB_SEARCH_TOOL_NAME } from '../src/web/names.ts';
 import { slackMember } from './helpers/slack-members.ts';
+import { releasedPlan, releasedSelectionReader } from './helpers/mixed-build.ts';
 import { StubTestRuns } from './helpers/stub-test-runs.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
 import {
@@ -185,6 +187,20 @@ function errorOf(result: ToolResult): Record<string, unknown> {
   assert.equal(result.isError, true, JSON.stringify(result));
   return result.structuredContent!.error!;
 }
+
+test('practice admission gives a released owner one readable plan and its digest', async t => {
+  const { f, lifecycle, call, instances } = await harness(t, 'released_practice');
+  await seedAgent(f);
+  f.config.getLegacyModelConnections = await releasedSelectionReader();
+  const start = t.mock.method(lifecycle, 'start');
+  instances.settleEvery = { kind: 'answered', reply: 'Done.', read: [], steps: [] };
+  assert.equal(structured(await call('practice_agent', { agentId: 'agent_tested' })).status, 'answered');
+  assert.equal(start.mock.callCount(), 1);
+  const [{ initialData, run }] = start.mock.calls[0]!.arguments;
+  releasedPlan(initialData.runtimePlan);
+  assert.equal(run.planDigest, practicePlanDigest(parseTestTurnInitialData(initialData).runtimePlan));
+  assert.equal(instances.dispatched.length, 1);
+});
 
 test('practice_agent with no question runs the stored first ask once, as the caller, and answers with what it read', async (t) => {
   const { f, call, instances, installation } = await harness(t, 'answer');

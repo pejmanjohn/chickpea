@@ -21,7 +21,7 @@ import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { dmTurn } from './helpers/admission-fixture.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
-import { releasedPlan, releasedSettlement } from './helpers/mixed-build.ts';
+import { releasedPlan, releasedSelectionReader, releasedSettlement } from './helpers/mixed-build.ts';
 import { runScheduledOccurrence, tryScheduledOccurrence, saveScheduledRoutine, SCHEDULED_DUE_AT, SCHEDULED_OCCURRENCE } from './helpers/scheduled-occurrence.ts';
 
 // Keep the Node owner and routine settings isolated even outside the test runner.
@@ -281,6 +281,8 @@ for (const vendor of ['openai', 'anthropic'] as const) {
         assert.ok(view.revision);
         assert.equal(view.method, method === 'disconnected' ? null : method);
         await refuseInteractive(fixture());
+        const getLegacyModelConnections = await releasedSelectionReader(stores.settings);
+        assert.equal(await implicitPlanForLegacyReader(fixture().plan, undefined, { getLegacyModelConnections }), undefined);
         const routine = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
         try {
           await saveScheduledRoutine(routine, { taskText: 'Summarize changes.', provenance: null });

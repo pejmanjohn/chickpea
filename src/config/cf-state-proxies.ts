@@ -1607,12 +1607,24 @@ export class CfConfigStore implements ConfigStore {
     ));
   }
 
+  // A route read can already prove that this owner understands routed plans.
+  // Never cache absence: it can change during a rolling update.
+  private hasModelConnectionMethod = false;
+
+  async getLegacyModelConnections(): Promise<Partial<Record<Vendor, ModelConnection>>> {
+    return this.hasModelConnectionMethod ? {} : this.selectionBatch(true);
+  }
+
   async getModelConnections() {
+    return this.selectionBatch(false);
+  }
+
+  private async selectionBatch(legacyOnly: boolean) {
     const { readSelectionBatch } = await import('./model-selection-rpc.ts');
     const vendors = ['anthropic', 'openai'] as const;
     const reads = vendors.map(vendor => ({ method: 'configModelConnection', args: [vendor] }));
     const results = await rpcVia(this.stub, 'stateReadBatch', async stub =>
-      ({ ok: true, value: await readSelectionBatch(stub, reads) }));
+      ({ ok: true, value: await readSelectionBatch(stub, reads, legacyOnly) }));
     const answers: Partial<Record<Vendor, ModelConnection>> = {};
     vendors.forEach((vendor, i) => {
       const result = results[i];
@@ -1624,7 +1636,11 @@ export class CfConfigStore implements ConfigStore {
   async getModelConnection(vendor: Vendor): Promise<ModelConnection> {
     return readVia(this.stub, 'configModelConnection', [vendor], stub => withStoreFallback(
       'configModelConnection',
-      () => stub.configModelConnection(vendor),
+      async () => {
+        const answer = await stub.configModelConnection(vendor);
+        this.hasModelConnectionMethod = true;
+        return answer;
+      },
       async (reason, error) => {
         // Only an owner that predates the method takes the settings path. The
         // settings alone cannot say a subscription is usable, so any other

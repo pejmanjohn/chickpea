@@ -682,15 +682,19 @@ export function compileRuntimePlan(
 export async function implicitPlanForLegacyReader(
   plan: RuntimePlanV2,
   env: import('../config/state-backend.ts').PlatformEnv | undefined,
+  testRunOwner?: Pick<import('../config/store.ts').ConfigStore, 'getLegacyModelConnections'>,
 ): Promise<RuntimePlanV2 | undefined> {
   if (!plan.modelRoute || plan.runtimeModelRoute?.source === 'native_engine') return;
   // A frozen denial must survive even if the choice has since been removed.
   if (plan.toolSelections?.anthropic === null || plan.toolSelections?.openai === null ||
       plan.codingWorkspace?.codingModel?.modelUnavailable) return;
-  const { getConfigStore } = await import('../config/state-backend.ts');
   try {
-    // One fresh batch, including the settings pairs for pre-routing owners.
-    const views = await getConfigStore(env).getModelConnections(env);
+    // A test run must establish the owner's capability before its sole start.
+    // Interactive callers already have a capability signal or a refusal.
+    const views = testRunOwner
+      ? await testRunOwner.getLegacyModelConnections?.()
+      : await (await import('../config/state-backend.ts')).getConfigStore(env).getModelConnections(env);
+    if (!views) return;
     for (const vendor of ['anthropic', 'openai'] as const) {
       const view = views[vendor];
       if (view?.vendor !== vendor || view.method !== 'api_key' || view.revision !== null) return;

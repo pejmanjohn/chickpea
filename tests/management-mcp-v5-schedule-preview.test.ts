@@ -16,6 +16,8 @@ import {
   previewSchedule,
   type SchedulePreviewSeams,
 } from '../src/management/mcp-v5/schedule-preview.ts';
+import { releasedPlan, releasedSelectionReader } from './helpers/mixed-build.ts';
+import { practicePlanDigest } from '../src/management/mcp-v5/test-runs.ts';
 import { previewScheduleOutput } from '../src/management/mcp-v5/schedule-preview-schemas.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import { playbookSection } from '../src/management/playbook/index.ts';
@@ -124,6 +126,7 @@ async function harness(t: TestContext, suffix: string) {
   const settings = new SqliteSettingsStore(':memory:', () => NOW);
   const memory = new SqliteMemoryStateStore(':memory:', () => NOW);
   let routines: RoutineStore | undefined;
+  const lifecycle = testRunLifecycle(installation, instances, clock, { platformEnv: undefined });
   const f = await authorityFixture(suffix, {
     settings,
     memory,
@@ -136,7 +139,7 @@ async function harness(t: TestContext, suffix: string) {
       [MEMBER_SLACK_USER]: [CHANNEL],
     }),
     // The fixture's service compiles plans for an unscoped instance, as a single installation's store would run them.
-    testRuns: testRunLifecycle(installation, instances, clock, { platformEnv: undefined }),
+    testRuns: lifecycle,
     directScheduleThreads: { open: async ({ slackUserId }) => `D_${slackUserId}`, start: async () => '1800000000.000100', withdraw: async () => {} },
     runHistory: async () => liveRunHistorySources({
       env: undefined,
@@ -188,6 +191,7 @@ async function harness(t: TestContext, suffix: string) {
     channel,
     memory,
     instances,
+    lifecycle,
     clock,
     /** The Owner previewing, as the MCP tool calls it, with this test's Slack and stores. */
     preview: async (scheduleId: string, idempotencyKey?: string): Promise<Output> =>
@@ -313,6 +317,20 @@ function errorOf(result: ToolResult, code: string): Record<string, unknown> {
 }
 
 // Defect caught: a preview that posts, writes a run, a delivery, a change key or memory, or runs anything but the schedule's own task.
+test('a schedule preview sends the released owner one readable plan and its digest', async t => {
+  const h = await harness(t, 'released_preview');
+  const routine = await h.schedule();
+  h.f.config.getLegacyModelConnections = await releasedSelectionReader();
+  const start = t.mock.method(h.lifecycle, 'start');
+  h.settles({ outcome: 'succeeded', message: POST });
+  assert.equal((await h.preview(routine.id)).status, 'done');
+  assert.equal(start.mock.callCount(), 1);
+  const [{ initialData, run }] = start.mock.calls[0]!.arguments;
+  releasedPlan(initialData.runtimePlan);
+  assert.equal(run.planDigest, practicePlanDigest(parseTestTurnInitialData(initialData).runtimePlan));
+  assert.equal(h.instances.dispatched.length, 1);
+});
+
 test('a Channel schedule\'s preview returns the post its run would make, and posts and writes nothing', async (t) => {
   const h = await harness(t, 'preview-post');
   const routine = await h.schedule();

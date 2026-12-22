@@ -466,6 +466,8 @@ export interface ApiCredentialTarget {
  * the contract on both backends.
  */
 export interface ConfigStore {
+  /** Only a remote owner predating model selections can need a legacy practice plan. */
+  getLegacyModelConnections?(): Promise<Partial<Record<Vendor, ModelConnection>>>;
   getModelConnections(env?: import('./state-backend.ts').PlatformEnv): Promise<Partial<Record<Vendor, ModelConnection>>>;
   getModelConnection(vendor: Vendor, env?: import('./state-backend.ts').PlatformEnv): Promise<ModelConnection>;
   /** Internal inventory. User-facing callers must use listUserAgents. */

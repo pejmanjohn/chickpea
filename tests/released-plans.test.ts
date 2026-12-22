@@ -41,6 +41,10 @@ for (const reader of ['current', 'released']) test(`every released plan survives
     assert.ok(plan.modelRoute);
     const previous = await withCloudflareUserAgent(() => implicitPlanForLegacyReader(plan, owner.env));
     assert.ok(previous);
+    if (scenario.surface === 'practice' || scenario.surface === 'preview') {
+      const forStart = await implicitPlanForLegacyReader(plan, owner.env, owner.configStore);
+      assert.deepEqual(forStart, reader === 'released' ? previous : undefined);
+    }
     checkReleasedPlan(scenario, previous);
     equal++;
   });
@@ -94,3 +98,28 @@ for (const example of examples) for (const peer of ['owner', 'Agent']) {
       } finally { db.close(); }
     }));
 }
+
+test('practice admission reuses a current route read and detects an upgrade after a fallback', async () => {
+  const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
+  const { answerStateReads } = await import('../src/config/turn-read-batch.ts');
+  let current = false;
+  let batches = 0;
+  const owner = {
+    configModelConnection: async (vendor: string) => ({ ok: true, value: { vendor, method: 'api_key', revision: null, usable: true } }),
+    settingGetMany: async () => ({ ok: true, value: [null, null] }),
+  };
+  const reader = new CfConfigStore({
+    ...owner,
+    stateReadBatch(reads: import('../src/config/turn-reads.ts').StateRead[]) {
+      batches++;
+      return answerStateReads(reads, current ? owner : { ...owner, configModelConnection: undefined });
+    },
+  } as unknown as import('../src/config/state-rpc.ts').TagStateRpc);
+  assert.equal((await reader.getLegacyModelConnections()).anthropic?.method, 'api_key');
+  current = true;
+  assert.deepEqual(await reader.getLegacyModelConnections(), {});
+  assert.equal(batches, 2);
+  await reader.getModelConnection('openai');
+  assert.deepEqual(await reader.getLegacyModelConnections(), {});
+  assert.equal(batches, 2);
+});

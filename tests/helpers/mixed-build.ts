@@ -23,3 +23,20 @@ export function releasedPlan(value: unknown) {
     }
   }
 }
+
+/** A remote store that answers settings pairs but has no model selection method. */
+export async function releasedSelectionReader(
+  settings?: Pick<import('../../src/config/settings-store.ts').SettingsStore, 'getSettings'>,
+) {
+  const { CfConfigStore } = await import('../../src/config/cf-state-proxies.ts');
+  const { answerStateReads } = await import('../../src/config/turn-read-batch.ts');
+  const owner = new CfConfigStore({
+    stateReadBatch: reads => answerStateReads(reads, {
+      async settingGetMany(keys: string[]) {
+        return { ok: true, value: settings
+          ? (await settings.getSettings(keys)).map(value => value ?? null) : keys.map(() => null) };
+      },
+    }),
+  } as import('../../src/config/state-rpc.ts').TagStateRpc);
+  return owner.getLegacyModelConnections.bind(owner);
+}

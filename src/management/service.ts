@@ -486,6 +486,7 @@ export interface WorkspaceManagementServiceInput {
     | 'listUserAgents'
     | 'getAgent'
     | 'getModelConnection'
+    | 'getLegacyModelConnections'
     | 'createAgent'
     | 'updateAgent'
     | 'deleteAgent'
