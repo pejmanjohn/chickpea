@@ -917,6 +917,49 @@ test('replacing an enrollment reader invalidates a rejection confirmation alread
     assert.ok(rejectionFixture(f).read().usable);
   }));
 
+test('multiple rejection replies in one failed hosted turn share one declined host read', t =>
+  withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const f = await staged(t);
+    const r = linkedRunner(t, { ...f, failure: async () => {
+      state.enrolled = false;
+      return refusal()();
+    } });
+    const rejected = t.mock.method(r.rpc, 'engineRejected');
+    const before = state.enrollment;
+    assert.equal(await r.run(), 'error');
+    assert.ok(rejected.mock.callCount() >= 2);
+    assert.equal(state.enrollment - before, 1);
+    assert.ok(rejectionFixture(f).read().usable);
+  }));
+
+for (const [answer, ttl] of [['off', 30_000], ['unanswered', 5_000]] as const) {
+  test('concurrent rejection confirmations share one read and remember ' + answer + ' until expiry', t =>
+    withCloudflareUserAgent(async () => {
+      const state = linkedPorts(t);
+      const f = await staged(t);
+      const { deliver } = await heldRejection(t, f);
+      const read = t.mock.fn(async () => {
+        if (state.enrolled) return true;
+        if (answer === 'unanswered') throw new Error('offline');
+        return false;
+      });
+      configureWorkspaceSubscriptionEnrollment(read);
+      state.enrolled = false;
+      assert.deepEqual(await Promise.all([deliver(), deliver()]), [false, false]);
+      assert.equal(read.mock.callCount(), 1);
+      state.enrolled = true;
+      state.now += ttl - 1;
+      assert.equal(await deliver(), false);
+      assert.equal(read.mock.callCount(), 1);
+      assert.ok(rejectionFixture(f).read().usable);
+      state.now++;
+      assert.equal(await deliver(), true);
+      assert.equal(read.mock.callCount(), 2);
+      assert.equal(rejectionFixture(f).read().state, 'retired');
+    }));
+}
+
 test('outbound cannot sign a rejection for a spend whose claim proof was replaced', t =>
   withCloudflareUserAgent(async () => {
     linkedPorts(t);

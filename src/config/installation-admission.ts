@@ -223,18 +223,6 @@ async function readEnrollment(current: WorkspaceSubscriptionReader, installation
   return undefined;
 }
 
-// A delayed rejection can outlive the enrollment that authorized its send.
-// Do not rely on a cached positive when removing a sign-in.
-export async function confirmClaudeEnrollment(env: PlatformEnv) {
-  const current = reader;
-  const id = requireInstallationScope(env)?.installationId;
-  if (!current || !id) return false;
-  const start = clock();
-  const enabled = await readEnrollment(current, id, 'anthropic');
-  const elapsed = clock() - start;
-  return current === reader && enabled === true && elapsed >= 0 && elapsed < ENROLLMENT_TIMEOUT_MS;
-}
-
 function cachedDecision(key: string) {
   const entry = decisions.get(key);
   const now = clock();
@@ -251,19 +239,32 @@ export function enrollmentRetryAfter(env: PlatformEnv, provider: Provider) {
 }
 
 /** Only call for the requested subscription, never for every provider in a selection batch. */
-export async function workspaceSubscriptionEnabled(env: PlatformEnv | undefined, provider: Provider): Promise<boolean> {
+export function workspaceSubscriptionEnabled(env: PlatformEnv | undefined, provider: Provider): Promise<boolean> {
+  return enrollmentDecision(env, provider, 'run');
+}
+
+// A delayed rejection can outlive the enrollment that authorized its send.
+// Share pending confirmations and declines, but never reuse a positive.
+export function confirmClaudeEnrollment(env: PlatformEnv) {
+  return enrollmentDecision(env, 'anthropic', 'retire');
+}
+
+async function enrollmentDecision(env: PlatformEnv | undefined, provider: Provider, purpose: 'run' | 'retire') {
   const current = reader;
   if (!current || !subscriptionProviders.includes(provider)) return false;
   let installationId: string | undefined;
   try { installationId = requireInstallationScope(env)?.installationId; }
   catch { return false; }
   if (!installationId) return false;
-  const key = installationId + '/' + provider;
+  const key = installationId + '/' + provider + (purpose === 'retire' ? '/retire' : '');
   const cached = cachedDecision(key);
   if (cached !== undefined) return cached;
   const pendingRead = reads.get(key);
   if (pendingRead) return pendingRead;
-  const start = Math.max(clock(), enrollmentHighWater);
+  const nowAtRead = clock();
+  const start = Math.max(nowAtRead, enrollmentHighWater);
+  // A clock correction must not extend the deadline for removing a sign-in.
+  const deadline = (purpose === 'retire' ? nowAtRead : start) + ENROLLMENT_TIMEOUT_MS;
   const read = readEnrollment(current, installationId, provider).then(answer => {
     // Replacing the reader invalidates even a pending read by the same function.
     if (reads.get(key) !== read) return false;
@@ -272,7 +273,8 @@ export async function workspaceSubscriptionEnabled(env: PlatformEnv | undefined,
     // Timers can run late. A positive decision ages from before the host read.
     const now = clock();
     enrollmentHighWater = Math.max(enrollmentHighWater, now);
-    const enabled = answer === true && now >= start && enrollmentHighWater - start < ENROLLMENT_TIMEOUT_MS;
+    const enabled = answer === true && now >= start && enrollmentHighWater < deadline;
+    if (enabled && purpose === 'retire') return true;
     const ttl = enabled || answer === false ? INSTALLATION_ADMISSION_TTL_MS : UNANSWERED_ENROLLMENT_TTL_MS;
     decisions.set(key, { enabled, at: enabled ? start : enrollmentHighWater, ttl });
     if (decisions.size > MAX_CACHED_INSTALLATIONS * subscriptionProviders.length) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests,
+import { confirmClaudeEnrollment, configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests,
   workspaceSubscriptionEnabled, engineEnrolled } from '../src/config/installation-admission.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests, type PlatformFundingPort } from '../src/config/platform-funding.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
@@ -25,6 +25,28 @@ test('enrollment ages a positive answer from read start and rejects late success
     time.now = 30_000;
     assert.equal(engineEnrolled(a, { engine: 'claude-code' }), false);
   }
+});
+
+test('retirement reads are isolated by installation and cannot authorize later retirements or turns', async t => {
+  clock(t);
+  const b = scoped('fixture_b');
+  let enrolled = true;
+  const read = t.mock.fn(async (id: string) => enrolled && id === 'fixture_a');
+  configureWorkspaceSubscriptionEnrollment(read);
+  assert.deepEqual(await Promise.all([confirmClaudeEnrollment(a), confirmClaudeEnrollment(b)]), [true, false]);
+  assert.equal(engineEnrolled(a, { engine: 'claude-code' }), false);
+  enrolled = false;
+  assert.equal(await confirmClaudeEnrollment(a), false);
+  assert.deepEqual(read.mock.calls.map(call => call.arguments[0]), ['fixture_a', 'fixture_b', 'fixture_a']);
+});
+
+test('a clock correction during a late retirement read cannot hide the elapsed deadline', async t => {
+  const time = clock(t);
+  configureWorkspaceSubscriptionEnrollment(async () => { time.now = 3000; return true; });
+  time.now = 3000;
+  assert.ok(await workspaceSubscriptionEnabled(a, 'anthropic'));
+  time.now = 0;
+  assert.equal(await confirmClaudeEnrollment(a), false);
 });
 
 test('a clock before the read start makes both positive answers unusable', async t => {
