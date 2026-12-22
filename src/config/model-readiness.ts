@@ -39,9 +39,10 @@ export async function resolveModelReadiness(input: {
 }): Promise<ModelReadiness> {
   const { settings, env } = input;
   await loadModelCatalog(settings, env);
-  // Subscription readiness must never wait on the general key funding fallback.
-  let keyFunding: Promise<ModelRequestFundingSource> | undefined;
-  const funding = () => input.funding ?? (keyFunding ??= installationFunding(env));
+  // Start alongside the provider reads. Subscription routes use their own
+  // bounded funding decision and never wait on this fallback.
+  const funding = input.funding ?? installationFunding(env);
+  if (funding instanceof Promise) void funding.catch(() => {});
   const [openAiAuthMethod, workersAiEnabled, openAiSubscription, runtimeProviders] = await Promise.all([
     resolveOpenAiAuthMethod(settings),
     getWorkersAiEnabled(settings),
@@ -70,7 +71,7 @@ export async function resolveModelReadiness(input: {
       }
       const view = await read;
       const route = await resolveModelRoute(modelId, { getModelConnection: async () => view }, env, undefined,
-        view.method === 'subscription' ? undefined : await funding(), purpose ? undefined : 'choice');
+        view.method === 'subscription' ? undefined : await funding, purpose ? undefined : 'choice');
       if (!route) return { unavailable: 'credential_missing' };
       if (route.harness !== 'standard') return undefined;
     }
@@ -80,7 +81,7 @@ export async function resolveModelReadiness(input: {
     const unavailable = await modelProviderUnavailable(
       pricedModelRoute(modelId, 'standard_input_output'),
       () => chatModelProviderReady(providerId, provider),
-      funding(),
+      funding,
     );
     return unavailable ? { unavailable } : undefined;
   };

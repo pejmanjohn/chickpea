@@ -260,6 +260,21 @@ async function readiness(t: TestContext, env: import('../src/config/state-backen
   return { check, settings };
 }
 
+test('readiness starts key or credit funding alongside provider lookup', async t => {
+  const { SqliteSettingsStore } = await import('../src/config/settings-store.ts');
+  const { resolveModelReadiness } = await import('../src/config/model-readiness.ts');
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => { settings.close(); resetPlatformFundingForTests(); });
+  const order: string[] = [];
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
+    funding: async () => { order.push('funding'); return 'customer'; },
+    admit: async () => assert.fail(), charge: async () => assert.fail() });
+  await withCloudflareUserAgent(() => resolveModelReadiness({ settings, env: a,
+    get runtimeProviders() { order.push('providers'); return []; },
+  }));
+  assert.deepEqual(order, ['funding', 'providers']);
+});
+
 test('an enrolled Claude subscription is ready only under strict customer funding', async t => {
   const { env, getModelConnection } = await warmSelection(t, 'workspace');
   const { check } = await readiness(t, env);
