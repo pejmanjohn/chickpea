@@ -41,7 +41,7 @@ const id = (name: string) => ({ name, toString: () => createHash('sha256').updat
 const operation = { type: 'agent', operationKind: 'prompt', operationId: 'op' } as const;
 
 export function linkedRunner(t: TestContext, f: {
-  failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
+  expectedToken?: string; failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
 }, limits?: string) {
   const { instanceId, submissionId, turnJobId } = f.request;
   const installationId = requireInstallationScope(f.env)!.installationId;
@@ -68,7 +68,7 @@ export function linkedRunner(t: TestContext, f: {
   container.state.history = true;
   const outbound = engineOutbound({ now: Date.now, async fetch(input, init) {
     const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
-    sends.push(headers.get('authorization') === 'Bearer sk-ant-oat01-' + 'synthetic'.repeat(5));
+    sends.push(headers.get('authorization') === 'Bearer ' + (f.expectedToken ?? 'sk-ant-oat01-' + 'synthetic'.repeat(5)));
     if (f.failure) return f.failure();
     const events = [{ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 4 } } },
       { type: 'message_delta', usage: { output_tokens: 1 } }];
