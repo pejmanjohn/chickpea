@@ -235,7 +235,8 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
   return async (operation, context, next) => {
     const observedEnv = env();
     const claude = currentHostedAttempt();
-    const platformEnv = claude?.env ?? (configured(observedEnv) ? observedEnv : undefined);
+    const platformEnv = claude ? engineCatalogAttempt()?.env : configured(observedEnv) ? observedEnv : undefined;
+    if (claude && !platformEnv) throw new Error('Slack turn access ended.');
     if (!platformEnv) return next();
     // An operation nested in the turn's own shares its engine.
     if (operation.type !== 'agent' || turns.getStore()) return next();

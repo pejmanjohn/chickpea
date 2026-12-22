@@ -139,7 +139,11 @@ export function linkedRunner(t: TestContext, f: {
     resolveTarget: async () => ({ turnJobId, instanceId, submissionId, ...observation }),
   });
   const access = createModelAccessInterceptor({
-    lookup: attempt => lookupAttemptModelAccess(attempt, async () => env),
+    lookup: async attempt => {
+      const access = await lookupAttemptModelAccess(attempt, async () => env);
+      assert.ok(!Object.keys(access).includes('env'));
+      return access;
+    },
     installationGrants: async () => assert.fail('unexpected key'),
   });
   configureModelRequestRecorder(async row => { records.push(row.fundingSource); });

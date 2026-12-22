@@ -306,7 +306,7 @@ function createHost(
         const engine = decodeEngine(turn);
         if (early || firstJobId || openedAttempts.has(attempt) || !attempt.live() ||
             turn.instanceId !== attempt.instanceId || turn.flueSubmissionId !== attempt.submissionId ||
-            turn.agentId !== attempt.plan.agentId || engine !== attempt.plan.modelRoute?.harness ||
+            turn.agentId !== attempt.plan.agentId || engine !== attempt.plan.harness ||
             specs[engine].provider + turn.apiModel !== attempt.plan.model) throw new EngineLinkRefused('no_grant');
         openedAttempts.add(attempt);
         turn.installation = attempt.installationId;

@@ -79,10 +79,15 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   }
 
   if (await check('check') !== 'allowed' || !live()) throw refused();
-  const access = Object.freeze({ env, engineModel: plan.runtimeModel, agentId: plan.agentId,
-    runId: submissionId, runKind: 'interactive' as const });
+  // The interceptor reads the environment directly, never from a copy.
+  const access = { env, engineModel: plan.runtimeModel, agentId: plan.agentId,
+    runId: submissionId, runKind: 'interactive' as const };
+  Object.defineProperty(access, 'env', { enumerable: false });
+  Object.freeze(access);
   pending.set(access, Object.freeze({
-    ...identity, installationId, env, plan, dispatch, live, check,
+    ...identity, installationId, dispatch, live, check,
+    plan: Object.freeze({ agentId: plan.agentId, model: plan.model, runtimeModel: plan.runtimeModel,
+      harnessRevision: plan.harnessRevision, harness: plan.modelRoute.harness }),
     async refresh() { return await warmHostedClaude(env) && live(); },
     async admitted() { await boundedOwnerWait(() => requireEngineAdmission(env)); },
     takeSource() {
@@ -102,8 +107,9 @@ export interface HostedAttempt {
   instanceId: string;
   submissionId: string;
   installationId: string;
-  env: PlatformEnv;
-  plan: RuntimePlanV2;
+  plan: Readonly<Pick<RuntimePlanV2, 'agentId' | 'model' | 'harnessRevision'> & {
+    runtimeModel: string; harness: string;
+  }>;
   dispatch: number;
   live(): boolean;
   check(phase: 'check' | 'permit'): Promise<ScopedEngineDecision>;

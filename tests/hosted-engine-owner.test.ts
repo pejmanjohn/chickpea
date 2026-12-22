@@ -562,6 +562,19 @@ for (const first of ['completed', 'failed', 'evicted'] as const) {
   }));
 }
 
+test('the active attempt cannot spread or serialize the Agent environment', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const r = linkedRunner(t, await staged(t));
+  Object.assign(r.env, { sentinel: 'private-environment-value' });
+  assert.equal(await r.run(async () => {
+    const attempt = currentHostedAttempt()!;
+    assert.ok(attempt.live());
+    assert.ok(!('env' in { ...attempt }));
+    assert.ok(!Object.hasOwn(attempt.plan, 'instructions'));
+    assert.ok(!JSON.stringify(attempt).includes('private-environment-value'));
+  }), 'Order 43: shipped');
+}));
+
 test('only an exact first job can stop a dispatched turn after eviction and revocation', t => withCloudflareUserAgent(async () => {
   const state = linkedPorts(t);
   const f = await staged(t);
