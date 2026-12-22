@@ -489,6 +489,8 @@ for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', '
       const result = await r.run().catch(() => 'refused');
       assert.notEqual(result, 'Order 43: shipped');
       assert.equal(r.sends.length, 0);
+      // Refuse here even when the companion would independently fence a bad revision.
+      assert.equal(r.commands.includes('permit'), false);
       if (attack === 'forged proof') assert.deepEqual(r.commands, ['stop', 'release']);
       assert.ok(r.commands.filter(c => c === 'claim').length <= 1);
     }
