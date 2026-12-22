@@ -29,11 +29,16 @@ function subscriptionOffered(vendor: Vendor, env?: PlatformEnv) {
 export async function subscriptionModels(vendor: Vendor, env: PlatformEnv | undefined,
   read = (): Promise<ModelConnection> => workerSelection(vendor, env)) {
   if (!engineBound(env)) return;
-  if (deploymentServesManyInstallations(env) &&
-      (vendor !== 'anthropic' || !await workspaceSubscriptionEnabled(env, vendor))) return;
-  if (!subscriptionOffered(vendor, env)) return;
+  const hosted = deploymentServesManyInstallations(env);
+  if (hosted && vendor !== 'anthropic') return;
   const view = await read().catch(() => undefined);
   if (view?.method !== 'subscription' || !view.revision) return;
+  if (hosted) {
+    const { warmHostedClaude, hostedClaudeCurrent } = await import('../config/hosted-engine.ts');
+    if (view.installationId !== requireInstallationScope(env)?.installationId ||
+        !await warmHostedClaude(env) || !hostedClaudeCurrent(env)) return;
+  }
+  if (!subscriptionOffered(vendor, env)) return;
   const spec = specs[vendor === 'openai' ? 'codex' : 'claude-code'];
   const suggestions = activeCatalogModels(spec.lane, env)
     .map(({ canonical }) => canonical)

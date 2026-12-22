@@ -469,3 +469,20 @@ test('a management run marks a warm hosted subscription unavailable and builds n
   assert.notEqual(run.plan.runtimeModelRoute?.source, 'native_engine');
   assert.equal(getModelConnection.mock.callCount(), 2);
 });
+
+test('Admin only offers hosted subscription models after selection, enrollment and customer funding', async t => {
+  const { subscriptionModels } = await import('../src/admin/workspace-connection.ts');
+  const { env, getModelConnection } = await warmSelection(t, 'workspace');
+  const read = t.mock.fn(async () => true);
+  configure(read);
+  await withCloudflareUserAgent(async () => {
+    const group = () => subscriptionModels('anthropic', env);
+    assert.equal(await subscriptionModels('anthropic', env, async () => ({
+      ...await getModelConnection('anthropic'), method: 'api_key', revision: null,
+    })), undefined);
+    assert.equal(read.mock.callCount(), 0);
+    assert.equal((await group())?.configured, true);
+    resetPlatformFundingForTests();
+    assert.equal(await group(), undefined);
+  });
+});
