@@ -4241,6 +4241,7 @@
     "ActionsSurfaceSpec": {
       "object": {
         "actions": "#OfferActionsSpec",
+        "inMessage?": "true",
         "kind": "\"actions\""
       }
     },
