@@ -54,11 +54,13 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
         if (result.installationId !== installationId || source && (result.sourceVersion !== 1 ||
             result.bindingDigest !== source.bindingDigest)) return { ok: false, reason: 'unavailable' };
         const refusal = result.report?.refusal;
+        const turn = 'turn' in input ? input.turn : active;
         if (installationId) {
           if (refusal?.v === 1 && refusal.kind === 'rejected' && refusal.proof && refusal.id !== acknowledged) {
+            if (!turn) return deny;
             const { tagStateStub } = await import('../../config/state-rpc.ts');
             trace.stage = 'reply';
-            const saved = await tagStateStub(env).engineRejected('claude-code', refusal.id, refusal.proof);
+            const saved = await tagStateStub(env).engineRejected(decodeEngine(turn), refusal.id, refusal.proof);
             if (!saved.ok) throw new Error('Engine authority unavailable.');
             acknowledged = refusal.id;
           }
@@ -67,7 +69,6 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
         const renewal = result.listRenewal ?? (refusal?.kind === 'renew' ? refusal.id : undefined);
         const digest = renewal ?? (refusal?.kind === 'rejected' ? refusal.id : undefined);
         if (input.op !== 'render' && digest && digest !== acknowledged) {
-          const turn = 'turn' in input ? input.turn : active;
           if (!turn) return deny;
           const { tagStateStub } = await import('../../config/state-rpc.ts');
           const state = tagStateStub(env);
