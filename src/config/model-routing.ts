@@ -118,19 +118,26 @@ export async function toolModelRoute(vendor: Vendor, selections: FrozenToolSelec
 }
 
 export async function resolveModelRoute(model: string, config: Reader, env?: PlatformEnv, frozen?: FrozenModelRoute,
-  grantedFunding?: 'platform' | 'customer') {
+  grantedFunding?: 'platform' | 'customer', purpose?: 'choice' | import('../slack/types.ts').NormalizedSlackTurn) {
   const provider = model.split('/')[0]!;
   const view = workspaceVendor(provider) ? await readSelection(config, provider, env) : undefined;
   const payer = frozen?.payer ?? (view?.method === 'subscription' ? 'workspace-subscription'
     : !PROVIDER_KEY_IDS.some(id => id === provider) ? 'deployment-binding'
     : (grantedFunding ?? await installationFunding(env)) === 'platform' ? 'platform-credit' : 'workspace-key');
-  if (payer === 'workspace-subscription' && !standaloneEngineDeployment(env)) {
-    // Expose the installed capability to scoped checks, but do not admit a
-    // hosted subscription plan or advertise readiness until execution opens.
-    if (workspaceVendor(provider) && (!frozen || frozen.provider === provider)) {
+  const hosted = payer === 'workspace-subscription' && !standaloneEngineDeployment(env);
+  if (hosted) {
+    if (!env || view?.method !== 'subscription' || provider !== 'anthropic' || !view.usable ||
+        frozen && !matchesConnection(frozen, view)) return;
+    if (!purpose) {
       await workspaceSubscriptionEnabled(env, provider);
+      return;
     }
-    return;
+    const { hostedSlackTurn, warmHostedClaude, hostedClaudeCurrent } = await import('./hosted-engine.ts');
+    const { requireInstallationScope } = await import('./installation-scope.ts');
+    if (purpose !== 'choice' && (!hostedSlackTurn(purpose) || purpose.workspaceId !== view.workspaceId) ||
+        view.installationId !== requireInstallationScope(env)?.installationId ||
+        !await warmHostedClaude(env) || !hostedClaudeCurrent(env) ||
+        routeFor(provider, payer, env)?.harness !== 'claude-code') return;
   }
   const route = frozen ?? routeFor(provider, payer, env);
   if (!route || route.provider !== provider || !validateFrozenRoute(route, env)) return;
@@ -141,16 +148,17 @@ export async function resolveModelRoute(model: string, config: Reader, env?: Pla
   }
   if (route.harness !== 'standard') {
     const { pattern, lane } = specs[route.harness];
-    if (!pattern.test(model) || (!frozen && (model === 'openai/gpt-5.5' || !resolveActiveCatalogRoute(model, lane, env)))) return;
+    if (!pattern.test(model) || ((hosted || !frozen) && (model === 'openai/gpt-5.5' || !resolveActiveCatalogRoute(model, lane, env)))) return;
   }
   return route;
 }
 
-export async function routeAssignment<T extends ResolvedAssignment>(assignment: T, config: Reader, env?: PlatformEnv): Promise<T & ResolvedAssignment> {
+export async function routeAssignment<T extends ResolvedAssignment>(assignment: T, config: Reader, env?: PlatformEnv,
+  turn?: import('../slack/types.ts').NormalizedSlackTurn): Promise<T & ResolvedAssignment> {
   if (!assignment.model || assignment.modelUnavailable) return assignment;
   const { modelCredential, modelRoute, ...rest } = assignment;
   const route = await resolveModelRoute(assignment.model, config, env, modelRoute,
-    modelCredential ? credentialFundingSource(modelCredential) : undefined);
+    modelCredential ? credentialFundingSource(modelCredential) : undefined, modelCredential ? undefined : turn);
   if (!route || route.harness !== 'standard' && route.connection && route.connection.workspaceId !== assignment.workspaceId) return { ...rest, modelUnavailable: true } as T & ResolvedAssignment;
   const incarnation = route.harness !== 'standard' && assignment.agent.credentialIncarnation;
   return { ...rest, modelRoute: { ...route, ...(incarnation ? { incarnation } : {}) },

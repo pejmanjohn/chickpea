@@ -306,7 +306,7 @@ export async function resolveAgentModel(reading: AgentAdmissionReading): Promise
   }
   model.model = assignment.model;
   model.effort = assignment.effort ?? model.effort;
-  const unavailable = stores.modelReadiness ? await (await stores.modelReadiness())(assignment.model) : undefined;
+  const unavailable = stores.modelReadiness ? await (await stores.modelReadiness())(assignment.model, 'practice') : undefined;
   if (unavailable) {
     Object.assign(model, { canRun: false, unavailable: unavailable.unavailable, why: unavailableText(unavailable, assignment.model) });
   }

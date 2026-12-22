@@ -42,7 +42,7 @@ export async function seedHostedClaude(store: ConnectionStore) {
     ref: current.ref, endpointPolicyId: current.endpointPolicyId } };
 }
 
-export async function hostedClaude(t: TestContext, scoped: PlatformEnv, workspaceId: string) {
+export async function hostedClaude(t: TestContext, scoped: PlatformEnv, workspaceId: string, savedKey = true) {
   const env = { ...workspaceEnv, ...scoped };
   const { installationId } = requireInstallationScope(env)!;
   const storage = new FakeObjectStorage();
@@ -53,13 +53,14 @@ export async function hostedClaude(t: TestContext, scoped: PlatformEnv, workspac
   stores.installationBinding.bind({ organizationId, installationId });
   await createSlackOwner(localGatewayAppStores(stores).identity, { organizationId, teamId: workspaceId });
   const { identity, settings } = stores;
+  const store = { db, env, identity, settings };
+  if (!savedKey) return { ...await seedHostedClaude(store), stores, env };
   const credentialRefId = 'fabricated_key_reference';
   const envelope = await encryptModelProviderKeyEnvelope(loadWorkerCredentialKeyring(env), {
     purpose: 'model_provider_key', installationId, providerId: 'anthropic', credentialRefId, credentialVersion: 1,
   }, 'fabricated_key');
   assert.ok(settings.publishModelCredential({ providerId: 'anthropic', credentialRefId, expectedVersion: 0,
     version: 1, activeFrom: Date.now(), envelope }));
-  const store = { db, env, identity, settings };
   const key = await withCloudflareUserAgent(async () => readWorkspaceConnection(store, 'anthropic'));
   assert.ok(key.usable && key.method === 'api_key');
   return { ...await seedHostedClaude(store), stores, env };

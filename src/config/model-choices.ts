@@ -208,12 +208,13 @@ export async function availableRoleModels(
   role: NonChatModelRole,
   settingsStore: SettingsStore,
   platformEnv?: PlatformEnv,
+  funding?: ModelRequestFundingSource,
 ): Promise<RoleModelChoice[]> {
   if (role !== 'image') return [];
   const models = [];
   for (const provider of IMAGE_ROLE_PROVIDER_IDS) {
     for (const profile of listImageModels(provider)) {
-      if (!await imageModelProfileReady(profile, platformEnv, settingsStore)) continue;
+      if (!await imageModelProfileReady(profile, platformEnv, settingsStore, funding)) continue;
       models.push({
         id: profile.id,
         name: profile.name,

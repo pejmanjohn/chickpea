@@ -56,6 +56,7 @@ export async function imageModelProfileReady(
   profile: ImageModelProfile,
   env?: PlatformEnv,
   store?: SettingsStore,
+  funding?: 'customer' | 'platform',
 ): Promise<boolean> {
   if (profile.authMethod === 'subscription') {
     if (!openAiSubscriptionAvailable() || !store) return false;
@@ -70,7 +71,7 @@ export async function imageModelProfileReady(
   const unavailable = await modelProviderUnavailable(
     pricedModelRoute(profile.id, 'image_tokens'),
     async () => (await describeProviderKeySources(env, store))[profile.provider] !== 'missing',
-    installationFunding(env),
+    funding ?? installationFunding(env),
   );
   return unavailable === undefined;
 }

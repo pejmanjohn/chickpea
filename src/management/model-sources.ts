@@ -10,6 +10,9 @@ import {
 import { resolveModelEfforts } from '../config/model-effort-capability.ts';
 import { resolveModelReadiness } from '../config/model-readiness.ts';
 import { resolveOpenAiAuthMethod } from '../config/openai-auth.ts';
+import { engineBound } from '../config/installation-admission.ts';
+import { subscriptionFunding } from '../config/platform-funding.ts';
+import { workerSelection } from '../config/model-routing.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { isProviderKeyId, PROVIDER_KEY_IDS } from '../config/provider-key-ids.ts';
 import { listInstallationModelProviders } from '../config/provider-keys.ts';
@@ -35,17 +38,22 @@ export function createManagementModelSources(input: {
     async availability() {
       await loadModelCatalog(settings, env);
       const runtimeProviders = await listInstallationModelProviders(env, settings);
+      const claude = deploymentServesManyInstallations(env) && engineBound(env) &&
+        (await workerSelection('anthropic', env, settings)).method === 'subscription';
+      // Bound the other lists in this response too. Subscription readiness
+      // always requires its own strict decision, independent of this fallback.
+      const funding = claude && env ? await subscriptionFunding(env) ?? 'customer' : undefined;
       const [providers, image] = await Promise.all([
-        chatModelPickerProviders({ settings, env, runtimeProviders }),
-        availableRoleModels('image', settings, env),
+        chatModelPickerProviders({ settings, env, runtimeProviders, funding }),
+        availableRoleModels('image', settings, env, funding),
       ]);
       // Admin's picker leaves out the REST Workers AI provider and refuses a
       // model the active catalog or its provider cannot serve.
       const candidates = uniqueStrings(providers
-        .filter(({ id, configured }) => configured && id !== 'cloudflare-workers-ai')
+        .filter(({ id, configured }) => (configured || claude && id === 'anthropic') && id !== 'cloudflare-workers-ai')
         .flatMap(({ suggestions }) => suggestions));
       const [unavailable, openAiAuthMethod] = await Promise.all([
-        resolveModelReadiness({ settings, env, runtimeProviders }),
+        resolveModelReadiness({ settings, env, runtimeProviders, funding }),
         resolveOpenAiAuthMethod(settings),
       ]);
       const ready = await Promise.all(candidates.map(async (id) => !(await unavailable(id))));
@@ -58,7 +66,7 @@ export function createManagementModelSources(input: {
       const access = new Map<ManagementModelProviderId, ManagementModelAccess>();
       for (const provider of providers) {
         const id = managementProviderId(provider.id);
-        if (id && provider.configured) access.set(id, providerAccess(id, provider));
+        if (id && provider.configured && !(claude && id === 'anthropic')) access.set(id, providerAccess(id, provider));
       }
       // A deployment serving many offers its installations no Workers AI.
       const offered: ManagementModelProviderId[] = deploymentServesManyInstallations(env)

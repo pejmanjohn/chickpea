@@ -4,6 +4,8 @@ import {
   workspaceSubscriptionEnrollmentConfigured as configured, configureWorkspaceSubscriptionEnrollment as configure, engineEnrolled,
   engineEnrollment, enginesConfigured, resetInstallationAdmissionForTests, workspaceSubscriptionEnabled as enabled,
 } from '../src/config/installation-admission.ts';
+import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
+import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import {
   freezeToolSelections, installedEngines, resolveModelRoute, routeFor, type ModelConnection, type Vendor,
@@ -188,7 +190,7 @@ test('only the requested subscription warms enrollment, never a key, an unrelate
     assert.equal(await resolveModelRoute(model, config, a), undefined);
     assert.equal(await resolveModelRoute(model, config, b), undefined);
     assert.equal(await resolveModelRoute(model, key, scoped('c'), frozen), undefined);
-    assert.deepEqual(calls, ['a/anthropic', 'b/anthropic', 'c/anthropic']);
+    assert.deepEqual(calls, ['a/anthropic', 'b/anthropic']);
     assert.deepEqual(installedEngines(a), [claude]);
     assert.deepEqual(installedEngines(b), []);
     assert.equal(routeFor('anthropic', 'workspace-subscription', a)?.harness, 'claude-code');
@@ -198,7 +200,7 @@ test('only the requested subscription warms enrollment, never a key, an unrelate
     assert.equal((await resolveModelRoute(model, config, { ...bindings,
       CHICKPEA_NATIVE_ENGINES: JSON.stringify([claude]) }, frozen))?.harness, 'claude-code');
     assert.deepEqual(installedEngines(bindings), [codex]);
-    assert.deepEqual(calls, ['a/anthropic', 'b/anthropic', 'c/anthropic']);
+    assert.deepEqual(calls, ['a/anthropic', 'b/anthropic']);
   });
 });
 
@@ -223,9 +225,12 @@ test('a missing hosted occurrence makes no native fallback read even with a warm
   assert.deepEqual(calls, ['find_running_agent_dispatch']);
 });
 
-async function warmSelection(t: TestContext, workspaceId: string) {
+async function warmSelection(t: TestContext, workspaceId: string, savedKey = true) {
   clock(t);
-  const selection = await hostedClaude(t, scoped('deployment'), workspaceId);
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+    admit: async () => assert.fail(), charge: async () => assert.fail() });
+  t.after(() => resetPlatformFundingForTests());
+  const selection = await hostedClaude(t, scoped('deployment'), workspaceId, savedKey);
   const { current: view, stores, binding: connection } = selection;
   const getModelConnection = t.mock.fn(async (vendor: Vendor) => stores.config.getModelConnection(vendor, selection.env));
   const env = { ...selection.env, TAG_STATE: { getByName: () => ({
@@ -255,25 +260,28 @@ async function readiness(t: TestContext, env: import('../src/config/state-backen
   return { check, settings };
 }
 
-test('a warm hosted subscription is missing credentials for readiness', async t => {
+test('an enrolled Claude subscription is ready only under strict customer funding', async t => {
   const { env, getModelConnection } = await warmSelection(t, 'workspace');
   const { check } = await readiness(t, env);
+  assert.equal(await withCloudflareUserAgent(() => check(model)), undefined);
+  resetPlatformFundingForTests();
   assert.deepEqual(await withCloudflareUserAgent(() => check(model)), { unavailable: 'credential_missing' });
   assert.equal(getModelConnection.mock.callCount(), 1);
 });
 
-test('hosted model choices and key grants exclude a selected Claude subscription despite a saved key', async t => {
+for (const savedKey of [false, true]) test('Claude choices include the subscription without a key grant or label, saved key ' + savedKey, async t => {
   const { localGatewayAppStores } = await import('../src/state/tag-state-stores.ts');
   const { createManagementModelSources } = await import('../src/management/model-sources.ts');
   const { installationModelAccessGrant } = await import('../src/config/installation-model-access.ts');
   const { listInstallationModelProviders } = await import('../src/config/provider-keys.ts');
-  const { env, stores } = await warmSelection(t, 'workspace');
+  const { env, stores } = await warmSelection(t, 'workspace', savedKey);
   const { settings } = localGatewayAppStores(stores);
   await withCloudflareUserAgent(async () => {
     const providers = await listInstallationModelProviders(env, settings);
-    assert.ok(providers.some(provider => provider.id === 'anthropic' && provider.configured));
+    assert.equal(providers.some(provider => provider.id === 'anthropic' && provider.configured), savedKey);
     const choices = await createManagementModelSources({ env, settings }).availability();
-    assert.equal(choices.catalog.chat.some(choice => choice.id.startsWith('anthropic/')), false);
+    assert.ok(choices.catalog.chat.some(choice => choice.id === 'anthropic/claude-sonnet-5'));
+    assert.equal(choices.providers.find(p => p.id === 'anthropic')?.access, undefined);
     assert.equal(choices.providers.some(p => p.access === 'chatgpt_plan'), false);
     assert.equal(await installationModelAccessGrant('anthropic', env, 'run', settings), undefined);
   });
@@ -341,6 +349,7 @@ test('a management run marks a warm hosted subscription unavailable and builds n
   assert.equal(run.model.model, model);
   assert.equal(run.model.canRun, false);
   assert.equal(run.model.unavailable, 'credential_missing');
+  assert.equal(run.model.why, 'Its provider, Anthropic, is not set up.');
   assert.equal(run.assignment?.modelUnavailable, true);
   assert.equal(run.assignment?.modelRoute, undefined);
   assert.ok(run.plan);

@@ -24,7 +24,7 @@ export type ModelUnavailable =
   | { unavailable: ModelProviderUnavailableReason };
 
 /** Why one model cannot serve a turn now, or nothing when it can. */
-export type ModelReadiness = (modelId: string) => Promise<ModelUnavailable | undefined>;
+export type ModelReadiness = (modelId: string, purpose?: 'practice') => Promise<ModelUnavailable | undefined>;
 
 /**
  * Everything one request's readiness answers share, the funding read included.
@@ -39,8 +39,10 @@ export async function resolveModelReadiness(input: {
 }): Promise<ModelReadiness> {
   const { settings, env } = input;
   await loadModelCatalog(settings, env);
-  const [funding, openAiAuthMethod, workersAiEnabled, openAiSubscription, runtimeProviders] = await Promise.all([
-    input.funding ?? installationFunding(env),
+  // Subscription readiness must never wait on the general key funding fallback.
+  let keyFunding: Promise<ModelRequestFundingSource> | undefined;
+  const funding = () => input.funding ?? (keyFunding ??= installationFunding(env));
+  const [openAiAuthMethod, workersAiEnabled, openAiSubscription, runtimeProviders] = await Promise.all([
     resolveOpenAiAuthMethod(settings),
     getWorkersAiEnabled(settings),
     chatSubscriptionStatus(settings, env),
@@ -53,7 +55,7 @@ export async function resolveModelReadiness(input: {
     : undefined;
   const { workspaceVendor, resolveModelRoute, workerSelection, readSelection } = await import('./model-routing.ts');
   const selections = new Map<string, ReturnType<typeof workerSelection>>();
-  return async (modelId) => {
+  return async (modelId, purpose) => {
     const vendor = modelId.split('/')[0]!;
     if (workspaceVendor(vendor)) {
       let read = selections.get(vendor);
@@ -67,7 +69,8 @@ export async function resolveModelReadiness(input: {
         selections.set(vendor, read);
       }
       const view = await read;
-      const route = await resolveModelRoute(modelId, { getModelConnection: async () => view }, env, undefined, funding);
+      const route = await resolveModelRoute(modelId, { getModelConnection: async () => view }, env, undefined,
+        view.method === 'subscription' ? undefined : await funding(), purpose ? undefined : 'choice');
       if (!route) return { unavailable: 'credential_missing' };
       if (route.harness !== 'standard') return undefined;
     }
@@ -77,7 +80,7 @@ export async function resolveModelReadiness(input: {
     const unavailable = await modelProviderUnavailable(
       pricedModelRoute(modelId, 'standard_input_output'),
       () => chatModelProviderReady(providerId, provider),
-      funding,
+      funding(),
     );
     return unavailable ? { unavailable } : undefined;
   };
