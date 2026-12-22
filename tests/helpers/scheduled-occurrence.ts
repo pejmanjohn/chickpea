@@ -146,7 +146,7 @@ export async function scheduledOccurrence(input: Parameters<typeof saveScheduled
  * helpers above save) through the real executor, as the runs-as member
  * `runsAs` names, and return what it dispatched.
  */
-export async function runScheduledOccurrence(store: RoutineStore, input: {
+interface OccurrenceOptions {
   routineId?: string;
   env?: import('../../src/config/state-backend.ts').PlatformEnv;
   config?: EffectiveSlackConfig;
@@ -158,7 +158,15 @@ export async function runScheduledOccurrence(store: RoutineStore, input: {
   speaker?: RoutineRuntimeAccess['speaker'];
   revisions?: (revisions: RoutineRevision[]) => RoutineRevision[];
   savedThread?: { ts: string; history: SlackPublicContextEntry[] };
-} = {}): Promise<ScheduledOccurrence> {
+}
+
+export async function runScheduledOccurrence(store: RoutineStore, input: OccurrenceOptions = {}): Promise<ScheduledOccurrence> {
+  const result = await tryScheduledOccurrence(store, input);
+  assert.ok(result !== 'resumable');
+  return result;
+}
+
+export async function tryScheduledOccurrence(store: RoutineStore, input: OccurrenceOptions): Promise<ScheduledOccurrence | 'resumable'> {
   const routineId = input.routineId ?? SCHEDULED_ROUTINE;
   const run = await store.createOccurrence({
     runId: SCHEDULED_OCCURRENCE, idempotencyKey: 'run:scheduled', routineId,
@@ -227,6 +235,10 @@ export async function runScheduledOccurrence(store: RoutineStore, input: {
       ...input.dependencies,
     },
   );
+  if (outcome === 'resumable') {
+    assert.equal(dispatches.length, 0);
+    return outcome;
+  }
   assert.equal(outcome, 'completed');
   assert.equal(dispatches.length, 1);
   const { message, initialData } = dispatches[0]!;

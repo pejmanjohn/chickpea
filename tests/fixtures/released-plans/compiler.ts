@@ -57,7 +57,8 @@ export async function withCompiler<T>(run: () => Promise<T>) {
   });
   try {
     return await withEnv({ ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: undefined, EXA_API_KEY: undefined,
-      CLOUDFLARE_API_TOKEN: undefined, CHICKPEA_MODEL_ROUTES: undefined, CHICKPEA_TENANCY: undefined,
+      GEMINI_API_KEY: undefined, OPENROUTER_API_KEY: undefined, CLOUDFLARE_API_TOKEN: undefined,
+      CHICKPEA_MODEL_ROUTES: undefined, CHICKPEA_TENANCY: undefined,
       TAG_DB_PATH: ':memory:', SLACK_STATE_DB_PATH: ':memory:', CHICKPEA_AUTH_DB_PATH: ':memory:' }, run);
   } finally {
     mock.timers.reset();
@@ -81,7 +82,10 @@ export async function installation(input: Scenario) {
   configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
     funding: async () => funding, admit: async () => 'admitted', charge: async () => {} });
   const { config, settings } = buildTagStateStores(db, env, { gatewayLeaseOwner: 'fixture' });
-  const has = (vendor: string) => keys === 'both' || vendor === keys || vendor === 'openrouter' || vendor === 'google';
+  // Only the two selectable vendors vary. Supply another provider's key
+  // solely for its own reply, so single-key examples have exactly one key.
+  const has = (vendor: string) => vendor === 'openrouter' || vendor === 'google'
+    ? vendor === reply : keys === 'both' || vendor === keys;
   for (const providerId of ['anthropic', 'openai', 'openrouter', 'google'] as const) {
     if (!has(providerId)) continue;
     if (standalone) {
@@ -98,6 +102,7 @@ export async function installation(input: Scenario) {
   settings.setSetting('github.app.private_key', 'fixture');
   const ok = (value: unknown) => ({ ok: true, value: value ?? null });
   const owner = {
+    slackReserveRead: async () => ok({ outcome: 'reserved' }),
     settingGet: (name: string) => ok(settings.getSetting(name)),
     settingGetMany: (names: string[]) => ok(settings.getSettings(names).map(value => value ?? null)),
     modelCredentialRead: (id: string) => ok(settings.readModelCredential(id)),
@@ -156,7 +161,8 @@ export async function installation(input: Scenario) {
         });
       } finally { store.close(); }
     }
-    const job = { turn, assignment } as PendingTurnJob;
+    const job: PendingTurnJob = { id: 'job', evtKey: 'event', msgKey: 'message', turn, assignment,
+      executionAuthority: 'legacy', attempts: 0, progress: {} };
     const before = batches;
     const { decision } = await withCloudflareUserAgent(() => withTurnReads(prefetchTurnReads(env, job),
       () => freezeRuntimePlanForTurn({
