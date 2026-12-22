@@ -446,7 +446,7 @@ export function useSlackAttachmentContext(
 
   useAgentStart(async ({ append, harness, log, signal }) => {
     const env = await resolvePlatformEnv();
-    const model = hostedNative(plan) ? undefined : await prepareModel(env);
+    const model = await prepareModel(env);
     let result: SlackAttachmentAnalysisResult;
     try {
       result = await createSlackAttachmentAnalysis({
