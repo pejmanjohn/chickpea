@@ -275,28 +275,6 @@ export async function freezeCodingModelForTurn(input: {
 }
 
 /**
- * A denied tool key skipped route resolution at admission. Once both
- * selections are known to be implicit, apply the released compiler's route
- * and credential fallback to that frozen role, without reading a new pin.
- */
-export async function legacyCodingModel(
-  plan: RuntimePlanV2, role: RuntimePlanCodingModelV1, settings: SettingsStore, env: PlatformEnv | undefined,
-): Promise<RuntimePlanCodingModelV1> {
-  const agentRoute = { ...plan, runtimeModel: plan.runtimeModel ?? plan.model };
-  let coding: RuntimePlanCodingModelV1;
-  try {
-    const resolved = await resolveRuntimeModel(plan.agentId, role.model, { settings, ...(env && { env }) });
-    coding = { model: role.model, ...withFrozenRoute(role.model, resolved, env), attribution: role.attribution,
-      ...(role.effort && { effort: role.effort }) };
-  } catch {
-    coding = codingOnAgentModel(agentRoute, true);
-  }
-  return deploymentServesManyInstallations(env)
-    ? withHostedCodingCredential(coding, { agentRoute, agentCredential: plan.modelCredential ?? null, settings, ...(env && { env }) })
-    : coding;
-}
-
-/**
  * An installation of a deployment serving many runs its coding worker on a
  * frozen credential, as its Agent runs on one: the coding model's own, else
  * the Agent's model and the Agent's credential, as a role whose provider
@@ -304,8 +282,7 @@ export async function legacyCodingModel(
  */
 async function withHostedCodingCredential(
   coding: RuntimePlanCodingModelV1,
-  input: Pick<Parameters<typeof freezeCodingModelForTurn>[0],
-    'agentRoute' | 'agentCredential' | 'settings' | 'env' | 'resolveCredential'>,
+  input: Parameters<typeof freezeCodingModelForTurn>[0],
 ): Promise<RuntimePlanCodingModelV1> {
   const agentCredential = input.agentCredential ? frozenModelCredential(input.agentCredential) : undefined;
   if (coding.model === input.agentRoute.model) {

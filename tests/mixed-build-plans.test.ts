@@ -95,6 +95,7 @@ for (const [peers, oldOwner, oldAgent] of [
         if (oldAgent) releasedPlan(JSON.parse(json).runtimePlan);
         const staged = writeStagedTurnInput(sql, json, Date.now());
         events.push('stage');
+        assert.equal(staged.observation?.harnessRevision, runtimePlan.harnessRevision);
         assert.deepEqual(staged.runtimePlan.modelCredential, plan.modelCredential);
         assert.equal(staged.runtimePlan.modelCredential?.fundingSource, kind === 'credit' ? 'platform' : undefined);
         assert.equal(staged.runtimePlan.modelRoute?.payer, oldOwner || oldAgent ? undefined : plan.modelRoute!.payer);
@@ -192,6 +193,22 @@ test('a provider served by the deployment binding has no choice to keep and is p
   assert.equal(runtimePlan.toolSelections, undefined);
   assert.equal(runtimePlan.model, plan.model);
   releasedPlan(runtimePlan);
+});
+
+test('a frozen denial or unavailable coding model survives a later return to implicit settings', async () => {
+  for (const vendor of ['anthropic', 'openai']) {
+    const { plan } = fixture(key, { ...implicit, [vendor]: null });
+    assert.equal(await implicitPlanForLegacyReader(plan, undefined), undefined);
+  }
+  const { job, plan } = fixture();
+  const denied = compileRuntimePlanV2({
+    turn: job.turn, assignment: job.assignment, instructions: plan.instructions, memoryEpoch: 1,
+    codingWorkspace: true, codingModel: {
+      model: plan.model, runtimeModel: plan.model, modelUnavailable: true,
+      attribution: { role: 'coding', providerId: 'openai', source: 'pinned', fallback: false },
+    },
+  });
+  assert.equal(await implicitPlanForLegacyReader(denied, undefined), undefined);
 });
 
 test('native engine plans cannot be projected even without stored choices', async () => {
@@ -307,7 +324,7 @@ test('deleting route fields without recompiling cannot pass the released revisio
 });
 
 test('a lost receipt across Agent replacement adopts only the identical earlier creation request', async t => {
-  const { job, plan: candidate } = fixture(key, { ...implicit, anthropic: null }, true);
+  const { job, plan: candidate } = fixture(key, implicit, true);
   const events: string[] = [];
   const { db, store, rows } = owner(false, events);
   const sql = sqlStorage();

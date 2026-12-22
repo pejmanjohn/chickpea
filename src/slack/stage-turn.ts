@@ -95,7 +95,6 @@ export async function stageTurnInputForDispatch(
     const previous = await implicitPlanForLegacyReader(runtimePlan, input.env);
     if (!previous || (envelope.initialData && envelope.initialData.harnessRevision !== runtimePlan.harnessRevision)) throw error;
     turnInput.runtimePlan = previous;
-    if (turnInput.observation) turnInput.observation.harnessRevision = previous.harnessRevision;
     await stage();
     return previous;
   }
