@@ -1014,3 +1014,18 @@ test("a press quotes how its post begins: its first line without markdown, cut s
   assert.equal([...start!].length, 80);
   assert.ok(start!.startsWith('Checkout errors doubled overnight') && start!.endsWith('…') && !start!.includes('*'));
 }));
+
+test("a press quotes its post as Slack was sent it: a key the post left out stays out of the stored start and the press", async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const key = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwx'].join('-');
+  const message = `**Rotated** the deploy key ${key} today.\nSecond line.`;
+  await runOccurrence(f, { id: 'rrun_key', slack, data: { ...result('succeeded'), [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message }], [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [NEXT_STEPS] } });
+  const post = slack.posts[0]!;
+  assert.ok(!JSON.stringify(post).includes(key), 'the post itself leaves the key out');
+  const surface = (await f.surface(uiSurfaceId('occurrence:rrun_key', INTERACTIVE_SURFACE_SLOT)))!;
+  assert.equal(surface.spec.kind === 'actions' && surface.spec.postStart, 'Rotated the deploy key [credential redacted] today.');
+  f.messages.push(post);
+  await f.click(surface, { userId: OTHER, actionId: uiActionId('ui', 'post_step', 0) });
+  assert.equal(f.jobs[0]!.turn.text,
+    `Pressed the suggested next step "Draft the change note" on your earlier post that begins "Rotated the deploy key [credential redacted] today." (actions ${surface.id.slice(0, 8)}).`);
+}));

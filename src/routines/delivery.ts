@@ -909,7 +909,8 @@ export function renderRoutineDelivery(
   /** The table and display components that ride with the post, as with a reply's last message. */
   extras?: RenderedSlackReplyExtras,
 ): RenderedSlackMessage {
-  return renderSlackReplyPart(message, 'markdown', {
+  // Beside closing blocks, the fallback text is drawn from this text as given: keys are taken out first, as a reply's are.
+  return renderSlackReplyPart(canonicalSlackReplyText(message, 'markdown'), 'markdown', {
     footer: { ...footer, includeConfigureLink: false, scheduled: true },
     ...slackReplyClosingExtras(extras),
   });
