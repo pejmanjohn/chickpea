@@ -1,7 +1,5 @@
 import { pins } from '../sandbox/native/engine-routes.ts';
-import { isCloudflareTarget } from './runtime-target.ts';
-import { planDependencies } from '../chatgpt-plan/connection.ts';
-import { bindChatgptPlanProvider, CHATGPT_PLAN_PROVIDER, registerChatgptPlanModel } from '../chatgpt-plan/provider.ts';
+import { retiredModel, retiredProvider } from './retired-model.ts';
 import { createHash } from 'node:crypto';
 
 import { resolveOpenAiAuthMethod } from './openai-auth.ts';
@@ -17,14 +15,6 @@ import { isProviderKeyId, type ProviderKeyId } from './provider-key-ids.ts';
 import { resolveProviderApiKey } from './provider-keys.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import {
-  bindOpenAiSubscriptionProvider,
-  isOpenAiSubscriptionProviderId,
-  openAiSubscriptionModelSpecifier,
-  registerCapturedOpenAiSubscriptionProvider,
-} from '../openai-subscription/provider.ts';
-import { OpenAiSubscriptionError } from '../openai-subscription/errors.ts';
-import { requireOpenAiSubscriptionAvailable } from '../openai-subscription/availability.ts';
 import {
   canonicalCompatibilityModel,
   isInternalCompatibilityProvider,
@@ -104,9 +94,7 @@ export async function resolveProviderAuthRoute(
   settings: SettingsStore,
 ): Promise<ProviderAuthRoute | undefined> {
   if (providerPrefix(canonicalModel) !== 'openai') return undefined;
-  return (await resolveOpenAiAuthMethod(settings)) === 'api_key'
-    ? 'openai_api_key'
-    : 'openai_subscription';
+  return await resolveOpenAiAuthMethod(settings) === 'api_key' ? 'openai_api_key' : undefined;
 }
 
 /** Build a secret-free immutable route projection from `env`'s installation's active catalog. */
@@ -158,8 +146,8 @@ export function freezeRuntimeModelRoute(
   if (providerPrefix(canonicalModel) === 'openrouter') {
     return freezeOpenRouterRuntimeModelRoute(canonicalModel);
   }
-  if (isCloudflareTarget() && providerPrefix(canonicalModel) === 'openai' && providerAuthRoute === 'openai_subscription') return { source: 'chatgpt_plan' };
-  const lane = authLaneForCanonicalModel(canonicalModel, providerAuthRoute);
+  if (providerAuthRoute === 'openai_subscription') throw providerSetupRequired('openai', true);
+  const lane = authLaneForCanonicalModel(canonicalModel);
   if (!lane) return undefined;
   const route = resolveActiveCatalogRoute(canonicalModel, lane, env);
   if (!route || route.source !== 'catalog' || route.snapshot.source !== 'hosted') return undefined;
@@ -184,6 +172,9 @@ export function registerFrozenRuntimeModelRoute(
   runtimeModel: string,
   route: FrozenRuntimeModelRoute | undefined,
 ): void {
+  if (retiredModel({ model: canonicalModel, runtimeModel, ...(route ? { runtimeModelRoute: route } : {}) })) {
+    throw providerSetupRequired('openai', true);
+  }
   if (!route) return;
   if (route.source === 'chatgpt_plan' || route.source === 'native_engine') return validateFrozenRuntimeModelRoute(canonicalModel, runtimeModel, route);
   if (route.source === 'openrouter_live_catalog') {
@@ -195,14 +186,6 @@ export function registerFrozenRuntimeModelRoute(
     runtimeModel,
     route,
   );
-  if (route.lane === 'openai_subscription') {
-    registerCapturedOpenAiSubscriptionProvider({
-      revision: route.revision,
-      sha256: route.sha256,
-      models: [model],
-    });
-    return;
-  }
   const provider = route.lane === 'openai_api_key' ? 'openai' : 'anthropic';
   const registered = registerCapturedModelCompatibilityProvider({
     provider,
@@ -234,8 +217,7 @@ export function validateFrozenRuntimeModelRoute(
 ): void {
   if (!route) return;
   if (route.source === 'chatgpt_plan') {
-    if (!canonicalModel.startsWith('openai/') || runtimeModel !== `${CHATGPT_PLAN_PROVIDER}/${canonicalModel.slice(7)}`) throw new Error('ChatGPT model route does not match.');
-    registerChatgptPlanModel(canonicalModel.slice(7));
+    if (!canonicalModel.startsWith('openai/') || runtimeModel !== `chatgpt-plan/${canonicalModel.slice(7)}`) throw new Error('ChatGPT model route does not match.');
     return;
   }
   if (route.source === 'openrouter_live_catalog') {
@@ -277,7 +259,6 @@ function materializeFrozenRuntimeModelRoute(
 interface RuntimeModelDependencies {
   settings: SettingsStore;
   env?: PlatformEnv;
-  resolveOpenAiAuthorization?: typeof resolveOpenAiAuthMethod;
   /**
    * The readiness of the selected key-backed provider. It binds nothing: the
    * key reaches a model call only through the run's model access.
@@ -287,16 +268,13 @@ interface RuntimeModelDependencies {
     env: PlatformEnv | undefined,
     settings: SettingsStore,
   ) => Promise<void>;
-  bindSubscription?: typeof bindOpenAiSubscriptionProvider;
   loadCatalog?: (settings: SettingsStore, env?: PlatformEnv) => Promise<ModelCatalogLoadResult>;
   resolveProviderKey?: typeof resolveProviderApiKey;
 }
 
 /**
- * Resolve the one billing lane immediately before Flue constructs an Agent.
- * Subscription selection never reads the Platform API key; any subscription
- * failure escapes directly and cannot cross lanes. A deployment serving many
- * installations offers only the customer-keyed lanes.
+ * Resolve a standard model only. Workspace subscriptions run on their
+ * admitted route and never bind a provider in this registry.
  */
 export async function resolveRuntimeModel(
   _agentId: string,
@@ -304,8 +282,8 @@ export async function resolveRuntimeModel(
   dependencies: RuntimeModelDependencies,
 ): Promise<ResolvedRuntimeModel> {
   const providerId = providerPrefix(canonicalModel);
-  if (providerId === CHATGPT_PLAN_PROVIDER || isOpenAiSubscriptionProviderId(providerId)) {
-    throw new OpenAiSubscriptionError('unsupported_model');
+  if (retiredProvider(providerId)) {
+    throw providerSetupRequired('openai', true);
   }
   if (isInternalCompatibilityProvider(providerId)) {
     throw new Error('Internal model providers cannot be selected in profiles.');
@@ -315,25 +293,10 @@ export async function resolveRuntimeModel(
     requireNoDeploymentModelKeys(dependencies.env);
     if (!isProviderKeyId(providerId)) throw providerNotOffered(providerId);
   }
-  const openAiAuthorization = providerId === 'openai'
-    ? await (dependencies.resolveOpenAiAuthorization ?? resolveOpenAiAuthMethod)(
-        dependencies.settings,
-      )
-    : undefined;
-  if (openAiAuthorization === 'subscription' && hosted) throw providerNotOffered('openai-subscription');
-  if (openAiAuthorization === 'subscription' && isCloudflareTarget()) {
-    const modelId = canonicalModel.slice('openai/'.length);
-    await bindChatgptPlanProvider(planDependencies(dependencies.env, dependencies.settings), modelId);
-    return { model: `${CHATGPT_PLAN_PROVIDER}/${modelId}`, providerAuthRoute: 'openai_subscription' };
+  if (providerId === 'openai' && await resolveOpenAiAuthMethod(dependencies.settings) !== 'api_key') {
+    throw providerSetupRequired('openai', true);
   }
-  if (openAiAuthorization === 'subscription') {
-    // This target check precedes catalog refresh and credential binding so a
-    // stored Node selection cannot cause Cloudflare auth or model egress.
-    requireOpenAiSubscriptionAvailable();
-  }
-  const keyProvider: ProviderKeyId | undefined = providerId === 'openai'
-    ? ((openAiAuthorization ?? 'api_key') === 'api_key' ? 'openai' : undefined)
-    : isProviderKeyId(providerId) ? providerId : undefined;
+  const keyProvider = isProviderKeyId(providerId) ? providerId : undefined;
   const catalog = (dependencies.loadCatalog ?? loadModelCatalog)(dependencies.settings, dependencies.env);
   const key = keyProvider ? requireProviderKey(keyProvider, dependencies) : undefined;
   key?.catch(() => undefined);
@@ -380,49 +343,25 @@ export async function resolveRuntimeModel(
     return { model: canonicalModel };
   }
 
-  const authorization = openAiAuthorization ?? 'api_key';
-  if (authorization === 'api_key') {
-    const model = resolveApiKeyModelSpecifier(canonicalModel, 'openai', dependencies.env);
-    await key;
-    return { model, providerAuthRoute: 'openai_api_key' };
-  }
-
-  // Reject malformed model ids before touching credentials. The provider then
-  // validates safe ids against the account-scoped cached or live catalog.
-  const modelId = canonicalModel.slice('openai/'.length);
-  const route = resolveActiveCatalogRoute(canonicalModel, 'openai_subscription', dependencies.env);
-  if (!route) throw new OpenAiSubscriptionError('unsupported_model');
-  const internalModel = openAiSubscriptionModelSpecifier(modelId, route);
-  await (dependencies.bindSubscription ?? bindOpenAiSubscriptionProvider)({
-    settings: dependencies.settings,
-    modelId,
-    route,
-  });
-  return {
-    model: internalModel,
-    providerAuthRoute: 'openai_subscription',
-  };
+  const model = resolveApiKeyModelSpecifier(canonicalModel, 'openai', dependencies.env);
+  await key;
+  return { model, providerAuthRoute: 'openai_api_key' };
 }
 
 export function canonicalRuntimeModel(model: string): string {
   const separator = model.indexOf('/');
   const providerId = separator > 0 ? model.slice(0, separator) : model;
-  const canonical = providerId === CHATGPT_PLAN_PROVIDER || isOpenAiSubscriptionProviderId(providerId)
+  const canonical = retiredProvider(providerId)
     ? `openai/${model.slice(separator + 1)}`
     : model;
   return canonicalCompatibilityModel(canonical);
 }
 
-function authLaneForCanonicalModel(
-  canonicalModel: string,
-  providerAuthRoute: ProviderAuthRoute | undefined,
-): ModelAuthLane | undefined {
+function authLaneForCanonicalModel(canonicalModel: string): ModelAuthLane | undefined {
   const provider = providerPrefix(canonicalModel);
   if (provider === 'anthropic') return 'anthropic_api_key';
   if (provider !== 'openai') return undefined;
-  return providerAuthRoute === 'openai_subscription'
-    ? 'openai_subscription'
-    : 'openai_api_key';
+  return 'openai_api_key';
 }
 
 async function requireProviderKey(

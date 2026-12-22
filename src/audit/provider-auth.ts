@@ -6,7 +6,7 @@ import type {
 
 import type { ProviderAuthRoute } from '../config/runtime-model.ts';
 import { isOpenAiPlatformCompatibilityProviderId } from '../model-compat/provider.ts';
-import { isOpenAiSubscriptionProviderId } from '../openai-subscription/provider.ts';
+import { retiredProvider } from '../config/retired-model.ts';
 
 export const providerAuthRouteInterceptor: FlueExecutionInterceptor = async (
   _operation,
@@ -18,7 +18,7 @@ export const providerAuthRouteInterceptor: FlueExecutionInterceptor = async (
 export function providerAuthRouteFromProviderId(
   providerId: string,
 ): ProviderAuthRoute | undefined {
-  if (isOpenAiSubscriptionProviderId(providerId)) return 'openai_subscription';
+  if (retiredProvider(providerId)) return 'openai_subscription';
   if (providerId === 'openai' || isOpenAiPlatformCompatibilityProviderId(providerId)) {
     return 'openai_api_key';
   }

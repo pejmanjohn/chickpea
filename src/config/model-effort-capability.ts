@@ -57,8 +57,7 @@ async function keyProviderEfforts(
   switch (provider) {
     case 'anthropic':
       return catalogEfforts(canonicalModel, 'anthropic_api_key', dependencies);
-    // The Node subscription provider drops `max`; no live turn has proven the
-    // Cloudflare plan accepts it.
+    // Subscription effort is bounded by the workspace route.
     case 'openai':
       return (dependencies.openAiAuthMethod ?? await resolveOpenAiAuthMethod(dependencies.settings)) === 'api_key'
         ? catalogEfforts(canonicalModel, 'openai_api_key', dependencies)

@@ -25,7 +25,6 @@ test('a fresh process resolves every bundled internal model route before sandbox
 
     bootstrapRuntimeProviders();
     const routes = [
-      'openai-subscription/gpt-5.4',
       'chickpea-openai-platform-bundled-v1/gpt-5.6-terra',
       'chickpea-anthropic-api-bundled-v1/claude-opus-5',
     ];
@@ -50,11 +49,6 @@ test('a fresh process resolves every bundled internal model route before sandbox
   }>;
 
   assert.deepEqual(resolved, [
-    {
-      route: 'openai-subscription/gpt-5.4',
-      provider: 'openai-subscription',
-      id: 'gpt-5.4',
-    },
     {
       route: 'chickpea-openai-platform-bundled-v1/gpt-5.6-terra',
       provider: 'chickpea-openai-platform-bundled-v1',

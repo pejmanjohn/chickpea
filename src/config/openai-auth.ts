@@ -8,10 +8,13 @@ export const OPENAI_AUTH_METHOD_SETTING_KEY = 'provider.openai.authMethod';
 export async function resolveOpenAiAuthMethod(
   settings: SettingsStore,
 ): Promise<OpenAiAuthMethod> {
-  const stored = await settings.getSetting(OPENAI_AUTH_METHOD_SETTING_KEY);
-  if (stored === undefined || stored === 'api_key') return 'api_key';
-  if (stored === 'subscription') return 'subscription';
-  throw new Error('Stored OpenAI authentication method is invalid');
+  const { workerSelection } = await import('./model-routing.ts');
+  const view = await workerSelection('openai', undefined, settings);
+  if (!view.method) {
+    const { providerSetupRequired } = await import('./installation-model-access.ts');
+    throw providerSetupRequired('openai', true);
+  }
+  return view.method;
 }
 
 export async function saveOpenAiAuthMethod(

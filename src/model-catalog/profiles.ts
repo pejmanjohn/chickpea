@@ -1,8 +1,8 @@
 import type { Model } from '@earendil-works/pi-ai';
 
-import { OPENAI_SUBSCRIPTION_API_BASE } from '../openai-subscription/protocol.ts';
 import type { CompiledModelProfileId } from './types.ts';
 
+const OPENAI_SUBSCRIPTION_API_BASE = 'https://chatgpt.com/backend-api';
 const OPENAI_API_BASE = 'https://api.openai.com/v1';
 const ANTHROPIC_API_BASE = 'https://api.anthropic.com';
 

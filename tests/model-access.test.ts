@@ -71,7 +71,6 @@ import {
 import { recordRegisteredProvider } from '../src/config/providers.ts';
 import { registerPiProvider, registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
-import { saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { closeNodeStateStores, getConfigStore, getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
@@ -206,15 +205,35 @@ function assistantAssignment(): ResolvedAssignment {
   };
 }
 
-function compiledPlan(env?: PlatformEnv, engineRevision?: number, route?: RuntimePlanV2['modelRoute']): RuntimePlanV2 {
-  const installation = installationOwnershipOf(env);
+function retiredAssignment() {
   const assignment = assistantAssignment();
+  delete assignment.modelCredential;
+  assignment.model = assignment.agent.model = 'openai/gpt-5.4-mini';
+  assignment.modelAttribution = { source: 'pinned', providerId: 'openai' };
+  return assignment;
+}
+
+async function rejectsRetiredAttempt(lookup: () => Promise<unknown>) {
+  const before = globalThis.fetch;
+  let sends = 0;
+  globalThis.fetch = async () => { sends++; throw new Error('unexpected request'); };
+  try {
+    await assert.rejects(lookup, (error: unknown) => error instanceof RuntimeModelReadinessError &&
+      error.status === 'provider_setup_required' && error.providerId === 'openai');
+    assert.equal(sends, 0);
+  } finally { globalThis.fetch = before; }
+}
+
+function compiledPlan(env?: PlatformEnv, engineRevision?: number, route?: RuntimePlanV2['modelRoute'], retired = false): RuntimePlanV2 {
+  const installation = installationOwnershipOf(env);
+  const assignment = retired ? retiredAssignment() : assistantAssignment();
   if (engineRevision) {
     delete assignment.modelCredential;
     assignment.agent.revision = engineRevision;
     if (route) assignment.modelRoute = route;
   }
   return compileRuntimePlanV2({
+    ...(retired ? { runtimeModel: 'chatgpt-plan/gpt-5.4-mini', runtimeModelRoute: { source: 'chatgpt_plan' as const } } : {}),
     ...(engineRevision ? {
       runtimeModel: 'claude-code/claude-haiku-4-5',
       runtimeModelRoute: { source: 'native_engine' as const, engine: 'claude-code' as const },
@@ -377,9 +396,9 @@ test('a deployment serving many installations refuses calls without scope, deplo
       await assert.rejects(resolveRuntimeModel('agent', model, { settings, env: envA }), (error: unknown) =>
         error instanceof RuntimeModelReadinessError && error.status === 'unsupported', model);
     }
-    await saveOpenAiAuthMethod(settings, 'subscription');
+    await settings.setSetting('provider.openai.authMethod', 'subscription');
     await assert.rejects(resolveRuntimeModel('agent', 'openai/gpt-5.4', { settings, env: envA }), (error: unknown) =>
-      error instanceof RuntimeModelReadinessError && error.providerId === 'openai-subscription');
+      error instanceof RuntimeModelReadinessError && error.providerId === 'openai');
 
     // Flue's model operation outside any bound attempt is refused too.
     const interceptor = createModelAccessInterceptor({
@@ -561,6 +580,12 @@ test('an installation\'s coding worker binds the credential its coordinator froz
       lookupAttemptModelAccess(context, async () => env, async (id) => staged.get(id),
         async () => ({ runId: 'sub_coordinator', agentId: 'agent_lookup' }));
     const worker = (id: string) => ({ instanceId: id, submissionId: `sub_${id}`, agentName: 'chickpea-coding-worker-v1' });
+
+    const earlier = hostedWorkerBinding('inst_a');
+    earlier.codingModel = { model: 'openai/gpt-5.4', runtimeModel: 'openai-subscription/gpt-5.4' };
+    const oldId = codingWorkerInstanceId(earlier);
+    staged.set(oldId, earlier);
+    await rejectsRetiredAttempt(() => lookup(worker(oldId), envA));
 
     const access = await lookup(worker(instanceId), envA);
     assert.equal(access.runKind, undefined, 'its coordinator posts the run\'s fees; a worker posts none');
@@ -774,6 +799,21 @@ test('a frozen Flue lookup survives edits and does not replace its frozen connec
   });
 });
 
+test('an earlier ChatGPT turn ends unavailable even with a current key', async t => {
+  t.after(closeNodeStateStores);
+  await withEnv({ ...NO_DEPLOYMENT_KEYS, OPENAI_API_KEY: 'fixture', SLACK_STATE_DB_PATH: ':memory:' }, async () => {
+    const plan = compiledPlan(undefined, undefined, undefined, true);
+    const instanceId = deriveRuntimePlanInstanceId(plan);
+    const turnJobId = 'turn_retired';
+    rememberInProcessTurnInput(createSlackTurnInput({ turnJobId, instanceId, runtimePlan: plan }));
+    const context = attemptContext(instanceId);
+    const work = createWorkModelInvocationInterceptor({
+      resolveTarget: async () => ({ generation: 'g1', turnJobId, instanceId }),
+    });
+    await rejectsRetiredAttempt(() => work(AGENT_OPERATION, context, () => lookupAttemptModelAccess(context, async () => undefined)));
+  });
+});
+
 test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and never falls back without it', async t => {
   t.after(closeNodeStateStores);
   await withEnv({ ...NO_DEPLOYMENT_KEYS, ANTHROPIC_API_KEY: 'sk-ant-worker-secret', SLACK_STATE_DB_PATH: ':memory:' }, async () => {
@@ -857,6 +897,9 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
     const routineContext = (instanceId: string) =>
       ({ instanceId, submissionId: 'sub_routine', agentName: 'chickpea-routine-execution-v2' });
 
+    await dispatch('retired', 'routineagent_retired', compiledPlan(undefined, undefined, undefined, true));
+    await rejectsRetiredAttempt(() => lookupAttemptModelAccess(routineContext('routineagent_retired'), async () => undefined));
+
     // Standalone: the plan's frozen credential.
     await dispatch('s', 'routineagent_standalone', compiledPlan());
     const standalone = await lookupAttemptModelAccess(routineContext('routineagent_standalone'), async () => undefined);
@@ -905,10 +948,11 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
 });
 
 /** A test run of the lookup's Agent, as admission compiles it for a member's DM. */
-function testRunPlan(env?: PlatformEnv): RuntimePlanV2 {
+function testRunPlan(env?: PlatformEnv, retired = false): RuntimePlanV2 {
   const installation = installationOwnershipOf(env);
   return compileTestRunPlan({
-    assignment: assistantAssignment(), runtimeModel: 'anthropic/claude-haiku-4-5',
+    assignment: retired ? retiredAssignment() : assistantAssignment(),
+    runtimeModel: retired ? 'openai-subscription/gpt-5.4-mini' : 'anthropic/claude-haiku-4-5',
     imageCapability: { role: 'image', filled: false, acceptsImageInput: false }, sandboxUnavailableFallback: false,
     websiteLogins: [], webSearch: false, connections: [],
   }, {
@@ -948,6 +992,10 @@ test('a test run binds model access only through its live run row, and never get
       });
       assert.equal(attempt.runKind, 'interactive', 'a test run is a reply its caller asked for');
       assert.deepEqual(asked, [[instanceId, 'sub_test']], 'the store binds the attempt\'s own submission');
+
+      const retired = testRunPlan(undefined, true);
+      row = { runtimePlan: retired };
+      await rejectsRetiredAttempt(() => lookupAttemptModelAccess(testRun('sub_old', deriveRuntimePlanInstanceId(retired)), async () => undefined));
 
       // Settled, expired or bound to another submission: the store answers none, and the attempt fails closed.
       row = undefined;

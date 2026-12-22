@@ -1,3 +1,4 @@
+import { retiredPlan } from '../config/retired-model.ts';
 import {
   AgentRunError,
   init,
@@ -56,7 +57,6 @@ import {
   getWorkStore,
   type PlatformEnv,
 } from '../config/state-backend.ts';
-import { OpenAiSubscriptionError } from '../openai-subscription/errors.ts';
 import { sandboxBindingInstalled } from '../sandbox/select.ts';
 import {
   CHICKPEA_RESPONSE_METADATA_KEY,
@@ -602,6 +602,10 @@ async function prepareExecution(
   const frozenInitialData = input.run.flueAgentEnvelope
     ? executionInitialData(input.run.flueAgentEnvelope)
     : undefined;
+  if (!input.run.flueAgentSettlement && (input.run.providerAuthRoute === 'openai_subscription' ||
+      frozenInitialData && retiredPlan(frozenInitialData.runtimePlan))) {
+    throw new RoutineRuntimeError('credential_unavailable', 'The model provider needs setup before this routine can run.');
+  }
   const native = access.engine?.resolvedModel;
   if (!frozenInitialData && input.admission.engine && !native) throw new Error('Engine funding unavailable.');
   const runtimeModel = frozenInitialData
@@ -1440,33 +1444,10 @@ function runtimeFailure(
   if (error instanceof RoutineRuntimeError) {
     return { failureClass: error.failureClass, publicError: error.publicError };
   }
-  if (error instanceof OpenAiSubscriptionError) return subscriptionFailure(error);
   if (error instanceof AgentRunError) {
     return { failureClass: 'tool_failed', publicError: 'The routine could not complete safely.' };
   }
   return { failureClass: 'tool_failed', publicError: 'The routine could not complete safely.' };
-}
-
-function subscriptionFailure(error: OpenAiSubscriptionError): {
-  failureClass: RoutineFailureClass;
-  publicError: string;
-} {
-  if (['auth_reconnect_required', 'authorization_missing', 'storage_invalid'].includes(error.code)) {
-    return {
-      failureClass: 'credential_unavailable',
-      publicError: 'The ChatGPT subscription connection needs attention in Settings. API-key billing was not used.',
-    };
-  }
-  if (error.code === 'subscription_quota_exhausted') {
-    return {
-      failureClass: 'capacity_limited',
-      publicError: 'The ChatGPT subscription quota could not serve this occurrence. API-key billing was not used.',
-    };
-  }
-  return {
-    failureClass: 'policy_denied',
-    publicError: 'The connected ChatGPT subscription did not authorize this occurrence. API-key billing was not used.',
-  };
 }
 
 async function failUnsettledRun(

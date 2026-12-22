@@ -1,3 +1,4 @@
+import { retiredPlan } from '../config/retired-model.ts';
 import { resolveAgentModel as fallbackAgentModel, workspacePictureCapability } from '../config/model-policy.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
 import { conversationThreadImageInventory } from './thread-images.ts';
@@ -1403,7 +1404,7 @@ async function runTurnAttempt(
             }
             return { modelRepairText };
           })
-        : held && (assignment.modelUnavailable || (!held.modelRoute && held.runtimeModelRoute?.source === 'native_engine')) &&
+        : held && (retiredPlan(held) || assignment.modelUnavailable || (!held.modelRoute && held.runtimeModelRoute?.source === 'native_engine')) &&
             !skipMemory && !options.flueDispatch?.flueSettlement
           ? { modelRepairText: agentFailureTextIn(turn.channelId) }
         : held && (held.modelRoute || /^(anthropic|openai)\//.test(held.model)) && !skipMemory && !options.flueDispatch?.flueSettlement

@@ -1,8 +1,7 @@
 import { GEMINI_MODELS } from './gemini-models.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 
-// Deployment lanes usable in this install (Workers AI REST, the local stub,
-// the subscription transport): the shared runtime bootstrap records each one
+// Deployment lanes usable in this install (Workers AI REST and the local stub): the shared runtime bootstrap records each one
 // here. Key-backed providers are an installation's own, so whether one is
 // configured is read per installation (`listInstallationModelProviders`).
 const appRegistered = new Set<string>();

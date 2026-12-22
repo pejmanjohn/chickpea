@@ -20,7 +20,6 @@ import {
 } from '../src/agents/cloudflare-extension.ts';
 import { MANAGED_CONNECTOR_CATALOG, requireConnectorDetails } from '../src/connections/catalog/index.ts';
 import { CapabilityNotLoadedError } from '../src/runtime/on-demand.ts';
-import { saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import { createSlackTurnInput, parseSlackTurnInput } from '../src/agents/turn-input.ts';
 import { CfIdentityStore, CfSettingsStore, FreshTagStateStubs } from '../src/config/cf-state-proxies.ts';
 import {
@@ -525,7 +524,7 @@ test('a deployment serving many installations does not offer the ChatGPT plan la
   });
   const settings = new SqliteSettingsStore(':memory:');
   t.after(() => settings.close());
-  await saveOpenAiAuthMethod(settings, 'subscription');
+  await settings.setSetting('provider.openai.authMethod', 'subscription');
   const env = scopeInstallationEnv(HOSTED as Record<string, unknown>, { installationId: A.installationId });
   await assert.rejects(
     resolveRuntimeModel('agent_plan', 'openai/gpt-5.4', {
@@ -533,6 +532,6 @@ test('a deployment serving many installations does not offer the ChatGPT plan la
       env: env as never,
       loadCatalog: async () => { throw new Error('must not load the catalog'); },
     }),
-    /not offered on a deployment serving many installations/,
+    /needs setup/,
   );
 });

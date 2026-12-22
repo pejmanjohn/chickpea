@@ -30,6 +30,7 @@
  *
  * Routine intent has no persisted Agent binding. Refuse it until one exists.
  */
+import { retiredModel, retiredPlan } from '../config/retired-model.ts';
 import { turnSelections } from './turn-selections.ts';
 import { workspaceVendor } from '../config/model-route-record.ts';
 import { standaloneEnginesConfigured } from '../config/installation-admission.ts';
@@ -161,6 +162,7 @@ export async function lookupAttemptModelAccess(
   if (!plan || !instanceId) {
     throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
   }
+  if (retiredPlan(plan)) throw providerSetupRequired('openai', true);
   if (plan.runtimeModelRoute?.source === 'native_engine') {
     if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) {
       throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
@@ -225,6 +227,7 @@ async function codingWorkerModelAccess(
   if (codingWorkerInstallationId(instanceId) !== binding.installation.installationId) {
     throw new ModelAccessError('installation_mismatch', 'The coding worker binding belongs to another installation.');
   }
+  if (retiredModel(binding.codingModel)) throw providerSetupRequired('openai', true);
   const provider = providerPrefix(binding.codingModel.model);
   // Only a binding without a credential needs a route before grant creation.
   let modelRoute;
