@@ -527,7 +527,7 @@ Before you turn it on, know these points:
 
 - **Only an Agent's requests to the Anthropic API change.** Own-key and
   credits requests both do. Requests to OpenAI, OpenRouter, Gemini or a
-  ChatGPT plan do not, and neither do compaction summaries or one-off
+  workspace subscription do not, and neither do compaction summaries or one-off
   requests such as an attachment read.
 - **An Agent forgets old tool data.** In a thread past the trigger, the Agent
   no longer sees the bodies of tool results older than its last 8 tool uses.

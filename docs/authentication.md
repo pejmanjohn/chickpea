@@ -1,30 +1,24 @@
 # Authentication and authorization
 
-## Connect a ChatGPT plan on Cloudflare
+## Connect a model subscription
 
-In **Settings → Model providers → OpenAI**, choose **Continue with ChatGPT**.
-The installation owner downloads the sign-in helper and runs the displayed
-command on their own computer with Node.js 24. The helper opens Chickpea for
-approval, then OpenAI for sign-in. Return to Chickpea and confirm the account.
-Select a model for the Workspace default or an individual Agent from the models
-available to that ChatGPT account.
+Where offered, an Owner or Admin can connect one Claude account and one
+ChatGPT account per workspace in **Settings → Model providers**. Subscriptions
+are for personal agents only. All Agents using a provider share the selected
+account's limits.
 
-One connected account powers the installation's Agents and shares that account's
-ChatGPT plan limits. Chickpea stores its access and rotating refresh tokens in
-encrypted deployment storage. The local helper holds only a temporary sign-in
-proof; it never receives or saves OpenAI access or refresh tokens. **Disconnect**
-revokes this installation's session. Reconnecting uses the saved client
-registration and the same installation identity.
+- Under **OpenAI**, choose **Connect subscription**. Copy the code and follow
+  the link to sign in with ChatGPT. Return to Chickpea to see the connection.
+- Under **Anthropic**, choose **Connect subscription** and follow the steps
+  to create a Claude token. Paste it into the form and save it. Chickpea checks
+  the token format on save. Claude checks the token when a request runs.
 
-**Or use an API key** remains available for OpenAI chat. Selecting the chat method
-is explicit: a failed ChatGPT request never falls back to a billable API request.
-Image generation requires a separately configured OpenAI API key and is billed
-to that API account. Sign in with ChatGPT currently supports chat and image
-inputs, but does not support image generation. See the
-[OpenAI preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
+Use **Use for chat** to switch between a connected subscription and an API
+key. A failed subscription request never switches to a key. **Disconnect**
+removes the saved subscription. With ChatGPT selected, **GPT Image 2** can
+generate or edit one image per request. Exact output settings are unavailable.
 
-This Cloudflare connection is separate from the existing Node subscription
-connection. Signing in to Chickpea Admin itself continues to use Slack.
+Signing in to Chickpea Admin itself continues to use Slack.
 
 ## Human identity
 

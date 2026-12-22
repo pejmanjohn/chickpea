@@ -4,7 +4,7 @@
  * servers. It does not come from a provider's function limit: on 2026-12-02,
  * Anthropic Messages, OpenAI Responses (top-level and in `additional_tools`)
  * and three models through OpenRouter each accepted 512 functions in one
- * request, the most the probe sent. Native Gemini, the ChatGPT plan and
+ * request, the most the probe sent. Native Gemini, workspace subscriptions and
  * Workers AI were not probed; Gemini's API is reported to refuse more than
  * 512 function declarations (google-gemini/gemini-cli#19083).
  */
