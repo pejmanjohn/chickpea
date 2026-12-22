@@ -732,6 +732,8 @@ function runAdminPageHarness(
     usageCatalogs?: Array<Record<string, unknown>>;
     /** The page's clock; the real clock when omitted. */
     now?: number;
+    monotonicNow?: () => number;
+    timerDelays?: number[];
     resetDocumentScrollOnRender?: boolean;
     modelFocusScrollTop?: number;
     initialSessionStorage?: Record<string, string>;
@@ -1341,7 +1343,8 @@ function runAdminPageHarness(
       documentScrollLeft = Number(left) || 0;
       documentScrollTop = Number(top) || 0;
     },
-    setTimeout(callback: () => void) {
+    setTimeout(callback: () => void, delay: number) {
+      options.timerDelays?.push(delay);
       const timerId = nextTimerId++;
       scheduledTimers.set(timerId, callback);
       return timerId;
@@ -3248,6 +3251,7 @@ function runAdminPageHarness(
       URL,
       URLSearchParams,
       btoa,
+      performance: { now: options.monotonicNow ?? (() => performance.now()) },
       ...(options.now === undefined ? {} : { Date: fixedClock(options.now) }),
       navigator: options.clipboard === 'missing'
         ? {}
@@ -23385,23 +23389,27 @@ const personalNotice = 'Subscriptions are for personal agents only.';
 const providerNow = 1_800_000_000_000;
 const connectedStatus = { method: 'subscription', state: 'active', revision: 'secret-revision', subscriptionConnected: true };
 const keyStatus = { method: 'api_key', state: 'active', revision: 'key-revision', subscriptionConnected: true };
-const waitingStatus = { method: 'api_key', state: 'unavailable', revision: null, pending: true, attemptId: 'private-attempt',
+const waitingStatus = { serverNow: providerNow, method: 'api_key', state: 'unavailable', revision: null, pending: true, attemptId: 'private-attempt',
   verificationUri: 'https://auth.openai.com/codex/device', userCode: 'TEST-CODE', nextPollAt: providerNow + 5000, expiresAt: providerNow + 900000 };
 
-async function subscriptionPage(id: 'openai' | 'anthropic', onboarding = false, status: object = { method: 'api_key', state: 'unavailable', revision: null }) {
+async function subscriptionPage(id: 'openai' | 'anthropic', onboarding = false, status: object = { method: 'api_key', state: 'unavailable', revision: null },
+  options: { key?: ProviderSummaryFixture['status']; available?: boolean; credit?: boolean; count?: number | null; cloudflare?: boolean } = {}) {
+  const timerDelays: number[] = [];
+  let elapsed = 0;
   const requests: unknown[] = [];
   const replies: FakeResponse[] = [];
   const token = { value: '' };
   const page = runAdminPageHarness({
-    cloudflare: true, now: providerNow, token,
+    cloudflare: options.cloudflare ?? true, now: providerNow, token, timerDelays, monotonicNow: () => elapsed,
     initialPath: onboarding ? '/admin/onboarding' : '/admin/settings/providers',
     ...(onboarding && { onboarding: { ...onboardingAt('choose_model'), stage: 'choose_provider' as const, providerId: null } }),
     modelProviders: [{ id, configured: false, source: 'missing', suggestions: [id === 'openai' ? 'openai/gpt-5.6-sol' : OFFERED_MODEL] }],
-    providers: [{ id, status: 'revision' in status && status.revision ? 'stored' : 'missing', modelCount: 2 }],
+    providers: [{ id, status: options.key ?? ('revision' in status && status.revision ? 'stored' : 'missing'),
+      modelCount: options.count === undefined ? 2 : options.count, platformFunded: options.credit }],
     settingsLoadFetch(path, method, body) {
       const base = '/admin/api/providers/' + id + '/connection';
       if (!path.startsWith(base)) return;
-      if (method === 'GET') return Promise.resolve(jsonResponse({ ...status, subscriptionAvailable: true }));
+      if (method === 'GET') return Promise.resolve(jsonResponse({ ...status, subscriptionAvailable: options.available ?? true }));
       requests.push([method, path.slice(base.length), JSON.parse(body!)]);
       return Promise.resolve(replies.shift() ?? jsonResponse({ error: 'unexpected_request' }, 500));
     },
@@ -23417,7 +23425,7 @@ async function subscriptionPage(id: 'openai' | 'anthropic', onboarding = false, 
     assert.doesNotMatch(html.replace(/<[^>]+>/g, ''), /harness|engine|container|payment|Paid by|Codex CLI|\bPi\b|secret-revision|private-attempt|private-token/i);
     return html;
   }
-  return { page, card, click, token, replies, requests };
+  return { page, card, click, token, replies, requests, timerDelays, advance(ms: number) { elapsed += ms; } };
 }
 
 for (const id of ['anthropic', 'openai'] as const) {
@@ -23468,7 +23476,8 @@ for (const id of ['anthropic', 'openai'] as const) {
       f.click('subscription-cancel');
     }
     f.click('subscription-disconnect');
-    assert.ok(f.card().includes('Disconnect the ' + account + ' subscription?'));
+    assert.ok(f.card().includes('Disconnect the ' + account + ' subscription? Agents using ' +
+      (claude ? 'Anthropic' : 'OpenAI') + ' will switch back to the API key.'));
     f.click('subscription-keep');
     assert.doesNotMatch(f.card(), /Disconnect the/);
     assert.equal(f.requests.length, 2);
@@ -23500,8 +23509,8 @@ test('Claude paste, copy, rejection and successful retry use only the token endp
   f.click('subscription-save');
   assert.match(f.card(true), /Saving/);
   await flushAsync();
-  assert.match(f.card(), /That value was not accepted.*Paste a new token/);
-  f.click('subscription-start');
+  assert.match(f.card(true), /Not connected.*claude setup-token.*type="password".*That value was not accepted.*Cancel/);
+  assert.doesNotMatch(f.card(true), /Needs attention/);
   f.token.value = 'replacement';
   f.click('subscription-save');
   await flushAsync();
@@ -23530,7 +23539,7 @@ for (const outcome of ['complete', 'cancel', 'expired', 'refused', 'navigation']
       assert.doesNotMatch(f.page.app.innerHTML, /TEST-CODE/);
       return;
     }
-    f.replies.push(jsonResponse({ nextPollAt: providerNow + 10000, ...body }, 202));
+    f.replies.push(jsonResponse({ serverNow: providerNow + 5000, nextPollAt: providerNow + 10000, ...body }, 202));
     f.page.runNextTimer();
     await flushAsync();
     assert.match(f.card(true), /TEST-CODE/);
@@ -23609,4 +23618,127 @@ test('disconnect without a fallback key explains the interruption before sending
     assert.match(f.card(), /Agents using .* will stop replying until you reconnect or switch to an API key.*Keep.*Disconnect/);
     assert.deepEqual(f.requests, []);
   }
+});
+
+test('a refused Claude replacement keeps the working methods, password field and Cancel', async () => {
+  const f = await subscriptionPage('anthropic', false, keyStatus);
+  const original = f.card();
+  f.click('subscription-start');
+  f.token.value = 'private-token';
+  f.replies.push(jsonResponse({ error: 'invalid_request' }, 400));
+  f.click('subscription-save');
+  await flushAsync();
+  assert.match(f.card(true), /badge-on.*Connected.*Change key.*claude setup-token.*That value was not accepted.*Cancel/);
+  assert.equal(f.token.value, '');
+  f.click('subscription-cancel');
+  assert.equal(f.card(), original);
+  f.click('subscription-disconnect');
+  assert.doesNotMatch(f.card(), /Agents using/);
+});
+
+for (const skew of [-16, 16]) test('device polls and expiry ignore browser clock skew of ' + skew + ' minutes', async () => {
+  const f = await subscriptionPage('openai', false, keyStatus);
+  const serverNow = providerNow - skew * 60000;
+  f.replies.push(jsonResponse({ ...waitingStatus, serverNow, expiresAt: serverNow + 900000, nextPollAt: serverNow + 5000 }, 202),
+    jsonResponse({ serverNow: serverNow + 5000, nextPollAt: serverNow + 12000 }, 202), jsonResponse(keyStatus));
+  f.click('subscription-start');
+  await flushAsync();
+  assert.match(f.card(true), /Expires in 15 min/);
+  assert.equal(f.timerDelays.at(-1), 5000);
+  f.advance(5000);
+  f.page.runNextTimer();
+  await flushAsync();
+  assert.equal(f.timerDelays.at(-1), 7000);
+  f.advance(895000);
+  f.page.runNextTimer();
+  await flushAsync();
+  assert.match(f.card(), /badge-on.*Connected.*Change key.*ChatGPT subscription.*expired after 15 minutes.*Start again/);
+  assert.doesNotMatch(f.card(), /Needs attention|TEST-CODE/);
+  assert.deepEqual(f.requests.map(r => (r as string[])[1]), ['/device/start', '/device/poll', '/device/cancel']);
+});
+
+test('hostile device codes are text and only the exact verification URL is linked', async () => {
+  const f = await subscriptionPage('openai');
+  f.replies.push(jsonResponse({ ...waitingStatus, userCode: '<img src=x>"\'' }, 202));
+  f.click('subscription-start');
+  await flushAsync();
+  assert.match(f.card(true), /&lt;img src=x&gt;&quot;&#39;/);
+  assert.doesNotMatch(f.card(true), /<img src=x/);
+  for (const verificationUri of ['javascript:alert(1)', 'https://other.invalid/codex/device',
+    waitingStatus.verificationUri + '?next=x', waitingStatus.verificationUri + '" onclick="x']) {
+    const g = await subscriptionPage('openai', false, keyStatus);
+    g.replies.push(jsonResponse({ ...waitingStatus, verificationUri }, 202), jsonResponse(keyStatus));
+    g.click('subscription-start');
+    await flushAsync();
+    assert.doesNotMatch(g.card(), /TEST-CODE|Open OpenAI|onclick|Needs attention/);
+    assert.match(g.card(), /badge-on.*Change key.*Start again/);
+    assert.equal((g.requests.at(-1) as string[])[1], '/device/cancel');
+  }
+});
+
+test('a ready poll after Cancel cannot complete or replace the working key card', async () => {
+  const f = await subscriptionPage('openai', false, keyStatus);
+  const original = f.card();
+  f.replies.push(jsonResponse(waitingStatus, 202), jsonResponse({ ready: true }), jsonResponse(keyStatus));
+  f.click('subscription-start');
+  await flushAsync();
+  f.page.runNextTimer();
+  f.click('subscription-cancel');
+  await flushAsync();
+  assert.equal(f.card(), original);
+  assert.equal(f.requests.length, 3);
+});
+
+test('environment key has no empty action footer and the model count is text', async () => {
+  for (const count of [null, '<img src=x>' as unknown as number]) {
+    const f = await subscriptionPage('anthropic', false, keyStatus, { key: 'env', count });
+    assert.match(f.card(), /Environment managed/);
+    assert.doesNotMatch(f.card(), /provider-card-footer"><\/div>|<img src=x/);
+  }
+});
+
+test('first connection read distinguishes unavailable status from forbidden and absent routes', async () => {
+  for (const status of [500, 503, 0, 403, 404]) {
+    const page = runAdminPageHarness({
+      initialPath: '/admin/settings/providers',
+      providers: [{ id: 'anthropic', status: 'missing', modelCount: null }],
+      settingsLoadFetch(path) {
+        if (path.endsWith('/connection')) return status ? Promise.resolve(jsonResponse({}, status)) : Promise.reject(new Error('offline'));
+      },
+    });
+    await flushAsync();
+    const card = providerCard(page.app.innerHTML, 'anthropic');
+    if (status === 403 || status === 404) assert.doesNotMatch(card, /subscription|Refresh to try/);
+    else assert.match(card, /Could not check this connection\. Refresh to try again\..*subscription-refresh/);
+  }
+});
+
+test('platform credit suppresses subscription actions even with a stale positive availability answer', async () => {
+  const f = await subscriptionPage('anthropic', false, keyStatus, { credit: true });
+  assert.doesNotMatch(f.card(), /subscription/i);
+  for (const id of ['openai', 'anthropic'] as const) {
+    const g = await subscriptionPage(id, true, keyStatus, { available: false });
+    assert.doesNotMatch(g.card(), /Sign in with|subscription/i);
+  }
+});
+
+test('Agent Model warns only for a pin outside the connected group and escapes disconnected names', async () => {
+  const supported = ['anthropic/claude-sonnet-5-5', 'anthropic/claude-haiku-4-5', 'anthropic/claude-fable-5'];
+  for (const model of [...supported, UNOFFERED_MODEL]) {
+    const page = runAdminPageHarness({
+      initialPath: '/admin/agents/agent_release', initialSearch: '?tab=model',
+      agents: [{ ...releaseAgent, model, canEdit: true }],
+      modelProviders: [{ ...ANTHROPIC_WITHOUT_KEY, source: 'workspace_subscription', configured: true, suggestions: supported }],
+    });
+    await flushAsync();
+    const warning = /Choose a model available through the connected subscription/;
+    assert.equal(warning.test(agentModelField(page.app.innerHTML)), model === UNOFFERED_MODEL);
+  }
+  const page = runAdminPageHarness({
+    initialPath: '/admin/agents/agent_release', initialSearch: '?tab=model',
+    agents: [{ ...releaseAgent, model: OFFERED_MODEL, canEdit: true }],
+    providers: [], modelProviders: [{ ...ANTHROPIC_WITHOUT_KEY, source: 'workspace_subscription', modelNames: { [OFFERED_MODEL]: '<img src=x>' } }],
+  });
+  await flushAsync();
+  assert.match(agentModelField(page.app.innerHTML), /&lt;img src=x&gt;.*subscription disconnected/);
 });

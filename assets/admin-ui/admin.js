@@ -15708,12 +15708,13 @@
         '<div><b>2</b><div><label for="claude-sign-in-token">Paste the sign-in token it prints:</label><div class="paste-row">' +
         '<input class="input mono" type="password" id="claude-sign-in-token" placeholder="Paste sign-in token" autocomplete="off" spellcheck="false"' + (busy ? ' disabled' : '') + '>' +
         subscriptionButton(id, "save", busy ? "Saving…" : "Validate &amp; save", "primary", busy) + '</div>' +
+        (ui.error ? '<p class="field-error" role="alert">' + esc(ui.error) + '</p>' : '') +
         '<p class="hint">Stored encrypted like your API keys. Paste a sign-in token, not an Anthropic API key.</p></div></div></div>' +
         '<div class="provider-card-footer">' + cancel + '</div>';
     }
     if (ui.attempt) {
       var code = esc(ui.attempt.userCode);
-      var minutes = Math.max(0, Math.ceil((ui.attempt.expiresAt - Date.now()) / 60000));
+      var minutes = Math.max(0, Math.ceil((ui.expiresAt - performance.now()) / 60000));
       return subscriptionNoticeHtml() + '<div class="subscription-code"><strong>' + code + '</strong><span class="hint">Expires in ' + minutes + ' min</span>' +
         subscriptionButton(id, "copy", copy) + '</div>' + feedback +
         '<p>Open OpenAI and enter <strong>' + code + '</strong>. Keep this Chickpea tab open to finish connecting.</p>' +
@@ -15739,9 +15740,10 @@
     var selected = ui.status.method === "subscription";
     var rejected = !connected && (selected || ui.status.state === "needs_reconnect");
     var busy = !!ui.busy;
-    var body = subscriptionSignInHtml(id, ui);
-    var label = ui.error || (!body && rejected) ? "Needs attention" : ui.paste ? "Sign in" : body ? "Waiting for sign-in" :
-      (selected ? connected : key) ? "Connected" : "Not connected";
+    var signIn = subscriptionSignInHtml(id, ui);
+    var body = ui.paste || ui.retrySignIn && ui.error ? "" : signIn;
+    var label = rejected ? "Needs attention" : ui.attempt || ui.busy === "start" ? "Waiting for sign-in" :
+      ui.error && !ui.retrySignIn ? "Unavailable" : (selected ? connected : key) ? "Connected" : "Not connected";
     var identity = providerCardIdentityHtml(id, meta);
     if (body || ui.confirm) identity = providerCardIdentityHtml(id, { name: meta.name, sub: title, frag: models });
     var head = '<div class="prov-head">' + identity +
@@ -15753,7 +15755,8 @@
     }
     if (ui.confirm) {
       body = '<div class="action-well"><p class="danger-copy">Disconnect the ' + title + '?' +
-        (selected && !key ? ' Agents using ' + meta.name + ' will stop replying until you reconnect or switch to an API key.' : '') + '</p>' +
+        (selected ? ' Agents using ' + meta.name + (key ? ' will switch back to the API key.' :
+          ' will stop replying until you reconnect or switch to an API key.') : '') + '</p>' +
         subscriptionButton(id, "keep", "Keep", "soft", busy) + subscriptionButton(id, "confirm", "Disconnect", "danger", busy) + '</div>';
     }
     if (!body) {
@@ -15775,10 +15778,13 @@
       }
       if (key || editor) {
         body += '<div class="provider-card-copy"><p><strong>API key</strong> · ' + source + '</p>' +
-          (key && count != null ? '<p class="provider-card-muted">' + count + ' ' + meta.sub + ' available ' + (keyActive ? 'in every model picker.' : 'when selected.') + '</p>' : '') + '</div>' +
-          (editor ? '<div class="provider-card-editor">' + editor + '</div>' : '') + '<div class="provider-card-footer">' + keyActions + '</div>';
+          (key && count != null ? '<p class="provider-card-muted">' + esc(count) + ' ' + meta.sub + ' available ' + (keyActive ? 'in every model picker.' : 'when selected.') + '</p>' : '') + '</div>' +
+          (editor ? '<div class="provider-card-editor">' + editor + '</div>' : '') +
+          (keyActions ? '<div class="provider-card-footer">' + keyActions + '</div>' : '');
       }
-      if (rejected) {
+      if (signIn) {
+        body += '<div class="provider-card-copy"><strong>' + title + '</strong></div>' + signIn;
+      } else if (rejected) {
         body += '<p class="field-error">Reconnect the ' + name + ' account before using the subscription for chat.</p><div>' +
           subscriptionButton(id, "start", id === "openai" ? "Start again" : "Paste a new token", "primary") + '</div>';
       } else {
@@ -17465,8 +17471,8 @@
           ? { status: status } : null;
       }).catch(function (error) {
         if (stale()) return;
-        state.providerConnections[id] = !previous || error.status === 404 || error.status === 403 ? null :
-          { status: previous.status, error: "Could not check this connection. Refresh to try again." };
+        state.providerConnections[id] = error.status === 404 || error.status === 403 ? null :
+          { status: previous ? previous.status : {}, error: "Could not check this connection. Refresh to try again." };
       });
     }));
   }
@@ -17579,12 +17585,14 @@
           subscriptionAction(id, "complete");
           return;
         }
-        if (!Number.isFinite(status.nextPollAt) || !Number.isFinite(ui.attempt.expiresAt)) throw new Error();
-        var delay = Math.min(status.nextPollAt, ui.attempt.expiresAt) - Date.now();
+        var received = performance.now();
+        if (action === "start") ui.expiresAt = received + (status.expiresAt - status.serverNow);
+        var delay = Math.min(status.nextPollAt - status.serverNow, ui.expiresAt - received);
+        if (!Number.isFinite(delay)) throw new Error();
         ui.busy = "";
         ui.timer = window.setTimeout(function () {
           if (state.providerConnections[id] !== ui || !ui.attempt) return;
-          if (Date.now() >= ui.attempt.expiresAt) {
+          if (performance.now() >= ui.expiresAt) {
             cancelDevice(ui.attempt).catch(function () {});
             ui.attempt = null;
             ui.retrySignIn = true;
@@ -17613,7 +17621,8 @@
       }
       ui.retrySignIn = ["start", "save", "poll", "complete"].includes(action) && error.status !== 409 && error.status !== 403;
       ui.busy = "";
-      ui.paste = ui.confirm = false;
+      ui.paste = action === "save" && ui.retrySignIn;
+      ui.confirm = false;
       ui.attempt = null;
       if (error.status === 404) state.providerConnections[id] = null;
       else ui.error = subscriptionError(error, id);
