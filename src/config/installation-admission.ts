@@ -188,12 +188,15 @@ export type WorkspaceSubscriptionReader = (installationId: string, provider: Pro
 
 let reader: WorkspaceSubscriptionReader | undefined;
 const ENROLLMENT_TIMEOUT_MS = 3_000;
+// Age never runs backwards. The raw clock must still reach the read start.
+let enrollmentHighWater = -Infinity;
 const decisions = new Map<string, { enabled: boolean; at: number }>();
 const reads = new Map<string, Promise<boolean>>();
 
 /** Installed once by the composing host in each isolate, independently of admission. */
 export function configureWorkspaceSubscriptionEnrollment(next: WorkspaceSubscriptionReader | undefined) {
   reader = next;
+  enrollmentHighWater = -Infinity;
   decisions.clear();
   reads.clear();
 }
@@ -221,7 +224,9 @@ async function readEnrollment(current: WorkspaceSubscriptionReader, installation
 
 function cachedDecision(key: string) {
   const entry = decisions.get(key);
-  if (entry && clock() >= entry.at && clock() - entry.at < INSTALLATION_ADMISSION_TTL_MS) return entry.enabled;
+  const now = clock();
+  enrollmentHighWater = Math.max(enrollmentHighWater, now);
+  if (entry && enrollmentHighWater - entry.at < INSTALLATION_ADMISSION_TTL_MS) return now >= entry.at && entry.enabled;
 }
 
 /** Only call for the requested subscription, never for every provider in a selection batch. */
@@ -237,7 +242,7 @@ export async function workspaceSubscriptionEnabled(env: PlatformEnv | undefined,
   if (cached !== undefined) return cached;
   const pendingRead = reads.get(key);
   if (pendingRead) return pendingRead;
-  const start = clock();
+  const start = Math.max(clock(), enrollmentHighWater);
   const read = readEnrollment(current, installationId, provider).then(answer => {
     // Replacing the reader invalidates even a pending read by the same function.
     if (reads.get(key) !== read) return false;
@@ -245,8 +250,9 @@ export async function workspaceSubscriptionEnabled(env: PlatformEnv | undefined,
     decisions.delete(key);
     // Timers can run late. A positive decision ages from before the host read.
     const now = clock();
-    const enabled = answer && now >= start && now - start < ENROLLMENT_TIMEOUT_MS;
-    decisions.set(key, { enabled, at: enabled ? start : now });
+    enrollmentHighWater = Math.max(enrollmentHighWater, now);
+    const enabled = answer && now >= start && enrollmentHighWater - start < ENROLLMENT_TIMEOUT_MS;
+    decisions.set(key, { enabled, at: enabled ? start : enrollmentHighWater });
     if (decisions.size > MAX_CACHED_INSTALLATIONS * subscriptionProviders.length) {
       const oldest = decisions.keys().next();
       if (!oldest.done) decisions.delete(oldest.value);

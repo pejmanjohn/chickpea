@@ -40,6 +40,24 @@ test('a clock before the read start makes both positive answers unusable', async
   assert.equal(current(a), false);
 });
 
+test('expired enrollment and funding cannot reappear when the clock steps back', async t => {
+  const time = clock(t);
+  const { subscriptionRunFunded: funded, subscriptionFundingCurrent: current } = await import('../src/config/platform-funding.ts');
+  let enrollment = 0, funding = 0;
+  configureWorkspaceSubscriptionEnrollment(async () => ++enrollment === 1);
+  configurePlatformFunding({ funding: async () => ++funding === 1 ? 'customer' : 'platform' } as unknown as PlatformFundingPort);
+  const read = () => Promise.all([workspaceSubscriptionEnabled(a, 'anthropic'), funded(a)]);
+  const cached = () => [engineEnrolled(a, { engine: 'claude-code' }), current(a)];
+  assert.deepEqual(await read(), [true, true]);
+  time.now = 30_000;
+  assert.deepEqual(cached(), [false, false]);
+  time.now = 10_000;
+  assert.deepEqual(cached(), [false, false]);
+  assert.deepEqual([enrollment, funding], [1, 1]);
+  assert.deepEqual(await read(), [false, false]);
+  assert.deepEqual([enrollment, funding], [2, 2]);
+});
+
 test('strict run funding coalesces by installation, expires from read start and never reuses a replaced port', async t => {
   const time = clock(t);
   const { subscriptionRunFunded: funded, subscriptionFundingCurrent: current } = await import('../src/config/platform-funding.ts');

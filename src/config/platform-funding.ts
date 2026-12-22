@@ -268,6 +268,7 @@ const loggedAt = new Map<string, number>();
 /** The composition seam: the host's port, installed once at module scope; undefined removes it. */
 export function configurePlatformFunding(next: PlatformFundingPort | undefined): void {
   port = next;
+  runFundingHighWater = -Infinity;
   runFunding.clear();
   pendingFunding.clear();
   admittedAt.start.clear();
@@ -304,13 +305,16 @@ export async function subscriptionFunding(env: PlatformEnv) {
 
 // Execution alone tolerates a short revocation window. Connecting or selecting
 // still requires a fresh affirmative answer, as before.
+// Independent of ordinary funding, reserve and credit admission.
+let runFundingHighWater = -Infinity;
 const runFunding = new Map<string, { customer: boolean; at: number }>();
 const pendingFunding = new Map<string, Promise<boolean>>();
 
 function cachedRunFunding(id: string) {
   const entry = runFunding.get(id);
   const now = clock();
-  if (entry && now >= entry.at && now - entry.at < PLATFORM_ADMISSION_TTL_MS) return entry.customer;
+  runFundingHighWater = Math.max(runFundingHighWater, now);
+  if (entry && runFundingHighWater - entry.at < PLATFORM_ADMISSION_TTL_MS) return now >= entry.at && entry.customer;
 }
 
 export function subscriptionFundingCurrent(env: PlatformEnv) {
@@ -325,14 +329,15 @@ export async function subscriptionRunFunded(env: PlatformEnv): Promise<boolean> 
   if (cached !== undefined) return cached;
   const pending = pendingFunding.get(id);
   if (pending) return pending;
-  const start = clock();
+  const start = Math.max(clock(), runFundingHighWater);
   const read = subscriptionFunding(env).then(answer => {
     if (pendingFunding.get(id) !== read) return false;
     pendingFunding.delete(id);
     const now = clock();
-    const customer = answer === 'customer' && now >= start && now - start < PORT_CALL_BUDGET_MS;
+    runFundingHighWater = Math.max(runFundingHighWater, now);
+    const customer = answer === 'customer' && now >= start && runFundingHighWater - start < PORT_CALL_BUDGET_MS;
     runFunding.delete(id);
-    runFunding.set(id, { customer, at: customer ? start : now });
+    runFunding.set(id, { customer, at: customer ? start : runFundingHighWater });
     if (runFunding.size > MAX_CACHED_INSTALLATIONS) runFunding.delete(runFunding.keys().next().value!);
     return customer;
   });
