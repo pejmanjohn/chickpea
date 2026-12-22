@@ -23742,3 +23742,46 @@ test('Agent Model warns only for a pin outside the connected group and escapes d
   await flushAsync();
   assert.match(agentModelField(page.app.innerHTML), /&lt;img src=x&gt;.*subscription disconnected/);
 });
+
+const blockedKey = { method: 'subscription', state: 'unavailable', revision: null, subscriptionConnected: false, pending: false };
+
+for (const cloudflare of [false, true]) test('OpenAI key save on ' + (cloudflare ? 'Cloudflare' : 'Node') +
+  ' chooses a key only for a blocking old selector with no sign-in offered', async () => {
+  for (const available of [false, true]) {
+    const f = await subscriptionPage('openai', false, blockedKey, { cloudflare, key: 'stored', available, count: 0 });
+    if (available) assert.match(f.card(), /Use for chat/);
+    else {
+      assert.doesNotMatch(f.card(), /Connected|0 models available|ChatGPT/);
+      assert.match(f.card(), /Use API key/);
+    }
+    f.click('prov-change-key');
+    f.page.listeners.input?.({ target: inputTarget({ 'data-action': 'prov-key-input', 'data-provider': 'openai' }, 'synthetic-key') });
+    f.replies.push(jsonResponse({ ...keyStatus, subscriptionAvailable: false, subscriptionConnected: false }));
+    f.click('prov-validate');
+    await flushAsync();
+    assert.equal(f.page.providerKeyPosts.length, 1);
+    assert.deepEqual(f.requests, available ? [] : [['PUT', '', { expectedRevision: null, method: 'api_key' }]]);
+  }
+});
+
+test('a blocked environment key can be selected without a paste or a subscription offer', async () => {
+  const f = await subscriptionPage('openai', false, blockedKey, { key: 'env', available: false, count: 0 });
+  assert.match(f.card(), /Environment managed.*Use API key/);
+  f.replies.push(jsonResponse({ ...keyStatus, subscriptionAvailable: false, subscriptionConnected: false }));
+  f.click('subscription-key');
+  await flushAsync();
+  assert.deepEqual(f.requests, [['PUT', '', { expectedRevision: null, method: 'api_key' }]]);
+  assert.doesNotMatch(f.card(), /ChatGPT|Use API key/);
+  assert.match(f.card(), /Connected/);
+});
+
+test('onboarding can save a first key over a retired selection without offering sign-in', async () => {
+  const f = await subscriptionPage('openai', true, blockedKey, { available: false });
+  assert.doesNotMatch(f.card(), /ChatGPT|Sign in with/);
+  f.page.listeners.input?.({ target: inputTarget({ 'data-action': 'onboarding-provider-key', 'data-provider': 'openai' }, 'synthetic-key') });
+  f.replies.push(jsonResponse({ ...keyStatus, subscriptionAvailable: false, subscriptionConnected: false }));
+  f.click('onboarding-provider-continue');
+  await flushAsync();
+  assert.deepEqual(f.requests, [['PUT', '', { expectedRevision: null, method: 'api_key' }]]);
+  assert.equal(f.page.onboardingProviderPosts.at(-1)?.providerId, 'openai');
+});

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
-import type { Hono } from 'hono';
+import { Hono } from 'hono';
 import * as v from 'valibot';
 
 import {
@@ -796,7 +796,9 @@ test('management provider impact includes the Workspace default and inheriting A
   }
 });
 
-test('a provider key is validated in the browser lane and never enters MCP state or receipts', async () => {
+for (const scenario of ['first key', 'blocked', 'offered'] as const) test(scenario === 'first key'
+  ? 'first-key setup is the one storage exception to main: no redundant api_key selector'
+  : 'browser provider setup keeps the old selector and secrets out of MCP state and receipts: ' + scenario, async () => {
   let sequence = 0;
   const identity = new SqliteIdentityStore(':memory:', { now: () => START });
   const owner = await createSlackOwner(identity, { now: START, suffix: 'provider-add' });
@@ -836,7 +838,22 @@ test('a provider key is validated in the browser lane and never enters MCP state
     requireMutationResult(result);
     assert.equal(result.outcomes[0]?.disposition, 'setup_required');
     const setupId = result.outcomes[0]!.setupOperationId!;
+    const selector = 'provider.openai.authMethod';
+    if (scenario !== 'first key') await settings.setSetting(selector, 'subscription');
+    const choices: unknown[] = [];
+    const admin = new Hono();
+    const path = '/admin/api/providers/openai/connection';
+    admin.get(path, c => c.json({ method: 'subscription', revision: null, state: 'unavailable',
+      subscriptionAvailable: scenario === 'offered', subscriptionConnected: false, pending: false }));
+    admin.put(path, async c => {
+      assert.equal((await resolveProviderApiKey('openai', undefined, settings)).source, 'stored');
+      assert.equal(c.req.header('origin'), 'http://localhost');
+      assert.equal(c.req.header('cookie'), cookie);
+      choices.push(await c.req.json());
+      return c.json({ method: 'api_key', state: 'active' });
+    });
     const app = createManagementSetupRoutes({
+      admin,
       management,
       config,
       settings,
@@ -868,6 +885,8 @@ test('a provider key is validated in the browser lane and never enters MCP state
     });
     assert.equal(completed.status, 303);
     assert.equal((await resolveProviderApiKey('openai', undefined, settings)).apiKey, 'sk-browser-only');
+    assert.equal(await settings.getSetting(selector), scenario === 'first key' ? undefined : 'subscription');
+    assert.deepEqual(choices, scenario === 'blocked' ? [{ method: 'api_key', expectedRevision: null }] : []);
     const imageRole = await config.getWorkspaceModelRole(owner.user.slackTeamId, 'image');
     assert.equal(imageRole?.modelId, OPENAI_API_IMAGE_DEFAULT_MODEL_ID);
     assert.equal(imageRole?.revision, 1);

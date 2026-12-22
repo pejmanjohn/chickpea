@@ -1966,3 +1966,21 @@ test('hosted availability needs fresh customer funding and enrollment after that
   read.mock.mockImplementationOnce(async () => { configureWorkspaceSubscriptionEnrollment(async () => false); return 'customer'; });
   await f.request('anthropic', 'GET', '', undefined, 404);
 });
+
+test('a blocked legacy selector recovers through the key choice without rewriting the old value', async t => {
+  const f = await fixture(t);
+  f.state.settings.setSetting('provider.openai.authMethod', 'subscription');
+  f.saveKey();
+  const blocked = await f.request('openai', 'GET');
+  assert.equal(blocked.subscriptionAvailable, false);
+  assert.equal(blocked.method, 'subscription');
+  assert.equal(blocked.revision, null);
+  const { settings } = localGatewayAppStores(f.stores);
+  const { codingModelChoiceError } = await import('../src/config/model-choices.ts');
+  assert.match(await codingModelChoiceError({ modelId: 'openai/gpt-6-sol', settingsStore: settings,
+    runtimeProviders: [] }) ?? '', /Set up openai/);
+  const chosen = await f.request('openai', 'PUT', '', { method: 'api_key', expectedRevision: null });
+  assert.equal(chosen.state, 'active');
+  assert.equal(await resolveOpenAiAuthMethod(settings), 'api_key');
+  assert.equal(f.state.settings.getSetting('provider.openai.authMethod'), 'subscription');
+});

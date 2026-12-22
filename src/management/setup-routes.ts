@@ -280,6 +280,8 @@ export interface ManagementSetupRoutesOptions {
   productTelemetry?: ((c: Context) => ProductTelemetryCapture) | undefined;
   now?: () => number;
   randomCapability?: () => string;
+  /** In-process dispatch through the same authenticated routes as the Admin card. */
+  admin?: Pick<Hono, 'request'>;
   validateProviderKey?: typeof validateProviderApiKey;
   deliverReceipt?: typeof deliverManagementReceiptToSlack;
   /**
@@ -561,6 +563,9 @@ export function createManagementSetupRoutes(
         at: now(),
       });
       const result = await completeFormAction(setup, fields, dependencies, options, now());
+      if (setup.action === 'provider_credential' && setup.target.provider === 'openai' && options.admin) {
+        await selectKeyAfterSetup(c, dependencies, options.admin);
+      }
       await finishSetup(c, setup, result, dependencies, options, now());
       clearSetupCookie(c, setupId);
       return c.redirect(`/setup/${encodeURIComponent(setupId)}${result.check && result.check !== 'ok' ? '?check=unchecked' : ''}`, 303);
@@ -2759,6 +2764,28 @@ async function setupReturnApp(
   if (setup.origin.kind !== 'mcp') return {};
   const { mcpReturnApp } = await import('./setup-return-app.ts');
   return { returnTo: await mcpReturnApp(setup.origin.clientId, setup.actorMembershipId, dependencies, options.mcpOAuthClients) };
+}
+
+async function selectKeyAfterSetup(c: Context, { settings, platformEnv }: SetupDependencies, admin: Pick<Hono, 'request'>) {
+  if (deploymentServesManyInstallations(platformEnv)) return;
+  const { workerSelection } = await import('../config/model-routing.ts');
+  const choice = await workerSelection('openai', undefined, settings);
+  if (choice.revision !== null || choice.method === 'api_key') return;
+
+  // Recheck availability as this browser. Only a blocked pre-connection
+  // installation needs an explicit choice. Never forward the submitted key.
+  const origin = requestOrigin(c);
+  const url = origin + '/admin/api/providers/openai/connection';
+  const headers = { origin, cookie: c.req.header('cookie') ?? '', 'content-type': 'application/json' };
+  const response = await admin.request(url, { headers }, platformEnv);
+  if (!response.ok) throw new Error('connection_unavailable');
+  const status = await response.json() as { method: string | null; revision: string | null;
+    subscriptionAvailable: boolean; subscriptionConnected: boolean; pending: boolean };
+  if (status.revision !== null || status.method === 'api_key' || status.subscriptionAvailable !== false ||
+      status.subscriptionConnected !== false || status.pending !== false) return;
+  const selected = await admin.request(url, { method: 'PUT', headers,
+    body: JSON.stringify({ method: 'api_key', expectedRevision: null }) }, platformEnv);
+  if (!selected.ok) throw new Error('connection_unavailable');
 }
 
 export async function completeFormAction(

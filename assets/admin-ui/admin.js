@@ -4433,6 +4433,7 @@
   function onboardingProviderRowHtml(provider, selected) {
     var ready = onboardingProviderConfigured(provider.id);
     var connection = state.providerConnections[provider.id];
+    if (connection && connection.keyOnly) connection = null;
     var models = providerMeta(provider.id).sub;
     var account = subscriptionName(provider.id);
     var summary = selectedSubscription(provider.id) ? models + " via your " + account + " subscription" :
@@ -15469,7 +15470,7 @@
     var chosen = String(role.modelId || "");
     var known = !chosen || models.some(function (model) { return model.id === chosen; });
     if (!models.length && !chosen) {
-      var connectionHint = !state.providerConnections.openai
+      var connectionHint = !state.providerConnections.openai || state.providerConnections.openai.keyOnly
         ? "Add an OpenAI API key in Model providers below to enable this choice."
         : "Connect an OpenAI API key or ChatGPT subscription in Model providers below to enable this choice.";
       return shelf('<div class="workspace-default-title-row">' + title + '<span class="badge badge-off"><span class="dot"></span>Not set</span></div>' +
@@ -15738,7 +15739,7 @@
     var key = summary.status === "stored" || summary.status === "env";
     var connected = ui.status.subscriptionConnected;
     var selected = ui.status.method === "subscription";
-    var rejected = !connected && (selected || ui.status.state === "needs_reconnect");
+    var rejected = !connected && (selected && ui.status.revision || ui.status.state === "needs_reconnect");
     var busy = !!ui.busy;
     var signIn = subscriptionSignInHtml(id, ui);
     var body = ui.paste || ui.retrySignIn && ui.error ? "" : signIn;
@@ -15805,13 +15806,23 @@
     var meta = providerMeta(id);
     var ui = state.provUi[id] || {};
     var connection = state.providerConnections[id];
-    if (connection) return subscriptionProviderHtml(summary, ui, meta, connection);
+    if (connection && !connection.keyOnly) return subscriptionProviderHtml(summary, ui, meta, connection);
     if (isFavoriteProvider(id)) return favoriteProviderRowHtml(summary, ui, meta);
     var body = "";
     if (ui.removeOpen) body = removeConfirmHtml(id, summary);
     else if (ui.open) body = pasteBodyHtml(id, ui, meta);
-    var head = '<div class="prov-head">' + providerCardIdentityHtml(id, meta) + providerCardStatusHtml(summary) + '</div>';
-    return '<article class="prov-row provider-card" data-provider-card="' + esc(id) + '">' + head + standardProviderCardBodyHtml(id, summary, ui, meta, body) + '</article>';
+    var blocked = connection && connection.keyOnly && summary.status !== "missing";
+    var head = '<div class="prov-head">' + providerCardIdentityHtml(id, meta) +
+      (blocked ? '<div class="prov-status"><span class="badge badge-off">Not connected</span></div>' : providerCardStatusHtml(summary)) + '</div>';
+    var content = standardProviderCardBodyHtml(id, summary, ui, meta, body);
+    if (blocked && !body) {
+      content = '<div class="prov-body"><div class="provider-card-copy">API key · ' +
+        (summary.status === "env" ? "Environment managed" : "Saved in Chickpea") + '</div>' +
+        (connection.error ? '<p class="field-error" role="alert">' + esc(connection.error) + '</p>' : '') +
+        '<div class="provider-card-footer">' + subscriptionButton(id, "key", "Use API key", "primary", connection.busy) +
+        providerActionsHtml(id, summary, ui) + '</div></div>';
+    }
+    return '<article class="prov-row provider-card" data-provider-card="' + esc(id) + '">' + head + content + '</article>';
   }
 
   function favoriteProviderRowHtml(summary, ui, meta) {
@@ -17416,7 +17427,7 @@
     ui.error = "";
     ui.raw = "";
     render();
-    postJson("/admin/api/providers/" + encodeURIComponent(id) + "/key", "POST", { key: key }).then(function () {
+    saveProviderKey(id, key).then(function () {
       ui.busy = false;
       ui.open = false;
       ui.key = "";
@@ -17457,6 +17468,26 @@
     return "/admin/api/providers/" + id + "/connection";
   }
 
+  function providerConnectionUi(id, status) {
+    if (!status || providerSummaryById(id).platformFunded) return null;
+    if (status.subscriptionAvailable) return { status: status };
+    if (status.subscriptionAvailable === false && status.subscriptionConnected === false && status.pending === false &&
+        status.revision === null && (status.method === "subscription" || status.method === null)) {
+      return { status: status, keyOnly: true };
+    }
+    return null;
+  }
+
+  function saveProviderKey(id, key) {
+    return postJson("/admin/api/providers/" + encodeURIComponent(id) + "/key", "POST", { key: key }).then(function () {
+      var ui = state.providerConnections[id];
+      if (!ui || !ui.keyOnly) return;
+      return postJson(subscriptionPath(id), "PUT", { method: "api_key", expectedRevision: null }).then(function (status) {
+        state.providerConnections[id] = providerConnectionUi(id, status);
+      });
+    });
+  }
+
   function loadProviderConnections() {
     if (!WORKSPACE_ADMIN_UI) return Promise.resolve();
     return Promise.all(["anthropic", "openai"].map(function (id) {
@@ -17467,8 +17498,7 @@
       if (stale()) return;
       return api(subscriptionPath(id), { cache: "no-store" }).then(function (status) {
         if (stale()) return;
-        state.providerConnections[id] = status && status.subscriptionAvailable && !providerSummaryById(id).platformFunded
-          ? { status: status } : null;
+        state.providerConnections[id] = providerConnectionUi(id, status);
       }).catch(function (error) {
         if (stale()) return;
         state.providerConnections[id] = error.status === 404 || error.status === 403 ? null :
@@ -17603,7 +17633,7 @@
         render();
         return;
       }
-      state.providerConnections[id] = { status: status };
+      state.providerConnections[id] = status.subscriptionAvailable === false ? providerConnectionUi(id, status) : { status: status };
       state.modelReadiness = null;
       delete state.providerModels[id];
       render();
@@ -18232,13 +18262,8 @@
     render();
     var validate = configured
       ? Promise.resolve(null)
-      : postJson("/admin/api/providers/" + encodeURIComponent(providerId) + "/key", "POST", { key: key });
+      : saveProviderKey(providerId, key);
     validate.then(function () {
-      var ui = state.providerConnections[providerId];
-      if (configured || !ui || ui.status.method === "api_key" && !ui.status.revision) return;
-      return postJson(subscriptionPath(providerId), "PUT", { method: "api_key", expectedRevision: ui.status.revision })
-        .then(function (status) { state.providerConnections[providerId] = { status: status }; });
-    }).then(function () {
       var runtime = onboardingRuntimeProvider(providerId);
       if (runtime) configured = runtime.configured = true;
       return postJson("/admin/api/onboarding/provider", "POST", {

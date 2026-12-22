@@ -344,16 +344,18 @@ app.route('/', lazyRoutes('Admin routes', ADMIN_ROUTE_PATHS, async () => {
     import('./management/connect-routes.ts'),
     import('./admin/routes.ts'),
   ]);
+  const admin = createAdminRoutes({
+    onOAuthContinuationReady: resumeOAuthContinuation,
+    productTelemetry: productTelemetryForRequest,
+  });
   return new Hono()
     .route('/', createManagementSetupRoutes({
+      admin,
       productTelemetry: productTelemetryForRequest,
       wakeAgent: admitSetupWake,
     }))
     .route('/', createConnectRoutes())
-    .route('/', createAdminRoutes({
-      onOAuthContinuationReady: resumeOAuthContinuation,
-      productTelemetry: productTelemetryForRequest,
-    }));
+    .route('/', admin);
 }));
 app.route('/', createAgentSlackAppRoutes({ serveDelivery: serveAgentAppSlackDelivery }));
 // A host's calls for a recipe's member. Without the host's handoff these paths
