@@ -306,15 +306,16 @@ export async function subscriptionFunding(env: PlatformEnv) {
 // Execution alone tolerates a short revocation window. Connecting or selecting
 // still requires a fresh affirmative answer, as before.
 // Independent of ordinary funding, reserve and credit admission.
+const UNANSWERED_RUN_FUNDING_TTL_MS = 5_000;
 let runFundingHighWater = -Infinity;
-const runFunding = new Map<string, { customer: boolean; at: number }>();
+const runFunding = new Map<string, { customer: boolean; at: number; ttl: number }>();
 const pendingFunding = new Map<string, Promise<boolean>>();
 
 function cachedRunFunding(id: string) {
   const entry = runFunding.get(id);
   const now = clock();
   runFundingHighWater = Math.max(runFundingHighWater, now);
-  if (entry && runFundingHighWater - entry.at < PLATFORM_ADMISSION_TTL_MS) return now >= entry.at && entry.customer;
+  if (entry && runFundingHighWater - entry.at < entry.ttl) return now >= entry.at && entry.customer;
 }
 
 export function subscriptionFundingCurrent(env: PlatformEnv) {
@@ -336,8 +337,9 @@ export async function subscriptionRunFunded(env: PlatformEnv): Promise<boolean> 
     const now = clock();
     runFundingHighWater = Math.max(runFundingHighWater, now);
     const customer = answer === 'customer' && now >= start && runFundingHighWater - start < PORT_CALL_BUDGET_MS;
+    const ttl = customer || answer === 'platform' ? PLATFORM_ADMISSION_TTL_MS : UNANSWERED_RUN_FUNDING_TTL_MS;
     runFunding.delete(id);
-    runFunding.set(id, { customer, at: customer ? start : runFundingHighWater });
+    runFunding.set(id, { customer, at: customer ? start : runFundingHighWater, ttl });
     if (runFunding.size > MAX_CACHED_INSTALLATIONS) runFunding.delete(runFunding.keys().next().value!);
     return customer;
   });

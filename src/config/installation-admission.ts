@@ -188,9 +188,10 @@ export type WorkspaceSubscriptionReader = (installationId: string, provider: Pro
 
 let reader: WorkspaceSubscriptionReader | undefined;
 const ENROLLMENT_TIMEOUT_MS = 3_000;
+const UNANSWERED_ENROLLMENT_TTL_MS = 5_000;
 // Age never runs backwards. The raw clock must still reach the read start.
 let enrollmentHighWater = -Infinity;
-const decisions = new Map<string, { enabled: boolean; at: number }>();
+const decisions = new Map<string, { enabled: boolean; at: number; ttl: number }>();
 const reads = new Map<string, Promise<boolean>>();
 
 /** Installed once by the composing host in each isolate, independently of admission. */
@@ -219,14 +220,14 @@ async function readEnrollment(current: WorkspaceSubscriptionReader, installation
     clearTimeout(timer);
   }
   logAtMostEachMinute('workspace_subscription_enrollment_unavailable', 'warn');
-  return false;
+  return undefined;
 }
 
 function cachedDecision(key: string) {
   const entry = decisions.get(key);
   const now = clock();
   enrollmentHighWater = Math.max(enrollmentHighWater, now);
-  if (entry && enrollmentHighWater - entry.at < INSTALLATION_ADMISSION_TTL_MS) return now >= entry.at && entry.enabled;
+  if (entry && enrollmentHighWater - entry.at < entry.ttl) return now >= entry.at && entry.enabled;
 }
 
 /** Only call for the requested subscription, never for every provider in a selection batch. */
@@ -251,8 +252,9 @@ export async function workspaceSubscriptionEnabled(env: PlatformEnv | undefined,
     // Timers can run late. A positive decision ages from before the host read.
     const now = clock();
     enrollmentHighWater = Math.max(enrollmentHighWater, now);
-    const enabled = answer && now >= start && enrollmentHighWater - start < ENROLLMENT_TIMEOUT_MS;
-    decisions.set(key, { enabled, at: enabled ? start : enrollmentHighWater });
+    const enabled = answer === true && now >= start && enrollmentHighWater - start < ENROLLMENT_TIMEOUT_MS;
+    const ttl = enabled || answer === false ? INSTALLATION_ADMISSION_TTL_MS : UNANSWERED_ENROLLMENT_TTL_MS;
+    decisions.set(key, { enabled, at: enabled ? start : enrollmentHighWater, ttl });
     if (decisions.size > MAX_CACHED_INSTALLATIONS * subscriptionProviders.length) {
       const oldest = decisions.keys().next();
       if (!oldest.done) decisions.delete(oldest.value);

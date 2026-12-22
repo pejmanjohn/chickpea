@@ -85,6 +85,49 @@ test('strict run funding coalesces by installation, expires from read start and 
   assert.equal(await funded(a), false);
 });
 
+for (const kind of ['definite', 'malformed', 'rejected', 'timeout', 'late success'] as const) {
+  test('both host decisions coalesce and retry after the right interval for ' + kind, async t => {
+    const time = clock(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { subscriptionRunFunded } = await import('../src/config/platform-funding.ts');
+    for (const setting of ['enrollment', 'funding']) {
+      const enrollment = setting === 'enrollment';
+      const budget = enrollment ? 3000 : 2000;
+      const block = Promise.withResolvers<boolean>();
+      let calls = 0;
+      const host = async () => {
+        if (++calls > 1) return true;
+        if (kind === 'rejected') throw new Error('unavailable');
+        if (kind === 'timeout') return block.promise;
+        if (kind === 'malformed') return 'invalid';
+        if (kind === 'late success') { time.now += budget; return true; }
+        return false;
+      };
+      configureWorkspaceSubscriptionEnrollment(host as () => Promise<boolean>);
+      configurePlatformFunding({ funding: async () => {
+        const answer = await host();
+        return answer === true ? 'customer' : answer === false ? 'platform' : answer;
+      } } as unknown as PlatformFundingPort);
+      const read = () => enrollment ? workspaceSubscriptionEnabled(a, 'anthropic') : subscriptionRunFunded(a);
+      const pair = () => Promise.all([read(), read()]);
+      const first = pair();
+      if (kind === 'timeout') {
+        await Promise.resolve();
+        time.now += budget;
+        t.mock.timers.tick(budget);
+      }
+      assert.deepEqual(await first, [false, false], setting);
+      block.resolve(true);
+      time.now += kind === 'definite' ? 29_999 : 4_999;
+      assert.deepEqual(await pair(), [false, false], setting);
+      assert.equal(calls, 1);
+      time.now++;
+      assert.deepEqual(await pair(), [true, true], setting);
+      assert.equal(calls, 2);
+    }
+  });
+}
+
 test('missing, failed, late, malformed and platform funding never default to customer', async t => {
   const time = clock(t);
   const { subscriptionRunFunded: funded, subscriptionFundingCurrent: current } = await import('../src/config/platform-funding.ts');

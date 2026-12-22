@@ -91,7 +91,7 @@ test('a hung enrollment read times out for all waiters and a late success cannot
   assert.deepEqual(await Promise.all(pending), [false, false]);
   assert.equal(warn.mock.callCount(), 1);
   gate.resolve(true);
-  time.now += 29_999;
+  time.now += 4_999;
   assert.equal(await enabled(a, 'anthropic'), false);
   assert.equal(engineEnrolled(a, claude), false);
   assert.equal(read.mock.callCount(), 1);
