@@ -1,3 +1,4 @@
+import { hasImplicitKeys, rememberImplicitKeys } from './turn-selections.ts';
 import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { loadConnectorDetails, preloadManagedConnectionDetails } from '../connections/catalog/index.ts';
@@ -128,6 +129,7 @@ export function createSlackTurnInput(input: {
     ...(input.turnEnvelope ? { turnEnvelope: structuredClone(input.turnEnvelope) } : {}),
   };
   parseSlackTurnInput(record, input.webConversationLevel);
+  if (hasImplicitKeys(input.runtimePlan)) rememberImplicitKeys(record.runtimePlan);
   return record;
 }
 
@@ -294,12 +296,19 @@ export interface TurnInputSql {
 const TURN_INPUT_TABLE = 'chickpea_turn_inputs';
 const TURN_INPUT_SUBMISSION_TABLE = 'chickpea_turn_input_submissions';
 
-function ensureTurnInputTable(sql: TurnInputSql): void {
-  sql.exec(
+function ensureTurnInputTable(sql: TurnInputSql, implicitKeys = false): void {
+  // Released Agents read input_json strictly and ignore other columns. Only
+  // an implicit stage needs the extra column, including on existing tables.
+  const columns = implicitKeys ? sql.exec(`PRAGMA table_info(${TURN_INPUT_TABLE})`).toArray() : undefined;
+  if (columns?.length) {
+    if (!columns.some(row => row.name === 'implicit_keys')) {
+      sql.exec(`ALTER TABLE ${TURN_INPUT_TABLE} ADD COLUMN implicit_keys INTEGER`);
+    }
+  } else sql.exec(
     `CREATE TABLE IF NOT EXISTS ${TURN_INPUT_TABLE} (
       turn_job_id TEXT PRIMARY KEY,
       input_json TEXT NOT NULL,
-      staged_at INTEGER NOT NULL
+      staged_at INTEGER NOT NULL${implicitKeys ? ', implicit_keys INTEGER' : ''}
     )`,
   );
   sql.exec(
@@ -319,12 +328,14 @@ export function writeStagedTurnInput(
   json: string,
   now: number,
   webConversationLevel?: number,
+  implicitKeys = false,
 ): SlackTurnInput {
   const input = parseSlackTurnInput(json, webConversationLevel);
-  ensureTurnInputTable(sql);
+  ensureTurnInputTable(sql, implicitKeys);
+  // A first write binds the evidence atomically, never adding it on replay.
   sql.exec(
-    `INSERT INTO ${TURN_INPUT_TABLE} (turn_job_id, input_json, staged_at) VALUES (?, ?, ?)
-     ON CONFLICT(turn_job_id) DO NOTHING`,
+    `INSERT INTO ${TURN_INPUT_TABLE} (turn_job_id, input_json, staged_at${implicitKeys ? ', implicit_keys' : ''})
+     VALUES (?, ?, ?${implicitKeys ? ', 1' : ''}) ON CONFLICT(turn_job_id) DO NOTHING`,
     input.turnJobId, json, now,
   );
   if (input.early) {
@@ -363,12 +374,16 @@ export function stagedConnectionToolkits(sql: TurnInputSql): string[] {
   ).toArray().flatMap(({ toolkit }) => typeof toolkit === 'string' ? [toolkit] : []);
 }
 
-export function readStagedTurnInputJson(sql: TurnInputSql, turnJobId: string): string | undefined {
+function stagedRow(sql: TurnInputSql, turnJobId: string) {
   ensureTurnInputTable(sql);
-  const row = sql.exec(
-    `SELECT input_json FROM ${TURN_INPUT_TABLE} WHERE turn_job_id = ?`,
+  return sql.exec(
+    `SELECT * FROM ${TURN_INPUT_TABLE} WHERE turn_job_id = ?`,
     turnJobId,
   ).toArray()[0];
+}
+
+export function readStagedTurnInputJson(sql: TurnInputSql, turnJobId: string): string | undefined {
+  const row = stagedRow(sql, turnJobId);
   return typeof row?.input_json === 'string' ? row.input_json : undefined;
 }
 
@@ -416,7 +431,7 @@ export const slackThreadCloudflareExtension = {
        * before it addressed this object, for `agent_boot`.
        */
       async chickpeaStageTurnInput(json: string, sentAt?: unknown, shadow?: SlackTurnInputV1['shadow'],
-        candidate?: StageCandidate): Promise<string | void> {
+        candidate?: StageCandidate, implicitKeys?: true): Promise<string | void> {
         if (typeof json !== 'string') throw new Error('Slack turn input must be serialized.');
         const build = cloudflareWorkerVersionId(this.env);
         // Old objects ignore the fourth argument. Only a matching reader may
@@ -434,7 +449,7 @@ export const slackThreadCloudflareExtension = {
             // Keep the original stage if the private extension cannot be encoded.
           }
         }
-        const input = writeStagedTurnInput(this.ctx.storage.sql, json, Date.now());
+        const input = writeStagedTurnInput(this.ctx.storage.sql, json, Date.now(), undefined, implicitKeys === true);
         reportAgentObjectCall(this, 'stage', {
           sentAt: typeof sentAt === 'number' ? sentAt : undefined,
           turnJobId: input.turnJobId,
@@ -475,7 +490,7 @@ interface AgentObjectNamespace {
   get(id: unknown): {
     chickpeaWake(sentAt: number, turnJobId?: string, workspace?: 'direct', history?: true): Promise<true | 'direct' | 'history' | void>;
     chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow'],
-      candidate?: StageCandidate): Promise<string | void>;
+      candidate?: StageCandidate, implicitKeys?: true): Promise<string | void>;
   };
 }
 
@@ -537,6 +552,7 @@ export async function stageSlackTurnInputOnAgentObject(
     }
   }
   if (early && expectedBuild) return stub.chickpeaStageTurnInput(json, Date.now(), shadow, { build: expectedBuild, early });
+  if (hasImplicitKeys(input.runtimePlan)) return stub.chickpeaStageTurnInput(json, Date.now(), shadow, undefined, true);
   return stub.chickpeaStageTurnInput(json, Date.now(), shadow);
 }
 
@@ -581,11 +597,11 @@ export function readStagedSlackObservationTarget(
 }
 
 /** Node: the agent renders in the host process, so staging also lands here. */
-const inProcessTurnInputs = new Map<string, string>();
+const inProcessTurnInputs = new Map<string, { json: string; implicit: boolean }>();
 
 export function rememberInProcessTurnInput(input: SlackTurnInputV1): void {
   inProcessTurnInputs.delete(input.turnJobId);
-  inProcessTurnInputs.set(input.turnJobId, serializeSlackTurnInput(input));
+  inProcessTurnInputs.set(input.turnJobId, { json: serializeSlackTurnInput(input), implicit: hasImplicitKeys(input.runtimePlan) });
   while (inProcessTurnInputs.size > 256) {
     const oldest = inProcessTurnInputs.keys().next().value;
     if (oldest === undefined) break;
@@ -603,14 +619,20 @@ export function readStagedSlackTurnInput(
   durableRead?: (turnJobId: string) => string | undefined,
 ): SlackTurnInput | undefined {
   let json: string | undefined;
+  let implicit: boolean | undefined;
   if (isCloudflareTarget()) {
     if (!cloudflareContext) throw new Error('Cloudflare context is not loaded yet.');
-    json = readStagedTurnInputJson(cloudflareContext().storage.sql, turnJobId);
+    const row = stagedRow(cloudflareContext().storage.sql, turnJobId);
+    json = typeof row?.input_json === 'string' ? row.input_json : undefined;
+    implicit = row?.implicit_keys === 1;
   } else {
-    json = inProcessTurnInputs.get(turnJobId) ?? durableRead?.(turnJobId);
+    const staged = inProcessTurnInputs.get(turnJobId);
+    json = staged?.json ?? durableRead?.(turnJobId);
+    implicit = staged?.implicit;
   }
   if (json === undefined) return undefined;
   const input = parseSlackTurnInput(json);
+  if (implicit && !input.runtimePlan.modelRoute) rememberImplicitKeys(input.runtimePlan);
   if (input.turnJobId !== turnJobId) throw new Error('Staged Slack turn input belongs to another turn.');
   return input;
 }

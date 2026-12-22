@@ -1,5 +1,6 @@
 'use agent';
 
+import { turnSelections } from './turn-selections.ts';
 import { apiOAuthLifecycleDependencies } from '../connections/api-oauth-lifecycle.ts';
 import { SLACK_MEMORY_UPDATE_DATA_NAME, SlackMemoryUpdateSchema, type SlackMemoryUpdate } from '../slack/memory-update-terminal.ts';
 import {
@@ -2600,7 +2601,7 @@ async function resolveRuntimePlanImageClient(
   const env = await resolveAgentPlatformEnv();
   const settings = getSettingsStore(env);
   const options = {
-    toolSelections: plan.toolSelections,
+    toolSelections: turnSelections(plan),
     pictureSubject() {
       const attempt = currentImageAttempt();
       if (!attempt || attempt.attribution.agentId !== plan.agentId) return;
@@ -2630,7 +2631,7 @@ async function resolveRuntimePlanImageClient(
   try {
     const agent = await config.getAgent(plan.agentId);
     const resolution = await resolveAgentModelRoleFromStore({
-      frozenImageKey: !!plan.toolSelections?.openai,
+      frozenImageKey: !!turnSelections(plan)?.openai,
       role: 'image',
       workspaceId: plan.conversation.workspaceId,
       agent: { id: agent.id, kind: agent.kind },

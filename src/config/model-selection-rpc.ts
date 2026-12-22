@@ -20,7 +20,7 @@ export async function selectionFromSettings(vendor: Vendor, result: StateRpcResu
 
 /** Older owners return null for an unknown batch slot. Carry its fallback in the
  * same round trip, without putting the raw settings in a handoff or read cache. */
-export async function readSelectionBatch(stub: Pick<TagStateRpc, 'stateReadBatch'>, reads: readonly StateRead[], legacyOnly = false) {
+export async function readSelectionBatch(stub: Pick<TagStateRpc, 'stateReadBatch'>, reads: readonly StateRead[]) {
   const queries = [...reads];
   const selections = [];
   for (const [index, read] of reads.entries()) {
@@ -32,8 +32,6 @@ export async function readSelectionBatch(stub: Pick<TagStateRpc, 'stateReadBatch
   const results = await stub.stateReadBatch(queries);
   const answers = results.slice(0, reads.length);
   for (const { index, vendor, fallback } of selections) {
-    // Practice admission needs positive evidence of the old protocol for both vendors.
-    if (legacyOnly && answers[index] !== null) return [];
     const pair = results[fallback];
     if (answers[index] === null && pair) answers[index] = await selectionFromSettings(vendor, pair);
   }

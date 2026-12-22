@@ -1,3 +1,4 @@
+import { turnSelections } from './turn-selections.ts';
 import { providerSetupRequired } from '../config/installation-model-access.ts';
 import { init, useAgentFinish, useDelivery, type AgentInstanceHandle, type AgentReply } from '@flue/runtime';
 
@@ -143,7 +144,7 @@ function runtimePlanWorkspaceTaskOptions(input: RuntimePlanWorkspaceTaskToolInpu
     prepareWorker: async (instanceId, binding, taskKey) => {
       const runId = currentModelAccessRunId();
       if (!runId) throw new Error('No run is in scope to delegate a coding task from.');
-      await prepareCodingWorker(instanceId, binding, { taskKey, runId, toolSelections: input.plan.toolSelections });
+      await prepareCodingWorker(instanceId, binding, { taskKey, runId, toolSelections: turnSelections(input.plan) });
     },
     client: cloudflareCodingWorkerClient(),
     responseState: () => responseState(currentWorkspaceRegistry()),

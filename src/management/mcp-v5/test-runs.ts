@@ -21,7 +21,7 @@ import {
 import { resolveAgentRunPlan, type AgentRunPlanParts } from '../../agents/run-plan-resolution.ts';
 import { slackRunToolNames } from '../../agents/slack-run-capabilities.ts';
 import { SLACK_UPDATE_CARD_TOOL_NAME } from '../../slack/ui/card-outcome-tool.ts';
-import { implicitPlanForLegacyReader, type RuntimePlanV2 } from '../../agents/runtime-plan.ts';
+import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
 import { compileTestRunPlan, untestableConnections } from '../../agents/test-run-plan.ts';
 import type { TestTurnInitialData } from '../../agents/test-turn.ts';
 import { slackTenantInstructions } from '../../agents/shared-prefix-layout.ts';
@@ -376,17 +376,6 @@ async function requireSlackDm(deps: FiveZeroDeps, reading: AgentAdmissionReading
   return member;
 }
 
-// testRunStart masks parse failures and ambiguous writes alike. Choose the
-// owner's plan before constructing either the digest or the start request.
-export async function compileTestRunForOwner(
-  stores: AgentAdmissionReading['stores'],
-  parts: AgentRunPlanParts,
-  test: Parameters<typeof compileTestRunPlan>[1],
-) {
-  const plan = compileTestRunPlan(parts, test);
-  return await implicitPlanForLegacyReader(plan, stores.env, stores.config) ?? plan;
-}
-
 /**
  * The run as the caller's direct message would run it, as ingress resolves
  * it: the model policy, then the credential with its use registered, then
@@ -455,7 +444,7 @@ async function resolvePracticeRun(
   const testRunId = `testrun_${token(20)}`;
   const coordinateToken = token(20).slice(0, 26);
   const installation = installationOwnershipOf(stores.env);
-  const plan = await compileTestRunForOwner(stores, parts, {
+  const plan = compileTestRunPlan(parts, {
     workspaceId,
     actorMembershipId: actor.membershipId,
     testRunId,

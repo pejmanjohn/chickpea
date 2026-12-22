@@ -1,3 +1,4 @@
+import { legacySettlement } from './legacy-turn-store.ts';
 import { ENGINE_TURN_MAX_MS } from '../sandbox/native/engine-clock.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
@@ -2361,8 +2362,8 @@ export class TurnJobStoreLogic {
         agentName: 'chickpea-slack-v2',
         instanceId: decision.instanceId,
         uid: continuing?.uid ?? null,
-        ...(continuing?.fileRepairRequested === undefined ? {} : { fileRepairRequested: continuing.fileRepairRequested }),
-        ...(continuing?.workspaceChangeToolsKept === undefined ? {}
+        ...(!decision.runtimePlan.modelRoute || continuing?.fileRepairRequested === undefined ? {} : { fileRepairRequested: continuing.fileRepairRequested }),
+        ...(!decision.runtimePlan.modelRoute || continuing?.workspaceChangeToolsKept === undefined ? {}
           : { workspaceChangeToolsKept: continuing.workspaceChangeToolsKept }),
         message: {
           kind: 'signal',
@@ -2566,8 +2567,14 @@ export class TurnJobStoreLogic {
     id: string,
     value: FlueSettlementCheckpointV1,
   ): FlueSettlementCheckpointV1 {
-    const settlement = parseFlueSettlement(value);
-    const current = this.getFlueSettlement(id);
+    // A local observer or a previous runner may still supply both hints.
+    // Bind the durable shape to this job's actual freeze, including on replay.
+    const parsed = parseFlueSettlement(value);
+    const row = this.db.get(
+      `SELECT flue_settlement_json, json_type(runtime_plan_json, '$.modelRoute') AS routed FROM turn_jobs WHERE id = ?`, id,
+    );
+    const settlement = row?.routed ? parsed : legacySettlement(parsed);
+    const current = row?.flue_settlement_json ? parseFlueSettlement(JSON.parse(String(row.flue_settlement_json))) : undefined;
     if (current) {
       if (!sameJson(current, settlement)) {
         this.markRecoveryRequired(id, 'flue_settlement_conflict');

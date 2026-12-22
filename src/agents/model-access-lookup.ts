@@ -30,6 +30,7 @@
  *
  * Routine intent has no persisted Agent binding. Refuse it until one exists.
  */
+import { turnSelections } from './turn-selections.ts';
 import { workspaceVendor } from '../config/model-route-record.ts';
 import { standaloneEnginesConfigured } from '../config/installation-admission.ts';
 import type { FlueExecutionContext } from '@flue/runtime';
@@ -169,9 +170,10 @@ export async function lookupAttemptModelAccess(
     const access = (await import('./engine-route.ts')).engineAccess(env, plan, submissionId ?? instanceId);
     return earlyRequestId ? { ...access, earlyRequestId } : access;
   }
+  const selections = turnSelections(plan);
   return {
     ...await planModelAccess(plan, instanceId, submissionId ?? instanceId, env),
-    ...(plan.modelRoute ? { modelRoute: plan.modelRoute } : {}),
+    ...(plan.modelRoute ? { modelRoute: plan.modelRoute } : selections ? { toolSelections: selections } : {}),
     runKind: context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME ? 'scheduled' : 'interactive',
   };
 }

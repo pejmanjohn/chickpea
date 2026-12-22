@@ -12,7 +12,7 @@ import type { z } from 'zod';
 
 import { practiceReply } from '../../agents/practice-steps.ts';
 import { resolveAgentRunPlan } from '../../agents/run-plan-resolution.ts';
-import { untestableConnections } from '../../agents/test-run-plan.ts';
+import { compileTestRunPlan, untestableConnections } from '../../agents/test-run-plan.ts';
 import { practiceCodeAccess, practiceCodeSentence, practiceOffList, type PracticeCodeAccess } from '../../agents/practice-code-framing.ts';
 import type { TestTurnInitialData } from '../../agents/test-turn.ts';
 import { resolvedAssignmentFromEffectiveConfig } from '../../config/effective-config.ts';
@@ -36,7 +36,6 @@ import type { previewScheduleInput, previewScheduleOutput } from './schedule-pre
 import {
   charged,
   CHECKED_SENTENCE,
-  compileTestRunForOwner,
   practiceAvailable,
   practiceChecked,
   practiceOff,
@@ -168,7 +167,7 @@ export async function previewSchedule(
   const testRunId = `testrun_${token(20)}`;
   const coordinateToken = token(20).slice(0, 26);
   const installation = installationOwnershipOf(env);
-  const plan = await compileTestRunForOwner(stores, parts, {
+  const plan = compileTestRunPlan(parts, {
     workspaceId: routine.workspaceId,
     actorMembershipId: actor.membershipId,
     testRunId,

@@ -677,36 +677,6 @@ export function compileRuntimePlan(
   return parseRuntimePlanV2(plan, { legacyArtifactThread: 'none' });
 }
 
-/** Only a released peer needs this read. A frozen plan can omit a choice
- * for the other vendor, or predate a choice made since admission. */
-export async function implicitPlanForLegacyReader(
-  plan: RuntimePlanV2,
-  env: import('../config/state-backend.ts').PlatformEnv | undefined,
-  testRunOwner?: Pick<import('../config/store.ts').ConfigStore, 'getLegacyModelConnections'>,
-): Promise<RuntimePlanV2 | undefined> {
-  if (!plan.modelRoute || plan.runtimeModelRoute?.source === 'native_engine') return;
-  // A frozen denial must survive even if the choice has since been removed.
-  if (plan.toolSelections?.anthropic === null || plan.toolSelections?.openai === null ||
-      plan.codingWorkspace?.codingModel?.modelUnavailable) return;
-  try {
-    // A test run must establish the owner's capability before its sole start.
-    // Interactive callers already have a capability signal or a refusal.
-    const views = testRunOwner
-      ? await testRunOwner.getLegacyModelConnections?.()
-      : await (await import('../config/state-backend.ts')).getConfigStore(env).getModelConnections(env);
-    if (!views) return;
-    for (const vendor of ['anthropic', 'openai'] as const) {
-      const view = views[vendor];
-      if (view?.vendor !== vendor || view.method !== 'api_key' || view.revision !== null) return;
-    }
-  } catch { return; }
-
-  // Never re-sign an unvalidated plan. Preserve the admitted credential and
-  // every other input to the released policy hash.
-  const { modelRoute, toolSelections, ...previous } = parseRuntimePlanV2(plan, { legacyArtifactThread: 'none' });
-  return { ...previous, harnessRevision: computeHarnessRevision(previous) };
-}
-
 /** Whether a plan's run may use the requester's own connections; a plan from before V4 may. */
 export function runtimePlanUsesPersonalAccess(plan: Pick<RuntimePlanV2, 'usesPersonalAccess'>): boolean {
   return plan.usesPersonalAccess !== false;

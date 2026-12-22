@@ -114,6 +114,17 @@ export type AgentRunConversation =
     'frontDesk' | 'artifactThreadTs' | 'toolSelections'> & { request?: ConnectionRequestResolution };
 
 export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<AgentRunPlanParts> {
+  const { assignmentForPlan } = await import('../config/model-routing.ts');
+  const [parts, assignment] = await Promise.all([
+    resolveAgentRunPlanParts(input),
+    assignmentForPlan(input.assignment, input.roles, input.env, input.toolSelections),
+  ]);
+  return { ...parts, assignment };
+}
+
+/** Interactive turns finish the assignment after resolving the tool roles,
+ * so the same selection snapshot decides the route and both tools. */
+export async function resolveAgentRunPlanParts(input: AgentRunPlanRequest): Promise<AgentRunPlanParts> {
   const { assignment, env, settings } = input;
   const resolveModel = input.resolveModel ?? resolveRuntimeModel;
   const connections = input.connections;

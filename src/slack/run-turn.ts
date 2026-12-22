@@ -11,7 +11,7 @@ import {
   runtimePlanUsesPersonalAccess,
   type RuntimePlanV2,
 } from '../agents/runtime-plan.ts';
-import { compileAgentRunPlan, resolveAgentRunPlan } from '../agents/run-plan-resolution.ts';
+import { compileAgentRunPlan, resolveAgentRunPlanParts } from '../agents/run-plan-resolution.ts';
 import { agentTeammateHandles } from '../config/effective-config.ts';
 import { slackTenantInstructions } from '../agents/shared-prefix-layout.ts';
 import { CHICKPEA_AGENT_NAME } from '../config/agent-id.ts';
@@ -3412,7 +3412,7 @@ export async function freezeRuntimePlanForTurn(input: {
   memoryEpoch: Promise<number>;
   persist?: (candidate: RuntimePlanV2) => FrozenRuntimePlanDecision | Promise<FrozenRuntimePlanDecision>;
   getBoundRuntimePlan?: RunTurnOptions['getBoundRuntimePlan'];
-  resolveRunPlan?: typeof resolveAgentRunPlan;
+  resolveRunPlan?: typeof resolveAgentRunPlanParts;
 }): Promise<{
   decision: FrozenRuntimePlanDecision;
   unavailableFallback: boolean;
@@ -3433,7 +3433,7 @@ export async function freezeRuntimePlanForTurn(input: {
   if (!canonicalModel) {
     throw new Error('Runtime plan compilation requires a frozen model.');
   }
-  const { routeAssignment, freezeToolSelections } = await import('../config/model-routing.ts');
+  const { routeAssignment, freezeToolSelections, assignmentForPlan } = await import('../config/model-routing.ts');
   // Keep the OpenAI view already read for routing or tool selection. A null
   // frozen choice alone cannot distinguish a subscription from a missing key.
   let openai: import('../config/model-routing.ts').ModelConnection | undefined;
@@ -3456,7 +3456,7 @@ export async function freezeRuntimePlanForTurn(input: {
     ? await freezeToolSelections(choices, input.platformEnv) : undefined;
   const imageSelection = selections?.openai === null ? openai : undefined;
   const [parts, previous] = await Promise.all([
-    (input.resolveRunPlan ?? resolveAgentRunPlan)({
+    (input.resolveRunPlan ?? resolveAgentRunPlanParts)({
       assignment,
       model: canonicalModel,
       ...(selections ? { toolSelections: selections } : {}),
@@ -3495,8 +3495,9 @@ export async function freezeRuntimePlanForTurn(input: {
       parts.imageCapability = workspacePictureCapability();
     }
   }
-  const candidate = compileAgentRunPlan(parts, {
-    ...(toolSelections ? { toolSelections } : {}),
+  const admitted = await assignmentForPlan(assignment, configStore, input.platformEnv, selections ?? toolSelections);
+  const candidate = compileAgentRunPlan({ ...parts, assignment: admitted }, {
+    ...(admitted.modelRoute && toolSelections ? { toolSelections } : {}),
     ...(installation ? { installation } : {}),
     turn: input.turn,
     // The constant guidance opens the agent's system prompt in code
@@ -3521,6 +3522,9 @@ export async function freezeRuntimePlanForTurn(input: {
     candidate.conversation.continuityKey
   ) {
     throw new Error('Frozen RuntimePlanV2 belongs to another Slack conversation.');
+  }
+  if (!admitted.modelRoute && decision.runtimePlan.harnessRevision === candidate.harnessRevision) {
+    (await import('../agents/turn-selections.ts')).rememberImplicitKeys(decision.runtimePlan);
   }
   return { decision, unavailableFallback: parts.sandboxUnavailableFallback };
 }

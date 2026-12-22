@@ -722,7 +722,8 @@ test('a standard Slack handoff freezes in one owner round trip, with no extra fu
         const log: string[] = [];
         const turn = await prepareThroughProxies({ ...lane, assignment: async () => admitted }, fixture, env, true, log);
         assert.deepEqual(log, ['stateReadBatch'], provider + '/' + funding);
-        assert.equal(turn.plan?.modelRoute?.payer, funding === 'platform' ? 'platform-credit' : 'workspace-key', turn.failure ?? provider);
+        assert.ok(turn.plan, turn.failure ?? provider);
+        assert.equal(turn.plan.modelRoute, undefined);
         assert.deepEqual(calls, funding === 'standalone' ? [] : [HOSTED_INSTALLATION, HOSTED_INSTALLATION]);
       });
     }
