@@ -30,6 +30,7 @@ interface FakeResponse {
 type Listener = (event: { target: unknown; key?: string; preventDefault?(): void }) => void;
 
 interface ImageCatalogFixture {
+  keyModelNames?: Record<string, string>;
   models: Array<{
     id: string;
     name: string;
@@ -209,6 +210,7 @@ function runHarness(options: HarnessOptions = {}) {
     },
     set innerHTML(html: string) {
       appHtml = html;
+      imageModelInput.value = html.match(/id="p-image-model"[^>]* value="([^"]*)"/)?.[1] ?? '';
       modelInput.value = html.match(/id="p-model"[^>]* value="([^"]*)"/)?.[1] ?? '';
     },
   };
@@ -340,11 +342,13 @@ function runHarness(options: HarnessOptions = {}) {
                 live: true,
               };
         }
-        agent.imageModel = (body.imageModel as string | null) ?? null;
-        agent.imageModelPolicy = {
-          source: body.imageModel ? 'pinned' : 'workspace_default',
-          effectiveModel: (body.imageModel as string | null) ?? imageRole?.modelId ?? null,
-        };
+        if ('imageModel' in body) {
+          agent.imageModel = (body.imageModel as string | null) ?? null;
+          agent.imageModelPolicy = {
+            source: body.imageModel ? 'pinned' : 'workspace_default',
+            effectiveModel: (body.imageModel as string | null) ?? imageRole?.modelId ?? null,
+          };
+        }
       }
       return Promise.resolve(jsonResponse({ agent }));
     }
@@ -1429,4 +1433,90 @@ test('the subscription picture picker describes edits and a single output', asyn
   const picker = page.app.innerHTML.slice(page.app.innerHTML.indexOf('id="p-image-model"'));
   assert.match(picker, /GPT Image 2.*ChatGPT subscription · generation and edits · one per call/);
   assert.doesNotMatch(picker, /generation only|Flare|Sunburst/);
+});
+
+const pictureNote = 'On the ChatGPT subscription, pictures use GPT Image 2.';
+
+function subscriptionImages(): ImageCatalogFixture {
+  const catalog = imageCatalog(true);
+  const keys = catalog.models.filter(m => m.authMethod === 'api_key');
+  return { ...catalog, models: catalog.models.filter(m => m.authMethod === 'subscription'),
+    keyModelNames: Object.fromEntries(keys.map(m => [m.id, m.name])) };
+}
+
+for (const choice of imageCatalog(true).models.filter(m => m.authMethod === 'api_key')) {
+  test('subscription, key, subscription preserves the saved picture choice ' + choice.name, async () => {
+    const key = imageCatalog(true);
+    key.models = key.models.filter(m => m.authMethod === 'api_key');
+    const imageRole = { workspaceId: 'T_DESIGN', role: 'image', modelId: choice.id, revision: 3 };
+    for (const imageModels of [subscriptionImages(), key, subscriptionImages()]) {
+      const subscription = !!imageModels.keyModelNames;
+      const page = runHarness({ initialPath: '/admin/settings/providers', imageRole, imageModels });
+      await flushAsync();
+      const section = page.app.innerHTML.split('id="workspace-image-model-heading"')[1]!.split('</section>')[0]!;
+      assert.match(section, />Ready</);
+      assert.doesNotMatch(section, /Repair required|no longer available/);
+      assert.ok(section.includes('value="' + choice.id + '" selected>' + choice.name));
+      assert.equal(section.includes(pictureNote), subscription);
+      assert.match(section, /workspace-image-model-save" disabled/);
+      assert.deepEqual(page.imageRolePuts, []);
+      for (const pinned of [false, true]) {
+        const agent = { ...releaseAgent, imageModel: pinned ? choice.id : null,
+          imageModelPolicy: { source: pinned ? 'pinned' : 'workspace_default', effectiveModel: choice.id } };
+        const f = runHarness({ initialPath: '/admin/agents/agent_release?tab=model', agents: [agent], imageRole, imageModels });
+        await flushAsync();
+        const field = f.app.innerHTML.split('for="p-image-model"')[1]!.split('</label>')[1]!.split('Manage image models')[0]!;
+        assert.ok(field.includes(choice.name));
+        assert.equal(field.includes(pictureNote), subscription);
+        if (subscription) {
+          assert.match(field, />Ready</);
+          assert.ok(!field.includes(choice.id));
+          f.listeners.click?.({ target: comboTarget({ 'data-action': 'profile-image-model' }) });
+          await flushAsync();
+          assert.doesNotMatch(f.app.innerHTML, /data-action="pick-image-model" data-model="[^"]*-(flare|sunburst)"/);
+          if (pinned) {
+            f.listeners.click?.({ target: actionTarget({ 'data-action': 'save-profile' }) });
+            await flushAsync();
+            assert.equal(f.agentPatchBodies.length, 1);
+            assert.equal('imageModel' in f.agentPatchBodies[0]!.body, false);
+          }
+        }
+      }
+    }
+  });
+}
+
+test('subscription picture compatibility excludes retired and unknown ids and labels read-only pins', async () => {
+  for (const modelId of ['openai/chatgpt-image', 'openai/unknown', SUNBURST]) {
+    const agent = { ...releaseAgent, canEdit: false, imageModel: modelId, imageModelPolicy: { source: 'pinned', effectiveModel: modelId } };
+    const page = runHarness({ initialPath: '/admin/agents/agent_release?tab=model', agents: [agent], imageModels: subscriptionImages() });
+    await flushAsync();
+    assert.equal(page.app.innerHTML.includes(pictureNote), modelId === SUNBURST);
+    if (modelId === SUNBURST) assert.match(page.app.innerHTML, /GPT Image 2.5 Sunburst.*>Ready</);
+    const settings = runHarness({ initialPath: '/admin/settings/providers', imageModels: subscriptionImages(),
+      imageRole: { workspaceId: 'T_DESIGN', role: 'image', modelId, revision: 2 } });
+    await flushAsync();
+    const section = settings.app.innerHTML.split('id="workspace-image-model-heading"')[1]!.split('</section>')[0]!;
+    assert.equal(section.includes('Repair required'), modelId !== SUNBURST);
+    assert.equal(section.includes(pictureNote), modelId === SUNBURST);
+  }
+});
+
+test('changing or clearing a saved key pin still sends the explicit image edit on a subscription', async () => {
+  for (const model of [CHATGPT_IMAGE, null]) {
+    const f = runHarness({
+      initialPath: '/admin/agents/agent_release?tab=model',
+      agents: [{ ...releaseAgent, imageModel: FLARE, imageModelPolicy: { source: 'pinned', effectiveModel: FLARE } }],
+      imageModels: subscriptionImages(),
+    });
+    await flushAsync();
+    const click = f.listeners.click!;
+    if (model) {
+      click({ target: comboTarget({ 'data-action': 'profile-image-model' }) });
+      click({ target: comboTarget({ 'data-action': 'pick-image-model', 'data-model': model }) });
+    } else click({ target: actionTarget({ 'data-action': 'profile-image-model-reset' }) });
+    click({ target: actionTarget({ 'data-action': 'save-profile' }) });
+    await flushAsync();
+    assert.equal(f.agentPatchBodies[0]?.body.imageModel, model);
+  }
 });

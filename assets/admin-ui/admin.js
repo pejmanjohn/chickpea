@@ -8175,18 +8175,22 @@
       (projected.source === "workspace_default" ? projected.effectiveModel : "") || "";
     var source = model ? "Pinned" : "Workspace default";
     var effectiveId = model || workspaceModel;
+    var savedKeyModel = !model || model === draft.savedImageModel ? subscriptionPictureName(effectiveId) : "";
+    var inputValue = model && savedKeyModel ? savedKeyModel : model;
     var effectiveName = imageModelName(effectiveId);
     var effective = effectiveName || effectiveId || "Not selected";
     var retired = effectiveId === "openai/chatgpt-image";
     var unavailable = retired ? '<p class="field-error">This image model is no longer available. Choose another image model.</p>' : "";
-    var sourceSummary = '<div class="workspace-default-meta"><span class="badge-src">' + source + '</span><span class="' + (effectiveName ? "hint" : "mono hint") + '">' + esc(effective) + '</span></div>';
+    var sourceSummary = '<div class="workspace-default-meta"><span class="badge-src">' + source + '</span><span class="' + (effectiveName ? "hint" : "mono hint") + '">' + esc(effective) + '</span>' +
+      (savedKeyModel ? '<span class="badge badge-on"><span class="dot"></span>Ready</span>' : '') + '</div>';
+    if (savedKeyModel) sourceSummary += subscriptionPictureNote();
     if (draft.canEdit === false) {
       return '<div class="field"><span class="field-label">Image model</span>' + sourceSummary + unavailable + '<div class="input mono" aria-label="Agent image model">' + esc(effectiveId ? modelOptionLabel(effectiveId, effectiveName) : "Not selected") + '</div></div>';
     }
     var open = state.imageModelPickerOpen;
     return '<div class="field"><label class="field-label" for="p-image-model">Image model</label>' + sourceSummary + unavailable +
       '<div class="model-combo">' +
-      '<input class="input mono model-combo-input" id="p-image-model" name="imageModel" type="text" value="' + esc(model) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (imageModelName(workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-image-model">' +
+      '<input class="input mono model-combo-input" id="p-image-model" name="imageModel" type="text" value="' + esc(inputValue) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (imageModelName(workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-image-model">' +
       icon("chevron-down", "model-combo-caret") +
       (open ? imageModelPickerHtml(model) : "") +
       '</div>' +
@@ -15425,9 +15429,18 @@
     return imageModelCatalog().filter(function (model) { return model.id === modelId; })[0] || null;
   }
 
+  function subscriptionPictureName(modelId) {
+    var names = state.imageModels && state.imageModels.keyModelNames;
+    return names && Object.prototype.hasOwnProperty.call(names, modelId) ? names[modelId] : "";
+  }
+
+  function subscriptionPictureNote() {
+    return '<p class="hint">On the ChatGPT subscription, pictures use GPT Image 2.</p>';
+  }
+
   function imageModelName(modelId) {
     var known = imageModelById(modelId);
-    return known ? known.name : "";
+    return known ? known.name : subscriptionPictureName(modelId);
   }
 
   function imageModelProviderId(modelId) {
@@ -15472,7 +15485,8 @@
     }
     var models = imageModelCatalog();
     var chosen = String(role.modelId || "");
-    var known = !chosen || models.some(function (model) { return model.id === chosen; });
+    var savedKeyModel = subscriptionPictureName(chosen);
+    var known = !chosen || !!savedKeyModel || !!imageModelById(chosen);
     if (!models.length && !chosen) {
       var connectionHint = !state.providerConnections.openai || !state.providerConnections.openai.offered
         ? "Add an OpenAI API key in Model providers below to enable this choice."
@@ -15492,6 +15506,7 @@
       : '<a class="link-btn" href="/admin/settings/providers">Review ' + esc(imageModelProviderId(chosen)) + ' provider settings</a>';
     var summary = '<div class="workspace-default-title-row">' + title + healthBadge + '</div>' +
       '<div class="workspace-default-copy"><p class="hint">The image model for Chickpea and every Agent that is not pinned to its own.</p>' +
+      (savedKeyModel ? subscriptionPictureNote() : "") +
       (known ? "" : '<p class="hint">' + esc(retired ? "This image model is no longer available. Choose another image model." : chosen + " is no longer available. Reconnect its provider to keep using it.") + '</p>') +
       '</div>' + repair;
     if (!models.length) return shelf(summary, "");
@@ -15501,7 +15516,7 @@
     var optionHtml = '<option value=""' + (draft ? "" : " selected") + '>Not set</option>' +
       values.map(function (modelId) {
         var model = imageModelById(modelId);
-        var label = modelOptionLabel(modelId, model ? model.name : "") +
+        var label = modelOptionLabel(modelId, imageModelName(modelId)) +
           (model && model.authMethod === "subscription" ? " · ChatGPT subscription · generation and edits" + (model.maxOutputs === 1 ? " · one per call" : "") : "");
         return '<option value="' + esc(modelId) + '"' + (modelId === draft ? ' selected' : '') + '>' + esc(label) + '</option>';
       }).join("");
@@ -16875,6 +16890,7 @@
     state.imageModels = {
       loaded: true,
       error: !body,
+      keyModelNames: body && body.keyModelNames,
       models: (body && body.models) || [],
       providers: (body && body.providers) || []
     };
@@ -17825,6 +17841,7 @@
       // a pin the editor never showed.
       kind: agent.kind || "user",
       imageModel: agent.imageModel || "",
+      savedImageModel: agent.imageModel || "",
       imageModelPolicy: agent.imageModelPolicy ? JSON.parse(JSON.stringify(agent.imageModelPolicy)) : null,
       // Deep-copy each skill so the inline editor never mutates the shared
       // state.agents entry — a discard/reopen must show the persisted values.
@@ -18140,7 +18157,10 @@
     if (handleInput) draft.handle = handleInput.value.trim();
     if (descriptionInput) draft.description = descriptionInput.value.trim();
     if (modelInput) draft.model = modelInput.value.trim();
-    if (imageModelInput) draft.imageModel = imageModelInput.value.trim();
+    if (imageModelInput) {
+      var savedName = subscriptionPictureName(draft.savedImageModel);
+      if (!savedName || imageModelInput.value !== savedName) draft.imageModel = imageModelInput.value.trim();
+    }
     if (instructionsInput) draft.instructions = instructionsInput.value.trim();
     state.profileDraft = draft;
     return draft;
@@ -22923,7 +22943,9 @@
       body.credentialConfigurationBinding = draft.credentialConfigurationBinding;
       body.model = draft.model || null;
       body.modelEffort = (draft.model && draft.modelEffort) || null;
-      if (draft.kind !== "system") body.imageModel = draft.imageModel || null;
+      // An unchanged pin is not a new choice. In particular a saved key
+      // model can be used, but not newly picked, on a subscription.
+      if (draft.kind !== "system" && draft.imageModel !== draft.savedImageModel) body.imageModel = draft.imageModel || null;
       body.expectedRevision = Number.isInteger(draft.revision) ? draft.revision : 1;
       if (draft.canChangeUnplacedDmAccess && draft.unplacedDmAccess !== draft.savedUnplacedDmAccess) body.unplacedDmAccess = draft.unplacedDmAccess;
       var resetMcp = (draft.removedConnections || []).map(function (entry) { return entry.id; });
