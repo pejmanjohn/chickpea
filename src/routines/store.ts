@@ -36,7 +36,8 @@ import type {
   ReleaseRecipeRoutinesInput,
   SaveRecipeRoutineInactiveInput,
 } from './recipe-types.ts';
-import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent } from './event-types.ts';
+import { connectionSecretCredentialKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent, RoutineEventSource } from './event-types.ts';
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
@@ -3120,7 +3121,13 @@ export class RoutineStoreLogic {
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS routine_run_admissions_attempt_id_unique ON routine_run_admissions (attempt_id)',
     );
-    // The event inbox (event-store.ts). `body` goes long before its row, which keeps a repeated delivery out.
+    // Where a trigger's events come from, and the inbox they wait in (event-store.ts).
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS routine_event_sources (
+        routine_id TEXT PRIMARY KEY, scheme TEXT NOT NULL, filter_json TEXT NOT NULL, correlation_path TEXT
+      )`,
+    );
+    // `body` goes long before its row, which keeps a repeated delivery out.
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS routine_events (
         id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, dedupe_key TEXT NOT NULL,
@@ -3508,7 +3515,15 @@ export class RoutineStoreLogic {
     return (await import('./recipe-store.ts')).activateRecipeRoutine(this, input);
   }
 
-  // The event inbox, loaded on first use as the recipe methods are.
+  // Event sources and the inbox, loaded on first use as the recipe methods are.
+  async putEventSource(source: RoutineEventSource): Promise<void> {
+    (await import('./event-store.ts')).putEventSource(this, source);
+  }
+
+  async getEventSource(routineId: string): Promise<RoutineEventSource | undefined> {
+    return (await import('./event-store.ts')).getEventSource(this, routineId);
+  }
+
   async enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome> {
     return (await import('./event-store.ts')).enqueueEvent(this, input);
   }
@@ -3538,6 +3553,14 @@ export class RoutineStoreLogic {
   ): RoutineDefinition {
     const nextVersion = current.version + 1;
     const beforeHash = definitionHash(current);
+    if (current.triggerKind === 'event') {
+      // Opening the settings store makes its tables where this database has none yet.
+      new SettingsStoreLogic(this.db);
+      this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?',
+        connectionSecretCredentialKey(eventSourceSecretKey(current.id)));
+      this.db.run('DELETE FROM routine_event_sources WHERE routine_id = ?', current.id);
+      dropWaitingEvents(this.db, current.id);
+    }
     this.db.run(
       `UPDATE routines SET name = '', description = '', task_text = '', schedule_input = '',
          schedule_json = '{}', timezone = '', reservation_windows_json = '[]',

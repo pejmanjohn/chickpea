@@ -1,0 +1,168 @@
+/**
+ * The public address of an event trigger, from a signed request to a waiting
+ * event, over the real store and encrypted secrets.
+ */
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { test, type TestContext } from 'node:test';
+
+import { eventSourceSecretKey } from '../src/config/connection-secret-keys.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { SettingsStoreLogic, type SettingsStore } from '../src/config/settings-store.ts';
+import { connectionSecretCustody, withConnectionSecretCustody, type CustodySettingsStore } from '../src/config/connection-secret-store.ts';
+import { createEventIngressRoutes, MAX_EVENT_REQUEST_BYTES } from '../src/events/ingress-routes.ts';
+import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
+import { EVENT_TRIGGER_SCHEDULE } from '../src/routines/schedule-signal.ts';
+import { agentRoutineDeletion, RoutineStoreLogic } from '../src/routines/store.ts';
+import type { RoutineEventSource } from '../src/routines/event-types.ts';
+import type { RoutineStore } from '../src/routines/types.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
+import { TEST_CONNECTION_KEYRING } from './helpers/connection-secrets.ts';
+
+const NOW = Date.UTC(2026, 10, 30, 8, 0);
+const TRIGGER = 'routine_triage';
+const SECRET = 'whsec_a-very-secret-signing-key';
+const OPENED = JSON.stringify({ action: 'opened', issue: { number: 7, title: 'It broke', body: 'details' } });
+const signed = (body: string, secret = SECRET, event = 'issues') => ({
+  'x-github-event': event, 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+});
+
+async function address(t: TestContext, source: Partial<RoutineEventSource> = {}) {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const logic = new RoutineStoreLogic(db, () => NOW);
+  logic.config.createAgent({ id: 'agent_triage', name: 'Triage', instructions: 'Triage.', enabled: true, lifecycle: 'active',
+    model: 'local-stub/triage', skills: [], mcpServers: [], apiConnections: [], repositories: [] } as never);
+  logic.save({ actorId: 'user_owner', actorClass: 'member', workspaceId: 'T_TEST', channelId: 'C_TEST', idempotencyKey: 'save',
+    draft: { action: 'create', routineId: TRIGGER, nextRunAt: null, projectedDailyStarts: 0, reservations: [], definition: {
+      name: 'Triage', description: '', taskText: 'Say what it is about.', triggerKind: 'event', ...EVENT_TRIGGER_SCHEDULE,
+      timezone: 'UTC', outputPolicy: 'post', authorityMode: 'live_channel_v1' } } });
+  logic.config.putAgentScheduleReference({ scheduleId: TRIGGER, agentId: 'agent_triage', workspaceId: 'T_TEST', channelId: 'C_TEST',
+    createdByMembershipId: 'membership_owner', runsAsMembershipId: 'membership_owner', authorityReceiptId: 'receipt',
+    requiredConnectionAccountIds: [], state: 'active', boundRoutineVersion: 1 }, 0);
+  const store = promisify(logic, { close() {} }) as unknown as RoutineStore;
+  const settings = withConnectionSecretCustody(promisify(new SettingsStoreLogic(db), { close() {} }) as unknown as CustodySettingsStore,
+    connectionSecretCustody(undefined, TEST_CONNECTION_KEYRING)) as SettingsStore;
+  await store.putEventSource({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] }, ...source });
+  await settings.setSetting(eventSourceSecretKey(TRIGGER), SECRET);
+  const app = createEventIngressRoutes({ routines: () => store, settings: () => settings, now: () => NOW });
+  const post = async (body: string, headers: Record<string, string> = signed(body), path = `/webhooks/${TRIGGER}`, env?: object) => {
+    const response = await app.request(path, { method: 'POST', headers, body }, env);
+    return [response.status, response.headers.get('content-type')?.includes('json') ? await response.json() as unknown : undefined] as const;
+  };
+  const kept = () => db.all('SELECT * FROM routine_events');
+  /** Every value in every table, as someone reading the disk would find it. */
+  const disk = () => JSON.stringify(db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map(({ name }) => db.all(`SELECT * FROM "${String(name)}"`)));
+  return { db, logic, store, settings, app, post, kept, disk };
+}
+
+test('a signed event is answered 200 and starts a run that reads it', async (t) => {
+  const { logic, store, post } = await address(t, { correlationPath: 'issue.number' });
+  assert.deepEqual(await post(OPENED), [200, { status: 'queued' }]);
+  const edited = OPENED.replace('opened', 'edited');
+  assert.deepEqual(await post(edited), [200, { status: 'queued' }]);
+  const { started: [run] } = await store.claimDueEvents(NOW);
+  const events = await logic.occurrenceEvents(run!.id);
+  assert.deepEqual(events.map(({ eventType }) => eventType).sort(), ['issues.edited', 'issues.opened'], 'two events about one issue share a run');
+  assert.ok(events.every(({ body }) => (JSON.parse(body) as { issue: { title: string } }).issue.title === 'It broke'));
+});
+
+test('an address that does not exist, a wrong signature and a missing secret get one answer, and leave nothing', async (t) => {
+  const { settings, post, kept, disk } = await address(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  const answers = [
+    await post(OPENED, signed(OPENED, 'another')), await post(OPENED, {}), await post(`${OPENED} `, signed(OPENED)),
+    await post(OPENED, signed(OPENED), '/webhooks/routine_unknown'), await post(OPENED, signed(OPENED), '/webhooks/not%20an%20id'),
+  ];
+  await settings.deleteSetting(eventSourceSecretKey(TRIGGER));
+  answers.push(await post(OPENED), await post(OPENED, signed(OPENED, '')));
+  for (const answer of answers) assert.deepEqual(answer, [401, { error: 'signature_refused' }]);
+  assert.deepEqual(kept(), []);
+  assert.ok(!disk().includes('It broke'));
+  assert.equal(errors.mock.callCount(), 0);
+});
+
+test('a signed event the trigger does not want is answered 200 and not kept', async (t) => {
+  const { store, logic, post, kept } = await address(t, { filter: { types: ['issues.opened'], conditions: [{ path: 'issue.number', op: 'is', value: 7 }] } });
+  const closed = OPENED.replace('opened', 'closed');
+  assert.deepEqual(await post(closed), [200, { status: 'filtered' }]);
+  const other = OPENED.replace('7', '8');
+  assert.deepEqual(await post(other), [200, { status: 'filtered' }]);
+  const zen = '{"zen":"Design for failure."}';
+  assert.deepEqual(await post(zen, signed(zen, SECRET, 'ping')), [200, { status: 'ready' }]);
+  assert.deepEqual(await post('not json'), [400, { error: 'not_json' }]);
+  assert.deepEqual(kept(), []);
+  assert.deepEqual([await post(OPENED), await post(OPENED)], [[200, { status: 'queued' }], [200, { status: 'duplicate' }]]);
+  await store.control({ routineId: TRIGGER, expectedVersion: logic.getRoutineOrTrigger(TRIGGER)!.version, action: 'pause',
+    actorId: 'user_owner', actorClass: 'member', idempotencyKey: 'pause' });
+  const again = OPENED.replace('details', 'more');
+  assert.deepEqual(await post(again), [200, { status: 'paused' }], 'so the sender does not switch the webhook off');
+  assert.equal(kept().length, 1);
+});
+
+test('a full inbox asks the sender to come back, and a body too large is never read to its end', async (t) => {
+  const { app, post } = await address(t);
+  for (let n = 0; n < ROUTINE_LIMITS.waitingEventsPerTrigger; n += 1) await post(JSON.stringify({ n }));
+  const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });
+  assert.deepEqual([response.status, response.headers.get('retry-after')], [429, '300']);
+
+  let sent = 0;
+  const endless = new ReadableStream<Uint8Array>({ pull(controller) { sent += 65_536; controller.enqueue(new Uint8Array(65_536)); } });
+  const large = await app.request(new Request(`http://x/webhooks/${TRIGGER}`, { method: 'POST', body: endless, duplex: 'half' } as RequestInit));
+  assert.equal(large.status, 413);
+  assert.ok(sent <= MAX_EVENT_REQUEST_BYTES + 3 * 65_536, String(sent));
+});
+
+test('an address answers only for the installation its host scoped, and each kind of deployment has one form', async (t) => {
+  const { app, post, kept } = await address(t);
+  const hosted = { CHICKPEA_TENANCY: 'installation' };
+  const mine = scopeInstallationEnv(hosted, { installationId: 'inst_mine' });
+  const path = `/webhooks/i/inst_mine/${TRIGGER}`;
+  for (const [name, answer] of Object.entries({
+    'not scoped': await post(OPENED, signed(OPENED), path, hosted),
+    'another installation': await post(OPENED, signed(OPENED), path, scopeInstallationEnv(hosted, { installationId: 'inst_other' })),
+    'the standalone form on a host': await post(OPENED, signed(OPENED), `/webhooks/${TRIGGER}`, mine),
+    'the hosted form on a standalone': await post(OPENED, signed(OPENED), path),
+  })) assert.equal(answer[0], 404, name);
+  assert.equal((await app.request(`/webhooks/${TRIGGER}`)).status, 404, 'and only to a POST');
+  assert.deepEqual(kept(), []);
+  assert.deepEqual(await post(OPENED, signed(OPENED), path, mine), [200, { status: 'queued' }]);
+});
+
+test('when the store does not answer, the sender may try again and nothing of the event is logged', async (t) => {
+  const logged: unknown[] = [];
+  t.mock.method(console, 'error', (...line: unknown[]) => { logged.push(line); });
+  const app = createEventIngressRoutes({ now: () => NOW, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
+    getEventSource: async () => ({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] } }),
+    enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
+  }) });
+  const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });
+  assert.deepEqual([response.status, await response.json()], [503, { error: 'unavailable' }]);
+  assert.doesNotMatch(JSON.stringify(logged), /It broke|whsec/);
+  assert.equal(logged.length, 1);
+});
+
+test('a signing secret is never on disk as itself, and goes with its trigger however that goes', async (t) => {
+  for (const [how, remove] of Object.entries({
+    'the trigger is deleted': async ({ store }: Awaited<ReturnType<typeof address>>) => {
+      const draft = { action: 'delete' as const, routineId: TRIGGER, expectedVersion: 1 };
+      const by = { actorId: 'user_owner', workspaceId: 'T_TEST', channelId: 'C_TEST', tokenHash: 'a'.repeat(64), previewHash: 'b'.repeat(64) };
+      await store.putConfirmation({ ...by, confirmationId: 'rconfirm_1', actorClass: 'member', draft });
+      await store.confirm({ ...by, idempotencyKey: 'delete' });
+    },
+    'its Agent is deleted': async ({ db }: Awaited<ReturnType<typeof address>>) => { agentRoutineDeletion(db).deleteAgentRoutines('agent_triage'); },
+  })) {
+    const kit = await address(t);
+    assert.equal(await kit.settings.getSetting(eventSourceSecretKey(TRIGGER)), SECRET);
+    assert.ok(!kit.disk().includes(SECRET), `${how}: encrypted`);
+    const sealed = () => kit.db.get('SELECT COUNT(*) AS n FROM app_encrypted_credential_revisions')?.n;
+    assert.equal(sealed(), 1);
+    await kit.post(OPENED);
+    await remove(kit);
+    assert.deepEqual([sealed(), await kit.store.getEventSource(TRIGGER)], [0, undefined], how);
+    assert.ok(!kit.disk().includes('It broke'), `${how}: with what was waiting`);
+    assert.equal((await kit.post(OPENED))[0], 401, how);
+    await assert.rejects(kit.store.putEventSource({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] } }), how);
+  }
+});

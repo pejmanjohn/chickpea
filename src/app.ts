@@ -22,6 +22,7 @@ import {
 import type { OAuthContinuation, OAuthResumeOutcome } from './connections/types.ts';
 import { isWebConversationId } from './slack/web-conversation-id.ts';
 import { BETTER_AUTH_PUBLIC_PATHS, MCP_OAUTH_PATHS } from './auth/public-auth-paths.ts';
+import { EVENT_INGRESS_PATHS } from './events/route-paths.ts';
 import { lazyRoutes } from './http/lazy-routes.ts';
 import { AGENT_RECIPE_PATHS, agentRecipeHandoffOf } from './management/agent-recipe-handoff.ts';
 import { recoveryOnlyGate } from './auth/request-auth-control.ts';
@@ -357,6 +358,8 @@ app.route('/', lazyRoutes('Admin routes', ADMIN_ROUTE_PATHS, async () => {
     .route('/', createConnectRoutes())
     .route('/', admin);
 }));
+app.route('/', lazyRoutes('Event ingress routes', EVENT_INGRESS_PATHS, async () =>
+  (await import('./events/ingress-routes.ts')).createEventIngressRoutes()));
 app.route('/', createAgentSlackAppRoutes({ serveDelivery: serveAgentAppSlackDelivery }));
 // A host's calls for a recipe's member. Without the host's handoff these paths
 // do not exist, and their module is never loaded.

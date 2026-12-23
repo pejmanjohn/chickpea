@@ -69,6 +69,27 @@ for (const [scheme, { type, body, sign }] of Object.entries(SENT) as Array<[keyo
   });
 }
 
+test('a signature that is nearly right is refused, whether cut, extended or one bit off', () => {
+  const { body, sign } = SENT.github;
+  const right = sign(body)['x-hub-signature-256']!.slice(7);
+  const bytesOf = Buffer.from(right, 'hex');
+  const off = (index: number) => { const copy = Buffer.from(bytesOf); copy[index]! ^= 1; return copy.toString('hex'); };
+  const check = (signature: string) => read('github', SECRET, { ...sign(body), 'x-hub-signature-256': `sha256=${signature}` }, body).kind;
+  assert.equal(check(right), 'event');
+  for (const wrong of [off(0), off(15), off(31), right.slice(0, 62), right.slice(0, 2), `${right}00`, '']) assert.equal(check(wrong), 'refused', wrong);
+});
+
+test('no sender can sign with a secret that is empty', () => {
+  const blank = (message: string, encoding: 'hex' | 'base64') => createHmac('sha256', '').update(message).digest(encoding);
+  const { body } = SENT.github;
+  assert.equal(read('github', '', { 'x-github-event': 'issues', 'x-hub-signature-256': `sha256=${blank(body, 'hex')}` }, body).kind, 'refused');
+  const time = String(NOW / 1_000);
+  for (const secret of ['', 'whsec_', 'whsec_!!']) {
+    assert.equal(read('standard_webhooks', secret, { 'webhook-id': 'msg_1', 'webhook-timestamp': time,
+      'webhook-signature': `v1,${blank(`msg_1.${time}.${body}`, 'base64')}` }, body).kind, 'refused', secret);
+  }
+});
+
 test('a signed time outside five minutes is refused wherever the sender signs one', () => {
   const late = NOW + SIGNED_TIME_TOLERANCE_MS + 1_000;
   for (const scheme of ['stripe', 'zendesk', 'linear'] as const) {

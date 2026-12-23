@@ -88,9 +88,8 @@ waiting rows into runs after it has claimed the due schedules.
 
 ```sql
 CREATE TABLE IF NOT EXISTS routine_event_sources (
-  routine_id TEXT PRIMARY KEY, source_id TEXT NOT NULL UNIQUE,
-  scheme TEXT NOT NULL, filter_json TEXT, correlation_path TEXT,
-  created_at INTEGER NOT NULL);
+  routine_id TEXT PRIMARY KEY, scheme TEXT NOT NULL,
+  filter_json TEXT NOT NULL, correlation_path TEXT);
 
 CREATE TABLE IF NOT EXISTS routine_events (
   id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, dedupe_key TEXT NOT NULL,
@@ -167,9 +166,10 @@ person and refuses its words in a URL the model writes.
 
 ## The endpoint
 
-`POST /webhooks/:sourceId` on a standalone deployment. On one serving many
-installations, `POST /webhooks/i/:installationId/:sourceId`, with the
-environment scoped by the host. A source ID is 128 random bits.
+`POST /webhooks/:triggerId` on a standalone deployment. On one serving many
+installations, `POST /webhooks/i/:installationId/:triggerId`, with the
+environment scoped by the host. The address is the trigger's own ID, which
+holds 122 random bits. The signature is what grants access.
 
 1. Check the method and the ID's shape.
 2. Read at most 256 KiB, else `413`.
@@ -207,8 +207,9 @@ HubSpot signs the full URL and sends events in batches, so it comes later.
 
 Secrets are kept by `ConnectionSecretSettingsStore`. It encrypts only the keys
 that `src/config/connection-secret-keys.ts` names and stores any other key as
-plain text, so `event_source.<id>.secret` must be named there, in the storage
-contract, and in deletion. A test reads the stored row and finds no secret.
+plain text, so `event_source.<id>.secret` is named there. A test reads every
+table and finds no secret. The state store deletes it in the transaction that
+deletes the trigger, or the Agent that owns it.
 
 A filter has event types, exact or ending in `.*`, and at most five field
 conditions that must all hold: `is`, `is_not`, `contains` or `exists` on a
@@ -220,7 +221,7 @@ dotted path. There are no expressions to evaluate.
 | --- | --- | --- |
 | E1 | A routine can have an event trigger: definition, pause and resume, separate budgets, and the narrowed run. Nothing outside the store creates one. | T3 |
 | E2 | Inbox, promotion, the prompt block, the events' admission loop, deletion. | T3 |
-| E3 | Endpoint, schemes, filter, secrets, Admin API. | T3 |
+| E3 | Endpoint, schemes, filter and secrets, then the Admin API that creates a trigger. | T3 |
 | E4 | The Agent's **Triggers** tab. | T2 |
 | E5 | Events with one correlation key post in one Slack thread. | T2 |
 | E6 | Try a trigger with a sample, and set one up by asking in Slack. | T2 |
@@ -236,4 +237,4 @@ anyone sees. The strict creation data covers a deployment that skips a release.
 | --- | --- |
 | Signed text that a stranger wrote, such as an issue title, instructs the Agent | The payload is never the task. Rule 2 keeps the owner's Slack, memory, code and logins out of the run, so there is little to leak. Delivery goes to the saved channel only. What remains is what the trigger's own connections can read and write, and the owner picks them. |
 | A burst starves schedules, drains a shared subscription or floods a channel | Separate budgets, schedules first, one run per correlation key, and a daily limit after which events wait. |
-| The public endpoint is used to probe, replay or load a tenant's store | Size and shape are checked before any read, both failures look the same, IDs are 128 random bits, and a replay meets the unique index. |
+| The public endpoint is used to probe, replay or load a tenant's store | Size and shape are checked before any read, both failures look the same, IDs are random, and a replay meets the unique index. |
