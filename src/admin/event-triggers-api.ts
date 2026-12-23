@@ -17,7 +17,7 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
 import { ConnectionSecretSettingsStore } from '../config/connection-secret-store.ts';
 import { UnknownAgentError } from '../config/errors.ts';
-import { hostedEventIngressConfigured } from '../config/hosted-event-ingress.ts';
+import { hostedEventAddress, hostedEventIngressConfigured } from '../config/hosted-event-ingress.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -436,10 +436,10 @@ async function view(request: Request, { routine, reference }: Trigger, channel: 
   };
 }
 
-/** What names the installation in an address, where one host serves many. */
-function addressScope(env: PlatformEnv | undefined): string {
+/** Where one host serves many installations, it writes their addresses. */
+function addressPath(env: PlatformEnv | undefined, triggerId: string): string {
   const scope = requireInstallationScope(env);
-  return scope ? `i/${encodeURIComponent(scope.installationId)}/` : '';
+  return scope ? hostedEventAddress(env, { installationId: scope.installationId, triggerId }) : `/webhooks/${triggerId}`;
 }
 
 async function contents(request: Request, routine: RoutineDefinition, reference: AgentScheduleReference, source: KeptEventSource): Promise<object> {
@@ -452,6 +452,6 @@ async function contents(request: Request, routine: RoutineDefinition, reference:
     connectionAccountIds: reference.requiredConnectionAccountIds,
     secretVersion: source.secretRevision,
     // One that nothing serves is not given out, even for a trigger made while a host served it.
-    address: request.available ? `${await request.origin()}/webhooks/${addressScope(request.env)}${routine.id}` : null,
+    address: request.available ? `${await request.origin()}${addressPath(request.env, routine.id)}` : null,
   };
 }
