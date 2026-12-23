@@ -16,6 +16,7 @@ import { EVENT_TRIGGER_SCHEDULE } from '../src/routines/schedule-signal.ts';
 import { agentRoutineDeletion, RoutineStoreLogic } from '../src/routines/store.ts';
 import type { RoutineEventSource } from '../src/routines/event-types.ts';
 import type { RoutineStore } from '../src/routines/types.ts';
+import type { AuthControl } from '../src/identity/types.ts';
 import { promisify } from '../src/state/async-facade.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { TEST_CONNECTION_KEYRING } from './helpers/connection-secrets.ts';
@@ -24,6 +25,8 @@ const NOW = Date.UTC(2026, 10, 30, 8, 0);
 const TRIGGER = 'trigger_triage';
 const SECRET = 'whsec_a-very-secret-signing-key';
 const OPENED = JSON.stringify({ action: 'opened', issue: { number: 7, title: 'It broke', body: 'details' } });
+/** An installation that is not closed for the repair of its Slack app. */
+const open = () => ({ getAuthControl: async () => undefined });
 const signed = (body: string, secret = SECRET, event = 'issues') => ({
   'x-github-event': event, 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
 });
@@ -48,7 +51,13 @@ async function address(t: TestContext, source: Partial<RoutineEventSource> = {})
   const settings = withConnectionSecretCustody(promisify(new SettingsStoreLogic(db), { close() {} }) as unknown as CustodySettingsStore,
     connectionSecretCustody(undefined, TEST_CONNECTION_KEYRING)) as SettingsStore;
   await settings.setSetting(eventSourceSecretKey(TRIGGER), SECRET);
-  const app = createEventIngressRoutes({ routines: () => store, settings: () => settings, now: () => NOW });
+  const auth: { control?: AuthControl; down?: boolean; reads: number } = { reads: 0 };
+  const identity = () => ({ getAuthControl: async () => {
+    auth.reads += 1;
+    if (auth.down) throw new Error('no answer');
+    return auth.control;
+  } });
+  const app = createEventIngressRoutes({ routines: () => store, settings: () => settings, identity, now: () => NOW });
   const post = async (body: string, headers: Record<string, string> = signed(body), path = `/webhooks/${TRIGGER}`, env?: object) => {
     const response = await app.request(path, { method: 'POST', headers, body }, env);
     return [response.status, response.headers.get('content-type')?.includes('json') ? await response.json() as unknown : undefined] as const;
@@ -56,7 +65,7 @@ async function address(t: TestContext, source: Partial<RoutineEventSource> = {})
   const kept = () => db.all('SELECT * FROM routine_events');
   /** Every value in every table, as someone reading the disk would find it. */
   const disk = () => JSON.stringify(db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map(({ name }) => db.all(`SELECT * FROM "${String(name)}"`)));
-  return { db, logic, store, settings, app, post, kept, disk, save };
+  return { db, logic, store, settings, auth, app, post, kept, disk, save };
 }
 
 test('a signed event is answered 200 and starts a run that reads it', async (t) => {
@@ -87,7 +96,7 @@ test('an address that does not exist, a wrong signature and a missing secret get
 
 test('a request with no signature at all costs the store nothing', async () => {
   let reads = 0;
-  const app = createEventIngressRoutes({ now: () => NOW, settings: () => ({ getSetting: async () => { reads += 1; return SECRET; } }), routines: () => ({
+  const app = createEventIngressRoutes({ now: () => NOW, identity: open, settings: () => ({ getSetting: async () => { reads += 1; return SECRET; } }), routines: () => ({
     getEventSource: async () => { reads += 1; return undefined; }, enqueueEvent: async () => 'queued' }) });
   const send = (headers: Record<string, string>) => app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers, body: OPENED });
   assert.deepEqual([(await send({})).status, (await send({ 'x-github-event': 'issues' })).status, reads], [401, 401, 0]);
@@ -148,10 +157,28 @@ test('an address answers only for the installation its host scoped, and each kin
   assert.deepEqual(await post(OPENED, signed(OPENED), path, mine), [200, { status: 'queued' }]);
 });
 
+test('an installation closed for the repair of its Slack app answers as an unknown address does', async (t) => {
+  const { app, auth, post, kept } = await address(t);
+  const raw = async (path: string, headers: Record<string, string> = signed(OPENED)) => {
+    const response = await app.request(path, { method: 'POST', headers, body: OPENED });
+    return [response.status, response.headers.get('content-type'), response.headers.get('retry-after'), await response.text()];
+  };
+  const unknown = await raw('/webhooks/trigger_unknown');
+  auth.control = { healthGate: 'recovery_only' } as AuthControl;
+  assert.deepEqual(await raw(`/webhooks/${TRIGGER}`), unknown);
+  assert.deepEqual(kept(), []);
+  auth.reads = 0;
+  assert.deepEqual([await raw(`/webhooks/${TRIGGER}`, {}), auth.reads], [unknown, 0], 'and an unsigned request does not even ask');
+  auth.down = true;
+  assert.equal((await post(OPENED))[0], 503, 'the sender may try again when nobody can say');
+  Object.assign(auth, { down: false, control: { healthGate: 'normal' } });
+  assert.deepEqual(await post(OPENED), [200, { status: 'queued' }]);
+});
+
 test('when the store does not answer, the sender may try again and nothing of the event is logged', async (t) => {
   const logged: unknown[] = [];
   t.mock.method(console, 'error', (...line: unknown[]) => { logged.push(line); });
-  const app = createEventIngressRoutes({ now: () => NOW, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
+  const app = createEventIngressRoutes({ now: () => NOW, identity: open, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
     getEventSource: async () => ({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] }, secretRevision: 'cs_1' }),
     enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
   }) });

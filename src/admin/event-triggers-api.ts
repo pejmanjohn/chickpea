@@ -17,7 +17,8 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
 import { ConnectionSecretSettingsStore } from '../config/connection-secret-store.ts';
 import { UnknownAgentError } from '../config/errors.ts';
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { hostedEventIngressConfigured } from '../config/hosted-event-ingress.ts';
+import { deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
@@ -145,8 +146,8 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
     if (!principal) throw new AuthorizationError('principal_required');
     const agent = await host.config.getAgent(c.req.param('id')!);
     requireAgentEdit(principal, agent);
-    // On a host that serves many installations, no address reaches one of them yet.
-    const available = !deploymentServesManyInstallations(host.env) && host.capability.available;
+    // Where many installations are served, an address reaches one of them only through the host.
+    const available = host.capability.available && (!deploymentServesManyInstallations(host.env) || hostedEventIngressConfigured());
     if (route === 'create' && !available) throw new Refusal(409, 'triggers_unavailable');
     const request: Request = { ...host, principal, agent, who: await host.person() };
     switch (route) {
@@ -433,6 +434,12 @@ async function view(request: Request, { routine, reference }: Trigger, channel: 
   };
 }
 
+/** What names the installation in an address, where one host serves many. */
+function addressScope(env: PlatformEnv | undefined): string {
+  const scope = requireInstallationScope(env);
+  return scope ? `i/${encodeURIComponent(scope.installationId)}/` : '';
+}
+
 async function contents(request: Request, routine: RoutineDefinition, reference: AgentScheduleReference, source: KeptEventSource): Promise<object> {
   return {
     name: routine.name,
@@ -442,6 +449,6 @@ async function contents(request: Request, routine: RoutineDefinition, reference:
     groupBy: source.correlationPath ?? null,
     connectionAccountIds: reference.requiredConnectionAccountIds,
     secretVersion: source.secretRevision,
-    address: `${await request.origin()}/webhooks/${routine.id}`,
+    address: `${await request.origin()}/webhooks/${addressScope(request.env)}${routine.id}`,
   };
 }

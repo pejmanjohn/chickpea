@@ -275,6 +275,21 @@ test('no export carries the browser\'s queued context deletions or recording han
   }
 });
 
+test('a portable export leaves the inbox of event triggers behind, and a full one keeps it', async () => {
+  const deployment = hostedDeployment(['inst_export_events']);
+  const a = deployment.installation('inst_export_events');
+  populate(deployment, a, 'T_A');
+  a.db.run(`INSERT INTO routine_events (id, routine_id, dedupe_key, event_type, received_at, status, body)
+    VALUES ('revent_1', 'trigger_a', 'key_a', 'issues.opened', 1, 'pending', '{"title":"written by a stranger"}')`);
+  a.db.run(`INSERT INTO routine_event_sources (routine_id, scheme, filter_json) VALUES ('trigger_a', 'github', '{"types":[],"conditions":[]}')`);
+  for (const [mode, kept] of [['portable', false], ['full', true]] as const) {
+    const text = (await exportAll(a.env, installationStateStoreObject(a.env), mode)).text;
+    assert.equal(text.includes('written by a stranger'), kept, mode);
+    assert.equal(text.includes('revent_1'), kept, `${mode}: no row is left without its text`);
+    assert.ok(text.includes('"github"'), `${mode}: what the trigger takes is kept`);
+  }
+});
+
 test('no export carries the hosted browser\'s session leases or metered browser time', async () => {
   const deployment = hostedDeployment(['inst_export_browser_leases']);
   const a = deployment.installation('inst_export_browser_leases');

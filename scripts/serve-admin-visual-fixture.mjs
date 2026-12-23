@@ -1492,7 +1492,7 @@ export async function startAdminVisualFixture(options = {}) {
       const { connectionSecretCustody, withConnectionSecretCustody } = await loadTsModule('src/config/connection-secret-store.ts');
       const { createEventIngressRoutes } = await loadTsModule('src/events/ingress-routes.ts');
       adminSettings = withConnectionSecretCustody(settings, connectionSecretCustody(undefined, generateCredentialKeyring()));
-      app.route('/', createEventIngressRoutes({ routines: () => routines, settings: () => adminSettings }));
+      app.route('/', createEventIngressRoutes({ routines: () => routines, settings: () => adminSettings, identity: () => ({ getAuthControl: async () => undefined }) }));
     }
     app.route('/', createAdminRoutes({
       ...(managedConnectionProviders ? { managedConnectionProviders } : {}),

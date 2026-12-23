@@ -8,7 +8,8 @@ import { type Context, Hono } from 'hono';
 import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
 import { deploymentServesManyInstallations, installationScopeOf } from '../config/installation-scope.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
-import { getRoutineStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
+import { getIdentityStore, getRoutineStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
+import type { IdentityStore } from '../identity/types.ts';
 import { trimEventPayload } from '../routines/event-payload.ts';
 import { isOpaqueRoutineId } from '../routines/ids.ts';
 import type { RoutineStore } from '../routines/types.ts';
@@ -24,6 +25,7 @@ const RETRY_AFTER = { 'Retry-After': '30' };
 export interface EventIngressDependencies {
   routines?: (env: PlatformEnv | undefined) => Pick<RoutineStore, 'getEventSource' | 'enqueueEvent'>;
   settings?: (env: PlatformEnv | undefined) => Pick<SettingsStore, 'getSetting'>;
+  identity?: (env: PlatformEnv | undefined) => Pick<IdentityStore, 'getAuthControl'>;
   now?: () => number;
 }
 
@@ -44,14 +46,17 @@ export function createEventIngressRoutes(dependencies: EventIngressDependencies 
 async function receive(c: Context, triggerId: string, dependencies: EventIngressDependencies): Promise<Response> {
   const env = c.env as PlatformEnv | undefined;
   const now = (dependencies.now ?? Date.now)();
-  // One answer for an address that does not exist, a wrong signature and an old one.
+  // One answer for an address that does not exist, a wrong signature, an old one, and an installation that is
+  // closed until its Slack app is repaired.
   const refused = () => c.json({ error: 'signature_refused' }, 401);
   if (!isOpaqueRoutineId(triggerId) || !carriesSignature(c.req.raw.headers)) return refused();
   const read = await readBoundedRequestBody(c.req.raw, MAX_EVENT_REQUEST_BYTES);
   if (!read.ok) return c.json({ error: read.reason }, read.reason === 'body_too_large' ? 413 : 400);
   try {
     const store = (dependencies.routines ?? getRoutineStore)(env);
-    const source = await store.getEventSource(triggerId);
+    const [source, control] = await Promise.all([
+      store.getEventSource(triggerId), (dependencies.identity ?? getIdentityStore)(env).getAuthControl()]);
+    if (control?.healthGate === 'recovery_only') return refused();
     const secret = source && await (dependencies.settings ?? getSettingsStore)(env).getSetting(eventSourceSecretKey(triggerId));
     if (!source || !secret) return refused();
     const result = readSignedEvent(source.scheme, secret, { headers: c.req.raw.headers, body: read.body ?? new Uint8Array() }, now);
