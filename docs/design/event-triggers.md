@@ -356,6 +356,12 @@ they are wanted, and stay open once one is set. The name is made from what was c
 and can be changed later. Limits written for one choice come back when it is chosen
 again, and those another choice can hold go along to it. The task goes with its
 choice until somebody makes it their own. A trigger that is edited opens on its task.
+Event names count only once the person goes on from them, and going back drops them:
+a trigger never comes to take every event because a field was left empty on the way.
+
+Events are told to be about one thing by the app's own id of it and not by its number.
+An organization's webhook sends the events of all its repositories, and each has an
+issue 1. A trigger saved with a number keeps it.
 
 Then the app is connected, by numbered steps in that app's own words, beginning with
 a link to the page where it keeps its webhooks. GitHub keeps them with each

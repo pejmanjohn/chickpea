@@ -8,16 +8,17 @@
   // `groupBy`, so one made anywhere else is still read, and one that nothing here says is shown by its event names.
   //   says, gives: what happens, and what the Agent then does with the task that comes with it.
   //   name, one, many: in the list of triggers, and for one or more of them.
-  //   repeats: several can come about one thing, `about`, which `groupBy` keeps in one Slack thread.
+  //   repeats: several can come about one thing, `about`, which `groupBy` keeps in one Slack thread. It is the app's own
+  //   id of that thing: an organization sends the events of all its repositories, and each has an issue 1.
   //   tick: what its owner chooses in the app, which sends nothing else. `steps` say where, in each app's own words.
   //   They are written into the page as they are, so what they are given is escaped before.
   //   fields: what "only some" can be told by. sample: made up, in the shape that the app documents.
   // `issued` senders sign with a secret that Chickpea makes. The others show their own once they have the address.
   // Those with a `nameHeader` say there what an event is called, and do not sign it.
   // `page` is where an app's webhooks are kept. GitHub has one for each repository, so it is made from its name.
-  var ISSUE = { number: 1347, title: "Login button does nothing on Safari", state: "open", body: "I press Log in and the page stays as it is.",
+  var ISSUE = { id: 2400000001, number: 1347, title: "Login button does nothing on Safari", state: "open", body: "I press Log in and the page stays as it is.",
     html_url: "https://github.com/octo-org/shop/issues/1347", user: { login: "octocat" }, labels: [{ name: "bug" }] };
-  var PULL = { number: 42, title: "Fix the login button on Safari", state: "open", draft: false, merged: false, body: "Fixes #1347.",
+  var PULL = { id: 2400000002, number: 42, title: "Fix the login button on Safari", state: "open", draft: false, merged: false, body: "Fixes #1347.",
     html_url: "https://github.com/octo-org/shop/pull/42", user: { login: "octocat" }, labels: [{ name: "bug" }], head: { ref: "fix-login" }, base: { ref: "main" } };
   var REPOSITORY = { name: "shop", full_name: "octo-org/shop", private: true };
   var PULL_FIELDS = [["the label", "pull_request.labels.name"], ["the title", "pull_request.title"], ["the repository", "repository.name"],
@@ -40,20 +41,20 @@
           ["Choose " + (tick ? "<b>Let me select individual events</b>, tick <b>" + tick + "</b>" : names ? "<b>Let me select individual events</b>, tick those for " + names : "which events to send") + ", and press <b>Add webhook</b>."]];
       },
       happens: [
-        { id: "issue_opened", says: "a new issue is opened", gives: "says what it's about and how urgent it looks", name: "New issues", one: "issue", many: "issues", tick: "Issues", types: ["issues.opened"], groupBy: "issue.number",
+        { id: "issue_opened", says: "a new issue is opened", gives: "says what it's about and how urgent it looks", name: "New issues", one: "issue", many: "issues", tick: "Issues", types: ["issues.opened"], groupBy: "issue.id",
           fields: [["the label", "issue.labels.name"], ["the title", "issue.title"], ["the repository", "repository.name"], ["the author", "issue.user.login"]],
           task: "Say what the issue is about and how urgent it looks. Stay quiet if it's a duplicate.",
           sample: { title: "#1347 Login button does nothing on Safari", name: "issues", event: github({ action: "opened", issue: ISSUE }) } },
-        { id: "commented", repeats: true, about: "conversation", says: "someone comments on an issue or pull request", gives: "tells you if the comment changes anything", name: "New comments", one: "comment", many: "comments", tick: "Issue comments", types: ["issue_comment.created"], groupBy: "issue.number",
+        { id: "commented", repeats: true, about: "conversation", says: "someone comments on an issue or pull request", gives: "tells you if the comment changes anything", name: "New comments", one: "comment", many: "comments", tick: "Issue comments", types: ["issue_comment.created"], groupBy: "issue.id",
           fields: [["the comment", "comment.body"], ["the author", "comment.user.login"], ["the repository", "repository.name"]],
           task: "Tell us if the comment changes anything. Stay quiet if it doesn't.",
           sample: { title: "\u201cIt happens on the iPad too.\u201d on #1347", name: "issue_comment", event: github({ action: "created", issue: ISSUE,
             comment: { id: 1, body: "It happens on the iPad too.", html_url: ISSUE.html_url + "#issuecomment-1", user: { login: "octocat" } } }) } },
-        { id: "pull_opened", says: "a pull request is opened", gives: "sums it up and says what to review", name: "New pull requests", one: "pull request", many: "pull requests", tick: "Pull requests", types: ["pull_request.opened"], groupBy: "pull_request.number",
+        { id: "pull_opened", says: "a pull request is opened", gives: "sums it up and says what to review", name: "New pull requests", one: "pull request", many: "pull requests", tick: "Pull requests", types: ["pull_request.opened"], groupBy: "pull_request.id",
           fields: PULL_FIELDS, task: "Sum up what it changes and what a reviewer should look at.",
           sample: { title: "#42 Fix the login button on Safari", name: "pull_request", event: github({ action: "opened", number: 42, pull_request: PULL }) } },
         { id: "pull_merged", says: "a pull request is merged", gives: "writes one line that support can pass on", name: "Merged pull requests", one: "pull request", many: "pull requests", tick: "Pull requests", types: ["pull_request.closed"],
-          conditions: [{ path: "pull_request.merged", op: "is", value: "true" }], groupBy: "pull_request.number",
+          conditions: [{ path: "pull_request.merged", op: "is", value: "true" }], groupBy: "pull_request.id",
           fields: PULL_FIELDS, task: "Write one line that support can pass on to customers.",
           sample: { title: "#42 Fix the login button on Safari", name: "pull_request", event: github({ action: "closed", number: 42, pull_request: Object.assign({}, PULL, { state: "closed", merged: true }) }) } },
         { id: "workflow_failed", repeats: true, says: "a workflow fails", gives: "says what failed and on which branch", name: "Failed workflows", one: "workflow", many: "workflows", tick: "Workflow runs", types: ["workflow_run.completed"],
@@ -314,21 +315,22 @@
     }
 
     // `step` is the page of the dialog: "app", "event" or "task". One that is edited starts at its task.
-    // `picked` is false until the person chooses what happens, and `naming` is true while they write events by name.
+    // `picked` is false until the person chooses what happens. `naming` is true while they write events by name, and
+    // `names` is what they wrote so far: it becomes `types` once they go on, and is dropped if they go back.
     function openForm(trigger) {
       var channels = host.channels();
       Object.assign(state, { error: "", notice: "", confirm: "", setup: null });
       state.form = Object.assign({ id: "", sender: "github", channelId: channels.length === 1 ? channels[0].id : "", channelName: "", error: "", newer: null, attempt: null, own: null, asked: "", tried: null, kept: {}, more: false },
         trigger ? Object.assign({ id: trigger.id, sender: trigger.sender, channelId: trigger.channel.id, channelName: trigger.channel.name, step: "task", picked: true }, draft(trigger))
           : { version: 0, name: "", task: "", event: SENDERS.github.happens[0].id, types: "", conditions: [], groupBy: "", connections: [], step: "app", picked: false });
-      Object.assign(state.form, { naming: Boolean(trigger) && !happening(state.form).gives, suggested: trigger ? happening(state.form).task : "", more: Boolean(trigger) && used(state.form) });
+      Object.assign(state.form, { naming: Boolean(trigger) && !happening(state.form).gives, suggested: trigger ? happening(state.form).task : "", more: Boolean(trigger) && used(state.form), names: state.form.types });
       state.form.opened = typed(state.form);
       host.render();
       host.focus("trigger-page");
     }
 
     function turn(form, step) {
-      Object.assign(form, { step: step, error: "" });
+      Object.assign(form, { step: step, error: "", names: form.types, naming: form.picked && !happening(form).gives });
       host.render();
       host.focus("trigger-page");
     }
@@ -337,7 +339,7 @@
 
     // Nothing is lost with a new trigger until something is written in it, so what is only chosen is no reason to ask.
     function chosen(form, change) {
-      var untouched = typed(form) === form.opened;
+      var untouched = !unsaved(form);
       if (form.picked) form.kept[form.sender + " " + form.event] = { conditions: form.conditions, groupBy: form.groupBy };
       Object.assign(form, change, { own: null, tried: null, regrouped: false });
       if (untouched && !form.id) form.opened = typed(form);
@@ -350,7 +352,7 @@
 
     // Events by name, or all of them when none is named.
     function pickNamed(form) {
-      var names = form.types.trim();
+      var names = form.names.trim();
       var wrong = typesSlip(namesIn(names));
       if (wrong) {
         form.error = wrong[1];
@@ -367,24 +369,27 @@
       return form.id || host.channels().some(function (channel) { return channel.id === form.channelId; }) ? form.channelId : "";
     }
 
-    function dirty(agentId) { return state.agentId === agentId && Boolean(state.form) && typed(state.form) !== state.form.opened; }
+    function unsaved(form) { return typed(form) !== form.opened || form.names !== form.types; }
+    function dirty(agentId) { return state.agentId === agentId && Boolean(state.form) && unsaved(state.form); }
 
     function namesIn(text) { return text.split(/[\s,]+/).filter(Boolean); }
 
     // What was said about the last choice is kept for when it is chosen again. Of its rules, those stay that the new one
-    // has too, such as the label. Naming the events that the last choice stood for keeps all of its rules.
+    // has too, such as the label. Every event, and events by name, can have them all: a trigger must not come to take more
+    // than its owner sees. Naming the events that the last choice stood for keeps what that choice stood for as well.
     function choose(form, id, names) {
       var was = happening(form);
       var event = SENDERS[form.sender].happens.find(function (each) { return each.id === id; });
       if (form.picked && id === was.id) { form.types = names; return; }
+      var listed = Boolean(event.gives);
       var renamed = form.picked && id === "other" && was.gives && same(namesIn(names), was.types);
       var stays = renamed ? was.conditions.concat(form.conditions).map(function (rule) { return Object.assign({ value: "" }, rule, { known: false }); }) : form.conditions.map(function (rule) {
         var name = was.fields.find(function (field) { return field[1] === rule.path; });
         var here = name && event.fields.find(function (field) { return field[0] === name[0]; });
-        return here ? Object.assign({}, rule, { path: here[1] }) : id === "other" || !rule.known ? Object.assign({}, rule, { known: false }) : null;
+        return here ? Object.assign({}, rule, { path: here[1] }) : !listed || !rule.known ? Object.assign({}, rule, { known: false }) : null;
       }).filter(Boolean);
-      chosen(form, Object.assign({}, form.kept[form.sender + " " + id] || { conditions: stays, groupBy: renamed ? form.groupBy : event.groupBy }, {
-        event: id, types: names, picked: true, naming: !event.gives, suggested: event.task,
+      chosen(form, Object.assign({}, form.kept[form.sender + " " + id] || { conditions: stays, groupBy: renamed || !listed && form.groupBy !== was.groupBy ? form.groupBy : event.groupBy }, {
+        event: id, types: names, picked: true, suggested: event.task,
         // The task that came with the last choice goes with it, unless they made it their own.
         task: !form.task.trim() || form.task === form.suggested ? event.task : form.task
       }));
@@ -681,7 +686,7 @@
     // The Escape key. What somebody wrote is not lost to one key.
     function escape() {
       if (state.busy) return;
-      if (!state.form || typed(state.form) === state.form.opened) return close();
+      if (!state.form || !unsaved(state.form)) return close();
       state.form.error = UNFINISHED;
       host.render();
     }
@@ -709,10 +714,11 @@
       if (action === "trigger-condition-add" && form && room(form)) {
         var field = happening(form).fields[0];
         form.conditions.push({ path: field ? field[1] : "", op: "is", value: "", known: Boolean(field) });
+        form.tried = null;
         form.more = true;
         focus((field ? "trigger-condition-field-" : "trigger-condition-path-") + (form.conditions.length - 1));
       }
-      if (action === "trigger-condition-remove" && form) { form.conditions.splice(at, 1); form.more = true; focus("trigger-condition-add"); }
+      if (action === "trigger-condition-remove" && form) { form.conditions.splice(at, 1); Object.assign(form, { more: true, tried: null }); focus("trigger-condition-add"); }
       if (action === "trigger-try" && form) tryIt();
       if (action === "trigger-own-open" && form) { Object.assign(form, { own: ownEvent(form), tried: null }); focus("trigger-own"); }
       if (action === "trigger-own-close" && form) { Object.assign(form, { own: null, tried: null, more: true }); focus("trigger-own-open"); }
@@ -737,7 +743,7 @@
       if (!form) return true;
       var answered = tried(form);
       var draw = false;
-      var field = { "trigger-name": "name", "trigger-task": "task", "trigger-types": "types", "trigger-group": "groupBy" }[action];
+      var field = { "trigger-name": "name", "trigger-task": "task", "trigger-types": "names", "trigger-group": "groupBy" }[action];
       if (field) form[field] = target.value;
       // The rest is chosen, and what is chosen changes the words around it.
       if (action === "trigger-channel" && form.channelId !== target.value) { form.channelId = target.value; draw = true; }
@@ -964,7 +970,7 @@
           return '<button type="button" data-action="trigger-happening" data-happening="' + each.id + '"' + (form.picked && form.event === each.id ? ' aria-current="true"' : "") + off() + "><span><b>" + capital(each.says) + "</b><small>" +
             esc(capital(agentName())) + " " + each.gives + "</small></span>" + host.icon("chevron-right") + "</button>";
         }).join("") + "</div>" : "") +
-        (naming ? '<div class="field"><label class="field-label" for="trigger-types">Event names</label>' + text("trigger-types", form.types, sender.types, ' data-action="trigger-types" aria-describedby="trigger-types-note"') +
+        (naming ? '<div class="field"><label class="field-label" for="trigger-types">Event names</label>' + text("trigger-types", form.names, sender.types, ' data-action="trigger-types" aria-describedby="trigger-types-note"') +
           '<p class="hint" id="trigger-types-note">Leave it empty to start on every event.' + (sender.nameHeader ? " " + sender.label + " doesn't sign event names, so where it matters, add a rule about something in the event." : "") + "</p></div>"
           : button("trigger-naming", "Something else\u2026", { style: "btn-soft trigger-else", small: false })) +
         errorHtml(form.error) +

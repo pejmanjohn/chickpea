@@ -117,7 +117,7 @@ test('a trigger is made a page at a time: the app, what happens, the task, and t
   answers.push({ trigger: { ...TRIGGER, connected: false }, secret: 'the-secret' });
   await click('trigger-form-save');
   assert.deepEqual(calls.map(({ method, path, body }) => ({ method, path, body })), [{ method: 'POST', path: '/admin/api/agents/agent_a/triggers', body: {
-    name: 'Merged pull requests in GitHub', task: 'Tell support.', groupBy: 'pull_request.number', connectionAccountIds: ['connection_a'], sender: 'github', channelId: 'C_TWO', timezone: 'Europe/Paris',
+    name: 'Merged pull requests in GitHub', task: 'Tell support.', groupBy: 'pull_request.id', connectionAccountIds: ['connection_a'], sender: 'github', channelId: 'C_TWO', timezone: 'Europe/Paris',
     filter: { types: ['pull_request.closed'], conditions: [{ path: 'pull_request.merged', op: 'is', value: 'true' }, { path: 'pull_request.labels.name', op: 'is', value: 'bug' }] } } }]);
   assert.ok(v.is(eventFilterSchema, calls[0]!.body.filter), 'the server takes such a filter');
   assert.equal(step(), '4 Connect');
@@ -191,6 +191,56 @@ test('events are named exactly, or all of them are taken', async () => {
   await click('trigger-form-cancel');
   await make('standard_webhooks', null, 'order.paid');
   assert.match(html(), /<logo standard_webhooks><p>When <b>order\.paid<\/b> arrives from your app/);
+});
+
+test('events that were being named are dropped by going back, and cannot be saved half written', async () => {
+  const release = { ...TRIGGER, filter: { types: ['release.published'], conditions: [] } };
+  const { click, type, html, it, calls, answers } = await tab([release]);
+  await click('trigger-edit', open());
+  for (const half of ['', 'not a name!']) {
+    await click('trigger-back');
+    assert.match(html(), /id="trigger-types" value="release\.published"/);
+    type('trigger-types', half);
+    assert.equal(it.dirty('agent_a'), true);
+    await click('trigger-back');
+    assert.match(html(), /When <b>release\.published<\/b> arrives from GitHub/);
+    assert.equal(it.dirty('agent_a'), false);
+  }
+  type('trigger-task', 'Say it.');
+  answers.push({ trigger: release }); await click('trigger-form-save');
+  assert.deepEqual(calls.at(-1)!.body.filter, release.filter);
+});
+
+test('Escape does not lose event names, before or after they are gone on from', async () => {
+  const { click, type, it, html } = await tab([]);
+  await click('trigger-new'); await click('trigger-app', { 'data-app': 'github' }); await click('trigger-naming');
+  type('trigger-types', 'release.published');
+  for (const next of [true, false]) {
+    it.escape();
+    assert.match(html(), /Closing it throws away what you wrote\./);
+    assert.match(html(), /release\.published/);
+    if (next) await click('trigger-named');
+  }
+});
+
+test('every event keeps the rules and the thread that its owner set', async () => {
+  const shop = { ...TRIGGER, groupBy: 'repository.name', filter: { types: ['issues.opened'], conditions: [{ path: 'repository.name', op: 'is', value: 'shop' }] } };
+  const { click, type, calls, answers, html } = await tab([shop]);
+  await click('trigger-edit', open()); await click('trigger-back'); await click('trigger-naming');
+  type('trigger-types', ''); await click('trigger-named');
+  assert.match(html(), /value="shop"/, 'and shows them');
+  answers.push({ trigger: shop }); await click('trigger-form-save');
+  assert.deepEqual([calls.at(-1)!.body.filter, calls.at(-1)!.body.groupBy], [{ types: [], conditions: shop.filter.conditions }, 'repository.name']);
+});
+
+test('two things with one number in two repositories are two things', async () => {
+  const { senders } = await tab([]);
+  for (const { says, groupBy, sample } of senders.github!.happens.filter(({ gives }) => gives)) {
+    const other = structuredClone(sample.event) as Answer;
+    other.repository = { ...other.repository, name: 'site', full_name: 'octo-org/site' };
+    for (const thing of ['issue', 'pull_request', 'workflow_run', 'comment']) if (other[thing]) other[thing].id += 1;
+    assert.notEqual(correlationHash(groupBy, other), correlationHash(groupBy, sample.event as Answer), says);
+  }
 });
 
 test('the options stay folded until they are wanted, and nothing set in them works unseen', async () => {
@@ -540,7 +590,7 @@ test('where there are no previews, the example is held against the form, and an 
   await click('trigger-try');
   const { method, path, body } = calls[0]!;
   assert.deepEqual([method, path, body.sender, body.groupBy, body.eventName, JSON.parse(body.event).issue.number, body.filter], ['POST', '/admin/api/agents/agent_a/triggers/check',
-    'github', 'issue.number', 'issues', 1347, { types: ['issues.opened'], conditions: [{ path: 'issue.labels.name', op: 'is', value: '<shut>' }] }]);
+    'github', 'issue.id', 'issues', 1347, { types: ['issues.opened'], conditions: [{ path: 'issue.labels.name', op: 'is', value: '<shut>' }] }]);
   assert.match(html(), /Scout would ignore this one, because the label isn't \u201c&#60;shut&#62;\u201d\./);
   assert.equal(focused.at(-1), 'trigger-try');
   type('trigger-task', 'Triage');
@@ -601,11 +651,11 @@ test('a person can try their own event, and one of those they named', async () =
   assert.equal(focused.at(-1), 'trigger-condition-path-0', 'only its owner knows its fields');
   type('trigger-group', 'release id'); type('trigger-condition-path', 'release.name', {}, { 'data-at': '0' }); type('trigger-condition-value', 'x', {}, { 'data-at': '0' });
   type('trigger-channel', 'C_OPEN'); await click('trigger-form-save');
-  assert.match(html(), /Write a field with dots, such as issue\.number\./);
+  assert.match(html(), /Write a field with dots, such as issue\.id\./);
 });
 
 test('what can only happen once about a thing says nothing of threads, and the rest can be told not to share one', async () => {
-  const comments = { ...TRIGGER, filter: { types: ['issue_comment.created'], conditions: [] }, groupBy: 'issue.number' };
+  const comments = { ...TRIGGER, filter: { types: ['issue_comment.created'], conditions: [] }, groupBy: 'issue.id' };
   const { click, type, calls, html, answers, it, make, happens } = await tab([comments]);
   const together = /id="trigger-together"([^>]*)>/;
   await make();
@@ -643,7 +693,7 @@ test('choosing something else keeps the rules it has too, loses none for good, a
   await happens('pull_merged');
   assert.equal(it.dirty('agent_a'), false, 'there and back changes nothing');
   await happens('issue_opened');
-  assert.deepEqual(await saved(), { groupBy: 'issue.number', filter: { types: ['issues.opened'], conditions: [{ path: 'repository.name', op: 'is', value: 'shop' }, { path: 'pull_request.milestone.title', op: 'exists' }] } },
+  assert.deepEqual(await saved(), { groupBy: 'issue.id', filter: { types: ['issues.opened'], conditions: [{ path: 'repository.name', op: 'is', value: 'shop' }, { path: 'pull_request.milestone.title', op: 'exists' }] } },
     'the repository is one that an issue has too, and what they wrote themselves is theirs to take out');
   await click('trigger-back'); await click('trigger-naming');
   assert.match(html(), /id="trigger-types" value="pull_request\.closed"/);
@@ -794,6 +844,16 @@ test('a preview goes once the form says something else, and nobody asks for it a
   }
 });
 
+test('a preview that a rule ended does not come back when the rule goes', async () => {
+  const kit = await previewer();
+  kit.answers.push({ check: CHECKED, preview: { token: 'tr_1', state: 'running' } });
+  await kit.click('trigger-try');
+  await kit.click('trigger-condition-add'); await kit.pass();
+  await kit.click('trigger-condition-remove', { 'data-at': '0' });
+  assert.doesNotMatch(kit.html(), /is reading it/);
+  assert.equal(button(kit.html()), 'See an example post');
+});
+
 test('a preview tells what stopped it, keeps asking through a lost answer, and stays quiet when the Agent would', async () => {
   const { click, type, answers, html, pass, refuse, later, happens } = await previewer();
   refuse('Choose an open Channel that you and this Agent are both in.');
@@ -819,7 +879,7 @@ test('a preview tells what stopped it, keeps asking through a lost answer, and s
   assert.match(html(), /A later one about the same conversation would go in its thread, and say only what is new\./);
   answers.push({ check: { ...CHECKED, grouped: false }, preview: { ...RESULT, token: 'tr_6', state: 'posts', posts: ['Hi'] } });
   await click('trigger-try');
-  assert.match(html(), /It has nothing in issue\.number, so it would be handled on its own\./);
+  assert.match(html(), /It has nothing in issue\.id, so it would be handled on its own\./);
   answers.push({ check: CHECKED, preview: { token: 'tr_5', state: 'running' } }, Object.assign(new Error('not_found'), { status: 404 }));
   await click('trigger-try'); await pass();
   assert.match(html(), /This preview is gone\. Try again\./);
