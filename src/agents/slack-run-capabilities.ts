@@ -280,6 +280,22 @@ export interface SlackRunComponentWriters {
 }
 
 /**
+ * All that an event run mounts for Slack: what its post can carry, and nothing
+ * that reads or acts there, because text from strangers reaches it
+ * (docs/design/event-triggers.md). A preview of one mounts the same.
+ */
+export function eventRunSlackMount(
+  plan: RuntimePlanV2,
+  writers: Required<Pick<SlackRunComponentWriters, 'table' | 'display'>>,
+  resolveEnv: () => Promise<PlatformEnv | undefined>,
+) {
+  return {
+    additionalActivityToolDescriptors: scheduledSlackActivityDescriptors(),
+    mountBeforeTenantTools: () => useSlackRunComponents(plan, undefined, { ...writers, posts: true }, resolveEnv),
+  };
+}
+
+/**
  * present_table, the display components, and ask_user, offer_actions,
  * request_form and update_card. Display components need no click round
  * trip, so they mount wherever a reply is delivered, including a live render

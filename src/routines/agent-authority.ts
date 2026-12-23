@@ -400,6 +400,24 @@ export async function resolveRoutineAgentAuthority(
   ) {
     throw new RoutineAuthorityError('destination_unavailable', 'The schedule destination changed.');
   }
+  return resolveReferenceAuthority(reference, env, { ...dependencies, config, identity, settings, event: isEventTriggerId(routine.id) });
+}
+
+/**
+ * What a run may use, from whom it runs as, its Agent and its place. A
+ * preview of a trigger nobody saved asks with the reference it would be saved
+ * with, so it is refused wherever its real run would be.
+ */
+export async function resolveReferenceAuthority(
+  reference: AgentScheduleReference,
+  env: PlatformEnv | undefined,
+  { config, identity, settings, initialData, event }: {
+    config: ConfigStore; identity: IdentityStore; settings: SettingsStore | undefined; initialData?: unknown;
+    /** Started by an event, not by a time. */
+    event: boolean;
+  },
+): Promise<ResolvedRoutineAuthority> {
+  const direct = reference.destinationKind === 'direct_thread';
   const agent = await config.getAgent(reference.agentId).catch(() => undefined);
   if (!agent || !agent.enabled || agent.lifecycle === 'archived' || (direct && !isActiveUserAgent(agent))) {
     throw new RoutineAuthorityError('agent_unavailable', 'The schedule Agent is unavailable.');
@@ -416,7 +434,7 @@ export async function resolveRoutineAgentAuthority(
     reference.workspaceId,
   );
   // Stopping a trigger takes the right to edit its Agent, so none acts for a member who has lost that right.
-  if (isEventTriggerId(routine.id) && !canEditAgent({ role: actorRole, membershipId: reference.runsAsMembershipId }, agent)) {
+  if (event && !canEditAgent({ role: actorRole, membershipId: reference.runsAsMembershipId }, agent)) {
     throw new RoutineAuthorityError('creator_ineligible', 'The member this trigger runs as may no longer edit its Agent.');
   }
   const effectiveConnections = await resolveEffectiveConnectionAccounts({
@@ -430,7 +448,7 @@ export async function resolveRoutineAgentAuthority(
     throw new RoutineAuthorityError('connection_unavailable', 'A required connection is no longer available to the Runs as member.');
   }
   const base = { workspaceId: reference.workspaceId, channelId: reference.channelId, agentId: agent.id, agent };
-  const frozen = dependencies.initialData as import('../agents/routine-execution-data.ts').RoutineExecutionInitialData | undefined;
+  const frozen = initialData as import('../agents/routine-execution-data.ts').RoutineExecutionInitialData | undefined;
   let selection: Pick<ResolvedRoutineAuthority, 'assignment' | 'engine'>;
   if (frozen?.runtimePlan?.modelRoute || frozen?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') {
     selection = { assignment: (await import('./engine-dispatch.ts')).frozenAssignment(base, frozen) };
@@ -449,7 +467,6 @@ export async function resolveRoutineAgentAuthority(
   }
   return { reference, agent, agentGrants, ...selection, actorSlackUserId, actorRole, actorUserId,
     effectiveConnections: effectiveConnections.filter(({ account }) => reference.requiredConnectionAccountIds.includes(account.id)) };
-
 }
 
 export async function markRoutineAuthorityNeedsAttention(

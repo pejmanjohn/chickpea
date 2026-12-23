@@ -27,7 +27,7 @@ export interface RoutineExecutionInitialData {
 }
 
 /** Outside text reaches an event run, so its plan grants nothing that acts beyond its saved connections and the web. */
-function eventRunPlanAllowed(plan: RuntimePlanV2): boolean {
+export function eventRunPlanAllowed(plan: RuntimePlanV2): boolean {
   // Website logins need the browser: the plan's own reader refuses them without one.
   return plan.repositories.length === 0 && !plan.codingWorkspace && !plan.browserCapability && !plan.imageCapability?.filled;
 }

@@ -18,11 +18,11 @@ import type { TestTurnInitialData } from '../../agents/test-turn.ts';
 import { resolvedAssignmentFromEffectiveConfig } from '../../config/effective-config.ts';
 import { installationOwnershipOf } from '../../config/installation-scope.ts';
 import { resolveModelCredentialAttribution } from '../../config/model-credential-refs.ts';
-import { externalActionAuthorityInstructions } from '../../connections/runtime.ts';
 import { dayResults, prepareRoutineDayPost } from '../../routines/day-post.ts';
-import { normalizeRoutineModelResult, prepareRoutinePrompt, routineExecutionInstructions } from '../../routines/prompt.ts';
+import { routinePlanInstructions } from '../../routines/plan-instructions.ts';
+import { normalizeRoutineModelResult, prepareRoutinePrompt } from '../../routines/prompt.ts';
 import { routineReportDate, routineReportDay } from '../../routines/report-date.ts';
-import { resolveRoutineRuntimeAccess, RoutineRuntimeError, type RoutineRuntimeAccess } from '../../routines/runtime.ts';
+import { resolveRoutineRuntimeAccess, RoutineRuntimeError } from '../../routines/runtime.ts';
 import type { RoutineDefinition, RoutineRun, RoutineStore } from '../../routines/types.ts';
 import { TestRunUsageRecorder } from '../../usage/test-run-usage.ts';
 import type { ManagementWorkspaceSnapshot } from '../types.ts';
@@ -173,7 +173,7 @@ export async function previewSchedule(
     testRunId,
     coordinateToken,
     ...(installation ? { installation } : {}),
-    instructions: routineInstructions(routine, access),
+    instructions: routinePlanInstructions(routine, run, access),
     memoryEpoch: prompt.memoryEpoch,
   });
   const checked = practiceChecked(plan);
@@ -317,15 +317,6 @@ function previewOccurrence(routine: RoutineDefinition, at: number): RoutineRun {
     revision: { name, description, taskText, triggerKind, scheduleInput, scheduleJson, timezone, outputPolicy, authorityMode },
     revisionHash: '',
   };
-}
-
-/** A scheduled run's plan instructions (routines/execution.ts createEnvelope). */
-function routineInstructions(routine: RoutineDefinition, access: RoutineRuntimeAccess): string {
-  return [
-    access.config.instructions,
-    externalActionAuthorityInstructions(access.config.agent.instructions),
-    ...routineExecutionInstructions(routine.destination.kind, Boolean(routine.destination.threadTs), Boolean(access.actorMembershipId)),
-  ].join('\n');
 }
 
 /** The last instruction, in place of a practice run's: what this run is, and what it cannot do. */
