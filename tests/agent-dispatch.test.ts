@@ -891,6 +891,26 @@ test('an interrupted bounded observation retains the receipt and reconnects with
   assert.equal(settlements, 1);
 });
 
+for (const payer of ['workspace-key', 'platform-credit', 'workspace-subscription']) {
+  test('a plan limit marker only changes subscription replies, never the settlement: ' + payer, async () => {
+    const dispatch = state({ dispatchEnvelope: ENVELOPE, dispatchReceipt: RECEIPT });
+    const subscription = payer === 'workspace-subscription';
+    await assert.rejects(promptSlackThreadAgent({
+      ...promptInput(dispatch, handle({ async read() {
+        throw new AgentRunError({ outcome: 'failed', submissionId: RECEIPT.submissionId,
+          cause: { type: 'operation_failed', message: 'Agent turn failed: Slack worker failed (plan_limit).' } });
+      } })),
+      runtimePlan: { conversation: { channelId: 'C1' }, modelRoute: { payer, harness: subscription ? 'codex' : 'standard' } } as never,
+    }), (error: unknown) => {
+      assert.equal(agentFailureText(error), subscription ?
+        "This workspace's ChatGPT subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets." :
+        AGENT_FAILURE_TEXT);
+      return true;
+    });
+    assert.deepEqual(dispatch.flueSettlement, { outcome: 'failed', settledAt: 1_800_000_000_000, failureKind: 'agent' });
+  });
+}
+
 test('a failed settlement read through the bounded reader keeps AgentRunError semantics', async () => {
   const dispatchState = state();
   await assert.rejects(() => promptSlackThreadAgent({

@@ -38,6 +38,7 @@ import {
   createCloudflareBoundedAgentReplyReader,
   type BoundedReplyReader,
 } from './bounded-agent-observation.ts';
+import { errorChainIncludes } from '../config/error-chain.ts';
 import { type DailyLimitAdmission, type OutOfUsage } from '../config/platform-funding.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -77,6 +78,7 @@ import {
 } from './agent-creation-terminal.ts';
 import { fundingRefusalText } from './credits-ask.ts';
 import {
+  SubscriptionPlanLimit,
   classifyFailureText,
   classifyFlueRunFailure,
   type AgentFailure,
@@ -151,6 +153,8 @@ export class AgentPromptFailure extends Error {
   /** Tools the settled submission called, as this attempt observed them; a replayed settlement has none. */
   toolCallCount?: number;
   readonly kind: AgentPromptFailureKind;
+  /** Only for the live Slack reply. The settlement stays an ordinary failed run. */
+  subscriptionLimit?: 'Claude' | 'ChatGPT';
   /** A `daily-limit` failure's limit; undefined for every other kind. */
   readonly dailyLimit: DailyLimitAdmission | undefined;
   /**
@@ -227,6 +231,9 @@ export class AgentReplyReadInterrupted extends AgentPromptFailure {
 /** `generic`: the text for a failure with no words of its own, as the turn's conversation words it. */
 export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): string {
   if (!(error instanceof AgentPromptFailure)) return generic;
+  if (error.subscriptionLimit) {
+    return `This workspace's ${error.subscriptionLimit} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
+  }
   if (error.kind === 'provider') return PROVIDER_FAILURE_TEXT;
   if (error.kind === 'invalid-output') return 'The model returned an unusable response. I have not retried the request. Check the connected service before retrying any write, because its outcome is not confirmed by this response.';
   if (error.kind === 'openai-subscription-reconnect') return OPENAI_SUBSCRIPTION_RECONNECT_TEXT;
@@ -677,9 +684,16 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     // ending seals it there, a failure final corrects it.
     await progressiveRelay?.invalidateAndDrain('run_failed');
     await input.beforeResult?.();
-    throw checkpoint.outcome === 'aborted'
-      ? new AgentRunAborted(kind)
-      : Object.assign(new AgentPromptFailure(kind), { toolCallCount: toolCalls.count });
+    if (checkpoint.outcome === 'aborted') throw new AgentRunAborted(kind);
+    const failure = new AgentPromptFailure(kind);
+    failure.toolCallCount = toolCalls.count;
+    const route = input.runtimePlan?.modelRoute;
+    if (kind === 'agent' && route?.payer === 'workspace-subscription' && !isWebConversationId(input.runtimePlan?.conversation.channelId) &&
+        errorChainIncludes(error, link => typeof link.message === 'string' && link.message.endsWith(SubscriptionPlanLimit.marker))) {
+      if (route.harness === 'claude-code') failure.subscriptionLimit = 'Claude';
+      if (route.harness === 'codex') failure.subscriptionLimit = 'ChatGPT';
+    }
+    throw failure;
   }
 
   milestones?.replay(reply.data?.[WORKSPACE_MILESTONE_DATA_NAME]);

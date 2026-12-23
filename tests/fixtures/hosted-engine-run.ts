@@ -66,6 +66,7 @@ export function linkedRunner(t: TestContext, f: {
   const settle = async () => { while (tasks.length) await Promise.all(tasks.splice(0)); };
   const phases: string[] = [], commands: string[] = [], records: string[] = [];
   const sends: boolean[] = [];
+  let errorMessage: string | undefined;
   let carriedHistory = false;
   container.state.history = true;
   const outbound = engineOutbound({ now: Date.now, async fetch(input, init) {
@@ -200,6 +201,7 @@ export function linkedRunner(t: TestContext, f: {
         const send = async () => { reply = await stream(); };
         const step = { type: 'model', turnId: 'step' } as const;
         await chain(step, { ...inner, turnId: step.turnId }, send);
+        errorMessage = reply?.errorMessage;
         return reply!;
       };
       const first = await request();
@@ -228,5 +230,5 @@ export function linkedRunner(t: TestContext, f: {
     sql.exec('DELETE FROM chickpea_turn_inputs WHERE turn_job_id = ?', turnJobId);
     stage(plan);
   };
-  return { get renewals() { return renewals; }, get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
+  return { get errorMessage() { return errorMessage; }, get renewals() { return renewals; }, get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
 }

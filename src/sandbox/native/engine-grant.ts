@@ -137,7 +137,6 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
       const expected = grant.source ? grant.bindingDigest : grant.listRejected;
       if (!expected || report.refusal.id !== expected) return deny;
     }
-    if (report.refusal?.kind === 'plan_limit' && !isOccurrenceRef(grant.turn.turnJobId)) return deny;
     if (report.refusal && (report.state !== 'unknown' ||
         report.responseId || Object.values(report.usage).some(Boolean))) return deny;
     if (prior && (prior.state === 'unknown' || (prior.state === 'final' && report.state !== 'final') ||
