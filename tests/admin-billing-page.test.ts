@@ -2245,7 +2245,7 @@ for (const used of [0, 73, 200]) {
     assertShows(status, 'Starter');
     assertShows(status, 'Free during early access');
     assertShows(status, `${used} of 200 tasks used`);
-    assertShows(status, 'Resets Jan 1');
+    assertShows(status, 'Resets Jan 1 UTC');
     assert.match(status, new RegExp('aria-valuenow="' + Math.floor(used / 2) + '"'));
     assert.equal(text(status).includes('Tasks are paused'), used === 200);
     const levels = cardLevels(html(), 'own_key');
@@ -2289,7 +2289,7 @@ test('switching to your own AI needs no plan, and goes on to connect one when no
   assertShows(own, 'subscription or API key');
   assert.doesNotMatch(own, /billing-choose-plan|billing-plan-level|settings\/providers/);
   await needs.click({ 'data-action': 'billing-switch-funding' });
-  assertShows(needs.html(), 'can’t reply until you connect a subscription or API key');
+  assertShows(needs.html(), 'Teammates on your default model can’t reply until you connect a subscription or API key');
   assert.deepEqual(needs.portCalls, [], 'nothing changes before the Owner confirms');
   await needs.click({ 'data-action': 'billing-funding-confirm' });
   assert.deepEqual(needs.portCalls, [['chooseFunding', 'own_key']]);
@@ -2298,6 +2298,25 @@ test('switching to your own AI needs no plan, and goes on to connect one when no
   assertShows(ready.html(), 'Switch to your own AI?');
   await ready.click({ 'data-action': 'billing-funding-confirm' });
   assert.deepEqual(ready.portCalls, [['chooseFunding', 'own_key']]);
+});
+
+test('usage left from before own AI reads as tasks with where it came from, and never as dollars or top-ups', async () => {
+  const until = new Date('2027-01-22T12:00:00Z');
+  const trial = { remainingMicros: usd(32.5), grantedMicros: usd(50), expiresAt: until };
+  const extraUsage = { remainingMicros: usd(10), totalMicros: usd(25), frozen: false, expiresAt: until };
+  const lastPurchase = { kind: 'extra_usage', granted: true, usageMicros: usd(25) } as const;
+  const starting = (await harness({ path: '/admin/plan', billingOffered: true, summary: { ...starter(0), trial } })).html();
+  assertShows(hero(starting), '525 tasks left');
+  assertShows(hero(starting), 'Includes 325 tasks from your trial, until Jan 22, 2027.');
+  tasksOnly(starting);
+  const team = { ...OWN_AI_TEAM, extraUsage, lastPurchase, autoTopUp: OWN_KEY_PLUS.autoTopUp ?? null };
+  const paid = (await harness({ path: '/admin/plan', billingOffered: true, summary: team })).html();
+  assertShows(hero(paid), '477 tasks left');
+  assertShows(hero(paid), 'Includes 100 tasks from what you bought earlier, until Jan 22, 2027.');
+  tasksOnly(paid);
+  const frozen = (await harness({ path: '/admin/plan', billingOffered: true, summary: { ...starter(200), extraUsage: { ...extraUsage, frozen: true } } })).html();
+  assertShows(hero(frozen), 'Tasks are paused');
+  assert.doesNotMatch(text(frozen), /bought earlier/);
 });
 
 test('legacy hosts keep their key and usage cards until they offer task pricing', async () => {

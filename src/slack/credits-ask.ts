@@ -48,7 +48,7 @@ export function fundingRefusalText(refusal: PlatformFundingRefusal): string {
         'Once an Owner chooses a plan, send it again.';
     case 'own_key_tasks_used':
       return "This workspace has used this month's tasks, so I can't do this one. I can still chat. " +
-        'Once an Owner adds more, send it again.';
+        'Once an Owner upgrades the plan, send it again.';
     case 'own_key_no_plan':
       return "This workspace needs a plan for tasks, so I can't do this one. I can still chat. " +
         'Once an Owner chooses a plan, send it again.';

@@ -98,6 +98,8 @@ interface BillingStatus {
   funding: BillingFunding;
   taskPlan?: boolean;
   starter?: boolean;
+  /** Tasks beside the plan's: trial usage, or extra usage bought before the workspace used its own AI. */
+  earlierTasks?: { from: 'trial' | 'bought'; tasks: string; until: string }[];
   /** `included` is null for a plan no longer on sale; `tasks` also when a task draws nothing. */
   plan: { key: string; name: string; price: string; included: string | null; tasks: string | null } | null;
   /** Null when the plan renews unchanged, or there is no plan. */
@@ -576,6 +578,7 @@ function billingStatus(summary: BillingSummary, minimum: PlanOffer): BillingStat
     funding,
     ...(taskPlan ? { taskPlan: true } : {}),
     ...(starter ? { starter: true } : {}),
+    ...(taskPlan ? { earlierTasks: earlierTasks(summary) } : {}),
     plan: summary.plan && {
       key: summary.plan.key,
       name: taskPlan ? planOffer?.ownKeyName ?? summary.plan.name : summary.plan.name,
@@ -623,6 +626,17 @@ function billingStatus(summary: BillingSummary, minimum: PlanOffer): BillingStat
     autoTopUp: taskPlan ? null : autoTopUpStatus(summary),
     taskFee: formatFee(offers.taskFeeMicros),
   };
+}
+
+function earlierTasks(summary: BillingSummary): NonNullable<BillingStatus['earlierTasks']> {
+  const { trial, extraUsage } = summary;
+  return [
+    ...(trial ? [{ from: 'trial' as const, micros: trial.remainingMicros, until: trial.expiresAt }] : []),
+    ...(extraUsage && !extraUsage.frozen ? [{ from: 'bought' as const, micros: extraUsage.remainingMicros, until: extraUsage.expiresAt }] : []),
+  ].flatMap(({ from, micros, until }) => {
+    const tasks = displayAmount(summary, micros);
+    return tasks && tasks !== '0' ? [{ from, tasks, until: LONG_DATE.format(until) }] : [];
+  });
 }
 
 /** The packs that still have usage left, and how much of them is used; the total is never below what remains. */

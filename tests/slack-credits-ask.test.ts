@@ -426,7 +426,7 @@ test('every cause has its own public words, which name no amount, card or failur
     trial_ended: "This workspace's free trial has ended, so I can't start this one. Once an Owner chooses a plan, send it again.",
     early_access_used: "This workspace has used this month's free tasks, so I can't do this one. I can still chat. Once an Owner chooses a plan, send it again.",
     own_key_tasks_used: "This workspace has used this month's tasks, so I can't do this one. I can still chat. " +
-      'Once an Owner adds more, send it again.',
+      'Once an Owner upgrades the plan, send it again.',
     own_key_no_plan: "This workspace needs a plan for tasks, so I can't do this one. I can still chat. " +
       'Once an Owner chooses a plan, send it again.',
   } satisfies Record<(typeof OUT_OF_USAGE_CAUSE_KINDS)[number], string>;

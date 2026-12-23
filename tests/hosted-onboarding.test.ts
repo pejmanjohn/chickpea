@@ -1045,6 +1045,7 @@ test('a hosted Claude subscription alone reaches the first teammate and opens Ad
     const provider = await post('provider', { providerId: 'anthropic' });
     assert.equal(provider.stage, 'choose_model');
     assert.ok(provider.models.length);
+    assert.equal((await admin('/admin')).status, 302, 'a connected subscription alone does not end setup');
     const started = await post('try', { modelId: provider.models[0],
       expectedDefaultRevision: (await signup.config.getWorkspaceModelDefault(TEAM))!.revision });
     assert.equal(started.agentId, 'agent_chickpea');

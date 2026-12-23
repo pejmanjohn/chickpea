@@ -225,6 +225,13 @@ export interface BillingSummary {
     readonly plans: readonly PlanOffer[];
     readonly extraUsage: readonly ExtraUsageOffer[];
     readonly ownKeyMinimumPlanKey: string;
+    /**
+     * This and the members below that name an own key, `PlanOffer.ownKeyName`
+     * and `earlyAccess` go together: any one makes Admin count a workspace on
+     * its own AI in tasks and hide extra usage and auto top-up. So a host
+     * sends them only while it charges neither there. Whatever usage such a
+     * workspace has left, trial usage included, pays for its tasks.
+     */
     readonly platformModelsOffered?: boolean;
     readonly ownKeyPlanRequired?: boolean;
     /** Applies to all tasks on the workspace's own AI. Defaults to taskFeeMicros. */

@@ -3825,6 +3825,10 @@
         '<b>' + esc(tasks.tasksUsed) + '</b> of ' + esc(tasks.tasksIncluded) + ' tasks used', end) : '';
       var carried = billing.rollover ? '<p class="plan-extra-note">' + esc(billing.rollover.remaining) +
         ' tasks carried over until ' + esc(billing.rollover.until) + '.</p>' : '';
+      carried += billing.earlierTasks.map(function (earlier) {
+        return '<p class="plan-extra-note">Includes ' + esc(earlier.tasks) + ' tasks from ' +
+          (earlier.from === "trial" ? 'your trial' : 'what you bought earlier') + ', until ' + esc(earlier.until) + '.</p>';
+      }).join("");
       return '<section class="plan-hero' + (balance.exhausted ? ' is-out' : '') + '" aria-label="Your plan">' +
         '<span class="section-eyebrow">' + title + '</span><p class="plan-hero-big"><b>' + esc(balance.tasksLeft) + '</b> tasks left</p>' +
         billingSubHtml([price, tasks ? '' : end]) + bar + paused + carried + '</section>';
@@ -4154,14 +4158,14 @@
     var question;
     var ownAI = billing.taskPlan || billing.offers.ownKeyPlanRequired === false;
     if (to === "platform") {
-      question = ownAI ? 'Switch to models included? Replies will use Chickpea&rsquo;s models.' : 'Switch to models included? Replies will stop using your key and draw on your plan&rsquo;s usage.';
+      question = ownAI ? 'Switch to models included? Replies will use Chickpea&rsquo;s models and draw on your plan&rsquo;s usage.' : 'Switch to models included? Replies will stop using your key and draw on your plan&rsquo;s usage.';
     } else {
       var stranded = billing.ownKey.key.ready ? billing.ownKey.key.agentsWithoutKey : [];
       question = (ownAI ? 'Switch to your own AI? ' + (billing.ownKey.key.ready ? 'Replies will use your subscription or API key.'
-        : 'Your teammates can&rsquo;t reply until you connect a subscription or API key, which is the next step.') :
+        : 'Teammates on your default model can&rsquo;t reply until you connect a subscription or API key, which is the next step.') :
         'Switch to your own key? Your provider bills you for tokens directly, and your plan pays for tasks.') +
-        (stranded.length === 1 ? ' This Agent will stop replying until a key is added for its model&rsquo;s provider: ' + esc(stranded[0]) + '.'
-          : stranded.length ? ' These Agents will stop replying until a key is added for their model&rsquo;s provider: ' + stranded.map(esc).join(", ") + '.' : '');
+        (!stranded.length ? '' : (stranded.length === 1 ? ' This Agent will stop replying until ' : ' These Agents will stop replying until ') +
+          (ownAI ? 'you connect ' : 'a key is added for ') + (stranded.length === 1 ? 'its' : 'their') + ' model&rsquo;s provider: ' + stranded.map(esc).join(", ") + '.');
     }
     return '<div class="plan-confirm" role="group" aria-label="Confirm the switch"><p>' + question + '</p><div class="plan-confirm-actions">' +
       '<button type="button" class="btn btn-soft" data-action="billing-funding-cancel"' + (busy ? ' disabled' : '') + '>Cancel</button>' +
