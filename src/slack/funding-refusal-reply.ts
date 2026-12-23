@@ -45,7 +45,7 @@ interface RefusalCopy {
   /** Plan page buttons for the Owner's private reply and the Owners' DM; the first is primary. */
   readonly buttons: readonly PlanButton[];
   /** What Ask an Owner asks the Owners to do. */
-  readonly ask: 'add usage' | 'choose a plan';
+  readonly ask: 'add usage' | 'choose a plan' | 'upgrade the plan';
   /** Why the request didn't run, in the Owners' DM. */
   readonly dmReason: string;
 }
@@ -103,11 +103,18 @@ function refusalCopy(refusal: PlatformFundingRefusal): RefusalCopy {
           ? "The free trial's usage is used up, so it didn't run."
           : "The free trial has ended, so it didn't run.",
       };
+    case 'early_access_used':
+      return {
+        owner: ['Choose a plan, then send this again.', plansFrom(cause)].filter(Boolean).join(' '),
+        buttons: [CHOOSE_PLAN],
+        ask: 'choose a plan',
+        dmReason: "This workspace has used this month's free tasks, so it didn't run.",
+      };
     case 'own_key_tasks_used':
       return {
-        owner: 'Add usage or upgrade, then send this again.',
-        buttons: [ADD_USAGE, UPGRADE],
-        ask: 'add usage',
+        owner: 'Upgrade your plan, then send this again.',
+        buttons: [UPGRADE],
+        ask: 'upgrade the plan',
         dmReason: "This workspace has used this month's tasks, so it didn't run.",
       };
     case 'own_key_no_plan': {
@@ -123,9 +130,9 @@ function refusalCopy(refusal: PlatformFundingRefusal): RefusalCopy {
   }
 }
 
-function plansFrom(cause: Extract<OutOfUsageCause, { kind: 'trial_used' | 'trial_ended' }>): string {
+function plansFrom(cause: Extract<OutOfUsageCause, { kind: 'trial_used' | 'trial_ended' | 'early_access_used' }>): string {
   if (cause.plansFromCents === undefined) return '';
-  const bonus = cause.bonusPercent ? ` and include ${cause.bonusPercent}% more usage than they cost` : '';
+  const bonus = 'bonusPercent' in cause && cause.bonusPercent ? ` and include ${cause.bonusPercent}% more usage than they cost` : '';
   return `Plans start at ${formatPriceCents(cause.plansFromCents)} a month${bonus}.`;
 }
 
@@ -149,7 +156,8 @@ function alreadyAskedText(names: readonly string[], refusal: PlatformFundingRefu
 }
 
 function done(refusal: PlatformFundingRefusal): string {
-  return refusalCopy(refusal).ask === 'add usage' ? 'added usage' : 'chosen a plan';
+  const { ask } = refusalCopy(refusal);
+  return ask === 'add usage' ? 'added usage' : ask === 'upgrade the plan' ? 'upgraded the plan' : 'chosen a plan';
 }
 
 function owners(names: readonly string[]): string {

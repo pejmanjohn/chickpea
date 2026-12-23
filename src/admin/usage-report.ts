@@ -22,7 +22,7 @@ import { USAGE_RAW_RETENTION_DAYS } from '../usage/retention.ts';
 import type { UsageActivityAttribution, UsageOperationDetail, UsageStore } from '../usage/types.ts';
 import { formatPriceCents, formatUsageDollars, type UsageMicros } from '../usage/usage-display.ts';
 import { balance, type BillingBalance } from './billing-balance.ts';
-import { formatTasks } from './billing-tasks.ts';
+import { formatTasks, ownAiTasks } from './billing-tasks.ts';
 
 /** What the report's amounts count. */
 export type UsageReportMeasure =
@@ -30,6 +30,7 @@ export type UsageReportMeasure =
   | 'usage'
   /** Activities: models included, and the host gave no amounts. */
   | 'activity'
+  | 'tasks'
   /** Core's list-price estimate of provider spend: the installation pays with its own key. */
   | 'estimate';
 
@@ -195,7 +196,7 @@ export function reportRanges(
   summary: BillingSummary,
   now: number,
 ): Pick<UsageReportInputs, 'range' | 'prior'> {
-  const { period } = summary;
+  const period = reportPeriod(summary);
   if ('period' in request && period) {
     const start = period.start.getTime();
     const monthBack = monthsBefore(period.start, 1);
@@ -230,39 +231,55 @@ function monthsBefore(date: Date, months: number): number {
   );
 }
 
+function reportPeriod(summary: BillingSummary) {
+  if (!summary.plan && summary.funding === 'own_key' && summary.earlyAccess) {
+    const end = summary.earlyAccess.resetsAt;
+    return { start: new Date(monthsBefore(end, 1)), end };
+  }
+  return summary.period;
+}
+
 export function buildUsageReport(inputs: UsageReportInputs): UsageReport {
   const { summary, range, prior, billed, agentId, names, now } = inputs;
-  const measure: UsageReportMeasure = summary.funding === 'own_key' ? 'estimate' : billed ? 'usage' : 'activity';
+  const ownTasks = ownAiTasks(summary);
+  const period = reportPeriod(summary);
+  const measure: UsageReportMeasure = ownTasks ? (billed ? 'tasks' : 'activity')
+    : summary.funding === 'own_key' ? 'estimate' : billed ? 'usage' : 'activity';
+  const counted = measure === 'activity' || measure === 'tasks';
   const runs = runIndex(inputs.attributions);
   const startedIn = (window: Window) =>
     inputs.attributions.filter((attribution) => attribution.startedAt >= window.from && attribution.startedAt < window.to);
   // Usage Core can't attribute, mostly private routines', counts only in a billing period, as the
   // Plan page counts it; a range of any other bounds could single out when one ran.
   const billable = (row: BilledUsageRow) => range.period !== null || (row.runId !== null && runs.has(row.runId));
-  const charges = (window: Window, rows: readonly BilledUsageRow[] | undefined): Charge[] => measure === 'usage'
-    ? (rows ?? []).filter(billable).map((row) => ({
-      day: dayNumber(Date.parse(row.day)),
-      value: net([row]),
-      ...attributed(row.runId === null ? undefined : runs.get(row.runId)),
-    }))
-    : startedIn(window).map((attribution) => ({
+  const charges = (window: Window, rows: readonly BilledUsageRow[] | undefined): Charge[] => {
+    if (measure === 'usage' || measure === 'tasks') {
+      const eligible = (rows ?? []).filter(billable);
+      return (measure === 'tasks' ? keptTasks(eligible) : eligible).map((row) => ({
+        day: dayNumber(Date.parse(row.day)),
+        value: measure === 'tasks' ? 1 : net([row]),
+        ...attributed(row.runId === null ? undefined : runs.get(row.runId)),
+      }));
+    }
+    return startedIn(window).map((attribution) => ({
       day: dayNumber(attribution.startedAt),
       value: measure === 'activity' ? 1 : attribution.estimateMicros ?? 0,
       ...attributed(attribution),
     }));
+  };
   const mine = (list: Charge[]) => agentId === null ? list : list.filter((charge) => charge.agentId === agentId);
   const workspace = charges(range, billed?.current);
   const current = mine(workspace);
   const previous = mine(charges(prior, billed?.prior));
   const total = sumOf(current);
 
-  const amount = (value: number): ReportAmount => ({ value, text: measure === 'activity' ? count(value) : dollars(value) });
+  const amount = (value: number): ReportAmount => ({ value, text: counted ? count(value) : dollars(value) });
   // Each list's amounts read as cents that add up to the total's.
   const listed = <T extends Row>(rows: readonly T[]): (T & ReportRow)[] => {
-    const cents = measure === 'activity' ? [] : apportionCents(rows.map((row) => row.value), Math.floor(total / MICROS_PER_CENT));
+    const cents = counted ? [] : apportionCents(rows.map((row) => row.value), Math.floor(total / MICROS_PER_CENT));
     return rows.map((row, index) => ({
       ...row,
-      amount: measure === 'activity' ? amount(row.value) : { value: row.value, text: centsText(row.value, cents[index] ?? 0) },
+      amount: counted ? amount(row.value) : { value: row.value, text: centsText(row.value, cents[index] ?? 0) },
       share: percent(row.value, total),
     }));
   };
@@ -274,7 +291,7 @@ export function buildUsageReport(inputs: UsageReportInputs): UsageReport {
   const agentRow = (id: string | null) => id !== null && names.agents.has(id) ? id : null;
 
   const firstDay = dayNumber(range.from);
-  const chartEnd = range.period === 'this_billing_period' && summary.period ? summary.period.end.getTime() : range.to;
+  const chartEnd = range.period === 'this_billing_period' && period ? period.end.getTime() : range.to;
   const dayCount = Math.max(0, dayNumber(chartEnd - 1) - firstDay + 1);
   const elapsed = Math.min(dayCount, Math.max(0, dayNumber(now) - firstDay + 1));
   const byDay = (list: readonly Charge[], first: number) => {
@@ -310,30 +327,32 @@ export function buildUsageReport(inputs: UsageReportInputs): UsageReport {
     .map((id) => ({ id, name: names.agents.get(id) ?? OTHER }))
     .sort((left, right) => left.name.localeCompare(right.name));
 
-  const tasks = measure === 'estimate' && billed ? keptTasks(billed.current.filter(billable), runs) : null;
+  const tasks = measure === 'estimate' && billed
+    ? keptTasks(billed.current.filter(billable)).map(row => row.runId === null ? null : runs.get(row.runId)?.agentId ?? null)
+    : null;
   const thisPeriod = range.period === 'this_billing_period';
-  const tasksUsed = tasks ? count(tasks.filter((task) => agentId === null || task === agentId).length)
-    : thisPeriod && agentId === null && summary.planUsage
-      ? formatTasks(summary.planUsage.usedMicros, 'own_key', summary.offers)
-      : null;
+  const meter = summary.planUsage ?? summary.earlyAccess;
+  const tasksUsed = measure === 'tasks' ? count(total)
+    : tasks ? count(tasks.filter((task) => agentId === null || task === agentId).length)
+    : thisPeriod && agentId === null && meter ? formatTasks(meter.usedMicros, 'own_key', summary.offers) : null;
   const onPace = summary.planUsage?.onPacePercent ?? null;
 
   return {
     measure,
     funding: summary.funding,
     range: { from: range.from, to: range.to, since: SHORT_DATE.format(range.from), period: range.period },
-    billingPeriod: summary.period !== null,
+    billingPeriod: period !== null,
     agent: agentId === null ? null : { id: agentId, name: names.agents.get(agentId) ?? OTHER },
     agentChoices,
     plan: planStrip(summary),
     total: amount(total),
-    perDay: amount(elapsed === 0 ? 0 : measure === 'activity' ? Math.round(total * 10 / elapsed) / 10 : Math.round(total / elapsed)),
+    perDay: amount(elapsed === 0 ? 0 : counted ? Math.round(total * 10 / elapsed) / 10 : Math.round(total / elapsed)),
     change: !priorKnown || priorSoFar === 0 ? null : Math.round((currentSoFar - priorSoFar) * 100 / priorSoFar),
     share: agentId === null ? null : percent(total, sumOf(workspace)),
     pace: measure === 'usage' && thisPeriod && agentId === null && summary.period && onPace !== null
       ? { percent: onPace, by: SHORT_DATE.format(summary.period.end) }
       : null,
-    tasks: measure === 'estimate' && tasksUsed !== null
+    tasks: (measure === 'estimate' || ownTasks) && tasksUsed !== null
       ? { used: tasksUsed, left: thisPeriod ? planBalance(summary)?.tasksLeft ?? null : null }
       : null,
     providers: measure === 'estimate'
@@ -359,7 +378,7 @@ export function buildUsageReport(inputs: UsageReportInputs): UsageReport {
         ...reportRow(agent),
         topPerson: people && (tally(own, (charge) => charge.person, personName).rows[0]?.name ?? null),
         mainModel: tally(own, (charge) => charge.model, names.model).rows[0]?.name ?? null,
-        tasks: tasks && count(tasks.filter((task) => agentRow(task) === agent.key).length),
+        tasks: measure === 'tasks' ? count(agent.value) : tasks && count(tasks.filter((task) => agentRow(task) === agent.key).length),
       };
     }),
   };
@@ -452,22 +471,20 @@ function attributed(attribution: UsageActivityAttribution | undefined): Pick<Cha
 }
 
 /**
- * The Agent of each run that drew a task fee the host did not credit back.
+ * The first task row of each run whose fee the host did not credit back.
  * A row that names no run counts alone.
  */
-function keptTasks(rows: readonly BilledUsageRow[], runs: ReadonlyMap<string, UsageActivityAttribution>): (string | null)[] {
+function keptTasks(rows: readonly BilledUsageRow[]): BilledUsageRow[] {
   const named = new Map<string, BilledUsageRow[]>();
   const loose: BilledUsageRow[][] = [];
   for (const row of rows) {
     if (row.runId === null) loose.push([row]);
     else named.set(row.runId, (named.get(row.runId) ?? []).concat(row));
   }
-  const kept = (runRows: readonly BilledUsageRow[]) =>
-    runRows.some((row) => row.task) && runRows.every((row) => row.creditedBackMicros === 0);
-  return [
-    ...[...named].filter(([, runRows]) => kept(runRows)).map(([runId]) => runs.get(runId)?.agentId ?? null),
-    ...loose.filter(kept).map(() => null),
-  ];
+  return [...named.values(), ...loose].flatMap(runRows => {
+    if (runRows.some(row => row.creditedBackMicros > 0)) return [];
+    return runRows.find(row => row.task) ?? [];
+  });
 }
 
 /** What rows of one run drew: model and fee charges less what was credited back. */
@@ -510,14 +527,14 @@ export function activityExtras(
 /** The strip's facts, from the summary as the Plan page reads it. */
 export function planStrip(summary: BillingSummary): UsageReport['plan'] {
   const left = planBalance(summary);
-  const topUp = summary.autoTopUp;
+  const topUp = ownAiTasks(summary) ? null : summary.autoTopUp;
   const on = topUp && summary.plan && topUp.enabled && summary.pendingChange?.kind !== 'ends';
   return left && { left: left.left, autoTopUp: !topUp ? null : on ? 'on' : 'off' };
 }
 
-/** The Plan page's balance, which it does not show for an own key without a plan. */
+/** The balance shown on the Plan page. */
 function planBalance(summary: BillingSummary): BillingBalance | null {
-  if (summary.funding === 'own_key' && summary.plan === null) return null;
+  if (summary.funding === 'own_key' && summary.plan === null && !summary.earlyAccess) return null;
   return balance(summary, summary.plan && summary.offers.plans.find((offer) => offer.key === summary.plan?.key));
 }
 

@@ -84,7 +84,7 @@ import { mcpClientsPayload } from '../management/mcp-client-config.ts';
 import { checkMcpListing, withListing } from '../management/mcp-listing.ts';
 import { channelLabelKey, createUsageAdminApi } from './usage-api.ts';
 import { createRunReviewAdminApi } from './run-review-api.ts';
-import { platformBilling } from '../config/platform-billing.ts';
+import { BillingRefusal, platformBilling } from '../config/platform-billing.ts';
 import { runReview } from '../review/port.ts';
 import { installationFunding, platformFundsProvider } from '../config/platform-funding.ts';
 import {
@@ -92,6 +92,7 @@ import {
   availableRoleModels,
   chatModelName,
   subscriptionModels,
+  subscriptionOffered,
   chatModelPickerProviders,
   codingModelChoiceError,
   IMAGE_ROLE_PROVIDER_IDS,
@@ -6946,12 +6947,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }));
   };
 
-  // Already set up: any saved provider key, plus any active, enabled Agent or
-  // any Chickpea workspace with a default model. The key need not be for that
-  // Agent's or default's provider.
-  const installationSetUp = async (c: Context): Promise<boolean> => {
+  const installationSetUp = async (c: Context, snapshot: OnboardingSnapshot): Promise<boolean> => {
     const sources = await describeProviderKeySources(c.env as PlatformEnv | undefined, settings(c));
-    if (PROVIDER_KEY_IDS.every((id) => sources[id] === 'missing')) return false;
+    if (PROVIDER_KEY_IDS.every((id) => sources[id] === 'missing')) {
+      const { journey } = snapshot;
+      if (!onboardingTryStarted(journey)) return false;
+      return (await selectedSubscription(c, journey.selectedProviderId))?.configured === true;
+    }
     const configStore = store(c);
     const [installations, agents] = await Promise.all([
       configStore.listWorkspaceInstallations(),
@@ -6982,7 +6984,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (deploymentTenancy(c.env as PlatformEnv | undefined) !== 'installation' ||
         !isOwnerSession(principal) || new URL(c.req.url).search) return false;
     const snapshot = await readOnboardingJourney(settings(c));
-    if (snapshot?.journey.state !== 'active' || await installationSetUp(c)) return false;
+    if (snapshot?.journey.state !== 'active' || await installationSetUp(c, snapshot)) return false;
     return hostedSlackConnected(c);
   };
 
@@ -7003,10 +7005,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // Connect Slack: onboarding opens Admin instead.
   app.get('/admin/onboarding', async (c) => {
     const principal = principalByContext.get(c);
+    const env = c.env as PlatformEnv | undefined;
     let initial: AdminOnboardingPage['initial'] = null;
     try {
       const snapshot = await readOnboardingJourney(settings(c));
-      if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation' &&
+      if (deploymentTenancy(env) === 'installation' &&
           snapshot?.journey.state === 'active' && !await hostedSlackConnected(c)) {
         c.header('Cache-Control', 'no-store');
         return c.redirect('/admin', 302);
@@ -7016,6 +7019,17 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
     } catch {
       console.warn('[chickpea] Onboarding state unavailable');
+    }
+    const port = platformBilling();
+    if (isOwnerSession(principal) && deploymentTenancy(env) === 'installation' && port?.platformModelsOffered) {
+      let platformModelsOffered = false;
+      try {
+        const id = requireInstallationScope(env)?.installationId;
+        platformModelsOffered = !!id && await port.platformModelsOffered(id) === true;
+      } catch {
+        console.warn('[chickpea] Model offer unavailable');
+      }
+      return adminPage(c, { initial, platformModelsOffered });
     }
     return adminPage(c, { initial });
   });
@@ -7173,15 +7187,28 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         return name ? [[membership.id, name] as const] : [];
       }));
     },
-    ownKeyFacts: async (c) => {
+    ownKeyFacts: async (c, summary) => {
       const configStore = store(c);
       const [sources, installation, agents] = await Promise.all([
         describeProviderKeySources(c.env as PlatformEnv | undefined, settings(c)),
         modelDefaultInstallation(configStore),
         configStore.listUserAgents(),
       ]);
+      const savedKeys = new Set(PROVIDER_KEY_IDS.filter((id) => sources[id] !== 'missing'));
+      if (summary.funding === 'platform' && summary.offers.ownKeyPlanRequired === false && installation) {
+        const choices = await configStore.getModelConnections(c.env);
+        for (const id of ['anthropic', 'openai'] as const) {
+          const choice = choices[id];
+          if (choice?.method === 'api_key' && choice.usable) continue;
+          savedKeys.delete(id);
+          if (choice?.method === 'subscription' && choice.usable && choice.revision &&
+              choice.installationId === requireInstallationScope(c.env)?.installationId &&
+              choice.workspaceId === installation.workspaceId && await workspaceSubscriptionEnabled(c.env, id) &&
+              subscriptionOffered(id, c.env)) savedKeys.add(id);
+        }
+      }
       return {
-        savedKeys: new Set(PROVIDER_KEY_IDS.filter((id) => sources[id] !== 'missing')),
+        savedKeys,
         defaultModel: installation && (await configStore.getWorkspaceModelDefault(installation.workspaceId))?.modelId,
         agents: agents.filter((agent) => agent.lifecycle === 'active' && agent.enabled),
       };
@@ -11874,6 +11901,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (started.ok) await initializeChickpeaImageDefault(c, slack.teamId, principal.membershipId);
         return started;
       } catch (error) {
+        if (error instanceof BillingRefusal && error.reason === 'platform_models_unavailable') {
+          return c.json({ error: error.reason }, 409);
+        }
         const raced = await readOnboardingJourney(settings(c));
         if (!raced || (raced.journey.state !== 'complete' && !raced.journey.tryStartedAt)) throw error;
         return onboardingResponse(c, raced);

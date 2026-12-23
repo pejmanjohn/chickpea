@@ -375,3 +375,19 @@ test('hosted charges combine by vendor and model and leave genuine model names i
   const shown = report({ billed: null, attributions: [activity('spark', 'agent_a', '2026-10-10', { model: spark })] });
   assert.deepEqual(rows(shown.models), [[spark, 'gpt-5.3-codex-spark', '1', 100]]);
 });
+
+test('task reporting counts each kept task once and falls back to the Starter meter', () => {
+  const summary: BillingSummary = {
+    ...OWN_KEY_NO_PLAN, offers: { ...NO_PLAN.offers, ownKeyTaskFeeMicros: usd(0.1) },
+    earlyAccess: { usedMicros: usd(0.2), includedMicros: usd(20), resetsAt: new Date('2026-11-01T00:00:00Z') },
+  };
+  const shown = report({ summary });
+  assert.equal(shown.measure, 'tasks');
+  assert.equal(shown.range.since, 'Oct 1');
+  assert.deepEqual(shown.tasks, { used: '2', left: '198' });
+  assert.equal(shown.total.text, '2');
+  assert.equal(sum(shown.chart.series.flatMap(row => row.values)), 2);
+  assert.equal(report({ summary, agentId: 'agent_b' }).total.text, '1');
+  assert.deepEqual(report({ summary, billed: null }).tasks, shown.tasks);
+  assert.doesNotMatch(JSON.stringify(shown), /\$/);
+});

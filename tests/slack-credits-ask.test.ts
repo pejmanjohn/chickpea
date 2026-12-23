@@ -424,6 +424,7 @@ test('every cause has its own public words, which name no amount, card or failur
     top_up_unconfirmed: OUT_OF_USAGE_TEXT,
     trial_used: "This workspace's free trial usage is used up, so I can't start this one. Once an Owner chooses a plan, send it again.",
     trial_ended: "This workspace's free trial has ended, so I can't start this one. Once an Owner chooses a plan, send it again.",
+    early_access_used: "This workspace has used this month's free tasks, so I can't do this one. I can still chat. Once an Owner chooses a plan, send it again.",
     own_key_tasks_used: "This workspace has used this month's tasks, so I can't do this one. I can still chat. " +
       'Once an Owner adds more, send it again.',
     own_key_no_plan: "This workspace needs a plan for tasks, so I can't do this one. I can still chat. " +
@@ -473,8 +474,10 @@ test('the Owner\'s private reply gives each cause and its Plan page buttons, wit
       'Choose a plan, then send this again. Plans start at $25 a month.', [['Choose a plan', 'choose']]],
     [{ kind: 'credits_exhausted', cause: { kind: 'trial_ended' } }, 'Choose a plan, then send this again.',
       [['Choose a plan', 'choose']]],
-    [{ kind: 'credits_exhausted', cause: { kind: 'own_key_tasks_used' } }, 'Add usage or upgrade, then send this again.',
-      [['Add usage', 'add'], ['Upgrade plan', 'upgrade']]],
+    [{ kind: 'credits_exhausted', cause: { kind: 'early_access_used', plansFromCents: 5_000 } },
+      'Choose a plan, then send this again. Plans start at $50 a month.', [['Choose a plan', 'choose']]],
+    [{ kind: 'credits_exhausted', cause: { kind: 'own_key_tasks_used' } }, 'Upgrade your plan, then send this again.',
+      [['Upgrade plan', 'upgrade']]],
     [{ kind: 'credits_exhausted', cause: { kind: 'own_key_no_plan', plansFromCents: 10_000 } },
       'Tasks need a plan when this workspace uses its own API key. Plans with your own key start at $100 a month.',
       [['Choose the $100 plan', 'choose']]],

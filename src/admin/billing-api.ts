@@ -23,7 +23,7 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import { formatFee, formatPaymentMethod, formatPriceCents, formatUsageDollars, usagePercent, type UsageMicros } from '../usage/usage-display.ts';
 import { invalidRequest, noStore, readIdempotencyKey, readJson } from './api-support.ts';
 import { balance, type BillingBalance } from './billing-balance.ts';
-import { formatTasks, planTaskSaving, taskFee, taskRates } from './billing-tasks.ts';
+import { formatTasks, ownAiTasks, planTaskSaving, taskFee, taskRates } from './billing-tasks.ts';
 
 export const PLAN_PATH = '/admin/plan';
 
@@ -51,7 +51,7 @@ interface BillingAdminApiOptions {
   agentNames: (c: Context) => Promise<ReadonlyMap<string, string>>;
   /** Display names keyed by Chickpea membership ID. */
   personNames: (c: Context) => Promise<ReadonlyMap<string, string>>;
-  ownKeyFacts: (c: Context) => Promise<OwnKeyFacts>;
+  ownKeyFacts: (c: Context, summary: BillingSummary) => Promise<OwnKeyFacts>;
   /** After an Owner switches to Chickpea's models, sets what onboarding sets with them. */
   choseChickpeaModels: (c: Context) => Promise<void>;
   /** The Owner making a billing change, for the host's consent records. */
@@ -60,6 +60,7 @@ interface BillingAdminApiOptions {
 
 /** What paying with the installation's own key would rely on. */
 interface OwnKeyFacts {
+  /** Providers ready for the switch, including enrolled subscriptions where accepted. */
   readonly savedKeys: ReadonlySet<ProviderKeyId>;
   /** The workspace default chat model, while one is chosen. */
   readonly defaultModel: string | undefined;
@@ -95,11 +96,13 @@ interface AgentUse extends NamedUse {
  */
 interface BillingStatus {
   funding: BillingFunding;
+  taskPlan?: boolean;
+  starter?: boolean;
   /** `included` is null for a plan no longer on sale; `tasks` also when a task draws nothing. */
   plan: { key: string; name: string; price: string; included: string | null; tasks: string | null } | null;
   /** Null when the plan renews unchanged, or there is no plan. */
   pendingChange: { kind: 'ends'; on: string } | { kind: 'plan'; planName: string; on: string } | null;
-  /** Null without a plan period, which a plan can lack until its next subscription event. Task counts are for an own key only, and null when a task draws nothing. */
+  /** The early access month or paid period. Task counts are null when a task draws nothing. */
   meter: {
     used: string; included: string; percent: number; onPacePercent: number | null; resets: string;
     tasksUsed: string | null; tasksIncluded: string | null;
@@ -115,7 +118,7 @@ interface BillingStatus {
   ownKeyWithoutPlan: { minimumPrice: string; minimumTasks: string | null } | null;
   /** The plan's usage the host holds until the workspace switches to its own key, with the tasks it covers there; null on its own key. */
   heldForOwnKey: { usage: string; tasks: string | null } | null;
-  /** What the big number counts, in the order usage is spent; null for an own key without a plan. */
+  /** Null for an own key without a plan or early access. */
   balance: BillingBalance | null;
   /** Null where the host offers no auto top-up. Everyone sees whether it is on and whether it reached its limit; only an Owner sees more. */
   autoTopUp: { kind: 'no_plan' } | { kind: 'plan'; on: boolean; limitReached: boolean } | null;
@@ -200,6 +203,8 @@ export type BillingView =
     period: { start: string; end: string } | null;
     use: { byAgent: AgentUse[]; byPerson: NamedUse[] };
     offers: {
+      platformModelsOffered?: boolean;
+      ownKeyPlanRequired?: boolean;
       plans: {
         key: string; name: string; price: string; included: string; ownKeyMinimum: boolean; ownKeyEligible: boolean;
         /** What auto top-up adds each time on this plan, for the first plan's disclosure; null when the host doesn't say. */
@@ -248,7 +253,7 @@ export function createBillingAdminApi(options: BillingAdminApiOptions): Hono {
     const summary = await port.summary(installationId);
     if (!isOwner(c)) return billingView(summary, null);
     const [agentNames, personNames, ownKey] = await Promise.all([
-      options.agentNames(c), options.personNames(c), options.ownKeyFacts(c),
+      options.agentNames(c), options.personNames(c), options.ownKeyFacts(c, summary),
     ]);
     const inApp = { planChange: !!(port.previewPlanChange && port.changePlan), extraUsage: !!port.buyExtraUsage };
     return billingView(summary, { agentNames, personNames, ownKey, inApp });
@@ -265,7 +270,8 @@ export function createBillingAdminApi(options: BillingAdminApiOptions): Hono {
     const parsed = v.safeParse(fundingSchema, await readJson(c, MAX_BILLING_BODY_BYTES));
     if (!parsed.success) return invalidRequest(c);
     if (parsed.output.funding === 'own_key') {
-      const [summary, ownKey] = await Promise.all([port.summary(installationId), options.ownKeyFacts(c)]);
+      const summary = await port.summary(installationId);
+      const ownKey = await options.ownKeyFacts(c, summary);
       const setup = ownKeySetup(summary, ownKeyMinimumPlan(summary), ownKey);
       if (summary.funding === 'platform' && !setup.planReady) return c.json({ error: 'own_key_plan_required' }, 409);
       if (summary.funding === 'platform' && !setup.key.ready) return c.json({ error: 'own_key_missing', provider: setup.key.provider }, 409);
@@ -395,13 +401,17 @@ function currentPlanOffer(summary: BillingSummary): PlanOffer | undefined {
  */
 function topUpRaise(summary: BillingSummary, target: PlanOffer): { limitCents: number; limitRises: boolean; packCents: number | null } | null {
   const topUp = summary.autoTopUp;
-  if (!topUp?.enabled || !summary.plan) return null;
+  if (ownAiTasks(summary) || !topUp?.enabled || !summary.plan) return null;
   const limitRises = topUp.limit.rule === 'plan' && target.priceCents > summary.plan.priceCents;
   const before = extraUsageOffer(summary, topUp.pack.key);
   const after = topUp.pack.rule === 'plan' && target.autoTopUpPackKey !== undefined ? extraUsageOffer(summary, target.autoTopUpPackKey) : undefined;
   const packCents = after && after.priceCents > (before?.priceCents ?? 0) ? after.priceCents : null;
   if (!limitRises && packCents === null) return null;
   return { limitCents: limitRises ? target.priceCents : topUp.limit.cents, limitRises, packCents };
+}
+
+function displayAmount(summary: BillingSummary, micros: UsageMicros, rounding?: 'down'): string {
+  return ownAiTasks(summary) ? formatTasks(micros, 'own_key', summary.offers) ?? '' : formatUsageDollars(micros, rounding);
 }
 
 function planChangeView(
@@ -416,9 +426,9 @@ function planChangeView(
     kind: 'upgrade',
     key: target.key,
     price,
-    included: formatUsageDollars(target.includedMicros),
+    included: displayAmount(summary, target.includedMicros),
     today: formatPriceCents(preview.todayCents),
-    added: formatUsageDollars(preview.addedMicros, 'down'),
+    added: displayAmount(summary, preview.addedMicros, 'down'),
     from: summary.period ? SHORT_DATE.format(summary.period.end) : null,
     topUpRaise: raise && {
       limit: formatPriceCents(raise.limitCents),
@@ -494,12 +504,12 @@ function ownerAutoTopUp(summary: BillingSummary, planOffer: PlanOffer | undefine
 
 function purchaseView(summary: BillingSummary): PurchaseView | null {
   const purchase = summary.lastPurchase;
-  if (!purchase) return null;
+  if (!purchase || (ownAiTasks(summary) && purchase.kind === 'extra_usage')) return null;
   return purchase.kind === 'extra_usage'
     ? { kind: 'extra_usage', granted: purchase.granted, usage: formatUsageDollars(purchase.usageMicros) }
     : {
       kind: 'plan', granted: purchase.granted, newPeriod: purchase.newPeriod ?? purchase.first,
-      added: formatUsageDollars(purchase.addedMicros, 'down'),
+      added: displayAmount(summary, purchase.addedMicros, 'down'),
     };
 }
 
@@ -514,24 +524,26 @@ function billingView(summary: BillingSummary, owner: OwnerFacts | null): Billing
     ...status,
     period: summary.period && { start: SHORT_DATE.format(summary.period.start), end: SHORT_DATE.format(summary.period.end) },
     use: {
-      byAgent: namedUse(summary.use.byAgent, owner.agentNames),
-      byPerson: namedUse(summary.use.byPerson, owner.personNames).map(({ id: _id, ...row }) => row),
+      byAgent: namedUse(summary.use.byAgent, owner.agentNames, summary),
+      byPerson: namedUse(summary.use.byPerson, owner.personNames, summary).map(({ id: _id, ...row }) => row),
     },
     offers: {
+      ...(offers.platformModelsOffered === false ? { platformModelsOffered: false } : {}),
+      ...(offers.ownKeyPlanRequired === false ? { ownKeyPlanRequired: false } : {}),
       plans: offers.plans.map((offer) => ({
         key: offer.key,
-        name: offer.name,
+        name: status.taskPlan ? offer.ownKeyName ?? offer.name : offer.name,
         price: formatPriceCents(offer.priceCents),
-        included: formatUsageDollars(offer.includedMicros),
+        included: displayAmount(summary, offer.includedMicros),
         ownKeyMinimum: offer.key === minimum.key,
         ownKeyEligible: offer.ownKeyEligible,
-        topUpPack: topUpPackPrice(summary, offer),
+        topUpPack: status.taskPlan ? null : topUpPackPrice(summary, offer),
         tasks: {
           platform: formatTasks(offer.includedMicros, 'platform', offers),
           ownKey: offer.ownKeyEligible ? formatTasks(offer.includedMicros, 'own_key', offers) : null,
         },
       })),
-      extraUsage: offers.extraUsage.map((offer) => ({
+      extraUsage: status.taskPlan ? [] : offers.extraUsage.map((offer) => ({
         key: offer.key,
         price: formatPriceCents(offer.priceCents),
         usage: formatUsageDollars(offer.usageMicros),
@@ -543,14 +555,18 @@ function billingView(summary: BillingSummary, owner: OwnerFacts | null): Billing
       rolloverMonths: offers.rolloverMonths,
     },
     ownKey: ownKeySetup(summary, minimum, owner.ownKey),
-    topUp: ownerAutoTopUp(summary, planOffer),
+    topUp: status.taskPlan ? null : ownerAutoTopUp(summary, planOffer),
     inApp: owner.inApp,
     purchase: purchaseView(summary),
   };
 }
 
 function billingStatus(summary: BillingSummary, minimum: PlanOffer): BillingStatus {
-  const { funding, offers, planUsage, period, rollover, extraUsage, trial } = summary;
+  const { funding, offers, period, rollover, extraUsage, trial } = summary;
+  const taskPlan = ownAiTasks(summary);
+  const starter = taskPlan && !summary.plan ? summary.earlyAccess : null;
+  const planUsage = starter ?? summary.planUsage;
+  const resets = starter?.resetsAt ?? period?.end;
   const planOffer = summary.plan && offers.plans.find((offer) => offer.key === summary.plan?.key);
   const pending = summary.plan && summary.pendingChange;
   const ownKeyTasks = (micros: UsageMicros) => funding === 'own_key' ? formatTasks(micros, 'own_key', offers) : null;
@@ -558,29 +574,31 @@ function billingStatus(summary: BillingSummary, minimum: PlanOffer): BillingStat
   const held = summary.heldForOwnKey?.usageMicros ?? (0 as UsageMicros);
   return {
     funding,
+    ...(taskPlan ? { taskPlan: true } : {}),
+    ...(starter ? { starter: true } : {}),
     plan: summary.plan && {
       key: summary.plan.key,
-      name: summary.plan.name,
+      name: taskPlan ? planOffer?.ownKeyName ?? summary.plan.name : summary.plan.name,
       price: formatPriceCents(summary.plan.priceCents),
-      included: planOffer ? formatUsageDollars(planOffer.includedMicros) : null,
+      included: planOffer ? displayAmount(summary, planOffer.includedMicros) : null,
       tasks: planOffer ? formatTasks(planOffer.includedMicros, funding, offers) : null,
     },
     pendingChange: pending?.kind === 'ends' ? { kind: 'ends', on: SHORT_DATE.format(pending.at) }
       : pending?.kind === 'plan' ? { kind: 'plan', planName: pending.plan.name, on: SHORT_DATE.format(pending.at) }
       : null,
-    meter: planUsage && period && {
-      used: formatUsageDollars(planUsage.usedMicros, 'down'),
-      included: formatUsageDollars(planUsage.includedMicros),
+    meter: planUsage && resets ? {
+      used: displayAmount(summary, planUsage.usedMicros, 'down'),
+      included: displayAmount(summary, planUsage.includedMicros),
       percent: usagePercent(planUsage.usedMicros, planUsage.includedMicros),
-      onPacePercent: planUsage.onPacePercent,
-      resets: SHORT_DATE.format(period.end),
+      onPacePercent: 'onPacePercent' in planUsage ? planUsage.onPacePercent : null,
+      resets: SHORT_DATE.format(resets),
       tasksUsed: ownKeyTasks(planUsage.usedMicros),
       tasksIncluded: ownKeyTasks(planUsage.includedMicros),
-    },
+    } : null,
     rollover: rollover && rollover.remainingMicros > 0
-      ? { remaining: formatUsageDollars(rollover.remainingMicros), until: SHORT_DATE.format(rollover.expiresAt) }
+      ? { remaining: displayAmount(summary, rollover.remainingMicros), until: SHORT_DATE.format(rollover.expiresAt) }
       : null,
-    extraUsage: extraUsage && extraUsage.remainingMicros > 0
+    extraUsage: !taskPlan && extraUsage && extraUsage.remainingMicros > 0
       ? {
         remaining: formatUsageDollars(extraUsage.remainingMicros),
         frozen: extraUsage.frozen,
@@ -588,21 +606,21 @@ function billingStatus(summary: BillingSummary, minimum: PlanOffer): BillingStat
         bar: extraUsageBar(extraUsage),
       }
       : null,
-    trial: trial && {
+    trial: taskPlan ? null : trial && {
       remaining: formatUsageDollars(trial.remainingMicros),
       granted: formatUsageDollars(trial.grantedMicros),
       used: formatUsageDollars(trialUsed, 'down'),
       percent: usagePercent(trialUsed, trial.grantedMicros),
       until: SHORT_DATE.format(trial.expiresAt),
     },
-    ownKeyWithoutPlan: funding === 'own_key' && summary.plan === null
+    ownKeyWithoutPlan: funding === 'own_key' && summary.plan === null && !starter
       ? { minimumPrice: formatPriceCents(minimum.priceCents), minimumTasks: formatTasks(minimum.includedMicros, 'own_key', offers) }
       : null,
     heldForOwnKey: funding === 'platform' && summary.plan && held > 0
       ? { usage: formatUsageDollars(held), tasks: formatTasks(held, 'own_key', offers) }
       : null,
-    balance: funding === 'own_key' && summary.plan === null ? null : balance(summary, planOffer),
-    autoTopUp: autoTopUpStatus(summary),
+    balance: funding === 'own_key' && summary.plan === null && !starter ? null : balance(summary, planOffer),
+    autoTopUp: taskPlan ? null : autoTopUpStatus(summary),
     taskFee: formatFee(offers.taskFeeMicros),
   };
 }
@@ -633,7 +651,7 @@ function ownKeySetup(summary: BillingSummary, minimum: PlanOffer, facts: OwnKeyF
   const provider = keyProvider(facts.defaultModel) ?? null;
   const keyed = provider ? facts.savedKeys.has(provider) : facts.savedKeys.size > 0;
   return {
-    planReady: summary.plan !== null && summary.plan.priceCents >= minimum.priceCents,
+    planReady: summary.offers.ownKeyPlanRequired === false || (summary.plan !== null && summary.plan.priceCents >= minimum.priceCents),
     minimumPlan: { key: minimum.key, price: formatPriceCents(minimum.priceCents) },
     key: keyed
       ? {
@@ -697,7 +715,7 @@ function redirect(c: Context, target: { url: string }): Response {
 }
 
 /** Named rows, largest first, then one row gathering the rest; each bar is its share of the largest row. */
-function namedUse(use: readonly UsageRow[], names: ReadonlyMap<string, string>): AgentUse[] {
+function namedUse(use: readonly UsageRow[], names: ReadonlyMap<string, string>, summary: BillingSummary): AgentUse[] {
   const named: { id: string | null; name: string | null; micros: number }[] = [];
   let unnamed = 0;
   for (const row of use) {
@@ -711,7 +729,7 @@ function namedUse(use: readonly UsageRow[], names: ReadonlyMap<string, string>):
   return rows.map((row) => ({
     id: row.id,
     name: row.name,
-    used: formatUsageDollars(row.micros as UsageMicros),
+    used: displayAmount(summary, row.micros as UsageMicros),
     bar: largest > 0 ? Math.round(row.micros * 100 / largest) : 0,
   }));
 }

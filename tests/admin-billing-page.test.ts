@@ -145,7 +145,10 @@ async function harness(options: {
   clock?: { now: number };
   /** Timers of a second or more wait for firePoll() instead of running. */
   manualPolls?: boolean;
+  platformModelsOffered?: boolean;
+  subscription?: 'anthropic' | 'openai';
   platformFailures?: number;
+  platformFailureStatus?: number;
   platformFailureBody?: unknown;
   platformHeld?: boolean;
   switchFails?: Error;
@@ -256,6 +259,9 @@ async function harness(options: {
       return response({ providers: ['anthropic', 'openai', 'openrouter'].map((id) => ({ id, configured: false, suggestions: [] })) });
     }
     if (path === '/admin/api/slack-connection') return response({ connected: true, teamId: 'TACME', teamName: 'Acme' });
+    if (options.subscription && path === '/admin/api/providers/' + options.subscription + '/connection') {
+      return response({ subscriptionAvailable: true, subscriptionConnected: false, method: 'api_key', revision: null, state: 'unavailable' });
+    }
     if (path === '/admin/api/providers') {
       return response({ providers: (['anthropic', 'openai'] as const).map((id) => ({
         ...(savedKeys.has(id) ? { id, status: 'stored', modelCount: 2 } : { id, status: 'missing', modelCount: null }),
@@ -274,7 +280,7 @@ async function harness(options: {
       await platformGate;
       if (platformFailures > 0) {
         platformFailures -= 1;
-        return response(options.platformFailureBody ?? { error: 'internal_error' }, 500);
+        return response(options.platformFailureBody ?? { error: 'internal_error' }, options.platformFailureStatus ?? 500);
       }
       onboarding = { ...CONNECT_AGENT, modelId: 'anthropic/claude-opus-5-5' };
       return response(onboarding);
@@ -294,6 +300,7 @@ async function harness(options: {
     selfHosted: options.selfHosted ?? !options.billingOffered,
     billingOffered: options.billingOffered,
     onboarding: start.pathname === '/admin/onboarding' ? {
+      ...(options.platformModelsOffered === undefined ? {} : { platformModelsOffered: options.platformModelsOffered }),
       initial: role === 'member' || options.onboardingUnread === true ? null : onboarding,
     } : undefined,
   });
@@ -2200,4 +2207,135 @@ test('on an own key, a task with an unpriced execution shows its token split wit
   const { tokens } = await openedTask(OWN_KEY_PLUS, await usageTask({}, { unpriced: true }));
   assert.equal(text(tokens), '4,836,242 36 input · 3,569,396 cache reads · 1,255,348 cache writes · 11,462 output');
   assert.doesNotMatch(tokens, /\$|u-cost/);
+});
+
+const OWN_AI_OFFERS: BillingSummary['offers'] = {
+  ...TWO_FEE_OFFERS,
+  platformModelsOffered: false, ownKeyPlanRequired: false, ownKeyTaskFeeMicros: usd(0.1),
+  ownKeyMinimumPlanKey: 'plan_50',
+  plans: [25, 50, 100, 200, 300, 500].map((price) => ({
+    key: 'plan_' + price, name: 'Chickpea $' + price + ' plan', priceCents: price * 100,
+    ownKeyName: price === 50 ? 'Team' : price === 100 ? 'Business' : '$' + price + ' plan',
+    includedMicros: usd(price), ownKeyEligible: price >= 50,
+  })),
+  extraUsage: [],
+};
+
+function starter(used: number): BillingSummary {
+  return {
+    ...OWN_KEY_NO_PLAN, offers: OWN_AI_OFFERS,
+    earlyAccess: { usedMicros: usd(used / 10), includedMicros: usd(20), resetsAt: new Date('2027-01-01T00:00:00Z') },
+  };
+}
+
+const OWN_AI_TEAM: BillingSummary = {
+  ...OWN_KEY_NO_PLAN, offers: OWN_AI_OFFERS, plan: OWN_AI_OFFERS.plans[1]!, period: PERIOD,
+  planUsage: { usedMicros: usd(12.3), includedMicros: usd(50), onPacePercent: 65 },
+  use: { byAgent: [{ id: 'agent_research', usageMicros: usd(12.3) }], byPerson: [] },
+};
+
+function tasksOnly(html: string) {
+  assert.doesNotMatch(text(html), /¢|\$[\d.,]+ (?:of usage|left|used)|extra usage|add usage|auto top-up|provider spend|per task/i);
+}
+
+for (const used of [0, 73, 200]) {
+  test(`Starter at ${used} of 200`, async () => {
+    const { html } = await harness({ path: '/admin/plan', billingOffered: true, summary: starter(used) });
+    const status = hero(html());
+    assertShows(status, 'Starter');
+    assertShows(status, 'Free during early access');
+    assertShows(status, `${used} of 200 tasks used`);
+    assertShows(status, 'Resets Jan 1');
+    assert.match(status, new RegExp('aria-valuenow="' + Math.floor(used / 2) + '"'));
+    assert.equal(text(status).includes('Tasks are paused'), used === 200);
+    const levels = cardLevels(html(), 'own_key');
+    assert.deepEqual(levels.options.map(option => option.match(/[\d,]+ tasks/)?.[0]),
+      ['500 tasks', '1,000 tasks', '2,000 tasks', '3,000 tasks', '5,000 tasks']);
+    assertShows(html(), 'Team');
+    tasksOnly(html());
+  });
+}
+
+test('Team on your own AI counts tasks through upgrade and checkout', async () => {
+  const summary: BillingSummary = { ...OWN_AI_TEAM, debtMicros: usd(4),
+    lastPurchase: { kind: 'plan', first: true, granted: true, addedMicros: usd(50) } };
+  const page = await harness({ path: '/admin/plan?billing=done', billingOffered: true, summary, port: savedCardHost([]) });
+  assertShows(hero(page.html()), 'Team');
+  assertShows(hero(page.html()), '377 tasks left');
+  assertShows(hero(page.html()), '123 of 500 tasks used');
+  assertShows(page.html(), 'Research 123');
+  tasksOnly(page.html());
+  page.choose('own_key', 'plan_100');
+  await page.click({ 'data-action': 'billing-plan-change', 'data-key': 'plan_100', 'data-at': 'own_key' });
+  assertShows(page.html(), '193 tasks');
+  tasksOnly(page.html());
+  await page.click({ 'data-action': 'billing-plan-change-confirm' });
+  tasksOnly(page.html());
+  const member = await harness({ path: '/admin/plan', billingOffered: true, owner: false, summary });
+  assertShows(hero(member.html()), '123 of 500 tasks used');
+  tasksOnly(member.html());
+});
+
+test('a closed model offer leaves only your own AI', async () => {
+  const page = await harness({ path: '/admin/plan', billingOffered: true, summary: OWN_AI_TEAM });
+  assert.doesNotMatch(page.html(), /plan-card-platform|billing-switch-funding|models included/i);
+  assertShows(page.html(), 'Your own AI');
+});
+
+test('switching to your own AI needs a subscription or API key and no plan', async () => {
+  const summary = { ...TRIAL, offers: { ...OWN_AI_OFFERS, platformModelsOffered: true } };
+  const needs = await harness({ path: '/admin/plan', billingOffered: true, summary, ownKey: NEEDS_ANTHROPIC });
+  const own = card(needs.html(), 'own_key');
+  assertShows(own, 'subscription or API key');
+  assert.match(own, /settings\/providers\?return=plan/);
+  assert.doesNotMatch(own, /billing-choose-plan|billing-plan-level/);
+  const settings = await harness({ path: '/admin/settings/providers?return=plan&ai=own', billingOffered: true, summary, ownKey: NEEDS_ANTHROPIC });
+  assertShows(settings.html(), 'Connect a subscription or API key');
+  await settings.saveKey('anthropic');
+  assert.deepEqual(settings.portCalls, [['chooseFunding', 'own_key']]);
+  const ready = await harness({ path: '/admin/plan?step=own-key', billingOffered: true, summary });
+  assertShows(ready.html(), 'Switch to your own AI?');
+  await ready.click({ 'data-action': 'billing-funding-confirm' });
+  assert.deepEqual(ready.portCalls, [['chooseFunding', 'own_key']]);
+});
+
+test('legacy hosts keep their key and usage cards until they offer task pricing', async () => {
+  const page = await harness({ path: '/admin/plan', billingOffered: true, summary: OWN_KEY_PLUS });
+  assertShows(page.html(), '$83.40 of usage left');
+  assertShows(page.html(), 'Your own API key');
+  assertShows(page.html(), 'Models included');
+  page.setSummary(OWN_AI_TEAM);
+  await page.click({ 'data-action': 'open-billing' });
+  tasksOnly(page.html());
+});
+
+for (const [subscription, name] of [['anthropic', 'Claude'], ['openai', 'ChatGPT']] as const) {
+  test(`hosted provider cards offer ${name} where enrolled`, async () => {
+    const page = await harness({ path: '/admin/onboarding', billingOffered: true, platformModelsOffered: false, subscription });
+    assert.equal(platformRequests(page.requests), 0);
+    assert.deepEqual(stepLabels(page.html()), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
+    await page.click({ 'data-action': 'onboarding-provider-select', 'data-provider': subscription });
+    assertShows(page.html(), name + ' subscription');
+    assertShows(page.html(), 'Sign in with ' + name);
+    assert.match(page.html(), /onboarding-provider-key/);
+  });
+}
+
+test('a withdrawn model offer returns to providers without a diagnostic', async () => {
+  const page = await harness({ path: '/admin/onboarding', billingOffered: true, platformModelsOffered: true,
+    platformFailures: 1, platformFailureStatus: 409, platformFailureBody: { error: 'platform_models_unavailable' } });
+  assertShows(page.html(), 'Choose your model provider');
+  assert.equal(stepLabels(page.html()).length, 5);
+  assert.doesNotMatch(page.html(), /platform_models_unavailable/);
+  assert.equal(platformRequests(page.requests), 1);
+});
+
+test('Usage shows tasks through the activity detail', async () => {
+  const { page } = await openedTask(OWN_AI_TEAM, await usageTask({}), {
+    usage: async () => ({ rows: [{ runId: 'sub_task', day: new Date().toISOString().slice(0, 10), task: true,
+      feeMicros: usd(0.1), modelMicros: usd(0), creditedBackMicros: usd(0) }] }),
+  });
+  assertShows(page.html(), 'Tasks by day');
+  assertShows(page.html(), '377 tasks left');
+  assert.doesNotMatch(text(page.html()), /\$|¢|spend/i);
 });
