@@ -50,54 +50,70 @@
     var state = empty("");
 
     // `form`: the trigger being made or edited. `setup`: the one whose address and secret are showing.
+    // Each keeps the trigger as it was when it opened, so a refresh behind it changes nothing it shows or sends.
     function empty(agentId) {
-      return { agentId: agentId, available: true, triggers: [], connections: [], loaded: false, loading: false, busy: "", error: "", notice: "", confirm: "", form: null, setup: null };
+      return { agentId: agentId, available: true, triggers: [], connections: [], loaded: false, busy: "", error: "", notice: "", confirm: "", form: null, setup: null };
     }
 
     function path(rest) { return "/admin/api/agents/" + encodeURIComponent(state.agentId) + "/triggers" + (rest || ""); }
     function byId(id) { return state.triggers.find(function (trigger) { return trigger.id === id; }); }
-    function said(error, otherwise) { return error && error.serverMessage || otherwise; }
+    function key() {
+      return "admin-ui:trigger:" + Date.now() + ":" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    }
+    function said(error, otherwise) {
+      if (error && (error.status === 403 || error.status === 404) && !error.serverMessage) return "This trigger is gone, or you can no longer change it.";
+      return error && error.serverMessage || otherwise;
+    }
 
+    // A list read before a change was made says nothing of the change, so a change makes it too old to use.
+    var reads = 0;
     function load(agentId) {
       if (state.agentId !== agentId) state = empty(agentId);
       var asked = state;
-      asked.loading = true;
+      var read = reads += 1;
       host.render();
       return host.api(path(), { cache: "no-store" }).then(function (body) {
-        if (state !== asked) return;
-        Object.assign(state, { available: body.available, triggers: body.triggers, connections: body.connections, loaded: true, loading: false });
+        if (state !== asked || read !== reads) return;
+        Object.assign(state, { available: body.available, triggers: body.triggers, connections: body.connections, loaded: true });
         host.render();
       }, function (error) {
-        if (state !== asked) return;
-        state.loading = false;
+        if (state !== asked || read !== reads) return;
         state.error = said(error, "Could not load triggers.");
         host.render();
       });
     }
 
-    // One change at a time. A repeat of the same request carries the same key, so it is made once.
-    var attempt = { request: "", key: "" };
-    function send(busy, method, rest, body, done, failed) {
+    // The page now shows this Agent's triggers, or something else. A secret goes as its page does. A form stays
+    // while the person looks at the Agent's other tabs, and Admin asks before they leave the Agent with one.
+    var shown = "";
+    function show(agentId) {
+      var left = shown;
+      shown = agentId;
+      if (left && left !== agentId && state.agentId === left) {
+        state = Object.assign(empty(left), { available: state.available, triggers: state.triggers, connections: state.connections, loaded: state.loaded, form: state.form });
+      }
+    }
+
+    // One change at a time. `done` and `failed` may name what to focus.
+    function send(busy, method, rest, body, done, failed, sameKey) {
       if (state.busy) return Promise.resolve();
       var asked = state;
-      var request = [state.agentId, method, rest, JSON.stringify(body)].join(" ");
-      if (attempt.request !== request) attempt = { request: request, key: "admin-ui:trigger:" + Date.now() + ":" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) };
       Object.assign(state, { busy: busy, error: "", notice: "" });
+      reads += 1;
       host.render();
+      var settle = function (then) {
+        return function (answer) {
+          reads += 1;
+          if (state !== asked) return;
+          state.busy = "";
+          var focus = then(answer);
+          host.render();
+          if (focus) host.focus(focus);
+        };
+      };
       return host.api(path(rest), {
-        method: method, headers: { "content-type": "application/json", "idempotency-key": attempt.key }, body: JSON.stringify(body)
-      }).then(function (answer) {
-        attempt = { request: "", key: "" };
-        if (state !== asked) return;
-        state.busy = "";
-        done(answer);
-        host.render();
-      }, function (error) {
-        if (state !== asked) return;
-        state.busy = "";
-        failed(error);
-        host.render();
-      });
+        method: method, headers: { "content-type": "application/json", "idempotency-key": sameKey || key() }, body: JSON.stringify(body)
+      }).then(settle(done), settle(failed));
     }
 
     function keep(trigger) {
@@ -108,20 +124,31 @@
 
     // ---- Making and editing ------------------------------------------------
 
+    function draft(trigger) {
+      return {
+        version: trigger.version, name: trigger.name, task: trigger.task, types: trigger.filter.types.join(", "),
+        conditions: trigger.filter.conditions.map(function (rule) { return Object.assign({ value: "" }, rule); }),
+        groupBy: trigger.groupBy || "", connections: trigger.connectionAccountIds.slice()
+      };
+    }
+
+    // What a person may have typed, to tell whether they did and whether somebody else changed the same.
+    function typed(form) {
+      return JSON.stringify([form.sender, form.channelId, form.name, form.task, form.types, form.conditions, form.groupBy, form.connections.slice().sort()]);
+    }
+
     function openForm(trigger) {
       var channels = host.channels();
       Object.assign(state, { error: "", notice: "", confirm: "", setup: null });
-      state.form = trigger ? {
-        id: trigger.id, version: trigger.version, sender: trigger.sender, name: trigger.name, task: trigger.task, channelId: trigger.channel.id,
-        types: trigger.filter.types.join(", "), conditions: trigger.filter.conditions.map(function (rule) { return Object.assign({ value: "" }, rule); }),
-        groupBy: trigger.groupBy || "", connections: trigger.connectionAccountIds.slice(), error: ""
-      } : {
-        id: "", sender: "github", name: "", task: "", channelId: channels.length === 1 ? channels[0].id : "",
-        types: "", conditions: [], groupBy: "", connections: [], error: ""
-      };
+      state.form = Object.assign({ id: "", sender: "github", channelId: channels.length === 1 ? channels[0].id : "", channelName: "", error: "", newer: null, attempt: null },
+        draft({ version: 0, name: "", task: "", filter: { types: [], conditions: [] }, connectionAccountIds: [] }),
+        trigger ? Object.assign({ id: trigger.id, sender: trigger.sender, channelId: trigger.channel.id, channelName: trigger.channel.name }, draft(trigger)) : {});
+      state.form.opened = typed(state.form);
       host.render();
       host.focus("trigger-name");
     }
+
+    function dirty() { return Boolean(state.form) && typed(state.form) !== state.form.opened; }
 
     function formBody(form) {
       return {
@@ -129,7 +156,7 @@
         filter: {
           types: form.types.split(/[\s,]+/).filter(Boolean),
           conditions: form.conditions.filter(function (rule) { return rule.path.trim(); }).map(function (rule) {
-            return Object.assign({ path: rule.path.trim(), op: rule.op }, rule.op === "exists" ? {} : { value: rule.value.trim() });
+            return Object.assign({ path: rule.path.trim(), op: rule.op }, rule.op === "exists" ? {} : { value: rule.value });
           })
         }
       };
@@ -147,7 +174,7 @@
       for (var i = 0; i < form.conditions.length; i += 1) {
         var rule = form.conditions[i];
         if (!fieldPath.test(rule.path.trim())) return ["trigger-condition-path-" + i, "Write a field with dots, such as " + SENDERS[form.sender].field + "."];
-        if (rule.op !== "exists" && !rule.value.trim()) return ["trigger-condition-value-" + i, "Say what the field is compared with."];
+        if (rule.op !== "exists" && !rule.value) return ["trigger-condition-value-" + i, "Say what the field is compared with."];
       }
       if (body.groupBy && !fieldPath.test(body.groupBy)) return ["trigger-group", "Write a field with dots, such as " + SENDERS[form.sender].field + "."];
       return null;
@@ -166,19 +193,50 @@
       form.error = "";
       if (form.id) body.expectedVersion = form.version;
       else Object.assign(body, { sender: form.sender, channelId: form.channelId, timezone: host.timezone() });
+      // A repeat of the same request carries the same key, so it is made once.
+      var request = JSON.stringify(body);
+      if (!form.attempt || form.attempt.request !== request) form.attempt = { request: request, key: key() };
       return send("save", form.id ? "PUT" : "POST", form.id ? "/" + encodeURIComponent(form.id) : "", body, function (answer) {
         keep(answer.trigger);
         state.form = null;
-        if (form.id) state.notice = "Trigger saved.";
-        else state.setup = { id: answer.trigger.id, secret: answer.secret || "", pasted: "", error: "" };
-      }, function (error) { form.error = said(error, "The trigger could not be saved. Try again."); });
+        if (!form.id) return openSetup(answer.trigger, answer.secret);
+        state.notice = "Trigger saved.";
+        return "trigger-edit-" + form.id;
+      }, function (error) {
+        form.error = said(error, "The trigger could not be saved. Try again.");
+        if (error && error.message === "routine_version_conflict") return catchUp(form);
+      }, form.attempt.key);
+    }
+
+    // Somebody changed the trigger while this form was open. Pausing it is no reason to lose what was typed.
+    function catchUp(form) {
+      form.error = "This trigger changed since you opened it.";
+      var id = form.id;
+      load(state.agentId).then(function () {
+        var latest = byId(id);
+        if (state.form !== form || !latest || !latest.actions.edit) return;
+        if (typed(Object.assign({}, form, draft(latest))) === form.opened) {
+          form.version = latest.version;
+          form.error = "This trigger was paused or resumed since you opened it. Save again to keep your changes.";
+        } else {
+          form.newer = latest;
+          form.error = "Somebody else's changes to this trigger were saved since you opened it.";
+        }
+        host.render();
+      });
     }
 
     // ---- The address and its secret ------------------------------------------
 
+    function openSetup(trigger, secret) {
+      Object.assign(state, { form: null, error: "", notice: "", confirm: "" });
+      state.setup = { trigger: trigger, secret: secret || "", pasted: "", saved: false, error: "" };
+      return SENDERS[trigger.sender].issued ? "trigger-address" : "trigger-secret";
+    }
+
     function saveSecret() {
       var setup = state.setup;
-      var issued = SENDERS[byId(setup.id).sender].issued;
+      var issued = SENDERS[setup.trigger.sender].issued;
       if (!issued && !setup.pasted.trim()) {
         setup.error = "Paste the signing secret first.";
         host.render();
@@ -186,20 +244,29 @@
         return Promise.resolve();
       }
       setup.error = "";
-      return send("secret", "POST", "/" + encodeURIComponent(setup.id) + "/secret", Object.assign({ expectedSecretVersion: byId(setup.id).secretVersion }, issued ? {} : { secret: setup.pasted.trim() }), function (answer) {
-        keep(answer.trigger);
-        setup.pasted = "";
-        setup.secret = answer.secret || "";
-        setup.saved = !issued;
-      }, function (error) { setup.error = said(error, "The secret could not be saved. Try again."); });
+      return send("secret", "POST", "/" + encodeURIComponent(setup.trigger.id) + "/secret",
+        Object.assign({ expectedSecretVersion: setup.trigger.secretVersion }, issued ? {} : { secret: setup.pasted.trim() }), function (answer) {
+          keep(answer.trigger);
+          Object.assign(setup, { trigger: answer.trigger, pasted: "", secret: answer.secret || "", saved: !issued });
+          return issued ? "trigger-issued" : "trigger-setup-done";
+        }, function (error) {
+          setup.error = said(error, "The secret could not be saved. Try again.");
+          if (!error || error.message !== "secret_changed") return;
+          // They are told that somebody replaced it. Only then may pressing the button again replace that one.
+          load(state.agentId).then(function () {
+            var latest = byId(setup.trigger.id);
+            if (state.setup === setup && latest && latest.actions.replaceSecret) setup.trigger = latest;
+          });
+        });
     }
 
     function copy(button) {
       var field = root.document.getElementById(button.getAttribute("data-copy"));
       if (!field) return;
-      var show = function (label) {
-        button.textContent = label;
-        setTimeout(function () { button.textContent = "Copy"; }, 2000);
+      var label = button.innerHTML;
+      var show = function (said) {
+        button.textContent = said;
+        setTimeout(function () { button.innerHTML = label; }, 2000);
       };
       var failed = function () { field.select(); show("Press \u2318C or Ctrl+C"); };
       try { root.navigator.clipboard.writeText(field.value).then(function () { show("Copied"); }, failed); } catch (_) { failed(); }
@@ -213,9 +280,12 @@
         if (action === "delete") state.triggers = state.triggers.filter(function (other) { return other.id !== id; });
         else keep(answer.trigger);
         state.notice = { pause: "Trigger paused.", resume: "Trigger resumed.", delete: "Trigger deleted." }[action];
+        return action === "delete" ? "trigger-new" : "trigger-control-" + id;
       }, function (error) {
         state.confirm = "";
-        state.error = said(error, "The trigger could not be changed. Try again.");
+        state.error = error && error.message === "routine_version_conflict" ? "This trigger changed meanwhile. Look at it, and try again."
+          : said(error, "The trigger could not be changed. Try again.");
+        load(state.agentId);
       });
     }
 
@@ -231,6 +301,7 @@
       if (action === "trigger-edit" && byId(id)) openForm(byId(id));
       if (action === "trigger-form-cancel") { state.form = null; host.render(); host.focus("trigger-new"); }
       if (action === "trigger-form-save" && state.form) saveForm();
+      if (action === "trigger-form-newer" && state.form && state.form.newer) openForm(state.form.newer);
       if (action === "trigger-condition-add" && state.form) {
         state.form.conditions.push({ path: "", op: "is", value: "" });
         host.render();
@@ -238,8 +309,9 @@
       }
       if (action === "trigger-condition-remove" && state.form) { state.form.conditions.splice(at, 1); host.render(); host.focus("trigger-condition-add"); }
       if (action === "trigger-setup" && byId(id)) {
-        Object.assign(state, { setup: { id: id, secret: "", pasted: "", error: "" }, form: null, error: "", notice: "", confirm: "" });
+        var first = openSetup(byId(id));
         host.render();
+        host.focus(first);
       }
       if (action === "trigger-setup-done") { state.setup = null; host.render(); host.focus("trigger-new"); }
       if (action === "trigger-secret-save" && state.setup) saveSecret();
@@ -320,10 +392,10 @@
         '</div><div class="agent-schedule-actions trigger-actions">' + (asking
           ? button("trigger-delete-cancel", "Cancel", { id: "trigger-delete-cancel", style: "btn-ghost", attrs: id }) +
             button("trigger-control", "Delete", { style: "btn-danger", attrs: id + ' data-control="delete"', name: name, busy: trigger.id + ":delete", busyLabel: "Deleting\u2026" })
-          : (actions.replaceSecret ? button("trigger-setup", "Set up", { attrs: id, name: name }) : "") +
-            (actions.edit ? button("trigger-edit", "Edit", { attrs: id, name: name }) : "") +
-            (actions.pause ? button("trigger-control", "Pause", { attrs: id + ' data-control="pause"', name: name, busy: trigger.id + ":pause", busyLabel: "Pausing\u2026" }) : "") +
-            (actions.resume ? button("trigger-control", "Resume", { attrs: id + ' data-control="resume"', name: name, busy: trigger.id + ":resume", busyLabel: "Resuming\u2026" }) : "") +
+          : (actions.replaceSecret ? button("trigger-setup", "Set up", { id: "trigger-setup-" + trigger.id, attrs: id, name: name }) : "") +
+            (actions.edit ? button("trigger-edit", "Edit", { id: "trigger-edit-" + trigger.id, attrs: id, name: name }) : "") +
+            (actions.pause ? button("trigger-control", "Pause", { id: "trigger-control-" + trigger.id, attrs: id + ' data-control="pause"', name: name, busy: trigger.id + ":pause", busyLabel: "Pausing\u2026" }) : "") +
+            (actions.resume ? button("trigger-control", "Resume", { id: "trigger-control-" + trigger.id, attrs: id + ' data-control="resume"', name: name, busy: trigger.id + ":resume", busyLabel: "Resuming\u2026" }) : "") +
             (actions.delete ? button("trigger-delete-ask", "Delete", { id: "trigger-delete-" + trigger.id, style: "btn-ghost agent-schedule-delete", attrs: id, name: name }) : "")) +
         "</div></article>";
     }
@@ -344,7 +416,7 @@
         return !state.connections.some(function (account) { return account.id === id; });
       }).map(function (id) { return { id: id, label: "A connection that isn't ready", personal: false }; }));
       return '<fieldset class="field trigger-connections"><legend class="field-label">Connections it may use</legend>' + (offered.length ? offered.map(function (account) {
-        return '<label class="trigger-connection"><input type="checkbox" data-action="trigger-connection" value="' + esc(account.id) + '"' +
+        return '<label class="trigger-connection"><input type="checkbox" id="trigger-connection-' + esc(account.id) + '" data-action="trigger-connection" value="' + esc(account.id) + '"' +
           (form.connections.indexOf(account.id) >= 0 ? " checked" : "") + (state.busy ? " disabled" : "") + "><span>" + esc(account.label) + (account.personal ? " (yours)" : "") + "</span></label>";
       }).join("") : '<p class="hint">This Agent has no connections you can use.</p>') +
         '<p class="hint">Its runs act as you. An event can carry text from strangers that tries to steer the Agent, so choose only what the task needs.</p></fieldset>';
@@ -353,10 +425,9 @@
     function formHtml(form) {
       var sender = SENDERS[form.sender];
       var channels = host.channels();
-      var shownChannel = form.id ? byId(form.id).channel : null;
       return '<div class="trigger-form"><h4 class="trigger-title">' + (form.id ? "Edit trigger" : "New trigger") + '</h4><div class="form-grid">' +
         (form.id
-          ? '<div class="field"><span class="field-label">Events come from</span><p>' + sender.label + '</p></div><div class="field"><span class="field-label">Posts in</span><p>#' + esc(shownChannel.name || "Channel") + "</p></div>"
+          ? '<div class="field"><span class="field-label">Events come from</span><p>' + sender.label + '</p></div><div class="field"><span class="field-label">Posts in</span><p>#' + esc(form.channelName || "Channel") + "</p></div>"
           : field("trigger-sender", "Events come from", select("trigger-sender", Object.keys(SENDERS).map(function (key) { return [key, SENDERS[key].label]; }), form.sender)) +
             field("trigger-channel", "Post in", select("trigger-channel", (form.channelId ? [] : [["", "Choose a Channel"]]).concat(channels.map(function (channel) { return [channel.id, "#" + channel.name]; })), form.channelId),
               channels.length ? "" : "Add this Agent to a Channel first.")) +
@@ -372,17 +443,18 @@
         field("trigger-group", "Handle together (optional)", text("trigger-group", form.groupBy, sender.field), "Waiting events with the same value in this field go to one run.") +
         connectionsHtml(form) +
         (form.error ? '<p class="field-error" role="alert">' + esc(form.error) + "</p>" : "") +
+        (form.newer ? "<div>" + button("trigger-form-newer", "Discard my changes and show theirs") + "</div>" : "") +
         '<div class="trigger-foot">' + button("trigger-form-cancel", "Cancel", { style: "btn-ghost", small: false }) + '<span class="spacer"></span>' +
         button("trigger-form-save", form.id ? "Save" : "Create trigger", { style: "btn-primary", small: false, busy: "save", busyLabel: "Saving\u2026" }) + "</div></div>";
     }
 
     function copyRowHtml(id, label, value) {
       return '<div class="field"><label class="field-label" for="' + id + '">' + label + '</label><div class="trigger-copy"><input class="input mono" readonly spellcheck="false" id="' + id + '" value="' + esc(value) + '">' +
-        '<button type="button" class="btn btn-soft" data-action="trigger-copy" data-copy="' + id + '">Copy</button></div></div>';
+        '<button type="button" class="btn btn-soft" data-action="trigger-copy" data-copy="' + id + '">Copy<span class="sr-only"> ' + label.toLowerCase() + "</span></button></div></div>";
     }
 
     function setupHtml(setup) {
-      var trigger = byId(setup.id);
+      var trigger = setup.trigger;
       var sender = SENDERS[trigger.sender];
       var missing = trigger.needs === "secret";
       var secret = setup.secret
@@ -397,13 +469,13 @@
         "<p>" + sender.add + ' <a class="hint-link" href="' + sender.docs + '" target="_blank" rel="noopener noreferrer">How to</a></p>' +
         copyRowHtml("trigger-address", "Address", trigger.address) + secret +
         (setup.error ? '<p class="field-error" role="alert">' + esc(setup.error) + "</p>" : "") +
-        '<div class="trigger-foot"><span class="spacer"></span>' + button("trigger-setup-done", "Done", { style: "btn-primary", small: false }) + "</div></div>";
+        '<div class="trigger-foot"><span class="spacer"></span>' + button("trigger-setup-done", "Done", { id: "trigger-setup-done", style: "btn-primary", small: false }) + "</div></div>";
     }
 
     function html(agentId) {
-      if (state.agentId !== agentId || (state.loading && !state.loaded)) return '<div class="empty"><p class="hint">Loading triggers&hellip;</p></div>';
-      if (state.form && (!state.form.id || byId(state.form.id))) return formHtml(state.form);
-      if (state.setup && byId(state.setup.id)) return setupHtml(state.setup);
+      if (state.agentId !== agentId || (!state.loaded && !state.error)) return '<div class="empty"><p class="hint">Loading triggers&hellip;</p></div>';
+      if (state.form) return formHtml(state.form);
+      if (state.setup) return setupHtml(state.setup);
       var live = '<p class="agent-schedule-live' + (state.error ? " error" : "") + '" role="' + (state.error ? "alert" : "status") + '">' + esc(state.error || state.notice) +
         (state.error && !state.loaded ? " " + button("trigger-retry", "Retry") : "") + "</p>";
       if (!state.loaded) return live;
@@ -418,7 +490,11 @@
 
     return {
       load: load,
+      show: show,
       html: html,
+      dirty: dirty,
+      // Somebody tried to leave the Agent with a form that is not saved.
+      keepEditing: function () { state.form.error = "Save or cancel this trigger before you leave."; },
       click: click,
       input: input,
       count: function (agentId) { return state.agentId === agentId ? state.triggers.length : 0; },

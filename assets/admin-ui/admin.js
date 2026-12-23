@@ -1169,6 +1169,7 @@
     var renderedPath = pagePositionKey();
     var resetPagePosition = routeReady && !!lastRenderedPath && renderedPath !== lastRenderedPath;
     lastRenderedPath = renderedPath;
+    if (triggers) triggers.show(state.view === "profiles" && state.profileScreen === "edit" && state.profileTab === "triggers" && state.profileDraft ? state.profileDraft.id : "");
     var app = document.getElementById("app");
     if (app.removeAttribute) app.removeAttribute("aria-busy");
     // A background render (a list refresh, a window focus revalidation) must
@@ -18060,6 +18061,15 @@
       })
     : null;
 
+  // Whether an unsaved trigger keeps the person on the Agent's page. It is shown to them if it does.
+  function keepTriggerForm() {
+    if (!triggers || !triggers.dirty()) return false;
+    state.profileTab = "triggers";
+    triggers.keepEditing();
+    render();
+    return true;
+  }
+
   // The saved Agent whose page is showing, for the chat panel.
   // `saved` changes whenever the Agent's saved record does, such as after Archive, Restore or a DM
   // setting lands, so the panel asks again whether the viewer may chat with it.
@@ -18920,17 +18930,19 @@
       render();
       return;
     }
-    if (state.ownerMemory.dirty && (
+    var leavesPage = (
       action === "open-channels" || action === "open-destinations" || action === "open-profiles" || action === "open-team" || action === "open-settings" ||
       action === "open-coding-agents" ||
       action === "open-audit" || action === "open-usage" || action === "go-home" || action === "profiles-back" ||
       action === "edit-profile" || action === "new-profile" || action === "duplicate-profile" || action === "open-channel-from-profile" ||
       action === "open-channel-index" || action === "select-channel" || action === "channel-back"
-    )) {
+    );
+    if (state.ownerMemory.dirty && leavesPage) {
       state.ownerMemory.error = "Save or discard this memory draft before navigating away.";
       render();
       return;
     }
+    if (leavesPage && keepTriggerForm()) return;
 
     // Disconnect is an atomic transition. Do not let navigation or another
     // action make the operation appear canceled while its request is live.
@@ -21075,6 +21087,7 @@
         (state.profileScreen === "edit" && state.profileDirty) ||
         (state.view === "channels" && state.channelScreen === "detail" && state.dirty) ||
         state.ownerMemory.dirty ||
+        (triggers && triggers.dirty()) ||
         state.slackConnectionBusy === "disconnect" ||
         state.githubBusy === "disconnect"
       ) {
@@ -21114,6 +21127,11 @@
         history.pushState(null, "", canonicalPath());
         state.ownerMemory.error = "Save or discard this memory draft before navigating away.";
         render();
+        return;
+      }
+      if (triggers && triggers.dirty() && targetPath !== canonicalPath()) {
+        history.pushState(null, "", canonicalPath());
+        keepTriggerForm();
         return;
       }
       if (state.profileScreen === "edit" && state.profileDirty && targetPath !== canonicalPath()) {

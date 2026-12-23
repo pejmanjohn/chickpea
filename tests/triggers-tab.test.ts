@@ -15,6 +15,8 @@ type Answer = Record<string, any>;
 interface Tab {
   load(agentId: string): Promise<void>;
   html(agentId: string): string;
+  show(agentId: string): void;
+  dirty(): boolean;
   click(action: string, target: unknown): boolean;
   input(action: string, target: unknown): boolean;
   count(agentId: string): number;
@@ -29,13 +31,19 @@ const TRIGGER = {
 
 async function tab(triggers: object[] = [TRIGGER], listed: object = {}) {
   const calls: { method: string; path: string; body: Answer; key: string }[] = [];
-  const answers: (Answer | Error)[] = [];
+  const answers: (Answer | Error | Promise<Answer>)[] = [];
+  /** What the server lists now, and what holds the next list back. */
+  const server: { triggers: object[]; hold?: Promise<void> | undefined } = { triggers };
   const focused: string[] = [];
   const window: Answer = {};
   runInNewContext(readFileSync('assets/admin-ui/triggers.js', 'utf8'), { window, setTimeout });
   const host = {
     api: async (path: string, options: Answer) => {
-      if (!options.method) return { available: true, triggers, connections: [{ id: 'connection_a', label: 'Tracker', personal: true }], ...listed };
+      if (!options.method) {
+        const listing = { triggers: server.triggers };
+        await server.hold;
+        return { available: true, ...listing, connections: [{ id: 'connection_a', label: 'Tracker', personal: true }], ...listed };
+      }
       calls.push({ method: options.method, path, body: JSON.parse(options.body), key: options.headers['idempotency-key'] });
       const answer = answers.shift() ?? {};
       if (answer instanceof Error) throw answer;
@@ -45,14 +53,15 @@ async function tab(triggers: object[] = [TRIGGER], listed: object = {}) {
     timezone: () => 'Europe/Paris', focus: (id: string) => focused.push(id), channels: () => [{ id: 'C_OPEN', name: 'triage' }, { id: 'C_TWO', name: 'two' }],
   };
   const it = window.ChickpeaTriggers.attach(host) as Tab;
+  it.show('agent_a');
   await it.load('agent_a');
   const at = (attributes: Record<string, string> = {}) => ({ getAttribute: (name: string) => attributes[name] ?? null });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const click = async (action: string, attributes?: Record<string, string>) => { assert.equal(it.click(action, at(attributes)), true); await settle(); };
   const type = (action: string, value: string, more: object = {}, attributes: Record<string, string> = {}) =>
     it.input(action, { value, ...more, ...at(attributes) });
-  const refuse = (message?: string) => answers.push(Object.assign(new Error('refused'), message ? { serverMessage: message } : {}));
-  return { it, calls, answers, focused, click, type, refuse, html: () => it.html('agent_a') };
+  const refuse = (message?: string, code = 'refused') => answers.push(Object.assign(new Error(code), message ? { serverMessage: message } : {}));
+  return { it, server, settle, calls, answers, focused, click, type, refuse, html: () => it.html('agent_a') };
 }
 
 test('a trigger is made from what was typed, and its secret is shown until the person is done', async () => {
@@ -124,6 +133,137 @@ test('a sender that makes its own secret is asked for it after the address is gi
   assert.deepEqual(calls.map(({ body }) => body), [{ expectedSecretVersion: null, secret: 'whsec_pasted' }]);
   assert.doesNotMatch(html(), /whsec_pasted/, 'what was pasted leaves the page');
   assert.match(html(), /Stripe can send events now/);
+});
+
+const open = (attributes: object = {}) => ({ 'data-trigger-id': 'trigger_1', ...attributes });
+
+test('a secret somebody else replaced is not replaced again until the person is told', async () => {
+  const { click, calls, answers, refuse, server, html, it } = await tab();
+  await click('trigger-setup', open());
+  server.triggers = [{ ...TRIGGER, secretVersion: 'cs_theirs' }];
+  await it.load('agent_a');
+  refuse('The secret was replaced since you opened this.', 'secret_changed'); await click('trigger-secret-save');
+  assert.match(html(), /was replaced since you opened this/);
+  answers.push({ trigger: { ...TRIGGER, secretVersion: 'cs_mine' }, secret: 'mine' }); await click('trigger-secret-save');
+  assert.deepEqual(calls.map(({ body }) => body.expectedSecretVersion), ['cs_1', 'cs_theirs']);
+});
+
+test('a secret goes when the person looks elsewhere, and a form they typed in stays', async () => {
+  const { click, type, answers, html, it, settle } = await tab();
+  await click('trigger-setup', open());
+  answers.push({ trigger: TRIGGER, secret: 'the-secret' }); await click('trigger-secret-save');
+  assert.match(html(), /the-secret/);
+  it.show('');
+  assert.doesNotMatch(html(), /the-secret/, 'not even in a panel that is hidden');
+  it.show('agent_a');
+  let answer = (_: Answer) => {};
+  answers.push(new Promise<Answer>((resolve) => { answer = resolve; }));
+  await click('trigger-setup', open()); await click('trigger-secret-save');
+  it.show('');
+  answer({ trigger: TRIGGER, secret: 'too-late' }); await settle();
+  it.show('agent_a');
+  assert.doesNotMatch(html(), /too-late/);
+
+  await click('trigger-new');
+  assert.equal(it.dirty(), false, 'an untouched form holds nobody');
+  type('trigger-name', 'Half written');
+  assert.equal(it.dirty(), true);
+  it.show(''); it.show('agent_a');
+  assert.match(html(), /Half written/);
+  type('trigger-task', 'Look.'); type('trigger-channel', 'C_OPEN');
+  answers.push(new Promise<Answer>((resolve) => { answer = resolve; }));
+  await click('trigger-form-save');
+  it.show('');
+  answer({ trigger: TRIGGER, secret: 'made-meanwhile' }); await settle();
+  assert.doesNotMatch(html(), /made-meanwhile/);
+  it.show('agent_a');
+  await click('trigger-form-cancel');
+  assert.equal(it.dirty(), false);
+});
+
+test('an answer about another Agent does not change what a repeat of this one\'s request is', async () => {
+  const { click, type, calls, answers, refuse, it, settle } = await tab();
+  let answer = (_: Answer) => {};
+  answers.push(new Promise<Answer>((resolve) => { answer = resolve; }));
+  await click('trigger-control', open({ 'data-control': 'pause' }));
+  it.show('agent_b'); await it.load('agent_b');
+  await click('trigger-new');
+  type('trigger-name', 'Triage'); type('trigger-task', 'Look.'); type('trigger-channel', 'C_OPEN');
+  refuse(); await click('trigger-form-save');
+  answer({ trigger: { ...TRIGGER, status: 'paused' } }); await settle();
+  answers.push({ trigger: TRIGGER, secret: 's' }); await click('trigger-form-save');
+  const made = calls.filter(({ path }) => path === '/admin/api/agents/agent_b/triggers');
+  assert.equal(made.length, 2);
+  assert.equal(made[0]!.key, made[1]!.key);
+});
+
+test('an open form and an open setup page draw when their trigger is hidden or gone', async () => {
+  const { click, html, it, server } = await tab();
+  const hidden = { ...TRIGGER, channel: null, name: null, sender: undefined, filter: undefined, actions: { edit: false, replaceSecret: false, pause: true, resume: false, delete: true } };
+  for (const [action, shows] of [['trigger-edit', /Edit trigger/], ['trigger-setup', /Connect Triage/]] as const) {
+    server.triggers = [TRIGGER]; await it.load('agent_a');
+    await click(action, open());
+    for (const listed of [[hidden], []]) {
+      server.triggers = listed; await it.load('agent_a');
+      assert.match(html(), shows);
+    }
+    await click(action === 'trigger-edit' ? 'trigger-form-cancel' : 'trigger-setup-done');
+  }
+});
+
+test('a list read before a change does not undo it on the page', async () => {
+  const { click, answers, html, it, server, settle } = await tab();
+  let release = () => {};
+  server.hold = new Promise((resolve) => { release = resolve; });
+  const old = it.load('agent_a');
+  server.hold = undefined;
+  answers.push({ deleted: 'trigger_1' });
+  await click('trigger-control', open({ 'data-control': 'delete' }));
+  release(); await old; await settle();
+  assert.match(html(), /No triggers/);
+});
+
+test('an edit survives a pause made elsewhere, and does not silently overwrite somebody\'s own edit', async () => {
+  const { click, type, calls, answers, refuse, html, server } = await tab();
+  await click('trigger-edit', open());
+  type('trigger-task', 'My words.');
+  server.triggers = [{ ...TRIGGER, version: 5, status: 'paused' }];
+  refuse('Changed.', 'routine_version_conflict'); await click('trigger-form-save');
+  assert.match(html(), /paused or resumed since you opened it/);
+  assert.match(html(), /My words\./);
+  server.triggers = [{ ...TRIGGER, version: 6, task: 'Their words.' }];
+  refuse('Changed.', 'routine_version_conflict'); await click('trigger-form-save');
+  assert.match(html(), /Somebody else's changes/);
+  assert.match(html(), /My words\./, 'nothing is lost until the person says so');
+  await click('trigger-form-newer');
+  assert.match(html(), /Their words\./);
+  answers.push({ trigger: { ...TRIGGER, version: 7 } }); await click('trigger-form-save');
+  assert.deepEqual(calls.map(({ body }) => body.expectedVersion), [4, 5, 6]);
+});
+
+test('a condition is sent as it was typed, spaces and all', async () => {
+  const { click, type, calls, answers } = await tab();
+  answers.push({ trigger: TRIGGER });
+  await click('trigger-edit', open()); await click('trigger-condition-add');
+  type('trigger-condition-path', ' issue.title ', {}, { 'data-at': '0' }); type('trigger-condition-value', ' urgent ', {}, { 'data-at': '0' });
+  await click('trigger-form-save');
+  assert.deepEqual(calls[0]!.body.filter.conditions, [{ path: 'issue.title', op: 'is', value: ' urgent ' }]);
+});
+
+test('each action leaves the keyboard somewhere, and what it lands on can be told apart', async () => {
+  const { click, answers, html, focused } = await tab();
+  await click('trigger-setup', open());
+  assert.equal(focused.at(-1), 'trigger-address');
+  answers.push({ trigger: TRIGGER, secret: 'new' }); await click('trigger-secret-save');
+  assert.equal(focused.at(-1), 'trigger-issued');
+  assert.deepEqual([...html().matchAll(/>Copy<span class="sr-only"> ([^<]+)/g)].map(([, name]) => name), ['address', 'signing secret']);
+  await click('trigger-setup-done');
+  answers.push({ trigger: { ...TRIGGER, version: 5, status: 'paused', actions: { ...TRIGGER.actions, pause: false, resume: true } } });
+  await click('trigger-control', open({ 'data-control': 'pause' }));
+  assert.equal(focused.at(-1), 'trigger-control-trigger_1');
+  assert.match(html(), /id="trigger-control-trigger_1"[^>]*data-control="resume"/);
+  await click('trigger-edit', open());
+  assert.match(html(), /id="trigger-connection-connection_a"/, 'a redraw can put the focus back');
 });
 
 test('a row shows only what the server let this person see and do, and none of it as markup', async () => {
