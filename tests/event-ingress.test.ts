@@ -83,13 +83,22 @@ test('an address that does not exist, a wrong signature and a missing secret get
   assert.equal(errors.mock.callCount(), 0);
 });
 
+test('a request with no signature at all costs the store nothing', async () => {
+  let reads = 0;
+  const app = createEventIngressRoutes({ now: () => NOW, settings: () => ({ getSetting: async () => { reads += 1; return SECRET; } }), routines: () => ({
+    getEventSource: async () => { reads += 1; return undefined; }, enqueueEvent: async () => 'queued' }) });
+  const send = (headers: Record<string, string>) => app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers, body: OPENED });
+  assert.deepEqual([(await send({})).status, (await send({ 'x-github-event': 'issues' })).status, reads], [401, 401, 0]);
+  assert.deepEqual([(await send(signed(OPENED))).status, reads], [401, 1], 'and an unknown address costs one read');
+});
+
 test('a signed event the trigger does not want is answered 200 and not kept', async (t) => {
   const { store, logic, post, kept } = await address(t, { filter: { types: ['issues.opened'], conditions: [{ path: 'issue.number', op: 'is', value: 7 }] } });
   const closed = OPENED.replace('opened', 'closed');
   assert.deepEqual(await post(closed), [200, { status: 'filtered' }]);
   const other = OPENED.replace('7', '8');
   assert.deepEqual(await post(other), [200, { status: 'filtered' }]);
-  const zen = '{"zen":"Design for failure."}';
+  const zen = '{"zen":"Design for failure.","hook_id":1}';
   assert.deepEqual(await post(zen, signed(zen, SECRET, 'ping')), [200, { status: 'ready' }]);
   assert.deepEqual(await post('not json'), [400, { error: 'not_json' }]);
   assert.deepEqual(kept(), []);
@@ -105,7 +114,7 @@ test('a full inbox asks the sender to come back, and a body too large is never r
   const { app, post } = await address(t);
   for (let n = 0; n < ROUTINE_LIMITS.waitingEventsPerTrigger; n += 1) await post(JSON.stringify({ n }));
   const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });
-  assert.deepEqual([response.status, response.headers.get('retry-after')], [429, '300']);
+  assert.deepEqual([response.status, response.headers.get('retry-after')], [429, '30']);
 
   let sent = 0;
   const endless = new ReadableStream<Uint8Array>({ pull(controller) { sent += 65_536; controller.enqueue(new Uint8Array(65_536)); } });
@@ -138,7 +147,7 @@ test('when the store does not answer, the sender may try again and nothing of th
     enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
   }) });
   const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });
-  assert.deepEqual([response.status, await response.json()], [503, { error: 'unavailable' }]);
+  assert.deepEqual([response.status, response.headers.get('retry-after'), await response.json()], [503, '30', { error: 'unavailable' }]);
   assert.doesNotMatch(JSON.stringify(logged), /It broke|whsec/);
   assert.equal(logged.length, 1);
 });

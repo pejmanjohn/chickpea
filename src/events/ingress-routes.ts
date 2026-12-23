@@ -15,10 +15,11 @@ import type { RoutineStore } from '../routines/types.ts';
 import { readBoundedRequestBody } from '../security/request-body-limit.ts';
 import { correlationHash, matchesEventFilter } from './filter.ts';
 import { EVENT_INGRESS_PATHS } from './route-paths.ts';
-import { readSignedEvent } from './schemes.ts';
+import { carriesSignature, readSignedEvent } from './schemes.ts';
 
 export const MAX_EVENT_REQUEST_BYTES = 256 * 1024;
-const RETRY_AFTER_SECONDS = 300;
+/** Zendesk tries again only when this is under a minute, on a 429 and on a 503. */
+const RETRY_AFTER = { 'Retry-After': '30' };
 
 export interface EventIngressDependencies {
   routines?: (env: PlatformEnv | undefined) => Pick<RoutineStore, 'getEventSource' | 'enqueueEvent'>;
@@ -47,7 +48,7 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
   const refused = () => c.json({ error: 'signature_refused' }, 401);
   const read = await readBoundedRequestBody(c.req.raw, MAX_EVENT_REQUEST_BYTES);
   if (!read.ok) return c.json({ error: read.reason }, read.reason === 'body_too_large' ? 413 : 400);
-  if (!isOpaqueRoutineId(triggerId)) return refused();
+  if (!isOpaqueRoutineId(triggerId) || !carriesSignature(c.req.raw.headers)) return refused();
   try {
     const store = (dependencies.routines ?? getRoutineStore)(env);
     const source = await store.getEventSource(triggerId);
@@ -65,14 +66,12 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
       routineId: triggerId, dedupeKey, eventType: type, receivedAt: now, body: trimEventPayload(payload),
       ...(correlation ? { correlationHash: correlation } : {}),
     });
-    if (status === 'full') {
-      c.header('Retry-After', String(RETRY_AFTER_SECONDS));
-      return c.json({ error: 'too_many_waiting' }, 429);
-    }
+    if (status === 'full') return c.json({ error: 'too_many_waiting' }, 429, RETRY_AFTER);
     return c.json({ status: status === 'inactive' ? 'paused' : status });
   } catch (error) {
-    // The sender may try again. Neither its body nor the secret is logged.
+    // The sender may try again, so its event is not lost. That tells an address that exists from one that does
+    // not while a store is failing, which its random ID makes useless to know. Neither body nor secret is logged.
     console.error('[chickpea] An event could not be received', error instanceof Error ? error.name : typeof error);
-    return c.json({ error: 'unavailable' }, 503);
+    return c.json({ error: 'unavailable' }, 503, RETRY_AFTER);
   }
 }

@@ -35,28 +35,50 @@ export function matchesEventFilter(filter: EventFilter, type: string, payload: u
   return typed && filter.conditions.every((rule) => {
     const values = valuesAt(payload, rule.path);
     switch (rule.op) {
-      case 'is': return values.includes(rule.value);
-      case 'is_not': return !values.includes(rule.value);
-      case 'contains': return values.some((value) => typeof value === 'string' && value.includes(rule.value));
-      case 'exists': return values.some((value) => value !== null);
+      case 'is': return some(values, (value) => value === rule.value);
+      case 'is_not': return !some(values, (value) => value === rule.value);
+      case 'contains': return some(values, (value) => typeof value === 'string' && value.includes(rule.value));
+      case 'exists': return some(values, (value) => value !== null);
     }
   });
 }
 
 /** Hashed, because the key is the sender's text. Undefined when the event has none, so it is handled alone. */
 export function correlationHash(at: string, payload: unknown): string | undefined {
-  const key = valuesAt(payload, at).find((value) => (typeof value === 'string' && value !== '') || typeof value === 'number');
-  return key === undefined ? undefined : createHash('sha256').update(`event-correlation\0${typeof key}\0${String(key)}`).digest('hex');
-}
-
-const MAX_VALUES = 1_000;
-
-function valuesAt(payload: unknown, at: string): unknown[] {
-  let found: unknown[] = [payload];
-  for (const name of at.split('.')) {
-    found = flat(found).flatMap((value) => isRecord(value) && Object.hasOwn(value, name) ? [value[name]] : []);
+  for (const key of valuesAt(payload, at)) {
+    if ((typeof key === 'string' && key !== '') || typeof key === 'number') {
+      return createHash('sha256').update(`event-correlation\0${typeof key}\0${String(key)}`).digest('hex');
+    }
   }
-  return flat(found);
+  return undefined;
 }
 
-const flat = (values: unknown[]) => values.flat(3).slice(0, MAX_VALUES);
+/**
+ * Every value at the path, however many. A condition that says what must not
+ * be there is only true of all of them, so none may be left out. The body is
+ * bounded where it is received, and each of its values is visited once.
+ */
+function* valuesAt(payload: unknown, at: string): Iterable<unknown> {
+  let found = items(payload);
+  for (const name of at.split('.')) found = named(found, name);
+  yield* found;
+}
+
+function* named(values: Iterable<unknown>, name: string): Iterable<unknown> {
+  for (const value of values) if (isRecord(value) && Object.hasOwn(value, name)) yield* items(value[name]);
+}
+
+/** A value, or what a list holds, lists in lists included. A stack, since a sender may nest them deeper than calls can. */
+function* items(value: unknown): Iterable<unknown> {
+  const stack = [value];
+  while (stack.length) {
+    const next = stack.pop();
+    if (!Array.isArray(next)) yield next;
+    else for (let index = next.length - 1; index >= 0; index -= 1) stack.push(next[index]);
+  }
+}
+
+function some(values: Iterable<unknown>, matches: (value: unknown) => boolean): boolean {
+  for (const value of values) if (matches(value)) return true;
+  return false;
+}

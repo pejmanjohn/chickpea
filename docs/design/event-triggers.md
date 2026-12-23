@@ -171,7 +171,8 @@ installations, `POST /webhooks/i/:installationId/:triggerId`, with the
 environment scoped by the host. The address is the trigger's own ID, which
 holds 122 random bits. The signature is what grants access.
 
-1. Check the method and the ID's shape.
+1. Check the method, the ID's shape, and that some sender's signature header is
+   there. A request without one costs the store nothing.
 2. Read at most 256 KiB, else `413`.
 3. Read the source and its secret.
 4. Check the timestamp, within five minutes, where the scheme signs one, and
@@ -182,7 +183,9 @@ holds 122 random bits. The signature is what grants access.
 6. A paused trigger answers `200` and stores nothing, so the sender does not
    switch the endpoint off.
 7. An event the filter leaves out answers `200` and stores nothing.
-8. A duplicate answers `200`. A full inbox answers `429` with `Retry-After`.
+8. A duplicate answers `200`. A full inbox answers `429`, and a store that does
+   not answer `503`, both with `Retry-After: 30`. Zendesk tries again only when
+   that is under a minute.
    Otherwise the event is stored and the answer is `200`.
 
 The answer is `200` and not `202`, because Linear counts any other status as a
@@ -192,9 +195,19 @@ Each scheme is one row of a table: the headers, what is signed, the encoding,
 and where the event's ID and type are. An event is a duplicate by its ID only
 when the scheme signs that ID. Otherwise its key is the hash of the signed
 body, because anyone who holds one signed request could change the header. Such
-a request can be replayed after the seven days that its key is kept. Zendesk's
-key is the hash of the signed time and the body, since an admin writes the body
-and two updates can send the same one.
+a request can be replayed after the seven days that its key is kept. Zendesk is
+the exception. An admin writes its body and its signed time counts seconds, so
+two updates can sign the same thing. Its unsigned delivery ID is the key, and
+changing it replays a request only for the five minutes its signed time lasts.
+
+Linear tries again after a minute, an hour and six hours, and does not say
+whether it signs a new time, so its window is seven hours. Its key is kept for
+longer than that, so no replay gets in.
+
+The body is read by its own bytes, never by a header, because an unsigned header
+could make one signed request read as two events. GitHub's and Sentry's event
+types do come from unsigned headers. Whoever holds a signed request could
+relabel it past a type filter, so a filter that must hold belongs on a field.
 
 | Scheme | Secret comes from |
 | --- | --- |
@@ -210,6 +223,9 @@ that `src/config/connection-secret-keys.ts` names and stores any other key as
 plain text, so `event_source.<id>.secret` is named there. A test reads every
 table and finds no secret. The state store deletes it in the transaction that
 deletes the trigger, or the Agent that owns it.
+
+In front of this, a standalone owner's firewall and the Cloud host each limit
+requests, body size and upload time for `/webhooks/*`. Core does not.
 
 A filter has event types, exact or ending in `.*`, and at most five field
 conditions that must all hold: `is`, `is_not`, `contains` or `exists` on a

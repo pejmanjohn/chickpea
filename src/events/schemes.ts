@@ -3,9 +3,11 @@
  * (docs/design/event-triggers.md). One row per sender: where its signatures
  * are, what it signed, and what names the event.
  *
- * Nothing here is trusted until `readSignedEvent` returns an event. Headers a
- * sender does not sign may choose which events a trigger takes, and nothing
- * more: whoever holds one signed request could change them.
+ * Nothing here is trusted until `readSignedEvent` returns an event. Whoever
+ * holds one signed request can change any header its sender did not sign, so
+ * the body is read by its own bytes and never by a header. Two things still
+ * rest on unsigned headers, because their senders sign nothing better:
+ * GitHub's and Sentry's event types, and Linear's and Zendesk's delivery IDs.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -17,6 +19,12 @@ export type EventScheme = typeof EVENT_SCHEMES[number];
 
 /** A signed time further from now than this is a replay, or a clock that is wrong. */
 export const SIGNED_TIME_TOLERANCE_MS = 5 * 60_000;
+/**
+ * Linear tries again after a minute, an hour and six hours, and does not say
+ * whether it signs a new time. A repeat inside this window meets the same
+ * key, which is kept for days, so the longer wait lets no replay in.
+ */
+export const LINEAR_TIME_TOLERANCE_MS = 7 * 60 * 60_000;
 
 export interface SignedRequest {
   headers: Pick<Headers, 'get'>;
@@ -25,7 +33,7 @@ export interface SignedRequest {
 
 export interface SignedEvent {
   type: string;
-  /** From what the sender signed, so no one can make a repeat look new. */
+  /** What makes a repeat a repeat: the sender's signed ID, or a hash of what it signed. */
   dedupeKey: string;
   payload: unknown;
 }
@@ -42,25 +50,39 @@ interface Claim {
 }
 
 interface Scheme {
+  /** Whose presence is worth a look in the store. */
+  header: string;
   encoding: 'hex' | 'base64';
-  key(secret: string): Uint8Array;
+  /** Undefined for a secret its sender could not have issued. */
+  key(secret: string): Uint8Array | undefined;
   claim(headers: Pick<Headers, 'get'>): Claim | undefined;
   type(headers: Pick<Headers, 'get'>, payload: Record<string, unknown>): unknown;
   /** The sender's own ID for the event, where it is signed. */
   id?(headers: Pick<Headers, 'get'>, payload: Record<string, unknown>): unknown;
   /** The time inside a signed body, where the headers carry none. */
   bodyTime?(payload: Record<string, unknown>): unknown;
-  ping?: RegExp;
+  timeTolerance?: number;
+  /** The sender's test of the address, or news of its own app. Told from the signed body. */
+  ping?(payload: Record<string, unknown>): boolean;
+  /** Whether it may send its JSON in a form's `payload` field. */
+  form?: true;
 }
 
-const utf8 = (text: string) => Buffer.from(text, 'utf8');
+const utf8 = (text: string) => text ? Buffer.from(text, 'utf8') : undefined;
+/** Node skips what is not base64 or hex, so text is checked before it is decoded. */
+const CANONICAL = { hex: /^[0-9a-f]{64}$/i, base64: /^[A-Za-z0-9+/]{43}=$/ } as const;
 const seconds = (value: string | null | undefined) => value && /^\d{1,12}$/.test(value) ? Number(value) * 1_000 : undefined;
 const withAction = (resource: unknown, action: unknown) => typeof action === 'string' ? `${String(resource)}.${action}` : resource;
 
 const SCHEMES: Record<EventScheme, Scheme> = {
   standard_webhooks: {
+    header: 'webhook-signature',
     encoding: 'base64',
-    key: (secret) => Buffer.from(secret.replace(/^whsec_/, ''), 'base64'),
+    key(secret) {
+      const text = secret.replace(/^whsec_/, '');
+      const key = Buffer.from(text, 'base64');
+      return key.toString('base64') === text && key.byteLength >= 24 && key.byteLength <= 64 ? key : undefined;
+    },
     claim(headers) {
       const [id, time, signature] = ['webhook-id', 'webhook-timestamp', 'webhook-signature'].map((name) => headers.get(name));
       const signedAt = seconds(time);
@@ -74,6 +96,7 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     id: (headers) => headers.get('webhook-id'),
   },
   github: {
+    header: 'x-hub-signature-256',
     encoding: 'hex',
     key: utf8,
     claim(headers) {
@@ -81,9 +104,11 @@ const SCHEMES: Record<EventScheme, Scheme> = {
       return signature?.startsWith('sha256=') ? { signatures: [signature.slice(7)] } : undefined;
     },
     type: (headers, payload) => withAction(headers.get('x-github-event'), payload.action),
-    ping: /^ping$/,
+    ping: (payload) => typeof payload.zen === 'string' && 'hook_id' in payload,
+    form: true,
   },
   stripe: {
+    header: 'stripe-signature',
     encoding: 'hex',
     // The whole secret is the key, `whsec_` included.
     key: utf8,
@@ -99,6 +124,7 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     id: (_headers, payload) => payload.id,
   },
   sentry: {
+    header: 'sentry-hook-signature',
     encoding: 'hex',
     key: utf8,
     claim(headers) {
@@ -106,9 +132,11 @@ const SCHEMES: Record<EventScheme, Scheme> = {
       return signature ? { signatures: [signature] } : undefined;
     },
     type: (headers, payload) => withAction(headers.get('sentry-hook-resource'), payload.action),
-    ping: /^installation(?:\.|$)/,
+    // It carries a code that grants access to the sender's own app.
+    ping: (payload) => isRecord(payload.data) && isRecord(payload.data.installation),
   },
   linear: {
+    header: 'linear-signature',
     encoding: 'hex',
     key: utf8,
     claim(headers) {
@@ -117,39 +145,51 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     },
     type: (_headers, payload) => withAction(payload.type, payload.action),
     bodyTime: (payload) => payload.webhookTimestamp,
+    timeTolerance: LINEAR_TIME_TOLERANCE_MS,
   },
   zendesk: {
+    header: 'x-zendesk-webhook-signature',
     encoding: 'base64',
     key: utf8,
     claim(headers) {
       const [signature, time] = ['x-zendesk-webhook-signature', 'x-zendesk-webhook-signature-timestamp'].map((name) => headers.get(name));
       const signedAt = time ? Date.parse(time) : Number.NaN;
-      // An admin writes a Zendesk body, so two updates can send the same one. The signed time tells them apart.
       return signature && time && Number.isFinite(signedAt) ? { signatures: [signature], prefix: time, signedAt } : undefined;
     },
     type: (_headers, payload) => payload.type,
+    // An admin writes the body and the signed time counts seconds, so two updates can sign the same thing. The
+    // unsigned ID tells them apart. Changing it replays a request for the five minutes its signed time lasts.
+    id: (headers) => headers.get('x-zendesk-webhook-invocation-id')?.slice(0, 200),
   },
 };
 
-const MAX_SIGNATURES = 8;
+/** Whether any sender's signature is here. Asked first, so a request with none costs the store nothing. */
+export function carriesSignature(headers: Pick<Headers, 'get'>): boolean {
+  return Object.values(SCHEMES).some(({ header }) => Boolean(headers.get(header)));
+}
+
+/** Whether `secret` is one this sender could sign with. */
+export function usableSecret(scheme: EventScheme, secret: string): boolean {
+  return SCHEMES[scheme].key(secret) !== undefined;
+}
 
 /** The event in a request its sender signed with `secret`, or why there is none. */
 export function readSignedEvent(scheme: EventScheme, secret: string, request: SignedRequest, now: number): SignedEventResult {
   const rules = SCHEMES[scheme];
   const claim = rules.claim(request.headers);
   const key = rules.key(secret);
-  if (!claim || key.byteLength === 0 || !signedBy(rules, key, claim, request.body)) return { kind: 'refused' };
-  if (claim.signedAt !== undefined && !recent(claim.signedAt, now)) return { kind: 'refused' };
+  const tolerance = rules.timeTolerance ?? SIGNED_TIME_TOLERANCE_MS;
+  if (!claim || !key || !signedBy(rules, key, claim, request.body)) return { kind: 'refused' };
+  if (claim.signedAt !== undefined && !recent(claim.signedAt, now, tolerance)) return { kind: 'refused' };
 
-  const payload = readBody(request);
+  const payload = readBody(request.body, rules.form === true);
   const fields = isRecord(payload) ? payload : {};
-  if (rules.bodyTime && !recent(rules.bodyTime(fields), now)) return { kind: 'refused' };
-  const type = rules.type(request.headers, fields);
-  if (rules.ping?.test(String(type))) return { kind: 'ping' };
+  if (rules.bodyTime && !recent(rules.bodyTime(fields), now, tolerance)) return { kind: 'refused' };
   if (payload === undefined) return { kind: 'unreadable' };
+  if (rules.ping?.(fields)) return { kind: 'ping' };
   const id = rules.id?.(request.headers, fields);
   return { kind: 'event', event: {
-    type: eventTypeLabel(type),
+    type: eventTypeLabel(rules.type(request.headers, fields)),
     dedupeKey: typeof id === 'string' && id
       ? `id:${id}`
       : `body:${createHash('sha256').update(claim.prefix ?? '').update('\0').update(request.body).digest('hex')}`,
@@ -160,23 +200,28 @@ export function readSignedEvent(scheme: EventScheme, secret: string, request: Si
 function signedBy(rules: Scheme, key: Uint8Array, claim: Claim, body: Uint8Array): boolean {
   const expected = createHmac('sha256', key).update(claim.prefix ?? '').update(body).digest();
   let matched = false;
-  for (const signature of claim.signatures.slice(0, MAX_SIGNATURES)) {
-    const given = Buffer.from(signature, rules.encoding);
+  for (const signature of claim.signatures) {
+    if (!CANONICAL[rules.encoding].test(signature)) continue;
     // Every signature is compared, so the time taken says nothing about which one matched.
-    if (given.byteLength === expected.byteLength && timingSafeEqual(given, expected)) matched = true;
+    if (timingSafeEqual(Buffer.from(signature, rules.encoding), expected)) matched = true;
   }
   return matched;
 }
 
-const recent = (at: unknown, now: number) =>
-  typeof at === 'number' && Number.isFinite(at) && Math.abs(now - at) <= SIGNED_TIME_TOLERANCE_MS;
+const recent = (at: unknown, now: number, tolerance: number) =>
+  typeof at === 'number' && Number.isFinite(at) && Math.abs(now - at) <= tolerance;
 
-/** JSON, or the JSON in the `payload` field GitHub sends for a form. */
-function readBody({ headers, body }: SignedRequest): unknown {
+/** The same bytes always read as the same event: JSON if they are JSON, and only then a form. */
+function readBody(body: Uint8Array, form: boolean): unknown {
+  let text: string;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(body); } catch { return undefined; }
+  return parseJson(text) ?? (form && text.startsWith('payload=') ? parseJson(new URLSearchParams(text).get('payload') ?? '') : undefined);
+}
+
+function parseJson(text: string): unknown {
   try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(body);
-    return JSON.parse(headers.get('content-type')?.startsWith('application/x-www-form-urlencoded')
-      ? new URLSearchParams(text).get('payload') ?? '' : text) as unknown;
+    // JSON `null` is no event either.
+    return JSON.parse(text) as unknown ?? undefined;
   } catch {
     return undefined;
   }
