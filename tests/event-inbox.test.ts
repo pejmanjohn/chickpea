@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { parseModelVisibleCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { RoutineAdmissionController } from '../src/routines/admission.ts';
 import { prepareRoutineDayPost, readBackOwnPost, ROUTINE_FOLLOW_UP_INSTRUCTION } from '../src/routines/day-post.ts';
@@ -124,12 +126,14 @@ test('a later event about the same thing replies in the thread of the first, wha
     at += 16 * MINUTE;
     assert.equal(send('trigger_a', key, { at, ...(subject ? { correlation: hash(subject) } : {}) }), 'queued');
     const [run] = claim(at);
+    assert.deepEqual(run, store.getRun(run!.id), 'a claim hands on the run as it is kept, its thread included');
     db.run("UPDATE routine_runs SET status = 'running', started_at = ? WHERE id = ?", at, run!.id);
     const running = store.getRun(run!.id)!;
     const { instruction } = await prepareRoutineDayPost({ env: {}, store: asPort(store), run: running, routine: store.getRoutineOrTrigger('trigger_a')!, access: access(client) as never, now: () => at });
     assert.equal(instruction, running.deliveryThreadTs ? ROUTINE_FOLLOW_UP_INSTRUCTION : undefined, 'the Agent is told exactly when it replies');
     if (!quiet) await deliverRoutineResult({ store: asPort(store), run: running, routine: store.getRoutineOrTrigger('trigger_a')!, access: access(client) as never, message: key, changeKeyHash: null, now: () => at }, client as never);
-    db.run("UPDATE routine_runs SET status = ?, finished_at = ? WHERE id = ?", quiet ? 'no_op' : 'succeeded', at, run!.id);
+    // Every run was started in the same moment, so only the order they were made in tells them apart.
+    db.run("UPDATE routine_runs SET status = ?, finished_at = ?, queued_at = 1 WHERE id = ?", quiet ? 'no_op' : 'succeeded', at, run!.id);
     return quiet ? 'nothing' : sent.at(-1)!.thread_ts;
   };
   assert.equal(await next('opened', 'a'), undefined, 'the first is a post of its own');
@@ -147,9 +151,39 @@ test('a later event about the same thing replies in the thread of the first, wha
   assert.equal(await next('reopened', 'a'), undefined, 'when somebody deleted the thread, it is posted all the same');
   assert.equal(sent.length, before + 2);
   gone = false;
+  assert.equal(await next('assigned', 'a'), `1795000${200 + before + 2}.000100`, 'and that post is the thread from then on');
+  assert.equal(await next('closed again', 'a'), `1795000${200 + before + 2}.000100`);
   at += ROUTINE_LIMITS.eventKeyRetentionMs;
   claim(at);
   assert.equal(await next('a week later', 'a'), undefined, 'a subject that was quiet for a week starts again');
+});
+
+test('a run that posted only the first of its posts still leaves its thread to the next', async (t) => {
+  const { db, store, trigger, send, claim } = inbox(t);
+  trigger('trigger_a');
+  for (const [threadTs, expected] of [[undefined, '1795000100.000100'], ['1795000050.000100', '1795000050.000100']] as const) {
+    const subject = hash(threadTs ? 'b' : 'a');
+    send('trigger_a', `first ${threadTs}`, { correlation: subject });
+    const [run] = claim();
+    db.run(`UPDATE routine_runs SET status = 'running', delivery_status = 'leased', delivery_lease_until = ?, flue_agent_settlement_json = ? WHERE id = ?`,
+      NOW + ROUTINE_LIMITS.deliveryLeaseMs, JSON.stringify({ outcome: 'completed', result: { message: 'one', moreMessages: ['two'] } }), run!.id);
+    await store.recordDeliveryPost({ occurrenceId: run!.id, at: NOW, index: 0, channelId: 'C_trigger_a', messageTs: '1795000100.000100', changeKeyHash: null, ...(threadTs ? { threadTs } : {}) });
+    db.run("UPDATE routine_runs SET status = 'failed', delivery_status = 'unknown', finished_at = ? WHERE id = ?", NOW, run!.id);
+    send('trigger_a', `second ${threadTs}`, { correlation: subject });
+    const [next] = claim(NOW + MINUTE);
+    assert.equal(next!.deliveryThreadTs, expected);
+    db.run("UPDATE routine_runs SET status = 'succeeded', finished_at = ? WHERE id = ?", NOW, next!.id);
+  }
+});
+
+test('an event run that must look in Slack asks the read budget that turns share', async (t) => {
+  const { store, trigger, send, claim } = inbox(t);
+  trigger('trigger_a');
+  send('trigger_a', 'one');
+  const [run] = claim();
+  const gated = async (env: PlatformEnv) => (await prepareRoutineDayPost({ env, store: asPort(store), run: run!, routine: store.getRoutineOrTrigger('trigger_a')!,
+    access: access({}) as never, now: () => NOW })).gate().gated;
+  assert.deepEqual([await gated({}), await gated(scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_mine' }))], [false, true]);
 });
 
 test('a post whose answer was lost is looked for in the thread it went to, and at the top level it falls back to', async (t) => {
@@ -179,6 +213,8 @@ test('a post whose answer was lost is looked for in the thread it went to, and a
   assert.deepEqual([inThread, typeof reply === 'string' ? reply : [reply.messageTs, reply.dayThreadTs]], [[THREAD], [post.ts, THREAD]]);
   const [everywhere, top] = await find('channel');
   assert.deepEqual([everywhere, typeof top === 'string' ? top : [top.messageTs, top.dayThreadTs]], [[THREAD, 'channel'], [post.ts, undefined]]);
+  const settled = await store.reconcileDelivery({ occurrenceId: run!.id, at: NOW, outcome: 'delivered', channelId: 'C_trigger_a', messageTs: post.ts });
+  assert.equal(settled.deliveryThreadTs, post.ts, 'the thread it was meant for is gone, so its post is the thread now');
 });
 
 test('a batch stops at its count and at its size, and the rest wait for the next run', (t) => {

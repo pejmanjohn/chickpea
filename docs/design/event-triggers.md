@@ -113,7 +113,7 @@ That next run replies in the thread of the first post about the same thing. The
 store picks the thread when it starts the run and keeps it on the run, so a
 retry and a read back look in the same place. A run that posted nothing hands
 its thread on. If somebody deleted the thread, the result is posted at the top
-level. A subject is remembered for seven days after its last event, as long as
+level and starts the subject's new thread. A subject is remembered for seven days after its last event, as long as
 the keys that keep repeats out. The run is told that it replies, and not what
 the earlier post said.
 

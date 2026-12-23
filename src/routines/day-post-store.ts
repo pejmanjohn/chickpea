@@ -13,7 +13,7 @@ import type {
   RoutineReportDateDelivery,
 } from './day-post-types.ts';
 import { isOpaqueRoutineId } from './ids.ts';
-import { isReportDay, requireOrdinaryRun, type RoutineStoreLogic } from './store.ts';
+import { isReportDay, keepSubjectThread, requireOrdinaryRun, type RoutineStoreLogic } from './store.ts';
 import { routinePostCount, RoutineStateError, type RoutineDeliveryPosts, type RoutineRun } from './types.ts';
 
 type DayPostStore = Pick<RoutineStoreLogic, 'db' | 'getRun' | 'appendRunAudit'>;
@@ -114,6 +114,7 @@ export function reconcileDelivery(store: DayPostStore, input: ReconcileRoutineDe
       input.messageTs ?? null,
       run.id,
     );
+    if (input.outcome === 'delivered') keepSubjectThread(store.db, run, input.messageTs!, input.threadTs);
     // As a delivery does, unless a run after it has delivered since.
     if (input.outcome === 'delivered' && run.changeKeyHash) {
       store.db.run(
@@ -206,6 +207,7 @@ function appendDeliveryPost(
     run.id,
     run.deliveryStatus,
   );
+  if (input.index === 0) keepSubjectThread(store.db, run, input.messageTs, input.threadTs);
   if (changeKeyHash) {
     store.db.run(
       `UPDATE routines SET last_change_key_hash = ? WHERE id = ? AND deleted_at IS NULL

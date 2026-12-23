@@ -11,6 +11,7 @@ import { test } from 'node:test';
 
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
+import { ROUTINE_FOLLOW_UP_INSTRUCTION } from '../src/routines/day-post.ts';
 import { EVENT_RUN_LEDGER_INPUT } from '../src/routines/event-run.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { normalizeRoutineSchedule } from '../src/routines/schedule.ts';
@@ -137,6 +138,15 @@ test('a trigger and a schedule cannot pass for each other', withStore(async (sto
   }), code('routine_state_ineligible'));
 }));
 
+test('where a schedule\'s post went says nothing of where its next goes', withStore(async (store) => {
+  await saveSchedule(store, 'routine_cron');
+  const { runs: [run] } = await store.claimDueSchedules({ now: NOW, owner: 'heartbeat', limit: 25 });
+  const { db } = store as unknown as { db: { run(sql: string): void } };
+  db.run("UPDATE routine_runs SET status = 'running', delivery_status = 'leased'");
+  const delivered = await store.recordDelivery({ occurrenceId: run!.id, outcome: 'delivered', at: NOW, channelId: 'C_TEST', messageTs: '1795000100.000100', threadTs: '1795000050.000100' });
+  assert.deepEqual([delivered.deliveryMessageTs, delivered.deliveryThreadTs], ['1795000100.000100', null]);
+}));
+
 test('a trigger that names a DM is refused and leaves nothing behind', withStore(async (store) => {
   await assert.rejects(saveTrigger(store, 'trigger_dm', {
     channelId: 'D_TEST', destination: { kind: 'direct_thread', conversationId: 'D_TEST', threadTs: '1.2', ownerMembershipId: 'membership_1' },
@@ -204,6 +214,29 @@ test('an event run is sent its task and none of what a scheduled run sees around
   assert.match(event.message.body, /Say what the issue is about\./);
   const sent = JSON.stringify([event.message, event.runtimePlan]);
   for (const secret of [...Object.values(SECRETS), 'acme/private-app']) assert.ok(!sent.includes(secret), secret);
+});
+
+test('a run that will reply in a thread is told so before it reads the event, and any other is not', async () => {
+  const body = async (thread: string | null) => {
+    const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+    try {
+      await saveScheduledRoutine(store, { ...surroundings, event: true });
+      const threaded = new Proxy(store, { get: (target, key) => {
+        const value = Reflect.get(target, key) as unknown;
+        if (key === 'getRun') return async (id: string) => { const run = await target.getRun(id); return run && { ...run, deliveryThreadTs: thread }; };
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+      const sent = await tryScheduledOccurrence(threaded, { config });
+      assert.ok(sent !== 'resumable');
+      return sent.message.body;
+    } finally {
+      store.close();
+    }
+  };
+  const follows = await body('1795000100.000100');
+  assert.ok(follows.includes(ROUTINE_FOLLOW_UP_INSTRUCTION));
+  assert.ok(follows.indexOf(ROUTINE_FOLLOW_UP_INSTRUCTION) < follows.indexOf('It broke'));
+  assert.ok(!(await body(null)).includes(ROUTINE_FOLLOW_UP_INSTRUCTION));
 });
 
 test('an event run is not told what the person who saved it typed', async () => {

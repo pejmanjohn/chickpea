@@ -104,16 +104,16 @@ export async function prepareRoutineDayPost(input: {
   now: () => number;
 }): Promise<RoutineDayPostPreparation> {
   const { env, run, routine, access } = input;
-  // An event run reads no Slack, and its store chose its thread when it started, so there is nothing to look up.
-  if (run.triggerSource === 'event') {
-    return { contextReads: [], gate: () => UNGATED_SLACK_READS, ...(run.deliveryThreadTs ? { instruction: ROUTINE_FOLLOW_UP_INSTRUCTION } : {}) };
-  }
-  const contextReads: SlackHistoryObservation[] = [];
   const gate = () => createSlackReadGate({
     state: getSlackStateStore(env),
     workspaceId: routine.workspaceId,
     gated: sharesSlackAppReadBudget({ env, client: access.client }),
   });
+  // Its store chose an event run's thread when it started, and it reads no context.
+  if (run.triggerSource === 'event') {
+    return { contextReads: [], gate, ...(run.deliveryThreadTs ? { instruction: ROUTINE_FOLLOW_UP_INSTRUCTION } : {}) };
+  }
+  const contextReads: SlackHistoryObservation[] = [];
   const results = await dayResults(input.store, run, routine, routineReportDay(routine.timezone, run.scheduledFor))
     .catch(() => []);
   const replies = results.some(({ deliveryStatus }) => deliveryStatus === 'delivered');

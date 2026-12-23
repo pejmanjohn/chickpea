@@ -2585,6 +2585,7 @@ export class RoutineStoreLogic {
           input.outcome !== (input.failureClass === 'delivery_unknown' ? 'unknown' : 'failed'))) ||
       (input.channelId !== undefined && !isOpaqueRoutineId(input.channelId)) ||
       (input.messageTs !== undefined && !/^\d{1,20}\.\d{1,12}$/.test(input.messageTs)) ||
+      (input.threadTs !== undefined && !/^\d{1,20}\.\d{1,12}$/.test(input.threadTs)) ||
       (input.changeKeyHash !== undefined &&
         input.changeKeyHash !== null &&
         !/^[a-f0-9]{64}$/.test(input.changeKeyHash)) ||
@@ -2618,6 +2619,7 @@ export class RoutineStoreLogic {
         input.changeKeyHash ?? null,
         run.id,
       );
+      if (input.outcome === 'delivered') keepSubjectThread(this.db, run, input.messageTs!, input.threadTs);
       if (input.outcome === 'delivered' && input.changeKeyHash) {
         this.db.run(
           'UPDATE routines SET last_change_key_hash = ? WHERE id = ? AND deleted_at IS NULL',
@@ -5199,6 +5201,11 @@ function required<T>(value: T | undefined, message: string): T {
 
 function isConstraintViolation(error: unknown): boolean {
   return error instanceof Error && /constraint|unique/i.test(error.message);
+}
+
+/** Once an event run's first post is in Slack, its thread is where that post went, whatever was chosen before. */
+export function keepSubjectThread(db: StateDb, run: RoutineRun, messageTs: string, threadTs: string | undefined): void {
+  if (run.triggerSource === 'event') db.run('UPDATE routine_runs SET delivery_thread_ts = ? WHERE id = ?', threadTs ?? messageTs, run.id);
 }
 
 /** Drops a trigger's waiting events with all that their sender wrote. */

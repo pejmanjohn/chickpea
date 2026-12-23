@@ -17574,7 +17574,8 @@
             "\"failed\"",
             "\"unknown\""
           ]
-        }
+        },
+        "threadTs?": "string"
       }
     },
     "RecordRoutineDeliveryPostInput": {
