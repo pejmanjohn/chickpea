@@ -3261,7 +3261,7 @@
   function openOwnKeySwitch() {
     var billing = state.billing;
     if (billing.funding !== "platform") return;
-    if (billing.ownKey.planReady && billing.ownKey.key.ready) {
+    if (billing.ownKey.planReady && (billing.ownKey.key.ready || billing.offers.ownKeyPlanRequired === false)) {
       if (billing.plan) state.billingSelection.own_key = billing.plan.key;
       state.billingFundingConfirm = true;
       state.billingError = null;
@@ -3514,6 +3514,7 @@
   function switchFunding() {
     if (state.billingBusy) return;
     var next = state.billing.funding === "platform" ? "own_key" : "platform";
+    var connectNext = next === "own_key" && !state.billing.ownKey.key.ready;
     state.billingBusy = "funding";
     state.billingError = null;
     render();
@@ -3522,6 +3523,7 @@
       state.billingFundingConfirm = false;
       state.billingSelection = {};
       state.billingBanner = null;
+      if (connectNext) openSettings("providers");
     }).catch(function (error) {
       var failure = next === "platform" ? "Could not switch to models included. Try again."
         : state.billing.offers.ownKeyPlanRequired === false ? "Could not switch to your own AI. Try again." : "Could not switch to your own key. Try again.";
@@ -3536,10 +3538,6 @@
   function planReturn() {
     return BILLING_OFFERED && INSTALLATION_OWNER && typeof location !== "undefined" &&
       new URLSearchParams(location.search || "").get("return") === "plan";
-  }
-
-  function ownAiReturn() {
-    return planReturn() && new URLSearchParams(location.search).get("ai") === "own";
   }
 
   function finishOwnKeySwitch() {
@@ -3786,11 +3784,12 @@
   function billingOwnKeyNextHtml(billing) {
     var own = billing.ownKey;
     if (!billing.manage || billing.funding !== "platform" || !own.planReady) return '';
-    if (!own.key.ready) {
+    if (!own.key.ready && billing.offers.ownKeyPlanRequired !== false) {
       return '<a class="btn btn-primary btn-sm" href="' + MODEL_PROVIDERS_PATH + '?return=plan">' +
         (own.key.provider ? 'Add your ' + esc(providerMeta(own.key.provider).name) + ' key' : 'Add your API key') + '</a>';
     }
-    return '<button type="button" class="btn btn-primary btn-sm" data-action="billing-own-key-switch"' + (state.billingBusy ? ' disabled' : '') + '>Switch to your own key</button>';
+    return '<button type="button" class="btn btn-primary btn-sm" data-action="billing-own-key-switch"' + (state.billingBusy ? ' disabled' : '') + '>' +
+      (billing.offers.ownKeyPlanRequired === false ? 'Switch to your own AI' : 'Switch to your own key') + '</button>';
   }
 
   function billingHeldWhole(billing) {
@@ -4137,7 +4136,9 @@
       return { kind: "checkout", key: selected.key, price: selected.price, change: !!billing.plan };
     }
     if (card === "platform") return { kind: "switch", to: "platform" };
-    if (billing.offers.ownKeyPlanRequired !== false && selected.key !== current) return { kind: "checkout", key: selected.key, price: selected.price, change: false };
+    // Signing in to a subscription needs the workspace on its own AI, so the switch comes before the connection.
+    if (billing.offers.ownKeyPlanRequired === false) return { kind: "switch", to: "own_key" };
+    if (selected.key !== current) return { kind: "checkout", key: selected.key, price: selected.price, change: false };
     if (!billing.ownKey.key.ready) return { kind: "add_key", provider: billing.ownKey.key.provider };
     return { kind: "switch", to: "own_key" };
   }
@@ -4156,7 +4157,8 @@
       question = ownAI ? 'Switch to models included? Replies will use Chickpea&rsquo;s models.' : 'Switch to models included? Replies will stop using your key and draw on your plan&rsquo;s usage.';
     } else {
       var stranded = billing.ownKey.key.ready ? billing.ownKey.key.agentsWithoutKey : [];
-      question = (ownAI ? 'Switch to your own AI? Replies will use your subscription or API key.' :
+      question = (ownAI ? 'Switch to your own AI? ' + (billing.ownKey.key.ready ? 'Replies will use your subscription or API key.'
+        : 'Your teammates can&rsquo;t reply until you connect a subscription or API key, which is the next step.') :
         'Switch to your own key? Your provider bills you for tokens directly, and your plan pays for tasks.') +
         (stranded.length === 1 ? ' This Agent will stop replying until a key is added for its model&rsquo;s provider: ' + esc(stranded[0]) + '.'
           : stranded.length ? ' These Agents will stop replying until a key is added for their model&rsquo;s provider: ' + stranded.map(esc).join(", ") + '.' : '');
@@ -4201,9 +4203,8 @@
         (card === billing.funding ? "btn-primary" : "btn-soft") + " plan-card-action", ' data-at="' + card + '"');
     }
     if (step.kind === "add_key") {
-      var ownAI = billing.offers.ownKeyPlanRequired === false;
-      return '<a class="btn btn-soft plan-card-action" href="' + MODEL_PROVIDERS_PATH + '?return=plan' + (ownAI ? '&amp;ai=own' : '') + '">' +
-        (ownAI ? 'Connect your own AI' : step.provider ? 'Add your ' + esc(providerMeta(step.provider).name) + ' key' : 'Add your API key') + '</a>';
+      return '<a class="btn btn-soft plan-card-action" href="' + MODEL_PROVIDERS_PATH + '?return=plan">' +
+        (step.provider ? 'Add your ' + esc(providerMeta(step.provider).name) + ' key' : 'Add your API key') + '</a>';
     }
     if (state.billingFundingConfirm) return planCardConfirmHtml(billing, step.to);
     return '<button type="button" class="btn btn-soft plan-card-action" data-action="billing-switch-funding"' + (state.billingBusy ? ' disabled' : '') + '>' +
@@ -15150,9 +15151,6 @@
       var message = state.planReturnSwitchFailed
         ? 'Your key is saved, but the switch to your own key did not finish. Go back to Plan to try again.'
         : 'Save a key for your default model&rsquo;s provider to switch to your own key.';
-      if (ownAiReturn()) message = state.planReturnSwitchFailed
-        ? 'The switch did not finish. Go back to Plan to try again.'
-        : 'Connect a subscription or API key for your default model to switch to your own AI.';
       planReturnCallout = '<div class="callout"><span>' + message + '</span><a class="btn btn-primary btn-sm" href="/admin/plan">Back to Plan</a></div>';
     }
     var workspaceDefaultSection = workspaceDefaultSectionHtml();
@@ -17610,7 +17608,7 @@
     // subscription with its controls. Only starting sign-in depends on the
     // offer. Failed and unanswered reads mean unknown, never no.
     status = status || {};
-    var offered = status.subscriptionAvailable === true && (!providerSummaryById(id).platformFunded || ownAiReturn());
+    var offered = status.subscriptionAvailable === true && !providerSummaryById(id).platformFunded;
     var unknown = typeof status.subscriptionAvailable !== "boolean";
     var established = status.subscriptionConnected || status.method === "subscription" && !!status.revision;
     var legacy = status.subscriptionConnected === false && status.pending === false && status.revision === null &&
@@ -17820,10 +17818,6 @@
         }
         render();
         if (action === "cancel") return;
-        if (state.view === "settings" && ownAiReturn() && (action === "key" || selectedSubscription(id))) {
-          finishOwnKeySwitch();
-          return;
-        }
         refreshModels().then(render);
         if (id === "openai") refreshImageConfigurationAfterOpenAiConnection();
         if (state.view === "settings" && !state.workspaceDefaultBusy) {

@@ -2282,17 +2282,18 @@ test('a closed model offer leaves only your own AI', async () => {
   assertShows(page.html(), 'Your own AI');
 });
 
-test('switching to your own AI needs a subscription or API key and no plan', async () => {
+test('switching to your own AI needs no plan, and goes on to connect one when none is connected', async () => {
   const summary = { ...TRIAL, offers: { ...OWN_AI_OFFERS, platformModelsOffered: true } };
   const needs = await harness({ path: '/admin/plan', billingOffered: true, summary, ownKey: NEEDS_ANTHROPIC });
   const own = card(needs.html(), 'own_key');
   assertShows(own, 'subscription or API key');
-  assert.match(own, /settings\/providers\?return=plan/);
-  assert.doesNotMatch(own, /billing-choose-plan|billing-plan-level/);
-  const settings = await harness({ path: '/admin/settings/providers?return=plan&ai=own', billingOffered: true, summary, ownKey: NEEDS_ANTHROPIC });
-  assertShows(settings.html(), 'Connect a subscription or API key');
-  await settings.saveKey('anthropic');
-  assert.deepEqual(settings.portCalls, [['chooseFunding', 'own_key']]);
+  assert.doesNotMatch(own, /billing-choose-plan|billing-plan-level|settings\/providers/);
+  await needs.click({ 'data-action': 'billing-switch-funding' });
+  assertShows(needs.html(), 'can’t reply until you connect a subscription or API key');
+  assert.deepEqual(needs.portCalls, [], 'nothing changes before the Owner confirms');
+  await needs.click({ 'data-action': 'billing-funding-confirm' });
+  assert.deepEqual(needs.portCalls, [['chooseFunding', 'own_key']]);
+  assertShows(needs.html(), 'Model providers');
   const ready = await harness({ path: '/admin/plan?step=own-key', billingOffered: true, summary });
   assertShows(ready.html(), 'Switch to your own AI?');
   await ready.click({ 'data-action': 'billing-funding-confirm' });

@@ -274,7 +274,7 @@ export function createBillingAdminApi(options: BillingAdminApiOptions): Hono {
       const ownKey = await options.ownKeyFacts(c, summary);
       const setup = ownKeySetup(summary, ownKeyMinimumPlan(summary), ownKey);
       if (summary.funding === 'platform' && !setup.planReady) return c.json({ error: 'own_key_plan_required' }, 409);
-      if (summary.funding === 'platform' && !setup.key.ready) return c.json({ error: 'own_key_missing', provider: setup.key.provider }, 409);
+      if (summary.funding === 'platform' && !setup.key.ready && summary.offers.ownKeyPlanRequired !== false) return c.json({ error: 'own_key_missing', provider: setup.key.provider }, 409);
     }
     await port.chooseFunding(installationId, parsed.output.funding);
     if (parsed.output.funding === 'platform') await options.choseChickpeaModels(c);

@@ -1058,13 +1058,9 @@ test('a hosted Claude subscription alone reaches the first teammate and opens Ad
       ...platformBilling()!,
       summary: async () => ({ ...NO_PLAN, funding: host.funding, offers: { ...NO_PLAN.offers, ownKeyPlanRequired: false } }),
     });
-    const switchBack = () => admin('/admin/api/billing/funding', { method: 'POST', body: JSON.stringify({ funding: 'own_key' }) });
     configureWorkspaceSubscriptionEnrollment(async () => false);
-    assert.equal((await switchBack()).status, 409);
-    assert.deepEqual(host.chosen, []);
-    configureWorkspaceSubscriptionEnrollment(async (id, vendor) => id === INSTALLATION && vendor === 'anthropic');
-    const switched = await switchBack();
-    assert.equal(switched.status, 200, await switched.clone().text());
+    const switched = await admin('/admin/api/billing/funding', { method: 'POST', body: JSON.stringify({ funding: 'own_key' }) });
+    assert.equal(switched.status, 200, 'a workspace switches first, even with nothing connected, and connects its own AI next');
     assert.deepEqual(host.chosen, ['own_key']);
   });
 });
