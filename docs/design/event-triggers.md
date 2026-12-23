@@ -245,7 +245,9 @@ answer, the trigger is shown without its contents.
 
 A trigger and its source are saved in one transaction, then it is bound to its
 Agent, and its secret is saved last. A trigger that is not bound starts nothing.
-One without a secret takes nothing, and its tab says that it needs one. A
+One without a secret takes nothing, and its tab says that it needs one. That is
+how Stripe, Sentry, Linear and Zendesk triggers begin, because those senders
+show their secret only once they have the address. A
 repeated request finds the first trigger, since its ID comes from the request's
 idempotency key, and never shows its secret again.
 

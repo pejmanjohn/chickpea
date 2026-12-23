@@ -71,7 +71,7 @@ interface Trigger {
 }
 
 const MAX_REQUEST_BYTES = 64 * 1024;
-/** Chickpea makes these senders' secrets. The others make their own, and the owner pastes it. */
+/** Chickpea makes these senders' secrets. The others make their own once they have the address, and the owner pastes it. */
 const ISSUED_SECRETS: Partial<Record<EventScheme, () => string>> = {
   standard_webhooks: () => `whsec_${randomBytes(32).toString('base64')}`,
   github: () => randomBytes(32).toString('hex'),
@@ -90,7 +90,7 @@ const editable = {
   connectionAccountIds: v.pipe(v.array(id), v.maxLength(100)),
 };
 const createSchema = v.strictObject({
-  ...editable, channelId: id, sender: v.picklist(EVENT_SCHEMES), secret: v.optional(secret),
+  ...editable, channelId: id, sender: v.picklist(EVENT_SCHEMES),
   /** The browser's. Its runs tell the time in it. */
   timezone: v.pipe(v.string(), v.maxLength(128)),
 });
@@ -186,7 +186,6 @@ async function create(c: Context, request: Request): Promise<Response> {
   const { principal, agent, who, settings } = request;
   const { idempotencyKey, body } = await mutation(c, createSchema);
   if (!isActiveUserAgent(agent)) throw new Refusal(409, 'agent_unavailable');
-  const given = secretFor(body.sender, body.secret);
   const channel = await visibleChannel(request, who.slackTeamId, body.channelId)
     .catch(() => { throw new Refusal(503, 'slack_unavailable'); });
   if (!channel || channel.archived || channel.frozen || channel.mpim) throw new Refusal(409, 'channel_unavailable');
@@ -195,14 +194,14 @@ async function create(c: Context, request: Request): Promise<Response> {
   const place = { id: routineId, workspaceId: who.slackTeamId, channelId: channel.id, destination: { kind: 'channel' as const, channelId: channel.id } };
   const trigger = await saveAndBind(request, place, { action: 'create', routineId }, body, body, `admin:trigger-create:${routineId}`);
   // A repeat finds the first request's secret, which may be in use by now, and leaves it.
-  let issued: string | undefined;
-  if (!await savedSecret(settings, routineId)) {
+  let issued = await savedSecret(settings, routineId) ? undefined : ISSUED_SECRETS[body.sender]?.();
+  if (issued) {
     try {
-      await settings.setSetting(eventSourceSecretKey(routineId), given.secret);
-      issued = given.issued;
+      await settings.setSetting(eventSourceSecretKey(routineId), issued);
     } catch (error) {
       // The trigger is saved and says that it needs a secret.
       console.error('[chickpea] A trigger\'s signing secret could not be saved', error instanceof Error ? error.name : typeof error);
+      issued = undefined;
     }
   }
   return c.json({ trigger: await view(request, trigger, channel), ...(issued ? { secret: issued } : {}) }, 201);
@@ -251,9 +250,12 @@ async function replaceSecret(c: Context, request: Request, trigger: Trigger): Pr
   const channel = await requireOwner(request, trigger);
   const source = await request.routines.getEventSource(trigger.routine.id);
   if (!source) throw new Refusal(404, 'not_found');
-  const given = secretFor(source.scheme, body.secret);
-  await request.settings.setSetting(eventSourceSecretKey(trigger.routine.id), given.secret);
-  return c.json({ trigger: await view(request, trigger, channel), ...(given.issued ? { secret: given.issued } : {}) });
+  const issued = ISSUED_SECRETS[source.scheme]?.();
+  if (issued && body.secret) throw new Refusal(400, 'invalid_request');
+  const kept = issued ?? body.secret;
+  if (!kept || !usableSecret(source.scheme, kept)) throw new Refusal(400, 'secret_not_usable');
+  await request.settings.setSetting(eventSourceSecretKey(trigger.routine.id), kept);
+  return c.json({ trigger: await view(request, trigger, channel), ...(issued ? { secret: issued } : {}) });
 }
 
 async function mutation<S extends v.GenericSchema>(c: Context, schema: S): Promise<{ idempotencyKey: string; body: v.InferOutput<S> }> {
@@ -300,16 +302,6 @@ async function visibleChannel({ transport, who }: Request, workspaceId: string, 
 /** The same, and nothing when Slack does not say. */
 const shownChannel = (request: Request, { workspaceId, channelId }: RoutineDefinition) =>
   visibleChannel(request, workspaceId, channelId).catch(() => undefined);
-
-function secretFor(sender: EventScheme, pasted: string | undefined): { secret: string; issued?: string } {
-  const issued = ISSUED_SECRETS[sender]?.();
-  if (issued) {
-    if (pasted) throw new Refusal(400, 'invalid_request');
-    return { secret: issued, issued };
-  }
-  if (!pasted || !usableSecret(sender, pasted)) throw new Refusal(400, 'secret_not_usable');
-  return { secret: pasted };
-}
 
 /** Whether there is one that opens. One that does not is as good as none, and is replaced the same way. */
 const savedSecret = (settings: SettingsStore, triggerId: string) =>

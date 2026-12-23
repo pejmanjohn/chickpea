@@ -156,17 +156,20 @@ test('a repeated request makes one trigger and shows its secret once', async (t)
   assert.equal((await ask('maker', 'POST', '', FORM, { key: 'same' }))[0], 404, 'a repeat does not bring back what was deleted');
 });
 
-test('a sender that makes its own secret has it pasted, and it is not shown back', async (t) => {
+test('a sender that makes its own secret gets the address first, then has its secret pasted', async (t) => {
   const { ask, made } = await admin(t);
   const pasted = 'whsec_pasted-from-the-sender';
   for (const sender of ['stripe', 'sentry', 'linear', 'zendesk']) {
-    const without = await ask('maker', 'POST', '', { ...FORM, sender });
-    assert.deepEqual([without[0], without[1].error], [400, 'secret_not_usable'], sender);
-    assert.equal((await made({ sender, secret: pasted })).secret, undefined, sender);
+    const { id, trigger, secret } = await made({ sender });
+    assert.deepEqual([secret, trigger.status, trigger.needs], [undefined, 'needs_attention', 'secret'], sender);
+    assert.equal((await ask('maker', 'POST', `/${id}/secret`, {}))[1].error, 'secret_not_usable', sender);
+    const [status, body] = await ask('maker', 'POST', `/${id}/secret`, { secret: ` ${pasted} ` });
+    assert.deepEqual([status, body.trigger.status, 'secret' in body], [200, 'active', false], `${sender}: it is not shown back`);
   }
   for (const sender of ['github', 'standard_webhooks']) {
-    assert.equal((await ask('maker', 'POST', '', { ...FORM, sender, secret: pasted }))[0], 400, `${sender}: Chickpea makes it`);
-    assert.ok((await made({ sender })).secret, sender);
+    const { id, secret } = await made({ sender });
+    assert.ok(secret, sender);
+    assert.equal((await ask('maker', 'POST', `/${id}/secret`, { secret: pasted }))[0], 400, `${sender}: Chickpea makes it`);
   }
 });
 
@@ -233,9 +236,6 @@ test('a new secret replaces the old one at once', async (t) => {
   assert.deepEqual([status, body.trigger], [200, trigger]);
   assert.equal((await deliver(trigger.address, secret))[0], 401);
   assert.equal((await deliver(trigger.address, body.secret))[0], 200);
-  const stripe = await made({ sender: 'stripe', secret: 'whsec_pasted-from-the-sender' });
-  assert.equal((await ask('maker', 'POST', `/${stripe.id}/secret`, {}))[1].error, 'secret_not_usable');
-  assert.equal('secret' in (await ask('maker', 'POST', `/${stripe.id}/secret`, { secret: 'whsec_another-from-the-sender' }))[1], false);
 });
 
 test('what cannot work is refused before anything is saved', async (t) => {
