@@ -102,7 +102,7 @@ const secretSchema = v.strictObject({ secret: v.optional(secret), expectedSecret
 /** What a refusal says to the person who asked. */
 const REFUSALS: Readonly<Record<string, string>> = {
   triggers_unavailable: 'Triggers aren\'t available in this workspace yet.',
-  agent_unavailable: 'Turn this Agent on before adding a trigger.',
+  agent_unavailable: 'Turn this Agent on first.',
   channel_unavailable: 'Choose an open Channel that you and this Agent are both in.',
   slack_unavailable: 'Chickpea couldn\'t check the Channel in Slack. Try again.',
   destination_unavailable: 'Add this Agent to the Channel first.',
@@ -205,6 +205,7 @@ async function create(c: Context, request: Request): Promise<Response> {
 
 async function edit(c: Context, request: Request, trigger: Trigger): Promise<Response> {
   const { idempotencyKey, body } = await mutation(c, editSchema);
+  if (!isActiveUserAgent(request.agent)) throw new Refusal(409, 'agent_unavailable');
   const channel = await requireOwner(request, trigger);
   const source = await request.routines.getEventSource(trigger.routine.id);
   if (!source) throw new Refusal(404, 'not_found');

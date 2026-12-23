@@ -55,7 +55,10 @@ export interface RoutineEventContent {
 
 /** Loaded on first use (event-store.ts), as the recipe methods are. */
 export interface RoutineEventStore {
-  /** `save` for a trigger, with where its events come from. A repeat of a save made before changes neither. */
+  /**
+   * `save` for a trigger, with where its events come from. A repeat of a save made before changes neither, and an
+   * edit keeps the sender, whose secret it has.
+   */
   saveEventTrigger(input: SaveRoutineInput, source: RoutineEventSourceInput): Promise<RoutineDefinition>;
   getEventSource(routineId: string): Promise<KeptEventSource | undefined>;
   /** False, and nothing changed, when the secret is no longer the one it replaces. Refused for a trigger that is gone. */

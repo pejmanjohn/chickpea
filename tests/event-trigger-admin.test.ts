@@ -21,6 +21,7 @@ import { SqliteConfigStore } from '../src/config/store.ts';
 import { countSchedulesPausedByDemotion, demoteConnectionAccount } from '../src/connections/store.ts';
 import { createEventIngressRoutes } from '../src/events/ingress-routes.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
+import { resolveRoutineAgentAuthority, RoutineAuthorityError } from '../src/routines/agent-authority.ts';
 import { isEventTriggerId } from '../src/routines/ids.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
 import type { SlackTransport } from '../src/slack/transport/types.ts';
@@ -117,7 +118,7 @@ async function admin(t: TestContext) {
     return [response.status, await response.json() as unknown];
   };
   const disk = () => ['', '-wal'].map((suffix) => { try { return readFileSync(path + suffix).toString('latin1'); } catch { return ''; } }).join('');
-  return { config, routines, settings, slack, ask, made, shown, deliver, disk };
+  return { config, identity, routines, settings, slack, ask, made, shown, deliver, disk };
 }
 
 test('a trigger made in Admin takes its sender\'s events at the address it was given, and starts a run', async (t) => {
@@ -229,11 +230,16 @@ test('an edit changes the task and the filter together, and only from the versio
   assert.deepEqual((await config.getAgentScheduleReference(id))?.requiredConnectionAccountIds, []);
   assert.equal((await routines.getRoutineOrTrigger(id))?.timezone, 'Europe/Paris');
 
+  const saved = { draft: { action: 'edit' as const, routineId: id, expectedVersion: 3, nextRunAt: null, projectedDailyStarts: 0, reservations: [], definition: (await routines.listRevisions(id)).at(-1)!.definition! },
+    actorId: 'U_MAKER', actorClass: 'operator' as const, workspaceId: 'T_TEST', channelId: 'C_OPEN' };
   const [stale, { error, message }] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 1 });
   assert.deepEqual([stale, error, message], [409, 'routine_version_conflict', 'This trigger changed since you opened it. Reload and try again.']);
   await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 2 });
   await ask('maker', 'PUT', `/${id}`, { ...change, expectedVersion: 1 }, { key: 'edit' });
   assert.deepEqual((await routines.getEventSource(id))?.filter, FORM.filter, 'a late repeat of the first edit does not undo the second');
+
+  await routines.saveEventTrigger({ ...saved, idempotencyKey: 'other-sender' }, { scheme: 'stripe', filter: FORM.filter as never });
+  assert.equal((await routines.getEventSource(id))?.scheme, 'github', 'the secret it has stays with the sender it is for');
 });
 
 test('a new secret replaces the old one at once, and a repeat of the request replaces nothing', async (t) => {
@@ -390,6 +396,36 @@ test('once the person it runs as has their Channel back, their edit mends a trig
   const [status, { trigger }] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 2 });
   assert.deepEqual([status, trigger.needs, trigger.actions.resume], [200, null, true]);
   assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 3 }))[1].trigger.status, 'active');
+});
+
+test('a trigger of an Agent that is off is not mended by an edit', async (t) => {
+  const { ask, made, config } = await admin(t);
+  const { id } = await made();
+  const reference = (await config.getAgentScheduleReference(id))!;
+  await config.putAgentScheduleReference({ ...reference, state: 'needs_attention' }, reference.revision);
+  await config.updateAgent(AGENT, { enabled: false } as never);
+  const [status, { error }] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 1 });
+  assert.deepEqual([status, error], [409, 'agent_unavailable']);
+  assert.equal((await config.getAgentScheduleReference(id))?.state, 'needs_attention');
+});
+
+test('a trigger acts for its member only while they may edit its Agent, and so could stop it', async (t) => {
+  const { ask, routines, config, identity, settings } = await admin(t);
+  const policy = (editPolicy: 'all_workspace_members' | 'creator_and_admins') => config.updateAgent(AGENT, { editPolicy });
+  await config.ensureWorkspaceInstallation({ workspaceId: 'T_TEST', transportMode: 'direct', defaultAgentId: AGENT });
+  await policy('all_workspace_members');
+  const [status, { trigger }] = await ask('stranger', 'POST', '', FORM);
+  assert.equal(status, 201);
+  const { identity: whole } = testAdminAuthority(TOKEN, undefined, identity);
+  /** Whom a run would act for, or why it would not. */
+  const actsFor = async () => resolveRoutineAgentAuthority((await routines.getRoutineOrTrigger(trigger.id))!, undefined, { config, identity: whole, settings })
+    .then(({ reference }) => reference.runsAsMembershipId, (error: unknown) => error instanceof RoutineAuthorityError ? error.reason : error);
+  assert.equal(await actsFor(), 'membership_stranger');
+  await policy('creator_and_admins');
+  assert.equal(await actsFor(), 'creator_ineligible');
+  assert.equal((await ask('stranger', 'POST', `/${trigger.id}/control`, { action: 'pause', expectedVersion: 1 }))[0], 403, 'which is when they could not');
+  await policy('all_workspace_members');
+  assert.equal(await actsFor(), 'membership_stranger');
 });
 
 test('resuming what already runs keeps its events; archiving its Agent, even for a moment, drops them', async (t) => {

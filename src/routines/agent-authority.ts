@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { canEditAgent } from '../auth/permissions.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { getConfigStore, getIdentityStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
 import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
@@ -414,6 +415,10 @@ export async function resolveRoutineAgentAuthority(
     reference.runsAsMembershipId,
     reference.workspaceId,
   );
+  // Stopping a trigger takes the right to edit its Agent, so none acts for a member who has lost that right.
+  if (isEventTriggerId(routine.id) && !canEditAgent({ role: actorRole, membershipId: reference.runsAsMembershipId }, agent)) {
+    throw new RoutineAuthorityError('creator_ineligible', 'The member this trigger runs as may no longer edit its Agent.');
+  }
   const effectiveConnections = await resolveEffectiveConnectionAccounts({
     config,
     workspaceId: reference.workspaceId,

@@ -53,8 +53,7 @@ export function saveEventTrigger(store: RoutineStoreLogic, input: SaveRoutineInp
   return store.save(input, ({ id }) => {
     store.db.run(
       `INSERT INTO routine_event_sources (routine_id, scheme, filter_json, correlation_path) VALUES (?, ?, ?, ?)
-       ON CONFLICT(routine_id) DO UPDATE SET scheme = excluded.scheme, filter_json = excluded.filter_json,
-         correlation_path = excluded.correlation_path`,
+       ON CONFLICT(routine_id) DO UPDATE SET filter_json = excluded.filter_json, correlation_path = excluded.correlation_path`,
       id, given.scheme, JSON.stringify(filter), path ?? null);
   });
 }

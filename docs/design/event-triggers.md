@@ -240,6 +240,14 @@ person that made it. Whoever holds its secret decides what those runs read. So:
 | The same, if they can read its Channel | Read it, and resume it |
 | The member it runs as, while they are in its Channel | Edit it, and replace its secret |
 
+An editor who cannot read the Channel still gets the trigger's ID, to stop it,
+and so could work out its address. The address is no secret: without the signing
+secret it answers as an address that does not exist.
+
+Stopping a trigger takes the right to edit its Agent, so a trigger runs only
+while its member has that right. If they lose it, the next event pauses the
+trigger, before any connection is used, and the Channel is told.
+
 Slack is asked about the Channel on every request. When it does not answer, the
 trigger is shown without its contents. Making or editing one needs the member to
 be in the Channel, a public one too, because its runs need that.
