@@ -74,7 +74,6 @@ import {
   scopedObjectName,
   type InstallationOwnership,
 } from '../config/installation-scope.ts';
-import { externalActionAuthorityInstructions } from '../connections/runtime.ts';
 import { createWorkExecutionLifecycle } from '../work/executor.ts';
 import { shadowRunExecutionId, type ShadowWorkLifecycle } from '../work/lifecycle.ts';
 import type { RunExecutionRecord, RunId } from '../work/types.ts';
@@ -92,9 +91,7 @@ import {
 import {
   normalizeRoutineModelResult,
   prepareRoutineMemoryLease,
-  eventExecutionInstructions,
   prepareRoutinePrompt,
-  routineExecutionInstructions,
   routineTurn,
   type PreparedRoutinePrompt,
 } from './prompt.ts';
@@ -105,6 +102,7 @@ import {
   serializeRoutineSpeaker,
 } from './schedule-signal.ts';
 import { EVENT_RUN_LEDGER_INPUT, eventRunParts } from './event-run.ts';
+import { routinePlanInstructions } from './plan-instructions.ts';
 import type { RoutineEventContent } from './event-types.ts';
 import type { RoutinePrincipalAttributes } from './principal-attributes.ts';
 import {
@@ -892,15 +890,7 @@ function createEnvelope(input: {
   const runtimePlan = compileAgentRunPlan(input.parts, {
     ...(input.installation ? { installation: input.installation } : {}),
     turn: input.prompt.turn,
-    instructions: [
-      input.access.config.instructions,
-      externalActionAuthorityInstructions(input.access.config.agent.instructions),
-      ...(input.run.triggerSource === 'event' ? eventExecutionInstructions() : routineExecutionInstructions(
-        input.routine.destination.kind,
-        Boolean(input.routine.destination.threadTs),
-        Boolean(input.access.actorMembershipId),
-      )),
-    ].join('\n'),
+    instructions: routinePlanInstructions(input.routine, input.run, input.access),
     memoryEpoch: input.prompt.memoryEpoch,
     // Artifacts follow the saved destination only. The prompt turn's
     // thread is the synthetic due-time stamp when no thread was saved.

@@ -16,6 +16,7 @@ import {
 import { CHICKPEA_SUBMISSION_DURABILITY } from './coding-worker-task.ts';
 import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
 import {
+  eventRunSlackMount,
   scheduledSlackActivityDescriptors,
   slackRunAdmits,
   slackRunListToolNames,
@@ -69,15 +70,9 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const writeSurface = useDataWriter(SLACK_SCHEDULED_SURFACE_DATA_NAME, { schema: SlackScheduledSurfaceSchema });
   useRuntimePlanAgent(artifactPlan ?? data.runtimePlan, id, {
     artifactToolsDisabled: artifactPlan === undefined,
-    // Outside text reaches an event run: no Slack family mounts for its
-    // principal, which only tells the engine whom the run acts as.
+    // An event run's principal only tells the engine whom the run acts as.
     ...(event
-      ? {
-          additionalActivityToolDescriptors: scheduledSlackActivityDescriptors(),
-          mountBeforeTenantTools: () => useSlackRunComponents(data.runtimePlan, undefined, {
-            table: writeTable, display: writeDisplay, posts: true,
-          }, resolveAgentPlatformEnv),
-        }
+      ? eventRunSlackMount(data.runtimePlan, { table: writeTable, display: writeDisplay }, resolveAgentPlatformEnv)
       : principal
       ? {
           schedule: principal,
