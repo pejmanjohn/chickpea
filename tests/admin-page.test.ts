@@ -23325,7 +23325,7 @@ test('an unsaved trigger keeps the person on its Agent\'s page, and only while t
   assert.match(harness.app.innerHTML, /<div class="modal-card trigger-dialog" role="dialog" aria-modal="true"/);
   assert.deepEqual([harness.topbarRegion.inert, harness.bodyRegion.inert], [true, true], 'the page behind it is out of reach');
   assert.equal([...harness.app.innerHTML.matchAll(/data-action="trigger-app" data-app="[a-z]+"><span class="conn-logo conn-logo-img"><svg/g)].length, 5, 'each app has its own mark');
-  const escape = () => harness.listeners.keydown?.({ key: 'Escape', preventDefault() {}, target: {} });
+  const escape = () => harness.listeners.keydown?.({ key: 'Escape', preventDefault() {}, target: actionTarget({}) });
   escape();
   assert.doesNotMatch(harness.app.innerHTML, /trigger-dialog/);
   assert.deepEqual([harness.topbarRegion.inert, harness.bodyRegion.inert], [false, false]);
