@@ -238,18 +238,27 @@ person that made it. Whoever holds its secret decides what those runs read. So:
 | --- | --- |
 | Anyone who may edit the Agent | Pause and delete the trigger, even without seeing what it says |
 | The same, if they can read its Channel | Read it, and resume it |
-| The member it runs as, if they can read its Channel | Edit it, and replace its secret |
+| The member it runs as, while they are in its Channel | Edit it, and replace its secret |
 
-Slack is asked who may read the Channel on every request. When it does not
-answer, the trigger is shown without its contents.
+Slack is asked about the Channel on every request. When it does not answer, the
+trigger is shown without its contents. Making or editing one needs the member to
+be in the Channel, a public one too, because its runs need that.
 
 A trigger and its source are saved in one transaction, then it is bound to its
 Agent, and its secret is saved last. A trigger that is not bound starts nothing.
 One without a secret takes nothing, and its tab says that it needs one. That is
 how Stripe, Sentry, Linear and Zendesk triggers begin, because those senders
-show their secret only once they have the address. A
-repeated request finds the first trigger, since its ID comes from the request's
-idempotency key, and never shows its secret again.
+show their secret only once they have the address.
+
+A repeated request:
+
+- finds the first trigger, since its ID comes from the request's idempotency key
+  and content;
+- binds only the version that it saved itself, so it never gives a later edit
+  the connections that edit took away;
+- never shows or replaces a secret. Each secret names the one it replaces, and
+  the state store checks that in the transaction that saves it. The same check
+  keeps no secret for a trigger that was deleted meanwhile.
 
 A trigger's ID starts with `trigger_`, and the store gives no schedule such an
 ID. The places that count an Agent's schedules hold only the ID, so that is how

@@ -701,6 +701,8 @@ export interface RefreshGatewayClaimSetupInput {
 /** Routine changes made inside the Agent transaction. */
 export interface AgentRoutineDeletion {
   deleteAgentRoutines(agentId: string): void;
+  /** Drops what waits to start its triggers' runs, for an Agent that is being archived. */
+  dropAgentEvents(agentId: string): void;
   /** Removes the routines the Agent's unresolved recipe start staged and never activated; returns their IDs. */
   deleteAgentWaitingRoutines(agentId: string): string[];
 }
@@ -1530,6 +1532,7 @@ export class ConfigStoreLogic {
       // finished: the routines it staged go before the snapshot is taken, so a
       // restore brings back neither them nor the setup that waited.
       this.cancelRecipeStart(agentId);
+      this.routinesInTransaction()?.dropAgentEvents(agentId);
       const channelGrants = this.db.all(
         `SELECT * FROM config_agent_channel_grants
          WHERE agent_id = ?

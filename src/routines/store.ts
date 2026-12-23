@@ -38,7 +38,7 @@ import type {
   SaveRecipeRoutineInactiveInput,
 } from './recipe-types.ts';
 import { connectionSecretCredentialKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
-import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent, RoutineEventSource, RoutineEventSourceInput } from './event-types.ts';
+import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, KeptEventSource, RoutineEventContent, RoutineEventSourceInput, SaveEventSecretInput } from './event-types.ts';
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
@@ -1552,8 +1552,6 @@ export class RoutineStoreLogic {
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
       const target = targetState(input.action);
       const at = this.now();
-      // On resume too: whatever paused it, what arrived before then is not run after.
-      if (routine.triggerKind === 'event') dropWaitingEvents(this.db, routine.id);
       if (input.action !== 'resume') {
         // A manual run can start on a paused schedule. Resume cannot undo this run's Stop.
         stopped = this.db.run(
@@ -1564,6 +1562,8 @@ export class RoutineStoreLogic {
         if (routine.state === target) this.cancelQueuedOccurrences(routine.id, input.action, at, 'engine');
       }
       if (routine.state === target) return routine;
+      // On resume too: whatever paused it, what arrived before then is not run after.
+      if (routine.triggerKind === 'event') dropWaitingEvents(this.db, routine.id);
       if (routine.state === 'pending_authority' && input.action !== 'disable') {
         throw routineError('routine_transition_invalid', 'Routine state transition is invalid.');
       }
@@ -3431,6 +3431,12 @@ export class RoutineStoreLogic {
     return value === 'public' || value === 'private' ? value : 'unknown';
   }
 
+  dropAgentEvents(agentId: string): void {
+    for (const { scheduleId } of this.config.listAgentScheduleReferences(agentId)) {
+      if (isEventTriggerId(scheduleId)) dropWaitingEvents(this.db, scheduleId);
+    }
+  }
+
   /**
    * Deletes the live routines of an Agent that is itself being deleted. It runs
    * inside the caller's transaction, and the caller then removes the Agent's
@@ -3521,8 +3527,12 @@ export class RoutineStoreLogic {
     return (await import('./event-store.ts')).saveEventTrigger(this, input, source);
   }
 
-  async getEventSource(routineId: string): Promise<RoutineEventSource | undefined> {
+  async getEventSource(routineId: string): Promise<KeptEventSource | undefined> {
     return (await import('./event-store.ts')).getEventSource(this, routineId);
+  }
+
+  async saveEventSecret(input: SaveEventSecretInput): Promise<boolean> {
+    return (await import('./event-store.ts')).saveEventSecret(this, input);
   }
 
   async enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome> {

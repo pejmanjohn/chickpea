@@ -7,17 +7,21 @@ import { randomUUID } from 'node:crypto';
 
 import * as v from 'valibot';
 
+import { connectionSecretCredentialKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { SettingsStoreLogic } from '../config/settings-store.ts';
 import { eventFilterSchema, eventPathSchema } from '../events/filter.ts';
 import { EVENT_SCHEMES } from '../events/schemes.ts';
 import type {
   EnqueueEventOutcome,
   EnqueueRoutineEventInput,
   EventClaim,
+  KeptEventSource,
   RoutineEventContent,
   RoutineEventRpcRequest,
   RoutineEventRpcResponse,
   RoutineEventSource,
   RoutineEventSourceInput,
+  SaveEventSecretInput,
 } from './event-types.ts';
 import { dailyLimitNoticeId, hashRoutineValue, isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
@@ -32,6 +36,7 @@ const DELETED_PROMPT = 'The event text was deleted.';
 export function executeEventRequest(store: RoutineStoreLogic, request: RoutineEventRpcRequest): RoutineEventRpcResponse {
   switch (request.kind) {
     case 'save_event_trigger': return { kind: 'saved_event_trigger', routine: saveEventTrigger(store, request.input, request.source) };
+    case 'save_event_secret': return { kind: 'saved_event_secret', saved: saveEventSecret(store, request.input) };
     case 'get_event_source': return { kind: 'event_source', source: getEventSource(store, request.routineId) ?? null };
     case 'enqueue_event': return { kind: 'enqueued', outcome: enqueueEvent(store, request.input) };
     case 'claim_due_events': return { kind: 'claimed_events', claim: claimDueEvents(store, request.now) };
@@ -54,12 +59,31 @@ export function saveEventTrigger(store: RoutineStoreLogic, input: SaveRoutineInp
   });
 }
 
-export function getEventSource(store: RoutineStoreLogic, routineId: string): RoutineEventSource | undefined {
+/**
+ * One transaction, so that a secret is never kept for a trigger deleted
+ * meanwhile, and of two requests to replace one only the first does.
+ */
+export function saveEventSecret(store: RoutineStoreLogic, { routineId, secret, replaces }: SaveEventSecretInput): boolean {
+  if (secret.key !== secretKey(routineId)) throw new RoutineStateError('routine_event_invalid', 'That secret is for something else.');
+  const settings = new SettingsStoreLogic(store.db);
+  return store.db.transaction(() => {
+    const routine = store.getRoutineOrTrigger(routineId);
+    if (!routine || routine.deletedAt !== null || !getEventSource(store, routineId)) {
+      throw new RoutineStateError('routine_not_found', 'Routine was not found.');
+    }
+    return settings.replaceEncryptedCredentialRevisionInTransaction({ ...secret, expectedRevision: replaces }) !== undefined;
+  });
+}
+
+const secretKey = (routineId: string) => connectionSecretCredentialKey(eventSourceSecretKey(routineId));
+
+export function getEventSource(store: RoutineStoreLogic, routineId: string): KeptEventSource | undefined {
   const row = store.db.get('SELECT * FROM routine_event_sources WHERE routine_id = ?', routineId);
   return row && {
     routineId, scheme: row.scheme as RoutineEventSource['scheme'],
     filter: JSON.parse(String(row.filter_json)) as RoutineEventSource['filter'],
     ...(row.correlation_path === null ? {} : { correlationPath: String(row.correlation_path) }),
+    secretRevision: new SettingsStoreLogic(store.db).getEncryptedCredentialRevision(secretKey(routineId))?.revision ?? null,
   };
 }
 

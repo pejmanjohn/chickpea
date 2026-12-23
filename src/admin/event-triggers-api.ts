@@ -15,6 +15,7 @@ import * as v from 'valibot';
 import { AuthorizationError, requireAgentEdit } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { ConnectionSecretSettingsStore } from '../config/connection-secret-store.ts';
 import { UnknownAgentError } from '../config/errors.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
@@ -32,7 +33,7 @@ import {
   RoutineAuthorityError,
   selectScheduleConnectionAccounts,
 } from '../routines/agent-authority.ts';
-import type { RoutineEventSource } from '../routines/event-types.ts';
+import type { KeptEventSource } from '../routines/event-types.ts';
 import { createConfirmationId, createConfirmationToken, EVENT_TRIGGER_ID, hashRoutineValue, isEventTriggerId } from '../routines/ids.ts';
 import { ROUTINE_LIMITS } from '../routines/limits.ts';
 import { EVENT_TRIGGER_SCHEDULE } from '../routines/schedule-signal.ts';
@@ -79,7 +80,7 @@ const ISSUED_SECRETS: Partial<Record<EventScheme, () => string>> = {
 
 const id = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,200}$/));
 const secret = v.pipe(v.string(), v.trim(), v.regex(/^[\x21-\x7e]{16,500}$/));
-const version = v.pipe(v.number(), v.integer(), v.minValue(1));
+const savedVersion = v.pipe(v.number(), v.integer(), v.minValue(1));
 const editable = {
   name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(ROUTINE_LIMITS.maxNameCodePoints)),
   task: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(ROUTINE_LIMITS.maxTaskBytes)),
@@ -94,9 +95,9 @@ const createSchema = v.strictObject({
   /** The browser's. Its runs tell the time in it. */
   timezone: v.pipe(v.string(), v.maxLength(128)),
 });
-const editSchema = v.strictObject({ ...editable, expectedVersion: version });
-const controlSchema = v.strictObject({ action: v.picklist(['pause', 'resume', 'delete']), expectedVersion: version });
-const secretSchema = v.strictObject({ secret: v.optional(secret) });
+const editSchema = v.strictObject({ ...editable, expectedVersion: savedVersion });
+const controlSchema = v.strictObject({ action: v.picklist(['pause', 'resume', 'delete']), expectedVersion: savedVersion });
+const secretSchema = v.strictObject({ secret: v.optional(secret), expectedSecretVersion: v.nullable(id) });
 
 /** What a refusal says to the person who asked. */
 const REFUSALS: Readonly<Record<string, string>> = {
@@ -107,6 +108,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   destination_unavailable: 'Add this Agent to the Channel first.',
   connection_unavailable: 'A chosen connection isn\'t ready. Reconnect it, or choose another.',
   secret_not_usable: 'That isn\'t a signing secret this sender uses. Copy it again from the sender.',
+  secret_changed: 'The secret was replaced since you opened this. If you don\'t have the new one, make another.',
   not_the_owner: 'Only the person this trigger runs as can change it.',
   trigger_needs_attention: 'Fix what this trigger needs before resuming it.',
   routine_version_conflict: 'This trigger changed since you opened it. Reload and try again.',
@@ -183,28 +185,22 @@ async function usableConnections({ config, agent, principal, who }: Request): Pr
 }
 
 async function create(c: Context, request: Request): Promise<Response> {
-  const { principal, agent, who, settings } = request;
+  const { principal, agent, who } = request;
   const { idempotencyKey, body } = await mutation(c, createSchema);
   if (!isActiveUserAgent(agent)) throw new Refusal(409, 'agent_unavailable');
-  const channel = await visibleChannel(request, who.slackTeamId, body.channelId)
-    .catch(() => { throw new Refusal(503, 'slack_unavailable'); });
-  if (!channel || channel.archived || channel.frozen || channel.mpim) throw new Refusal(409, 'channel_unavailable');
-  // One per request to make it, so a repeated request makes no second.
+  const channel = await joinedChannel(request, who.slackTeamId, body.channelId);
   const routineId = EVENT_TRIGGER_ID + hashRoutineValue(`event-trigger\0${principal.membershipId}\0${agent.id}\0${idempotencyKey}`).slice(0, 32);
   const place = { id: routineId, workspaceId: who.slackTeamId, channelId: channel.id, destination: { kind: 'channel' as const, channelId: channel.id } };
   const trigger = await saveAndBind(request, place, { action: 'create', routineId }, body, body, `admin:trigger-create:${routineId}`);
-  // A repeat finds the first request's secret, which may be in use by now, and leaves it.
-  let issued = await savedSecret(settings, routineId) ? undefined : ISSUED_SECRETS[body.sender]?.();
-  if (issued) {
-    try {
-      await settings.setSetting(eventSourceSecretKey(routineId), issued);
-    } catch (error) {
-      // The trigger is saved and says that it needs a secret.
-      console.error('[chickpea] A trigger\'s signing secret could not be saved', error instanceof Error ? error.name : typeof error);
-      issued = undefined;
-    }
-  }
-  return c.json({ trigger: await view(request, trigger, channel), ...(issued ? { secret: issued } : {}) }, 201);
+  const issued = ISSUED_SECRETS[body.sender]?.();
+  // A repeat leaves the first request's secret, which may be in use by now.
+  const kept = issued && await keepSecret(request, routineId, issued, null).catch((error: unknown) => {
+    if (error instanceof RoutineStateError) throw error;
+    // The trigger is saved, and says that it needs a secret.
+    console.error('[chickpea] A trigger\'s signing secret could not be saved', error instanceof Error ? error.name : typeof error);
+    return false;
+  });
+  return c.json({ trigger: await view(request, trigger, channel), ...(kept ? { secret: issued } : {}) }, 201);
 }
 
 async function edit(c: Context, request: Request, trigger: Trigger): Promise<Response> {
@@ -238,7 +234,7 @@ async function control(c: Context, request: Request, { routine, reference }: Tri
   if (body.action === 'resume') {
     requireRoutineScheduling(request.capability);
     if (!await shownChannel(request, routine)) throw new AuthorizationError();
-    if (reference.state !== 'active') throw new Refusal(409, 'trigger_needs_attention');
+    if (reference.state !== 'active' || !boundAsSaved(routine, reference)) throw new Refusal(409, 'trigger_needs_attention');
   }
   const updated = await routines.control({
     ...by, routineId: routine.id, expectedVersion: body.expectedVersion, action: body.action, reasonCode: 'admin_control', idempotencyKey: key });
@@ -252,16 +248,25 @@ async function replaceSecret(c: Context, request: Request, trigger: Trigger): Pr
   if (!source) throw new Refusal(404, 'not_found');
   const issued = ISSUED_SECRETS[source.scheme]?.();
   if (issued && body.secret) throw new Refusal(400, 'invalid_request');
-  const kept = issued ?? body.secret;
-  if (!kept || !usableSecret(source.scheme, kept)) throw new Refusal(400, 'secret_not_usable');
-  await request.settings.setSetting(eventSourceSecretKey(trigger.routine.id), kept);
+  const next = issued ?? body.secret;
+  if (!next || !usableSecret(source.scheme, next)) throw new Refusal(400, 'secret_not_usable');
+  // It names the secret it replaces, so a repeat of the request replaces nothing.
+  if (!await keepSecret(request, trigger.routine.id, next, body.expectedSecretVersion)) throw new Refusal(409, 'secret_changed');
   return c.json({ trigger: await view(request, trigger, channel), ...(issued ? { secret: issued } : {}) });
 }
 
+/** False when the secret is no longer the one it replaces. */
+async function keepSecret({ settings, routines }: Request, routineId: string, value: string, replaces: string | null): Promise<boolean> {
+  if (!(settings instanceof ConnectionSecretSettingsStore)) throw new Error('This settings store keeps no secrets.');
+  return routines.saveEventSecret({ routineId, replaces, secret: await settings.seal(eventSourceSecretKey(routineId), value) });
+}
+
+/** A request is a repeat of another only when its content is the same too, so none is answered with what another asked for. */
 async function mutation<S extends v.GenericSchema>(c: Context, schema: S): Promise<{ idempotencyKey: string; body: v.InferOutput<S> }> {
-  const idempotencyKey = readIdempotencyKey(c);
-  if (!idempotencyKey) throw new Refusal(400, 'idempotency_key_required');
-  return { idempotencyKey, body: await readBody(c, schema) };
+  const given = readIdempotencyKey(c);
+  if (!given) throw new Refusal(400, 'idempotency_key_required');
+  const body = await readBody(c, schema);
+  return { idempotencyKey: hashRoutineValue(`${given}\0${JSON.stringify(body)}`), body };
 }
 
 async function readBody<S extends v.GenericSchema>(c: Context, schema: S): Promise<v.InferOutput<S>> {
@@ -283,11 +288,22 @@ async function current(routines: RoutineStore, triggerId: string): Promise<Routi
   return routine;
 }
 
-/** The member it runs as, who can still see its Channel. */
+/** The member it runs as, who is still in its Channel. */
 async function requireOwner(request: Request, { routine, reference }: Trigger): Promise<SlackChannel> {
   if (reference.runsAsMembershipId !== request.principal.membershipId) throw new Refusal(403, 'not_the_owner');
-  const channel = await shownChannel(request, routine);
-  if (!channel) throw new AuthorizationError();
+  return joinedChannel(request, routine.workspaceId, routine.channelId);
+}
+
+/** A Channel its runs could post in. A run needs the member it runs as in the Channel, a public one too. */
+async function joinedChannel({ transport, who }: Request, workspaceId: string, channelId: string): Promise<SlackChannel> {
+  let channel: SlackChannel | undefined;
+  try {
+    const slack = await transport(who.slackTeamId);
+    if (workspaceId === who.slackTeamId && await slack.channelHasMember(channelId, who.slackUserId)) channel = await slack.lookupChannel(channelId);
+  } catch {
+    throw new Refusal(503, 'slack_unavailable');
+  }
+  if (!channel || channel.archived || channel.frozen || channel.mpim) throw new Refusal(409, 'channel_unavailable');
   return channel;
 }
 
@@ -303,10 +319,6 @@ async function visibleChannel({ transport, who }: Request, workspaceId: string, 
 const shownChannel = (request: Request, { workspaceId, channelId }: RoutineDefinition) =>
   visibleChannel(request, workspaceId, channelId).catch(() => undefined);
 
-/** Whether there is one that opens. One that does not is as good as none, and is replaced the same way. */
-const savedSecret = (settings: SettingsStore, triggerId: string) =>
-  settings.getSetting(eventSourceSecretKey(triggerId)).then(Boolean, () => false);
-
 async function saveAndBind(
   { config, identity, routines, env, agent, principal, who }: Request,
   place: Pick<RoutineDefinition, 'id' | 'workspaceId' | 'channelId' | 'destination'>,
@@ -319,11 +331,13 @@ async function saveAndBind(
   const assignment = { workspaceId: place.workspaceId, channelId: place.channelId, agentId: agent.id, agent };
   const stores = { config, identity };
   const authority = { assignment, actorMembershipId: principal.membershipId, env };
+  /** The version this request makes. */
+  const version = change.action === 'create' ? 1 : change.expectedVersion + 1;
   // Both are checked again as the binding is made. Here they stop a save that could not be bound.
   selectScheduleConnectionAccounts(body.connectionAccountIds, undefined, await resolveEffectiveConnectionAccounts({
     config, workspaceId: place.workspaceId, agentId: agent.id, actorMembershipId: principal.membershipId }));
   await checkRoutineAgentAuthority(
-    { ...authority, routine: place, bindingVersion: change.action === 'create' ? 1 : change.expectedVersion + 1 }, stores);
+    { ...authority, routine: place, bindingVersion: version }, stores);
   const routine = await routines.saveEventTrigger({
     actorId: who.slackUserId, actorClass: 'operator', workspaceId: place.workspaceId, channelId: place.channelId,
     saveSurface: 'admin', sourceVisibility: 'unknown', idempotencyKey,
@@ -336,10 +350,20 @@ async function saveAndBind(
     },
   }, { scheme: fixed.sender, filter: body.filter, ...(body.groupBy ? { correlationPath: body.groupBy } : {}) });
   if (routine.deletedAt !== null) throw new Refusal(404, 'not_found');
+  const bound = async (): Promise<Trigger | undefined> => {
+    const reference = await config.getAgentScheduleReference(routine.id);
+    return reference && (reference.boundRoutineVersion ?? 0) >= version ? { routine, reference } : undefined;
+  };
+  // A repeat finishes what the request saved and nothing else: a later edit chose its own connections.
+  const done = await bound();
+  if (done) return done;
+  if ((routine.authorityBindingVersion ?? routine.version) !== version) throw new Refusal(409, 'routine_version_conflict');
   try {
     const reference = await bindRoutineAgentAuthority({ ...authority, routine, requiredConnectionAccountIds: body.connectionAccountIds }, stores);
     return { routine, reference };
   } catch (error) {
+    const other = await bound().catch(() => undefined);
+    if (other) return other;
     // Nothing starts for a definition that is not bound, and a repeat of the request binds it. Pausing says so.
     await routines.control({ routineId: routine.id, expectedVersion: routine.version, action: 'pause', actorId: principal.membershipId,
       actorClass: 'operator', reasonCode: 'schedule_authority_missing', idempotencyKey: `${idempotencyKey}:unbound` }).catch(() => undefined);
@@ -347,15 +371,19 @@ async function saveAndBind(
   }
 }
 
+/** Not so after an edit that was cut off before its connections were saved. */
+const boundAsSaved = (routine: RoutineDefinition, reference: AgentScheduleReference) =>
+  reference.boundRoutineVersion === (routine.authorityBindingVersion ?? routine.version);
+
 async function view(request: Request, { routine, reference }: Trigger, channel: SlackChannel | undefined): Promise<object> {
   const owner = reference.runsAsMembershipId === request.principal.membershipId;
-  const [source, hasSecret] = await Promise.all([
-    request.routines.getEventSource(routine.id), savedSecret(request.settings, routine.id)]);
+  const source = await request.routines.getEventSource(routine.id);
   const paused = routine.state !== 'active' || reference.state === 'paused';
   /** What keeps it from running that someone can fix. */
   const needs = reference.state === 'needs_attention'
     ? reference.connectionPauseAccountIds?.length ? 'connection' : 'access'
-    : hasSecret ? null : 'secret';
+    : !boundAsSaved(routine, reference) ? 'edit'
+    : source?.secretRevision ? null : 'secret';
   return {
     id: routine.id,
     version: routine.version,
@@ -368,13 +396,13 @@ async function view(request: Request, { routine, reference }: Trigger, channel: 
       edit: Boolean(owner && channel),
       replaceSecret: Boolean(owner && channel),
       pause: routine.state === 'active',
-      resume: Boolean(channel) && routine.state === 'paused' && reference.state === 'active',
+      resume: Boolean(channel) && routine.state === 'paused' && reference.state === 'active' && boundAsSaved(routine, reference),
       delete: true,
     },
   };
 }
 
-async function contents(request: Request, routine: RoutineDefinition, reference: AgentScheduleReference, source: RoutineEventSource): Promise<object> {
+async function contents(request: Request, routine: RoutineDefinition, reference: AgentScheduleReference, source: KeptEventSource): Promise<object> {
   return {
     name: routine.name,
     task: routine.taskText,
@@ -382,6 +410,7 @@ async function contents(request: Request, routine: RoutineDefinition, reference:
     filter: source.filter,
     groupBy: source.correlationPath ?? null,
     connectionAccountIds: reference.requiredConnectionAccountIds,
+    secretVersion: source.secretRevision,
     address: `${await request.origin()}/webhooks/${routine.id}`,
   };
 }

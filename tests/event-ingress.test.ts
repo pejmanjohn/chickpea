@@ -145,7 +145,7 @@ test('when the store does not answer, the sender may try again and nothing of th
   const logged: unknown[] = [];
   t.mock.method(console, 'error', (...line: unknown[]) => { logged.push(line); });
   const app = createEventIngressRoutes({ now: () => NOW, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
-    getEventSource: async () => ({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] } }),
+    getEventSource: async () => ({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] }, secretRevision: 'cs_1' }),
     enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
   }) });
   const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });

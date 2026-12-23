@@ -18,6 +18,7 @@ import { eventSourceSecretKey } from '../src/config/connection-secret-keys.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
+import { countSchedulesPausedByDemotion, demoteConnectionAccount } from '../src/connections/store.ts';
 import { createEventIngressRoutes } from '../src/events/ingress-routes.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
 import { isEventTriggerId } from '../src/routines/ids.ts';
@@ -73,14 +74,17 @@ async function admin(t: TestContext) {
       return { user: user(`user_${who}`), membership: membership(`membership_${who}`), binding: { membershipId: `membership_${who}` } };
     },
   } as unknown as IdentityStore;
-  const slack = { down: false };
+  const slack = { down: false, left: new Set<string>() };
   const transport = {
     mode: 'direct',
     lookupChannel: async (id: string) => {
       if (slack.down) throw new Error('slack is down');
       return { id, name: id.toLowerCase(), private: id === 'C_CLOSED', member: true, archived: id === 'C_ARCHIVED' };
     },
-    channelHasMember: async (id: string, user: string) => id === 'C_CLOSED' && user === 'U_MAKER',
+    channelHasMember: async (id: string, user: string) => {
+      if (slack.down) throw new Error('slack is down');
+      return (id !== 'C_CLOSED' || user === 'U_MAKER') && !slack.left.has(id);
+    },
     listMemberChannels: async () => new Set<string>(), listChannels: async () => ({ channels: [] }),
   } as unknown as SlackTransport;
   let keys = 0;
@@ -123,9 +127,10 @@ test('a trigger made in Admin takes its sender\'s events at the address it was g
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const { trigger, secret } = body;
   assert.ok(isEventTriggerId(trigger.id));
-  assert.deepEqual({ ...trigger, id: 'ID', address: trigger.address.replace(trigger.id, 'ID') }, {
+  assert.match(trigger.secretVersion, /^cs_/);
+  assert.deepEqual({ ...trigger, id: 'ID', secretVersion: 'V', address: trigger.address.replace(trigger.id, 'ID') }, {
     id: 'ID', version: 1, status: 'active', needs: null, lastRunAt: null, channel: { id: 'C_OPEN', name: 'c_open' },
-    ...EDITABLE, sender: 'github', address: 'http://localhost/webhooks/ID',
+    ...EDITABLE, sender: 'github', secretVersion: 'V', address: 'http://localhost/webhooks/ID',
     actions: { edit: true, replaceSecret: true, pause: true, resume: false, delete: true },
   });
   assert.deepEqual(await deliver(trigger.address, secret), [200, { status: 'queued' }]);
@@ -145,12 +150,14 @@ test('a trigger made in Admin takes its sender\'s events at the address it was g
 test('a repeated request makes one trigger and shows its secret once', async (t) => {
   const { ask, deliver, shown } = await admin(t);
   const [, first] = await ask('maker', 'POST', '', FORM, { key: 'same' });
-  const [status, again] = await ask('maker', 'POST', '', { ...FORM, name: 'Changed', filter: { types: [], conditions: [] } }, { key: 'same' });
+  const [status, again] = await ask('maker', 'POST', '', FORM, { key: 'same' });
   assert.deepEqual([status, again.trigger, 'secret' in again], [201, first.trigger, false]);
   assert.equal((await shown('maker')).length, 1);
   assert.deepEqual(await deliver(first.trigger.address, first.secret), [200, { status: 'queued' }], 'the first secret still opens it');
   assert.deepEqual(await deliver(first.trigger.address, first.secret, 'closed'), [200, { status: 'filtered' }], 'and the first filter still holds');
   assert.equal((await ask('admin', 'POST', '', FORM, { key: 'same' }))[1].trigger.id === first.trigger.id, false, 'another person\'s key is their own');
+  const other = (await ask('maker', 'POST', '', { ...FORM, channelId: 'C_CLOSED' }, { key: 'same' }))[1].trigger;
+  assert.deepEqual([other.id === first.trigger.id, other.channel.id], [false, 'C_CLOSED'], 'and one that asks for something else is no repeat');
 
   await ask('maker', 'POST', `/${first.trigger.id}/control`, { action: 'delete', expectedVersion: 1 });
   assert.equal((await ask('maker', 'POST', '', FORM, { key: 'same' }))[0], 404, 'a repeat does not bring back what was deleted');
@@ -162,14 +169,14 @@ test('a sender that makes its own secret gets the address first, then has its se
   for (const sender of ['stripe', 'sentry', 'linear', 'zendesk']) {
     const { id, trigger, secret } = await made({ sender });
     assert.deepEqual([secret, trigger.status, trigger.needs], [undefined, 'needs_attention', 'secret'], sender);
-    assert.equal((await ask('maker', 'POST', `/${id}/secret`, {}))[1].error, 'secret_not_usable', sender);
-    const [status, body] = await ask('maker', 'POST', `/${id}/secret`, { secret: ` ${pasted} ` });
+    assert.equal((await ask('maker', 'POST', `/${id}/secret`, { expectedSecretVersion: null }))[1].error, 'secret_not_usable', sender);
+    const [status, body] = await ask('maker', 'POST', `/${id}/secret`, { secret: ` ${pasted} `, expectedSecretVersion: null });
     assert.deepEqual([status, body.trigger.status, 'secret' in body], [200, 'active', false], `${sender}: it is not shown back`);
   }
   for (const sender of ['github', 'standard_webhooks']) {
-    const { id, secret } = await made({ sender });
+    const { id, secret, trigger } = await made({ sender });
     assert.ok(secret, sender);
-    assert.equal((await ask('maker', 'POST', `/${id}/secret`, { secret: pasted }))[0], 400, `${sender}: Chickpea makes it`);
+    assert.equal((await ask('maker', 'POST', `/${id}/secret`, { secret: pasted, expectedSecretVersion: trigger.secretVersion }))[0], 400, `${sender}: Chickpea makes it`);
   }
 });
 
@@ -178,7 +185,7 @@ test('whoever may edit the Agent may stop a trigger; only the person it runs as 
   const { id } = await made();
   const [trigger] = await shown('admin');
   assert.deepEqual([trigger!.name, trigger!.actions], [FORM.name, { edit: false, replaceSecret: false, pause: true, resume: false, delete: true }]);
-  for (const [method, at, body] of [['PUT', '', { ...EDITABLE, expectedVersion: 1 }], ['POST', '/secret', {}]] as const) {
+  for (const [method, at, body] of [['PUT', '', { ...EDITABLE, expectedVersion: 1 }], ['POST', '/secret', { expectedSecretVersion: null }]] as const) {
     const [status, { error }] = await ask('admin', method, `/${id}${at}`, body);
     assert.deepEqual([status, error], [403, 'not_the_owner'], at);
   }
@@ -206,7 +213,7 @@ test('a trigger in a private Channel tells an editor outside it nothing, and the
   // When Slack does not say who may read it, nobody does.
   slack.down = true;
   assert.deepEqual(await shown('maker'), [{ ...hidden, version: 3 }]);
-  assert.equal((await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 3 }))[0], 403);
+  assert.equal((await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 3 }))[0], 503);
 });
 
 test('an edit changes the task and the filter together, and only from the version it was made from', async (t) => {
@@ -229,13 +236,47 @@ test('an edit changes the task and the filter together, and only from the versio
   assert.deepEqual((await routines.getEventSource(id))?.filter, FORM.filter, 'a late repeat of the first edit does not undo the second');
 });
 
-test('a new secret replaces the old one at once', async (t) => {
+test('a new secret replaces the old one at once, and a repeat of the request replaces nothing', async (t) => {
   const { ask, made, deliver } = await admin(t);
   const { id, trigger, secret } = await made();
-  const [status, body] = await ask('maker', 'POST', `/${id}/secret`, {});
-  assert.deepEqual([status, body.trigger], [200, trigger]);
+  const replace = { expectedSecretVersion: trigger.secretVersion };
+  const [status, body] = await ask('maker', 'POST', `/${id}/secret`, replace);
+  assert.deepEqual([status, { ...body.trigger, secretVersion: trigger.secretVersion }], [200, trigger]);
+  assert.notEqual(body.trigger.secretVersion, trigger.secretVersion);
   assert.equal((await deliver(trigger.address, secret))[0], 401);
   assert.equal((await deliver(trigger.address, body.secret))[0], 200);
+  const [again, { error, ...rest }] = await ask('maker', 'POST', `/${id}/secret`, replace);
+  assert.deepEqual([again, error, 'secret' in rest], [409, 'secret_changed', false]);
+  assert.equal((await deliver(trigger.address, body.secret, 'opened', 8))[0], 200, 'the new secret still works');
+  assert.equal((await ask('maker', 'POST', `/${id}/secret`, {}))[0], 400, 'a request says which secret it replaces');
+});
+
+test('of two requests to make one trigger or replace one secret at once, only one is given a secret that works', async (t) => {
+  const { ask, deliver, shown } = await admin(t);
+  const made = await Promise.all([1, 2, 3].map(() => ask('maker', 'POST', '', FORM, { key: 'at-once' })));
+  assert.deepEqual(made.map(([status]) => status), [201, 201, 201]);
+  const secrets = made.flatMap(([, body]) => body.secret ? [body.secret as string] : []);
+  assert.deepEqual([secrets.length, (await shown('maker')).length], [1, 1]);
+  const [trigger] = await shown('maker');
+  assert.equal((await deliver(trigger!.address, secrets[0]!))[0], 200);
+  const replaced = await Promise.all([1, 2].map(() => ask('maker', 'POST', `/${trigger!.id}/secret`, { expectedSecretVersion: trigger!.secretVersion })));
+  assert.deepEqual(replaced.map(([status]) => status).sort(), [200, 409]);
+  assert.equal((await deliver(trigger!.address, replaced.find(([status]) => status === 200)![1].secret, 'opened', 8))[0], 200);
+});
+
+test('a secret being saved as its trigger is deleted is not kept', async (t) => {
+  const { ask, made, routines, settings } = await admin(t);
+  const { id, trigger } = await made();
+  const deleting = new Proxy(routines, { get: (target, key) => {
+    const value = Reflect.get(target, key) as unknown;
+    if (key === 'saveEventSecret') return async (input: never) => {
+      assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'delete', expectedVersion: 1 }))[0], 200);
+      return routines.saveEventSecret(input);
+    };
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  assert.equal((await ask('maker', 'POST', `/${id}/secret`, { expectedSecretVersion: trigger.secretVersion }, { stores: { routines: deleting } }))[0], 404);
+  assert.equal(await settings.getSetting(eventSourceSecretKey(id)), undefined);
 });
 
 test('what cannot work is refused before anything is saved', async (t) => {
@@ -246,6 +287,9 @@ test('what cannot work is refused before anything is saved', async (t) => {
   };
   await refused({ channelId: 'C_ARCHIVED' }, [409, 'channel_unavailable']);
   await refused({ channelId: 'C_ELSEWHERE' }, [409, 'destination_unavailable']);
+  slack.left.add('C_OPEN');
+  await refused({}, [409, 'channel_unavailable']);
+  slack.left.clear();
   await refused({ connectionAccountIds: ['connection_broken'] }, [409, 'connection_unavailable']);
   await refused({ connectionAccountIds: ['connection_unknown'] }, [409, 'connection_unavailable']);
   await refused({ task: 'Use ghp_0123456789abcdefghijklmnopqrstuvwxyz12 to look.' }, [400, 'routine_credential_rejected']);
@@ -262,28 +306,69 @@ test('what cannot work is refused before anything is saved', async (t) => {
   assert.deepEqual([await shown('maker'), await routines.listAuditEvents()], [[], []]);
 });
 
+/** `store` with one method replaced. */
+const failing = <T extends object>(store: T, method: string, fail: () => Promise<never>): T => new Proxy(store, { get: (target, key) => {
+  const value = Reflect.get(target, key) as unknown;
+  return key === method ? fail : typeof value === 'function' ? value.bind(target) : value;
+} });
+const away = async (): Promise<never> => { throw new Error('store is away'); };
+
 test('a trigger whose secret could not be kept says so, and a new one mends it', async (t) => {
-  const { ask, settings, deliver, shown } = await admin(t);
+  const { ask, routines, deliver, shown } = await admin(t);
   t.mock.method(console, 'error', () => {});
-  const failing = new Proxy(settings, { get: (target, key) => key === 'setSetting' ? async () => { throw new Error('no keyring'); } : Reflect.get(target, key) });
-  const [status, body] = await ask('maker', 'POST', '', FORM, { stores: { settings: failing } });
+  const [status, body] = await ask('maker', 'POST', '', FORM, { stores: { routines: failing(routines, 'saveEventSecret', away) } });
   assert.deepEqual([status, body.trigger.status, body.trigger.needs, 'secret' in body], [201, 'needs_attention', 'secret', false]);
   assert.equal((await shown('maker'))[0]!.needs, 'secret');
-  const [, mended] = await ask('maker', 'POST', `/${body.trigger.id}/secret`, {});
+  const [, mended] = await ask('maker', 'POST', `/${body.trigger.id}/secret`, { expectedSecretVersion: null });
   assert.deepEqual([mended.trigger.status, (await deliver(body.trigger.address, mended.secret))[0]], ['active', 200]);
 });
 
 test('a trigger that could not be bound to its Agent starts nothing, and a repeat of the request finishes it', async (t) => {
   const { ask, config, routines, shown } = await admin(t);
   t.mock.method(console, 'error', () => {});
-  const failing = new Proxy(config, { get: (target, key) => key === 'putAgentScheduleReference' ? async () => { throw new Error('store is away'); }
-    : typeof Reflect.get(target, key) === 'function' ? (Reflect.get(target, key) as () => unknown).bind(target) : Reflect.get(target, key) });
-  assert.equal((await ask('maker', 'POST', '', FORM, { key: 'once', stores: { store: failing } }))[0], 500);
+  const unbound = { store: failing(config, 'putAgentScheduleReference', away) };
+  assert.equal((await ask('maker', 'POST', '', FORM, { key: 'once', stores: unbound }))[0], 500);
   assert.deepEqual(await shown('maker'), []);
   const [status, { trigger, secret }] = await ask('maker', 'POST', '', FORM, { key: 'once' });
   assert.deepEqual([status, trigger.status, Boolean(secret)], [201, 'paused', true]);
   assert.equal((await routines.getRoutineOrTrigger(trigger.id))?.pausedReason, 'schedule_authority_missing');
   assert.equal((await ask('maker', 'POST', `/${trigger.id}/control`, { action: 'resume', expectedVersion: 2 }))[1].trigger.status, 'active');
+});
+
+test('an edit cut off before its connections were saved runs nothing, and no earlier request gives it back what the edit took away', async (t) => {
+  const { ask, config, routines, shown, deliver } = await admin(t);
+  t.mock.method(console, 'error', () => {});
+  const [, { trigger, secret }] = await ask('maker', 'POST', '', FORM, { key: 'first' });
+  const change = { ...EDITABLE, task: 'Do something else.', connectionAccountIds: [], expectedVersion: 1 };
+  const unbound = { store: failing(config, 'putAgentScheduleReference', away) };
+  assert.equal((await ask('maker', 'PUT', `/${trigger.id}`, change, { key: 'edit', stores: unbound }))[0], 500);
+  assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.boundRoutineVersion, 1);
+
+  const [, repeated] = await ask('maker', 'POST', '', FORM, { key: 'first' });
+  assert.deepEqual([repeated.trigger.needs, repeated.trigger.actions.resume, 'secret' in repeated], ['edit', false, false]);
+  assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.boundRoutineVersion, 1, 'the first request binds nothing to the new task');
+  assert.equal((await ask('maker', 'POST', `/${trigger.id}/control`, { action: 'resume', expectedVersion: 3 }))[1].error, 'trigger_needs_attention');
+  await deliver(trigger.address, secret);
+  assert.deepEqual((await routines.claimDueEvents(Date.now())).started, []);
+
+  const [status] = await ask('maker', 'PUT', `/${trigger.id}`, change, { key: 'edit' });
+  assert.equal(status, 200);
+  assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.requiredConnectionAccountIds, [], 'its own repeat finishes the edit');
+  assert.deepEqual([(await shown('maker'))[0]!.status, (await shown('maker'))[0]!.actions.resume], ['paused', true]);
+});
+
+test('resuming what already runs keeps its events; archiving its Agent, even for a moment, drops them', async (t) => {
+  const { ask, made, deliver, routines, config } = await admin(t);
+  const { id, trigger, secret } = await made();
+  assert.deepEqual(await deliver(trigger.address, secret), [200, { status: 'queued' }]);
+  assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 1 }))[0], 200);
+  const { started: [run] } = await routines.claimDueEvents(Date.now());
+  assert.equal(run?.routineId, id);
+  await routines.transitionRun({ occurrenceId: run!.id, from: ['queued'], to: 'skipped', at: Date.now() });
+  assert.deepEqual(await deliver(trigger.address, secret, 'opened', 8), [200, { status: 'queued' }]);
+  await config.archiveAgent(AGENT);
+  await config.restoreAgent(AGENT);
+  assert.deepEqual((await routines.claimDueEvents(Date.now())).started, []);
 });
 
 test('a trigger that waits for a connection is not resumed, and an edit without that connection frees it', async (t) => {
@@ -322,6 +407,10 @@ test('no count of schedules includes a trigger', async (t) => {
   const { id } = await made();
   assert.equal((await config.getAgentScheduleReference(id))?.state, 'active');
   assert.equal((await config.summarizeAdoptionInventory()).enabledScheduleCount, 0);
+  const account = (await config.listConnectionAccounts('T_TEST')).find((candidate) => candidate.id === 'connection_tracker')!;
+  assert.equal(await countSchedulesPausedByDemotion(config, account), 0);
+  assert.deepEqual(await demoteConnectionAccount(config, account, { code: 'key_rejected', status: 401, at: Date.now() }), { pausedSchedules: 0 });
+  assert.equal((await config.getAgentScheduleReference(id))?.state, 'needs_attention', 'though it waits for the connection too');
 });
 
 test('one Agent\'s address names no other Agent\'s trigger, and no schedule', async (t) => {
@@ -343,7 +432,7 @@ test('one Agent\'s address names no other Agent\'s trigger, and no schedule', as
   assert.deepEqual((await shown('maker')).map(({ id }) => id), [other.id]);
   for (const id of ['routine_schedule', 'trigger_of_another', `trigger_${'0'.repeat(32)}`]) {
     assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 }))[0], 404);
-    assert.equal((await ask('maker', 'POST', `/${id}/secret`, {}))[0], 404);
+    assert.equal((await ask('maker', 'POST', `/${id}/secret`, { expectedSecretVersion: null }))[0], 404);
     assert.equal(await settings.getSetting(eventSourceSecretKey(id)), undefined);
   }
 });
