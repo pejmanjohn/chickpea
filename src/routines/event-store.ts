@@ -89,10 +89,15 @@ export function getEventSource(store: RoutineStoreLogic, routineId: string): Kep
   };
 }
 
-/** Kept by the secret it signed with, so that replacing a secret needs no second write to forget it. */
+/**
+ * Kept by the secret it signed with, so that replacing a secret needs no second write to forget it. A request that
+ * was signed with an older one, and ends after it was replaced, changes nothing.
+ */
 export function noteEventSourceHeard(store: RoutineStoreLogic, routineId: string, secretRevision: string): void {
-  store.db.run('UPDATE routine_event_sources SET heard_revision = ? WHERE routine_id = ? AND heard_revision IS NOT ?',
-    secretRevision, routineId, secretRevision);
+  store.db.transaction(() => {
+    if (getEventSource(store, routineId)?.secretRevision !== secretRevision) return;
+    store.db.run('UPDATE routine_event_sources SET heard_revision = ? WHERE routine_id = ?', secretRevision, routineId);
+  });
 }
 
 export function enqueueEvent(store: RoutineStoreLogic, input: EnqueueRoutineEventInput): EnqueueEventOutcome {

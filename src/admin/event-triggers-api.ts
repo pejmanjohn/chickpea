@@ -175,6 +175,7 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
     if (!principal) throw new AuthorizationError('principal_required');
     const agent = await host.config.getAgent(c.req.param('id')!);
     requireAgentEdit(principal, agent);
+    if (route === 'connected') return await connected(c, host, principal, agent);
     // Where many installations are served, an address reaches one of them only through the host.
     const available = host.capability.available && (!deploymentServesManyInstallations(host.env) || hostedEventIngressConfigured());
     if ((route === 'create' || route === 'secret') && !available) throw new Refusal(409, 'triggers_unavailable');
@@ -186,12 +187,6 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
       case 'check': return c.json(checkSample(await readBody(c, checkSchema, MAX_CHECK_BYTES)).answer);
       case 'preview': return await preview(c, request);
       case 'previewed': return await previewed(c, request);
-      case 'connected': {
-        // Asked every few seconds by whoever is setting it up, so it asks Slack nothing.
-        const { routine, reference } = await find(c, request);
-        if (reference.runsAsMembershipId !== principal.membershipId) throw new Refusal(403, 'not_the_owner');
-        return c.json({ connected: (await request.routines.getEventSource(routine.id))?.heard === true });
-      }
       case 'edit': return await edit(c, request, await find(c, request));
       case 'control': return await control(c, request, await find(c, request));
       case 'secret': return await replaceSecret(c, request, await find(c, request));
@@ -258,6 +253,19 @@ async function create(c: Context, request: Request): Promise<Response> {
     return false;
   });
   return c.json({ trigger: await view(request, trigger, channel), ...(kept ? { secret: issued } : {}) }, 201);
+}
+
+/**
+ * Asked every few seconds by the page of whoever is setting the trigger up, so it reads two rows and asks Slack
+ * nothing. It says less than the list says to an editor outside the Channel, who sees when the trigger last ran.
+ */
+async function connected(c: Context, { config, routines }: EventTriggerRouteHost, principal: AuthPrincipal, agent: CustomAgentConfig): Promise<Response> {
+  const triggerId = c.req.param('triggerId')!;
+  const [reference, source] = isEventTriggerId(triggerId)
+    ? await Promise.all([config.getAgentScheduleReference(triggerId), routines.getEventSource(triggerId)]) : [];
+  if (!source || !reference || reference.agentId !== agent.id) throw new Refusal(404, 'not_found');
+  if (reference.runsAsMembershipId !== principal.membershipId) throw new Refusal(403, 'not_the_owner');
+  return c.json({ connected: source.heard === true });
 }
 
 /** What the endpoint would make of an event. It keeps nothing and starts nothing. */
