@@ -219,7 +219,9 @@ export async function executeRoutineOccurrence(
   const current = await input.store.getRun(input.occurrenceId);
   if (!current || !['admitting', 'running'].includes(current.status)) return 'superseded';
   const routine = await input.store.getRoutine(current.routineId);
-  if (!routine || routine.deletedAt !== null || routine.version < current.routineVersion) {
+  // An event trigger's run is narrowed by its source, so no other source may start one.
+  if (!routine || routine.deletedAt !== null || routine.version < current.routineVersion ||
+      (routine.triggerKind === 'event') !== (current.triggerSource === 'event')) {
     await failUnsettledRun(
       input.store,
       current.id,

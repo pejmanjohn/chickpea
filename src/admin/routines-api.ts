@@ -22,6 +22,7 @@ import {
 } from '../routines/scheduler-adapter.ts';
 import { nodeRoutineSchedulerAvailable } from '../routines/runtime-state.ts';
 import {
+  asSchedule,
   RoutineStateError,
   SCHEDULE_UNAVAILABLE,
   type RoutineDefinition,
@@ -131,7 +132,7 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
     try {
       const routineId = parseId(c.req.param('routineId'));
       const state = options.store(c);
-      const routine = await state.getRoutine(routineId);
+      const routine = asSchedule(await state.getRoutine(routineId));
       if (!routine || routine.destination.kind === 'direct_thread') {
         return c.json({ error: 'routine_not_found' }, 404);
       }
@@ -167,7 +168,7 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
       const run = await options.store(c).getRun(parseId(c.req.param('runId')));
       if (!run) return c.json({ error: 'routine_run_not_found' }, 404);
       const routine = await options.store(c).getRoutine(run.routineId);
-      if (routine?.destination.kind === 'direct_thread') {
+      if (run.triggerSource === 'event' || routine?.destination.kind === 'direct_thread') {
         return c.json({ error: 'routine_run_not_found' }, 404);
       }
       const access = routine
@@ -192,7 +193,7 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
     try {
       const routineId = parseId(c.req.param('routineId'));
       const state = options.store(c);
-      const routine = await state.getRoutine(routineId);
+      const routine = asSchedule(await state.getRoutine(routineId));
       if (!routine || routine.deletedAt !== null || routine.destination.kind === 'direct_thread') {
         return c.json({ error: 'routine_not_found' }, 404);
       }

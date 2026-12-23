@@ -102,6 +102,7 @@ function plan(input: { channelId?: string; threadTs?: string; dm?: boolean; acto
     },
     instructions: AGENT.instructions, memoryEpoch: 1, effectiveConnections: [], artifactThreadTs: null,
     webSearch: true,
+    ...(input.without ? { codingWorkspace: true } : {}),
     imageCapability: { role: 'image', filled: true, acceptsImageInput: true },
     browserCapability: { provider: 'browserbase' },
     websiteLogins: [{
@@ -317,7 +318,7 @@ const eventRun = (p: RuntimePlanV2, message: unknown, event = true) => render(
 );
 const EVENT_SIGNAL = () => scheduleSignal({ triggerSource: 'event' });
 /** A plan compiled with what an event run may have, and `grants` it may not. */
-const eventPlan = (...grants: string[]) => plan({ without: ['imageCapability', 'browserCapability', 'websiteLogins', 'repositories']
+const eventPlan = (...grants: string[]) => plan({ without: ['imageCapability', 'browserCapability', 'websiteLogins', 'codingWorkspace', 'repositories']
   .filter((name) => !grants.includes(name)) });
 
 test('an event run mounts the web, display components and its own shell, and nothing that reads Slack, remembers or attaches', async () => {
@@ -337,7 +338,7 @@ test('a plan that gives an event run a browser, logins, images, code or reposito
   const parse = (runtimePlan: RuntimePlanV2, event: boolean) =>
     parseRoutineExecutionInitialData({ runtimePlan, requestedModel: MODEL, ...(event ? { event: true } : {}) });
   assert.equal(parse(eventPlan(), true).event, true);
-  for (const grants of [['browserCapability'], ['browserCapability', 'websiteLogins'], ['imageCapability'], ['repositories']]) {
+  for (const grants of [['browserCapability'], ['codingWorkspace'], ['imageCapability'], ['repositories']]) {
     const granted = eventPlan(...grants);
     assert.throws(() => parse(granted, true), /cannot use what its plan grants/, grants.join());
     assert.equal(parse(granted, false).event, undefined, `a schedule keeps its ${grants.join()}`);

@@ -869,6 +869,15 @@ export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore,
   listAuditEvents(filter?: AuditEventFilter): Promise<AuditEvent[]>;
 }
 
+/**
+ * The routine as a schedule surface may see it. An event trigger's ID reads
+ * there as no schedule at all: what a person may do to a schedule, such as
+ * run it now or take it over, is not decided for text strangers send.
+ */
+export function asSchedule(routine: RoutineDefinition | undefined): RoutineDefinition | undefined {
+  return routine?.triggerKind === 'event' ? undefined : routine;
+}
+
 export class RoutineStateError extends Error {
   constructor(
     readonly code: string,

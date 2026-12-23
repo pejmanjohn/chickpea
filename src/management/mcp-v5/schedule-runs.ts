@@ -2,7 +2,7 @@ import type { z } from 'zod';
 
 import type { RoutineReportDateDelivery } from '../../routines/day-post-types.ts';
 import { routineReportDate, routineReportDay } from '../../routines/report-date.ts';
-import type { RoutineDefinition, RoutineRun } from '../../routines/types.ts';
+import { asSchedule, type RoutineDefinition, type RoutineRun } from '../../routines/types.ts';
 import type { RunHistorySources } from '../run-history-sources.ts';
 import { fail } from './conventions.ts';
 import { scheduleWhere, type FiveZeroDeps } from './reads.ts';
@@ -41,8 +41,8 @@ export async function listScheduleRuns(deps: FiveZeroDeps, input: Input): Promis
   const history = await deps.service.runHistory(context);
   if (!history) fail('temporarily_unavailable', 'Chickpea can\'t read schedule runs on this deployment right now.');
   const store = history.sources.schedules;
-  const routine = await store.getRoutine(schedule.id);
-  if (!routine || routine.triggerKind === 'event') fail('not_found', 'That schedule is gone, or you can\'t see it.', { nextStep: 'Call list_schedules for the current scheduleIds.' });
+  const routine = asSchedule(await store.getRoutine(schedule.id));
+  if (!routine) fail('not_found', 'That schedule is gone, or you can\'t see it.', { nextStep: 'Call list_schedules for the current scheduleIds.' });
   const day = input.reportDate === undefined ? undefined : reportDay(schedule.timezone, input.reportDate);
   const runs = (await store.listRuns({
     routineId: routine.id,

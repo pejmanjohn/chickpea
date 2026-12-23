@@ -170,7 +170,7 @@ import {
   SlackScheduleCommandError,
   type SlackScheduleCommand,
 } from '../routines/slack-command.ts';
-import { RoutineStateError, SCHEDULE_UNAVAILABLE, type RoutineDefinition, type RoutineStore } from '../routines/types.ts';
+import { asSchedule, RoutineStateError, SCHEDULE_UNAVAILABLE, type RoutineDefinition, type RoutineStore } from '../routines/types.ts';
 import {
   RoutineContentAccessResolver,
   routineContentReadable,
@@ -6830,11 +6830,11 @@ export class WorkspaceManagementService {
     }
     await this.requireWorkspaceScope(actor, operation.workspaceId);
     const existingRoutine = operation.routineId
-      ? await this.stores.routines.getRoutine(operation.routineId)
+      ? asSchedule(await this.stores.routines.getRoutine(operation.routineId))
       : undefined;
     // An ID that names no schedule, or another person's DM routine, gets this one answer
     // whatever version or Channel is sent, so no error shows that the routine exists.
-    if (operation.routineId && !(existingRoutine && existingRoutine.triggerKind !== 'event' && (
+    if (operation.routineId && !(existingRoutine && (
       existingRoutine.destination.kind !== 'direct_thread' || this.directRoutineIsVisible(
         actor,
         existingRoutine,

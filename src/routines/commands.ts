@@ -51,6 +51,7 @@ import {
   resolveRoutineSourceVisibility,
 } from './slack-context.ts';
 import {
+  asSchedule,
   RoutineStateError,
   type RoutineDefinition,
   type RoutineDefinitionContent,
@@ -502,7 +503,7 @@ async function scopedRoutine(
   | { kind: 'handoff' }
   | { kind: 'missing' }
 > {
-  const routine = await store.getRoutine(routineId);
+  const routine = asSchedule(await store.getRoutine(routineId));
   if (!routine || routine.deletedAt !== null || routine.workspaceId !== turn.workspaceId ||
       routine.channelId !== turn.channelId) return { kind: 'missing' };
   if (routine.destination.kind === 'channel') return { kind: 'allowed', routine };

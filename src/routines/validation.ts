@@ -55,13 +55,17 @@ export function validateRoutineDefinition(input: unknown): RoutineDefinitionCont
   if (!isIanaTimeZone(definition.timezone)) {
     throw invalid('routine_invalid_timezone', 'Routine time zone must be a valid IANA time zone.');
   }
+  let scheduleKind: unknown;
   try {
     const schedule = JSON.parse(definition.scheduleJson) as unknown;
     if (typeof schedule !== 'object' || schedule === null || Array.isArray(schedule)) throw new Error();
+    scheduleKind = (schedule as { kind?: unknown }).kind;
   } catch {
     throw invalid('routine_invalid_schedule', 'Normalized routine schedule is invalid.');
   }
-  if ((definition.triggerKind === 'event') !== (definition.scheduleJson === EVENT_TRIGGER_SCHEDULE.scheduleJson)) {
+  if (definition.triggerKind === 'event'
+    ? definition.scheduleJson !== EVENT_TRIGGER_SCHEDULE.scheduleJson
+    : scheduleKind === 'event') {
     throw invalid('routine_invalid_schedule', 'An event trigger has no schedule, and only it has none.');
   }
   const combined = [

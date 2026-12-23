@@ -20,7 +20,7 @@ import { SqliteWorkStore } from '../src/work/store.ts';
 import type { RunId } from '../src/work/types.ts';
 import {
   RUNS_AS_MEMBERSHIP, SCHEDULED_CHANNEL, SCHEDULED_DUE_AT, SCHEDULED_OCCURRENCE, SCHEDULED_ROUTINE, SCHEDULED_WORKSPACE,
-  saveScheduledRoutine, scheduledOccurrence, tryScheduledOccurrence,
+  saveScheduledRoutine, scheduledOccurrence, slackRequest, tryScheduledOccurrence,
 } from './helpers/scheduled-occurrence.ts';
 
 const NOW = Date.UTC(2026, 10, 30, 8, 0);
@@ -95,6 +95,9 @@ test('a trigger and a schedule cannot pass for each other', withStore(async (sto
   await assert.rejects(saveTrigger(store, 'routine_bad', draft({ nextRunAt: NOW + MINUTE })), 'a trigger with a next run');
   await assert.rejects(saveTrigger(store, 'routine_bad', draft({ definition: definition({ scheduleJson: cron.scheduleJson }) })), 'a trigger with a cron');
   await assert.rejects(saveTrigger(store, 'routine_bad', draft({ definition: definition({ ...cron, scheduleJson: EVENT_TRIGGER_SCHEDULE.scheduleJson }) })), 'a schedule with none');
+  await assert.rejects(saveTrigger(store, 'routine_bad', { draft: { action: 'create', routineId: 'routine_bad',
+    definition: definition({ ...cron, scheduleJson: '{"kind":"event","version":1}' }), nextRunAt: NOW + MINUTE, projectedDailyStarts: 24,
+    reservations: [{ windowStart: NOW + MINUTE, count: 1 }] } }), code('routine_invalid_schedule'), 'however it is written');
   await assert.rejects(store.save({
     ...ACTOR, channelId: 'C_TEST', idempotencyKey: 'edit:event',
     draft: { action: 'edit', routineId: trigger.id, expectedVersion: 1, definition: definition(cron),
@@ -179,22 +182,55 @@ test('an event run is sent its task and none of what a scheduled run sees around
   for (const secret of [...Object.values(SECRETS), 'acme/private-app']) assert.ok(!sent.includes(secret), secret);
 });
 
+test('an event run is not told what the person who saved it typed', async () => {
+  const typed = { ...surroundings, provenance: slackRequest(
+    'Track it in https://parity.slack.com/lists/TPARITY/FREVIEWS and tell <@U0NAMED> about it.') };
+  const attributes = async (event: boolean) => (await scheduledOccurrence({ ...typed, event })).message.attributes;
+  // The control: a schedule may write that List, so its run is told of it.
+  assert.equal((await attributes(false)).admittedListIds, '["FREVIEWS"]');
+  assert.deepEqual(Object.keys(await attributes(true)).sort(), ['actorSlackUserId', 'conversationId', 'destinationKind', 'occurrenceId',
+    'ownerAgentId', 'ownerMembershipId', 'requesterTimezone', 'routineId', 'scheduledFor', 'startedAt', 'threadTs', 'triggerSource', 'workspaceId']);
+});
+
+test('a trigger started by anything but its event runs nothing', async () => {
+  const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+  try {
+    await saveScheduledRoutine(store, { ...surroundings, event: true });
+    // What an older state store would hand on: it knows no trigger, so it lets a person run one now.
+    const older = new Proxy(store, {
+      get: (target, key) => key === 'getRun'
+        ? async (id: string) => { const run = await target.getRun(id); return run && { ...run, triggerSource: 'run_now' }; }
+        : Reflect.get(target, key),
+    });
+    let admitted = 0;
+    await assert.rejects(tryScheduledOccurrence(older, { config, admit: () => { admitted += 1; } }));
+    const run = (await store.getRun(SCHEDULED_OCCURRENCE))!;
+    assert.deepEqual([admitted, run.status, run.failureClass], [0, 'failed', 'result_invalid']);
+  } finally {
+    store.close();
+  }
+});
+
 test('an executor that does not narrow an event run cannot dispatch it', async () => {
   const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
   try {
     await saveScheduledRoutine(store, { ...surroundings, event: true });
     // An older Worker builds the envelope without the marker. The state store is current.
+    const refusals: unknown[] = [];
     const older = new Proxy(store, {
       get(target, key) {
         if (key !== 'prepareAgentDispatch') return Reflect.get(target, key);
-        return (input: Parameters<RoutineStore['prepareAgentDispatch']>[0]) => {
-          const { event: _event, ...initialData } = input.envelope.initialData as Record<string, unknown>;
-          return target.prepareAgentDispatch({ ...input, envelope: { ...input.envelope, initialData } as typeof input.envelope });
+        return async (input: Parameters<RoutineStore['prepareAgentDispatch']>[0]) => {
+          const { event, ...initialData } = input.envelope.initialData as Record<string, unknown>;
+          assert.equal(event, true, 'this build marks it');
+          return target.prepareAgentDispatch({ ...input, envelope: { ...input.envelope, initialData } as typeof input.envelope })
+            .catch((error: unknown) => { refusals.push((error as { code?: string }).code); throw error; });
         };
       },
     });
     let admitted = 0;
-    await tryScheduledOccurrence(older, { config, admit: () => { admitted += 1; } }).catch(() => undefined);
+    await assert.rejects(tryScheduledOccurrence(older, { config, admit: () => { admitted += 1; } }));
+    assert.deepEqual(refusals, ['routine_admission_invalid'], 'the store refused it, and nothing else did');
     assert.equal(admitted, 0, 'nothing reached the Agent');
     assert.equal((await store.getRun(SCHEDULED_OCCURRENCE))?.flueAgentEnvelope ?? null, null);
   } finally {

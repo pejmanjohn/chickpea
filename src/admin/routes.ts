@@ -564,6 +564,7 @@ import {
 import { imageModelProfileReady } from '../images/provider.ts';
 import { MemoryStateError, type MemoryStateStore } from '../memory/types.ts';
 import {
+  asSchedule,
   RoutineStateError,
   type RoutineDefinition,
   type RoutineStore,
@@ -10381,8 +10382,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         .filter((reference) => reference.state !== 'archived');
       return c.json({
         schedules: (await Promise.all(references.map(async (reference) => {
-          const routine = await routines(c).getRoutine(reference.scheduleId);
-          if (!routine || routine.deletedAt !== null || routine.triggerKind === 'event' ||
+          const routine = asSchedule(await routines(c).getRoutine(reference.scheduleId));
+          if (!routine || routine.deletedAt !== null ||
               routine.workspaceId !== reference.workspaceId ||
               routine.channelId !== reference.channelId) return null;
           const direct = reference.destinationKind === 'direct_thread';
@@ -10441,7 +10442,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         return c.json({ error: 'not_found' }, 404);
       }
       const state = routines(c);
-      const routine = await state.getRoutine(reference.scheduleId);
+      const routine = asSchedule(await state.getRoutine(reference.scheduleId));
       if (!routine || routine.workspaceId !== reference.workspaceId ||
           routine.channelId !== reference.channelId) {
         return c.json({ error: 'not_found' }, 404);
@@ -10562,7 +10563,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       requireAgentEdit(principal, agent);
       const current = await config.getAgentScheduleReference(c.req.param('scheduleId'));
       if (!current || current.agentId !== agent.id ||
-          current.destinationKind === 'direct_thread') {
+          current.destinationKind === 'direct_thread' ||
+          (await routines(c).getRoutine(current.scheduleId))?.triggerKind === 'event') {
         return c.json({ error: 'not_found' }, 404);
       }
       if (current.revision !== parsed.output.expectedAuthorityRevision) {
