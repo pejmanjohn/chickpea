@@ -7,22 +7,27 @@ import { randomUUID } from 'node:crypto';
 
 import * as v from 'valibot';
 
+import { connectionSecretCredentialKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { SettingsStoreLogic } from '../config/settings-store.ts';
 import { eventFilterSchema, eventPathSchema } from '../events/filter.ts';
 import { EVENT_SCHEMES } from '../events/schemes.ts';
 import type {
   EnqueueEventOutcome,
   EnqueueRoutineEventInput,
   EventClaim,
+  KeptEventSource,
   RoutineEventContent,
   RoutineEventRpcRequest,
   RoutineEventRpcResponse,
   RoutineEventSource,
+  RoutineEventSourceInput,
+  SaveEventSecretInput,
 } from './event-types.ts';
 import { dailyLimitNoticeId, hashRoutineValue, isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import { EVENT_TYPE } from './event-payload.ts';
 import { dropWaitingEvents, isOccurrenceCapacityError, type RoutineStoreLogic } from './store.ts';
-import { RoutineStateError, type RoutineDefinition, type RoutineRun } from './types.ts';
+import { RoutineStateError, type RoutineDefinition, type RoutineRun, type SaveRoutineInput } from './types.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 /** What an event run's envelope keeps in place of its prompt once the event's text is deleted. */
@@ -30,7 +35,8 @@ const DELETED_PROMPT = 'The event text was deleted.';
 
 export function executeEventRequest(store: RoutineStoreLogic, request: RoutineEventRpcRequest): RoutineEventRpcResponse {
   switch (request.kind) {
-    case 'put_event_source': putEventSource(store, request.source); return { kind: 'event_source', source: request.source };
+    case 'save_event_trigger': return { kind: 'saved_event_trigger', routine: saveEventTrigger(store, request.input, request.source) };
+    case 'save_event_secret': return { kind: 'saved_event_secret', saved: saveEventSecret(store, request.input) };
     case 'get_event_source': return { kind: 'event_source', source: getEventSource(store, request.routineId) ?? null };
     case 'enqueue_event': return { kind: 'enqueued', outcome: enqueueEvent(store, request.input) };
     case 'claim_due_events': return { kind: 'claimed_events', claim: claimDueEvents(store, request.now) };
@@ -38,29 +44,45 @@ export function executeEventRequest(store: RoutineStoreLogic, request: RoutineEv
   }
 }
 
-export function putEventSource(store: RoutineStoreLogic, source: RoutineEventSource): void {
-  const filter = v.parse(eventFilterSchema, source.filter);
-  const path = v.parse(v.optional(eventPathSchema), source.correlationPath);
-  if (!EVENT_SCHEMES.includes(source.scheme)) throw new RoutineStateError('routine_event_invalid', 'That sender is not known.');
-  store.db.transaction(() => {
-    const routine = store.getRoutineOrTrigger(source.routineId);
-    if (!routine || routine.triggerKind !== 'event' || routine.deletedAt !== null) {
-      throw new RoutineStateError('routine_not_found', 'Routine was not found.');
-    }
+export function saveEventTrigger(store: RoutineStoreLogic, input: SaveRoutineInput, given: RoutineEventSourceInput): RoutineDefinition {
+  const filter = v.parse(eventFilterSchema, given.filter);
+  const path = v.parse(v.optional(eventPathSchema), given.correlationPath);
+  if (!EVENT_SCHEMES.includes(given.scheme) || input.draft.definition.triggerKind !== 'event') {
+    throw new RoutineStateError('routine_event_invalid', 'That is not an event trigger.');
+  }
+  return store.save(input, ({ id }) => {
     store.db.run(
       `INSERT INTO routine_event_sources (routine_id, scheme, filter_json, correlation_path) VALUES (?, ?, ?, ?)
-       ON CONFLICT(routine_id) DO UPDATE SET scheme = excluded.scheme, filter_json = excluded.filter_json,
-         correlation_path = excluded.correlation_path`,
-      routine.id, source.scheme, JSON.stringify(filter), path ?? null);
+       ON CONFLICT(routine_id) DO UPDATE SET filter_json = excluded.filter_json, correlation_path = excluded.correlation_path`,
+      id, given.scheme, JSON.stringify(filter), path ?? null);
   });
 }
 
-export function getEventSource(store: RoutineStoreLogic, routineId: string): RoutineEventSource | undefined {
+/**
+ * One transaction, so that a secret is never kept for a trigger deleted
+ * meanwhile, and of two requests to replace one only the first does.
+ */
+export function saveEventSecret(store: RoutineStoreLogic, { routineId, secret, replaces }: SaveEventSecretInput): boolean {
+  if (secret.key !== secretKey(routineId)) throw new RoutineStateError('routine_event_invalid', 'That secret is for something else.');
+  const settings = new SettingsStoreLogic(store.db);
+  return store.db.transaction(() => {
+    const routine = store.getRoutineOrTrigger(routineId);
+    if (!routine || routine.deletedAt !== null || !getEventSource(store, routineId)) {
+      throw new RoutineStateError('routine_not_found', 'Routine was not found.');
+    }
+    return settings.replaceEncryptedCredentialRevisionInTransaction({ ...secret, expectedRevision: replaces }) !== undefined;
+  });
+}
+
+const secretKey = (routineId: string) => connectionSecretCredentialKey(eventSourceSecretKey(routineId));
+
+export function getEventSource(store: RoutineStoreLogic, routineId: string): KeptEventSource | undefined {
   const row = store.db.get('SELECT * FROM routine_event_sources WHERE routine_id = ?', routineId);
   return row && {
     routineId, scheme: row.scheme as RoutineEventSource['scheme'],
     filter: JSON.parse(String(row.filter_json)) as RoutineEventSource['filter'],
     ...(row.correlation_path === null ? {} : { correlationPath: String(row.correlation_path) }),
+    secretRevision: new SettingsStoreLogic(store.db).getEncryptedCredentialRevision(secretKey(routineId))?.revision ?? null,
   };
 }
 
@@ -108,8 +130,8 @@ export function claimDueEvents(store: RoutineStoreLogic, now: number): EventClai
         dropWaitingEvents(db, String(id));
         continue;
       }
-      // Its owner may still reconnect what broke, so its events wait.
-      if (store.config.getAgentScheduleReference(routine.id)?.state !== 'active') continue;
+      // Its owner may still reconnect what broke, or finish an edit that was cut off, so its events wait.
+      if (!store.currentEngineBinding(routine)) continue;
       if (db.get("SELECT 1 FROM routine_runs WHERE routine_id = ? AND status IN ('queued', 'admitting', 'running')", routine.id)) continue;
       // At its limit, its events wait for an earlier run to be a day old.
       const starts = startsInLastDay(store, routine.id, now);

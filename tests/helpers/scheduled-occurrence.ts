@@ -58,6 +58,8 @@ export function slackEdit(requestText: string, eventId: string, sourceRoutineVer
 }
 
 export const SCHEDULED_ROUTINE = 'routine_scheduled';
+/** The same, for an event trigger. */
+export const SCHEDULED_TRIGGER = 'trigger_scheduled';
 export const SCHEDULED_OCCURRENCE = 'rrun_scheduled';
 
 type RunsAs = Pick<RoutineRuntimeAccess, 'actorMembershipId' | 'actorSlackUserId' | 'actorUserId'>;
@@ -104,7 +106,7 @@ export async function saveScheduledRoutine(store: RoutineStore, input: {
     actorId: input.savedBy ?? RUNS_AS_USER, actorClass: 'operator', workspaceId: input.workspaceId ?? SCHEDULED_WORKSPACE, channelId: SCHEDULED_CHANNEL,
     draft: input.edit
       ? { action: 'edit', routineId: SCHEDULED_ROUTINE, expectedVersion: input.edit.expectedVersion, ...timing, definition }
-      : { action: 'create', routineId: SCHEDULED_ROUTINE, ...timing, definition },
+      : { action: 'create', routineId: input.event ? SCHEDULED_TRIGGER : SCHEDULED_ROUTINE, ...timing, definition },
     provenance: input.provenance,
     ...(input.sourceVisibility ? { sourceVisibility: input.sourceVisibility } : {}),
     ...(saveSurface ? { saveSurface } : {}),
@@ -186,9 +188,10 @@ export async function runScheduledOccurrence(store: RoutineStore, input: Occurre
 }
 
 export async function tryScheduledOccurrence(store: RoutineStore, input: OccurrenceOptions): Promise<ScheduledOccurrence | 'resumable'> {
-  const routineId = input.routineId ?? SCHEDULED_ROUTINE;
   // An older build, which the released-reader checks run this against, has one reader for both.
-  const routine = (await (store.getRoutineOrTrigger ?? store.getRoutine).call(store, routineId))!;
+  const read = (id: string) => (store.getRoutineOrTrigger ?? store.getRoutine).call(store, id);
+  const routine = (input.routineId ? await read(input.routineId) : await read(SCHEDULED_ROUTINE) ?? await read(SCHEDULED_TRIGGER))!;
+  const routineId = routine.id;
   const run = await store.createOccurrence({
     runId: SCHEDULED_OCCURRENCE, idempotencyKey: 'run:scheduled', routineId,
     routineVersion: routine.version,

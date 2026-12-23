@@ -168,8 +168,9 @@ person and refuses its words in a URL the model writes.
 
 `POST /webhooks/:triggerId` on a standalone deployment. On one serving many
 installations, `POST /webhooks/i/:installationId/:triggerId`, with the
-environment scoped by the host. The address is the trigger's own ID, which
-holds 122 random bits. The signature is what grants access.
+environment scoped by the host. The address is the trigger's own ID, a hash
+of who made it and of their request's random key. It is hard to guess, but the
+signature is what grants access.
 
 1. Check the method, the ID's shape, and that some sender's signature header is
    there. A request without one costs the store nothing.
@@ -228,9 +229,56 @@ deletes the trigger, or the Agent that owns it.
 In front of this, a standalone owner's firewall and the Cloud host each limit
 requests, body size and upload time for `/webhooks/*`. Core does not.
 
+### Who may do what in Admin
+
+A trigger's runs use the connections of the member it runs as, who is the
+person that made it. Whoever holds its secret decides what those runs read. So:
+
+| Who | May |
+| --- | --- |
+| Anyone who may edit the Agent | Pause and delete the trigger, even without seeing what it says |
+| The same, if they can read its Channel | Read it, and resume it |
+| The member it runs as, while they are in its Channel | Edit it, and replace its secret |
+
+An editor who cannot read the Channel still gets the trigger's ID, to stop it,
+and so could work out its address. The address is no secret: without the signing
+secret it answers as an address that does not exist.
+
+Stopping a trigger takes the right to edit its Agent, so a trigger runs only
+while its member has that right. If they lose it, the next event stops the
+trigger, before any connection is used. Admin shows that it needs attention.
+Nothing is posted in the Channel, because a post needs the member's access too.
+
+Slack is asked about the Channel on every request. When it does not answer, the
+trigger is shown without its contents. Making or editing one needs the member to
+be in the Channel, a public one too, because its runs need that.
+
+A trigger and its source are saved in one transaction, then it is bound to its
+Agent, and its secret is saved last. A trigger that is not bound as it is saved
+starts nothing, and its events wait.
+One without a secret takes nothing, and its tab says that it needs one. That is
+how Stripe, Sentry, Linear and Zendesk triggers begin, because those senders
+show their secret only once they have the address.
+
+A repeated request:
+
+- finds the first trigger, since its ID comes from the request's idempotency key
+  and content;
+- binds only the version that it saved itself, so it never gives a later edit
+  the connections that edit took away;
+- never shows or replaces a secret. Each secret names the one it replaces, and
+  the state store checks that in the transaction that saves it. The same check
+  keeps no secret for a trigger that was deleted meanwhile.
+
+A trigger's ID starts with `trigger_`, and the store gives no schedule such an
+ID. The places that count an Agent's schedules hold only the ID, so that is how
+they leave triggers out.
+
 A filter has event types, exact or ending in `.*`, and at most five field
 conditions that must all hold: `is`, `is_not`, `contains` or `exists` on a
-dotted path. There are no expressions to evaluate.
+dotted path. A value is compared as text, because whoever writes the condition
+cannot see whether the sender's `7` is a number. There are no expressions to
+evaluate.
 
 ## Slices
 

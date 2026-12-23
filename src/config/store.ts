@@ -108,6 +108,7 @@ import { addColumnIfMissing, tableColumns, tableExists } from '../state/schema-l
 import { agentModelEffortAfterPatch, isModelEffort, type ModelEffort } from './model-effort.ts';
 import { canonicalMcpServerUrl, sameMcpServerUrl } from './mcp-url.ts';
 import { MemoryStoreLogic } from '../memory/store.ts';
+import { isEventTriggerId } from '../routines/ids.ts';
 import { normalizeAgentHandle } from '../slack/agent-presence/handles.ts';
 import { attachedAgentApp, normalizeAgentAppPresence } from '../slack/agent-apps/index.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
@@ -700,6 +701,8 @@ export interface RefreshGatewayClaimSetupInput {
 /** Routine changes made inside the Agent transaction. */
 export interface AgentRoutineDeletion {
   deleteAgentRoutines(agentId: string): void;
+  /** Drops what waits to start its triggers' runs, for an Agent that is being archived. */
+  dropAgentEvents(agentId: string): void;
   /** Removes the routines the Agent's unresolved recipe start staged and never activated; returns their IDs. */
   deleteAgentWaitingRoutines(agentId: string): string[];
 }
@@ -1529,6 +1532,7 @@ export class ConfigStoreLogic {
       // finished: the routines it staged go before the snapshot is taken, so a
       // restore brings back neither them nor the setup that waited.
       this.cancelRecipeStart(agentId);
+      this.routinesInTransaction()?.dropAgentEvents(agentId);
       const channelGrants = this.db.all(
         `SELECT * FROM config_agent_channel_grants
          WHERE agent_id = ?
@@ -2695,7 +2699,7 @@ export class ConfigStoreLogic {
       ).filter(({ lifecycle }) => lifecycle === 'ready').length,
       enabledScheduleCount: agents.flatMap(({ id }) =>
         this.listAgentScheduleReferences(id)
-      ).filter(({ state }) => state === 'active').length,
+      ).filter(({ scheduleId, state }) => state === 'active' && !isEventTriggerId(scheduleId)).length,
     };
   }
 

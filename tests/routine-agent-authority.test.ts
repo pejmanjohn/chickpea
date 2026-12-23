@@ -103,6 +103,9 @@ test('exact schedule dependencies govern disconnects, mounting, metadata edits, 
     assert.deepEqual(replaced.requiredConnectionAccountIds, [added.id]);
     assert.equal(replaced.state, 'active');
     assert.deepEqual((await bind(routine, [source.id])).requiredConnectionAccountIds, [added.id], 'stale save replay cannot restore an old set');
+    // What stopped it was not a connection. A schedule is taken over again on purpose, and an edit is not that.
+    await config.putAgentScheduleReference({ ...replaced, state: 'needs_attention' }, replaced.revision);
+    assert.equal((await bind({ ...routine, version: 5, name: 'Renamed again' })).state, 'needs_attention');
     const { boundRoutineVersion: _boundVersion, ...legacy } = first;
     const legacyRoutine = { ...routine, id: 'routine_legacy_broad' };
     await config.putAgentScheduleReference({ ...legacy, scheduleId: legacyRoutine.id, requiredConnectionAccountIds: [added.id], state: 'active' }, 0);

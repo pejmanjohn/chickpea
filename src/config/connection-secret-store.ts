@@ -299,7 +299,8 @@ export class ConnectionSecretSettingsStore implements CustodySettingsStore {
     return { value: joinParts(parts), revision: row.revision };
   }
 
-  private async seal(key: string, value: string): Promise<EncryptedCredentialWrite> {
+  /** A secret as it is stored, for a store that writes it in a transaction of its own. */
+  async seal(key: string, value: string): Promise<EncryptedCredentialWrite> {
     const contextId = connectionSecretContextId(key);
     const revision = `cs_${randomHex()}`;
     const envelope = await encryptSlackSecretEnvelope(

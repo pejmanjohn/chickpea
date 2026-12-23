@@ -16,6 +16,7 @@ import type { ConnectionCheckOutcome } from '../../connections/connection-check.
 import type { ConnectionReason } from '../../connections/connection-reason.ts';
 import { attentionOf, connectionReason } from '../../connections/health-view.ts';
 import type { OrganizationRole } from '../../identity/types.ts';
+import { isEventTriggerId } from '../../routines/ids.ts';
 import { mayDmUnplacedAgent } from '../../slack/agent-access.ts';
 import { ADMIN_PATH, adminOrigin, adminSettingsLinks, adminTeamLinks } from '../admin-links.ts';
 import { agentConnections, type AgentConnectionEntry } from '../agent-connections.ts';
@@ -165,8 +166,8 @@ async function readHealthRecords(
   const lanes = agentConnections(accounts, bindings, actor.membershipId);
   for (const [connectionId, { account }] of [...lanes.mcp, ...lanes.api]) byId.set(connectionId, account);
   const paused = new Map<string, number>();
-  for (const { state, connectionPauseAccountIds } of references) {
-    if (state !== 'needs_attention') continue;
+  for (const { scheduleId, state, connectionPauseAccountIds } of references) {
+    if (state !== 'needs_attention' || isEventTriggerId(scheduleId)) continue;
     for (const id of connectionPauseAccountIds ?? []) paused.set(id, (paused.get(id) ?? 0) + 1);
   }
   return { accounts: byId, paused, mcp: lanes.mcp };

@@ -17,6 +17,7 @@ import type { InstallationObjectRecorder } from '../state/object-inventory.ts';
 import {
   dailyLimitNoticeId,
   hashRoutineValue,
+  isEventTriggerId,
   isOpaqueRoutineId,
   noticeRunId,
   recipeRoutineActivationDigest,
@@ -37,7 +38,7 @@ import type {
   SaveRecipeRoutineInactiveInput,
 } from './recipe-types.ts';
 import { connectionSecretCredentialKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
-import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent, RoutineEventSource } from './event-types.ts';
+import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, KeptEventSource, RoutineEventContent, RoutineEventSourceInput, SaveEventSecretInput } from './event-types.ts';
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
@@ -825,7 +826,8 @@ export class RoutineStoreLogic {
     });
   }
 
-  private currentEngineBinding(routine: RoutineDefinition) {
+  /** The reference that lets the routine run as it is saved now. */
+  currentEngineBinding(routine: RoutineDefinition) {
     const ref = this.config.getAgentScheduleReference(routine.id);
     if (ref?.state !== 'active') return;
     if (routine.authorityBindingVersion === undefined) {
@@ -835,7 +837,8 @@ export class RoutineStoreLogic {
   }
 
 
-  save(input: SaveRoutineInput): RoutineDefinition {
+  /** `also` runs in the same transaction, for a save that was not made before. */
+  save(input: SaveRoutineInput, also?: (saved: RoutineDefinition) => void): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
     assertIdempotencyKey(input.idempotencyKey);
     if (!['member', 'operator', 'system'].includes(input.actorClass)) {
@@ -859,7 +862,9 @@ export class RoutineStoreLogic {
       if (replay?.subjectId) {
         return required(this.getRoutineOrTrigger(replay.subjectId), 'Saved routine replay was unavailable.');
       }
-      return this.applySavedDraft(draft, input, null, this.now());
+      const saved = this.applySavedDraft(draft, input, null, this.now());
+      also?.(saved);
+      return saved;
     });
   }
 
@@ -1146,9 +1151,6 @@ export class RoutineStoreLogic {
       throw routineError('routine_invalid_destination', 'A routine destination is immutable.');
     }
     assertDestinationAuthority(current.destination, draft.definition.authorityMode);
-    if ((current.triggerKind === 'event') !== (draft.definition.triggerKind === 'event')) {
-      throw routineError('routine_trigger_kind_fixed', 'A schedule and an event trigger cannot become each other.');
-    }
     if (
       current.triggerKind === 'once' &&
       Number(
@@ -1551,8 +1553,6 @@ export class RoutineStoreLogic {
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
       const target = targetState(input.action);
       const at = this.now();
-      // On resume too: whatever paused it, what arrived before then is not run after.
-      if (routine.triggerKind === 'event') dropWaitingEvents(this.db, routine.id);
       if (input.action !== 'resume') {
         // A manual run can start on a paused schedule. Resume cannot undo this run's Stop.
         stopped = this.db.run(
@@ -1563,6 +1563,8 @@ export class RoutineStoreLogic {
         if (routine.state === target) this.cancelQueuedOccurrences(routine.id, input.action, at, 'engine');
       }
       if (routine.state === target) return routine;
+      // On resume too: whatever paused it, what arrived before then is not run after.
+      if (routine.triggerKind === 'event') dropWaitingEvents(this.db, routine.id);
       if (routine.state === 'pending_authority' && input.action !== 'disable') {
         throw routineError('routine_transition_invalid', 'Routine state transition is invalid.');
       }
@@ -3430,6 +3432,12 @@ export class RoutineStoreLogic {
     return value === 'public' || value === 'private' ? value : 'unknown';
   }
 
+  dropAgentEvents(agentId: string): void {
+    for (const { scheduleId } of this.config.listAgentScheduleReferences(agentId)) {
+      if (isEventTriggerId(scheduleId)) dropWaitingEvents(this.db, scheduleId);
+    }
+  }
+
   /**
    * Deletes the live routines of an Agent that is itself being deleted. It runs
    * inside the caller's transaction, and the caller then removes the Agent's
@@ -3516,12 +3524,16 @@ export class RoutineStoreLogic {
   }
 
   // Event sources and the inbox, loaded on first use as the recipe methods are.
-  async putEventSource(source: RoutineEventSource): Promise<void> {
-    (await import('./event-store.ts')).putEventSource(this, source);
+  async saveEventTrigger(input: SaveRoutineInput, source: RoutineEventSourceInput): Promise<RoutineDefinition> {
+    return (await import('./event-store.ts')).saveEventTrigger(this, input, source);
   }
 
-  async getEventSource(routineId: string): Promise<RoutineEventSource | undefined> {
+  async getEventSource(routineId: string): Promise<KeptEventSource | undefined> {
     return (await import('./event-store.ts')).getEventSource(this, routineId);
+  }
+
+  async saveEventSecret(input: SaveEventSecretInput): Promise<boolean> {
+    return (await import('./event-store.ts')).saveEventSecret(this, input);
   }
 
   async enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome> {
@@ -4428,6 +4440,9 @@ function validateDraft(draft: RoutineConfirmationDraft): RoutineConfirmationDraf
     ? draft.nextRunAt !== null
     : draft.nextRunAt === null || !Number.isSafeInteger(draft.nextRunAt) || draft.nextRunAt < 0) {
     throw routineError('routine_confirmation_invalid', 'Routine next occurrence is invalid.');
+  }
+  if ((definition.triggerKind === 'event') !== isEventTriggerId(draft.routineId)) {
+    throw routineError('routine_trigger_kind_fixed', 'A schedule and an event trigger cannot become each other.');
   }
   validateReservationInput(
     draft.projectedDailyStarts,

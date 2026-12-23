@@ -1206,7 +1206,7 @@ function captureScheduledRun(
     event: 'run_completed',
     workspaceId: prepared.routine.workspaceId,
     agentId: prepared.access.config.agentId,
-    triggerKind: 'scheduled',
+    triggerKind: prepared.routine.triggerKind === 'event' ? 'event' : 'scheduled',
     outcome,
   });
 }

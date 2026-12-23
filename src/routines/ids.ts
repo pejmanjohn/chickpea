@@ -8,6 +8,10 @@ export function createRoutineId(): string {
   return `routine_${randomUUID().replaceAll('-', '')}`;
 }
 
+/** The store gives no schedule such an ID and no trigger any other, so a reference alone says which it is for. */
+export const EVENT_TRIGGER_ID = 'trigger_';
+export const isEventTriggerId = (routineId: string) => routineId.startsWith(EVENT_TRIGGER_ID);
+
 export function createRoutineRunId(): string {
   return `rrun_${randomUUID().replaceAll('-', '')}`;
 }

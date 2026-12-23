@@ -1,0 +1,509 @@
+/**
+ * Admin's trigger routes over the real stores, with the address they hand out
+ * answered by the real endpoint.
+ */
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+
+import { Hono } from 'hono';
+
+import { handleEventTriggerRoute } from '../src/admin/event-triggers-api.ts';
+import { createAdminRoutes } from '../src/admin/routes.ts';
+import type { AuthPrincipal } from '../src/auth/types.ts';
+import { eventSourceSecretKey } from '../src/config/connection-secret-keys.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { SqliteSettingsStore } from '../src/config/settings-store.ts';
+import { SqliteConfigStore } from '../src/config/store.ts';
+import { countSchedulesPausedByDemotion, demoteConnectionAccount } from '../src/connections/store.ts';
+import { createEventIngressRoutes } from '../src/events/ingress-routes.ts';
+import type { IdentityStore } from '../src/identity/types.ts';
+import { resolveRoutineAgentAuthority, RoutineAuthorityError } from '../src/routines/agent-authority.ts';
+import { isEventTriggerId } from '../src/routines/ids.ts';
+import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
+import type { SlackTransport } from '../src/slack/transport/types.ts';
+import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
+import { encryptedSettingsStore } from './helpers/connection-secrets.ts';
+
+const TOKEN = 'event-trigger-admin-token';
+const AGENT = 'agent_triage';
+const PEOPLE = { maker: 'member', admin: 'admin', stranger: 'member' } as const;
+type Person = keyof typeof PEOPLE;
+type Answer = Record<string, any>;
+
+const FORM = {
+  name: 'Triage new issues', task: 'Say what the issue is about, and who should look.', sender: 'github', channelId: 'C_OPEN',
+  filter: { types: ['issues.opened'], conditions: [] }, groupBy: 'issue.number', connectionAccountIds: ['connection_tracker'], timezone: 'Europe/Paris',
+};
+const { sender: _sender, channelId: _channel, timezone: _timezone, ...EDITABLE } = FORM;
+
+async function admin(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-trigger-admin-'));
+  const path = join(directory, 'state.db');
+  const routines = new SqliteRoutineStore(path);
+  const config = new SqliteConfigStore(path, agentRoutineDeletion, { agents: [] });
+  const raw = new SqliteSettingsStore(path);
+  const settings = encryptedSettingsStore({ raw });
+  t.after(() => {
+    for (const store of [routines, config, raw]) store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const agent = await config.createAgent({
+    id: AGENT, name: 'Triage', instructions: 'Triage.', enabled: true, lifecycle: 'active', creatorMembershipId: 'membership_maker',
+    editPolicy: 'creator_and_admins', model: 'local-stub/triage', skills: [], mcpServers: [], apiConnections: [], repositories: [],
+  });
+  for (const channelId of ['C_OPEN', 'C_CLOSED', 'C_ARCHIVED']) {
+    await config.putAgentChannelGrant({ workspaceId: 'T_TEST', channelId, agentId: agent.id, status: 'active',
+      createdByMembershipId: 'membership_maker', channelLabel: channelId, channelIsPrivate: channelId === 'C_CLOSED' } as never);
+  }
+  for (const [id, lifecycle] of [['connection_tracker', 'ready'], ['connection_broken', 'needs_attention']] as const) {
+    await config.putConnectionAccount({ id, workspaceId: 'T_TEST', ownerKind: 'team', createdByMembershipId: 'membership_maker', providerId: id,
+      label: id === 'connection_tracker' ? 'Tracker' : 'Broken', secretRefId: `secret_${id}`, lifecycle,
+      policy: { kind: 'api', authMode: 'credential', allowedHosts: ['api.example.com'], pathPrefixes: ['/'], allowedMethods: ['GET'], headerName: 'Authorization' } } as never, 0);
+    await config.putAgentConnectionBinding({ agentId: agent.id, connectionAccountId: id, providerId: id, allowedCapabilities: ['GET'], enabled: true });
+  }
+  const user = (id: string) => ({ id, slackTeamId: 'T_TEST', slackUserId: `U_${id.slice(5).toUpperCase()}`, displayName: id, contactEmail: null, createdAt: 1, updatedAt: 1 });
+  const membership = (id: string) => ({ id, organizationId: 'org_oss', userId: id.replace('membership', 'user'), role: PEOPLE[id.slice(11) as Person], status: 'active', createdAt: 1, updatedAt: 1 });
+  const identity = {
+    getUser: async (id: string) => user(id), getMembership: async (id: string) => membership(id),
+    getMembershipAccessOverlay: async () => undefined, listMemberships: async () => [], recordAuthAudit: async () => undefined,
+    resolveSlackIdentity: async (_team: string, slackUserId: string) => {
+      const who = slackUserId.slice(2).toLowerCase();
+      return { user: user(`user_${who}`), membership: membership(`membership_${who}`), binding: { membershipId: `membership_${who}` } };
+    },
+  } as unknown as IdentityStore;
+  const slack = { down: false, left: new Set<string>() };
+  const transport = {
+    mode: 'direct',
+    lookupChannel: async (id: string) => {
+      if (slack.down) throw new Error('slack is down');
+      return { id, name: id.toLowerCase(), private: id === 'C_CLOSED', member: true, archived: id === 'C_ARCHIVED' };
+    },
+    channelHasMember: async (id: string, user: string) => {
+      if (slack.down) throw new Error('slack is down');
+      return (id !== 'C_CLOSED' || user === 'U_MAKER') && !slack.left.has(id);
+    },
+    listMemberChannels: async () => new Set<string>(), listChannels: async () => ({ channels: [] }),
+  } as unknown as SlackTransport;
+  let keys = 0;
+  const ask = async (who: Person, method: string, at = '', body?: object, options: { key?: string; headers?: object; scheduling?: boolean; stores?: object; env?: object } = {}) => {
+    const principal: AuthPrincipal = { userId: `user_${who}`, membershipId: `membership_${who}`, organizationId: 'org_oss', role: PEOPLE[who],
+      authenticatorKind: 'test_slack_session', credentialId: `session_${who}`, correlationId: `request_${who}`, machine: false };
+    const scheduling = options.scheduling ?? true;
+    const app = createAdminRoutes({ store: config, settings, routines, slackTransport: transport, knownProviders: new Set(['local-stub']),
+      routineCapability: () => scheduling ? { target: 'cloudflare', available: true, enabled: true, reason: 'enabled' }
+        : { target: 'node', available: false, enabled: false, reason: 'unsupported_target' },
+      ...options.stores, ...testAdminAuthority(TOKEN, undefined, identity, principal) });
+    const response = await app.request(`http://localhost/admin/api/agents/${AGENT}/triggers${at}`, { method,
+      headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json', 'idempotency-key': options.key ?? `key-${keys += 1}`, ...options.headers }),
+      ...(body ? { body: JSON.stringify(body) } : {}) }, options.env);
+    return [response.status, await response.json() as Answer, response] as const;
+  };
+  /** A trigger, and its secret when Chickpea made one. */
+  const made = async (overrides: object = {}) => {
+    const [status, body] = await ask('maker', 'POST', '', { ...FORM, ...overrides });
+    assert.equal(status, 201, JSON.stringify(body));
+    return { id: body.trigger.id as string, trigger: body.trigger as Answer, secret: body.secret as string };
+  };
+  const shown = async (who: Person) => (await ask(who, 'GET'))[1].triggers as Answer[];
+  const endpoint = createEventIngressRoutes({ routines: () => routines, settings: () => settings });
+  /** What a sender that signs with `secret` is answered at `address`. */
+  const deliver = async (address: string, secret: string, action = 'opened', number = 7) => {
+    const body = JSON.stringify({ action, issue: { number, title: 'It broke' } });
+    const response = await endpoint.request(new URL(address).pathname, { method: 'POST', body, headers: {
+      'x-github-event': 'issues', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } });
+    return [response.status, await response.json() as unknown];
+  };
+  const disk = () => ['', '-wal'].map((suffix) => { try { return readFileSync(path + suffix).toString('latin1'); } catch { return ''; } }).join('');
+  return { config, identity, routines, settings, slack, ask, made, shown, deliver, disk };
+}
+
+test('a trigger made in Admin takes its sender\'s events at the address it was given, and starts a run', async (t) => {
+  const { ask, deliver, routines, shown, disk } = await admin(t);
+  const [status, body, response] = await ask('maker', 'POST', '', FORM);
+  assert.equal(status, 201, JSON.stringify(body));
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const { trigger, secret } = body;
+  assert.ok(isEventTriggerId(trigger.id));
+  assert.match(trigger.secretVersion, /^cs_/);
+  assert.deepEqual({ ...trigger, id: 'ID', secretVersion: 'V', address: trigger.address.replace(trigger.id, 'ID') }, {
+    id: 'ID', version: 1, status: 'active', needs: null, lastRunAt: null, channel: { id: 'C_OPEN', name: 'c_open' },
+    ...EDITABLE, sender: 'github', secretVersion: 'V', address: 'http://localhost/webhooks/ID',
+    actions: { edit: true, replaceSecret: true, pause: true, resume: false, delete: true },
+  });
+  assert.deepEqual(await deliver(trigger.address, secret), [200, { status: 'queued' }]);
+  assert.deepEqual(await deliver(trigger.address, secret, 'closed'), [200, { status: 'filtered' }], 'its filter is in force');
+  assert.deepEqual(await deliver(trigger.address, 'another'), [401, { error: 'signature_refused' }]);
+  const { started: [run] } = await routines.claimDueEvents(Date.now());
+  assert.equal(run?.routineId, trigger.id, 'it is bound to its Agent, so its event runs');
+  const [revision] = await routines.listRevisions(trigger.id);
+  assert.deepEqual([revision?.definition?.timezone, revision?.saveSurface], ['Europe/Paris', 'admin']);
+
+  const [, listed] = await ask('maker', 'GET');
+  assert.deepEqual([listed.available, listed.connections], [true, [{ id: 'connection_tracker', label: 'Tracker', personal: false }]], 'only what works can be chosen');
+  assert.ok(!JSON.stringify(await shown('maker')).includes(secret), 'a secret is shown once');
+  assert.ok(disk().includes(trigger.id) && !disk().includes(secret), 'and kept encrypted');
+});
+
+test('a repeated request makes one trigger and shows its secret once', async (t) => {
+  const { ask, deliver, shown } = await admin(t);
+  const [, first] = await ask('maker', 'POST', '', FORM, { key: 'same' });
+  const [status, again] = await ask('maker', 'POST', '', FORM, { key: 'same' });
+  assert.deepEqual([status, again.trigger, 'secret' in again], [201, first.trigger, false]);
+  assert.equal((await shown('maker')).length, 1);
+  assert.deepEqual(await deliver(first.trigger.address, first.secret), [200, { status: 'queued' }], 'the first secret still opens it');
+  assert.deepEqual(await deliver(first.trigger.address, first.secret, 'closed'), [200, { status: 'filtered' }], 'and the first filter still holds');
+  assert.equal((await ask('admin', 'POST', '', FORM, { key: 'same' }))[1].trigger.id === first.trigger.id, false, 'another person\'s key is their own');
+  const other = (await ask('maker', 'POST', '', { ...FORM, channelId: 'C_CLOSED' }, { key: 'same' }))[1].trigger;
+  assert.deepEqual([other.id === first.trigger.id, other.channel.id], [false, 'C_CLOSED'], 'and one that asks for something else is no repeat');
+
+  await ask('maker', 'POST', `/${first.trigger.id}/control`, { action: 'delete', expectedVersion: 1 });
+  assert.equal((await ask('maker', 'POST', '', FORM, { key: 'same' }))[0], 404, 'a repeat does not bring back what was deleted');
+});
+
+test('a sender that makes its own secret gets the address first, then has its secret pasted', async (t) => {
+  const { ask, made } = await admin(t);
+  const pasted = 'whsec_pasted-from-the-sender';
+  for (const sender of ['stripe', 'sentry', 'linear', 'zendesk']) {
+    const { id, trigger, secret } = await made({ sender });
+    assert.deepEqual([secret, trigger.status, trigger.needs], [undefined, 'needs_attention', 'secret'], sender);
+    assert.equal((await ask('maker', 'POST', `/${id}/secret`, { expectedSecretVersion: null }))[1].error, 'secret_not_usable', sender);
+    const [status, body] = await ask('maker', 'POST', `/${id}/secret`, { secret: ` ${pasted} `, expectedSecretVersion: null });
+    assert.deepEqual([status, body.trigger.status, 'secret' in body], [200, 'active', false], `${sender}: it is not shown back`);
+  }
+  for (const sender of ['github', 'standard_webhooks']) {
+    const { id, secret, trigger } = await made({ sender });
+    assert.ok(secret, sender);
+    assert.equal((await ask('maker', 'POST', `/${id}/secret`, { secret: pasted, expectedSecretVersion: trigger.secretVersion }))[0], 400, `${sender}: Chickpea makes it`);
+  }
+});
+
+test('whoever may edit the Agent may stop a trigger; only the person it runs as may change it', async (t) => {
+  const { ask, made, shown } = await admin(t);
+  const { id } = await made();
+  const [trigger] = await shown('admin');
+  assert.deepEqual([trigger!.name, trigger!.actions], [FORM.name, { edit: false, replaceSecret: false, pause: true, resume: false, delete: true }]);
+  for (const [method, at, body] of [['PUT', '', { ...EDITABLE, expectedVersion: 1 }], ['POST', '/secret', { expectedSecretVersion: null }]] as const) {
+    const [status, { error }] = await ask('admin', method, `/${id}${at}`, body);
+    assert.deepEqual([status, error], [403, 'not_the_owner'], at);
+  }
+  for (const [method, at, body] of [
+    ['GET', '', undefined], ['POST', '', FORM], ['PUT', `/${id}`, { ...EDITABLE, expectedVersion: 1 }],
+    ['POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 }], ['POST', `/${id}/secret`, {}],
+  ] as const) assert.equal((await ask('stranger', method, at, body))[0], 403, `${method} ${at}`);
+  const [status, paused] = await ask('admin', 'POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 });
+  assert.deepEqual([status, paused.trigger.status, paused.trigger.version], [200, 'paused', 2]);
+  assert.equal((await ask('admin', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 2 }))[1].trigger.status, 'active');
+  assert.deepEqual((await ask('admin', 'POST', `/${id}/control`, { action: 'delete', expectedVersion: 3 })).slice(0, 2), [200, { deleted: id }]);
+  assert.deepEqual(await shown('maker'), []);
+  assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 4 }))[0], 404);
+});
+
+test('a trigger in a private Channel tells an editor outside it nothing, and they may still stop it', async (t) => {
+  const { ask, made, shown, slack } = await admin(t);
+  const { id } = await made({ channelId: 'C_CLOSED' });
+  const hidden = { id, version: 1, status: 'active', needs: null, lastRunAt: null, channel: null, name: null,
+    actions: { edit: false, replaceSecret: false, pause: true, resume: false, delete: true } };
+  assert.deepEqual(await shown('admin'), [hidden]);
+  assert.equal((await ask('admin', 'POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 }))[0], 200);
+  assert.equal((await ask('admin', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 2 }))[0], 403, 'but not start it');
+  assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 2 }))[0], 200);
+  // When Slack does not say who may read it, nobody does.
+  slack.down = true;
+  assert.deepEqual(await shown('maker'), [{ ...hidden, version: 3 }]);
+  assert.equal((await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 3 }))[0], 503);
+});
+
+test('an edit changes the task and the filter together, and only from the version it was made from', async (t) => {
+  const { ask, made, deliver, routines, config } = await admin(t);
+  const { id, trigger, secret } = await made();
+  const change = { ...EDITABLE, task: 'Say who should fix it.', filter: { types: ['issues.closed'], conditions: [] }, groupBy: null, connectionAccountIds: [] };
+  const [status, edited] = await ask('maker', 'PUT', `/${id}`, { ...change, expectedVersion: 1 }, { key: 'edit' });
+  assert.equal(status, 200, JSON.stringify(edited));
+  assert.deepEqual({ ...trigger, ...change, version: 2 }, edited.trigger, 'its address, sender and Channel stay');
+  assert.deepEqual(await deliver(trigger.address, secret), [200, { status: 'filtered' }]);
+  assert.deepEqual(await deliver(trigger.address, secret, 'closed'), [200, { status: 'queued' }]);
+  assert.equal((await routines.claimDueEvents(Date.now())).started.length, 1, 'the edited trigger is bound and runs');
+  assert.deepEqual((await config.getAgentScheduleReference(id))?.requiredConnectionAccountIds, []);
+  assert.equal((await routines.getRoutineOrTrigger(id))?.timezone, 'Europe/Paris');
+
+  const saved = { draft: { action: 'edit' as const, routineId: id, expectedVersion: 3, nextRunAt: null, projectedDailyStarts: 0, reservations: [], definition: (await routines.listRevisions(id)).at(-1)!.definition! },
+    actorId: 'U_MAKER', actorClass: 'operator' as const, workspaceId: 'T_TEST', channelId: 'C_OPEN' };
+  const [stale, { error, message }] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 1 });
+  assert.deepEqual([stale, error, message], [409, 'routine_version_conflict', 'This trigger changed since you opened it. Reload and try again.']);
+  await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 2 });
+  await ask('maker', 'PUT', `/${id}`, { ...change, expectedVersion: 1 }, { key: 'edit' });
+  assert.deepEqual((await routines.getEventSource(id))?.filter, FORM.filter, 'a late repeat of the first edit does not undo the second');
+
+  await routines.saveEventTrigger({ ...saved, idempotencyKey: 'other-sender' }, { scheme: 'stripe', filter: FORM.filter as never });
+  assert.equal((await routines.getEventSource(id))?.scheme, 'github', 'the secret it has stays with the sender it is for');
+});
+
+test('a new secret replaces the old one at once, and a repeat of the request replaces nothing', async (t) => {
+  const { ask, made, deliver } = await admin(t);
+  const { id, trigger, secret } = await made();
+  const replace = { expectedSecretVersion: trigger.secretVersion };
+  const [status, body] = await ask('maker', 'POST', `/${id}/secret`, replace);
+  assert.deepEqual([status, { ...body.trigger, secretVersion: trigger.secretVersion }], [200, trigger]);
+  assert.notEqual(body.trigger.secretVersion, trigger.secretVersion);
+  assert.equal((await deliver(trigger.address, secret))[0], 401);
+  assert.equal((await deliver(trigger.address, body.secret))[0], 200);
+  const [again, { error, ...rest }] = await ask('maker', 'POST', `/${id}/secret`, replace);
+  assert.deepEqual([again, error, 'secret' in rest], [409, 'secret_changed', false]);
+  assert.equal((await deliver(trigger.address, body.secret, 'opened', 8))[0], 200, 'the new secret still works');
+  assert.equal((await ask('maker', 'POST', `/${id}/secret`, {}))[0], 400, 'a request says which secret it replaces');
+});
+
+test('of two requests to make one trigger or replace one secret at once, only one is given a secret that works', async (t) => {
+  const { ask, deliver, shown } = await admin(t);
+  const made = await Promise.all([1, 2, 3].map(() => ask('maker', 'POST', '', FORM, { key: 'at-once' })));
+  assert.deepEqual(made.map(([status]) => status), [201, 201, 201]);
+  const secrets = made.flatMap(([, body]) => body.secret ? [body.secret as string] : []);
+  assert.deepEqual([secrets.length, (await shown('maker')).length], [1, 1]);
+  const [trigger] = await shown('maker');
+  assert.equal((await deliver(trigger!.address, secrets[0]!))[0], 200);
+  const replaced = await Promise.all([1, 2].map(() => ask('maker', 'POST', `/${trigger!.id}/secret`, { expectedSecretVersion: trigger!.secretVersion })));
+  assert.deepEqual(replaced.map(([status]) => status).sort(), [200, 409]);
+  assert.equal((await deliver(trigger!.address, replaced.find(([status]) => status === 200)![1].secret, 'opened', 8))[0], 200);
+});
+
+test('a secret being saved as its trigger is deleted is not kept', async (t) => {
+  const { ask, made, routines, settings } = await admin(t);
+  const { id, trigger } = await made();
+  const deleting = new Proxy(routines, { get: (target, key) => {
+    const value = Reflect.get(target, key) as unknown;
+    if (key === 'saveEventSecret') return async (input: never) => {
+      assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'delete', expectedVersion: 1 }))[0], 200);
+      return routines.saveEventSecret(input);
+    };
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  assert.equal((await ask('maker', 'POST', `/${id}/secret`, { expectedSecretVersion: trigger.secretVersion }, { stores: { routines: deleting } }))[0], 404);
+  assert.equal(await settings.getSetting(eventSourceSecretKey(id)), undefined);
+});
+
+test('what cannot work is refused before anything is saved', async (t) => {
+  const { ask, shown, slack, routines } = await admin(t);
+  const refused = async (overrides: object, expected: [number, string], options: Parameters<typeof ask>[4] = {}) => {
+    const [status, { error }] = await ask('maker', 'POST', '', { ...FORM, ...overrides }, options);
+    assert.deepEqual([status, error], expected, JSON.stringify([overrides, options]));
+  };
+  await refused({ channelId: 'C_ARCHIVED' }, [409, 'channel_unavailable']);
+  await refused({ channelId: 'C_ELSEWHERE' }, [409, 'destination_unavailable']);
+  slack.left.add('C_OPEN');
+  await refused({}, [409, 'channel_unavailable']);
+  slack.left.clear();
+  await refused({ connectionAccountIds: ['connection_broken'] }, [409, 'connection_unavailable']);
+  await refused({ connectionAccountIds: ['connection_unknown'] }, [409, 'connection_unavailable']);
+  await refused({ task: 'Use ghp_0123456789abcdefghijklmnopqrstuvwxyz12 to look.' }, [400, 'routine_credential_rejected']);
+  await refused({ timezone: 'Mars/Olympus' }, [400, 'routine_invalid_timezone']);
+  await refused({ filter: { types: [], conditions: [{ path: 'a..b', op: 'exists' }] } }, [400, 'invalid_request']);
+  await refused({ sender: 'hubspot' }, [400, 'invalid_request']);
+  await refused({ runsAsMembershipId: 'membership_admin' }, [400, 'invalid_request']);
+  await refused({}, [409, 'triggers_unavailable'], { scheduling: false });
+  await refused({}, [400, 'idempotency_key_required'], { headers: { 'idempotency-key': '' } });
+  const [crossOrigin] = await ask('maker', 'POST', '', FORM, { headers: { origin: 'https://evil.test', 'sec-fetch-site': 'cross-site' } });
+  assert.equal(crossOrigin, 403);
+  slack.down = true;
+  await refused({}, [503, 'slack_unavailable']);
+  assert.deepEqual([await shown('maker'), await routines.listAuditEvents()], [[], []]);
+});
+
+/** `store` with one method replaced. */
+const failing = <T extends object>(store: T, method: string, fail: () => Promise<never>): T => new Proxy(store, { get: (target, key) => {
+  const value = Reflect.get(target, key) as unknown;
+  return key === method ? fail : typeof value === 'function' ? value.bind(target) : value;
+} });
+const away = async (): Promise<never> => { throw new Error('store is away'); };
+
+test('a trigger whose secret could not be kept says so, and a new one mends it', async (t) => {
+  const { ask, routines, deliver, shown } = await admin(t);
+  t.mock.method(console, 'error', () => {});
+  const [status, body] = await ask('maker', 'POST', '', FORM, { stores: { routines: failing(routines, 'saveEventSecret', away) } });
+  assert.deepEqual([status, body.trigger.status, body.trigger.needs, 'secret' in body], [201, 'needs_attention', 'secret', false]);
+  assert.equal((await shown('maker'))[0]!.needs, 'secret');
+  const [, mended] = await ask('maker', 'POST', `/${body.trigger.id}/secret`, { expectedSecretVersion: null });
+  assert.deepEqual([mended.trigger.status, (await deliver(body.trigger.address, mended.secret))[0]], ['active', 200]);
+});
+
+test('a trigger that could not be bound to its Agent starts nothing, and a repeat of the request finishes it', async (t) => {
+  const { ask, config, shown } = await admin(t);
+  t.mock.method(console, 'error', () => {});
+  const unbound = { store: failing(config, 'putAgentScheduleReference', away) };
+  assert.equal((await ask('maker', 'POST', '', FORM, { key: 'once', stores: unbound }))[0], 500);
+  assert.deepEqual(await shown('maker'), []);
+  const [status, { trigger, secret }] = await ask('maker', 'POST', '', FORM, { key: 'once' });
+  assert.deepEqual([status, trigger.status, Boolean(secret)], [201, 'active', true]);
+});
+
+test('an edit cut off before its connections were saved runs nothing, and no earlier request gives it back what the edit took away', async (t) => {
+  const { ask, config, routines, shown, deliver } = await admin(t);
+  t.mock.method(console, 'error', () => {});
+  const [, { trigger, secret }] = await ask('maker', 'POST', '', FORM, { key: 'first' });
+  const change = { ...EDITABLE, task: 'Do something else.', connectionAccountIds: [], expectedVersion: 1 };
+  const unbound = { store: failing(config, 'putAgentScheduleReference', away) };
+  assert.equal((await ask('maker', 'PUT', `/${trigger.id}`, change, { key: 'edit', stores: unbound }))[0], 500);
+  assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.boundRoutineVersion, 1);
+
+  const [, repeated] = await ask('maker', 'POST', '', FORM, { key: 'first' });
+  assert.deepEqual([repeated.trigger.needs, repeated.trigger.actions.resume, 'secret' in repeated], ['edit', false, false]);
+  assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.boundRoutineVersion, 1, 'the first request binds nothing to the new task');
+  assert.deepEqual(await deliver(trigger.address, secret), [200, { status: 'queued' }], 'its events wait for the edit to be finished');
+  assert.deepEqual((await routines.claimDueEvents(Date.now())).started, []);
+
+  // A second edit is cut off too. The first may no longer finish, since the task it was for is gone.
+  const later = { ...change, task: 'Do a third thing.', expectedVersion: 2 };
+  assert.equal((await ask('maker', 'PUT', `/${trigger.id}`, later, { key: 'later', stores: unbound }))[0], 500);
+  assert.equal((await ask('maker', 'PUT', `/${trigger.id}`, change, { key: 'edit' }))[1].error, 'routine_version_conflict');
+  assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.boundRoutineVersion, 1);
+
+  const [status] = await ask('maker', 'PUT', `/${trigger.id}`, later, { key: 'later' });
+  assert.equal(status, 200);
+  assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.requiredConnectionAccountIds, [], 'its own repeat finishes the edit');
+  assert.equal((await shown('maker'))[0]!.status, 'active');
+  assert.equal((await routines.claimDueEvents(Date.now())).started.length, 1, 'and the event that waited runs');
+});
+
+test('a request that fails after its repeat succeeded leaves the trigger and its events alone', async (t) => {
+  const { ask, config, routines, deliver } = await admin(t);
+  t.mock.method(console, 'error', () => {});
+  let made: Answer = {};
+  const slow = { store: failing(config, 'putAgentScheduleReference', async () => {
+    [, made] = await ask('maker', 'POST', '', FORM, { key: 'both' });
+    assert.deepEqual(await deliver(made.trigger.address, made.secret), [200, { status: 'queued' }]);
+    throw new Error('store is away');
+  }) };
+  const [status, body] = await ask('maker', 'POST', '', FORM, { key: 'both', stores: slow });
+  assert.deepEqual([status, body.trigger.id, body.trigger.status, 'secret' in body], [201, made.trigger.id, 'active', false]);
+  assert.equal((await routines.claimDueEvents(Date.now())).started.length, 1);
+});
+
+test('once the person it runs as has their Channel back, their edit mends a trigger that lost it', async (t) => {
+  const { ask, made, config, routines, shown, slack } = await admin(t);
+  const { id } = await made();
+  // As a run leaves it that found the person gone from the Channel.
+  const reference = (await config.getAgentScheduleReference(id))!;
+  await config.putAgentScheduleReference({ ...reference, state: 'needs_attention' }, reference.revision);
+  await routines.control({ routineId: id, expectedVersion: 1, action: 'disable', actorId: 'U_MAKER', actorClass: 'system', reasonCode: 'creator_ineligible', idempotencyKey: 'refused' });
+  assert.deepEqual([(await shown('maker'))[0]!.needs, (await shown('maker'))[0]!.actions.resume], ['access', false]);
+  slack.left.add('C_OPEN');
+  assert.equal((await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 2 }))[1].error, 'channel_unavailable');
+  assert.equal((await config.getAgentScheduleReference(id))?.state, 'needs_attention');
+  slack.left.clear();
+  const [status, { trigger }] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 2 });
+  assert.deepEqual([status, trigger.needs, trigger.actions.resume], [200, null, true]);
+  assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 3 }))[1].trigger.status, 'active');
+});
+
+test('a trigger of an Agent that is off is not mended by an edit', async (t) => {
+  const { ask, made, config } = await admin(t);
+  const { id } = await made();
+  const reference = (await config.getAgentScheduleReference(id))!;
+  await config.putAgentScheduleReference({ ...reference, state: 'needs_attention' }, reference.revision);
+  await config.updateAgent(AGENT, { enabled: false } as never);
+  const [status, { error }] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 1 });
+  assert.deepEqual([status, error], [409, 'agent_unavailable']);
+  assert.equal((await config.getAgentScheduleReference(id))?.state, 'needs_attention');
+});
+
+test('a trigger acts for its member only while they may edit its Agent, and so could stop it', async (t) => {
+  const { ask, routines, config, identity, settings } = await admin(t);
+  const policy = (editPolicy: 'all_workspace_members' | 'creator_and_admins') => config.updateAgent(AGENT, { editPolicy });
+  await config.ensureWorkspaceInstallation({ workspaceId: 'T_TEST', transportMode: 'direct', defaultAgentId: AGENT });
+  await policy('all_workspace_members');
+  const [status, { trigger }] = await ask('stranger', 'POST', '', FORM);
+  assert.equal(status, 201);
+  const { identity: whole } = testAdminAuthority(TOKEN, undefined, identity);
+  /** Whom a run would act for, or why it would not. */
+  const actsFor = async () => resolveRoutineAgentAuthority((await routines.getRoutineOrTrigger(trigger.id))!, undefined, { config, identity: whole, settings })
+    .then(({ reference }) => reference.runsAsMembershipId, (error: unknown) => error instanceof RoutineAuthorityError ? error.reason : error);
+  assert.equal(await actsFor(), 'membership_stranger');
+  await policy('creator_and_admins');
+  assert.equal(await actsFor(), 'creator_ineligible');
+  assert.equal((await ask('stranger', 'POST', `/${trigger.id}/control`, { action: 'pause', expectedVersion: 1 }))[0], 403, 'which is when they could not');
+  await policy('all_workspace_members');
+  assert.equal(await actsFor(), 'membership_stranger');
+});
+
+test('resuming what already runs keeps its events; archiving its Agent, even for a moment, drops them', async (t) => {
+  const { ask, made, deliver, routines, config } = await admin(t);
+  const { id, trigger, secret } = await made();
+  assert.deepEqual(await deliver(trigger.address, secret), [200, { status: 'queued' }]);
+  assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 1 }))[0], 200);
+  const { started: [run] } = await routines.claimDueEvents(Date.now());
+  assert.equal(run?.routineId, id);
+  await routines.transitionRun({ occurrenceId: run!.id, from: ['queued'], to: 'skipped', at: Date.now() });
+  assert.deepEqual(await deliver(trigger.address, secret, 'opened', 8), [200, { status: 'queued' }]);
+  await config.archiveAgent(AGENT);
+  await config.restoreAgent(AGENT);
+  assert.deepEqual((await routines.claimDueEvents(Date.now())).started, []);
+});
+
+test('a trigger that waits for a connection is not resumed, and an edit without that connection frees it', async (t) => {
+  const { ask, made, config, shown } = await admin(t);
+  const { id } = await made();
+  const reference = (await config.getAgentScheduleReference(id))!;
+  await config.putAgentScheduleReference({ ...reference, state: 'needs_attention', connectionPauseAccountIds: ['connection_tracker'] }, reference.revision);
+  const [waiting] = await shown('maker');
+  assert.deepEqual([waiting!.status, waiting!.needs, waiting!.actions.resume], ['needs_attention', 'connection', false]);
+  await ask('maker', 'POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 });
+  assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 2 }))[1].error, 'trigger_needs_attention');
+  const [, { trigger }] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, connectionAccountIds: [], expectedVersion: 2 });
+  assert.deepEqual([trigger.status, trigger.needs, trigger.actions.resume], ['paused', null, true]);
+});
+
+test('a host that serves many installations makes no trigger until it routes their addresses', async (t) => {
+  const { config, routines, settings } = await admin(t);
+  const app = new Hono();
+  app.all('/:id', (c) => handleEventTriggerRoute(c, {
+    principal: { membershipId: 'membership_maker', role: 'member' } as AuthPrincipal, env: c.env as never, config, routines, settings,
+    capability: { target: 'cloudflare', available: true, enabled: true, reason: 'enabled' }, identity: {} as IdentityStore,
+    person: async () => ({ slackTeamId: 'T_TEST', slackUserId: 'U_MAKER' }), transport: async () => { throw new Error('not asked'); }, origin: async () => 'http://localhost',
+  }, c.req.method === 'GET' ? 'list' : 'create'));
+  const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_mine' });
+  const headers = { origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'one' };
+  assert.equal((await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer).available, false);
+  const refused = await app.request(`http://localhost/${AGENT}`, { method: 'POST', headers, body: JSON.stringify(FORM) }, env);
+  assert.deepEqual([refused.status, (await refused.json() as Answer).error], [409, 'triggers_unavailable']);
+  const unproven = await app.request(`http://localhost/${AGENT}`, { method: 'POST', headers: { ...headers, origin: 'https://evil.test' }, body: JSON.stringify(FORM) }, env);
+  assert.deepEqual([unproven.status, await unproven.json()], [403, { error: 'cross_origin_denied' }]);
+});
+
+test('no count of schedules includes a trigger', async (t) => {
+  const { made, config } = await admin(t);
+  assert.equal((await config.summarizeAdoptionInventory()).enabledScheduleCount, 0);
+  const { id } = await made();
+  assert.equal((await config.getAgentScheduleReference(id))?.state, 'active');
+  assert.equal((await config.summarizeAdoptionInventory()).enabledScheduleCount, 0);
+  const account = (await config.listConnectionAccounts('T_TEST')).find((candidate) => candidate.id === 'connection_tracker')!;
+  assert.equal(await countSchedulesPausedByDemotion(config, account), 0);
+  assert.deepEqual(await demoteConnectionAccount(config, account, { code: 'key_rejected', status: 401, at: Date.now() }), { pausedSchedules: 0 });
+  assert.equal((await config.getAgentScheduleReference(id))?.state, 'needs_attention', 'though it waits for the connection too');
+});
+
+test('one Agent\'s address names no other Agent\'s trigger, and no schedule', async (t) => {
+  const { ask, made, shown, settings, routines, config } = await admin(t);
+  const other = await made();
+  const reference = (await config.getAgentScheduleReference(other.id))!;
+  const at = Date.now() + 3_600_000;
+  await routines.save({ actorId: 'U_MAKER', actorClass: 'member', workspaceId: 'T_TEST', channelId: 'C_OPEN', idempotencyKey: 'schedule', draft: {
+    action: 'create', routineId: 'routine_schedule', nextRunAt: at, projectedDailyStarts: 1, reservations: [{ windowStart: at, count: 1 }], definition: {
+      name: 'Daily', description: '', taskText: 'Report.', triggerKind: 'schedule', scheduleInput: '0 8 * * *',
+      scheduleJson: '{"version":1,"kind":"cron","expression":"0 8 * * *"}', timezone: 'UTC', outputPolicy: 'post', authorityMode: 'live_channel_v1' } } });
+  await config.putAgentScheduleReference({ ...reference, scheduleId: 'routine_schedule' }, 0);
+  await config.createAgent({ id: 'agent_other', name: 'Other', instructions: 'x', enabled: true, lifecycle: 'active', skills: [], mcpServers: [], apiConnections: [], repositories: [] });
+  const { definition } = (await routines.listRevisions(other.id))[0]!;
+  await routines.saveEventTrigger({ actorId: 'U_MAKER', actorClass: 'member', workspaceId: 'T_TEST', channelId: 'C_OPEN', idempotencyKey: 'another',
+    draft: { action: 'create', routineId: 'trigger_of_another', nextRunAt: null, projectedDailyStarts: 0, reservations: [], definition: definition! } },
+  (await routines.getEventSource(other.id))!);
+  await config.putAgentScheduleReference({ ...reference, scheduleId: 'trigger_of_another', agentId: 'agent_other' }, 0);
+  assert.deepEqual((await shown('maker')).map(({ id }) => id), [other.id]);
+  for (const id of ['routine_schedule', 'trigger_of_another', `trigger_${'0'.repeat(32)}`]) {
+    assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 }))[0], 404);
+    assert.equal((await ask('maker', 'POST', `/${id}/secret`, { expectedSecretVersion: null }))[0], 404);
+    assert.equal(await settings.getSetting(eventSourceSecretKey(id)), undefined);
+  }
+});

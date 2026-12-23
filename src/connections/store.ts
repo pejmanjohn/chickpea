@@ -51,6 +51,7 @@ import type { ConnectionAccountView } from './types.ts';
 import { isReachKey } from './agent-reach.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
+import { isEventTriggerId } from '../routines/ids.ts';
 import type {
   ManagedConnectionProvider,
   ManagedConnectionProviderRegistry,
@@ -2406,7 +2407,7 @@ export async function countSchedulesPausedByDemotion(
 ): Promise<number> {
   const index = await demotionScheduleIndex(config, account);
   return [...index.pausableScheduleIdsByConnection.get(account.id) ?? []]
-    .filter((scheduleId) => index.schedules.get(scheduleId)?.state === 'active').length;
+    .filter((scheduleId) => index.schedules.get(scheduleId)?.state === 'active' && !isEventTriggerId(scheduleId)).length;
 }
 
 /**
@@ -2854,7 +2855,8 @@ async function pauseDependentSchedules(
       state: schedule.state === 'paused' ? 'paused' : 'needs_attention',
     }, schedule.revision);
     indexConnectionSchedule(index, updated, schedule);
-    if (schedule.state === 'active') changed += 1;
+    // Its triggers wait too. What is told of the count is about schedules.
+    if (schedule.state === 'active' && !isEventTriggerId(scheduleId)) changed += 1;
   }
   return changed;
 }

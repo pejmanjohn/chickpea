@@ -575,7 +575,7 @@ import {
   type RoutineCapability,
 } from '../routines/scheduler-adapter.ts';
 import { nodeRoutineSchedulerAvailable } from '../routines/runtime-state.ts';
-import { hashRoutineValue } from '../routines/ids.ts';
+import { hashRoutineValue, isEventTriggerId } from '../routines/ids.ts';
 import { routineUpcomingRunAt } from '../routines/message-format.ts';
 import {
   AUTHORITY_PAUSE_REASONS,
@@ -771,6 +771,7 @@ import {
 import { validateMutationProvenance } from '../auth/request-provenance.ts';
 import { isWebChatApiPath, isWebChatRequest } from '../web-chat/links.ts';
 import { isWebThreadKey } from '../slack/web-conversation-id.ts';
+import type { EventTriggerRoute } from './event-triggers-api.ts';
 import type { WebChatRoute, WebChatRouteHost } from './web-chat-routes.ts';
 import { recoveryOnlyGate, requestAuthControl as sharedRequestAuthControl } from '../auth/request-auth-control.ts';
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
@@ -10618,6 +10619,34 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   });
 
+  // Loaded with the first request, as the chat routes are.
+  const eventTriggerRoute = (route: EventTriggerRoute) => async (c: Context): Promise<Response> => {
+    try {
+      const { handleEventTriggerRoute } = await import('./event-triggers-api.ts');
+      const env = c.env as PlatformEnv | undefined;
+      return await handleEventTriggerRoute(c, {
+        principal: principalByContext.get(c),
+        env,
+        config: store(c),
+        identity: identity(c),
+        routines: routines(c),
+        settings: settings(c),
+        capability: options.routineCapability?.(c) ??
+          resolveRoutineCapability({ cloudflare: isCloudflareTarget(), nodeAvailable: nodeRoutineSchedulerAvailable() }),
+        person: () => agentActor(c),
+        transport: (workspaceId) => agentSlackTransport(c, workspaceId),
+        origin: async () => await resolveSlackPublicUrl(env, settings(c)) ?? requestOrigin(c),
+      }, route);
+    } catch (error) {
+      return internalError(c, error);
+    }
+  };
+  app.get('/admin/api/agents/:id/triggers', eventTriggerRoute('list'));
+  app.post('/admin/api/agents/:id/triggers', eventTriggerRoute('create'));
+  app.put('/admin/api/agents/:id/triggers/:triggerId', eventTriggerRoute('edit'));
+  app.post('/admin/api/agents/:id/triggers/:triggerId/control', eventTriggerRoute('control'));
+  app.post('/admin/api/agents/:id/triggers/:triggerId/secret', eventTriggerRoute('secret'));
+
   app.get('/admin/api/agents/:id', async (c) => {
     try {
       const agent = await store(c).getAgent(c.req.param('id'));
@@ -13786,7 +13815,7 @@ async function inspectionWithinSignal(
 async function managedProviderImpact(
   config: ConfigStore,
   adapterId: string,
-): Promise<{ accounts: number; schedules: number }> {
+): Promise<{ accounts: number; schedules: number; triggers: number }> {
   const normalizedAdapterId = adapterId.trim().toLowerCase();
   const accountIds = new Set<string>();
   for (const installation of await config.listWorkspaceInstallations()) {
@@ -13798,17 +13827,19 @@ async function managedProviderImpact(
     }
   }
   let schedules = 0;
+  let triggers = 0;
   if (accountIds.size > 0) {
     for (const agent of await config.listAgents()) {
       for (const reference of await config.listAgentScheduleReferences(agent.id)) {
         if (reference.destinationKind !== 'direct_thread' &&
             reference.requiredConnectionAccountIds.some((id) => accountIds.has(id))) {
-          schedules += 1;
+          if (isEventTriggerId(reference.scheduleId)) triggers += 1;
+          else schedules += 1;
         }
       }
     }
   }
-  return { accounts: accountIds.size, schedules };
+  return { accounts: accountIds.size, schedules, triggers };
 }
 
 function betterAuthJsonRequest(

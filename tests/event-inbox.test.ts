@@ -37,11 +37,11 @@ function slack() {
   const posts: string[] = [];
   return { posts, client: { chat: { postMessage: async ({ text }: { text?: string }) => {
     posts.push(text ?? '');
-    return { ok: true, ts: '1795000200.000100', channel: 'C_routine_a' };
+    return { ok: true, ts: '1795000200.000100', channel: 'C_trigger_a' };
   } } } };
 }
 const access = (client: object) => ({
-  config: { agentId: 'agent_triage', agent: { id: 'agent_triage', name: 'Triage' }, workspaceId: 'T_TEST', channelId: 'C_routine_a' },
+  config: { agentId: 'agent_triage', agent: { id: 'agent_triage', name: 'Triage' }, workspaceId: 'T_TEST', channelId: 'C_trigger_a' },
   accessHash: hash('a'), botToken: 'xoxb-test', botUserId: 'UBOT', client,
 });
 
@@ -79,11 +79,11 @@ function inbox(t: import('node:test').TestContext) {
 
 test('an event waits while its trigger works, then has a run of its own', (t) => {
   const { trigger, send, claim, finish, keys } = inbox(t);
-  trigger('routine_a');
-  assert.equal(send('routine_a', 'one'), 'queued');
+  trigger('trigger_a');
+  assert.equal(send('trigger_a', 'one'), 'queued');
   const [first] = claim();
   assert.deepEqual(keys(first!), ['one']);
-  assert.equal(send('routine_a', 'two', { at: NOW + 1 }), 'queued');
+  assert.equal(send('trigger_a', 'two', { at: NOW + 1 }), 'queued');
   assert.deepEqual(claim(NOW + MINUTE), [], 'one run at a time');
   finish(first!);
   const [second] = claim(NOW + 2 * MINUTE);
@@ -93,9 +93,9 @@ test('an event waits while its trigger works, then has a run of its own', (t) =>
 
 test('one run takes the waiting events about one thing, and no others', (t) => {
   const { trigger, send, claim, finish, keys } = inbox(t);
-  trigger('routine_a');
+  trigger('trigger_a');
   for (const [key, correlation] of [['pr1-a', 'a'], ['pr2', 'b'], ['pr1-b', 'a'], ['none', undefined], ['pr1-c', 'a']] as const) {
-    send('routine_a', key, { at: NOW + key.length, ...(correlation ? { correlation: hash(correlation) } : {}) });
+    send('trigger_a', key, { at: NOW + key.length, ...(correlation ? { correlation: hash(correlation) } : {}) });
   }
   const runs: string[][] = [];
   for (let i = 0; i < 3; i += 1) {
@@ -108,11 +108,11 @@ test('one run takes the waiting events about one thing, and no others', (t) => {
 
 test('a batch stops at its count and at its size, and the rest wait for the next run', (t) => {
   const { trigger, send, claim, finish, keys } = inbox(t);
-  trigger('routine_a');
-  trigger('routine_b');
-  for (let n = 0; n < 12; n += 1) send('routine_a', `s${n}`, { at: NOW + n, correlation: hash('a') });
+  trigger('trigger_a');
+  trigger('trigger_b');
+  for (let n = 0; n < 12; n += 1) send('trigger_a', `s${n}`, { at: NOW + n, correlation: hash('a') });
   const large = (n: number) => `{"n":"l${n}","x":"${'y'.repeat(15_000)}"}`;
-  for (let n = 0; n < 6; n += 1) send('routine_b', `l${n}`, { at: NOW + n, correlation: hash('b'), body: large(n) });
+  for (let n = 0; n < 6; n += 1) send('trigger_b', `l${n}`, { at: NOW + n, correlation: hash('b'), body: large(n) });
   const first = claim();
   assert.deepEqual(first.map((run) => keys(run).length), [10, 4]);
   first.forEach((run) => finish(run));
@@ -121,56 +121,56 @@ test('a batch stops at its count and at its size, and the rest wait for the next
 
 test('a repeated delivery, a paused trigger and a full inbox keep nothing new', (t) => {
   const { db, trigger, send } = inbox(t);
-  trigger('routine_a');
-  assert.deepEqual([send('routine_a', 'one'), send('routine_a', 'one')], ['queued', 'duplicate']);
-  for (let n = 1; n < ROUTINE_LIMITS.waitingEventsPerTrigger; n += 1) assert.equal(send('routine_a', `n${n}`), 'queued');
-  assert.equal(send('routine_a', 'over'), 'full');
-  assert.equal(send('routine_a', 'one'), 'duplicate', 'a repeat is a repeat even when full');
+  trigger('trigger_a');
+  assert.deepEqual([send('trigger_a', 'one'), send('trigger_a', 'one')], ['queued', 'duplicate']);
+  for (let n = 1; n < ROUTINE_LIMITS.waitingEventsPerTrigger; n += 1) assert.equal(send('trigger_a', `n${n}`), 'queued');
+  assert.equal(send('trigger_a', 'over'), 'full');
+  assert.equal(send('trigger_a', 'one'), 'duplicate', 'a repeat is a repeat even when full');
   db.run("UPDATE routines SET state = 'paused'");
-  assert.equal(send('routine_a', 'later'), 'inactive');
-  assert.equal(send('routine_missing', 'x'), 'inactive');
+  assert.equal(send('trigger_a', 'later'), 'inactive');
+  assert.equal(send('trigger_missing', 'x'), 'inactive');
   db.run("UPDATE routines SET state = 'active'");
   db.run("UPDATE config_agent_schedule_references SET state = 'paused'");
-  assert.equal(send('routine_a', 'archived'), 'inactive', 'its Agent is archived');
+  assert.equal(send('trigger_a', 'archived'), 'inactive', 'its Agent is archived');
   assert.equal(db.get('SELECT COUNT(*) AS n FROM routine_events')?.n, ROUTINE_LIMITS.waitingEventsPerTrigger);
 });
 
 test('events of a paused trigger or an archived Agent are dropped with their text; those that wait for a reconnection are not', (t) => {
   const { db, trigger, send, claim, status } = inbox(t);
-  for (const id of ['routine_paused', 'routine_archived', 'routine_broken']) {
+  for (const id of ['trigger_paused', 'trigger_archived', 'trigger_broken']) {
     trigger(id);
     send(id, id);
   }
-  db.run("UPDATE routines SET state = 'paused' WHERE id = 'routine_paused'");
-  db.run("UPDATE config_agent_schedule_references SET state = 'paused' WHERE schedule_id = 'routine_archived'");
-  db.run("UPDATE config_agent_schedule_references SET state = 'needs_attention' WHERE schedule_id = 'routine_broken'");
+  db.run("UPDATE routines SET state = 'paused' WHERE id = 'trigger_paused'");
+  db.run("UPDATE config_agent_schedule_references SET state = 'paused' WHERE schedule_id = 'trigger_archived'");
+  db.run("UPDATE config_agent_schedule_references SET state = 'needs_attention' WHERE schedule_id = 'trigger_broken'");
   assert.deepEqual(claim(), []);
-  assert.deepEqual(['routine_paused', 'routine_archived', 'routine_broken'].map(status), ['dropped', 'dropped', 'pending']);
+  assert.deepEqual(['trigger_paused', 'trigger_archived', 'trigger_broken'].map(status), ['dropped', 'dropped', 'pending']);
   assert.equal(db.get("SELECT COUNT(*) AS n FROM routine_events WHERE status = 'dropped' AND body IS NOT NULL")?.n, 0);
   assert.deepEqual(claim(NOW + DAY), []);
-  assert.equal(status('routine_broken'), 'dropped', 'but not for more than a day');
+  assert.equal(status('trigger_broken'), 'dropped', 'but not for more than a day');
 });
 
 test('at its day\'s limit a trigger\'s events wait, no other trigger\'s do, and one notice a day says so', async (t) => {
   const { db, store, trigger, send, claim, finish, keys, status, control } = inbox(t);
-  trigger('routine_a');
-  trigger('routine_b');
+  trigger('trigger_a');
+  trigger('trigger_b');
   const limit = ROUTINE_LIMITS.eventStartsPerTriggerPerDay;
   let last: RoutineRun | undefined;
   for (let n = 0; n < limit; n += 1) {
-    send('routine_a', `n${n}`, { at: NOW + n * 5 * MINUTE });
+    send('trigger_a', `n${n}`, { at: NOW + n * 5 * MINUTE });
     [last] = claim(NOW + n * 5 * MINUTE);
     finish(last!, NOW + n * 5 * MINUTE);
   }
   const at = NOW + limit * 5 * MINUTE;
-  send('routine_a', 'over', { at });
-  send('routine_b', 'other', { at });
-  assert.deepEqual(claim(at).map((run) => run.routineId), ['routine_b']);
-  assert.deepEqual([store.getRoutineOrTrigger('routine_a')?.state, status('over')], ['active', 'pending']);
+  send('trigger_a', 'over', { at });
+  send('trigger_b', 'other', { at });
+  assert.deepEqual(claim(at).map((run) => run.routineId), ['trigger_b']);
+  assert.deepEqual([store.getRoutineOrTrigger('trigger_a')?.state, status('over')], ['active', 'pending']);
   // Pausing and resuming it, which once broke every trigger's claim, changes no other trigger and no limit.
-  control('routine_a', 'pause');
-  control('routine_a', 'resume');
-  send('routine_a', 'after', { at });
+  control('trigger_a', 'pause');
+  control('trigger_a', 'resume');
+  send('trigger_a', 'after', { at });
   assert.deepEqual(claim(at + MINUTE), []);
   const [next] = claim(NOW + DAY);
   assert.deepEqual(keys(next!), ['after'], 'it starts once the first run is a day old');
@@ -187,17 +187,17 @@ test('at its day\'s limit a trigger\'s events wait, no other trigger\'s do, and 
 
 test('the run that reaches the day\'s limit can still pause its trigger, and both notices wait', (t) => {
   const { db, store, trigger, send, claim, finish } = inbox(t);
-  trigger('routine_a');
+  trigger('trigger_a');
   let run: RoutineRun | undefined;
   for (let n = 0; n < ROUTINE_LIMITS.eventStartsPerTriggerPerDay; n += 1) {
     if (run) finish(run, NOW);
-    send('routine_a', `n${n}`, { at: NOW + n * 5 * MINUTE });
+    send('trigger_a', `n${n}`, { at: NOW + n * 5 * MINUTE });
     [run] = claim(NOW + n * 5 * MINUTE);
   }
   db.run('UPDATE routines SET consecutive_failures = 2');
   db.run("UPDATE routine_runs SET status = 'admitting' WHERE id = ?", run!.id);
   store.transitionRun({ occurrenceId: run!.id, from: ['admitting'], to: 'failed', at: NOW + DAY, failureClass: 'tool_failed', publicError: 'It failed.' });
-  assert.equal(store.getRoutineOrTrigger('routine_a')?.state, 'paused');
+  assert.equal(store.getRoutineOrTrigger('trigger_a')?.state, 'paused');
   assert.deepEqual(store.listPendingRecoveryDeliveries().map(({ failureClass }) => failureClass).sort(), ['consecutive_failures', 'event_daily_limit']);
   // A caller that cannot run engines may not touch either notice of a run on one.
   db.run("UPDATE routine_runs SET engine_run_json = '{}' WHERE id = ?", run!.id);
@@ -216,8 +216,8 @@ test('the run that reaches the day\'s limit can still pause its trigger, and bot
 
 test('part of a batch is not read as all of it', (t) => {
   const { db, store, trigger, send, claim } = inbox(t);
-  trigger('routine_a');
-  for (const key of ['one', 'two']) send('routine_a', key, { correlation: hash('a') });
+  trigger('trigger_a');
+  for (const key of ['one', 'two']) send('trigger_a', key, { correlation: hash('a') });
   const [run] = claim();
   assert.equal(occurrenceEvents(store, run!.id).length, 2);
   db.run('UPDATE routine_events SET body = NULL WHERE id = (SELECT MIN(id) FROM routine_events)');
@@ -226,14 +226,14 @@ test('part of a batch is not read as all of it', (t) => {
 
 test('an out-of-usage notice promises a trigger no schedule', async (t) => {
   const { store, trigger, send, claim } = inbox(t);
-  trigger('routine_a');
-  send('routine_a', 'one');
+  trigger('trigger_a');
+  send('trigger_a', 'one');
   const [run] = claim();
   const { client, posts } = slack();
   for (const triggerSource of ['event', 'schedule'] as const) {
     const store_ = { listRuns: async () => [], claimDelivery: async () => 'claimed', claimNoticeDelivery: async () => 'claimed', recordNoticeDelivery: async () => run };
     await deliverRoutinePauseNotice({ store: store_ as unknown as RoutineStore, run: { ...run!, triggerSource, publicError: 'Out of usage.' },
-      routine: store.getRoutineOrTrigger('routine_a')!, access: access(client) as never });
+      routine: store.getRoutineOrTrigger('trigger_a')!, access: access(client) as never });
   }
   assert.match(posts[0]!, /It takes new events again once usage is added\./);
   assert.match(posts[1]!, /It runs again on schedule once usage is added\./);
@@ -241,22 +241,22 @@ test('an out-of-usage notice promises a trigger no schedule', async (t) => {
 
 test('what arrived before a pause is not run after it, whatever paused the trigger', (t) => {
   const { db, trigger, send, claim, control, keys } = inbox(t);
-  trigger('routine_a');
-  send('routine_a', 'before');
-  control('routine_a', 'pause');
-  control('routine_a', 'resume');
+  trigger('trigger_a');
+  send('trigger_a', 'before');
+  control('trigger_a', 'pause');
+  control('trigger_a', 'resume');
   assert.deepEqual(claim(), []);
-  send('routine_a', 'missed', { at: NOW + 1 });
+  send('trigger_a', 'missed', { at: NOW + 1 });
   db.run("UPDATE routines SET state = 'paused', paused_reason = 'consecutive_failures'");
-  control('routine_a', 'resume');
-  send('routine_a', 'after', { at: NOW + 2 });
+  control('trigger_a', 'resume');
+  send('trigger_a', 'after', { at: NOW + 2 });
   assert.deepEqual(claim().map(keys), [['after']]);
 });
 
 test('an event\'s text goes a day after its run ends, and its key goes after a week', (t) => {
   const { db, store, trigger, send, claim, finish } = inbox(t);
-  trigger('routine_a');
-  send('routine_a', 'one', { body: '{"n":"STRANGER TEXT"}' });
+  trigger('trigger_a');
+  send('trigger_a', 'one', { body: '{"n":"STRANGER TEXT"}' });
   const [run] = claim();
   db.run('UPDATE routine_runs SET flue_agent_envelope_json = ? WHERE id = ?', JSON.stringify({ schemaVersion: 2, message: { body: 'STRANGER TEXT' } }), run!.id);
   const kept = () => JSON.stringify([db.all('SELECT body FROM routine_events'), db.all('SELECT flue_agent_envelope_json AS e FROM routine_runs')]).includes('STRANGER');
@@ -268,9 +268,9 @@ test('an event\'s text goes a day after its run ends, and its key goes after a w
   claim(NOW + 3 * DAY);
   assert.ok(!kept(), 'in neither place');
   assert.equal(store.getRun(run!.id)?.status, 'succeeded', 'and the run still reads back');
-  assert.equal(send('routine_a', 'one'), 'duplicate');
+  assert.equal(send('trigger_a', 'one'), 'duplicate');
   claim(NOW + 8 * DAY);
-  assert.equal(send('routine_a', 'one', { at: NOW + 8 * DAY }), 'queued');
+  assert.equal(send('trigger_a', 'one', { at: NOW + 8 * DAY }), 'queued');
   const [again] = claim(NOW + 8 * DAY);
   assert.notEqual(again!.id, run!.id, 'and then it has a run of its own');
   assert.equal(again!.status, 'queued');
@@ -304,8 +304,8 @@ test('an event\'s type is a label, or it is not kept', (t) => {
     assert.equal(eventTypeLabel(type), 'other', String(type));
   }
   const { store, trigger } = inbox(t);
-  trigger('routine_a');
-  assert.throws(() => enqueueEvent(store, { routineId: 'routine_a', dedupeKey: 'k', eventType: 'a stranger\'s words', receivedAt: NOW, body: '{}' }));
+  trigger('trigger_a');
+  assert.throws(() => enqueueEvent(store, { routineId: 'trigger_a', dedupeKey: 'k', eventType: 'a stranger\'s words', receivedAt: NOW, body: '{}' }));
 });
 
 test('a run reads the event as data, and its saved task is still the one request', async () => {

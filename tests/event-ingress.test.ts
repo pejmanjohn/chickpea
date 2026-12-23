@@ -21,7 +21,7 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import { TEST_CONNECTION_KEYRING } from './helpers/connection-secrets.ts';
 
 const NOW = Date.UTC(2026, 10, 30, 8, 0);
-const TRIGGER = 'routine_triage';
+const TRIGGER = 'trigger_triage';
 const SECRET = 'whsec_a-very-secret-signing-key';
 const OPENED = JSON.stringify({ action: 'opened', issue: { number: 7, title: 'It broke', body: 'details' } });
 const signed = (body: string, secret = SECRET, event = 'issues') => ({
@@ -34,17 +34,19 @@ async function address(t: TestContext, source: Partial<RoutineEventSource> = {})
   const logic = new RoutineStoreLogic(db, () => NOW);
   logic.config.createAgent({ id: 'agent_triage', name: 'Triage', instructions: 'Triage.', enabled: true, lifecycle: 'active',
     model: 'local-stub/triage', skills: [], mcpServers: [], apiConnections: [], repositories: [] } as never);
-  logic.save({ actorId: 'user_owner', actorClass: 'member', workspaceId: 'T_TEST', channelId: 'C_TEST', idempotencyKey: 'save',
+  const save = (overrides: Partial<RoutineEventSource> = {}) => logic.saveEventTrigger({
+    actorId: 'user_owner', actorClass: 'member', workspaceId: 'T_TEST', channelId: 'C_TEST', idempotencyKey: 'save',
     draft: { action: 'create', routineId: TRIGGER, nextRunAt: null, projectedDailyStarts: 0, reservations: [], definition: {
       name: 'Triage', description: '', taskText: 'Say what it is about.', triggerKind: 'event', ...EVENT_TRIGGER_SCHEDULE,
-      timezone: 'UTC', outputPolicy: 'post', authorityMode: 'live_channel_v1' } } });
+      timezone: 'UTC', outputPolicy: 'post', authorityMode: 'live_channel_v1' } },
+  }, { scheme: 'github', filter: { types: [], conditions: [] }, ...overrides });
+  await save(source);
   logic.config.putAgentScheduleReference({ scheduleId: TRIGGER, agentId: 'agent_triage', workspaceId: 'T_TEST', channelId: 'C_TEST',
     createdByMembershipId: 'membership_owner', runsAsMembershipId: 'membership_owner', authorityReceiptId: 'receipt',
     requiredConnectionAccountIds: [], state: 'active', boundRoutineVersion: 1 }, 0);
   const store = promisify(logic, { close() {} }) as unknown as RoutineStore;
   const settings = withConnectionSecretCustody(promisify(new SettingsStoreLogic(db), { close() {} }) as unknown as CustodySettingsStore,
     connectionSecretCustody(undefined, TEST_CONNECTION_KEYRING)) as SettingsStore;
-  await store.putEventSource({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] }, ...source });
   await settings.setSetting(eventSourceSecretKey(TRIGGER), SECRET);
   const app = createEventIngressRoutes({ routines: () => store, settings: () => settings, now: () => NOW });
   const post = async (body: string, headers: Record<string, string> = signed(body), path = `/webhooks/${TRIGGER}`, env?: object) => {
@@ -54,7 +56,7 @@ async function address(t: TestContext, source: Partial<RoutineEventSource> = {})
   const kept = () => db.all('SELECT * FROM routine_events');
   /** Every value in every table, as someone reading the disk would find it. */
   const disk = () => JSON.stringify(db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map(({ name }) => db.all(`SELECT * FROM "${String(name)}"`)));
-  return { db, logic, store, settings, app, post, kept, disk };
+  return { db, logic, store, settings, app, post, kept, disk, save };
 }
 
 test('a signed event is answered 200 and starts a run that reads it', async (t) => {
@@ -73,7 +75,7 @@ test('an address that does not exist, a wrong signature and a missing secret get
   const errors = t.mock.method(console, 'error', () => {});
   const answers = [
     await post(OPENED, signed(OPENED, 'another')), await post(OPENED, {}), await post(`${OPENED} `, signed(OPENED)),
-    await post(OPENED, signed(OPENED), '/webhooks/routine_unknown'), await post(OPENED, signed(OPENED), '/webhooks/not%20an%20id'),
+    await post(OPENED, signed(OPENED), '/webhooks/trigger_unknown'), await post(OPENED, signed(OPENED), '/webhooks/not%20an%20id'),
   ];
   await settings.deleteSetting(eventSourceSecretKey(TRIGGER));
   answers.push(await post(OPENED), await post(OPENED, signed(OPENED, '')));
@@ -93,7 +95,7 @@ test('a request with no signature at all costs the store nothing', async () => {
 });
 
 test('a signed event the trigger does not want is answered 200 and not kept', async (t) => {
-  const { store, logic, post, kept } = await address(t, { filter: { types: ['issues.opened'], conditions: [{ path: 'issue.number', op: 'is', value: 7 }] } });
+  const { store, logic, post, kept } = await address(t, { filter: { types: ['issues.opened'], conditions: [{ path: 'issue.number', op: 'is', value: '7' }] } });
   const closed = OPENED.replace('opened', 'closed');
   assert.deepEqual(await post(closed), [200, { status: 'filtered' }]);
   const other = OPENED.replace('7', '8');
@@ -143,7 +145,7 @@ test('when the store does not answer, the sender may try again and nothing of th
   const logged: unknown[] = [];
   t.mock.method(console, 'error', (...line: unknown[]) => { logged.push(line); });
   const app = createEventIngressRoutes({ now: () => NOW, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
-    getEventSource: async () => ({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] } }),
+    getEventSource: async () => ({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] }, secretRevision: 'cs_1' }),
     enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
   }) });
   const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });
@@ -172,6 +174,7 @@ test('a signing secret is never on disk as itself, and goes with its trigger how
     assert.deepEqual([sealed(), await kit.store.getEventSource(TRIGGER)], [0, undefined], how);
     assert.ok(!kit.disk().includes('It broke'), `${how}: with what was waiting`);
     assert.equal((await kit.post(OPENED))[0], 401, how);
-    await assert.rejects(kit.store.putEventSource({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] } }), how);
+    await kit.save();
+    assert.equal(await kit.store.getEventSource(TRIGGER), undefined, `${how}: and a repeat of its save brings nothing back`);
   }
 });

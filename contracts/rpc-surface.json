@@ -12215,6 +12215,60 @@
         "updatedAt": "number"
       }
     },
+    "KeptEventSource": {
+      "object": {
+        "correlationPath?": "string",
+        "filter": {
+          "object": {
+            "conditions": {
+              "array": {
+                "union": [
+                  {
+                    "object": {
+                      "op": "\"exists\"",
+                      "path": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": {
+                        "union": [
+                          "\"contains\"",
+                          "\"is\"",
+                          "\"is_not\""
+                        ]
+                      },
+                      "path": "string",
+                      "value": "string"
+                    }
+                  }
+                ]
+              }
+            },
+            "types": {
+              "array": "string"
+            }
+          }
+        },
+        "routineId": "string",
+        "scheme": {
+          "union": [
+            "\"github\"",
+            "\"linear\"",
+            "\"sentry\"",
+            "\"standard_webhooks\"",
+            "\"stripe\"",
+            "\"zendesk\""
+          ]
+        },
+        "secretRevision": {
+          "union": [
+            "null",
+            "string"
+          ]
+        }
+      }
+    },
     "KeyCardSpec": {
       "object": {
         "agentName": "string",
@@ -18899,6 +18953,19 @@
       "union": [
         {
           "object": {
+            "input": "#SaveRoutineInput",
+            "kind": "\"save_event_trigger\"",
+            "source": "#RoutineEventSourceInput"
+          }
+        },
+        {
+          "object": {
+            "input": "#SaveEventSecretInput",
+            "kind": "\"save_event_secret\""
+          }
+        },
+        {
+          "object": {
             "input": "#EnqueueRoutineEventInput",
             "kind": "\"enqueue_event\""
           }
@@ -18919,12 +18986,6 @@
           "object": {
             "kind": "\"get_occurrence_events\"",
             "occurrenceId": "string"
-          }
-        },
-        {
-          "object": {
-            "kind": "\"put_event_source\"",
-            "source": "#RoutineEventSource"
           }
         }
       ]
@@ -18956,15 +19017,27 @@
             "kind": "\"event_source\"",
             "source": {
               "union": [
-                "#RoutineEventSource",
+                "#KeptEventSource",
                 "null"
               ]
             }
           }
+        },
+        {
+          "object": {
+            "kind": "\"saved_event_secret\"",
+            "saved": "boolean"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"saved_event_trigger\"",
+            "routine": "#RoutineDefinition"
+          }
         }
       ]
     },
-    "RoutineEventSource": {
+    "RoutineEventSourceInput": {
       "object": {
         "correlationPath?": "string",
         "filter": {
@@ -18972,13 +19045,6 @@
             "conditions": {
               "array": {
                 "union": [
-                  {
-                    "object": {
-                      "op": "\"contains\"",
-                      "path": "string",
-                      "value": "string"
-                    }
-                  },
                   {
                     "object": {
                       "op": "\"exists\"",
@@ -18989,18 +19055,13 @@
                     "object": {
                       "op": {
                         "union": [
+                          "\"contains\"",
                           "\"is\"",
                           "\"is_not\""
                         ]
                       },
                       "path": "string",
-                      "value": {
-                        "union": [
-                          "boolean",
-                          "number",
-                          "string"
-                        ]
-                      }
+                      "value": "string"
                     }
                   }
                 ]
@@ -19011,7 +19072,6 @@
             }
           }
         },
-        "routineId": "string",
         "scheme": {
           "union": [
             "\"github\"",
@@ -21882,6 +21942,18 @@
       "object": {
         "alarmCleared": "false",
         "containerStopped": "boolean"
+      }
+    },
+    "SaveEventSecretInput": {
+      "object": {
+        "replaces": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "routineId": "string",
+        "secret": "#EncryptedCredentialWrite"
       }
     },
     "SaveRecipeRoutineInactiveInput": {

@@ -12,11 +12,11 @@ import { isRecord } from '../security/content-validation.ts';
 const segment = '[A-Za-z0-9_$-]{1,64}';
 /** `pull_request.head.ref`. A list on the way is read through, so `labels.name` is every label's name. */
 const path = v.pipe(v.string(), v.regex(new RegExp(`^${segment}(?:\\.${segment}){0,7}$`)));
-const scalar = v.union([v.pipe(v.string(), v.maxLength(200)), v.number(), v.boolean()]);
+const text = v.pipe(v.string(), v.minLength(1), v.maxLength(200));
 
 const condition = v.variant('op', [
-  v.strictObject({ path, op: v.picklist(['is', 'is_not']), value: scalar }),
-  v.strictObject({ path, op: v.literal('contains'), value: v.pipe(v.string(), v.minLength(1), v.maxLength(200)) }),
+  /** Compared as text, because whoever writes it cannot see if the sender's `7` is a number. */
+  v.strictObject({ path, op: v.picklist(['is', 'is_not', 'contains']), value: text }),
   v.strictObject({ path, op: v.literal('exists') }),
 ]);
 
@@ -35,9 +35,9 @@ export function matchesEventFilter(filter: EventFilter, type: string, payload: u
   return typed && filter.conditions.every((rule) => {
     const values = valuesAt(payload, rule.path);
     switch (rule.op) {
-      case 'is': return some(values, (value) => value === rule.value);
-      case 'is_not': return !some(values, (value) => value === rule.value);
-      case 'contains': return some(values, (value) => typeof value === 'string' && value.includes(rule.value));
+      case 'is': return some(values, (value) => textOf(value) === rule.value);
+      case 'is_not': return !some(values, (value) => textOf(value) === rule.value);
+      case 'contains': return some(values, (value) => textOf(value)?.includes(rule.value) === true);
       case 'exists': return some(values, (value) => value !== null);
     }
   });
@@ -77,6 +77,8 @@ function* items(value: unknown): Iterable<unknown> {
     else for (let index = next.length - 1; index >= 0; index -= 1) stack.push(next[index]);
   }
 }
+
+const textOf = (value: unknown) => ['string', 'number', 'boolean'].includes(typeof value) ? String(value) : undefined;
 
 function some(values: Iterable<unknown>, matches: (value: unknown) => boolean): boolean {
   for (const value of values) if (matches(value)) return true;

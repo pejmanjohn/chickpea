@@ -420,7 +420,7 @@ test('no schedule route reads, controls or hands over an event trigger by its ID
     })) {
       const routine = await routines.save({
         actorId: 'U_OWNER', actorClass: 'member', workspaceId: 'T_TEST', channelId: 'C_TRIAGE', sourceVisibility: 'public',
-        draft: { action: 'create', routineId: `routine_${kind}`, ...timing }, idempotencyKey: `seed:${kind}`,
+        draft: { action: 'create', routineId: kind === 'event' ? 'trigger_event' : 'routine_schedule', ...timing }, idempotencyKey: `seed:${kind}`,
       });
       const reference = await config.putAgentScheduleReference({
         boundRoutineVersion: 1, scheduleId: routine.id, agentId: agent.id, workspaceId: 'T_TEST', channelId: 'C_TRIAGE',
