@@ -2,6 +2,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 
 import { ENVIRONMENT_AUTHORITY_PATH } from '../admin/environment-authority.ts';
 import { isPublicAssetPath } from '../assets/public-assets.ts';
+import { isTriggerAddress } from '../events/route-paths.ts';
 import { SLACK_RECOVERY_CALLBACK_PATH } from '../slack/app-manifest.ts';
 import { runWithRequestTiming, timed } from '../http/request-timing.ts';
 import type { AuthControl, IdentityStore } from '../identity/types.ts';
@@ -69,7 +70,9 @@ type RecoveryResponder = (c: Context) => Promise<Response | undefined>;
  * for every request but Slack credential recovery, the capability paths and
  * public assets (which a Worker serves before it runs). A path in
  * `responders` that recovery needs Slack to reach, such as the Events URL,
- * serves only what its responder answers. The application and Admin both
+ * serves only what its responder answers. An event trigger's address checks
+ * for itself (events/ingress-routes.ts), so that an unsigned request reads
+ * nothing and a closed installation answers as an unknown address does. The application and Admin both
  * mount this gate, so they keep one list of exceptions. It opens the
  * request's timing window, so Admin's Server-Timing covers this read too.
  */
@@ -79,7 +82,7 @@ export function recoveryOnlyGate(
 ): MiddlewareHandler {
   return (c, next) => runWithRequestTiming(async () => {
     const path = c.req.path;
-    if (CAPABILITY_PATHS.has(path) || isPublicAssetPath(path.slice(1))) return next();
+    if (CAPABILITY_PATHS.has(path) || isPublicAssetPath(path.slice(1)) || isTriggerAddress(path)) return next();
     const control = await requestAuthControl(c, () => timed('authctl', () => identity(c).getAuthControl()));
     if (control?.healthGate !== 'recovery_only' || RECOVERY_PATHS.has(path)) return next();
     return await responders.get(path)?.(c) ?? c.notFound();

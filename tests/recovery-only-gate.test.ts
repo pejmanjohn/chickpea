@@ -303,6 +303,37 @@ test('the recovery gate passes recovery-only exceptions and closes everything el
   assert.equal(reads, 4 + CLOSED.length);
 });
 
+test('an event trigger\'s address passes the gate unread and answers for itself; no other webhook path does', async () => {
+  const env = {} as PlatformEnv;
+  const identity = getIdentityStore(env);
+  const refused = async (path: string) => {
+    const response = await send(env, 'POST', path, { body: '{}' });
+    return [response.status, await response.text()];
+  };
+  const unsigned = [401, '{"error":"signature_refused"}'];
+  assert.deepEqual(await refused('/webhooks/trigger_unknown'), unsigned);
+  const composio = await refused('/webhooks/composio');
+  assert.notDeepEqual(composio, unsigned, 'Composio\'s webhooks have their own handler');
+  await recoveryOnly(identity);
+  try {
+    assert.deepEqual(await refused('/webhooks/trigger_unknown'), unsigned);
+    for (const path of ['/webhooks/composio', '/webhooks/other', '/webhooks/trigger_unknown/more', '/webhooks/i/inst/other', '/x/webhooks/trigger_unknown',
+      '/webhooks/trigger_', '/webhooks/trigger_a%0A', '/webhooks/trigger_a%2Fb', '/webhooks/trigger_a%20', '/webhooks/trigger_a/', '/webhooks//trigger_a', '/webhooks/TRIGGER_a',
+      '/webhooks/i/in%20st/trigger_a', '/webhooks/i/inst%2Fb/trigger_a', `/webhooks/trigger_${'a'.repeat(193)}`]) {
+      assert.equal((await refused(path))[0], 404, path);
+    }
+    let reads = 0;
+    const probe = new Hono();
+    probe.use('*', recoveryOnlyGate(() => ({ getAuthControl: async () => { reads += 1; return undefined; } }) as unknown as IdentityStore));
+    probe.all('*', (c) => c.text('reached'));
+    for (const path of ['/webhooks/trigger_a', '/webhooks/i/inst_a/trigger_a']) assert.equal(await (await probe.request(path, { method: 'POST' })).text(), 'reached');
+    assert.equal(reads, 0);
+  } finally {
+    const control = await identity.getAuthControl();
+    await identity.updateAuthControl({ expectedRevision: control!.revision, healthGate: 'normal' });
+  }
+});
+
 test('the application and Admin mount the one recovery gate, so their exceptions cannot drift', () => {
   for (const file of ['../src/app.ts', '../src/admin/routes.ts']) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8');

@@ -35,6 +35,7 @@ async function tab(triggers: object[] = [TRIGGER], listed: object = {}) {
   /** What the server lists now, and what holds the next list back. */
   const server: { triggers: object[]; hold?: Promise<void> | undefined } = { triggers };
   const focused: string[] = [];
+  const drawn = { times: 0 };
   const window: Answer = {};
   runInNewContext(readFileSync('assets/admin-ui/triggers.js', 'utf8'), { window, setTimeout });
   const host = {
@@ -49,7 +50,7 @@ async function tab(triggers: object[] = [TRIGGER], listed: object = {}) {
       if (answer instanceof Error) throw answer;
       return answer;
     },
-    render: () => {}, esc: (value: unknown) => String(value ?? '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`), icon: () => '', date: () => 'Dec 1',
+    render: () => { drawn.times += 1; }, esc: (value: unknown) => String(value ?? '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`), icon: () => '', date: () => 'Dec 1',
     timezone: () => 'Europe/Paris', focus: (id: string) => focused.push(id), channels: () => [{ id: 'C_OPEN', name: 'triage' }, { id: 'C_TWO', name: 'two' }],
   };
   const it = window.ChickpeaTriggers.attach(host) as Tab;
@@ -61,7 +62,7 @@ async function tab(triggers: object[] = [TRIGGER], listed: object = {}) {
   const type = (action: string, value: string, more: object = {}, attributes: Record<string, string> = {}) =>
     it.input(action, { value, ...more, ...at(attributes) });
   const refuse = (message?: string, code = 'refused') => answers.push(Object.assign(new Error(code), message ? { serverMessage: message } : {}));
-  return { it, server, settle, calls, answers, focused, click, type, refuse, html: () => it.html('agent_a') };
+  return { it, server, settle, calls, answers, focused, drawn, click, type, refuse, html: () => it.html('agent_a') };
 }
 
 test('a trigger is made from what was typed, and its secret is shown until the person is done', async () => {
@@ -277,7 +278,7 @@ test('an edit survives a pause made elsewhere, and does not silently overwrite s
 });
 
 test('an event is checked against the form as it stands, before anything is saved', async () => {
-  const { click, type, calls, answers, html, focused, it, refuse } = await tab([]);
+  const { click, type, calls, answers, html, focused, drawn, it, refuse } = await tab([]);
   await click('trigger-new');
   await click('trigger-sample-open');
   assert.equal(it.dirty('agent_a'), false, 'a look at a sample is nothing to save');
@@ -298,8 +299,12 @@ test('an event is checked against the form as it stands, before anything is save
   assert.equal(focused.at(-1), 'trigger-sample-check');
   type('trigger-name', 'Triage');
   assert.match(html(), refusal, 'its name decides nothing');
+  const before = drawn.times;
   type('trigger-types', 'issues.opened');
+  assert.equal(drawn.times, before + 1, 'the page is drawn again, or the old answer would stay on it');
   assert.doesNotMatch(html(), /would be ignored/, 'an answer about another filter is not shown');
+  type('trigger-types', 'issues.opened ');
+  assert.equal(drawn.times, before + 1, 'and only once, not at every key');
 
   answers.push({ starts: false, type: { name: 'issues.opened', wanted: true }, conditions: [{ holds: false, missing: true }], grouped: true });
   await click('trigger-sample-check');

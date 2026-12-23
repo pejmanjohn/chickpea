@@ -17,14 +17,15 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
 import { ConnectionSecretSettingsStore } from '../config/connection-secret-store.ts';
 import { UnknownAgentError } from '../config/errors.ts';
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { hostedEventIngressConfigured } from '../config/hosted-event-ingress.ts';
+import { deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { AgentScheduleReference, CustomAgentConfig } from '../config/types.ts';
 import { resolveEffectiveConnectionAccounts } from '../connections/runtime.ts';
+import { MAX_EVENT_REQUEST_BYTES } from '../events/answers.ts';
 import { correlationHash, eventFilterSchema, eventPathSchema, explainEventFilter } from '../events/filter.ts';
-import { MAX_EVENT_REQUEST_BYTES } from '../events/ingress-routes.ts';
 import { EVENT_SCHEMES, type EventScheme, namesEventsInHeader, readSampleEvent, usableSecret } from '../events/schemes.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import {
@@ -62,6 +63,8 @@ export interface EventTriggerRouteHost {
 
 /** Everything a request is decided by. */
 interface Request extends EventTriggerRouteHost {
+  /** Whether a sender can reach a trigger here now. */
+  available: boolean;
   principal: AuthPrincipal;
   agent: CustomAgentConfig;
   who: { slackTeamId: string; slackUserId: string };
@@ -145,10 +148,10 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
     if (!principal) throw new AuthorizationError('principal_required');
     const agent = await host.config.getAgent(c.req.param('id')!);
     requireAgentEdit(principal, agent);
-    // On a host that serves many installations, no address reaches one of them yet.
-    const available = !deploymentServesManyInstallations(host.env) && host.capability.available;
-    if (route === 'create' && !available) throw new Refusal(409, 'triggers_unavailable');
-    const request: Request = { ...host, principal, agent, who: await host.person() };
+    // Where many installations are served, an address reaches one of them only through the host.
+    const available = host.capability.available && (!deploymentServesManyInstallations(host.env) || hostedEventIngressConfigured());
+    if ((route === 'create' || route === 'secret') && !available) throw new Refusal(409, 'triggers_unavailable');
+    const request: Request = { ...host, available, principal, agent, who: await host.person() };
     switch (route) {
       case 'list': return c.json({ available, triggers: await list(request), connections: await usableConnections(request) });
       case 'create': return await create(c, request);
@@ -424,13 +427,19 @@ async function view(request: Request, { routine, reference }: Trigger, channel: 
     ...(channel && source ? await contents(request, routine, reference, source) : { name: null }),
     actions: {
       edit: Boolean(owner && channel),
-      replaceSecret: Boolean(owner && channel),
+      replaceSecret: Boolean(owner && channel) && request.available,
       pause: routine.state === 'active',
       // A run that was refused leaves it turned off, not paused.
       resume: Boolean(channel) && routine.state !== 'active' && reference.state === 'active' && boundAsSaved(routine, reference),
       delete: true,
     },
   };
+}
+
+/** What names the installation in an address, where one host serves many. */
+function addressScope(env: PlatformEnv | undefined): string {
+  const scope = requireInstallationScope(env);
+  return scope ? `i/${encodeURIComponent(scope.installationId)}/` : '';
 }
 
 async function contents(request: Request, routine: RoutineDefinition, reference: AgentScheduleReference, source: KeptEventSource): Promise<object> {
@@ -442,6 +451,7 @@ async function contents(request: Request, routine: RoutineDefinition, reference:
     groupBy: source.correlationPath ?? null,
     connectionAccountIds: reference.requiredConnectionAccountIds,
     secretVersion: source.secretRevision,
-    address: `${await request.origin()}/webhooks/${routine.id}`,
+    // One that nothing serves is not given out, even for a trigger made while a host served it.
+    address: request.available ? `${await request.origin()}/webhooks/${addressScope(request.env)}${routine.id}` : null,
   };
 }

@@ -15,6 +15,7 @@ import { handleEventTriggerRoute } from '../src/admin/event-triggers-api.ts';
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { eventSourceSecretKey } from '../src/config/connection-secret-keys.ts';
+import { configureHostedEventIngress } from '../src/config/hosted-event-ingress.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
@@ -109,7 +110,7 @@ async function admin(t: TestContext) {
     return { id: body.trigger.id as string, trigger: body.trigger as Answer, secret: body.secret as string };
   };
   const shown = async (who: Person) => (await ask(who, 'GET'))[1].triggers as Answer[];
-  const endpoint = createEventIngressRoutes({ routines: () => routines, settings: () => settings });
+  const endpoint = createEventIngressRoutes({ routines: () => routines, settings: () => settings, identity: () => ({ getAuthControl: async () => undefined }) });
   /** What a sender that signs with `secret` is answered at `address`. */
   const deliver = async (address: string, secret: string, action = 'opened', number = 7) => {
     const body = JSON.stringify({ action, issue: { number, title: 'It broke' } });
@@ -118,7 +119,7 @@ async function admin(t: TestContext) {
     return [response.status, await response.json() as unknown];
   };
   const disk = () => ['', '-wal'].map((suffix) => { try { return readFileSync(path + suffix).toString('latin1'); } catch { return ''; } }).join('');
-  return { config, identity, routines, settings, slack, ask, made, shown, deliver, disk };
+  return { config, identity, routines, settings, slack, transport, endpoint, ask, made, shown, deliver, disk };
 }
 
 test('a trigger made in Admin takes its sender\'s events at the address it was given, and starts a run', async (t) => {
@@ -501,13 +502,15 @@ test('a trigger that waits for a connection is not resumed, and an edit without 
   assert.deepEqual([trigger.status, trigger.needs, trigger.actions.resume], ['paused', null, true]);
 });
 
-test('a host that serves many installations makes no trigger until it routes their addresses', async (t) => {
-  const { config, routines, settings } = await admin(t);
+test('a host that serves many installations makes no trigger until it serves their addresses, and then gives out one that works', async (t) => {
+  const { config, routines, settings, identity, transport, endpoint } = await admin(t);
+  t.after(() => configureHostedEventIngress(false));
   const app = new Hono();
   app.all('/:id', (c) => handleEventTriggerRoute(c, {
     principal: { membershipId: 'membership_maker', role: 'member' } as AuthPrincipal, env: c.env as never, config, routines, settings,
-    capability: { target: 'cloudflare', available: true, enabled: true, reason: 'enabled' }, identity: {} as IdentityStore,
-    person: async () => ({ slackTeamId: 'T_TEST', slackUserId: 'U_MAKER' }), transport: async () => { throw new Error('not asked'); }, origin: async () => 'http://localhost',
+    capability: { target: 'cloudflare', available: true, enabled: true, reason: 'enabled' },
+    identity: { ...identity, getOrganization: async () => ({ id: 'org_oss', slackTeamId: 'T_TEST' }) } as unknown as IdentityStore,
+    person: async () => ({ slackTeamId: 'T_TEST', slackUserId: 'U_MAKER' }), transport: async () => transport, origin: async () => 'http://localhost',
   }, c.req.method === 'GET' ? 'list' : 'create'));
   const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_mine' });
   const headers = { origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'one' };
@@ -516,6 +519,23 @@ test('a host that serves many installations makes no trigger until it routes the
   assert.deepEqual([refused.status, (await refused.json() as Answer).error], [409, 'triggers_unavailable']);
   const unproven = await app.request(`http://localhost/${AGENT}`, { method: 'POST', headers: { ...headers, origin: 'https://evil.test' }, body: JSON.stringify(FORM) }, env);
   assert.deepEqual([unproven.status, await unproven.json()], [403, { error: 'cross_origin_denied' }]);
+
+  configureHostedEventIngress(true);
+  assert.equal((await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer).available, true);
+  const made = await app.request(`http://localhost/${AGENT}`, { method: 'POST', headers, body: JSON.stringify(FORM) }, env);
+  const { trigger, secret } = await made.json() as Answer;
+  assert.equal(made.status, 201);
+  assert.equal(trigger.address, `http://localhost/webhooks/i/inst_mine/${trigger.id}`);
+  const body = JSON.stringify({ action: 'opened', issue: { number: 7 } });
+  const sent = { method: 'POST', body, headers: { 'x-github-event': 'issues', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } };
+  const answers = [env, scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_other' })].map(async (scoped) =>
+    (await endpoint.request(new URL(trigger.address).pathname, sent, scoped)).status);
+  assert.deepEqual(await Promise.all(answers), [200, 404]);
+
+  configureHostedEventIngress(false);
+  const left = await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer;
+  assert.deepEqual([left.available, left.triggers[0].address, left.triggers[0].actions],
+    [false, null, { edit: true, replaceSecret: false, pause: true, resume: false, delete: true }], 'an address that nothing serves is not given out');
 });
 
 test('no count of schedules includes a trigger', async (t) => {
