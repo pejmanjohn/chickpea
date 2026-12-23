@@ -52,10 +52,19 @@ const nodeKeepAliveSchedule: { lastStartedAt?: number } = {};
  * event either, and leases keep two loops off one run. A run cut off by a
  * restart is picked up again, as a scheduled one is.
  */
+const nodeEventRuns = new Set<Promise<void>>();
 function startNodeEventRuns(run: () => Promise<void>): void {
-  void run().catch((error: unknown) => {
-    console.warn(`[chickpea] Event runs failed (${error instanceof Error ? error.name : 'Error'}).`);
-  });
+  const loop = run()
+    .catch((error: unknown) => {
+      console.warn(`[chickpea] Event runs failed (${error instanceof Error ? error.name : 'Error'}).`);
+    })
+    .finally(() => { nodeEventRuns.delete(loop); });
+  nodeEventRuns.add(loop);
+}
+
+/** Every event loop still going, for a shutdown that must not hand the database on under one. */
+export async function drainNodeEventRuns(): Promise<void> {
+  await Promise.all(nodeEventRuns);
 }
 
 /** Run every durable duty that Cloudflare's alarms provide for a Node install. */

@@ -37,7 +37,7 @@ export interface RoutineEventStore {
    * turns waiting events into runs, one per trigger, within their own limits.
    */
   claimDueEvents(now: number): Promise<EventClaim>;
-  /** The events a run was started for, oldest first. Empty once their text is deleted. */
+  /** Every event a run was started for, oldest first, or none once any text of theirs is deleted. */
   occurrenceEvents(occurrenceId: string): Promise<RoutineEventContent[]>;
 }
 

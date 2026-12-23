@@ -28,6 +28,12 @@ export function eventTypeLabel(type: unknown): string {
   return typeof type === 'string' && EVENT_TYPE.test(type) && !hasCredentialLikeContent(type) ? type : 'other';
 }
 
+/** The whole value goes, since a secret may be a number or a property's name. A count of tokens, or a yes or no, is none. */
+function namesSecret(key: string, value: unknown): boolean {
+  if (value === null || typeof value === 'boolean' || !SECRET_KEY.test(key)) return false;
+  return !(typeof value === 'number' && /(?:count|total|limit|used)$/i.test(key));
+}
+
 /** JSON with `<`, `>` and `&` escaped, so it holds no tag. JSON itself already escapes every line break. */
 const inert = (value: unknown) =>
   JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
@@ -43,10 +49,8 @@ export function trimEventPayload(value: unknown): string {
   return inert(CUT);
 }
 
-/** `secret`: under a key that names one, where every string goes, however deep. */
-function shorten(value: unknown, cut: Cut, depth: number, secret = false): unknown {
+function shorten(value: unknown, cut: Cut, depth: number): unknown {
   if (typeof value === 'string') {
-    if (secret && value) return CREDENTIAL_REPLACEMENT;
     const text = redactCredentialLikeContent(value);
     const points = [...text];
     return points.length > cut.text ? `${points.slice(0, cut.text).join('')}${CUT}` : text;
@@ -54,13 +58,13 @@ function shorten(value: unknown, cut: Cut, depth: number, secret = false): unkno
   if (value === null || typeof value !== 'object') return value;
   if (depth === 0) return CUT;
   if (Array.isArray(value)) {
-    const kept = value.slice(0, cut.items).map((item) => shorten(item, cut, depth - 1, secret));
+    const kept = value.slice(0, cut.items).map((item) => shorten(item, cut, depth - 1));
     return value.length > cut.items ? [...kept, `${CUT} ${value.length - cut.items} more`] : kept;
   }
   const entries = Object.entries(value);
   const kept = entries.slice(0, cut.items).map(([key, item]) => [
     redactCredentialLikeContent(key).slice(0, MAX_KEY),
-    shorten(item, cut, depth - 1, secret || SECRET_KEY.test(key)),
+    namesSecret(key, item) ? CREDENTIAL_REPLACEMENT : shorten(item, cut, depth - 1),
   ]);
   if (entries.length > cut.items) kept.push([CUT, `${entries.length - cut.items} more`]);
   return Object.fromEntries(kept);

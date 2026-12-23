@@ -2307,7 +2307,7 @@ export class RoutineStoreLogic {
       // A build that does not read events cannot say how many its prompt holds.
       if (run.triggerSource === 'event' && (input.envelope.schemaVersion !== 2 ||
           (input.envelope.initialData as RoutineExecutionInitialData).events !== Number(this.db.get(
-            'SELECT COUNT(*) AS count FROM routine_events WHERE occurrence_id = ? AND body IS NOT NULL', run.id)?.count))) {
+            'SELECT COUNT(*) AS count FROM routine_events WHERE occurrence_id = ?', run.id)?.count))) {
         throw routineError('routine_admission_conflict', 'An event run needs its events in its narrowed envelope.');
       }
       if (input.envelope.schemaVersion === 2 && (!routine ||

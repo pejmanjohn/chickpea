@@ -13,7 +13,7 @@ import type {
   RoutineEventRpcRequest,
   RoutineEventRpcResponse,
 } from './event-types.ts';
-import { hashRoutineValue, isOpaqueRoutineId } from './ids.ts';
+import { dailyLimitNoticeId, hashRoutineValue, isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import { EVENT_TYPE } from './event-payload.ts';
 import { dropWaitingEvents, isOccurrenceCapacityError, type RoutineStoreLogic } from './store.ts';
@@ -145,18 +145,19 @@ function runnable(store: RoutineStoreLogic, routine: RoutineDefinition): boolean
 /** Once a day at most: a steady stream reaches the limit again with every start. */
 function reserveDailyLimitNotice(store: RoutineStoreLogic, run: RoutineRun, now: number): void {
   if (store.db.get(
-    `SELECT 1 FROM routine_recovery_deliveries d JOIN routine_runs r ON r.id = d.occurrence_id
-     WHERE r.routine_id = ? AND d.failure_class = 'event_daily_limit' AND r.queued_at > ?`, run.routineId, now - DAY_MS)) return;
+    `SELECT 1 FROM routine_runs r JOIN routine_recovery_deliveries d ON d.occurrence_id = ? || r.id
+     WHERE r.routine_id = ? AND r.queued_at > ?`, dailyLimitNoticeId(''), run.routineId, now - DAY_MS)) return;
   store.db.run(
     `INSERT INTO routine_recovery_deliveries (occurrence_id, claimed_at, status, message_ts, failure_class, updated_at)
-     VALUES (?, 0, 'pending', NULL, 'event_daily_limit', ?)`, run.id, now);
+     VALUES (?, 0, 'pending', NULL, 'event_daily_limit', ?)`, dailyLimitNoticeId(run.id), now);
 }
 
 export function occurrenceEvents(store: RoutineStoreLogic, occurrenceId: string): RoutineEventContent[] {
-  return store.db.all(
-    `SELECT event_type, received_at, body FROM routine_events
-     WHERE occurrence_id = ? AND body IS NOT NULL ORDER BY received_at, id`, occurrenceId,
-  ).map((row) => ({ eventType: String(row.event_type), receivedAt: Number(row.received_at), body: String(row.body) }));
+  const rows = store.db.all(
+    'SELECT event_type, received_at, body FROM routine_events WHERE occurrence_id = ? ORDER BY received_at, id', occurrenceId);
+  // Some of a batch would read as all of it.
+  if (rows.some(({ body }) => body === null)) return [];
+  return rows.map((row) => ({ eventType: String(row.event_type), receivedAt: Number(row.received_at), body: String(row.body) }));
 }
 
 /** A run's text stays while the run can still reattach, retry its post or be read back. */
@@ -173,6 +174,8 @@ function deleteKeptText({ db }: RoutineStoreLogic, now: number): void {
        WHERE id = ? AND flue_agent_envelope_json IS NOT NULL`, DELETED_PROMPT, String(id));
   }
   db.run("DELETE FROM routine_events WHERE status <> 'pending' AND body IS NULL AND received_at <= ?",
+    now - ROUTINE_LIMITS.eventKeyRetentionMs);
+  db.run("DELETE FROM routine_recovery_deliveries WHERE failure_class = 'event_daily_limit' AND updated_at <= ?",
     now - ROUTINE_LIMITS.eventKeyRetentionMs);
 }
 

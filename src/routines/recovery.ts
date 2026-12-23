@@ -653,7 +653,7 @@ async function deliverFailureNoticeBestEffort(input: NoticeInput, publicError: s
     // If the pause sweep already claimed or posted a recovery notice while this
     // observer was stalled, post nothing so the occurrence never gets two warnings.
     const recovery = await input.store.getRecoveryDelivery(run.id);
-    if (recovery && recovery.failureClass !== 'event_daily_limit' && (recovery.status === 'accepted' || recovery.status === 'unknown' ||
+    if (recovery && (recovery.status === 'accepted' || recovery.status === 'unknown' ||
         (recovery.status === 'pending' && recovery.claimedAt !== null))) return;
     const routine = await input.store.getRoutineOrTrigger(run.routineId);
     if (!routine) return;
