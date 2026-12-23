@@ -826,7 +826,8 @@ export class RoutineStoreLogic {
     });
   }
 
-  private currentEngineBinding(routine: RoutineDefinition) {
+  /** The reference that lets the routine run as it is saved now. */
+  currentEngineBinding(routine: RoutineDefinition) {
     const ref = this.config.getAgentScheduleReference(routine.id);
     if (ref?.state !== 'active') return;
     if (routine.authorityBindingVersion === undefined) {

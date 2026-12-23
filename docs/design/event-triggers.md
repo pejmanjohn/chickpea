@@ -245,7 +245,8 @@ trigger is shown without its contents. Making or editing one needs the member to
 be in the Channel, a public one too, because its runs need that.
 
 A trigger and its source are saved in one transaction, then it is bound to its
-Agent, and its secret is saved last. A trigger that is not bound starts nothing.
+Agent, and its secret is saved last. A trigger that is not bound as it is saved
+starts nothing, and its events wait.
 One without a secret takes nothing, and its tab says that it needs one. That is
 how Stripe, Sentry, Linear and Zendesk triggers begin, because those senders
 show their secret only once they have the address.

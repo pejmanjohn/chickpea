@@ -17,7 +17,7 @@ import {
 } from '../connections/runtime.ts';
 import type { EffectiveConnectionAccount } from '../connections/types.ts';
 import type { IdentityStore, OrganizationRole } from '../identity/types.ts';
-import { routineDestinationBindingDigest } from './ids.ts';
+import { isEventTriggerId, routineDestinationBindingDigest } from './ids.ts';
 import type { RoutineDefinition } from './types.ts';
 
 type RoutineAuthorityFailure =
@@ -135,7 +135,8 @@ export async function bindRoutineAgentAuthority(input: Omit<RoutineAuthorityChec
     state: current?.state === 'archived'
       ? 'archived'
       : connectionPauseAccountIds.length > 0 || current?.connectionPausePreservesState ||
-        (current?.state === 'needs_attention' && !current.connectionPauseAccountIds?.length)
+        // A trigger cannot be handed over, so its owner's edit, checked anew above, is what mends it.
+        (current?.state === 'needs_attention' && !current.connectionPauseAccountIds?.length && !isEventTriggerId(input.routine.id))
         ? 'needs_attention' : 'active',
   }, current?.revision ?? 0);
 }

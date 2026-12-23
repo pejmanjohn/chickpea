@@ -324,15 +324,13 @@ test('a trigger whose secret could not be kept says so, and a new one mends it',
 });
 
 test('a trigger that could not be bound to its Agent starts nothing, and a repeat of the request finishes it', async (t) => {
-  const { ask, config, routines, shown } = await admin(t);
+  const { ask, config, shown } = await admin(t);
   t.mock.method(console, 'error', () => {});
   const unbound = { store: failing(config, 'putAgentScheduleReference', away) };
   assert.equal((await ask('maker', 'POST', '', FORM, { key: 'once', stores: unbound }))[0], 500);
   assert.deepEqual(await shown('maker'), []);
   const [status, { trigger, secret }] = await ask('maker', 'POST', '', FORM, { key: 'once' });
-  assert.deepEqual([status, trigger.status, Boolean(secret)], [201, 'paused', true]);
-  assert.equal((await routines.getRoutineOrTrigger(trigger.id))?.pausedReason, 'schedule_authority_missing');
-  assert.equal((await ask('maker', 'POST', `/${trigger.id}/control`, { action: 'resume', expectedVersion: 2 }))[1].trigger.status, 'active');
+  assert.deepEqual([status, trigger.status, Boolean(secret)], [201, 'active', true]);
 });
 
 test('an edit cut off before its connections were saved runs nothing, and no earlier request gives it back what the edit took away', async (t) => {
@@ -347,12 +345,11 @@ test('an edit cut off before its connections were saved runs nothing, and no ear
   const [, repeated] = await ask('maker', 'POST', '', FORM, { key: 'first' });
   assert.deepEqual([repeated.trigger.needs, repeated.trigger.actions.resume, 'secret' in repeated], ['edit', false, false]);
   assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.boundRoutineVersion, 1, 'the first request binds nothing to the new task');
-  assert.equal((await ask('maker', 'POST', `/${trigger.id}/control`, { action: 'resume', expectedVersion: 3 }))[1].error, 'trigger_needs_attention');
-  await deliver(trigger.address, secret);
+  assert.deepEqual(await deliver(trigger.address, secret), [200, { status: 'queued' }], 'its events wait for the edit to be finished');
   assert.deepEqual((await routines.claimDueEvents(Date.now())).started, []);
 
   // A second edit is cut off too. The first may no longer finish, since the task it was for is gone.
-  const later = { ...change, task: 'Do a third thing.', expectedVersion: 3 };
+  const later = { ...change, task: 'Do a third thing.', expectedVersion: 2 };
   assert.equal((await ask('maker', 'PUT', `/${trigger.id}`, later, { key: 'later', stores: unbound }))[0], 500);
   assert.equal((await ask('maker', 'PUT', `/${trigger.id}`, change, { key: 'edit' }))[1].error, 'routine_version_conflict');
   assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.boundRoutineVersion, 1);
@@ -360,7 +357,39 @@ test('an edit cut off before its connections were saved runs nothing, and no ear
   const [status] = await ask('maker', 'PUT', `/${trigger.id}`, later, { key: 'later' });
   assert.equal(status, 200);
   assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.requiredConnectionAccountIds, [], 'its own repeat finishes the edit');
-  assert.deepEqual([(await shown('maker'))[0]!.status, (await shown('maker'))[0]!.actions.resume], ['paused', true]);
+  assert.equal((await shown('maker'))[0]!.status, 'active');
+  assert.equal((await routines.claimDueEvents(Date.now())).started.length, 1, 'and the event that waited runs');
+});
+
+test('a request that fails after its repeat succeeded leaves the trigger and its events alone', async (t) => {
+  const { ask, config, routines, deliver } = await admin(t);
+  t.mock.method(console, 'error', () => {});
+  let made: Answer = {};
+  const slow = { store: failing(config, 'putAgentScheduleReference', async () => {
+    [, made] = await ask('maker', 'POST', '', FORM, { key: 'both' });
+    assert.deepEqual(await deliver(made.trigger.address, made.secret), [200, { status: 'queued' }]);
+    throw new Error('store is away');
+  }) };
+  const [status, body] = await ask('maker', 'POST', '', FORM, { key: 'both', stores: slow });
+  assert.deepEqual([status, body.trigger.id, body.trigger.status, 'secret' in body], [201, made.trigger.id, 'active', false]);
+  assert.equal((await routines.claimDueEvents(Date.now())).started.length, 1);
+});
+
+test('once the person it runs as has their Channel back, their edit mends a trigger that lost it', async (t) => {
+  const { ask, made, config, shown, slack } = await admin(t);
+  const { id } = await made();
+  // As a run leaves it that found the person gone from the Channel.
+  const reference = (await config.getAgentScheduleReference(id))!;
+  await config.putAgentScheduleReference({ ...reference, state: 'needs_attention' }, reference.revision);
+  await ask('maker', 'POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 });
+  assert.equal((await shown('maker'))[0]!.needs, 'access');
+  slack.left.add('C_OPEN');
+  assert.equal((await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 2 }))[1].error, 'channel_unavailable');
+  assert.equal((await config.getAgentScheduleReference(id))?.state, 'needs_attention');
+  slack.left.clear();
+  const [status, { trigger }] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 2 });
+  assert.deepEqual([status, trigger.needs, trigger.actions.resume], [200, null, true]);
+  assert.equal((await ask('maker', 'POST', `/${id}/control`, { action: 'resume', expectedVersion: 3 }))[1].trigger.status, 'active');
 });
 
 test('resuming what already runs keeps its events; archiving its Agent, even for a moment, drops them', async (t) => {

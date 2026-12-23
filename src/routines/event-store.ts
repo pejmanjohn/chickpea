@@ -131,8 +131,8 @@ export function claimDueEvents(store: RoutineStoreLogic, now: number): EventClai
         dropWaitingEvents(db, String(id));
         continue;
       }
-      // Its owner may still reconnect what broke, so its events wait.
-      if (store.config.getAgentScheduleReference(routine.id)?.state !== 'active') continue;
+      // Its owner may still reconnect what broke, or finish an edit that was cut off, so its events wait.
+      if (!store.currentEngineBinding(routine)) continue;
       if (db.get("SELECT 1 FROM routine_runs WHERE routine_id = ? AND status IN ('queued', 'admitting', 'running')", routine.id)) continue;
       // At its limit, its events wait for an earlier run to be a day old.
       const starts = startsInLastDay(store, routine.id, now);

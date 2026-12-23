@@ -354,19 +354,17 @@ async function saveAndBind(
     const reference = await config.getAgentScheduleReference(routine.id);
     return reference && (reference.boundRoutineVersion ?? 0) >= version ? { routine, reference } : undefined;
   };
-  // A repeat finishes what the request saved and nothing else: a later edit chose its own connections.
+  // Nothing starts for a definition that is not bound. A repeat finishes what its own request saved and
+  // nothing else: a later edit chose its own connections.
   const done = await bound();
   if (done) return done;
   if ((routine.authorityBindingVersion ?? routine.version) !== version) throw new Refusal(409, 'routine_version_conflict');
   try {
-    const reference = await bindRoutineAgentAuthority({ ...authority, routine, requiredConnectionAccountIds: body.connectionAccountIds }, stores);
-    return { routine, reference };
+    return { routine, reference: await bindRoutineAgentAuthority({ ...authority, routine, requiredConnectionAccountIds: body.connectionAccountIds }, stores) };
   } catch (error) {
+    // A repeat may have bound it meanwhile.
     const other = await bound().catch(() => undefined);
     if (other) return other;
-    // Nothing starts for a definition that is not bound, and a repeat of the request binds it. Pausing says so.
-    await routines.control({ routineId: routine.id, expectedVersion: routine.version, action: 'pause', actorId: principal.membershipId,
-      actorClass: 'operator', reasonCode: 'schedule_authority_missing', idempotencyKey: `${idempotencyKey}:unbound` }).catch(() => undefined);
     throw error;
   }
 }
