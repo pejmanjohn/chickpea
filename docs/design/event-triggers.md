@@ -1,0 +1,230 @@
+# Event triggers
+
+A tool such as GitHub, Stripe or Sentry sends a signed webhook. Chickpea
+starts one Agent, which posts in a Slack channel its owner chose, or stays
+quiet. Teammates reply in the thread as they do under a scheduled post.
+
+Risk class: T4, because Chickpea starts keeping text that strangers wrote.
+The code is T3 work: storage, a public endpoint and secrets. This note is the
+design that T4 requires before code. Its sibling is
+[Callable Agent runs](callable-agent-runs.md).
+
+## The rules
+
+1. An event never decides anything. The task, the channel, the connections
+   and the member the run acts as come from the saved trigger.
+2. An event run sees the Agent's instructions and skills, the saved task, the
+   event, and what its tools return. It may use the connections saved on the
+   trigger, web search, web reading, and display components. It gets no Slack
+   history, Slack tools, memory, files, images, repositories, coding
+   workspace, browser or website logins.
+3. Events never use a schedule's start budget, and a running event never holds
+   up a due schedule. They do share the workspace's model plan or credits.
+4. A sender learns nothing about a trigger until its signature is right.
+5. Events work on whatever the workspace uses to pay for models, exactly as
+   its schedules do.
+
+## An event run is a routine occurrence
+
+A trigger is one `routines` row with `trigger_kind = 'event'` and no next run.
+Its run is one `routine_runs` row with `trigger_source = 'event'`, dispatched
+as the same `schedule` signal. That brings, with no new code: the runs-as
+check before every run, pausing when access breaks, the saved connection list
+(`src/routines/agent-authority.ts`), `no_op` silence, post recovery, and a
+thread that the Agent owns.
+
+It also brings subscriptions. `scheduledEngineAccess`
+(`src/routines/engine-turn.ts`) admits a stored `schedule` signal tied to one
+running occurrence, and an event run is one. Neither the engine nor
+`src/config/engine-authority.ts` changes. On a deployment serving many
+installations, a subscription answers Slack messages only, so events there
+use a key or credits, as schedules do.
+
+## No schedule surface sees a trigger
+
+A trigger shares the routines table, and about twenty places take a routine's
+ID: Admin, Slack commands, the management service and MCP. Checking each one
+missed some in two reviews. So the store's `getRoutine` answers that a
+trigger's ID names no schedule, and its lists leave triggers out. Only code
+that runs, posts or settles a run asks for `getRoutineOrTrigger`. A caller on
+an older build cannot ask, so it is told the same.
+
+## What narrows an event run
+
+Taking the Slack tools away is not enough. Images, files, repositories and the
+coding workspace each mount on their own, and the host itself puts 20 Slack
+messages and the Agent's memory into a scheduled run's prompt. So one fact,
+frozen when the run is dispatched, decides all of it:
+
+```ts
+interface RoutineExecutionInitialData {
+  runtimePlan: RuntimePlanV2;
+  requestedModel: string;
+  event?: true;               // present exactly when trigger_source is 'event'
+  connectorUsageCorrelation?: { operationId: string; runId?: string };
+}
+```
+
+- **Compile.** The plan is built from the Agent without its repositories and
+  website logins, with no image role, browser or coding workspace.
+- **Prompt.** An event run reads no Slack history and no memory. It keeps the
+  delivery check that Slack access has not changed.
+- **Render.** Artifact tools are off. The Slack principal still exists, because
+  the engine checks who a run acts as, but it mounts no tool family.
+- **Dispatch.** The store refuses an envelope whose `event` does not match its
+  run's trigger source.
+
+The creation data is a strict object. A release that does not know `event`
+refuses the run instead of giving it a schedule's tools, so a mixed deployment
+fails closed. The data is stored with the run, so a reattached or repaired run
+cannot gain a tool.
+
+## Requests write to an inbox. The heartbeat starts runs.
+
+The store allows one active run per routine, eight starts in 15 minutes and
+four runs at once for the whole deployment. A request therefore cannot start
+a run. It inserts one row and answers. The heartbeat, each minute, turns
+waiting rows into runs after it has claimed the due schedules.
+
+```sql
+CREATE TABLE IF NOT EXISTS routine_event_sources (
+  routine_id TEXT PRIMARY KEY, source_id TEXT NOT NULL UNIQUE,
+  scheme TEXT NOT NULL, filter_json TEXT, correlation_path TEXT,
+  created_at INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS routine_events (
+  id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, dedupe_key TEXT NOT NULL,
+  event_type TEXT NOT NULL, received_at INTEGER NOT NULL,
+  status TEXT NOT NULL,          -- pending, started, dropped
+  occurrence_id TEXT, body TEXT, correlation_hash TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS routine_events_dedupe
+  ON routine_events (routine_id, dedupe_key);
+CREATE INDEX IF NOT EXISTS routine_events_pending
+  ON routine_events (routine_id, received_at) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS routine_events_occurrence
+  ON routine_events (occurrence_id) WHERE occurrence_id IS NOT NULL;
+```
+
+One run takes the oldest waiting event of its trigger. When that event has a
+correlation key, the run also takes the waiting events with the same key, at
+most ten and 64 KiB together. Five webhooks about one pull request cost one
+run. An event that arrives while the run works waits for the next one.
+
+Both writes are one transaction in the state store:
+
+- **Accept.** Check that the trigger is active, look for the duplicate, count
+  what waits, insert.
+- **Promote.** Check that the trigger and its runs-as reference are active,
+  choose the events, insert the run at the trigger's current version, and bind
+  exactly those events to it.
+
+Pausing, disabling or deleting a trigger, or archiving its Agent, drops its
+waiting events. An edit does not: they run under the definition the owner last
+saved. A waiting event is dropped after 24 hours. Run now and the schedule
+tools refuse a trigger.
+
+| Limit | Value |
+| --- | --- |
+| Event runs at once, whole deployment | 2, beside the schedules' 4 |
+| Event starts in 15 minutes, whole deployment | 4, beside the schedules' 8 |
+| Event starts per trigger per day | 50, then the trigger pauses with one notice |
+| Events waiting per trigger | 50, then `429` |
+
+The two budgets are counted separately, in the claim, in the insert, over 15
+minutes and over a day. Counting events against the schedules' limits would
+let a busy repository skip someone's daily report.
+
+Admission awaits one run before it starts the next. On Node, one heartbeat
+also finishes before another begins. Events therefore have their own admission
+loop, which no schedule waits for.
+
+The run's deadline starts when the event becomes a run, not when it arrives.
+
+## The payload
+
+The request body is at most 256 KiB. The filter and the correlation path read
+all of it. What is stored is trimmed: long strings and long lists are cut and
+text that looks like a credential is redacted, until it fits 16 KiB. A refusal
+would lose the event, because GitHub does not send it again.
+
+`prepareRoutinePrompt` places the stored events in a block above the current
+request, under a host sentence that calls them untrusted data. `<`, `>` and
+`&` are written as JSON escapes, so no payload can close the block or imitate
+a host marker. The saved task stays the current request. The rendered prompt
+is frozen in the dispatch envelope, so a run that reattaches reads the same
+bytes. `routine-execution.ts` already treats no URL in it as typed by a
+person and refuses its words in a URL the model writes.
+
+| Copy | What happens to it |
+| --- | --- |
+| Waiting or dropped events | Deleted when dropped, or after 24 hours |
+| A run's events, and the prompt in its envelope | Deleted 24 hours after the run has ended and its post is settled |
+| The work ledger | Never written. It records that the input was an event. |
+| Copies kept to improve Chickpea | None. An event run is not copied. |
+| Rows that prevent duplicates | Kept seven days, without a body |
+| The run's own object | Keeps its prompt, as it does for every schedule |
+| The post, its thread and the saved result | Kept, as for every schedule. They can repeat what the event said. |
+
+## The endpoint
+
+`POST /webhooks/:sourceId` on a standalone deployment. On one serving many
+installations, `POST /webhooks/i/:installationId/:sourceId`, with the
+environment scoped by the host. A source ID is 128 random bits.
+
+1. Check the method and the ID's shape.
+2. Read at most 256 KiB, else `413`.
+3. Read the source and its secret.
+4. Check the timestamp, within five minutes, where the scheme signs one, and
+   the HMAC over the raw bytes. An unknown source and either failure get one
+   identical `401`.
+5. A paused trigger answers `202` and stores nothing, so the sender does not
+   switch the endpoint off.
+6. An event the filter leaves out answers `202` and stores nothing.
+7. A duplicate answers `202`. A full inbox answers `429` with `Retry-After`.
+   Otherwise the event is stored and the answer is `202`.
+
+Each scheme is one row of a table: the headers, what is signed, the encoding,
+and where the event's ID and type are. An event is a duplicate by its ID only
+when the scheme signs that ID. Otherwise its key is the hash of the signed
+body, because anyone who holds one signed request could change the header. Such
+a request can be replayed after the seven days that its key is kept.
+
+| Scheme | Secret comes from |
+| --- | --- |
+| Standard Webhooks, GitHub, generic HMAC | Chickpea, shown once |
+| Stripe, Sentry, Linear, Zendesk | The provider, pasted in Admin |
+
+HubSpot signs the full URL and sends events in batches, so it comes later.
+
+Secrets are kept by `ConnectionSecretSettingsStore`. It encrypts only the keys
+that `src/config/connection-secret-keys.ts` names and stores any other key as
+plain text, so `event_source.<id>.secret` must be named there, in the storage
+contract, and in deletion. A test reads the stored row and finds no secret.
+
+A filter has event types, exact or ending in `.*`, and at most five field
+conditions that must all hold: `is`, `is_not`, `contains` or `exists` on a
+dotted path. There are no expressions to evaluate.
+
+## Slices
+
+| Slice | Contents | Class |
+| --- | --- | --- |
+| E1 | A routine can have an event trigger: definition, pause and resume, separate budgets, and the narrowed run. Nothing outside the store creates one. | T3 |
+| E2 | Inbox, promotion, the prompt block, the events' admission loop, deletion. | T3 |
+| E3 | Endpoint, schemes, filter, secrets, Admin API. | T3 |
+| E4 | The Agent's **Triggers** tab. | T2 |
+| E5 | Events with one correlation key post in one Slack thread. | T2 |
+| E6 | Try a trigger with a sample, and set one up by asking in Slack. | T2 |
+| E7 | MCP Events (SEP-3415), feeding the same inbox. | T3 |
+| E8 | The hosted path, with the Cloud change. | T3 |
+
+Until E3, no customer can create a trigger, so E1 and E2 change nothing that
+anyone sees. The strict creation data covers a deployment that skips a release.
+
+## What goes wrong, and what stops it
+
+| Failure | What stops it |
+| --- | --- |
+| Signed text that a stranger wrote, such as an issue title, instructs the Agent | The payload is never the task. Rule 2 keeps the owner's Slack, memory, code and logins out of the run, so there is little to leak. Delivery goes to the saved channel only. What remains is what the trigger's own connections can read and write, and the owner picks them. |
+| A burst starves schedules, drains a shared subscription or floods a channel | Separate budgets, schedules first, one run per correlation key, and a daily limit that pauses the trigger. |
+| The public endpoint is used to probe, replay or load a tenant's store | Size and shape are checked before any read, both failures look the same, IDs are 128 random bits, and a replay meets the unique index. |

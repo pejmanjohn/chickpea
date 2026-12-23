@@ -113,6 +113,12 @@ test('routine delivery claims once, posts at top level, and records the Slack re
   assert.equal(requests[0]?.text, 'Completed the write.');
   assert.doesNotMatch(requests[0]?.blocks ?? '', /Routine completed|View schedule|Configure/);
   assert.match(requests[0]?.blocks ?? '', /Default \| anthropic\/claude-sonnet-4 \| Scheduled/);
+  await deliverRoutineResult({
+    store: store([]), run: { ...run, triggerSource: 'event' }, routine: { ...routine, triggerKind: 'event' }, access,
+    message: 'The checkout is down.', changeKeyHash: null, now: () => 1_000,
+  }, client);
+  assert.match(requests[1]?.blocks ?? '', /Default \| anthropic\/claude-sonnet-4 \| Started by an event/);
+  assert.doesNotMatch(requests[1]?.blocks ?? '', /Scheduled/);
   const rendered = renderRoutineDelivery('Done.', {
     agentName: 'Default', modelLabel: 'anthropic/claude-sonnet-4',
     agentId: 'agent_default', publicUrl: 'https://chickpea.example',
@@ -654,7 +660,7 @@ test('scheduled pause-notice recovery replays pending state without posting twic
   const recoveryStore = {
     listPendingRecoveryDeliveries: async () => [notice],
     getRun: async () => ({ ...run, routineId: directRoutine.id }),
-    getRoutine: async () => directRoutine,
+    getRoutineOrTrigger: async () => directRoutine,
     getRecoveryDelivery: async () => notice,
     claimRecoveryDelivery: async () => {
       if (claimed) return 'superseded' as const;
@@ -718,7 +724,7 @@ test('a pre-claim-ineligible root notice rotates behind newer deliverable notice
       id: occurrenceId,
       routineId: directRoutine.id,
     }),
-    getRoutine: async () => directRoutine,
+    getRoutineOrTrigger: async () => directRoutine,
     getRecoveryDelivery: async (occurrenceId: string) =>
       notices.find((notice) => notice.occurrenceId === occurrenceId),
     deferRecoveryDelivery: async ({ occurrenceId, at }: { occurrenceId: string; at: number }) => {
@@ -807,7 +813,7 @@ test('invalid recovery queue heads settle so a newer notice can be delivered', a
               ? routine.id
               : directRoutine.id,
         },
-    getRoutine: async (routineId: string) => routineId === 'routine_missing'
+    getRoutineOrTrigger: async (routineId: string) => routineId === 'routine_missing'
       ? undefined
       : routineId === routine.id
         ? routine

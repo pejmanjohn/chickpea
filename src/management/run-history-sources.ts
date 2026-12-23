@@ -33,6 +33,8 @@ export interface RunHistorySources {
    * Channel; with no post, its schedule's Channel stands in.
    */
   schedulePost(routineRunId: string): Promise<{ channelId: string; messageTs: string } | undefined>;
+  /** Whether an outside event started this routine run. No schedule history shows one. */
+  startedByEvent(routineRunId: string): Promise<boolean>;
   /**
    * What a run left in Slack: the cards, question, next steps or form it
    * posted, with each press and outcome on them. By the run's TurnJob id

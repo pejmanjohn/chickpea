@@ -70,6 +70,8 @@ interface Shared {
   closed?: boolean;
   visibility: Map<string, boolean>;
   posts: Map<string, { channelId: string; messageTs: string }>;
+  /** The routine runs an outside event started. */
+  events: Set<string>;
   channels: Channels;
   /** The Channels Slack says a member is in, or unavailable. */
   directory: readonly string[] | 'unavailable';
@@ -87,6 +89,7 @@ function shared(): Shared {
     slackState: new SqliteSlackStateStore(':memory:'),
     visibility: new Map(),
     posts: new Map(),
+    events: new Set(),
     channels: {
       C_PUBLIC: { name: 'general', private: false, member: true, archived: false },
       C_OTHER: { name: 'other', private: false, member: true, archived: false },
@@ -132,6 +135,7 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
         return config.listSlackPublicContext(workspaceId, channelId, rootTs);
       },
       schedulePost: async (routineRunId) => share.posts.get(routineRunId),
+      startedByEvent: async (routineRunId) => share.events.has(routineRunId),
       turnSurfaces: async (turnJobId) => {
         share.reads.push('surfaces.turn');
         return surfacesOf(await share.slackState.executeUiSurface!({ kind: 'list_turn_surfaces', turnJobId }));
@@ -1246,6 +1250,17 @@ async function budgetPost(w: World, options: { startedAt?: number; ledger?: bool
 }
 
 type Detail = Record<string, any>;
+
+test('a run an outside event started opens from neither its post nor its ID, as no schedule run would be', async (t) => {
+  const w = await linkWorld(t, 'event-run');
+  const { postTs } = await budgetPost(w);
+  const link = { slackUrl: permalink(ADS, postTs) };
+  const opened = structured(await w.call('get_agent_run', link)) as Detail;
+  assert.ok(opened.runId, 'the control: a schedule\'s run opens from its post');
+  for (const id of w.share.posts.keys()) w.share.events.add(id);
+  assert.equal(code(await w.call('get_agent_run', link)), 'not_found');
+  assert.equal(code(await w.call('get_agent_run', { runId: opened.runId })), 'not_found');
+});
 
 test('get_agent_run identifies the same vendor model for ordinary, stopped and scheduled runs', async (t) => {
   const w = await linkWorld(t, 'run-model');

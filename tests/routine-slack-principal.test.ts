@@ -85,10 +85,11 @@ const AGENT: CustomAgentConfig = {
 };
 
 /** One plan, with every capability a plan can carry that renders on Node. */
-function plan(input: { channelId?: string; threadTs?: string; dm?: boolean; actor?: boolean } = {}): RuntimePlanV2 {
+function plan(input: { channelId?: string; threadTs?: string; dm?: boolean; actor?: boolean; without?: string[] } = {}): RuntimePlanV2 {
   const channelId = input.channelId ?? CHANNEL;
-  const agent = { ...AGENT, skills: [{ name: 'weekly-report', description: 'Write the weekly report.', instructions: 'Write it.', enabled: true }] };
-  return compileRuntimePlanV2({
+  const agent = { ...AGENT, ...(input.without && !input.without.includes('repositories')
+    ? { repositories: [{ id: 'repo_1', fullName: 'acme/app', installationId: 1, accountLogin: 'acme', enabled: true }] } : {}), skills: [{ name: 'weekly-report', description: 'Write the weekly report.', instructions: 'Write it.', enabled: true }] };
+  const parts = {
     turn: {
       workspaceId: WORKSPACE, channelId, threadTs: input.threadTs ?? scheduleSignalMessageTs(DUE_AT), eventId: 'E_PARITY',
       text: 'Report on the work.', userId: MEMBER, ...(input.actor === false ? {} : { actorMembershipId: MEMBERSHIP }),
@@ -101,6 +102,7 @@ function plan(input: { channelId?: string; threadTs?: string; dm?: boolean; acto
     },
     instructions: AGENT.instructions, memoryEpoch: 1, effectiveConnections: [], artifactThreadTs: null,
     webSearch: true,
+    ...(input.without ? { codingWorkspace: true } : {}),
     imageCapability: { role: 'image', filled: true, acceptsImageInput: true },
     browserCapability: { provider: 'browserbase' },
     websiteLogins: [{
@@ -111,7 +113,9 @@ function plan(input: { channelId?: string; threadTs?: string; dm?: boolean; acto
       policy: { kind: 'api', authMode: 'credential', allowedHosts: ['api.example.com'], pathPrefixes: ['/'], headerName: 'Authorization', allowedMethods: ['GET'] },
       accounts: [{ id: 'acct_personal', label: 'Work Google', lifecycle: 'pending' }],
     }],
-  } as unknown as Parameters<typeof compileRuntimePlanV2>[0]);
+  };
+  return compileRuntimePlanV2(Object.fromEntries(Object.entries(parts)
+    .filter(([name]) => !input.without?.includes(name))) as unknown as Parameters<typeof compileRuntimePlanV2>[0]);
 }
 
 function scheduleSignal(attributes: Record<string, string | undefined> = {}, channelId = CHANNEL) {
@@ -305,6 +309,46 @@ test('a scheduled run mounts the display and button tools, with the presentation
       assert.match(system, /Slack presentation\./);
       assert.match(system, /→ ask_user/);
     }
+  });
+});
+
+const eventRun = (p: RuntimePlanV2, message: unknown, event = true) => render(
+  ChickpeaRoutineExecution, ChickpeaRoutineExecution.agentName!,
+  { message, initialData: { runtimePlan: p, requestedModel: MODEL, ...(event ? { event: true } : {}) } },
+);
+const EVENT_SIGNAL = () => scheduleSignal({ triggerSource: 'event' });
+/** A plan compiled with what an event run may have, and `grants` it may not. */
+const eventPlan = (...grants: string[]) => plan({ without: ['imageCapability', 'browserCapability', 'websiteLogins', 'codingWorkspace', 'repositories']
+  .filter((name) => !grants.includes(name)) });
+
+test('an event run mounts the web, display components and its own shell, and nothing that reads Slack, remembers or attaches', async () => {
+  await withAgentStores(async () => {
+    const { tools, system } = await eventRun(eventPlan(), EVENT_SIGNAL());
+    // The exact list: a tool that joins it reaches text strangers wrote.
+    assert.deepEqual([...tools].sort(), ['activate_skill', 'bash', 'edit', 'glob', 'grep', 'present_cards', 'present_chart',
+      'present_details', 'present_table', 'read', 'read_web_page', 'submit_routine_result', 'task', 'web_search', 'write'].sort());
+    for (const guidance of [SLACK_LISTS_INSTRUCTION, SLACK_READING_INSTRUCTION, SLACK_CANVASES_INSTRUCTION]) {
+      assert.ok(!system.includes(guidance), 'and is told of no Slack tool it lacks');
+    }
+  });
+});
+
+test('a plan that gives an event run a browser, logins, images, code or repositories never renders', async () => {
+  const { parseRoutineExecutionInitialData } = await import('../src/agents/routine-execution-data.ts');
+  const parse = (runtimePlan: RuntimePlanV2, event: boolean) =>
+    parseRoutineExecutionInitialData({ runtimePlan, requestedModel: MODEL, ...(event ? { event: true } : {}) });
+  assert.equal(parse(eventPlan(), true).event, true);
+  for (const grants of [['browserCapability'], ['codingWorkspace'], ['imageCapability'], ['repositories']]) {
+    const granted = eventPlan(...grants);
+    assert.throws(() => parse(granted, true), /cannot use what its plan grants/, grants.join());
+    assert.equal(parse(granted, false).event, undefined, `a schedule keeps its ${grants.join()}`);
+  }
+});
+
+test('a run whose data and signal disagree on what started it reaches no model', async () => {
+  await withAgentStores(async () => {
+    await assert.rejects(eventRun(eventPlan(), EVENT_SIGNAL(), false), 'an event signal without the narrowing');
+    await assert.rejects(eventRun(eventPlan(), scheduleSignal(), true), 'a schedule signal with it');
   });
 });
 

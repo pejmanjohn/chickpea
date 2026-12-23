@@ -119,7 +119,7 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
       const state = options.store(c);
       const visible = [];
       for (const event of events) {
-        if (!await directRoutineAuditSubject(state, event.subjectId)) visible.push(event);
+        if (!await unsharedAuditSubject(state, event.subjectId)) visible.push(event);
       }
       return c.json({ events: visible.map(safeAuditEvent) });
     } catch (error) {
@@ -166,8 +166,8 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
     try {
       const run = await options.store(c).getRun(parseId(c.req.param('runId')));
       if (!run) return c.json({ error: 'routine_run_not_found' }, 404);
-      const routine = await options.store(c).getRoutine(run.routineId);
-      if (routine?.destination.kind === 'direct_thread') {
+      const routine = await options.store(c).getRoutineOrTrigger(run.routineId);
+      if (routine && !sharedSchedule(routine)) {
         return c.json({ error: 'routine_run_not_found' }, 404);
       }
       const access = routine
@@ -254,16 +254,19 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
   return app;
 }
 
-async function directRoutineAuditSubject(
+/** A person's DM schedule and an event trigger each have their own place, and are not in the shared list. */
+function sharedSchedule(routine: RoutineDefinition): boolean {
+  return routine.destination.kind !== 'direct_thread' && routine.triggerKind !== 'event';
+}
+
+async function unsharedAuditSubject(
   store: RoutineStore,
   subjectId: string | null,
 ): Promise<boolean> {
   if (!subjectId) return false;
-  const routine = await store.getRoutine(subjectId);
-  if (routine) return routine.destination.kind === 'direct_thread';
   const run = await store.getRun(subjectId);
-  if (!run) return false;
-  return (await store.getRoutine(run.routineId))?.destination.kind === 'direct_thread';
+  const routine = await store.getRoutineOrTrigger(run?.routineId ?? subjectId);
+  return routine !== undefined && !sharedSchedule(routine);
 }
 
 function routineSafeIdentity(routine: RoutineDefinition): Record<string, unknown> {

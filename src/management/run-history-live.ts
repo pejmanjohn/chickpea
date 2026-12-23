@@ -47,6 +47,7 @@ export function liveRunHistorySources(input: {
         ? { channelId: run.deliveryChannelId, messageTs: run.deliveryMessageTs }
         : undefined;
     },
+    startedByEvent: async (routineRunId) => (await input.routines().getRun(routineRunId))?.triggerSource === 'event',
     turnSurfaces: (turnJobId) => surfaces({ kind: 'list_turn_surfaces', turnJobId }),
     messageSurfaces: (workspaceId, channelId, messageTs) => surfaces({ kind: 'list_message_surfaces', workspaceId, channelId, messageTs }),
     threadSurfaces: (scope, pressedBy) => surfaces({ kind: 'list_thread_surfaces', scope, ...(pressedBy === undefined ? {} : { pressedBy }) }),

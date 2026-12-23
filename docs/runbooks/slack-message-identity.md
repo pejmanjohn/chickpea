@@ -11,7 +11,7 @@ client load. An API success response cannot establish that contract.
 | --- | --- | --- |
 | Message sender | Selected Agent name and avatar above the exact reply | File ownership or attachment access |
 | File owner | Uploading identity on the native file card or file details | Which Agent authored the message |
-| Footer | Correct Agent, model, Configure destination or Scheduled attribution; one compact context block | Sender identity |
+| Footer | Correct Agent, model, Configure destination, Scheduled or Started by an event; one compact context block | Sender identity |
 | Attachment | File preview/card inside that reply, correct content, recipient access | Delivery under the selected Agent |
 
 Files uploaded with an installation's bot token belong to that bot. Per-message

@@ -10562,7 +10562,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       requireAgentEdit(principal, agent);
       const current = await config.getAgentScheduleReference(c.req.param('scheduleId'));
       if (!current || current.agentId !== agent.id ||
-          current.destinationKind === 'direct_thread') {
+          current.destinationKind === 'direct_thread' ||
+          !await routines(c).getRoutine(current.scheduleId)) {
         return c.json({ error: 'not_found' }, 404);
       }
       if (current.revision !== parsed.output.expectedAuthorityRevision) {

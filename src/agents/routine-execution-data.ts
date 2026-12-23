@@ -12,16 +12,29 @@ export const ROUTINE_RESULT_DATA_NAME = 'routineResult';
 export interface RoutineExecutionInitialData {
   runtimePlan: RuntimePlanV2;
   requestedModel: string;
+  /**
+   * Present exactly on a run an outside event started, which may use less than
+   * a scheduled run (docs/design/event-triggers.md). A release that does not
+   * know it refuses these data, so it never gives the run a schedule's tools.
+   */
+  event?: true;
   connectorUsageCorrelation?: {
     operationId: string;
     runId?: string;
   };
 }
 
+/** Outside text reaches an event run, so its plan grants nothing that acts beyond its saved connections and the web. */
+function eventRunPlanAllowed(plan: RuntimePlanV2): boolean {
+  // Website logins need the browser: the plan's own reader refuses them without one.
+  return plan.repositories.length === 0 && !plan.codingWorkspace && !plan.browserCapability && !plan.imageCapability?.filled;
+}
+
 export function parseRoutineExecutionInitialData(value: unknown): RoutineExecutionInitialData {
   const parsed = v.safeParse(v.strictObject({
     runtimePlan: v.unknown(),
     requestedModel: v.pipe(v.string(), v.minLength(3), v.maxLength(240)),
+    event: v.exactOptional(v.literal(true)),
     connectorUsageCorrelation: v.optional(v.strictObject({
       operationId: v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9:._/@-]{0,255}$/)),
       runId: v.optional(v.pipe(
@@ -35,9 +48,13 @@ export function parseRoutineExecutionInitialData(value: unknown): RoutineExecuti
   // synthetic due-time conversation stamp; never let it become a thread.
   const runtimePlan = parseRuntimePlanV2(parsed.output.runtimePlan, { legacyArtifactThread: 'none' });
   if (runtimePlan.conversation.surface === 'test') throw new Error('A routine cannot run a test run plan.');
+  if (parsed.output.event && !eventRunPlanAllowed(runtimePlan)) {
+    throw new Error('An event run cannot use what its plan grants.');
+  }
   return {
     runtimePlan,
     requestedModel: parsed.output.requestedModel,
+    ...(parsed.output.event ? { event: true as const } : {}),
     ...(parsed.output.connectorUsageCorrelation
       ? {
           connectorUsageCorrelation: {

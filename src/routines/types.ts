@@ -17,7 +17,8 @@ import type {
 export const SCHEDULE_UNAVAILABLE = 'schedule_unavailable';
 
 export type RoutineState = 'pending_authority' | 'active' | 'paused' | 'disabled' | 'completed';
-type RoutineTriggerKind = 'schedule' | 'once';
+/** `event`: started by an outside event, never by the clock (docs/design/event-triggers.md). */
+type RoutineTriggerKind = 'schedule' | 'once' | 'event';
 export type RoutineOutputPolicy = 'post' | 'post_on_change';
 type RoutineAuthorityMode = 'live_channel_v1' | 'live_direct_member_v1';
 export type RoutineDestination =
@@ -40,7 +41,8 @@ export type RoutineRunStatus =
   | 'skipped'
   | 'cancelled'
   | 'superseded';
-type RoutineTriggerSource = 'schedule' | 'once' | 'run_now';
+/** What started a run: its routine's own trigger kind, or a person. */
+type RoutineTriggerSource = RoutineTriggerKind | 'run_now';
 type RoutineAdmissionStatus =
   | 'attempting'
   | 'attached'
@@ -172,7 +174,8 @@ export type RoutineConfirmationDraft =
       action: 'create';
       routineId: string;
       definition: RoutineDefinitionContent;
-      nextRunAt: number;
+      /** Null exactly for an event trigger, which also reserves no starts. */
+      nextRunAt: number | null;
       projectedDailyStarts: number;
       reservations: RoutineScheduleReservation[];
     }
@@ -181,7 +184,8 @@ export type RoutineConfirmationDraft =
       routineId: string;
       expectedVersion: number;
       definition: RoutineDefinitionContent;
-      nextRunAt: number;
+      /** Null exactly for an event trigger, which also reserves no starts. */
+      nextRunAt: number | null;
       projectedDailyStarts: number;
       reservations: RoutineScheduleReservation[];
     }
@@ -820,7 +824,14 @@ export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore,
   activateDirectRoutine(input: ActivateDirectRoutineInput): Promise<RoutineDefinition>;
   purgeConfirmations(): Promise<number>;
   cleanupRetention(): Promise<RoutineMaintenanceResult>;
+  /**
+   * A schedule by its ID. An event trigger's ID names no schedule: what a
+   * person may do to one, such as run it now or take it over, is not decided
+   * for a run that reads what strangers wrote.
+   */
   getRoutine(routineId: string): Promise<RoutineDefinition | undefined>;
+  /** Either kind, for the code that runs, posts or settles a routine's run. */
+  getRoutineOrTrigger(routineId: string): Promise<RoutineDefinition | undefined>;
   /** QA lanes only: make one active routine due at `now`, for the next heartbeat to claim. */
   markDueNow(routineId: string, now: number): Promise<RoutineDefinition | undefined>;
   getRoutineByWorkId(workId: string): Promise<RoutineDefinition | undefined>;
@@ -905,7 +916,8 @@ export type RoutineRpcRequest =
   | { kind: 'activate_direct_routine'; input: ActivateDirectRoutineInput }
   | { kind: 'purge_confirmations' }
   | { kind: 'cleanup_retention' }
-  | { kind: 'get_routine'; routineId: string }
+  /** `triggers`: an event trigger too. An older store ignores it, and holds none. */
+  | { kind: 'get_routine'; routineId: string; triggers?: true }
   | { kind: 'mark_due_now'; routineId: string; now: number }
   | { kind: 'get_routine_by_work'; workId: string }
   | { kind: 'list_routines'; workspaceId?: string; channelId?: string }

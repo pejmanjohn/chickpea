@@ -39,6 +39,10 @@ export async function routinePrincipalAttributes(
   prompt: PreparedRoutinePrompt,
   startedAt: number,
 ): Promise<RoutinePrincipalAttributes> {
+  const speaker = access.speaker?.kind === 'own_bot' ? { speakerBotUserId: access.speaker.botUserId } : {};
+  // The model reads every attribute, and an event run may write no List and
+  // name nobody, so it is not told what the person who saved it typed.
+  if (run.triggerSource === 'event') return { startedAt: String(startedAt), ...speaker, requesterTimezone: routine.timezone };
   const revisions = await store.listRevisions(routine.id);
   // After a take-over, what the previous member typed and named counts for
   // nothing until the new runs-as member saves the task themselves.
@@ -71,7 +75,7 @@ export async function routinePrincipalAttributes(
   return {
     startedAt: String(startedAt),
     ...(admittedListIds ? { admittedListIds } : {}),
-    ...(access.speaker?.kind === 'own_bot' ? { speakerBotUserId: access.speaker.botUserId } : {}),
+    ...speaker,
     requesterTimezone: routine.timezone,
     ...(namedPeople ? { namedPeople: serializeNamedPeople(namedPeople) } : {}),
   };

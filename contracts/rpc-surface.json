@@ -18580,7 +18580,12 @@
           "object": {
             "action": "\"create\"",
             "definition": "#RoutineDefinitionContent",
-            "nextRunAt": "number",
+            "nextRunAt": {
+              "union": [
+                "null",
+                "number"
+              ]
+            },
             "projectedDailyStarts": "number",
             "reservations": {
               "array": "#RoutineScheduleReservation"
@@ -18600,7 +18605,12 @@
             "action": "\"edit\"",
             "definition": "#RoutineDefinitionContent",
             "expectedVersion": "number",
-            "nextRunAt": "number",
+            "nextRunAt": {
+              "union": [
+                "null",
+                "number"
+              ]
+            },
             "projectedDailyStarts": "number",
             "reservations": {
               "array": "#RoutineScheduleReservation"
@@ -19211,6 +19221,7 @@
         "scheduledFor": "number",
         "triggerSource": {
           "union": [
+            "\"event\"",
             "\"once\"",
             "\"run_now\"",
             "\"schedule\""
@@ -19644,7 +19655,8 @@
         {
           "object": {
             "kind": "\"get_routine\"",
-            "routineId": "string"
+            "routineId": "string",
+            "triggers?": "true"
           }
         },
         {
@@ -20583,12 +20595,14 @@
     },
     "RoutineTriggerKind": {
       "union": [
+        "\"event\"",
         "\"once\"",
         "\"schedule\""
       ]
     },
     "RoutineTriggerSource": {
       "union": [
+        "\"event\"",
         "\"once\"",
         "\"run_now\"",
         "\"schedule\""
@@ -21732,7 +21746,12 @@
               "object": {
                 "action": "\"create\"",
                 "definition": "#RoutineDefinitionContent",
-                "nextRunAt": "number",
+                "nextRunAt": {
+                  "union": [
+                    "null",
+                    "number"
+                  ]
+                },
                 "projectedDailyStarts": "number",
                 "reservations": {
                   "array": "#RoutineScheduleReservation"
@@ -21745,7 +21764,12 @@
                 "action": "\"edit\"",
                 "definition": "#RoutineDefinitionContent",
                 "expectedVersion": "number",
-                "nextRunAt": "number",
+                "nextRunAt": {
+                  "union": [
+                    "null",
+                    "number"
+                  ]
+                },
                 "projectedDailyStarts": "number",
                 "reservations": {
                   "array": "#RoutineScheduleReservation"
@@ -24512,7 +24536,8 @@
         "modelLabel?": "string",
         "modelRepair?": "boolean",
         "publicUrl?": "string",
-        "scheduled?": "boolean"
+        "scheduled?": "boolean",
+        "startedByEvent?": "boolean"
       }
     },
     "SlackReplySplit": {

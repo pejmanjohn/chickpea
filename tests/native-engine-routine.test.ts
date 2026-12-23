@@ -23,6 +23,7 @@ import { presentationToolPolicyInterceptor, observePresentationToolPolicy } from
 import { observeResponseMetadata, responseMetadataInterceptor } from '../src/usage/response-metadata.ts';
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
+import { EVENT_TRIGGER_SCHEDULE } from '../src/routines/schedule-signal.ts';
 import { renderRoutineDelivery } from '../src/routines/delivery.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { executeSlackScheduleCommand } from '../src/routines/slack-command.ts';
@@ -41,6 +42,9 @@ import { look, openPicturePage } from './helpers/engine-picture.ts';
 import { engineSandboxStandIn } from './helpers/engine-sandbox.ts';
 import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helpers/web-chat-lane.ts';
 
+/** Everything an event run's engine may call. A tool added here reaches text that strangers wrote. */
+const EVENT_RUN_TOOLS = ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'task', 'read_web_page',
+  'present_table', 'present_cards', 'present_chart', 'present_details', 'submit_routine_result'];
 const submit = { name: 'submit_routine_result', args: { outcome: 'succeeded', message: 'The total is 42.' } };
 const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
 const cases = [
@@ -49,6 +53,7 @@ const cases = [
   'images Claude', 'images Codex',
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
+  'event', 'Codex event',
   'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
   'edited before claim', 'edited before claim Codex', 'unrelated edit',
   ...['stop', 'erase', 'release'].flatMap(kind => ['Claude', 'Codex'].map(engine => 'lost ' + kind + ' ' + engine)),
@@ -67,7 +72,8 @@ for (const scenario of cases) {
     const coding = scenario.startsWith('coding ') ? scenario.split(' ')[1] : undefined;
     const files = images || coding ? routineFiles(t) : undefined;
     const looking = scenario === 'guard and ordinary' || scenario === 'Codex look';
-    const engine = direct || scenario === 'Codex look' ? 'codex' : 'claude-code';
+    const event = scenario === 'event' || scenario === 'Codex event';
+    const engine = direct || scenario.startsWith('Codex ') ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
     const model = hosted ? hostedPin : engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-5-5';
     const { config, routines: store, usage } = lane.stores;
@@ -90,7 +96,9 @@ for (const scenario of cases) {
           scheduleJson: JSON.stringify(once ? { version: 1, kind: 'once', localDateTime, at }
             : { version: 1, kind: 'cron', expression }),
           timezone: 'UTC', outputPolicy: images ? 'post_on_change' : 'post', authorityMode: direct ? 'live_direct_member_v1' : 'live_channel_v1',
-        }, nextRunAt: at, projectedDailyStarts: once ? 0 : images ? 48 : 24, reservations: [{ windowStart: at, count: 1 }],
+          ...(event ? { triggerKind: 'event' as const, ...EVENT_TRIGGER_SCHEDULE } : {}),
+        }, ...(event ? { nextRunAt: null, projectedDailyStarts: 0, reservations: [] }
+          : { nextRunAt: at, projectedDailyStarts: once ? 0 : images ? 48 : 24, reservations: [{ windowStart: at, count: 1 }] }),
       }, idempotencyKey: 'create:fixture', sourceVisibility: direct ? 'private' : 'public',
     });
     const digest = destination ? routineDestinationBindingDigest(routineId, TEAM, destination) : null;
@@ -277,7 +285,7 @@ for (const scenario of cases) {
     if (scenario === 'memory replacement') {
       await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'Previously 37.', expectedRevision: 0 });
     }
-    assert.equal((await store.getRoutine(routineId))!.state, 'active');
+    assert.equal((await store.getRoutineOrTrigger(routineId))!.state, 'active');
     const due = async (now: number) => {
       const { runs } = await store.claimDueSchedules({ now, owner: 'heartbeat', limit: 25 });
       assert.equal(runs.length, 1);
@@ -294,6 +302,9 @@ for (const scenario of cases) {
       assert.ok(result.effect === 'run_queued');
       occurrenceId = result.runId;
       assert.equal((await store.getRoutine(routineId))!.nextRunAt, at);
+    } else if (event) {
+      occurrenceId = (await store.createOccurrence({ runId: 'run_event', idempotencyKey: 'run:event', routineId,
+        routineVersion: routine.version, scheduledFor: at, triggerSource: 'event', queuedAt: at, deadlineAt: at + 900_000 })).id;
     } else occurrenceId = await due(at);
     const { attempt } = await store.startAdmissionAttempt({
       occurrenceId, owner: 'heartbeat', invokeStartedAt: at, leaseUntil: at + 30_000,
@@ -443,6 +454,13 @@ for (const scenario of cases) {
         assert.ok(outcomes.includes('completed'));
       } else await execute();
       assert.ok(!events.includes('workspace'), events.join(' '));
+      if (event) {
+        assert.equal(run().status, 'succeeded', JSON.stringify(run().flueAgentSettlement));
+        assert.equal(posts().length, 1);
+        assert.deepEqual([...seen.catalogs[0]!].sort(), [...EVENT_RUN_TOOLS].sort());
+        assert.equal(await execute(), 'superseded');
+        return;
+      }
       if (workspace && files) {
         const { workspaces, destroyed } = workspace;
         assert.deepEqual(seen.catalogs[0]?.filter(name => name.startsWith('workspace_')), WORKSPACE_DIRECT_TOOL_NAMES);

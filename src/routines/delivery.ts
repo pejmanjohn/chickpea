@@ -106,7 +106,7 @@ export async function drainRoutinePauseNotices(
   let settled = 0;
   for (const notice of pending) {
     const run = await input.store.getRun(notice.occurrenceId);
-    const routine = run ? await input.store.getRoutine(run.routineId) : undefined;
+    const routine = run ? await input.store.getRoutineOrTrigger(run.routineId) : undefined;
     if (!run || !routine || !eligibleRecoveryNotice(routine, notice)) {
       if (await settleRecoveryNoticeWithoutPosting(input.store, notice.occurrenceId, now())) settled += 1;
       continue;
@@ -919,7 +919,7 @@ export function renderRoutineDelivery(
 function appendRoutineRunContext(
   rendered: RenderedSlackMessage,
   routine: Pick<RoutineDefinition, 'id' | 'timezone'>,
-  run: Pick<RoutineRun, 'scheduledFor'>,
+  run: Pick<RoutineRun, 'scheduledFor' | 'triggerSource'>,
   publicUrl: string | undefined,
   agentId: string | undefined,
   privateDestination = false,
@@ -941,12 +941,13 @@ function appendRoutineRunContext(
 
 function routineRunContext(
   routine: Pick<RoutineDefinition, 'id' | 'timezone'>,
-  run: Pick<RoutineRun, 'scheduledFor'>,
+  run: Pick<RoutineRun, 'scheduledFor' | 'triggerSource'>,
   publicUrl: string | undefined,
   agentId: string | undefined,
   privateDestination = false,
 ): string {
   const scheduled = formatScheduledTime(run.scheduledFor, routine.timezone);
+  if (run.triggerSource === 'event') return `Started by an event ${scheduled}`;
   if (privateDestination) return `Scheduled ${scheduled}`;
   const adminBase = buildSlackAdminUrl(publicUrl);
   if (!adminBase || !agentId) return `Scheduled ${scheduled}`;
@@ -981,6 +982,7 @@ function routineReplyFooter(
     agentId: access.config.agentId,
     publicUrl: access.publicUrl,
     ...(routine.destination.kind === 'direct_thread' ? { includeConfigureLink: false } : {}),
+    ...(routine.triggerKind === 'event' ? { startedByEvent: true } : {}),
   };
 }
 
@@ -1071,7 +1073,7 @@ function eligibleRecoveryNotice(
   routine: RoutineDefinition,
   notice: RoutineRecoveryDelivery,
 ): boolean {
-  return routine.triggerKind === 'schedule' &&
+  return routine.triggerKind !== 'once' &&
     !(routine.destination.kind === 'channel' && notice.failureClass === 'direct_thread_unavailable');
 }
 

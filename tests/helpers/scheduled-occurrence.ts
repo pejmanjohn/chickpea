@@ -78,6 +78,10 @@ export async function saveScheduledRoutine(store: RoutineStore, input: {
   taskText: string;
   workspaceId?: string;
   once?: boolean;
+  /** Save an event trigger, which has no schedule. */
+  event?: boolean;
+  /** Unknown by default, and the work ledger records no run of an unknown Channel. */
+  sourceVisibility?: 'public' | 'private';
   provenance: RoutineRequestProvenanceInput | null;
   saveSurface?: RoutineSaveSurface | null;
   savedBy?: string;
@@ -91,8 +95,10 @@ export async function saveScheduledRoutine(store: RoutineStore, input: {
     scheduleJson: JSON.stringify(input.once ? { version: 1, kind: 'once', at: SCHEDULED_DUE_AT }
       : { version: 1, kind: 'cron', expression: scheduleInput }),
     timezone: 'Europe/London', outputPolicy: 'post' as const, authorityMode: 'live_channel_v1' as const,
+    // Written out: the released-reader checks run this helper against builds that have no event trigger.
+    ...(input.event ? { triggerKind: 'event' as const, scheduleInput: 'On an event', scheduleJson: '{"version":1,"kind":"event"}' } : {}),
   };
-  const timing = { nextRunAt: SCHEDULED_DUE_AT, projectedDailyStarts: input.once ? 0 : 1, reservations: [{ windowStart: SCHEDULED_DUE_AT, count: 1 }] };
+  const timing = input.event ? { nextRunAt: null, projectedDailyStarts: 0, reservations: [] } : { nextRunAt: SCHEDULED_DUE_AT, projectedDailyStarts: input.once ? 0 : 1, reservations: [{ windowStart: SCHEDULED_DUE_AT, count: 1 }] };
   const saveSurface = input.saveSurface === undefined ? 'slack' : input.saveSurface;
   return store.save({
     actorId: input.savedBy ?? RUNS_AS_USER, actorClass: 'operator', workspaceId: input.workspaceId ?? SCHEDULED_WORKSPACE, channelId: SCHEDULED_CHANNEL,
@@ -100,6 +106,7 @@ export async function saveScheduledRoutine(store: RoutineStore, input: {
       ? { action: 'edit', routineId: SCHEDULED_ROUTINE, expectedVersion: input.edit.expectedVersion, ...timing, definition }
       : { action: 'create', routineId: SCHEDULED_ROUTINE, ...timing, definition },
     provenance: input.provenance,
+    ...(input.sourceVisibility ? { sourceVisibility: input.sourceVisibility } : {}),
     ...(saveSurface ? { saveSurface } : {}),
     ...(input.savedThread
       ? { destination: { kind: 'channel' as const, channelId: SCHEDULED_CHANNEL, threadTs: input.savedThread.ts } }
@@ -157,6 +164,10 @@ interface OccurrenceOptions {
   modelRoute?: RuntimePlanV2['modelRoute'];
   admit?: (data: unknown) => void;
   readPlan?: (data: unknown) => string;
+  /** What the Agent remembers, as a schedule's prompt would carry it. */
+  memory?: string;
+  /** Messages already in the Channel. */
+  channelMessages?: Array<{ user: string; text: string; ts: string }>;
   posts?: string[];
   runsAs?: RunsAs;
   speaker?: RoutineRuntimeAccess['speaker'];
@@ -172,18 +183,19 @@ export async function runScheduledOccurrence(store: RoutineStore, input: Occurre
 
 export async function tryScheduledOccurrence(store: RoutineStore, input: OccurrenceOptions): Promise<ScheduledOccurrence | 'resumable'> {
   const routineId = input.routineId ?? SCHEDULED_ROUTINE;
-  const routine = (await store.getRoutine(routineId))!;
+  // An older build, which the released-reader checks run this against, has one reader for both.
+  const routine = (await (store.getRoutineOrTrigger ?? store.getRoutine).call(store, routineId))!;
   const run = await store.createOccurrence({
     runId: SCHEDULED_OCCURRENCE, idempotencyKey: 'run:scheduled', routineId,
     routineVersion: routine.version,
-    scheduledFor: SCHEDULED_DUE_AT, triggerSource: routine.triggerKind === 'once' ? 'once' : 'schedule', queuedAt: SCHEDULED_DUE_AT, deadlineAt: SCHEDULED_DUE_AT + 60_000,
+    scheduledFor: SCHEDULED_DUE_AT, triggerSource: routine.triggerKind, queuedAt: SCHEDULED_DUE_AT, deadlineAt: SCHEDULED_DUE_AT + 60_000,
   });
   const attempt = run.status === 'running' ? (await store.listAdmissions(run.id))[0]! : await store.startAdmissionAttempt({
     occurrenceId: run.id, owner: 'heartbeat', invokeStartedAt: SCHEDULED_DUE_AT, leaseUntil: SCHEDULED_DUE_AT + 30_000,
   });
   const client = new WebClient('xoxb-test', {
     slackApiUrl: 'https://slack.invalid/api/', retryConfig: { retries: 0 },
-    fetch: async () => Response.json({ ok: true, messages: [], channel: SCHEDULED_CHANNEL, ts: '1795000200.000100' }),
+    fetch: async () => Response.json({ ok: true, messages: input.channelMessages ?? [], channel: SCHEDULED_CHANNEL, ts: '1795000200.000100' }),
   });
   if (input.posts) client.chat.postMessage = async request => {
     input.posts!.push('text' in request ? request.text ?? '' : '');
@@ -240,8 +252,10 @@ export async function tryScheduledOccurrence(store: RoutineStore, input: Occurre
       resolveModel: async () => ({ model: config.model }),
       codingWorkspaceConfigured: async () => false,
       preparePrompt: (occurrence, saved, access, env) => prepareRoutinePrompt(occurrence, saved, access, env, client, {
+        prepareLease: async () => async () => true,
         contextStore: { listSlackPublicContext: () => input.savedThread?.history ?? [], listRecentSlackPublicContext: () => [] },
         prepareMemory: async () => ({
+          ...(input.memory ? { promptBlock: input.memory } : {}),
           conversationKey: 'routine-context', memoryEpoch: 1, selection: { entries: [] },
           footerItems: [], visibilityBarrierAt: null, ownerBound: true,
           validateLease: async () => true, confirmInjection: async () => true,

@@ -48,7 +48,14 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const delivery = useDelivery();
   const turn = scheduledEngineTurn();
   turn?.verify(data, delivery);
-  const artifactPlan = routineArtifactPlan(data.runtimePlan, delivery);
+  // The frozen data and the host's signal must agree on what started the run.
+  const event = data.event === true;
+  if (event !== (delivery.kind === 'signal' && delivery.attributes?.triggerSource === 'event')) {
+    throw new Error('A routine run does not match what started it.');
+  }
+  // Checked for every run, though an event run attaches nothing.
+  const savedDestination = routineArtifactPlan(data.runtimePlan, delivery);
+  const artifactPlan = event ? undefined : savedDestination;
   // Acts as the runs-as member in the saved destination, never as a live
   // message. A legacy routine, an occurrence admitted before the host sent
   // its principal, and a file delivery check get none and mount no Slack tools.
@@ -62,7 +69,16 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const writeSurface = useDataWriter(SLACK_SCHEDULED_SURFACE_DATA_NAME, { schema: SlackScheduledSurfaceSchema });
   useRuntimePlanAgent(artifactPlan ?? data.runtimePlan, id, {
     artifactToolsDisabled: artifactPlan === undefined,
-    ...(principal
+    // Outside text reaches an event run: no Slack family mounts for its
+    // principal, which only tells the engine whom the run acts as.
+    ...(event
+      ? {
+          additionalActivityToolDescriptors: scheduledSlackActivityDescriptors(),
+          mountBeforeTenantTools: () => useSlackRunComponents(data.runtimePlan, undefined, {
+            table: writeTable, display: writeDisplay, posts: true,
+          }, resolveAgentPlatformEnv),
+        }
+      : principal
       ? {
           schedule: principal,
           ...(turn ? { useSavedImage: turn.useSavedImage } : {}),
@@ -94,7 +110,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
       ? { connectorUsageCorrelation: data.connectorUsageCorrelation }
       : {}),
   });
-  if (!artifactPlan) {
+  if (!artifactPlan && !event) {
     useInstruction('This old queued occurrence has no verified file destination. Return its result as text; file delivery requires a newly scheduled occurrence.');
   }
   useChickpeaResponseMetadata(data.requestedModel);

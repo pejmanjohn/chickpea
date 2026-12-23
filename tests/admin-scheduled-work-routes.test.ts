@@ -18,6 +18,7 @@ import type { IdentityStore } from '../src/identity/types.ts';
 import { RoutineService } from '../src/routines/service.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
+import { EVENT_TRIGGER_SCHEDULE } from '../src/routines/schedule-signal.ts';
 import type { RoutineDefinitionContent } from '../src/routines/types.ts';
 import type { SlackTransport } from '../src/slack/transport/types.ts';
 import { promisify } from '../src/state/async-facade.ts';
@@ -394,6 +395,66 @@ test('Scheduled Work structurally redacts private and unlinked definition conten
   } finally {
     routines.close();
     work.close();
+  }
+});
+
+test('no schedule route reads, controls or hands over an event trigger by its ID', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'chickpea-admin-event-trigger-')), 'state.db');
+  const routines = new SqliteRoutineStore(path, () => NOW);
+  const work = new SqliteWorkStore(path, { now: () => NOW });
+  const usage = new SqliteUsageStore(path, () => NOW);
+  const config = new SqliteConfigStore(path, agentRoutineDeletion, { agents: [] });
+  const settings = new SqliteSettingsStore(path);
+  try {
+    const agent = await config.createAgent({
+      id: 'agent_triage', name: 'Triage', instructions: 'Triage.', enabled: true, lifecycle: 'active',
+      creatorMembershipId: 'membership_test_owner', editPolicy: 'creator_and_admins', model: 'local-stub/triage',
+      skills: [], mcpServers: [], apiConnections: [], repositories: [],
+    });
+    const app = createAdminRoutes({ store: config, settings, routines, work, usage, ...testAdminAuthority(TOKEN), knownProviders: new Set(['local-stub']) });
+    const headers = testAdminHeaders(TOKEN, { 'content-type': 'application/json' });
+    const statuses: Record<string, number[]> = {};
+    for (const [kind, timing] of Object.entries({
+      schedule: { definition: definition(), nextRunAt: NOW + 3_600_000, projectedDailyStarts: 5, reservations: [{ windowStart: NOW + 3_600_000, count: 1 }] },
+      event: { definition: { ...definition(), triggerKind: 'event' as const, ...EVENT_TRIGGER_SCHEDULE }, nextRunAt: null, projectedDailyStarts: 0, reservations: [] },
+    })) {
+      const routine = await routines.save({
+        actorId: 'U_OWNER', actorClass: 'member', workspaceId: 'T_TEST', channelId: 'C_TRIAGE', sourceVisibility: 'public',
+        draft: { action: 'create', routineId: `routine_${kind}`, ...timing }, idempotencyKey: `seed:${kind}`,
+      });
+      const reference = await config.putAgentScheduleReference({
+        boundRoutineVersion: 1, scheduleId: routine.id, agentId: agent.id, workspaceId: 'T_TEST', channelId: 'C_TRIAGE',
+        createdByMembershipId: 'membership_someone', runsAsMembershipId: 'membership_someone', authorityReceiptId: `receipt_${kind}`,
+        requiredConnectionAccountIds: [], state: 'active',
+      }, 0);
+      const run = await routines.createOccurrence({
+        runId: `rrun_${kind}`, idempotencyKey: `run:${kind}`, routineId: routine.id, routineVersion: 1, scheduledFor: NOW,
+        triggerSource: routine.triggerKind, queuedAt: NOW, deadlineAt: NOW + 900_000,
+      });
+      const post = (url: string, body: object) => app.request(url, { method: 'POST', headers: { ...headers, 'idempotency-key': `${kind}:${url.length}` }, body: JSON.stringify(body) });
+      const responses = [
+        await app.request(`/admin/api/audit/scheduled_work/routines/${routine.id}`, { headers }),
+        await app.request(`/admin/api/audit/scheduled_work/runs/${run.id}`, { headers }),
+        await post(`/admin/api/agents/${agent.id}/schedules/${routine.id}/reassign`, { runsAsMembershipId: 'membership_test_owner', expectedAuthorityRevision: reference.revision + 1 }),
+        await post(`/admin/api/agents/${agent.id}/schedules/${routine.id}/control`, { action: 'pause', expectedVersion: 1 }),
+        await post(`/admin/api/audit/scheduled_work/routines/${routine.id}/control`, { action: 'disable', expectedVersion: 2 }),
+      ];
+      statuses[kind] = responses.map(({ status }) => status);
+      if (kind === 'event') {
+        assert.equal((await config.getAgentScheduleReference(routine.id))?.runsAsMembershipId, 'membership_someone', 'who it acts as is unchanged');
+        assert.equal((await routines.getRoutineOrTrigger(routine.id))?.state, 'active');
+      }
+      for (const subject of [routine.id, run.id]) {
+        const audit = await app.request(`/admin/api/audit/scheduled_work/events?subjectId=${subject}`, { headers });
+        const shown = (await audit.json() as { events: unknown[] }).events.length;
+        assert.equal(shown > 0, kind === 'schedule', `${kind} audit of ${subject}`);
+      }
+    }
+    assert.deepEqual(statuses.event, [404, 404, 404, 404, 404]);
+    // The control: each route reaches a schedule set up the same way. Only the stale authority revision is refused.
+    assert.deepEqual(statuses.schedule, [200, 200, 409, 200, 200]);
+  } finally {
+    for (const store of [routines, work, usage, config, settings]) store.close();
   }
 });
 

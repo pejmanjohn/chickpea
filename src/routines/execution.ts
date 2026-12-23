@@ -92,6 +92,7 @@ import {
 import {
   normalizeRoutineModelResult,
   prepareRoutineMemoryLease,
+  eventExecutionInstructions,
   prepareRoutinePrompt,
   routineExecutionInstructions,
   routineTurn,
@@ -103,6 +104,7 @@ import {
   routineSpeakerSettingKey,
   serializeRoutineSpeaker,
 } from './schedule-signal.ts';
+import { EVENT_RUN_LEDGER_INPUT, eventRunParts } from './event-run.ts';
 import type { RoutinePrincipalAttributes } from './principal-attributes.ts';
 import {
   parseSlackArtifactReceipts,
@@ -216,7 +218,7 @@ export async function executeRoutineOccurrence(
   const now = dependencies.now ?? Date.now;
   const current = await input.store.getRun(input.occurrenceId);
   if (!current || !['admitting', 'running'].includes(current.status)) return 'superseded';
-  const routine = await input.store.getRoutine(current.routineId);
+  const routine = await input.store.getRoutineOrTrigger(current.routineId);
   if (!routine || routine.deletedAt !== null || routine.version < current.routineVersion) {
     await failUnsettledRun(
       input.store,
@@ -230,6 +232,16 @@ export async function executeRoutineOccurrence(
   const admission = (await input.store.listAdmissions(current.id))
     .find((candidate) => candidate.attempt === input.attempt);
   if (!admission) return 'superseded';
+  // An event trigger's run is narrowed by its source, so no other source may
+  // start one. Nobody's task failed, so it counts against nothing.
+  if ((routine.triggerKind === 'event') !== (current.triggerSource === 'event')) {
+    if (current.status === 'running') {
+      await abortRefusedAttempt(current, admission, dependencies.handle);
+      await settleRefusedWithoutPreparation({ env: input.env, run: current, admission, attempt: input.attempt }, dependencies);
+    }
+    await skipRun(input.store, current.id, now(), SOURCE_MISMATCH_SKIP);
+    return 'completed';
+  }
   // A suspended or ended installation starts nothing and is delivered
   // nothing: the occurrence is skipped, with no notice, no pause and no
   // failure counted, and never replayed on resume. One never prepared is
@@ -431,7 +443,8 @@ async function executeObservedOccurrence(
     }
     await prepared.workLifecycle?.markInvoked();
 
-    review = await startRunReview(input.env, {
+    // An event is an outside sender's text, which no one here agreed to share.
+    review = prepared.run.triggerSource === 'event' ? undefined : await startRunReview(input.env, {
       surface: 'routine',
       // Fails closed: a Channel routine is copied only once Slack said its Channel is unshared.
       sharedChannel: prepared.routine.destination.kind !== 'direct_thread' && prepared.access.channelShared !== false,
@@ -660,7 +673,7 @@ async function prepareExecution(
   let envelope = input.run.flueAgentEnvelope;
   let sandboxUnavailableFallback = false;
   if (!envelope) {
-    const parts = await resolveAgentRunPlan({
+    const resolvedParts = await resolveAgentRunPlan({
       assignment: routineAssignment(input.routine, access, modelCredential),
       model: access.config.model,
       workspaceId: input.routine.workspaceId,
@@ -687,6 +700,7 @@ async function prepareExecution(
             settingsStore,
           ),
     });
+    const parts = input.run.triggerSource === 'event' ? eventRunParts(resolvedParts) : resolvedParts;
     const installation = installationOwnershipOf(input.env);
     envelope = createEnvelope({
       ...(installation ? { installation } : {}),
@@ -868,11 +882,11 @@ function createEnvelope(input: {
     instructions: [
       input.access.config.instructions,
       externalActionAuthorityInstructions(input.access.config.agent.instructions),
-      ...routineExecutionInstructions(
+      ...(input.run.triggerSource === 'event' ? eventExecutionInstructions() : routineExecutionInstructions(
         input.routine.destination.kind,
         Boolean(input.routine.destination.threadTs),
         Boolean(input.access.actorMembershipId),
-      ),
+      )),
     ].join('\n'),
     memoryEpoch: input.prompt.memoryEpoch,
     // Artifacts follow the saved destination only. The prompt turn's
@@ -882,6 +896,7 @@ function createEnvelope(input: {
   const initialData: RoutineExecutionInitialData = {
     runtimePlan,
     requestedModel: input.access.config.model,
+    ...(input.run.triggerSource === 'event' ? { event: true as const } : {}),
     connectorUsageCorrelation: {
       operationId: input.run.id,
       ...(input.run.canonicalRunId ? { runId: input.run.canonicalRunId } : {}),
@@ -985,7 +1000,8 @@ async function createRoutineShadowLifecycle(
       onGap?.();
       return undefined;
     }
-    return await lifecycle.prepareExecution(executionPrompt(envelope)) ? lifecycle : undefined;
+    const ledgerInput = run.triggerSource === 'event' ? EVENT_RUN_LEDGER_INPUT : executionPrompt(envelope);
+    return await lifecycle.prepareExecution(ledgerInput) ? lifecycle : undefined;
   } catch {
     onGap?.();
     return undefined;
@@ -1487,6 +1503,13 @@ export const REFUSED_SKIP: SkipReason = {
   failureClass: 'policy_denied',
   publicError: 'The workspace was not admitted to run this occurrence.',
   skipReason: 'installation_not_admitted',
+};
+
+/** A run whose source is not its routine's kind. No current store makes one. */
+const SOURCE_MISMATCH_SKIP: SkipReason = {
+  failureClass: 'policy_denied',
+  publicError: 'This run was not started the way its routine allows.',
+  skipReason: 'trigger_source_mismatch',
 };
 
 /**

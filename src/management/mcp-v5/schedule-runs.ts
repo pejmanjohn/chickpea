@@ -48,7 +48,8 @@ export async function listScheduleRuns(deps: FiveZeroDeps, input: Input): Promis
     routineId: routine.id,
     limit: input.limit ?? SCHEDULE_RUNS_PAGE.default,
     ...(day ? { before: day.to } : {}),
-  })).filter(({ scheduledFor }) => !day || (scheduledFor >= day.from && scheduledFor < day.to));
+  })).filter((run): run is ScheduleRun => run.triggerSource !== 'event' &&
+    (!day || (run.scheduledFor >= day.from && run.scheduledFor < day.to)));
   const [posts, handles] = await Promise.all([
     dayPosts(store, routine, schedule.timezone, runs),
     // A schedule run's usage operation is its own id. Only a run get_agent_run opens for this caller gets a handle.
@@ -95,8 +96,11 @@ async function dayPosts(
   })));
 }
 
+/** A schedule's own run. An event trigger's runs are not a schedule's. */
+type ScheduleRun = RoutineRun & { triggerSource: Exclude<RoutineRun['triggerSource'], 'event'> };
+
 function receipt(
-  run: RoutineRun,
+  run: ScheduleRun,
   reportDate: string,
   routine: RoutineDefinition,
   day: DayPosts | undefined,
