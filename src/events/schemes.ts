@@ -203,12 +203,16 @@ export function readSignedEvent(scheme: EventScheme, secret: string, request: Si
 type Told = { kind: 'event'; type: string; payload: unknown } | { kind: 'ping' } | { kind: 'unreadable' };
 
 /**
- * What a sample would be read as, had its sender signed it. It is only ever
- * told back to whoever typed it. `name` is what GitHub and Sentry send in a header.
+ * What a sample would be read as, had its sender signed and sent it just now.
+ * It is only ever told back to whoever typed it. `name` is what GitHub and
+ * Sentry send in a header. A time in the body may be old, as in any event
+ * copied from a log. `untimed`: it has none, so no signature would save it.
  */
-export function readSampleEvent(scheme: EventScheme, name: string | undefined, body: string): Told {
+export function readSampleEvent(scheme: EventScheme, name: string | undefined, body: string): Told | { kind: 'untimed' } {
   const rules = SCHEMES[scheme];
-  return whatItTells(rules, { get: () => name ?? null }, readBody(new TextEncoder().encode(body), rules.form === true));
+  const payload = readBody(new TextEncoder().encode(body), rules.form === true);
+  if (payload !== undefined && rules.bodyTime && !Number.isFinite(rules.bodyTime(isRecord(payload) ? payload : {}))) return { kind: 'untimed' };
+  return whatItTells(rules, { get: () => name ?? null }, payload);
 }
 
 /** Whether this sender names its events in a header, so a body alone does not say what happened. */

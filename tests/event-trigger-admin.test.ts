@@ -276,6 +276,7 @@ test('a check says what the address would answer to the same event, and leaves n
   const refused = async (over: object) => { const [status, body] = await check(over); return [status, body.error]; };
   assert.deepEqual(await refused({ eventName: ' ' }), [400, 'sample_name_missing']);
   assert.deepEqual(await refused({ event: 'action: opened' }), [400, 'sample_not_json']);
+  assert.deepEqual(await refused({ sender: 'linear', event: '{"type":"Issue","action":"create"}' }), [400, 'sample_time_missing']);
   assert.deepEqual(await refused({ event: JSON.stringify('x'.repeat(256 * 1024)) }), [400, 'sample_too_large']);
   // Every byte of it is written as two.
   assert.deepEqual((await check({ event: `[${'"",'.repeat(80_000)}""]` }))[1].starts, true, 'an event the address would take');

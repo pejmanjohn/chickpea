@@ -306,7 +306,9 @@ test('an event is checked against the form as it stands, before anything is save
   assert.match(html(), /<ul><li>It has no issue\.state\.<\/li><\/ul>/);
   await click('trigger-condition-remove', { 'data-at': '0' });
   for (const [answer, said] of [[{ grouped: true }, /would start a run\.<\/strong> Later events with the same issue\.number would share its Slack thread\./],
-    [{ grouped: false }, /It has no issue\.number, so it would be handled on its own\./]] as const) {
+    [{ grouped: false }, /It has nothing to group by in issue\.number, so it would be handled on its own\./],
+    [{ starts: false, ping: true }, /about the webhook itself, not an event in GitHub\. It starts nothing\./],
+    [{ starts: false, type: { name: 'other', wanted: false } }, /Chickpea counts it as other, which isn't one of the events you chose\./]] as const) {
     answers.push({ starts: true, type: { name: 'issues.opened', wanted: true }, conditions: [], ...answer });
     await click('trigger-sample-check');
     assert.match(html(), said);
@@ -314,6 +316,13 @@ test('an event is checked against the form as it stands, before anything is save
   refuse('That isn\'t JSON.'); type('trigger-sample-event', 'nonsense'); await click('trigger-sample-check');
   assert.match(html(), /That isn't JSON\./);
   assert.match(html(), />nonsense<\/textarea>/);
+  type('trigger-sample-event', '{}');
+  assert.doesNotMatch(html(), /That isn't JSON/, 'an error about another event is not shown');
+  answers.push({ starts: true, type: { name: 'issues.opened', wanted: true }, conditions: [], grouped: true });
+  await click('trigger-sample-check');
+  assert.match(html(), /would start a run/);
+  await click('trigger-condition-add');
+  assert.doesNotMatch(html(), /would start a run/, 'nor an answer from before a condition was begun');
   assert.equal(calls.filter(({ path: at }) => !at.endsWith('/check')).length, 0);
 });
 

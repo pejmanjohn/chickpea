@@ -79,6 +79,10 @@ test('a sample is read as the request its sender signs', () => {
   }
   assert.equal(readSampleEvent('github', 'ping', '{"zen":"Design for failure.","hook_id":1}').kind, 'ping');
   for (const text of ['', 'not json', 'null']) assert.equal(readSampleEvent('stripe', undefined, text).kind, 'unreadable', text);
+  // The address refuses a Linear body without its time. An old time is what any event copied from a log has.
+  const linear = (body: string) => readSampleEvent('linear', undefined, body).kind;
+  assert.deepEqual([linear('{"type":"Issue"}'), linear('{"type":"Issue","webhookTimestamp":"soon"}'), linear('[]'), linear('nonsense')], ['untimed', 'untimed', 'untimed', 'unreadable']);
+  assert.equal(linear('{"type":"Issue","webhookTimestamp":1}'), 'event');
 });
 
 test('a signature that is nearly right is refused, whether cut, extended or one bit off', () => {

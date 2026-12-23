@@ -118,6 +118,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   secret_not_usable: 'That isn\'t a signing secret this sender uses. Copy it again from the sender.',
   sample_name_missing: 'Say what the event is called.',
   sample_not_json: 'That isn\'t JSON. Paste the whole body of the event.',
+  sample_time_missing: 'Linear puts a webhookTimestamp in every event. Without one, Chickpea would refuse it.',
   sample_too_large: 'That event is over 256 KB, so Chickpea would refuse it.',
   secret_changed: 'The secret was replaced since you opened this. If you don\'t have the new one, make another.',
   not_the_owner: 'Only the person this trigger runs as can change it.',
@@ -222,6 +223,7 @@ async function check(c: Context): Promise<Response> {
   if (namesEventsInHeader(sender) && !eventName) throw new Refusal(400, 'sample_name_missing');
   const read = readSampleEvent(sender, eventName, event);
   if (read.kind === 'unreadable') throw new Refusal(400, 'sample_not_json');
+  if (read.kind === 'untimed') throw new Refusal(400, 'sample_time_missing');
   if (read.kind === 'ping') return c.json({ starts: false, ping: true });
   const told = explainEventFilter(filter, read.type, read.payload);
   return c.json({

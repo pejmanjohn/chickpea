@@ -311,10 +311,9 @@
       return { sender: form.sender, filter: body.filter, groupBy: body.groupBy, eventName: form.sample.name.trim(), event: form.sample.text };
     }
 
-    // The answer is about what was asked, so it goes once the filter or the sample says something else.
-    function answered(form) {
-      return Boolean(form.sample && form.sample.answer) && form.sample.asked === JSON.stringify(sampleBody(form));
-    }
+    // What the person was told is about the form as it was, so it goes once the filter or the sample says something else.
+    function asking(form) { return JSON.stringify([sampleBody(form), form.conditions]); }
+    function told(form) { return Boolean(form.sample && (form.sample.answer || form.sample.error)) && form.sample.asked === asking(form); }
 
     function checkSample() {
       var form = state.form;
@@ -323,15 +322,14 @@
       var wrong = filterSlip(form, body) ||
         (SENDERS[form.sender].nameHeader && !body.eventName ? ["trigger-sample-name", "Say what the event is called."] : null) ||
         (body.event.trim() ? null : ["trigger-sample-event", "Paste an event first."]);
-      sample.error = wrong ? wrong[1] : "";
-      sample.answer = null;
+      Object.assign(sample, { asked: asking(form), error: wrong ? wrong[1] : "", answer: null });
       if (wrong) {
         host.render();
         host.focus(wrong[0]);
         return Promise.resolve();
       }
       return send("sample", "POST", "/check", body, function (answer) {
-        Object.assign(sample, { asked: JSON.stringify(body), answer: answer });
+        sample.answer = answer;
         return "trigger-sample-check";
       }, function (error) {
         sample.error = said(error, "The event could not be checked. Try again.");
@@ -445,7 +443,7 @@
       if (action === "trigger-secret" && state.setup) state.setup.pasted = target.value;
       var form = state.form;
       if (!form) return true;
-      var hadAnswer = answered(form);
+      var wasTold = told(form);
       var field = { "trigger-name": "name", "trigger-task": "task", "trigger-channel": "channelId", "trigger-types": "types", "trigger-group": "groupBy" }[action];
       if (field) form[field] = target.value;
       var rule = form.conditions[Number(target.getAttribute("data-at"))];
@@ -463,7 +461,7 @@
       if (action === "trigger-connection") {
         form.connections = form.connections.filter(function (id) { return id !== target.value; }).concat(target.checked ? [target.value] : []);
       }
-      if (hadAnswer && !answered(form)) host.render();
+      if (wasTold && !told(form)) host.render();
       return true;
     }
 
@@ -549,19 +547,19 @@
     }
 
     function answerHtml(form) {
-      if (!answered(form)) return "";
-      var answer = form.sample.answer;
-      var asked = JSON.parse(form.sample.asked);
-      if (answer.ping) return "<p>This is " + SENDERS[form.sender].label + "'s test of the address. It starts nothing.</p>";
+      var answer = told(form) && form.sample.answer;
+      if (!answer) return "";
+      var asked = JSON.parse(form.sample.asked)[0];
+      if (answer.ping) return "<p>This is about the webhook itself, not an event in " + SENDERS[form.sender].label + ". It starts nothing.</p>";
       if (answer.starts) {
         return "<p><strong>This event would start a run.</strong>" + (answer.grouped === null ? "" : answer.grouped
           ? " Later events with the same " + esc(asked.groupBy) + " would share its Slack thread."
-          : " It has no " + esc(asked.groupBy) + ", so it would be handled on its own.") + "</p>";
+          : " It has nothing to group by in " + esc(asked.groupBy) + ", so it would be handled on its own.") + "</p>";
       }
-      var reasons = (answer.type.wanted ? [] : ["It is called " + answer.type.name + ", which isn't one of the events you chose."])
+      var reasons = (answer.type.wanted ? [] : [(answer.type.name === "other" ? "Chickpea counts it as " : "It is called ") + answer.type.name + ", which isn't one of the events you chose."])
         .concat(asked.filter.conditions.map(function (rule, at) {
-          var told = answer.conditions[at];
-          return told.holds ? "" : told.missing ? "It has no " + rule.path + "."
+          var made = answer.conditions[at];
+          return made.holds ? "" : made.missing ? "It has no " + rule.path + "."
             : "\u201c" + [rule.path, OPS[rule.op]].concat(rule.op === "exists" ? [] : rule.value).join(" ") + "\u201d isn't true of it.";
         }).filter(Boolean));
       return "<p><strong>This event would be ignored.</strong></p><ul>" + reasons.map(function (reason) { return "<li>" + esc(reason) + "</li>"; }).join("") + "</ul>";
@@ -579,7 +577,7 @@
         (sender.nameHeader ? field("trigger-sample-name", "Event name", text("trigger-sample-name", sample.name, sender.samples[0].name), sender.label + " sends it in the " + sender.nameHeader + " header. Chickpea adds the event's action to it.") : "") +
         field("trigger-sample-event", "Event", '<textarea class="textarea mono" spellcheck="false" id="trigger-sample-event" data-action="trigger-sample-event" placeholder="{ }"' + (state.busy ? " disabled" : "") + ">" + esc(sample.text) + "</textarea>",
           "You can change it. Nothing is started or posted.") +
-        (sample.error ? '<p class="field-error" role="alert">' + esc(sample.error) + "</p>" : "") +
+        (sample.error && told(form) ? '<p class="field-error" role="alert">' + esc(sample.error) + "</p>" : "") +
         '<div class="trigger-answer" id="trigger-answer" role="status">' + answerHtml(form) + "</div><div>" +
         button("trigger-sample-check", "Check this event", { id: "trigger-sample-check", attrs: ' aria-describedby="trigger-answer"', busy: "sample", busyLabel: "Checking\u2026" }) + "</div></div>";
     }
