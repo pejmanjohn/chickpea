@@ -556,6 +556,7 @@ test('canonical visual states use authenticated production URLs and UI actions o
       agentBlankDescription: { path: '/admin/agents/agent_customer', actions: [] },
       agentMemory: { path: '/admin/agents/agent_research', actions: ['Memory'] },
       agentSchedules: { path: '/admin/agents/agent_release', actions: ['Schedules'] },
+      agentTriggers: { path: '/admin/agents/agent_release', actions: ['Triggers'] },
       agentWebsites: { path: '/admin/agents/agent_research', actions: ['Websites'] },
       channelsIndex: { path: '/admin/channels', actions: [] },
       channelDetail: { path: '/admin/channels/TVISUAL/C_RELEASES', actions: [] },

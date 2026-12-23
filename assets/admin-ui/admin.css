@@ -2308,7 +2308,8 @@ details[open].advanced summary::before {
 .agent-overflow-guidance { border-top: 1px solid var(--line); color: var(--text-3); font-size: .6875rem; line-height: 1.45; margin: 3px 4px 0; padding: 8px 6px 3px; }
 .agent-tabs-card { border: 1px solid #dfd2b9; border-radius: 16px; background: var(--bg); overflow: visible; }
 .agent-configuration-head { padding: 20px 20px 18px; }
-.agent-tabs-card .ptabs { background: #f5ecd9; border: 0; border-bottom: 1px solid #dfd2b9; border-radius: 0; padding: 10px; }
+.agent-tabs-card .ptabs { background: #f5ecd9; border: 0; border-bottom: 1px solid #dfd2b9; border-radius: 0; gap: 0; padding: 10px; }
+.agent-tabs-card .ptab { padding-inline: 9px; }
 .agent-tabs-card .ptab-panel { background: var(--bg); border: 0; border-radius: 0 0 15px 15px; min-height: 315px; padding: 28px; }
 .agent-tab-head { align-items: flex-start; display: flex; gap: 12px; margin-bottom: 8px; }
 .agent-tab-icon, .agent-card-icon { flex: none; height: 34px; width: 34px; }
@@ -2449,6 +2450,18 @@ button.capability-pill { cursor: pointer; }
 .agent-schedule-live { color: var(--text-3); font-size: .75rem; margin: 0; min-height: 18px; }
 .agent-schedule-live.error { color: var(--danger); }
 .agent-schedule-privacy-note { margin: 12px 0 0; }
+.trigger-actions { flex-wrap: wrap; justify-content: flex-end; }
+.trigger-head { display: flex; justify-content: flex-end; margin: 0 0 12px; }
+.trigger-form { display: flex; flex-direction: column; gap: 18px; }
+.trigger-title { color: var(--text); font-size: .9375rem; font-weight: 750; margin: 0; }
+.trigger-condition { align-items: center; display: grid; gap: 8px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) minmax(0, 3fr) auto; }
+.trigger-connections { border: 0; margin: 0; padding: 0; }
+.trigger-connections .field-label { margin-bottom: 6px; padding: 0; }
+.trigger-connection { align-items: center; color: var(--text); display: flex; font-size: .8125rem; gap: 8px; min-height: 28px; overflow-wrap: anywhere; }
+.trigger-connection input { accent-color: var(--ember-press); flex: none; height: 16px; width: 16px; }
+.trigger-copy { align-items: center; display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) auto; }
+.trigger-foot { align-items: center; display: flex; gap: 8px; }
+.trigger-foot .spacer { flex: 1; }
 .owner-memory-editor-head { align-items: flex-start; border-bottom: 1px solid #eee4d1; display: flex; gap: 18px; justify-content: space-between; padding-bottom: 16px; }
 .owner-memory-form { display: grid; gap: 13px; }
 .owner-memory-editor textarea { line-height: 1.65; min-height: 300px; resize: vertical; }
@@ -2569,6 +2582,7 @@ button.capability-pill { cursor: pointer; }
   .agent-tabs-card [id="ptab-panel-memory"] .owner-memory-editor { margin: 8px -20px -20px; }
   .agent-schedule-row { align-items: stretch; grid-template-columns: 1fr; }
   .agent-schedule-actions { justify-content: flex-start; }
+  .trigger-condition { grid-template-columns: 1fr; }
   .channel-capability-groups { grid-template-columns: 1fr; }
   .owner-memory-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .owner-memory-actions .spacer { display: none; }

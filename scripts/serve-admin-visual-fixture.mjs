@@ -36,6 +36,8 @@ export const CANONICAL_ADMIN_VISUAL_STATES = Object.freeze({
   agentBlankDescription: Object.freeze({ path: '/admin/agents/agent_customer', actions: Object.freeze([]) }),
   agentMemory: Object.freeze({ path: '/admin/agents/agent_research', actions: Object.freeze(['Memory']) }),
   agentSchedules: Object.freeze({ path: '/admin/agents/agent_release', actions: Object.freeze(['Schedules']) }),
+  // With --triggers. A trigger made here has an address this server answers.
+  agentTriggers: Object.freeze({ path: '/admin/agents/agent_release', actions: Object.freeze(['Triggers']) }),
   agentWebsites: Object.freeze({ path: '/admin/agents/agent_research', actions: Object.freeze(['Websites']) }),
   channelsIndex: Object.freeze({ path: '/admin/channels', actions: Object.freeze([]) }),
   channelDetail: Object.freeze({ path: '/admin/channels/TVISUAL/C_RELEASES', actions: Object.freeze([]) }),
@@ -858,6 +860,9 @@ function fakeSlackResponse(pathname, body) {
       ? { ok: true, channel }
       : { ok: false, error: 'channel_not_found' };
   }
+  if (pathname.endsWith('/conversations.members')) {
+    return { ok: true, members: [LOCAL_SLACK_BOT_ID, 'UVISUALOWNER'], response_metadata: { next_cursor: '' } };
+  }
   return { ok: false, error: 'fixture_endpoint_not_found' };
 }
 
@@ -1481,14 +1486,22 @@ export async function startAdminVisualFixture(options = {}) {
     const managedConnectionProviders = options.notionSignIns
       ? visualNotionProviders(await loadTsModule('src/connections/managed.ts'))
       : undefined;
+    // As a deployment does, a trigger's signing secret is kept encrypted.
+    let adminSettings = settings;
+    if (options.triggers) {
+      const { connectionSecretCustody, withConnectionSecretCustody } = await loadTsModule('src/config/connection-secret-store.ts');
+      const { createEventIngressRoutes } = await loadTsModule('src/events/ingress-routes.ts');
+      adminSettings = withConnectionSecretCustody(settings, connectionSecretCustody(undefined, generateCredentialKeyring()));
+      app.route('/', createEventIngressRoutes({ routines: () => routines, settings: () => adminSettings }));
+    }
     app.route('/', createAdminRoutes({
       ...(managedConnectionProviders ? { managedConnectionProviders } : {}),
       // The fixture runs no scheduler; a recipe's start needs one to save its schedules.
-      ...(options.recipeSetup ? { routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }) } : {}),
+      ...(options.recipeSetup || options.triggers ? { routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }) } : {}),
       ...(agentSlackApps ? { agentSlackApps: async () => agentSlackApps.service } : {}),
       updateFetch: async () => new Response('', { status: 404 }),
       store,
-      settings,
+      settings: adminSettings,
       memory,
       routines,
       usage,
@@ -1591,6 +1604,7 @@ function parseCliArgs(args) {
     else if (value === '--notion-sign-ins') parsed.notionSignIns = true;
     else if (value === '--agent-slack-apps') parsed.agentSlackApps = true;
     else if (value === '--recipe-setup') parsed.recipeSetup = true;
+    else if (value === '--triggers') parsed.triggers = true;
     else throw new Error(`Unknown argument: ${value}`);
   }
   return parsed;

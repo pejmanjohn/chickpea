@@ -31,7 +31,7 @@ const BUTTONS = [{
 test('the shell loads the panel after the renderer and before the application', () => {
   const html = renderAdminPage();
   const scripts = [...html.matchAll(/<script src="\/(admin-ui\/[a-z-]+\.js)\?v=/g)].map(([, path]) => path);
-  assert.deepEqual(scripts, ['admin-ui/slack-render.js', 'admin-ui/web-chat.js', 'admin-ui/admin.js']);
+  assert.deepEqual(scripts, ['admin-ui/slack-render.js', 'admin-ui/web-chat.js', 'admin-ui/triggers.js', 'admin-ui/admin.js']);
   assert.match(html, new RegExp(`<link rel="stylesheet" href="/${ADMIN_UI_WEB_CHAT_STYLESHEET_PATH}\\?v=`));
 });
 
