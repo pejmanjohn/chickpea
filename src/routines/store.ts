@@ -361,6 +361,9 @@ const NOT_STAGED_SQL = `NOT (COALESCE(destination_kind, 'channel') = 'channel' A
   SELECT 1 FROM routine_pending_authority WHERE routine_pending_authority.routine_id = routines.id
 ))`;
 
+/** Event triggers are not schedules: no schedule list shows one. */
+const NOT_EVENT_TRIGGER_SQL = "trigger_kind <> 'event'";
+
 const ACCESS_FAILURES = new Set<RoutineRun['failureClass']>([
   'creator_ineligible',
   'channel_ineligible',
@@ -1077,6 +1080,8 @@ export class RoutineStoreLogic {
       );
       if (destination.kind === 'channel') {
         this.replaceReservations(draft.routineId, draft.reservations);
+      } else if (draft.nextRunAt === null) {
+        throw routineError('routine_invalid_destination', 'An event trigger posts in a Channel.');
       } else {
         this.insertPendingAuthority(
           draft.routineId,
@@ -1136,6 +1141,9 @@ export class RoutineStoreLogic {
       throw routineError('routine_invalid_destination', 'A routine destination is immutable.');
     }
     assertDestinationAuthority(current.destination, draft.definition.authorityMode);
+    if ((current.triggerKind === 'event') !== (draft.definition.triggerKind === 'event')) {
+      throw routineError('routine_trigger_kind_fixed', 'A schedule and an event trigger cannot become each other.');
+    }
     if (
       current.triggerKind === 'once' &&
       Number(
@@ -1423,7 +1431,7 @@ export class RoutineStoreLogic {
       clauses.push('channel_id = ?');
       params.push(channelId);
     }
-    clauses.push(NOT_STAGED_SQL);
+    clauses.push(NOT_STAGED_SQL, NOT_EVENT_TRIGGER_SQL);
     return this.db
       .all(`SELECT * FROM routines WHERE ${clauses.join(' AND ')} ORDER BY created_at, id`, ...params)
       .map((row) => rowToRoutine(row as unknown as RoutineRow));
@@ -1464,7 +1472,7 @@ export class RoutineStoreLogic {
       );
       params.push(input.runStatus);
     }
-    clauses.push(NOT_STAGED_SQL);
+    clauses.push(NOT_STAGED_SQL, NOT_EVENT_TRIGGER_SQL);
     const cursor = input.cursor ?? 0;
     const where = `WHERE ${clauses.join(' AND ')}`;
     const rows = this.db.all(
@@ -1563,8 +1571,12 @@ export class RoutineStoreLogic {
       let projectedDailyStarts = routine.projectedDailyStarts;
       let reservationWindows = routine.reservationWindows;
       if (input.action === 'resume') {
-        const schedule = parseRoutineSchedule(routine.scheduleJson);
-        if (schedule.kind === 'once') {
+        const schedule = routine.triggerKind === 'event' ? undefined : parseRoutineSchedule(routine.scheduleJson);
+        if (!schedule) {
+          nextRunAt = null;
+          projectedDailyStarts = 0;
+          reservationWindows = [];
+        } else if (schedule.kind === 'once') {
           if (schedule.at <= at) {
             throw routineError(
               'routine_one_time_elapsed',
@@ -1676,14 +1688,13 @@ export class RoutineStoreLogic {
       }
       const routine = this.requiredMutableRoutine(input.routineId, input.routineVersion);
       if (
-        ((input.triggerSource === 'schedule' || input.triggerSource === 'once') && routine.state !== 'active') ||
-        (input.triggerSource === 'schedule' && routine.triggerKind !== 'schedule') ||
-        (input.triggerSource === 'once' && routine.triggerKind !== 'once') ||
+        (input.triggerSource !== 'run_now' &&
+          (routine.state !== 'active' || routine.triggerKind !== input.triggerSource)) ||
         (input.triggerSource === 'run_now' && (
           routine.state === 'pending_authority' ||
           routine.state === 'disabled' ||
           routine.state === 'completed' ||
-          routine.triggerKind === 'once'
+          routine.triggerKind !== 'schedule'
         ))
       ) {
         throw routineError('routine_state_ineligible', 'Routine cannot create this occurrence.');
@@ -1866,7 +1877,7 @@ export class RoutineStoreLogic {
       // Check the same active rows we count for capacity. A personal or unreadable
       // marker must not consume a slot, cause an overlap or reach admission.
       const active = this.db.get(
-        `SELECT COUNT(*) AS count,
+        `SELECT COUNT(*) FILTER (WHERE trigger_source <> 'event') AS count,
            group_concat(id) FILTER (WHERE status = 'queued' AND engine_run_json IS NOT NULL
              AND CASE WHEN json_valid(engine_run_json) THEN json_extract(engine_run_json, '$.v') IS NOT 2 ELSE 1 END
            ) AS obsolete
@@ -2131,7 +2142,8 @@ export class RoutineStoreLogic {
     }
     return this.db.transaction(() => {
       const { run, engine } = this.dispatchRun(input.occurrenceId);
-      if (engine) return 'superseded';
+      // The older executor cannot narrow an event run.
+      if (engine || run.triggerSource === 'event') return 'superseded';
       if (run.status === 'running' && run.flueRunId === input.flueRunId) return 'started';
       if (run.status !== 'admitting' || (run.flueRunId && run.flueRunId !== input.flueRunId)) {
         this.markAdmissionSuperseded(input.occurrenceId, input.flueRunId, input.startedAt);
@@ -2139,7 +2151,7 @@ export class RoutineStoreLogic {
       }
       const routine = this.getRoutine(run.routineId);
       if (
-        (run.triggerSource === 'schedule' || run.triggerSource === 'once') &&
+        run.triggerSource !== 'run_now' &&
         (!routine || routine.deletedAt !== null || routine.state !== 'active')
       ) {
         this.db.run(
@@ -2282,6 +2294,9 @@ export class RoutineStoreLogic {
         return 'superseded';
       }
       const routine = this.getRoutine(run.routineId);
+      if (input.envelope.schemaVersion !== 2 && run.triggerSource === 'event') {
+        throw routineError('routine_admission_conflict', 'An event run needs its narrowed envelope.');
+      }
       if (input.envelope.schemaVersion === 2 && (!routine ||
           input.envelope.message.attributes.routineId !== run.routineId ||
           input.envelope.message.attributes.occurrenceId !== run.id ||
@@ -2298,7 +2313,7 @@ export class RoutineStoreLogic {
         throw routineError('routine_admission_conflict', 'Routine schedule signal conflicts.');
       }
       if (
-        (run.triggerSource === 'schedule' || run.triggerSource === 'once') &&
+        run.triggerSource !== 'run_now' &&
         (!routine || routine.deletedAt !== null || routine.state !== 'active')
       ) {
         this.db.run(
@@ -3154,7 +3169,7 @@ export class RoutineStoreLogic {
     destination: RoutineDestination;
     creatorUserId: string;
     definition: RoutineDefinitionContent;
-    nextRunAt: number;
+    nextRunAt: number | null;
     projectedDailyStarts: number;
     reservations: RoutineScheduleReservation[];
     actorId: string;
@@ -3589,7 +3604,8 @@ export class RoutineStoreLogic {
     excludingRoutineId?: string,
   ): void {
     validateReservationInput(projectedDailyStarts, reservations, triggerKind);
-    const exclusion = excludingRoutineId ? ' AND id <> ?' : '';
+    const event = triggerKind === 'event';
+    const exclusion = ` AND trigger_kind ${event ? '=' : '<>'} 'event'${excludingRoutineId ? ' AND id <> ?' : ''}`;
     const params: SqlParam[] = excludingRoutineId ? [excludingRoutineId] : [];
     const deployment = Number(
       this.db.get(
@@ -3598,7 +3614,7 @@ export class RoutineStoreLogic {
         ...params,
       )?.count ?? 0,
     );
-    if (deployment >= ROUTINE_LIMITS.activeDeployment) {
+    if (deployment >= (event ? ROUTINE_LIMITS.activeEventTriggers : ROUTINE_LIMITS.activeDeployment)) {
       throw routineError('routine_active_limit', 'This deployment has reached its active routine limit.');
     }
     const channelParams: SqlParam[] = [workspaceId, channelId, ...params];
@@ -3610,9 +3626,10 @@ export class RoutineStoreLogic {
         ...channelParams,
       )?.count ?? 0,
     );
-    if (channel >= ROUTINE_LIMITS.activeChannel) {
+    if (channel >= (event ? ROUTINE_LIMITS.activeEventTriggersPerChannel : ROUTINE_LIMITS.activeChannel)) {
       throw routineError('routine_channel_limit', 'This channel has reached its active routine limit.');
     }
+    if (event) return;
     const projected = Number(
       this.db.get(
         `SELECT COALESCE(SUM(projected_daily_starts), 0) AS count FROM routines
@@ -3685,13 +3702,16 @@ export class RoutineStoreLogic {
   private assertOccurrenceCapacity(input: CreateRoutineOccurrenceInput): void {
     const rollingDayStart = input.queuedAt - 24 * 60 * 60 * 1_000;
     const rollingClusterStart = input.queuedAt - 15 * 60 * 1_000;
+    const event = input.triggerSource === 'event';
+    // Events and schedules each count only their own runs.
+    const own = `trigger_source ${event ? '=' : '<>'} 'event'`;
     const active = Number(
       this.db.get(
         `SELECT COUNT(*) AS count FROM routine_runs
-         WHERE status IN ('queued', 'admitting', 'running')`,
+         WHERE status IN ('queued', 'admitting', 'running') AND ${own}`,
       )?.count ?? 0,
     );
-    if (active >= ROUTINE_LIMITS.concurrentDeploymentRuns) {
+    if (active >= (event ? ROUTINE_LIMITS.concurrentEventRuns : ROUTINE_LIMITS.concurrentDeploymentRuns)) {
       throw routineError(
         'routine_concurrent_capacity',
         'This deployment has reached its active routine run limit.',
@@ -3700,21 +3720,24 @@ export class RoutineStoreLogic {
     const clusteredStarts = Number(
       this.db.get(
         `SELECT COUNT(*) AS count FROM routine_runs
-         WHERE queued_at > ? AND queued_at <= ? AND skip_reason IS NULL`,
+         WHERE queued_at > ? AND queued_at <= ? AND skip_reason IS NULL AND ${own}`,
         rollingClusterStart,
         input.queuedAt,
       )?.count ?? 0,
     );
-    if (clusteredStarts >= ROUTINE_LIMITS.startsPerRollingFifteenMinutes) {
+    if (clusteredStarts >= (event
+      ? ROUTINE_LIMITS.eventStartsPerRollingFifteenMinutes
+      : ROUTINE_LIMITS.startsPerRollingFifteenMinutes)) {
       throw routineError(
         'routine_cluster_capacity',
         'This deployment has reached its rolling routine start-rate limit.',
       );
     }
+    if (event) return;
     const totalStarts = Number(
       this.db.get(
         `SELECT COUNT(*) AS count FROM routine_runs
-         WHERE queued_at > ? AND queued_at <= ? AND skip_reason IS NULL`,
+         WHERE queued_at > ? AND queued_at <= ? AND skip_reason IS NULL AND ${own}`,
         rollingDayStart,
         input.queuedAt,
       )?.count ?? 0,
@@ -3877,7 +3900,7 @@ export class RoutineStoreLogic {
     const engineStatuses = scope === 'queued' ? "status = 'queued'" : "status IN ('queued', 'admitting')";
     const queuedFilter = action === SCHEDULE_UNAVAILABLE ? "status = 'queued'"
       : `((${engineStatuses} AND engine_run_json IS NOT NULL)
-         ${scope === 'engine' ? '' : "OR (status = 'queued' AND trigger_source IN ('schedule', 'once'))"})`;
+         ${scope === 'engine' ? '' : "OR (status = 'queued' AND trigger_source <> 'run_now')"})`;
     const queued = this.db.all(
       `SELECT * FROM routine_runs
        WHERE routine_id = ? AND ${queuedFilter}`,
@@ -4185,7 +4208,7 @@ export class RoutineStoreLogic {
     failureClass: RoutineRecoveryDelivery['failureClass'],
     at: number,
   ): void {
-    if (routine.triggerKind !== 'schedule') return;
+    if (routine.triggerKind === 'once') return;
     this.db.run(
       `INSERT INTO routine_recovery_deliveries (
         occurrence_id, claimed_at, status, message_ts, failure_class, updated_at
@@ -4334,7 +4357,9 @@ function validateDraft(draft: RoutineConfirmationDraft): RoutineConfirmationDraf
     return draft;
   }
   const definition = validateRoutineDefinition(draft.definition);
-  if (!Number.isSafeInteger(draft.nextRunAt) || draft.nextRunAt < 0) {
+  if (definition.triggerKind === 'event'
+    ? draft.nextRunAt !== null
+    : draft.nextRunAt === null || !Number.isSafeInteger(draft.nextRunAt) || draft.nextRunAt < 0) {
     throw routineError('routine_confirmation_invalid', 'Routine next occurrence is invalid.');
   }
   validateReservationInput(
@@ -4366,8 +4391,7 @@ function validateOccurrenceInput(input: CreateRoutineOccurrenceInput): void {
   }
   assertIdempotencyKey(input.idempotencyKey);
   if (
-    ((input.triggerSource === 'schedule' || input.triggerSource === 'once') && input.requestedBy != null) ||
-    (input.triggerSource === 'run_now' && !input.requestedBy)
+    (input.triggerSource === 'run_now') !== Boolean(input.requestedBy)
   ) {
     throw routineError('routine_occurrence_invalid', 'Routine occurrence is invalid.');
   }
@@ -4452,7 +4476,10 @@ function validRoutineAgentEnvelope(
   return message.kind === 'signal' && message.type === 'schedule' &&
     typeof message.body === 'string' && message.body.length > 0 &&
     ['channel', 'direct_thread'].includes(attributes.destinationKind) &&
-    ['schedule', 'once', 'run_now'].includes(attributes.triggerSource) &&
+    ['schedule', 'once', 'run_now', 'event'].includes(attributes.triggerSource) &&
+    // Only a run frozen as an event run is narrowed to what one may use.
+    (attributes.triggerSource === 'event') ===
+      ((envelope.initialData as RoutineExecutionInitialData | null)?.event === true) &&
     /^\d{1,16}$/.test(attributes.scheduledFor) &&
     Object.values(attributes).every((value) =>
       typeof value === 'string' && value.length <= ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH);
@@ -4589,6 +4616,10 @@ function validateReservationInput(
   reservations: RoutineScheduleReservation[],
   triggerKind: RoutineDefinition['triggerKind'],
 ): void {
+  if (triggerKind === 'event') {
+    if (projectedDailyStarts === 0 && Array.isArray(reservations) && reservations.length === 0) return;
+    throw routineError('routine_reservation_invalid', 'Routine capacity reservation is invalid.');
+  }
   const validStartProjection = triggerKind === 'once'
     ? projectedDailyStarts === 0
     : projectedDailyStarts >= 1 &&

@@ -6832,9 +6832,9 @@ export class WorkspaceManagementService {
     const existingRoutine = operation.routineId
       ? await this.stores.routines.getRoutine(operation.routineId)
       : undefined;
-    // An ID that names no routine, or another person's DM routine, gets this one answer
+    // An ID that names no schedule, or another person's DM routine, gets this one answer
     // whatever version or Channel is sent, so no error shows that the routine exists.
-    if (operation.routineId && !(existingRoutine && (
+    if (operation.routineId && !(existingRoutine && existingRoutine.triggerKind !== 'event' && (
       existingRoutine.destination.kind !== 'direct_thread' || this.directRoutineIsVisible(
         actor,
         existingRoutine,

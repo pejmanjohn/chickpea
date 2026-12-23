@@ -92,6 +92,7 @@ import {
 import {
   normalizeRoutineModelResult,
   prepareRoutineMemoryLease,
+  eventExecutionInstructions,
   prepareRoutinePrompt,
   routineExecutionInstructions,
   routineTurn,
@@ -103,6 +104,7 @@ import {
   routineSpeakerSettingKey,
   serializeRoutineSpeaker,
 } from './schedule-signal.ts';
+import { EVENT_RUN_LEDGER_INPUT, eventRunParts } from './event-run.ts';
 import type { RoutinePrincipalAttributes } from './principal-attributes.ts';
 import {
   parseSlackArtifactReceipts,
@@ -431,7 +433,8 @@ async function executeObservedOccurrence(
     }
     await prepared.workLifecycle?.markInvoked();
 
-    review = await startRunReview(input.env, {
+    // An event is an outside sender's text, which no one here agreed to share.
+    review = prepared.run.triggerSource === 'event' ? undefined : await startRunReview(input.env, {
       surface: 'routine',
       // Fails closed: a Channel routine is copied only once Slack said its Channel is unshared.
       sharedChannel: prepared.routine.destination.kind !== 'direct_thread' && prepared.access.channelShared !== false,
@@ -660,7 +663,7 @@ async function prepareExecution(
   let envelope = input.run.flueAgentEnvelope;
   let sandboxUnavailableFallback = false;
   if (!envelope) {
-    const parts = await resolveAgentRunPlan({
+    const resolvedParts = await resolveAgentRunPlan({
       assignment: routineAssignment(input.routine, access, modelCredential),
       model: access.config.model,
       workspaceId: input.routine.workspaceId,
@@ -687,6 +690,7 @@ async function prepareExecution(
             settingsStore,
           ),
     });
+    const parts = input.run.triggerSource === 'event' ? eventRunParts(resolvedParts) : resolvedParts;
     const installation = installationOwnershipOf(input.env);
     envelope = createEnvelope({
       ...(installation ? { installation } : {}),
@@ -868,11 +872,11 @@ function createEnvelope(input: {
     instructions: [
       input.access.config.instructions,
       externalActionAuthorityInstructions(input.access.config.agent.instructions),
-      ...routineExecutionInstructions(
+      ...(input.run.triggerSource === 'event' ? eventExecutionInstructions() : routineExecutionInstructions(
         input.routine.destination.kind,
         Boolean(input.routine.destination.threadTs),
         Boolean(input.access.actorMembershipId),
-      ),
+      )),
     ].join('\n'),
     memoryEpoch: input.prompt.memoryEpoch,
     // Artifacts follow the saved destination only. The prompt turn's
@@ -882,6 +886,7 @@ function createEnvelope(input: {
   const initialData: RoutineExecutionInitialData = {
     runtimePlan,
     requestedModel: input.access.config.model,
+    ...(input.run.triggerSource === 'event' ? { event: true as const } : {}),
     connectorUsageCorrelation: {
       operationId: input.run.id,
       ...(input.run.canonicalRunId ? { runId: input.run.canonicalRunId } : {}),
@@ -985,7 +990,8 @@ async function createRoutineShadowLifecycle(
       onGap?.();
       return undefined;
     }
-    return await lifecycle.prepareExecution(executionPrompt(envelope)) ? lifecycle : undefined;
+    const ledgerInput = run.triggerSource === 'event' ? EVENT_RUN_LEDGER_INPUT : executionPrompt(envelope);
+    return await lifecycle.prepareExecution(ledgerInput) ? lifecycle : undefined;
   } catch {
     onGap?.();
     return undefined;

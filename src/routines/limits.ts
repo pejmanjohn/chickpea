@@ -13,6 +13,11 @@ export const ROUTINE_LIMITS = {
   dueClaimsPerHeartbeat: 25,
   concurrentDeploymentRuns: 4,
   concurrentRunsPerRoutine: 1,
+  // Event triggers and their runs, counted apart from schedules so neither uses the other's room.
+  activeEventTriggers: 50,
+  activeEventTriggersPerChannel: 10,
+  concurrentEventRuns: 2,
+  eventStartsPerRollingFifteenMinutes: 4,
   minimumIntervalMs: 5 * 60 * 1_000,
   admissionGraceMs: 15 * 60 * 1_000,
   admissionLeaseMs: 2 * 60 * 1_000,

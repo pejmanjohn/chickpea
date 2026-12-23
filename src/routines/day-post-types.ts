@@ -19,7 +19,7 @@ export interface ListRoutineReportDateDeliveriesInput {
 /** A result a run of the report date posted, or may have posted. */
 export interface RoutineReportDateDelivery {
   runId: string;
-  triggerSource: 'schedule' | 'once' | 'run_now';
+  triggerSource: 'schedule' | 'once' | 'run_now' | 'event';
   scheduledFor: number;
   deliveryStatus: 'delivered' | 'unknown';
   deliveryMessageTs: string | null;

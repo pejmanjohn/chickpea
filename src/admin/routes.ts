@@ -10382,7 +10382,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return c.json({
         schedules: (await Promise.all(references.map(async (reference) => {
           const routine = await routines(c).getRoutine(reference.scheduleId);
-          if (!routine || routine.deletedAt !== null ||
+          if (!routine || routine.deletedAt !== null || routine.triggerKind === 'event' ||
               routine.workspaceId !== reference.workspaceId ||
               routine.channelId !== reference.channelId) return null;
           const direct = reference.destinationKind === 'direct_thread';

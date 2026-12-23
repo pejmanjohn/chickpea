@@ -17,7 +17,8 @@ import type {
 export const SCHEDULE_UNAVAILABLE = 'schedule_unavailable';
 
 export type RoutineState = 'pending_authority' | 'active' | 'paused' | 'disabled' | 'completed';
-type RoutineTriggerKind = 'schedule' | 'once';
+/** `event`: started by an outside event, never by the clock (docs/design/event-triggers.md). */
+type RoutineTriggerKind = 'schedule' | 'once' | 'event';
 export type RoutineOutputPolicy = 'post' | 'post_on_change';
 type RoutineAuthorityMode = 'live_channel_v1' | 'live_direct_member_v1';
 export type RoutineDestination =
@@ -40,7 +41,8 @@ export type RoutineRunStatus =
   | 'skipped'
   | 'cancelled'
   | 'superseded';
-type RoutineTriggerSource = 'schedule' | 'once' | 'run_now';
+/** What started a run: its routine's own trigger kind, or a person. */
+type RoutineTriggerSource = RoutineTriggerKind | 'run_now';
 type RoutineAdmissionStatus =
   | 'attempting'
   | 'attached'
@@ -172,7 +174,8 @@ export type RoutineConfirmationDraft =
       action: 'create';
       routineId: string;
       definition: RoutineDefinitionContent;
-      nextRunAt: number;
+      /** Null exactly for an event trigger, which also reserves no starts. */
+      nextRunAt: number | null;
       projectedDailyStarts: number;
       reservations: RoutineScheduleReservation[];
     }
@@ -181,7 +184,8 @@ export type RoutineConfirmationDraft =
       routineId: string;
       expectedVersion: number;
       definition: RoutineDefinitionContent;
-      nextRunAt: number;
+      /** Null exactly for an event trigger, which also reserves no starts. */
+      nextRunAt: number | null;
       projectedDailyStarts: number;
       reservations: RoutineScheduleReservation[];
     }

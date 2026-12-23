@@ -919,7 +919,7 @@ export function renderRoutineDelivery(
 function appendRoutineRunContext(
   rendered: RenderedSlackMessage,
   routine: Pick<RoutineDefinition, 'id' | 'timezone'>,
-  run: Pick<RoutineRun, 'scheduledFor'>,
+  run: Pick<RoutineRun, 'scheduledFor' | 'triggerSource'>,
   publicUrl: string | undefined,
   agentId: string | undefined,
   privateDestination = false,
@@ -941,12 +941,13 @@ function appendRoutineRunContext(
 
 function routineRunContext(
   routine: Pick<RoutineDefinition, 'id' | 'timezone'>,
-  run: Pick<RoutineRun, 'scheduledFor'>,
+  run: Pick<RoutineRun, 'scheduledFor' | 'triggerSource'>,
   publicUrl: string | undefined,
   agentId: string | undefined,
   privateDestination = false,
 ): string {
   const scheduled = formatScheduledTime(run.scheduledFor, routine.timezone);
+  if (run.triggerSource === 'event') return `Started by an event ${scheduled}`;
   if (privateDestination) return `Scheduled ${scheduled}`;
   const adminBase = buildSlackAdminUrl(publicUrl);
   if (!adminBase || !agentId) return `Scheduled ${scheduled}`;
@@ -1071,7 +1072,7 @@ function eligibleRecoveryNotice(
   routine: RoutineDefinition,
   notice: RoutineRecoveryDelivery,
 ): boolean {
-  return routine.triggerKind === 'schedule' &&
+  return routine.triggerKind !== 'once' &&
     !(routine.destination.kind === 'channel' && notice.failureClass === 'direct_thread_unavailable');
 }
 

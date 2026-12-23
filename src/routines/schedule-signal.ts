@@ -16,6 +16,9 @@ import type { SlackSpeaker } from '../slack/speaker.ts';
 
 export const ROUTINE_SCHEDULE_SIGNAL_TYPE = 'schedule';
 
+/** An event trigger's saved schedule: it has none, and nothing parses this as one. */
+export const EVENT_TRIGGER_SCHEDULE = { scheduleInput: 'On an event', scheduleJson: '{"version":1,"kind":"event"}' } as const;
+
 /** Host signal attributes every schedule occurrence must carry to be admitted. */
 export const ROUTINE_SCHEDULE_SIGNAL_IDENTITY_ATTRIBUTES = [
   'routineId',
