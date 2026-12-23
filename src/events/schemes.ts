@@ -20,11 +20,11 @@ export type EventScheme = typeof EVENT_SCHEMES[number];
 /** A signed time further from now than this is a replay, or a clock that is wrong. */
 export const SIGNED_TIME_TOLERANCE_MS = 5 * 60_000;
 /**
- * Linear tries again after a minute, an hour and six hours, and does not say
- * whether it signs a new time. A repeat inside this window meets the same
- * key, which is kept for days, so the longer wait lets no replay in.
+ * Linear tries again a minute, then an hour, then six hours later, and does
+ * not say whether it signs a new time. Its key leaves the time out and is kept
+ * for days, so a repeat is known either way and the longer wait lets no replay in.
  */
-export const LINEAR_TIME_TOLERANCE_MS = 7 * 60 * 60_000;
+export const LINEAR_TIME_TOLERANCE_MS = 8 * 60 * 60_000;
 
 export interface SignedRequest {
   headers: Pick<Headers, 'get'>;
@@ -69,8 +69,7 @@ interface Scheme {
 }
 
 const utf8 = (text: string) => text ? Buffer.from(text, 'utf8') : undefined;
-/** Node skips what is not base64 or hex, so text is checked before it is decoded. */
-const CANONICAL = { hex: /^[0-9a-f]{64}$/i, base64: /^[A-Za-z0-9+/]{43}=$/ } as const;
+const canonical = (text: string, encoding: 'hex' | 'base64') => encoding === 'hex' ? text.toLowerCase() : text;
 const seconds = (value: string | null | undefined) => value && /^\d{1,12}$/.test(value) ? Number(value) * 1_000 : undefined;
 const withAction = (resource: unknown, action: unknown) => typeof action === 'string' ? `${String(resource)}.${action}` : resource;
 
@@ -113,7 +112,10 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     // The whole secret is the key, `whsec_` included.
     key: utf8,
     claim(headers) {
-      const entries = (headers.get('stripe-signature') ?? '').split(',').map((entry) => entry.split('=', 2) as [string, string?]);
+      const entries = (headers.get('stripe-signature') ?? '').split(',').map((entry) => {
+        const at = entry.indexOf('=');
+        return [entry.slice(0, at), entry.slice(at + 1)] as const;
+      });
       const time = entries.find(([name]) => name === 't')?.[1];
       const signedAt = seconds(time);
       // One signature per secret while a secret is being replaced. Other entries are not signed.
@@ -146,6 +148,7 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     type: (_headers, payload) => withAction(payload.type, payload.action),
     bodyTime: (payload) => payload.webhookTimestamp,
     timeTolerance: LINEAR_TIME_TOLERANCE_MS,
+    id: (_headers, { webhookTimestamp: _sentAt, ...event }) => createHash('sha256').update(JSON.stringify(event)).digest('hex'),
   },
   zendesk: {
     header: 'x-zendesk-webhook-signature',
@@ -201,9 +204,11 @@ function signedBy(rules: Scheme, key: Uint8Array, claim: Claim, body: Uint8Array
   const expected = createHmac('sha256', key).update(claim.prefix ?? '').update(body).digest();
   let matched = false;
   for (const signature of claim.signatures) {
-    if (!CANONICAL[rules.encoding].test(signature)) continue;
+    const given = Buffer.from(signature, rules.encoding);
+    // Node skips what is not hex or base64, so what it read must be what was sent.
+    if (given.byteLength !== expected.byteLength || given.toString(rules.encoding) !== canonical(signature, rules.encoding)) continue;
     // Every signature is compared, so the time taken says nothing about which one matched.
-    if (timingSafeEqual(Buffer.from(signature, rules.encoding), expected)) matched = true;
+    if (timingSafeEqual(given, expected)) matched = true;
   }
   return matched;
 }
@@ -215,7 +220,7 @@ const recent = (at: unknown, now: number, tolerance: number) =>
 function readBody(body: Uint8Array, form: boolean): unknown {
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(body); } catch { return undefined; }
-  return parseJson(text) ?? (form && text.startsWith('payload=') ? parseJson(new URLSearchParams(text).get('payload') ?? '') : undefined);
+  return parseJson(text) ?? (form ? parseJson(new URLSearchParams(text).get('payload') ?? '') : undefined);
 }
 
 function parseJson(text: string): unknown {

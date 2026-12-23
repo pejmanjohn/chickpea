@@ -201,8 +201,9 @@ two updates can sign the same thing. Its unsigned delivery ID is the key, and
 changing it replays a request only for the five minutes its signed time lasts.
 
 Linear tries again after a minute, an hour and six hours, and does not say
-whether it signs a new time, so its window is seven hours. Its key is kept for
-longer than that, so no replay gets in.
+whether it signs a new time, so its window is eight hours. Its key is a hash of
+the body without that time, and is kept for longer, so a repeat is known either
+way and no replay gets in.
 
 The body is read by its own bytes, never by a header, because an unsigned header
 could make one signed request read as two events. GitHub's and Sentry's event
