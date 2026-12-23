@@ -662,6 +662,7 @@ async function prepareExecution(
     access.client,
     undefined,
     dayPost,
+    input.run.triggerSource === 'event' ? await input.store.occurrenceEvents(input.run.id) : [],
   );
   // Quarantined memory could never deliver.
   if (prompt?.quarantined) {

@@ -78,6 +78,7 @@ import type { MemoryRpcRequest, MemoryRpcResponse } from '../memory/types.ts';
 import type { RoutineRpcRequest, RoutineRpcResponse } from '../routines/types.ts';
 import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from '../routines/day-post-types.ts';
 import type { RecipeRoutineRpcRequest, RecipeRoutineRpcResponse } from '../routines/recipe-types.ts';
+import type { RoutineEventRpcRequest, RoutineEventRpcResponse } from '../routines/event-types.ts';
 import type { ConfigRecipeRpcRequest, ConfigRecipeRpcResponse } from './agent-recipe-store.ts';
 import type { RoutineRecoveryRpcRequest, RoutineRecoveryRpcResponse } from '../routines/recovery-types.ts';
 import type { UsageRpcRequest, UsageRpcResponse } from '../usage/types.ts';
@@ -790,6 +791,8 @@ export interface TagStateRpc {
    */
   configRecipe(request: ConfigRecipeRpcRequest): Promise<StateRpcResult<ConfigRecipeRpcResponse>>;
   routinesRecipe(request: RecipeRoutineRpcRequest): Promise<StateRpcResult<RecipeRoutineRpcResponse>>;
+  /** The event inbox. A store on older code has no events: a claim finds none, and a request that would leave one fails. */
+  routinesEvents(request: RoutineEventRpcRequest): Promise<StateRpcResult<RoutineEventRpcResponse>>;
   routinesRecovery(request: RoutineRecoveryRpcRequest, engineSchedules?: 1): Promise<StateRpcResult<RoutineRecoveryRpcResponse>>;
   // -- usage observability ------------------------------------------------
   usageExecute(request: UsageRpcRequest): Promise<StateRpcResult<UsageRpcResponse>>;

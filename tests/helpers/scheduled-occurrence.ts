@@ -133,6 +133,8 @@ export async function pauseAndResume(store: RoutineStore, actorId = RUNS_AS_USER
 export async function scheduledOccurrence(input: Parameters<typeof saveScheduledRoutine>[1] & {
   runsAs?: RunsAs;
   speaker?: RoutineRuntimeAccess['speaker'];
+  /** See OccurrenceOptions. */
+  eventBody?: string;
   /** Rewrites what the store returns for the routine's revisions. */
   revisions?: (revisions: RoutineRevision[]) => RoutineRevision[];
   /** A thread the routine posts in, and what the record holds of it. */
@@ -164,6 +166,8 @@ interface OccurrenceOptions {
   modelRoute?: RuntimePlanV2['modelRoute'];
   admit?: (data: unknown) => void;
   readPlan?: (data: unknown) => string;
+  /** An event run's payload, as the inbox keeps it. */
+  eventBody?: string;
   /** What the Agent remembers, as a schedule's prompt would carry it. */
   memory?: string;
   /** Messages already in the Channel. */
@@ -190,6 +194,12 @@ export async function tryScheduledOccurrence(store: RoutineStore, input: Occurre
     routineVersion: routine.version,
     scheduledFor: SCHEDULED_DUE_AT, triggerSource: routine.triggerKind, queuedAt: SCHEDULED_DUE_AT, deadlineAt: SCHEDULED_DUE_AT + 60_000,
   });
+  if (routine.triggerKind === 'event') {
+    await store.enqueueEvent({ routineId, dedupeKey: 'delivery-1', eventType: 'issues.opened', receivedAt: SCHEDULED_DUE_AT, body: input.eventBody ?? '{"title":"It broke"}' });
+    // As claimDueEvents binds it, without the authority a claim also checks.
+    (store as unknown as { db: { run(sql: string, ...params: string[]): void } }).db
+      .run("UPDATE routine_events SET status = 'started', occurrence_id = ?", run.id);
+  }
   const attempt = run.status === 'running' ? (await store.listAdmissions(run.id))[0]! : await store.startAdmissionAttempt({
     occurrenceId: run.id, owner: 'heartbeat', invokeStartedAt: SCHEDULED_DUE_AT, leaseUntil: SCHEDULED_DUE_AT + 30_000,
   });
@@ -251,7 +261,7 @@ export async function tryScheduledOccurrence(store: RoutineStore, input: Occurre
       }),
       resolveModel: async () => ({ model: config.model }),
       codingWorkspaceConfigured: async () => false,
-      preparePrompt: (occurrence, saved, access, env) => prepareRoutinePrompt(occurrence, saved, access, env, client, {
+      preparePrompt: (occurrence, saved, access, env, _client, _seams, _dayPost, events) => prepareRoutinePrompt(occurrence, saved, access, env, client, {
         prepareLease: async () => async () => true,
         contextStore: { listSlackPublicContext: () => input.savedThread?.history ?? [], listRecentSlackPublicContext: () => [] },
         prepareMemory: async () => ({
@@ -260,7 +270,7 @@ export async function tryScheduledOccurrence(store: RoutineStore, input: Occurre
           footerItems: [], visibilityBarrierAt: null, ownerBound: true,
           validateLease: async () => true, confirmInjection: async () => true,
         }),
-      }),
+      }, undefined, events),
       prepareMemoryLease: async () => async () => true,
       handle,
       ...input.dependencies,

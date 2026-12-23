@@ -8,8 +8,9 @@
 import { escapeSlackControlCharacters } from '../slack/message-format.ts';
 import { CREDITED_BACK_TEXT } from '../usage/run-settlement.ts';
 import { formatScheduledTime } from './delivery.ts';
+import { ROUTINE_LIMITS } from './limits.ts';
 import type { RoutineNoticeKind } from './recovery-types.ts';
-import { routinePostCount, type RoutineDefinition, type RoutineFailureClass, type RoutineRun } from './types.ts';
+import { routinePostCount, type RoutineDefinition, type RoutineRecoveryDelivery, type RoutineFailureClass, type RoutineRun } from './types.ts';
 
 const MISSED = new Set<RoutineFailureClass>([
   'deadline_exceeded', 'slack_rate_limited', 'internal_error', 'workflow_interrupted', 'admission_unknown',
@@ -25,6 +26,48 @@ const EFFECT_PLACES: Record<string, string> = {
 };
 
 export function routineNoticeCopy(
+  run: RoutineRun,
+  routine: RoutineDefinition,
+  publicError: string,
+): { kind: RoutineNoticeKind; text: string } {
+  const notice = scheduleNoticeCopy(run, routine, publicError);
+  return run.triggerSource === 'event' ? { ...notice, text: eventNoticeText(notice.kind, run, routine, publicError) } : notice;
+}
+
+/** An event trigger's notice, by the kind its schedule's would be. A trigger is changed in Admin, never by asking here. */
+function eventNoticeText(kind: RoutineNoticeKind, run: RoutineRun, routine: RoutineDefinition, publicError: string): string {
+  const name = escapeSlackControlCharacters(routine.name);
+  const started = `The run an event started ${formatScheduledTime(run.scheduledFor, routine.timezone)}`;
+  const off = routine.state !== 'active';
+  const next = off ? 'I paused the trigger. Resume it in Admin once the cause is fixed.' : 'The trigger stays on.';
+  const reason = escapeSlackControlCharacters(publicError);
+  switch (kind) {
+    case 'uncertain_effect':
+      return noticeLines(`⚠️ **${name}** is paused`,
+        `${started} stopped after a change I could not confirm. Check whether it went through, then resume the trigger in Admin.`);
+    case 'uncertain_delivery':
+      return noticeLines(`⚠️ **${name}**`, `${started} finished, but Slack did not confirm its post, so I did not post it again. ${next}`);
+    case 'missed':
+      return noticeLines(`⚠️ **${name}**`, `${started} could not finish or post in time. ${next}`);
+    default:
+      return noticeLines(`⚠️ **${name}**${off ? ' is paused' : ''}`, `${started} did not finish: ${reason} ${next}`);
+  }
+}
+
+/** Why a trigger was paused, when no single run's notice says so. */
+export function eventPauseNotice(reason: RoutineRecoveryDelivery['failureClass'], name: string): string {
+  const paused = `Chickpea paused the trigger “${escapeSlackControlCharacters(name)}”`;
+  switch (reason) {
+    case 'event_daily_limit':
+      return `${paused} because it started ${ROUTINE_LIMITS.eventStartsPerTriggerPerDay} runs in a day. Choose fewer events for it, then resume it in Admin.`;
+    case 'consecutive_failures':
+      return `${paused} after repeated failures. Fix the cause, then resume it in Admin.`;
+    default:
+      return `${paused} because a result or a change could not be confirmed. Check whether it went through, then resume it in Admin.`;
+  }
+}
+
+function scheduleNoticeCopy(
   run: RoutineRun,
   routine: RoutineDefinition,
   publicError: string,

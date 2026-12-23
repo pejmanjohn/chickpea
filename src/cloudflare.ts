@@ -351,6 +351,7 @@ import {
 } from './routines/types.ts';
 import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from './routines/day-post-types.ts';
 import type { RecipeRoutineRpcRequest, RecipeRoutineRpcResponse } from './routines/recipe-types.ts';
+import type { RoutineEventRpcRequest, RoutineEventRpcResponse } from './routines/event-types.ts';
 import type { ConfigRecipeRpcRequest, ConfigRecipeRpcResponse } from './config/agent-recipe-store.ts';
 import type { RoutineRecoveryRpcRequest, RoutineRecoveryRpcResponse } from './routines/recovery-types.ts';
 import {
@@ -453,7 +454,7 @@ import type { BoardExecuteRequest, BoardExecuteResponse } from './board/types.ts
 import type {
   WebChatPanelRequest, WebChatPanelResponse, WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse,
 } from './web-chat/types.ts';
-import { runRoutineHeartbeat as runSharedRoutineHeartbeat } from './routines/heartbeat.ts';
+import { runRoutineEventHeartbeat, runRoutineHeartbeat as runSharedRoutineHeartbeat } from './routines/heartbeat.ts';
 
 // The generated default captures model and tool content. Register the native
 // Cloudflare adapter explicitly for this Cloudflare-only entry so Workers
@@ -2363,6 +2364,12 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   async routinesRecipe(request: RecipeRoutineRpcRequest): Promise<StateRpcResult<RecipeRoutineRpcResponse>> {
     const { executeRecipeRoutineRequest } = await import('./routines/recipe-store.ts');
     return this.call((stores) => executeRecipeRoutineRequest(stores.routines, request));
+  }
+
+  /** The event inbox, loaded on first use as routinesDayPost is. */
+  async routinesEvents(request: RoutineEventRpcRequest): Promise<StateRpcResult<RoutineEventRpcResponse>> {
+    const { executeEventRequest } = await import('./routines/event-store.ts');
+    return this.call((stores) => executeEventRequest(stores.routines, request));
   }
 
   /** Loaded on first use, as routinesDayPost is. */
@@ -4718,8 +4725,13 @@ function rpcError(
 export default createRoutineScheduledHandler({
   heartbeat: runRoutineHeartbeat,
   maintenance: runWorkMaintenance,
-  duties: [keepOAuthCredentialsAlive],
+  duties: [keepOAuthCredentialsAlive, startEventRuns],
 });
+
+/** Its own duty, so no schedule waits for an event run. */
+async function startEventRuns(scheduledTime: number, rawEnv: Record<string, unknown>): Promise<void> {
+  await runRoutineEventHeartbeat({ scheduledTime, env: rawEnv as PlatformEnv });
+}
 
 /** Its own duty, so renewals never delay maintenance or the gateway wake. */
 async function keepOAuthCredentialsAlive(

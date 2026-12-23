@@ -31,7 +31,11 @@ export class RoutineAdmissionController {
     private readonly adapter: RoutineExecutionAdapter,
   ) {}
 
-  async process(now: number, owner: string): Promise<RoutineAdmissionSummary> {
+  /**
+   * Each run is awaited before the next, so events have a loop of their own:
+   * no schedule waits for one to end.
+   */
+  async process(now: number, owner: string, lane: 'schedules' | 'events' = 'schedules'): Promise<RoutineAdmissionSummary> {
     const summary: RoutineAdmissionSummary = {
       attempted: 0,
       attached: 0,
@@ -39,10 +43,10 @@ export class RoutineAdmissionController {
       unknown: 0,
       deferred: 0,
     };
-    const pending = await this.store.listRuns({
+    const pending = (await this.store.listRuns({
       statuses: ['queued', 'admitting', 'running'],
       limit: ADMISSION_SCAN_LIMIT,
-    });
+    })).filter((run) => (run.triggerSource === 'event') === (lane === 'events'));
     pending.sort((left, right) => left.queuedAt - right.queuedAt || left.id.localeCompare(right.id));
     for (const candidate of pending) {
       let run = candidate;

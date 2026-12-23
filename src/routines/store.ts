@@ -34,6 +34,7 @@ import type {
   ReleaseRecipeRoutinesInput,
   SaveRecipeRoutineInactiveInput,
 } from './recipe-types.ts';
+import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent } from './event-types.ts';
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
@@ -1683,7 +1684,8 @@ export class RoutineStoreLogic {
     });
   }
 
-  private insertOccurrence(input: CreateRoutineOccurrenceInput, engine: EngineRun | null): RoutineRun {
+  /** Inside the caller's transaction. */
+  insertOccurrence(input: CreateRoutineOccurrenceInput, engine: EngineRun | null): RoutineRun {
       const replay = this.runByIdempotencyKey(input.idempotencyKey);
       if (replay) {
         if (engine && input.triggerSource === 'run_now' &&
@@ -3110,6 +3112,21 @@ export class RoutineStoreLogic {
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS routine_run_admissions_attempt_id_unique ON routine_run_admissions (attempt_id)',
     );
+    // The event inbox (event-store.ts). `body` goes long before its row, which keeps a repeated delivery out.
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS routine_events (
+        id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, dedupe_key TEXT NOT NULL,
+        event_type TEXT NOT NULL, received_at INTEGER NOT NULL, status TEXT NOT NULL,
+        occurrence_id TEXT, body TEXT, correlation_hash TEXT
+      )`,
+    );
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS routine_events_dedupe ON routine_events (routine_id, dedupe_key)');
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS routine_events_pending ON routine_events (routine_id, received_at) WHERE status = 'pending'",
+    );
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS routine_events_occurrence ON routine_events (occurrence_id) WHERE occurrence_id IS NOT NULL',
+    );
   }
 
   private ensureScheduleActionColumns(): void {
@@ -3481,6 +3498,19 @@ export class RoutineStoreLogic {
 
   async activateRecipeRoutine(input: RecipeRoutineStep): Promise<RecipeRoutineActivation> {
     return (await import('./recipe-store.ts')).activateRecipeRoutine(this, input);
+  }
+
+  // The event inbox, loaded on first use as the recipe methods are.
+  async enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome> {
+    return (await import('./event-store.ts')).enqueueEvent(this, input);
+  }
+
+  async claimDueEvents(now: number): Promise<EventClaim> {
+    return (await import('./event-store.ts')).claimDueEvents(this, now);
+  }
+
+  async occurrenceEvents(occurrenceId: string): Promise<RoutineEventContent[]> {
+    return (await import('./event-store.ts')).occurrenceEvents(this, occurrenceId);
   }
 
   async releaseRecipeRoutines(input: ReleaseRecipeRoutinesInput): Promise<RecipeRoutineRelease> {
@@ -5125,7 +5155,7 @@ function isConstraintViolation(error: unknown): boolean {
   return error instanceof Error && /constraint|unique/i.test(error.message);
 }
 
-function isOccurrenceCapacityError(error: unknown): boolean {
+export function isOccurrenceCapacityError(error: unknown): boolean {
   return error instanceof RoutineStateError && (
     error.code === 'routine_concurrent_capacity' ||
     error.code === 'routine_total_start_limit' ||

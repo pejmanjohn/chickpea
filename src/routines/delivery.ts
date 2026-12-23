@@ -882,7 +882,9 @@ export async function deliverRoutineRecoveryNotice(
   try {
     response = await client.chat.postMessage({
       channel: channelId,
-      text: routinePauseNotice(recovery.failureClass, destination.kind),
+      text: input.routine.triggerKind === 'event'
+        ? (await import('./notice-copy.ts')).eventPauseNotice(recovery.failureClass, input.routine.name)
+        : routinePauseNotice(recovery.failureClass, destination.kind),
       ...(input.access.speaker?.kind === 'own_bot' ? {} : { username: 'Chickpea' }),
       unfurl_links: false,
       unfurl_media: false,

@@ -125,6 +125,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/management/agent-recipe-routes.ts': "a host's first call for a recipe's member (app.ts)",
   'src/management/agent-recipe-create.ts': "a recipe's context read or Create (management/agent-recipe-routes.ts)",
   'src/management/agent-recipe-host.ts': "the schemas of a recipe route's request and answer (management/agent-recipe-create.ts)",
+  'src/routines/event-store.ts': "the event inbox's first event, claim or sweep (cloudflare.ts routinesEvents, routines/store.ts)",
+  'src/routines/event-payload.ts': "an event's payload, as its endpoint keeps it or a run's prompt shows it (routines/prompt.ts)",
   'src/routines/recipe-store.ts': "a step of the start of a recipe's schedules (cloudflare.ts routinesRecipe, routines/store.ts)",
   'src/management/typed-key.ts': 'the save rule for a typed key (management/setup-routes.ts, admin/connection-key-replacement.ts, management/key-in-chat.ts)',
   'src/management/key-in-chat.ts': "save_connection_key, or try_connection on an MCP connection (management/discovery.ts)",

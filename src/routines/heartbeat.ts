@@ -20,17 +20,29 @@ export async function runRoutineHeartbeat(input: {
       await tagStateStub(input.env).routinesExecute({ kind: 'drain_engine_stops', v: 1 });
     } catch { /* Older stores have no drain. The next heartbeat retries. */ }
   }
-  const { executeRoutineOccurrence } = await import('./execution.ts');
-  const { RoutineAdmissionController } = await import('./admission.ts');
   const { RoutineScheduler } = await import('./scheduler.ts');
-  const admissions = new RoutineAdmissionController(store, {
-    execute: (run, attempt) => executeRoutineOccurrence({
-      env: input.env,
-      store,
-      occurrenceId: run.id,
-      attempt: attempt.attempt,
-    }, input.productTelemetry ? { productTelemetry: input.productTelemetry } : {}),
-  });
+  const admissions = await admissionController(store, input.env, input.productTelemetry);
   await new RoutineScheduler(store, admissions).heartbeat(input.scheduledTime, input.owner);
   await drainRoutinePauseNotices({ store, env: input.env });
+}
+
+/** The events' minute (docs/design/event-triggers.md), beside the schedules' and never awaited by it. */
+export async function runRoutineEventHeartbeat(input: {
+  scheduledTime: number;
+  env: PlatformEnv;
+  store?: RoutineStore;
+}): Promise<void> {
+  const store = input.store ?? getRoutineStore(input.env);
+  const { active } = await store.claimDueEvents(input.scheduledTime);
+  if (active === 0) return;
+  await (await admissionController(store, input.env)).process(input.scheduledTime, `events:${input.scheduledTime}`, 'events');
+}
+
+async function admissionController(store: RoutineStore, env: PlatformEnv, productTelemetry?: ProductTelemetryCapture) {
+  const { executeRoutineOccurrence } = await import('./execution.ts');
+  const { RoutineAdmissionController } = await import('./admission.ts');
+  return new RoutineAdmissionController(store, {
+    execute: (run, attempt) => executeRoutineOccurrence(
+      { env, store, occurrenceId: run.id, attempt: attempt.attempt }, productTelemetry ? { productTelemetry } : {}),
+  });
 }
