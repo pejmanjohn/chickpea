@@ -113,6 +113,12 @@ test('routine delivery claims once, posts at top level, and records the Slack re
   assert.equal(requests[0]?.text, 'Completed the write.');
   assert.doesNotMatch(requests[0]?.blocks ?? '', /Routine completed|View schedule|Configure/);
   assert.match(requests[0]?.blocks ?? '', /Default \| anthropic\/claude-sonnet-4 \| Scheduled/);
+  await deliverRoutineResult({
+    store: store([]), run: { ...run, triggerSource: 'event' }, routine: { ...routine, triggerKind: 'event' }, access,
+    message: 'The checkout is down.', changeKeyHash: null, now: () => 1_000,
+  }, client);
+  assert.match(requests[1]?.blocks ?? '', /Default \| anthropic\/claude-sonnet-4 \| Started by an event/);
+  assert.doesNotMatch(requests[1]?.blocks ?? '', /Scheduled/);
   const rendered = renderRoutineDelivery('Done.', {
     agentName: 'Default', modelLabel: 'anthropic/claude-sonnet-4',
     agentId: 'agent_default', publicUrl: 'https://chickpea.example',

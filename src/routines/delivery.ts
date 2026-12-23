@@ -982,6 +982,7 @@ function routineReplyFooter(
     agentId: access.config.agentId,
     publicUrl: access.publicUrl,
     ...(routine.destination.kind === 'direct_thread' ? { includeConfigureLink: false } : {}),
+    ...(routine.triggerKind === 'event' ? { startedByEvent: true } : {}),
   };
 }
 

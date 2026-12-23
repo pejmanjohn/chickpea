@@ -92,6 +92,8 @@ export interface SlackReplyFooter {
   modelRepair?: boolean | undefined;
   memoryItems?: readonly string[] | undefined;
   scheduled?: boolean | undefined;
+  /** A `scheduled` post that an event started. */
+  startedByEvent?: boolean | undefined;
 }
 
 export function renderSlackMessage(
@@ -949,7 +951,7 @@ export function renderSlackReplyFooterBlock(footer: SlackReplyFooter): SlackCont
   if (footer.includeConfigureLink !== false) {
     segments.push(renderSlackConfigureLink(footer.publicUrl, footerConfigureTarget(footer)));
   }
-  if (footer.scheduled) segments.push('Scheduled');
+  if (footer.scheduled) segments.push(footer.startedByEvent ? 'Started by an event' : 'Scheduled');
   for (const item of footer.memoryItems ?? []) {
     segments.push(escapeSlackControlCharacters(item));
   }
