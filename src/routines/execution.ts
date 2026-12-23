@@ -218,10 +218,8 @@ export async function executeRoutineOccurrence(
   const now = dependencies.now ?? Date.now;
   const current = await input.store.getRun(input.occurrenceId);
   if (!current || !['admitting', 'running'].includes(current.status)) return 'superseded';
-  const routine = await input.store.getRoutine(current.routineId);
-  // An event trigger's run is narrowed by its source, so no other source may start one.
-  if (!routine || routine.deletedAt !== null || routine.version < current.routineVersion ||
-      (routine.triggerKind === 'event') !== (current.triggerSource === 'event')) {
+  const routine = await input.store.getRoutineOrTrigger(current.routineId);
+  if (!routine || routine.deletedAt !== null || routine.version < current.routineVersion) {
     await failUnsettledRun(
       input.store,
       current.id,
@@ -229,6 +227,12 @@ export async function executeRoutineOccurrence(
       'The saved routine revision is unavailable.',
       now(),
     );
+    return 'completed';
+  }
+  // An event trigger's run is narrowed by its source, so no other source may
+  // start one. Nobody's task failed, so it counts against nothing.
+  if ((routine.triggerKind === 'event') !== (current.triggerSource === 'event')) {
+    await skipRun(input.store, current.id, now(), SOURCE_MISMATCH_SKIP);
     return 'completed';
   }
   const admission = (await input.store.listAdmissions(current.id))
@@ -1495,6 +1499,13 @@ export const REFUSED_SKIP: SkipReason = {
   failureClass: 'policy_denied',
   publicError: 'The workspace was not admitted to run this occurrence.',
   skipReason: 'installation_not_admitted',
+};
+
+/** A run whose source is not its routine's kind. No current store makes one. */
+const SOURCE_MISMATCH_SKIP: SkipReason = {
+  failureClass: 'policy_denied',
+  publicError: 'This run was not started the way its routine allows.',
+  skipReason: 'trigger_source_mismatch',
 };
 
 /**

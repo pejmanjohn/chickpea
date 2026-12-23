@@ -824,7 +824,14 @@ export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore,
   activateDirectRoutine(input: ActivateDirectRoutineInput): Promise<RoutineDefinition>;
   purgeConfirmations(): Promise<number>;
   cleanupRetention(): Promise<RoutineMaintenanceResult>;
+  /**
+   * A schedule by its ID. An event trigger's ID names no schedule: what a
+   * person may do to one, such as run it now or take it over, is not decided
+   * for a run that reads what strangers wrote.
+   */
   getRoutine(routineId: string): Promise<RoutineDefinition | undefined>;
+  /** Either kind, for the code that runs, posts or settles a routine's run. */
+  getRoutineOrTrigger(routineId: string): Promise<RoutineDefinition | undefined>;
   /** QA lanes only: make one active routine due at `now`, for the next heartbeat to claim. */
   markDueNow(routineId: string, now: number): Promise<RoutineDefinition | undefined>;
   getRoutineByWorkId(workId: string): Promise<RoutineDefinition | undefined>;
@@ -869,15 +876,6 @@ export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore,
   listAuditEvents(filter?: AuditEventFilter): Promise<AuditEvent[]>;
 }
 
-/**
- * The routine as a schedule surface may see it. An event trigger's ID reads
- * there as no schedule at all: what a person may do to a schedule, such as
- * run it now or take it over, is not decided for text strangers send.
- */
-export function asSchedule(routine: RoutineDefinition | undefined): RoutineDefinition | undefined {
-  return routine?.triggerKind === 'event' ? undefined : routine;
-}
-
 export class RoutineStateError extends Error {
   constructor(
     readonly code: string,
@@ -918,7 +916,8 @@ export type RoutineRpcRequest =
   | { kind: 'activate_direct_routine'; input: ActivateDirectRoutineInput }
   | { kind: 'purge_confirmations' }
   | { kind: 'cleanup_retention' }
-  | { kind: 'get_routine'; routineId: string }
+  /** `triggers`: an event trigger too. An older store ignores it, and holds none. */
+  | { kind: 'get_routine'; routineId: string; triggers?: true }
   | { kind: 'mark_due_now'; routineId: string; now: number }
   | { kind: 'get_routine_by_work'; workId: string }
   | { kind: 'list_routines'; workspaceId?: string; channelId?: string }

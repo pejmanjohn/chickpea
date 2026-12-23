@@ -26,7 +26,6 @@ import {
 } from './schedule.ts';
 import { normalizeAuthorityText } from './provenance.ts';
 import {
-  asSchedule,
   RoutineStateError,
   type RoutineDefinition,
   type RoutineOutputPolicy,
@@ -171,7 +170,7 @@ export async function executeSlackScheduleCommand(
 
     if (command.kind === 'run') {
       await requireSchedulingAvailable(dependencies);
-      const routine = asSchedule(await dependencies.routines.getRoutine(command.routineId));
+      const routine = await dependencies.routines.getRoutine(command.routineId);
       if (!routine || routine.deletedAt !== null) {
         throw new RoutineStateError('routine_not_found', 'The routine was not found.');
       }

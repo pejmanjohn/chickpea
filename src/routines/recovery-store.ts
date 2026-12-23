@@ -38,7 +38,7 @@ import { requireOrdinaryRun, type RoutineStoreLogic } from './store.ts';
 import { RoutineStateError, type RoutineRun } from './types.ts';
 
 type RecoveryStore = Pick<RoutineStoreLogic, 'db' | 'getRun'>;
-type BackstopStore = Pick<RoutineStoreLogic, 'db' | 'getRun' | 'getRoutine' | 'transitionRun'>;
+type BackstopStore = Pick<RoutineStoreLogic, 'db' | 'getRun' | 'getRoutineOrTrigger' | 'transitionRun'>;
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const SLACK_TS = /^\d{1,20}\.\d{1,12}$/;
@@ -385,7 +385,7 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
     confirmedWrites: effects?.confirmedWrites ?? 0,
     uncertainWrites: effects?.uncertainWrites ?? (uncertain ? 1 : 0),
     effectCategories: effects?.categories ?? [],
-    scheduleState: store.getRoutine(run.routineId)?.state ?? 'deleted',
+    scheduleState: store.getRoutineOrTrigger(run.routineId)?.state ?? 'deleted',
     nextRecoveryStep: 'notice_not_sent',
     at,
   });

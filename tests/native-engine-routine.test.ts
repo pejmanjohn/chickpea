@@ -285,7 +285,7 @@ for (const scenario of cases) {
     if (scenario === 'memory replacement') {
       await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'Previously 37.', expectedRevision: 0 });
     }
-    assert.equal((await store.getRoutine(routineId))!.state, 'active');
+    assert.equal((await store.getRoutineOrTrigger(routineId))!.state, 'active');
     const due = async (now: number) => {
       const { runs } = await store.claimDueSchedules({ now, owner: 'heartbeat', limit: 25 });
       assert.equal(runs.length, 1);

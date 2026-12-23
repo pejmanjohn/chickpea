@@ -40,6 +40,15 @@ running occurrence, and an event run is one. Neither the engine nor
 installations, a subscription answers Slack messages only, so events there
 use a key or credits, as schedules do.
 
+## No schedule surface sees a trigger
+
+A trigger shares the routines table, and about twenty places take a routine's
+ID: Admin, Slack commands, the management service and MCP. Checking each one
+missed some in two reviews. So the store's `getRoutine` answers that a
+trigger's ID names no schedule, and its lists leave triggers out. Only code
+that runs, posts or settles a run asks for `getRoutineOrTrigger`. A caller on
+an older build cannot ask, so it is told the same.
+
 ## What narrows an event run
 
 Taking the Slack tools away is not enough. Images, files, repositories and the

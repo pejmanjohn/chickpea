@@ -654,7 +654,7 @@ test('scheduled pause-notice recovery replays pending state without posting twic
   const recoveryStore = {
     listPendingRecoveryDeliveries: async () => [notice],
     getRun: async () => ({ ...run, routineId: directRoutine.id }),
-    getRoutine: async () => directRoutine,
+    getRoutineOrTrigger: async () => directRoutine,
     getRecoveryDelivery: async () => notice,
     claimRecoveryDelivery: async () => {
       if (claimed) return 'superseded' as const;
@@ -718,7 +718,7 @@ test('a pre-claim-ineligible root notice rotates behind newer deliverable notice
       id: occurrenceId,
       routineId: directRoutine.id,
     }),
-    getRoutine: async () => directRoutine,
+    getRoutineOrTrigger: async () => directRoutine,
     getRecoveryDelivery: async (occurrenceId: string) =>
       notices.find((notice) => notice.occurrenceId === occurrenceId),
     deferRecoveryDelivery: async ({ occurrenceId, at }: { occurrenceId: string; at: number }) => {
@@ -807,7 +807,7 @@ test('invalid recovery queue heads settle so a newer notice can be delivered', a
               ? routine.id
               : directRoutine.id,
         },
-    getRoutine: async (routineId: string) => routineId === 'routine_missing'
+    getRoutineOrTrigger: async (routineId: string) => routineId === 'routine_missing'
       ? undefined
       : routineId === routine.id
         ? routine

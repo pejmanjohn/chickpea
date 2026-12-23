@@ -183,7 +183,8 @@ export async function runScheduledOccurrence(store: RoutineStore, input: Occurre
 
 export async function tryScheduledOccurrence(store: RoutineStore, input: OccurrenceOptions): Promise<ScheduledOccurrence | 'resumable'> {
   const routineId = input.routineId ?? SCHEDULED_ROUTINE;
-  const routine = (await store.getRoutine(routineId))!;
+  // An older build, which the released-reader checks run this against, has one reader for both.
+  const routine = (await (store.getRoutineOrTrigger ?? store.getRoutine).call(store, routineId))!;
   const run = await store.createOccurrence({
     runId: SCHEDULED_OCCURRENCE, idempotencyKey: 'run:scheduled', routineId,
     routineVersion: routine.version,

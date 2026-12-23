@@ -442,7 +442,12 @@ test('no schedule route reads, controls or hands over an event trigger by its ID
       statuses[kind] = responses.map(({ status }) => status);
       if (kind === 'event') {
         assert.equal((await config.getAgentScheduleReference(routine.id))?.runsAsMembershipId, 'membership_someone', 'who it acts as is unchanged');
-        assert.equal((await routines.getRoutine(routine.id))?.state, 'active');
+        assert.equal((await routines.getRoutineOrTrigger(routine.id))?.state, 'active');
+      }
+      for (const subject of [routine.id, run.id]) {
+        const audit = await app.request(`/admin/api/audit/scheduled_work/events?subjectId=${subject}`, { headers });
+        const shown = (await audit.json() as { events: unknown[] }).events.length;
+        assert.equal(shown > 0, kind === 'schedule', `${kind} audit of ${subject}`);
       }
     }
     assert.deepEqual(statuses.event, [404, 404, 404, 404, 404]);

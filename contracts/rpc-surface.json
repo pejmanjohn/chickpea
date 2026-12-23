@@ -19655,7 +19655,8 @@
         {
           "object": {
             "kind": "\"get_routine\"",
-            "routineId": "string"
+            "routineId": "string",
+            "triggers?": "true"
           }
         },
         {

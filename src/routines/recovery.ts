@@ -534,7 +534,7 @@ export async function reportOperatorIncident(
     const run = await store.getRun(occurrenceId);
     const failure = run?.failureClass;
     if (!run || run.status !== 'failed' || !failure || ROUTINE_CUSTOMER_BLOCKERS.has(failure)) return;
-    const routine = await store.getRoutine(run.routineId);
+    const routine = await store.getRoutineOrTrigger(run.routineId);
     const effects = run.sideEffects ?? run.flueAgentSettlement?.sideEffects;
     const kind: Exclude<RoutineOperatorIncidentKind, 'repeated_recoveries'> | undefined =
       failure === 'unknown_external_outcome' || (effects?.uncertainWrites ?? 0) > 0 ? 'uncertain_external_effect'
@@ -634,7 +634,7 @@ export async function deliverOneNotice(input: NoticeInput, publicError: string):
       return;
     }
     if (action === 'wait') return;
-    const routine = await input.store.getRoutine(run.routineId);
+    const routine = await input.store.getRoutineOrTrigger(run.routineId);
     if (!routine) return;
     await deliverRoutineRecoveryNotice({ store: input.store, run, routine, access: input.access, now }, input.access.client);
   } catch {
@@ -655,7 +655,7 @@ async function deliverFailureNoticeBestEffort(input: NoticeInput, publicError: s
     const recovery = await input.store.getRecoveryDelivery(run.id);
     if (recovery && (recovery.status === 'accepted' || recovery.status === 'unknown' ||
         (recovery.status === 'pending' && recovery.claimedAt !== null))) return;
-    const routine = await input.store.getRoutine(run.routineId);
+    const routine = await input.store.getRoutineOrTrigger(run.routineId);
     if (!routine) return;
     const notice = {
       store: input.store,
@@ -675,7 +675,7 @@ async function deliverFailureNoticeBestEffort(input: NoticeInput, publicError: s
       await (async () => {
         const run = await input.store.getRun(input.runId);
         if (!run) return;
-        const routine = await input.store.getRoutine(run.routineId);
+        const routine = await input.store.getRoutineOrTrigger(run.routineId);
         if (!routine) return;
         await deliverRoutineRecoveryNotice({
           store: input.store,

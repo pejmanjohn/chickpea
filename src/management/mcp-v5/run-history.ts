@@ -670,6 +670,8 @@ async function openRuns(found: Access, operationIds: readonly string[], now: num
         run.startedAt < now - RUN_HISTORY_DAYS * DAY_MS) {
       return undefined;
     }
+    // An event trigger's run is no schedule's, and has no history here.
+    if (run.routineRunId && await found.history.sources.startedByEvent(run.routineRunId)) return undefined;
     // The Agent check runs again on every call: a runId outlives the access it was listed under.
     const agent = found.agents.get(run.agentId);
     return agent && { detail, agent: { agentId: run.agentId, ...agent } };

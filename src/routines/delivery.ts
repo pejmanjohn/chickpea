@@ -106,7 +106,7 @@ export async function drainRoutinePauseNotices(
   let settled = 0;
   for (const notice of pending) {
     const run = await input.store.getRun(notice.occurrenceId);
-    const routine = run ? await input.store.getRoutine(run.routineId) : undefined;
+    const routine = run ? await input.store.getRoutineOrTrigger(run.routineId) : undefined;
     if (!run || !routine || !eligibleRecoveryNotice(routine, notice)) {
       if (await settleRecoveryNoticeWithoutPosting(input.store, notice.occurrenceId, now())) settled += 1;
       continue;

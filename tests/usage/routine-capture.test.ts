@@ -385,7 +385,7 @@ test('Scheduled Work detail prefers linked ledger facts and labels historical ro
     const legacy = { ...linked, id: 'rrun_legacy', usageLedgerOperationId: null, usageProvenance: 'legacy_routine' as const };
     const routines = {
       getRun: async (id: string) => id === linked.id ? linked : id === legacy.id ? legacy : undefined,
-      getRoutine: async (id: string) => id === routine.id ? routine : undefined,
+      getRoutineOrTrigger: async (id: string) => id === routine.id ? routine : undefined,
     } as unknown as RoutineStore;
     const api = createRoutineAdminApi({ store: () => routines, usage: () => usage });
 
@@ -431,7 +431,7 @@ test('schedule history and single runs show vendor models without ledger routing
     }
   }
   const routines = {
-    getRoutine: async () => routine, listRuns: async () => runs, listRevisions: async () => [], listAuditEvents: async () => [],
+    getRoutine: async () => routine, getRoutineOrTrigger: async () => routine, listRuns: async () => runs, listRevisions: async () => [], listAuditEvents: async () => [],
     getRun: async (id: string) => runs.find((row) => row.id === id),
   } as unknown as RoutineStore;
   const api = createRoutineAdminApi({ store: () => routines, usage: () => usage });
