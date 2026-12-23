@@ -29,7 +29,7 @@ const TRIGGER = {
   actions: { edit: true, replaceSecret: true, pause: true, resume: false, delete: true },
 };
 
-async function tab(triggers: object[] = [TRIGGER], listed: object = {}) {
+async function tab(triggers: object[] = [TRIGGER], listed: object = {}, billed = false) {
   const calls: { method: string; path: string; body: Answer; key: string }[] = [];
   const answers: (Answer | Error | Promise<Answer>)[] = [];
   /** What the server lists now, and what holds the next list back. */
@@ -51,7 +51,7 @@ async function tab(triggers: object[] = [TRIGGER], listed: object = {}) {
       return answer;
     },
     render: () => { drawn.times += 1; }, esc: (value: unknown) => String(value ?? '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`), icon: () => '', date: () => 'Dec 1',
-    timezone: () => 'Europe/Paris', focus: (id: string) => focused.push(id), channels: () => [{ id: 'C_OPEN', name: 'triage' }, { id: 'C_TWO', name: 'two' }],
+    billed, timezone: () => 'Europe/Paris', focus: (id: string) => focused.push(id), channels: () => [{ id: 'C_OPEN', name: 'triage' }, { id: 'C_TWO', name: 'two' }],
   };
   const it = window.ChickpeaTriggers.attach(host) as Tab;
   it.show('agent_a');
@@ -397,6 +397,15 @@ test('a row shows only what the server let this person see and do, and none of i
   assert.doesNotMatch(html(), /<b>issues/);
   assert.match(it.html('agent_b'), /Loading/, 'one Agent\'s triggers are never drawn for another');
   assert.equal(it.count('agent_b'), 0);
+});
+
+test('what a post counts as is said where a plan is sold, and nowhere else', async () => {
+  for (const billed of [true, false]) {
+    const { html, click } = await tab([TRIGGER], {}, billed);
+    assert.equal(html().includes('Each run that posts counts as a task on your plan.'), billed);
+    await click('trigger-new');
+    assert.equal(html().includes('Each post counts as a task on your plan. Posting nothing doesn\'t.'), billed);
+  }
 });
 
 test('where triggers are not available there is nothing to press, and every sender the server knows is offered', async () => {

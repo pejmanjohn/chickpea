@@ -987,7 +987,7 @@ test('how usage works compares the two ways to pay, marks yours, and says what c
   assertShows(how, 'Models included Yours Your own API key Chat reply Model tokens at list price Included Task Model tokens + 30¢ 30¢ ' +
     'Who bills tokens Chickpea, on your plan Your provider, directly Plan sizes $25 to $500 a month $100 to $500 a month');
   assertShows(how, 'What counts as a task? A reply where an Agent works in your tools, like reading channels or documents, using connectors, or writing code. ' +
-    'However many steps it takes, it’s one task and one 30¢ fee.');
+    'However many steps it takes, it’s one task and one 30¢ fee. A scheduled or triggered run that posts is one task too.');
   assertShows(how, '“Make this reply friendlier” Chat “Summarize #support and file the bugs in Linear” 1 task “Research three competitors’ pricing and write it up” 1 task');
   assertShows(how, '20% bonus usage on every plan Unused plan usage carries over one month Extra usage keeps 12 months');
   assertHides(how, 'paid from it');

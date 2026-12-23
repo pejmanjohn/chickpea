@@ -268,6 +268,7 @@ interface BrowserOffers {
   browserSetupOffered?: boolean;
   websiteLoginsOffered?: boolean;
   websiteLoginsRemoveOnly?: boolean;
+  billingOffered?: boolean;
 }
 
 function inlineScript(
@@ -581,6 +582,8 @@ function runAdminPageHarness(
     websiteLoginsRemoveOnly?: boolean;
     /** False renders a deployment serving many installations, whose host runs it. */
     selfHosted?: boolean;
+    /** True renders a host that sells a plan. */
+    billingOffered?: boolean;
     installationUpdates?: () => unknown;
     agents?: unknown[];
     agentsGetError?: { status: number; error: string };
@@ -3233,6 +3236,7 @@ function runAdminPageHarness(
         ...(options.browserSetupOffered === undefined ? {} : { browserSetupOffered: options.browserSetupOffered }),
         ...(options.websiteLoginsOffered === undefined ? {} : { websiteLoginsOffered: options.websiteLoginsOffered }),
         ...(options.websiteLoginsRemoveOnly === undefined ? {} : { websiteLoginsRemoveOnly: options.websiteLoginsRemoveOnly }),
+        ...(options.billingOffered === undefined ? {} : { billingOffered: options.billingOffered }),
       },
       options.selfHosted ?? true,
       (options.initialPath ?? '/admin/channels') === '/admin/onboarding' ? {
@@ -5733,6 +5737,16 @@ test('Agent Schedules explains that a DM schedule shows only to its person, even
   assert.match(harness.app.innerHTML, /No scheduled work/);
   assert.match(harness.app.innerHTML, /A schedule that posts to someone's DM shows here only for them\./);
   assert.doesNotMatch(harness.app.innerHTML, /id="ptab-schedules"[^>]*>Schedules<span class="ptab-count">/);
+});
+
+test('Agent Schedules says what a post counts as, only where a plan is sold', async () => {
+  for (const billingOffered of [true, false]) {
+    const harness = runAdminPageHarness({ initialPath: '/admin/agents/agent_release', agentSchedules: [], billingOffered });
+    await flushAsync();
+    harness.listeners.click?.({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'schedules' }) });
+    await flushAsync();
+    assert.equal(/Each run that posts counts as a task on your plan\./.test(harness.app.innerHTML), billingOffered);
+  }
 });
 
 test('Agent Schedules is a compact controllable flat list with authoritative refreshes', async () => {

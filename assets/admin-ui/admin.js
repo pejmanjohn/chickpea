@@ -4296,7 +4296,7 @@
       row('Plan sizes', billingPlanRange(offers.plans), billingPlanRange(planCardPlans(billing, "own_key"))) +
       '</tbody></table></div>' +
       '<div class="plan-task"><span class="plan-task-icon" aria-hidden="true">' + icon("gear") + '</span><div class="plan-task-copy"><h3>What counts as a task?</h3>' +
-      '<p>A reply where an Agent works in your tools, like reading channels or documents, using connectors, or writing code. However many steps it takes, it&rsquo;s one task and one ' + fee + ' fee.</p></div>' +
+      '<p>A reply where an Agent works in your tools, like reading channels or documents, using connectors, or writing code. However many steps it takes, it&rsquo;s one task and one ' + fee + ' fee. A scheduled or triggered run that posts is one task too.</p></div>' +
       '<ul class="plan-task-examples">' + example('Make this reply friendlier', 'Chat') + example('Summarize #support and file the bugs in Linear', '1 task') +
       example('Research three competitors&rsquo; pricing and write it up', '1 task') + '</ul></div>' +
       (facts.length ? '<ul class="plan-facts">' + facts.map(function (fact) { return '<li class="' + fact[0] + '"><span class="plan-chip-dot" aria-hidden="true"></span>' + fact[1] + '</li>'; }).join("") + '</ul>' : '') +
@@ -8597,7 +8597,8 @@
       (schedules.error ? 'role="alert" aria-live="assertive"' : 'role="status" aria-live="polite"') + '>' +
       esc(schedules.error || schedules.notice || "") +
       (schedules.error ? ' <button type="button" class="btn btn-soft btn-sm" data-action="agent-schedules-retry">Retry</button>' : "") + '</p>';
-    var privacyNote = '<p class="hint agent-schedule-privacy-note">A schedule that posts to someone\'s DM shows here only for them.</p>';
+    var privacyNote = '<p class="hint agent-schedule-privacy-note">A schedule that posts to someone\'s DM shows here only for them.' +
+      (BILLING_OFFERED ? ' Each run that posts counts as a task on your plan.' : '') + '</p>';
     if (!schedules.schedules.length) {
       return live + '<div class="empty"><p class="field-label">No scheduled work</p><p class="hint">Ask this Agent in Slack to schedule a recurring or one-time task.</p></div>' + privacyNote;
     }
@@ -18045,6 +18046,8 @@
         esc: esc,
         icon: icon,
         date: formatScheduledDate,
+        // Chickpea charges for what an Agent does here, as the Plan page says.
+        billed: BILLING_OFFERED,
         timezone: function () {
           try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (_) { return "UTC"; }
         },
