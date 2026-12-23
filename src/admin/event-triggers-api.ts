@@ -63,6 +63,8 @@ export interface EventTriggerRouteHost {
 
 /** Everything a request is decided by. */
 interface Request extends EventTriggerRouteHost {
+  /** Whether a sender can reach a trigger here now. */
+  available: boolean;
   principal: AuthPrincipal;
   agent: CustomAgentConfig;
   who: { slackTeamId: string; slackUserId: string };
@@ -148,8 +150,8 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
     requireAgentEdit(principal, agent);
     // Where many installations are served, an address reaches one of them only through the host.
     const available = host.capability.available && (!deploymentServesManyInstallations(host.env) || hostedEventIngressConfigured());
-    if (route === 'create' && !available) throw new Refusal(409, 'triggers_unavailable');
-    const request: Request = { ...host, principal, agent, who: await host.person() };
+    if ((route === 'create' || route === 'secret') && !available) throw new Refusal(409, 'triggers_unavailable');
+    const request: Request = { ...host, available, principal, agent, who: await host.person() };
     switch (route) {
       case 'list': return c.json({ available, triggers: await list(request), connections: await usableConnections(request) });
       case 'create': return await create(c, request);
@@ -425,7 +427,7 @@ async function view(request: Request, { routine, reference }: Trigger, channel: 
     ...(channel && source ? await contents(request, routine, reference, source) : { name: null }),
     actions: {
       edit: Boolean(owner && channel),
-      replaceSecret: Boolean(owner && channel),
+      replaceSecret: Boolean(owner && channel) && request.available,
       pause: routine.state === 'active',
       // A run that was refused leaves it turned off, not paused.
       resume: Boolean(channel) && routine.state !== 'active' && reference.state === 'active' && boundAsSaved(routine, reference),
@@ -449,6 +451,7 @@ async function contents(request: Request, routine: RoutineDefinition, reference:
     groupBy: source.correlationPath ?? null,
     connectionAccountIds: reference.requiredConnectionAccountIds,
     secretVersion: source.secretRevision,
-    address: `${await request.origin()}/webhooks/${addressScope(request.env)}${routine.id}`,
+    // One that nothing serves is not given out, even for a trigger made while a host served it.
+    address: request.available ? `${await request.origin()}/webhooks/${addressScope(request.env)}${routine.id}` : null,
   };
 }

@@ -14,13 +14,12 @@ import { trimEventPayload } from '../routines/event-payload.ts';
 import { isOpaqueRoutineId } from '../routines/ids.ts';
 import type { RoutineStore } from '../routines/types.ts';
 import { readBoundedRequestBody } from '../security/request-body-limit.ts';
+import { eventRefused, eventTryAgain } from './answers.ts';
 import { correlationHash, matchesEventFilter } from './filter.ts';
 import { EVENT_INGRESS_PATHS } from './route-paths.ts';
 import { carriesSignature, readSignedEvent } from './schemes.ts';
 
 export const MAX_EVENT_REQUEST_BYTES = 256 * 1024;
-/** Zendesk tries again only when this is under a minute, on a 429 and on a 503. */
-const RETRY_AFTER = { 'Retry-After': '30' };
 
 export interface EventIngressDependencies {
   routines?: (env: PlatformEnv | undefined) => Pick<RoutineStore, 'getEventSource' | 'enqueueEvent'>;
@@ -46,21 +45,18 @@ export function createEventIngressRoutes(dependencies: EventIngressDependencies 
 async function receive(c: Context, triggerId: string, dependencies: EventIngressDependencies): Promise<Response> {
   const env = c.env as PlatformEnv | undefined;
   const now = (dependencies.now ?? Date.now)();
-  // One answer for an address that does not exist, a wrong signature, an old one, and an installation that is
-  // closed until its Slack app is repaired.
-  const refused = () => c.json({ error: 'signature_refused' }, 401);
-  if (!isOpaqueRoutineId(triggerId) || !carriesSignature(c.req.raw.headers)) return refused();
+  if (!isOpaqueRoutineId(triggerId) || !carriesSignature(c.req.raw.headers)) return eventRefused();
   const read = await readBoundedRequestBody(c.req.raw, MAX_EVENT_REQUEST_BYTES);
   if (!read.ok) return c.json({ error: read.reason }, read.reason === 'body_too_large' ? 413 : 400);
   try {
     const store = (dependencies.routines ?? getRoutineStore)(env);
     const [source, control] = await Promise.all([
       store.getEventSource(triggerId), (dependencies.identity ?? getIdentityStore)(env).getAuthControl()]);
-    if (control?.healthGate === 'recovery_only') return refused();
+    if (control?.healthGate === 'recovery_only') return eventRefused();
     const secret = source && await (dependencies.settings ?? getSettingsStore)(env).getSetting(eventSourceSecretKey(triggerId));
-    if (!source || !secret) return refused();
+    if (!source || !secret) return eventRefused();
     const result = readSignedEvent(source.scheme, secret, { headers: c.req.raw.headers, body: read.body ?? new Uint8Array() }, now);
-    if (result.kind === 'refused') return refused();
+    if (result.kind === 'refused') return eventRefused();
     // Signed from here on, so the answers may help whoever reads the sender's delivery log.
     if (result.kind === 'unreadable') return c.json({ error: 'not_json' }, 400);
     if (result.kind === 'ping') return c.json({ status: 'ready' });
@@ -71,12 +67,12 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
       routineId: triggerId, dedupeKey, eventType: type, receivedAt: now, body: trimEventPayload(payload),
       ...(correlation ? { correlationHash: correlation } : {}),
     });
-    if (status === 'full') return c.json({ error: 'too_many_waiting' }, 429, RETRY_AFTER);
+    if (status === 'full') return eventTryAgain('too_many_waiting', 429);
     return c.json({ status: status === 'inactive' ? 'paused' : status });
   } catch (error) {
     // The sender may try again, so its event is not lost. That tells an address that exists from one that does
     // not while a store is failing, which its random ID makes useless to know. Neither body nor secret is logged.
     console.error('[chickpea] An event could not be received', error instanceof Error ? error.name : typeof error);
-    return c.json({ error: 'unavailable' }, 503, RETRY_AFTER);
+    return eventTryAgain('unavailable', 503);
   }
 }

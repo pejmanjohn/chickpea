@@ -317,7 +317,9 @@ test('an event trigger\'s address passes the gate unread and answers for itself;
   await recoveryOnly(identity);
   try {
     assert.deepEqual(await refused('/webhooks/trigger_unknown'), unsigned);
-    for (const path of ['/webhooks/composio', '/webhooks/other', '/webhooks/trigger_unknown/more', '/webhooks/i/inst/other', '/x/webhooks/trigger_unknown']) {
+    for (const path of ['/webhooks/composio', '/webhooks/other', '/webhooks/trigger_unknown/more', '/webhooks/i/inst/other', '/x/webhooks/trigger_unknown',
+      '/webhooks/trigger_', '/webhooks/trigger_a%0A', '/webhooks/trigger_a%2Fb', '/webhooks/trigger_a%20', '/webhooks/trigger_a/', '/webhooks//trigger_a', '/webhooks/TRIGGER_a',
+      '/webhooks/i/in%20st/trigger_a', '/webhooks/i/inst%2Fb/trigger_a', `/webhooks/trigger_${'a'.repeat(193)}`]) {
       assert.equal((await refused(path))[0], 404, path);
     }
     let reads = 0;

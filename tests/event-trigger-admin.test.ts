@@ -531,6 +531,11 @@ test('a host that serves many installations makes no trigger until it serves the
   const answers = [env, scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_other' })].map(async (scoped) =>
     (await endpoint.request(new URL(trigger.address).pathname, sent, scoped)).status);
   assert.deepEqual(await Promise.all(answers), [200, 404]);
+
+  configureHostedEventIngress(false);
+  const left = await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer;
+  assert.deepEqual([left.available, left.triggers[0].address, left.triggers[0].actions],
+    [false, null, { edit: true, replaceSecret: false, pause: true, resume: false, delete: true }], 'an address that nothing serves is not given out');
 });
 
 test('no count of schedules includes a trigger', async (t) => {

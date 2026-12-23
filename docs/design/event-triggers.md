@@ -302,9 +302,8 @@ The host does what Core cannot do for one installation alone:
 
 - find the installation that the address names, and hand Core its environment;
 - answer for one that is unknown, suspended or ended with the bytes of Core's
-  own refusal, `401` and `{"error":"signature_refused"}`, so that nobody learns
-  which installations exist, and with `503` and `Retry-After: 30` when it cannot
-  tell;
+  own refusal (`src/events/answers.ts`), so that nobody learns which
+  installations exist, and with `503` and `Retry-After: 30` when it cannot tell;
 - limit requests for `/webhooks/i/*`, by address and by installation. Senders
   such as GitHub post for many customers from the same machines, so a limit on
   where a request comes from would refuse one customer for another's events. A
