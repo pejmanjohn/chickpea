@@ -358,7 +358,7 @@ import type {
   ReleaseRecipeRoutinesInput,
   SaveRecipeRoutineInactiveInput,
 } from '../routines/recipe-types.ts';
-import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent, RoutineEventRpcRequest, RoutineEventRpcResponse, RoutineEventSource } from '../routines/event-types.ts';
+import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent, RoutineEventRpcRequest, RoutineEventRpcResponse, RoutineEventSource, RoutineEventSourceInput } from '../routines/event-types.ts';
 import type { AgentPendingSetupRead, AgentPendingSetupWrite, StoredAgentPendingSetup } from './agent-pending-setup.ts';
 import type {
   AgentRecipeCreateKey,
@@ -3374,8 +3374,8 @@ export class CfRoutineStore implements RoutineStore {
     if (response?.kind !== kind) throw unexpectedRoutineResponse();
     return response as Extract<RoutineEventRpcResponse, { kind: K }>;
   }
-  async putEventSource(source: RoutineEventSource): Promise<void> {
-    await this.events({ kind: 'put_event_source', source }, 'event_source');
+  async saveEventTrigger(input: SaveRoutineInput, source: RoutineEventSourceInput): Promise<RoutineDefinition> {
+    return (await this.events({ kind: 'save_event_trigger', input, source }, 'saved_event_trigger')).routine;
   }
   async getEventSource(routineId: string): Promise<RoutineEventSource | undefined> {
     return (await this.events({ kind: 'get_event_source', routineId }, 'event_source')).source ?? undefined;

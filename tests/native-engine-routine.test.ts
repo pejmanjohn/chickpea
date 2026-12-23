@@ -86,7 +86,7 @@ for (const scenario of cases) {
     const at = Math.ceil((Date.now() + 30_000) / 60_000) * 60_000;
     const localDateTime = new Date(at).toISOString().slice(0, 16);
     const expression = images ? '*/30 * * * *' : '0 * * * *';
-    const routineId = 'routine_funded';
+    const routineId = event ? 'trigger_funded' : 'routine_funded';
     const saved = await store.save({
       actorId: OWNER, actorClass: 'member', workspaceId: TEAM, channelId, ...(destination ? { destination } : {}),
       draft: {

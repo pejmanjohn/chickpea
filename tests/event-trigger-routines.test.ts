@@ -21,7 +21,7 @@ import type { RoutineDefinition, RoutineDefinitionContent, RoutineStore, SaveRou
 import { SqliteWorkStore } from '../src/work/store.ts';
 import type { RunId } from '../src/work/types.ts';
 import {
-  RUNS_AS_MEMBERSHIP, SCHEDULED_CHANNEL, SCHEDULED_DUE_AT, SCHEDULED_OCCURRENCE, SCHEDULED_ROUTINE, SCHEDULED_WORKSPACE,
+  RUNS_AS_MEMBERSHIP, SCHEDULED_CHANNEL, SCHEDULED_DUE_AT, SCHEDULED_OCCURRENCE, SCHEDULED_TRIGGER, SCHEDULED_WORKSPACE,
   saveScheduledRoutine, scheduledOccurrence, slackRequest, tryScheduledOccurrence,
 } from './helpers/scheduled-occurrence.ts';
 
@@ -70,7 +70,7 @@ function withStore(run: (store: SqliteRoutineStore, tick: (at: number) => void) 
 }
 
 test('no clock starts an event trigger, and no schedule list shows it', withStore(async (store) => {
-  const trigger = await saveTrigger(store, 'routine_event');
+  const trigger = await saveTrigger(store, 'trigger_event');
   assert.deepEqual([trigger.state, trigger.nextRunAt], ['active', null]);
   const year = NOW + 365 * 24 * 60 * MINUTE;
   assert.deepEqual((await store.claimDueSchedules({ now: year, owner: 'heartbeat', limit: 25 })).runs, []);
@@ -85,8 +85,8 @@ test('a caller that does not ask for triggers, as an older Worker cannot, is tol
   const db = openStateDb(':memory:');
   try {
     const store = new RoutineStoreLogic(db, () => NOW);
-    store.save({ ...ACTOR, channelId: 'C_TEST', draft: { action: 'create', routineId: 'routine_event', definition: definition(), ...untimed }, idempotencyKey: 'save:event' });
-    const read = (request: object) => (store.execute({ kind: 'get_routine', routineId: 'routine_event', ...request }) as { routine: RoutineDefinition | null }).routine;
+    store.save({ ...ACTOR, channelId: 'C_TEST', draft: { action: 'create', routineId: 'trigger_event', definition: definition(), ...untimed }, idempotencyKey: 'save:event' });
+    const read = (request: object) => (store.execute({ kind: 'get_routine', routineId: 'trigger_event', ...request }) as { routine: RoutineDefinition | null }).routine;
     assert.equal(read({}), null);
     assert.equal(read({ triggers: true })?.triggerKind, 'event');
   } finally {
@@ -95,7 +95,7 @@ test('a caller that does not ask for triggers, as an older Worker cannot, is tol
 });
 
 test('a paused trigger starts nothing, loses its queued run, and resumes with no next run', withStore(async (store) => {
-  const trigger = await saveTrigger(store, 'routine_event');
+  const trigger = await saveTrigger(store, 'trigger_event');
   await start(store, trigger, 'rrun_queued');
   const paused = await control(store, trigger, 'pause');
   assert.equal((await store.getRun('rrun_queued'))?.status, 'cancelled');
@@ -106,15 +106,22 @@ test('a paused trigger starts nothing, loses its queued run, and resumes with no
 }));
 
 test('a trigger and a schedule cannot pass for each other', withStore(async (store) => {
-  const trigger = await saveTrigger(store, 'routine_event');
+  const trigger = await saveTrigger(store, 'trigger_event');
   const schedule = await saveSchedule(store, 'routine_cron');
-  const draft = (overrides: object) => ({ draft: { action: 'create' as const, routineId: 'routine_bad', definition: definition(), ...untimed, ...overrides } });
-  await assert.rejects(saveTrigger(store, 'routine_bad', draft({ nextRunAt: NOW + MINUTE })), 'a trigger with a next run');
-  await assert.rejects(saveTrigger(store, 'routine_bad', draft({ definition: definition({ scheduleJson: cron.scheduleJson }) })), 'a trigger with a cron');
+  const draft = (overrides: object) => ({ draft: { action: 'create' as const, routineId: 'trigger_bad', definition: definition(), ...untimed, ...overrides } });
+  await assert.rejects(saveTrigger(store, 'trigger_bad', draft({ nextRunAt: NOW + MINUTE })), 'a trigger with a next run');
+  await assert.rejects(saveTrigger(store, 'trigger_bad', draft({ definition: definition({ scheduleJson: cron.scheduleJson }) })), 'a trigger with a cron');
   await assert.rejects(saveTrigger(store, 'routine_bad', draft({ definition: definition({ ...cron, scheduleJson: EVENT_TRIGGER_SCHEDULE.scheduleJson }) })), 'a schedule with none');
   await assert.rejects(saveTrigger(store, 'routine_bad', { draft: { action: 'create', routineId: 'routine_bad',
     definition: definition({ ...cron, scheduleJson: '{"kind":"event","version":1}' }), nextRunAt: NOW + MINUTE, projectedDailyStarts: 24,
     reservations: [{ windowStart: NOW + MINUTE, count: 1 }] } }), code('routine_invalid_schedule'), 'however it is written');
+  for (const [id, overrides] of [['routine_new', {}], ['trigger_new', { definition: definition(cron), nextRunAt: NOW + MINUTE, projectedDailyStarts: 24, reservations: [{ windowStart: NOW + MINUTE, count: 1 }] }]] as const) {
+    await assert.rejects(saveTrigger(store, id, { draft: { action: 'create', routineId: id, definition: definition(), ...untimed, ...overrides } as never }),
+      code('routine_trigger_kind_fixed'), `${id}: an ID says which it is`);
+  }
+  await assert.rejects(store.saveEventTrigger({ ...ACTOR, channelId: 'C_TEST', idempotencyKey: 'save:sourced', draft: { action: 'create', routineId: 'routine_sourced',
+    definition: definition(cron), nextRunAt: NOW + MINUTE, projectedDailyStarts: 24, reservations: [{ windowStart: NOW + MINUTE, count: 1 }] } },
+  { scheme: 'github', filter: { types: [], conditions: [] } }), code('routine_event_invalid'), 'a schedule takes no events');
   await assert.rejects(store.save({
     ...ACTOR, channelId: 'C_TEST', idempotencyKey: 'edit:event',
     draft: { action: 'edit', routineId: trigger.id, expectedVersion: 1, definition: definition(cron),
@@ -131,15 +138,15 @@ test('a trigger and a schedule cannot pass for each other', withStore(async (sto
 }));
 
 test('a trigger that names a DM is refused and leaves nothing behind', withStore(async (store) => {
-  await assert.rejects(saveTrigger(store, 'routine_dm', {
+  await assert.rejects(saveTrigger(store, 'trigger_dm', {
     channelId: 'D_TEST', destination: { kind: 'direct_thread', conversationId: 'D_TEST', threadTs: '1.2', ownerMembershipId: 'membership_1' },
-    draft: { action: 'create', routineId: 'routine_dm', definition: definition({ authorityMode: 'live_direct_member_v1' }), ...untimed },
+    draft: { action: 'create', routineId: 'trigger_dm', definition: definition({ authorityMode: 'live_direct_member_v1' }), ...untimed },
   }), code('routine_invalid_destination'));
-  assert.equal(await store.getRoutineOrTrigger('routine_dm'), undefined);
+  assert.equal(await store.getRoutineOrTrigger('trigger_dm'), undefined);
 }));
 
 test('events at their limit leave every schedule start free, and schedules at theirs leave events free', withStore(async (store, tick) => {
-  const triggers = await Promise.all([1, 2, 3, 4, 5].map((n) => saveTrigger(store, `routine_event_${n}`)));
+  const triggers = await Promise.all([1, 2, 3, 4, 5].map((n) => saveTrigger(store, `trigger_event_${n}`)));
   for (const n of [1, 2, 3, 4]) await saveSchedule(store, `routine_cron_${n}`, `C_${n}`);
   await start(store, triggers[0]!, 'rrun_1');
   await start(store, triggers[1]!, 'rrun_2');
@@ -159,7 +166,7 @@ test('events at their limit leave every schedule start free, and schedules at th
 }));
 
 test('a trigger that keeps failing pauses with one notice waiting', withStore(async (store) => {
-  let trigger = await saveTrigger(store, 'routine_event');
+  let trigger = await saveTrigger(store, 'trigger_event');
   for (const n of [1, 2, 3]) {
     await start(store, trigger, `rrun_${n}`, NOW + n);
     await store.startAdmissionAttempt({ occurrenceId: `rrun_${n}`, owner: 'heartbeat', invokeStartedAt: NOW + n, leaseUntil: NOW + MINUTE });
@@ -225,7 +232,7 @@ test('a trigger started by anything but its event runs nothing', async () => {
     await assert.rejects(tryScheduledOccurrence(older, { config, admit: () => { admitted += 1; } }));
     const run = (await store.getRun(SCHEDULED_OCCURRENCE))!;
     assert.deepEqual([admitted, run.status, run.skipReason], [0, 'skipped', 'trigger_source_mismatch']);
-    const trigger = (await store.getRoutineOrTrigger(SCHEDULED_ROUTINE))!;
+    const trigger = (await store.getRoutineOrTrigger(SCHEDULED_TRIGGER))!;
     assert.deepEqual([trigger.state, trigger.consecutiveFailures], ['active', 2], 'and its trigger is not blamed');
   } finally {
     store.close();
@@ -314,7 +321,7 @@ test('the work ledger keeps a scheduled prompt and never an event one', async ()
       } as never);
       const routine = await saveScheduledRoutine(store, { ...surroundings, event, sourceVisibility: 'public' });
       await configuration.putAgentScheduleReference({
-        scheduleId: SCHEDULED_ROUTINE, agentId: AGENT_WITH_CODE.id, workspaceId: SCHEDULED_WORKSPACE, channelId: SCHEDULED_CHANNEL,
+        scheduleId: routine.id, agentId: AGENT_WITH_CODE.id, workspaceId: SCHEDULED_WORKSPACE, channelId: SCHEDULED_CHANNEL,
         createdByMembershipId: RUNS_AS_MEMBERSHIP, runsAsMembershipId: RUNS_AS_MEMBERSHIP, authorityReceiptId: 'receipt',
         requiredConnectionAccountIds: [], state: 'active', boundRoutineVersion: routine.version,
       }, 0);

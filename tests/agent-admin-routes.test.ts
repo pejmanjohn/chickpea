@@ -1236,11 +1236,11 @@ test('provider settings use admin.configure and deployment ownership blocks brow
     const adminStatusBody = await adminStatus.json() as {
       canConfigure: boolean;
       catalog: unknown[];
-      impact: { accounts: number; schedules: number };
+      impact: { accounts: number; schedules: number; triggers: number };
     };
     assert.equal(adminStatusBody.canConfigure, true);
     assert.equal(adminStatusBody.catalog.length, 47);
-    assert.deepEqual(adminStatusBody.impact, { accounts: 0, schedules: 0 });
+    assert.deepEqual(adminStatusBody.impact, { accounts: 0, schedules: 0, triggers: 0 });
 
     const memberEnv = {
       CHICKPEA_COMPOSIO_CONFIGURATION_MODE: 'deployment',

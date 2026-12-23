@@ -18899,6 +18899,13 @@
       "union": [
         {
           "object": {
+            "input": "#SaveRoutineInput",
+            "kind": "\"save_event_trigger\"",
+            "source": "#RoutineEventSourceInput"
+          }
+        },
+        {
+          "object": {
             "input": "#EnqueueRoutineEventInput",
             "kind": "\"enqueue_event\""
           }
@@ -18919,12 +18926,6 @@
           "object": {
             "kind": "\"get_occurrence_events\"",
             "occurrenceId": "string"
-          }
-        },
-        {
-          "object": {
-            "kind": "\"put_event_source\"",
-            "source": "#RoutineEventSource"
           }
         }
       ]
@@ -18960,6 +18961,12 @@
                 "null"
               ]
             }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"saved_event_trigger\"",
+            "routine": "#RoutineDefinition"
           }
         }
       ]
@@ -19012,6 +19019,65 @@
           }
         },
         "routineId": "string",
+        "scheme": {
+          "union": [
+            "\"github\"",
+            "\"linear\"",
+            "\"sentry\"",
+            "\"standard_webhooks\"",
+            "\"stripe\"",
+            "\"zendesk\""
+          ]
+        }
+      }
+    },
+    "RoutineEventSourceInput": {
+      "object": {
+        "correlationPath?": "string",
+        "filter": {
+          "object": {
+            "conditions": {
+              "array": {
+                "union": [
+                  {
+                    "object": {
+                      "op": "\"contains\"",
+                      "path": "string",
+                      "value": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": "\"exists\"",
+                      "path": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": {
+                        "union": [
+                          "\"is\"",
+                          "\"is_not\""
+                        ]
+                      },
+                      "path": "string",
+                      "value": {
+                        "union": [
+                          "boolean",
+                          "number",
+                          "string"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "types": {
+              "array": "string"
+            }
+          }
+        },
         "scheme": {
           "union": [
             "\"github\"",

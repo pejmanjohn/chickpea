@@ -17,6 +17,7 @@ import type { InstallationObjectRecorder } from '../state/object-inventory.ts';
 import {
   dailyLimitNoticeId,
   hashRoutineValue,
+  isEventTriggerId,
   isOpaqueRoutineId,
   noticeRunId,
   recipeRoutineActivationDigest,
@@ -37,7 +38,7 @@ import type {
   SaveRecipeRoutineInactiveInput,
 } from './recipe-types.ts';
 import { connectionSecretCredentialKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
-import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent, RoutineEventSource } from './event-types.ts';
+import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent, RoutineEventSource, RoutineEventSourceInput } from './event-types.ts';
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
@@ -835,7 +836,8 @@ export class RoutineStoreLogic {
   }
 
 
-  save(input: SaveRoutineInput): RoutineDefinition {
+  /** `also` runs in the same transaction, for a save that was not made before. */
+  save(input: SaveRoutineInput, also?: (saved: RoutineDefinition) => void): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
     assertIdempotencyKey(input.idempotencyKey);
     if (!['member', 'operator', 'system'].includes(input.actorClass)) {
@@ -859,7 +861,9 @@ export class RoutineStoreLogic {
       if (replay?.subjectId) {
         return required(this.getRoutineOrTrigger(replay.subjectId), 'Saved routine replay was unavailable.');
       }
-      return this.applySavedDraft(draft, input, null, this.now());
+      const saved = this.applySavedDraft(draft, input, null, this.now());
+      also?.(saved);
+      return saved;
     });
   }
 
@@ -1146,9 +1150,6 @@ export class RoutineStoreLogic {
       throw routineError('routine_invalid_destination', 'A routine destination is immutable.');
     }
     assertDestinationAuthority(current.destination, draft.definition.authorityMode);
-    if ((current.triggerKind === 'event') !== (draft.definition.triggerKind === 'event')) {
-      throw routineError('routine_trigger_kind_fixed', 'A schedule and an event trigger cannot become each other.');
-    }
     if (
       current.triggerKind === 'once' &&
       Number(
@@ -3516,8 +3517,8 @@ export class RoutineStoreLogic {
   }
 
   // Event sources and the inbox, loaded on first use as the recipe methods are.
-  async putEventSource(source: RoutineEventSource): Promise<void> {
-    (await import('./event-store.ts')).putEventSource(this, source);
+  async saveEventTrigger(input: SaveRoutineInput, source: RoutineEventSourceInput): Promise<RoutineDefinition> {
+    return (await import('./event-store.ts')).saveEventTrigger(this, input, source);
   }
 
   async getEventSource(routineId: string): Promise<RoutineEventSource | undefined> {
@@ -4428,6 +4429,9 @@ function validateDraft(draft: RoutineConfirmationDraft): RoutineConfirmationDraf
     ? draft.nextRunAt !== null
     : draft.nextRunAt === null || !Number.isSafeInteger(draft.nextRunAt) || draft.nextRunAt < 0) {
     throw routineError('routine_confirmation_invalid', 'Routine next occurrence is invalid.');
+  }
+  if ((definition.triggerKind === 'event') !== isEventTriggerId(draft.routineId)) {
+    throw routineError('routine_trigger_kind_fixed', 'A schedule and an event trigger cannot become each other.');
   }
   validateReservationInput(
     draft.projectedDailyStarts,

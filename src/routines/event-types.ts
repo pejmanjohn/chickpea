@@ -1,7 +1,7 @@
 /** The event inbox's shapes (docs/design/event-triggers.md), imported only as types so Worker startup never loads its code. */
 import type { EventFilter } from '../events/filter.ts';
 import type { EventScheme } from '../events/schemes.ts';
-import type { RoutineRun } from './types.ts';
+import type { RoutineDefinition, RoutineRun, SaveRoutineInput } from './types.ts';
 
 /** `inactive`: the trigger is paused or gone, and nothing was kept. `full`: too many already wait. */
 export type EnqueueEventOutcome = 'queued' | 'duplicate' | 'inactive' | 'full';
@@ -14,6 +14,8 @@ export interface RoutineEventSource {
   /** Events with one value here are handled together. */
   correlationPath?: string;
 }
+
+export type RoutineEventSourceInput = Omit<RoutineEventSource, 'routineId'>;
 
 export interface EnqueueRoutineEventInput {
   routineId: string;
@@ -41,8 +43,8 @@ export interface RoutineEventContent {
 
 /** Loaded on first use (event-store.ts), as the recipe methods are. */
 export interface RoutineEventStore {
-  /** Replaces the trigger's source. Refused for anything but a trigger that is not deleted. */
-  putEventSource(source: RoutineEventSource): Promise<void>;
+  /** `save` for a trigger, with where its events come from. A repeat of a save made before changes neither. */
+  saveEventTrigger(input: SaveRoutineInput, source: RoutineEventSourceInput): Promise<RoutineDefinition>;
   getEventSource(routineId: string): Promise<RoutineEventSource | undefined>;
   /** One transaction: the trigger is active, the event is new, and there is room. */
   enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome>;
@@ -56,13 +58,14 @@ export interface RoutineEventStore {
 }
 
 export type RoutineEventRpcRequest =
-  | { kind: 'put_event_source'; source: RoutineEventSource }
+  | { kind: 'save_event_trigger'; input: SaveRoutineInput; source: RoutineEventSourceInput }
   | { kind: 'get_event_source'; routineId: string }
   | { kind: 'enqueue_event'; input: EnqueueRoutineEventInput }
   | { kind: 'claim_due_events'; now: number }
   | { kind: 'get_occurrence_events'; occurrenceId: string };
 
 export type RoutineEventRpcResponse =
+  | { kind: 'saved_event_trigger'; routine: RoutineDefinition }
   | { kind: 'event_source'; source: RoutineEventSource | null }
   | { kind: 'enqueued'; outcome: EnqueueEventOutcome }
   | { kind: 'claimed_events'; claim: EventClaim }

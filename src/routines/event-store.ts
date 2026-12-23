@@ -17,12 +17,13 @@ import type {
   RoutineEventRpcRequest,
   RoutineEventRpcResponse,
   RoutineEventSource,
+  RoutineEventSourceInput,
 } from './event-types.ts';
 import { dailyLimitNoticeId, hashRoutineValue, isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import { EVENT_TYPE } from './event-payload.ts';
 import { dropWaitingEvents, isOccurrenceCapacityError, type RoutineStoreLogic } from './store.ts';
-import { RoutineStateError, type RoutineDefinition, type RoutineRun } from './types.ts';
+import { RoutineStateError, type RoutineDefinition, type RoutineRun, type SaveRoutineInput } from './types.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 /** What an event run's envelope keeps in place of its prompt once the event's text is deleted. */
@@ -30,7 +31,7 @@ const DELETED_PROMPT = 'The event text was deleted.';
 
 export function executeEventRequest(store: RoutineStoreLogic, request: RoutineEventRpcRequest): RoutineEventRpcResponse {
   switch (request.kind) {
-    case 'put_event_source': putEventSource(store, request.source); return { kind: 'event_source', source: request.source };
+    case 'save_event_trigger': return { kind: 'saved_event_trigger', routine: saveEventTrigger(store, request.input, request.source) };
     case 'get_event_source': return { kind: 'event_source', source: getEventSource(store, request.routineId) ?? null };
     case 'enqueue_event': return { kind: 'enqueued', outcome: enqueueEvent(store, request.input) };
     case 'claim_due_events': return { kind: 'claimed_events', claim: claimDueEvents(store, request.now) };
@@ -38,20 +39,18 @@ export function executeEventRequest(store: RoutineStoreLogic, request: RoutineEv
   }
 }
 
-export function putEventSource(store: RoutineStoreLogic, source: RoutineEventSource): void {
-  const filter = v.parse(eventFilterSchema, source.filter);
-  const path = v.parse(v.optional(eventPathSchema), source.correlationPath);
-  if (!EVENT_SCHEMES.includes(source.scheme)) throw new RoutineStateError('routine_event_invalid', 'That sender is not known.');
-  store.db.transaction(() => {
-    const routine = store.getRoutineOrTrigger(source.routineId);
-    if (!routine || routine.triggerKind !== 'event' || routine.deletedAt !== null) {
-      throw new RoutineStateError('routine_not_found', 'Routine was not found.');
-    }
+export function saveEventTrigger(store: RoutineStoreLogic, input: SaveRoutineInput, given: RoutineEventSourceInput): RoutineDefinition {
+  const filter = v.parse(eventFilterSchema, given.filter);
+  const path = v.parse(v.optional(eventPathSchema), given.correlationPath);
+  if (!EVENT_SCHEMES.includes(given.scheme) || input.draft.definition.triggerKind !== 'event') {
+    throw new RoutineStateError('routine_event_invalid', 'That is not an event trigger.');
+  }
+  return store.save(input, ({ id }) => {
     store.db.run(
       `INSERT INTO routine_event_sources (routine_id, scheme, filter_json, correlation_path) VALUES (?, ?, ?, ?)
        ON CONFLICT(routine_id) DO UPDATE SET scheme = excluded.scheme, filter_json = excluded.filter_json,
          correlation_path = excluded.correlation_path`,
-      routine.id, source.scheme, JSON.stringify(filter), path ?? null);
+      id, given.scheme, JSON.stringify(filter), path ?? null);
   });
 }
 

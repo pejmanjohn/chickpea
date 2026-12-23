@@ -108,6 +108,7 @@ import { addColumnIfMissing, tableColumns, tableExists } from '../state/schema-l
 import { agentModelEffortAfterPatch, isModelEffort, type ModelEffort } from './model-effort.ts';
 import { canonicalMcpServerUrl, sameMcpServerUrl } from './mcp-url.ts';
 import { MemoryStoreLogic } from '../memory/store.ts';
+import { isEventTriggerId } from '../routines/ids.ts';
 import { normalizeAgentHandle } from '../slack/agent-presence/handles.ts';
 import { attachedAgentApp, normalizeAgentAppPresence } from '../slack/agent-apps/index.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
@@ -2695,7 +2696,7 @@ export class ConfigStoreLogic {
       ).filter(({ lifecycle }) => lifecycle === 'ready').length,
       enabledScheduleCount: agents.flatMap(({ id }) =>
         this.listAgentScheduleReferences(id)
-      ).filter(({ state }) => state === 'active').length,
+      ).filter(({ scheduleId, state }) => state === 'active' && !isEventTriggerId(scheduleId)).length,
     };
   }
 
