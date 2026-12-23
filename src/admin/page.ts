@@ -39,6 +39,7 @@ import {
   ADMIN_UI_SCRIPT_PATH,
   ADMIN_UI_SLACK_RENDER_SCRIPT_PATH,
   ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH,
+  ADMIN_UI_TRIGGERS_SCRIPT_PATH,
   ADMIN_UI_WEB_CHAT_SCRIPT_PATH,
   ADMIN_UI_WEB_CHAT_STYLESHEET_PATH,
   ADMIN_UI_STYLESHEET_PATH,
@@ -253,6 +254,7 @@ ${onboarding ? `<div id="app" class="frame onboarding-frame" aria-busy="true"><m
   })}</script>
 <script src="${adminUiAssetUrl(ADMIN_UI_SLACK_RENDER_SCRIPT_PATH, assetVersion)}"></script>
 <script src="${adminUiAssetUrl(ADMIN_UI_WEB_CHAT_SCRIPT_PATH, assetVersion)}"></script>
+<script src="${adminUiAssetUrl(ADMIN_UI_TRIGGERS_SCRIPT_PATH, assetVersion)}"></script>
 <script src="${adminUiAssetUrl(ADMIN_UI_SCRIPT_PATH, assetVersion)}"></script>
 </body>
 </html>`;

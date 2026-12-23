@@ -707,6 +707,7 @@
       ellipsis: "M3.75 8a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm5.5 0a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm5.5 0a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z",
       gear: "M8.75 1.25a.75.75 0 0 0-1.5 0v.58a6.2 6.2 0 0 0-1.38.57l-.41-.41A.75.75 0 0 0 4.4 3.05l.41.41c-.24.44-.43.9-.57 1.38h-.58a.75.75 0 0 0 0 1.5h.58c.14.48.33.94.57 1.38l-.41.41A.75.75 0 1 0 5.46 9.2l.41-.41c.44.24.9.43 1.38.57v.58a.75.75 0 0 0 1.5 0v-.58a6.2 6.2 0 0 0 1.38-.57l.41.41a.75.75 0 1 0 1.06-1.06l-.41-.41c.24-.44.43-.9.57-1.38h.58a.75.75 0 0 0 0-1.5h-.58a6.2 6.2 0 0 0-.57-1.38l.41-.41A.75.75 0 0 0 10.54 2l-.41.41a6.2 6.2 0 0 0-1.38-.57v-.59ZM8 7.5a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8Z",
       hash: "M5.25 1.5 4.75 4.5H2V6h2.5l-.667 4H1v1.5h2.583l-.5 3h1.521l.5-3h4l-.5 3h1.521l.5-3H13.5V10h-2.625l.667-4H14V4.5h-2.208l.5-3h-1.521l-.5 3h-4l.5-3H5.25ZM6.02 6h4l-.667 4h-4l.667-4Z",
+      bolt: "M9.58 1.077a.75.75 0 0 1 .405.82L9.165 6h4.085a.75.75 0 0 1 .567 1.241l-6.5 7.5a.75.75 0 0 1-1.302-.638L6.835 10H2.75a.75.75 0 0 1-.567-1.241l6.5-7.5a.75.75 0 0 1 .897-.182Z",
       sparkle: "M8 1.25a.75.75 0 0 1 .72.54l.52 1.83a4.5 4.5 0 0 0 3.14 3.14l1.83.52a.75.75 0 0 1 0 1.44l-1.83.52a4.5 4.5 0 0 0-3.14 3.14l-.52 1.83a.75.75 0 0 1-1.44 0l-.52-1.83a4.5 4.5 0 0 0-3.14-3.14l-1.83-.52a.75.75 0 0 1 0-1.44l1.83-.52a4.5 4.5 0 0 0 3.14-3.14l.52-1.83A.75.75 0 0 1 8 1.25Z",
       "bars-3": "M2 4.75A.75.75 0 0 1 2.75 4h10.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 4.75Zm0 3.5A.75.75 0 0 1 2.75 7.5h10.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 8.25Zm0 3.5a.75.75 0 0 1 .75-.75h10.5a.75.75 0 0 1 0 1.5H2.75a.75.75 0 0 1-.75-.75Z"
     };
@@ -900,8 +901,8 @@
   }
 
   function profileTabOrder() {
-    var order = ["instructions", "skills", "connections", "repositories", "websites", "memory", "schedules", "model"];
-    return websitesTabShown(state.profileDraft) ? order : order.filter(function (tab) { return tab !== "websites"; });
+    var order = ["instructions", "skills", "connections", "repositories", "websites", "memory", "schedules", "triggers", "model"];
+    return order.filter(function (tab) { return tab === "websites" ? websitesTabShown(state.profileDraft) : tab !== "triggers" || !!triggers; });
   }
 
   function websitesTabShown(draft) {
@@ -1205,6 +1206,10 @@
       app.innerHTML = topbarHtml() + '<div class="body">' + railHtml() + withSlackPermissionsBar(mainHtml()) + "</div>" + overlays;
     }
     restoreOpenDetails(app, openDetails);
+    // The Agent's tabs scroll where they do not fit, and a redraw starts them at the left.
+    var tabBar = document.querySelector(".ptabs");
+    var shownTab = tabBar && tabBar.scrollWidth > tabBar.clientWidth ? tabBar.querySelector(".ptab.on") : null;
+    if (shownTab) tabBar.scrollLeft = shownTab.offsetLeft - tabBar.offsetLeft - (tabBar.clientWidth - shownTab.offsetWidth) / 2;
     if (tokenDraft) {
       var redrawnTokenField = document.getElementById("slack-apps-token");
       if (redrawnTokenField && !redrawnTokenField.disabled) redrawnTokenField.value = tokenDraft;
@@ -8645,6 +8650,7 @@
       websites: !!state.websiteLoginDialog,
       memory: !!state.ownerMemory.dirty,
       schedules: !!state.agentSchedules.error,
+      triggers: !!triggers && triggers.attention(draft.id),
       model: false
     };
     var repositoryCount = enabledRepositoryGrants(draft).length;
@@ -8656,10 +8662,11 @@
       { id: "websites", label: "Websites", count: websiteLoginCount(draft), icon: "globe", tone: "neutral", description: "Sites this Agent can open in a browser, and the sign-ins it may use there." },
       { id: "memory", label: "Memory", count: 0, icon: "robot", tone: "memory", description: "Durable context this Agent can use wherever it works." },
       { id: "schedules", label: "Schedules", count: state.agentSchedules.agentId === draft.id ? state.agentSchedules.schedules.length : 0, icon: "clock", tone: "schedule", description: "Recurring and one-time work owned by this Agent." },
+      { id: "triggers", label: "Triggers", count: triggers && draft.id ? triggers.count(draft.id) : 0, icon: "bolt", tone: "connector", description: "Work this Agent starts when another app sends an event." },
       { id: "model", label: "Model", count: 0, icon: "robot", tone: "model", description: "The intelligence this Agent uses for every response. Changes apply to new threads." }
     ];
     var websitesShown = websitesTabShown(draft);
-    var bar = tabs.filter(function (tab) { return websitesShown || tab.id !== "websites"; }).map(function (tab) {
+    var bar = tabs.filter(function (tab) { return tab.id === "websites" ? websitesShown : tab.id !== "triggers" || triggers; }).map(function (tab) {
       var on = tab.id === active;
       return '<button type="button" id="ptab-' + tab.id + '" class="ptab' + (on ? " on" : "") + '" role="tab" aria-selected="' + (on ? "true" : "false") + '" tabindex="' + (on ? "0" : "-1") + '" aria-controls="ptab-panel-' + tab.id + '" data-action="profile-tab" data-tab="' + tab.id + '">' + tab.label +
         (tab.count ? '<span class="ptab-count">' + tab.count + '</span>' : "") +
@@ -8671,6 +8678,9 @@
       }
       if (readOnly && tab.id === "repositories") {
         html = '<p class="hint">Only Agent editors can view or change which repositories this Agent can use.</p>';
+      }
+      if (readOnly && tab.id === "triggers") {
+        html = '<p class="hint">Only Agent editors can manage this Agent\'s triggers.</p>';
       }
       if (readOnly && tab.id === "schedules") {
         html = '<p class="hint">Only Agent editors can manage schedules and Runs as authority for this Agent. Private DM schedules are not shown here.</p>';
@@ -8692,7 +8702,8 @@
       (websitesShown ? panel(tabs[4], websitesPanelHtml(draft, readOnly)) : "") +
       panel(tabs[5], ownerMemoryPanelHtml("agent", draft.id, draft.name)) +
       panel(tabs[6], agentSchedulesPanelHtml(draft)) +
-      panel(tabs[7], '<div class="agent-model-row agent-model-tab-row">' + modelFieldHtml(draft) + effortFieldHtml(draft) + imageModelFieldHtml(draft) + '</div>') +
+      (triggers ? panel(tabs[7], draft.id ? readOnly ? "" : triggers.html(draft.id) : '<div class="empty"><p class="field-label">Save this Agent to add triggers</p></div>') : "") +
+      panel(tabs[8], '<div class="agent-model-row agent-model-tab-row">' + modelFieldHtml(draft) + effortFieldHtml(draft) + imageModelFieldHtml(draft) + '</div>') +
       '</div>' +
       '</section>';
   }
@@ -18024,6 +18035,31 @@
       })
     : null;
 
+  // The Triggers tab (triggers.js). It is absent when its script did not load.
+  var triggers = typeof window !== "undefined" && window.ChickpeaTriggers
+    ? window.ChickpeaTriggers.attach({
+        api: api,
+        render: renderPreservingPagePosition,
+        esc: esc,
+        icon: icon,
+        date: formatScheduledDate,
+        timezone: function () {
+          try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (_) { return "UTC"; }
+        },
+        focus: function (id) {
+          var control = document.getElementById(id);
+          if (control && control.focus) control.focus();
+        },
+        // The Channels this Agent works in, for the workspace this page shows.
+        channels: function () {
+          var works = state.profileDraft && state.profileDraft.whereItWorks;
+          return (works && works.channels || []).filter(function (channel) {
+            return channel.status === "active" && (!connectedTeamId() || channel.workspaceId === connectedTeamId());
+          }).map(function (channel) { return { id: channel.channelId, name: normalizeChannelLabel(channel.channelName) }; });
+        }
+      })
+    : null;
+
   // The saved Agent whose page is showing, for the chat panel.
   // `saved` changes whenever the Agent's saved record does, such as after Archive, Restore or a DM
   // setting lands, so the panel asks again whether the viewer may chat with it.
@@ -18123,6 +18159,7 @@
     if (tab === "repositories") return loadProfileRepositories(draft.id);
     if (tab === "memory") return loadOwnerMemory("agent", connectedTeamId(), draft.id, true);
     if (tab === "schedules") return loadAgentSchedules(draft.id);
+    if (tab === "triggers" && triggers) return triggers.load(draft.id);
     return Promise.resolve();
   }
 
@@ -19381,6 +19418,7 @@
     if (action === "connection-account-resource-save") { saveManagedResourceSelection(); }
     if (action === "connection-account-disconnect") { disconnectAgentConnectionAccount(target.getAttribute("data-connection-id") || ""); }
     if (action === "connection-account-revoke") { revokeConnectionAccount(target.getAttribute("data-connection-id") || ""); }
+    if (triggers && triggers.click(action, target)) return;
     if (action === "agent-schedules-retry" && state.profileDraft) { loadAgentSchedules(state.profileDraft.id); }
     if (action === "agent-schedule-control") {
       controlAgentSchedule(
@@ -20070,6 +20108,7 @@
   document.addEventListener("input", function (event) {
     var target = event.target;
     var action = target.getAttribute && target.getAttribute("data-action");
+    if (triggers && triggers.input(action, target)) return;
     if (action === "meta-ads-account-ids" && state.customMcpToolEditor) state.customMcpToolEditor.accountIds = target.value;
     if (action === "connection-account-key-input" && state.connectionKeyEditor) state.connectionKeyEditor.credential = target.value;
     if (action === "connection-account-username-input" && state.connectionKeyEditor) state.connectionKeyEditor.username = target.value;
@@ -20281,6 +20320,7 @@
   document.addEventListener("change", function (event) {
     var target = event.target;
     var action = target.getAttribute && target.getAttribute("data-action");
+    if (triggers && triggers.input(action, target)) return;
     if (action === "billing-plan-level" && state.billing && !state.billingBusy) {
       var levelCard = target.getAttribute("data-card") === "own_key" ? "own_key" : "platform";
       state.billingSelection[levelCard] = target.value || "";
