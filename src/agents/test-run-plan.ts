@@ -60,6 +60,18 @@ export function untestableConnections(connections: readonly EffectiveConnectionA
   return connections.filter((connection) => practiceOnly(connection).length === 0);
 }
 
+/** The connections a test run may use less of than a real run would, those it cannot use at all included. */
+export function limitedConnections(connections: readonly EffectiveConnectionAccount[]): EffectiveConnectionAccount[] {
+  return connections.filter((connection) => {
+    const [kept] = practiceOnly(connection);
+    const { policy } = connection;
+    if (!kept) return true;
+    if (policy.kind === 'mcp') return kept.policy.kind === 'mcp' && kept.policy.allowedTools.length < policy.allowedTools.length;
+    if (policy.kind === 'managed') return kept.policy.kind === 'managed' && kept.policy.allowedCapabilities.length < policy.allowedCapabilities.length;
+    return policy.allowedMethods.some((method) => method !== 'GET' && method !== 'HEAD');
+  });
+}
+
 /**
  * A connection as a test run may use it, or none when it has nothing that
  * reads or checks. An MCP tool counts when a person marked it a read, or no

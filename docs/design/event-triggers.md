@@ -166,7 +166,7 @@ person and refuses its words in a URL the model writes.
 | --- | --- |
 | Waiting or dropped events | Deleted when dropped, or after 24 hours |
 | A run's events, and the prompt in its envelope | Deleted 24 hours after the run has ended and its post is settled |
-| A preview's event, prompt and answer | Deleted an hour after it ends, or when the person leaves the page |
+| A preview's event, prompt and answer | Deleted an hour after it ends |
 | The work ledger | Never written. It records that the input was an event. |
 | Copies kept to improve Chickpea | None. An event run is not copied. |
 | Rows that prevent duplicates | Kept seven days, without a body |
@@ -375,13 +375,13 @@ one: model use, and the task fee once the Agent uses its tools. The form says so
 where a plan is sold. A workspace that is out of usage is told so.
 
 **Limits.** One event preview at a time for each member, checked where the run is
-admitted, and it is stopped after five minutes. It uses neither the events' budget
-nor the schedules', so no preview holds up a run.
+admitted: asking for another gives up the last. The store stops one when it would
+stop a real run, after 15 minutes, whether or not anyone still has the page open. It
+uses neither the events' budget nor the schedules', so no preview holds up a run.
 
 **What is kept.** The cut and redacted event is in the run's prompt, like a real
-one. The run, its prompt and its answer are erased an hour after it ends, or as
-soon as the person leaves the Agent's page. A preview is listed under a fixed name
-that says nothing of the event.
+one. The run, its prompt and its answer are erased an hour after it ends. What the
+store lists of it is a fixed name that says nothing of the event.
 
 Practice runs need a state store that erases each run, which only a deployment
 serving many installations has. A standalone one offers no preview and says nothing

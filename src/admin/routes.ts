@@ -500,6 +500,7 @@ import {
   getSlackCredentialDependencies,
   getSlackCredentialResolutionDependencies,
   getSlackStateStore,
+  getTestRunStore,
   getWebChatStore,
   getUsageStore,
   getWorkStore,
@@ -590,6 +591,7 @@ import { onboardingStage, onboardingTryStarted } from './onboarding-stage.ts';
 import { onboardingCompanion, type CompanionFacts, type CompanionTeammateFacts, type OnboardingCompanion } from './onboarding-companion.ts';
 import { readOnboardingSetup, type OnboardingSetup } from '../config/onboarding-setup.ts';
 import { PREVIEW_PRACTICE_ID_PREFIX } from '../management/test-runs.ts';
+import type { TestRunStore } from '../management/test-run-types.ts';
 import type {
   AuthControl,
   HumanIdentityDirectory,
@@ -1007,6 +1009,9 @@ interface AdminRoutesOptions {
   usage?: UsageStore | undefined;
   work?: WorkStore | undefined;
   routineCapability?: ((c: Context) => RoutineCapability) | undefined;
+  /** Practice runs, and what a trigger's preview reads, in place of this deployment's. */
+  testRuns?: TestRunStore | undefined;
+  eventPreviewSeams?: import('./event-preview.ts').EventPreviewSeams | undefined;
   slackState?: SlackStateStore | undefined;
   runtimeDrain?: ((env?: PlatformEnv) => Promise<RuntimeDrainStatus>) | undefined;
   environmentStatus?: (() => unknown | Promise<unknown>) | undefined;
@@ -10636,6 +10641,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         person: () => agentActor(c),
         transport: (workspaceId) => agentSlackTransport(c, workspaceId),
         origin: async () => await resolveSlackPublicUrl(env, settings(c)) ?? requestOrigin(c),
+        testRuns: options.testRuns ?? getTestRunStore(env),
+        previewSeams: options.eventPreviewSeams,
       }, route);
     } catch (error) {
       return internalError(c, error);
@@ -10644,6 +10651,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   app.get('/admin/api/agents/:id/triggers', eventTriggerRoute('list'));
   app.post('/admin/api/agents/:id/triggers', eventTriggerRoute('create'));
   app.post('/admin/api/agents/:id/triggers/check', eventTriggerRoute('check'));
+  app.post('/admin/api/agents/:id/triggers/preview', eventTriggerRoute('preview'));
+  app.get('/admin/api/agents/:id/triggers/preview/:token', eventTriggerRoute('previewed'));
   app.put('/admin/api/agents/:id/triggers/:triggerId', eventTriggerRoute('edit'));
   app.post('/admin/api/agents/:id/triggers/:triggerId/control', eventTriggerRoute('control'));
   app.post('/admin/api/agents/:id/triggers/:triggerId/secret', eventTriggerRoute('secret'));

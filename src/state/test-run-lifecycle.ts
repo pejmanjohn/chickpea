@@ -29,7 +29,8 @@ import type {
   TestRunStepResult,
   TestRunView,
 } from '../management/test-run-types.ts';
-import { liveTestRun as live, type TestRunStoreLogic } from '../management/test-runs.ts';
+import { isEventPreview, liveTestRun as live, type TestRunStoreLogic } from '../management/test-runs.ts';
+import { ROUTINE_LIMITS } from '../routines/limits.ts';
 import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { TestRunUsageRecorder } from '../usage/test-run-usage.ts';
 import { givenUpReason, planFunding } from '../usage/run-settlement.ts';
@@ -44,6 +45,8 @@ export const TEST_RUN_DISPATCH_GRACE_MS = 30_000;
 export const TEST_RUN_ABORT_AFTER_MS = CHICKPEA_SUBMISSION_DURABILITY.timeoutMs + 5_000;
 /** The store fails a run still unsettled this long after admission, whatever the instance reports. */
 export const TEST_RUN_DEADLINE_MS = CHICKPEA_SUBMISSION_DURABILITY.timeoutMs + 30_000;
+/** A trigger's preview is stopped when the run it stands for would be. */
+export const EVENT_PREVIEW_ABORT_AFTER_MS = ROUTINE_LIMITS.occurrenceDeadlineMs;
 /** The erase waits for the instance to settle no longer than this after admission. */
 export const TEST_RUN_FORCED_ERASE_MS = TEST_RUN_DEADLINE_MS + 7.5 * 60_000;
 /**
@@ -179,6 +182,10 @@ export class TestRunLifecycle {
       throw new Error('A test run must run its own test run plan.');
     }
     const at = this.now();
+    // Asking for another preview gives up the last, which the person can no longer see.
+    if (isEventPreview(run.newPracticeId)) {
+      for (const { testRunId } of testRuns.otherEventPreviews(run)) await this.step(testRunId, 'cancel');
+    }
     if (selection) {
       // A replay needs neither a new executor nor another press on the same card.
       const replay = testRuns.replay(run, at);
@@ -344,11 +351,12 @@ export class TestRunLifecycle {
         if (mode === 'cancel') await this.force(row, 'cancelled', now);
         else if (age >= TEST_RUN_DISPATCH_GRACE_MS) await this.force(row, 'not_dispatched', now);
       } else {
-        if (mode === 'cancel' || age >= TEST_RUN_ABORT_AFTER_MS) await this.abortOnce(row, mode);
+        const limits = runLimits(row);
+        if (mode === 'cancel' || age >= limits.abort) await this.abortOnce(row, mode);
         probe = await this.probe(row);
         if (probe.kind !== 'unsettled') await this.settleFromInstance(row, probe, now, mode);
         else if (mode === 'cancel') await this.force(row, 'cancelled', now);
-        else if (age >= TEST_RUN_DEADLINE_MS) await this.force(row, 'deadline', now);
+        else if (age >= limits.deadline) await this.force(row, 'deadline', now);
       }
       row = testRuns.get(testRunId);
       if (!row || live(row)) return row;
@@ -438,7 +446,7 @@ export class TestRunLifecycle {
     let creditBack: CreditBackReason | null = null;
     let result: TestRunResult | undefined;
     if (settled.kind === 'not_found') {
-      failure = now - row.createdAt >= TEST_RUN_DEADLINE_MS ? 'deadline' : 'failed';
+      failure = now - row.createdAt >= runLimits(row).deadline ? 'deadline' : 'failed';
       // The run is lost: credited as a direct message's lost run is, whatever the time.
       creditBack = givenUpReason(undefined, planFunding(planOf(row) as Pick<RuntimePlanV2, 'modelCredential'> | undefined));
     } else if (mode === 'cancel' && settled.failure === 'deadline') {
@@ -554,6 +562,13 @@ function testRunView(row: TestRunRow): TestRunView {
 function eraseForced(row: TestRunRow, now: number): boolean {
   const neverRan = row.submissionId === null || row.failure === 'not_dispatched';
   return now - row.createdAt >= (neverRan ? TEST_RUN_UNBOUND_ERASE_MS : TEST_RUN_FORCED_ERASE_MS);
+}
+
+/** When the store stops a run, and when it gives up on one that does not stop. */
+function runLimits({ practiceId }: TestRunRow): { abort: number; deadline: number } {
+  return isEventPreview(practiceId)
+    ? { abort: EVENT_PREVIEW_ABORT_AFTER_MS, deadline: EVENT_PREVIEW_ABORT_AFTER_MS + (TEST_RUN_DEADLINE_MS - TEST_RUN_ABORT_AFTER_MS) }
+    : { abort: TEST_RUN_ABORT_AFTER_MS, deadline: TEST_RUN_DEADLINE_MS };
 }
 
 function planOf(row: TestRunRow): unknown {

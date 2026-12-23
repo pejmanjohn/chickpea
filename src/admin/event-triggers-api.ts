@@ -16,7 +16,8 @@ import { AuthorizationError, requireAgentEdit } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
 import { ConnectionSecretSettingsStore } from '../config/connection-secret-store.ts';
-import { UnknownAgentError } from '../config/errors.ts';
+import { ModelResolutionError, UnknownAgentError } from '../config/errors.ts';
+import { RuntimeModelReadinessError } from '../config/installation-model-access.ts';
 import { hostedEventAddress, hostedEventIngressConfigured } from '../config/hosted-event-ingress.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from '../config/installation-scope.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
@@ -28,6 +29,7 @@ import { MAX_EVENT_REQUEST_BYTES } from '../events/answers.ts';
 import { correlationHash, eventFilterSchema, eventPathSchema, explainEventFilter } from '../events/filter.ts';
 import { EVENT_SCHEMES, type EventScheme, namesEventsInHeader, readSampleEvent, usableSecret } from '../events/schemes.ts';
 import type { IdentityStore } from '../identity/types.ts';
+import type { TestRunStore } from '../management/test-run-types.ts';
 import {
   bindRoutineAgentAuthority,
   checkRoutineAgentAuthority,
@@ -40,11 +42,13 @@ import { createConfirmationId, createConfirmationToken, EVENT_TRIGGER_ID, hashRo
 import { ROUTINE_LIMITS } from '../routines/limits.ts';
 import { EVENT_TRIGGER_SCHEDULE } from '../routines/schedule-signal.ts';
 import { type RoutineCapability, requireRoutineScheduling } from '../routines/scheduler-adapter.ts';
+import { RoutineRuntimeError } from '../routines/runtime.ts';
 import { type RoutineConfirmationDraft, type RoutineDefinition, RoutineStateError, type RoutineStore } from '../routines/types.ts';
 import type { SlackChannel, SlackTransport } from '../slack/transport/types.ts';
 import { readIdempotencyKey, readJson, safeMutationRequest } from './api-support.ts';
+import type { EventPreviewSeams } from './event-preview.ts';
 
-export type EventTriggerRoute = 'list' | 'create' | 'check' | 'edit' | 'control' | 'secret';
+export type EventTriggerRoute = 'list' | 'create' | 'check' | 'preview' | 'previewed' | 'edit' | 'control' | 'secret';
 
 export interface EventTriggerRouteHost {
   principal: AuthPrincipal | undefined;
@@ -59,6 +63,9 @@ export interface EventTriggerRouteHost {
   transport(workspaceId: string): Promise<Pick<SlackTransport, 'lookupChannel' | 'channelHasMember'>>;
   /** Where senders reach this installation. */
   origin(): Promise<string>;
+  /** Where practice runs are kept, on a deployment that has them. Without it there is no preview. */
+  testRuns?: TestRunStore | undefined;
+  previewSeams?: EventPreviewSeams | undefined;
 }
 
 /** Everything a request is decided by. */
@@ -103,9 +110,15 @@ const editSchema = v.strictObject({ ...editable, expectedVersion: savedVersion }
 const controlSchema = v.strictObject({ action: v.picklist(['pause', 'resume', 'delete']), expectedVersion: savedVersion });
 const secretSchema = v.strictObject({ secret: v.optional(secret), expectedSecretVersion: v.nullable(id) });
 /** A filter as it stands in the form, saved or not, and an event to hold against it. */
-const checkSchema = v.strictObject({
+const checked = {
   sender: v.picklist(EVENT_SCHEMES), filter: editable.filter, groupBy: editable.groupBy,
   eventName: v.pipe(v.string(), v.trim(), v.maxLength(100)), event: v.string(),
+};
+const checkSchema = v.strictObject(checked);
+/** The rest of the form, and the saved trigger it edits. */
+const previewSchema = v.strictObject({
+  ...checked, name: editable.name, task: editable.task, connectionAccountIds: editable.connectionAccountIds,
+  channelId: id, timezone: v.pipe(v.string(), v.maxLength(128)), triggerId: v.nullable(id),
 });
 /** An event as text inside JSON, where a quote or a line break takes two bytes. */
 const MAX_CHECK_BYTES = 2 * MAX_EVENT_REQUEST_BYTES + MAX_REQUEST_BYTES;
@@ -133,6 +146,14 @@ const REFUSALS: Readonly<Record<string, string>> = {
   routine_channel_limit: 'This Channel has as many active triggers as it can hold. Pause one first.',
   routine_invalid_timezone: 'Your browser\'s time zone isn\'t one Chickpea knows.',
   routines_unavailable_on_target: 'This installation can\'t run triggers.',
+  model_unavailable: 'This Agent\'s model isn\'t ready, so it can\'t run now. Check it under Model.',
+  preview_running: 'A preview is already running. Wait for it to finish.',
+};
+
+/** Why a preview could not run as the person asking, in the words that a save would use. */
+const RUN_REFUSALS: Partial<Record<RoutineRuntimeError['failureClass'], string>> = {
+  creator_ineligible: 'channel_unavailable', channel_ineligible: 'channel_unavailable',
+  assignment_missing: 'agent_unavailable', credential_unavailable: 'connection_unavailable',
 };
 
 class Refusal extends Error {
@@ -142,7 +163,7 @@ class Refusal extends Error {
 }
 
 export async function handleEventTriggerRoute(c: Context, host: EventTriggerRouteHost, route: EventTriggerRoute): Promise<Response> {
-  if (route !== 'list' && !safeMutationRequest(c)) return c.json({ error: 'cross_origin_denied' }, 403);
+  if (route !== 'list' && route !== 'previewed' && !safeMutationRequest(c)) return c.json({ error: 'cross_origin_denied' }, 403);
   try {
     const { principal } = host;
     if (!principal) throw new AuthorizationError('principal_required');
@@ -153,9 +174,12 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
     if ((route === 'create' || route === 'secret') && !available) throw new Refusal(409, 'triggers_unavailable');
     const request: Request = { ...host, available, principal, agent, who: await host.person() };
     switch (route) {
-      case 'list': return c.json({ available, triggers: await list(request), connections: await usableConnections(request) });
+      case 'list': return c.json({
+        available, preview: available && host.testRuns !== undefined, triggers: await list(request), connections: await usableConnections(request) });
       case 'create': return await create(c, request);
-      case 'check': return await check(c);
+      case 'check': return c.json(checkSample(await readBody(c, checkSchema, MAX_CHECK_BYTES)).answer);
+      case 'preview': return await preview(c, request);
+      case 'previewed': return await previewed(c, request);
       case 'edit': return await edit(c, request, await find(c, request));
       case 'control': return await control(c, request, await find(c, request));
       case 'secret': return await replaceSecret(c, request, await find(c, request));
@@ -173,6 +197,8 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
 function refusalOf(error: unknown): Refusal | undefined {
   if (error instanceof Refusal) return error;
   if (error instanceof RoutineAuthorityError) return new Refusal(409, error.reason);
+  if (error instanceof RoutineRuntimeError) return new Refusal(409, RUN_REFUSALS[error.failureClass] ?? 'slack_unavailable');
+  if (error instanceof RuntimeModelReadinessError || error instanceof ModelResolutionError) return new Refusal(409, 'model_unavailable');
   if (!(error instanceof RoutineStateError)) return undefined;
   if (error.code === 'routine_not_found') return new Refusal(404, 'not_found');
   return new Refusal(['routine_version_conflict', 'routine_active_limit', 'routine_channel_limit', 'routines_unavailable_on_target']
@@ -220,21 +246,56 @@ async function create(c: Context, request: Request): Promise<Response> {
 }
 
 /** What the endpoint would make of an event. It keeps nothing and starts nothing. */
-async function check(c: Context): Promise<Response> {
-  const { sender, filter, groupBy, eventName, event } = await readBody(c, checkSchema, MAX_CHECK_BYTES);
+function checkSample({ sender, filter, groupBy, eventName, event }: v.InferOutput<typeof checkSchema>): { answer: { starts: boolean }; read?: { type: string; payload: unknown } } {
   if (new TextEncoder().encode(event).byteLength > MAX_EVENT_REQUEST_BYTES) throw new Refusal(400, 'sample_too_large');
   if (namesEventsInHeader(sender) && !eventName) throw new Refusal(400, 'sample_name_missing');
   const read = readSampleEvent(sender, eventName, event);
   if (read.kind === 'unreadable') throw new Refusal(400, 'sample_not_json');
   if (read.kind === 'untimed') throw new Refusal(400, 'sample_time_missing');
-  if (read.kind === 'ping') return c.json({ starts: false, ping: true });
+  if (read.kind === 'ping') return { answer: { starts: false, ping: true } as { starts: boolean } };
   const told = explainEventFilter(filter, read.type, read.payload);
-  return c.json({
+  const answer = {
     starts: told.type && told.conditions.every(({ holds }) => holds),
     type: { name: read.type, wanted: told.type },
     conditions: told.conditions,
     grouped: groupBy ? correlationHash(groupBy, read.payload) !== undefined : null,
-  });
+  };
+  return { answer, read };
+}
+
+/**
+ * Runs the Agent on the event as the form stands, and posts nothing. An event
+ * that the filter leaves out is told so and starts no run. A saved trigger is
+ * previewed by the member it runs as alone: another's connections would show
+ * something else.
+ */
+async function preview(c: Context, request: Request): Promise<Response> {
+  const { agent, config, env, identity, principal, settings, testRuns, who } = request;
+  if (!request.available || !testRuns) throw new Refusal(409, 'triggers_unavailable');
+  const { idempotencyKey, body } = await mutation(c, previewSchema, MAX_CHECK_BYTES);
+  if (!isActiveUserAgent(agent)) throw new Refusal(409, 'agent_unavailable');
+  const { sender, filter, groupBy, eventName, event, triggerId, channelId, name, task, timezone, connectionAccountIds } = body;
+  if (triggerId !== null) {
+    const saved = await findTrigger(request, triggerId);
+    if (saved.routine.channelId !== channelId) throw new Refusal(400, 'invalid_request');
+    await requireOwner(request, saved);
+  } else await joinedChannel(request, who.slackTeamId, channelId);
+  const { answer, read } = checkSample({ sender, filter, groupBy, eventName, event });
+  if (!answer.starts || !read) return c.json({ check: answer });
+  const { eventPreviewAnswer, startEventPreview } = await import('./event-preview.ts');
+  const started = await startEventPreview({ env, config, identity, settings, testRuns },
+    { agent, principal, who, channelId, name, task, timezone, connectionAccountIds, event: read, idempotencyKey }, request.previewSeams);
+  if (!('run' in started)) throw new Refusal(409, 'preview_running');
+  return c.json({ check: answer, preview: { token: started.run.runToken, ...eventPreviewAnswer(started.run) } });
+}
+
+/** A preview as it stands, for the person who asked for it. */
+async function previewed(c: Context, { agent, principal, testRuns }: Request): Promise<Response> {
+  const runToken = c.req.param('token')!;
+  const { isEventPreview } = await import('../management/test-runs.ts');
+  const run = await testRuns?.observe({ organizationId: principal.organizationId, actorMembershipId: principal.membershipId, runToken });
+  if (!run || run.agentId !== agent.id || !isEventPreview(run.practiceId)) throw new Refusal(404, 'not_found');
+  return c.json({ preview: { token: runToken, ...(await import('./event-preview.ts')).eventPreviewAnswer(run) } });
 }
 
 async function edit(c: Context, request: Request, trigger: Trigger): Promise<Response> {
@@ -297,10 +358,10 @@ async function keepSecret({ settings, routines }: Request, routineId: string, va
 }
 
 /** A request is a repeat of another only when its content is the same too, so none is answered with what another asked for. */
-async function mutation<S extends v.GenericSchema>(c: Context, schema: S): Promise<{ idempotencyKey: string; body: v.InferOutput<S> }> {
+async function mutation<S extends v.GenericSchema>(c: Context, schema: S, maxBytes?: number): Promise<{ idempotencyKey: string; body: v.InferOutput<S> }> {
   const given = readIdempotencyKey(c);
   if (!given) throw new Refusal(400, 'idempotency_key_required');
-  const body = await readBody(c, schema);
+  const body = await readBody(c, schema, maxBytes);
   return { idempotencyKey: hashRoutineValue(`${given}\0${JSON.stringify(body)}`), body };
 }
 
@@ -310,8 +371,9 @@ async function readBody<S extends v.GenericSchema>(c: Context, schema: S, maxByt
   return parsed.output;
 }
 
-async function find(c: Context, { config, routines, agent }: Request): Promise<Trigger> {
-  const triggerId = c.req.param('triggerId')!;
+const find = (c: Context, request: Request) => findTrigger(request, c.req.param('triggerId')!);
+
+async function findTrigger({ config, routines, agent }: Request, triggerId: string): Promise<Trigger> {
   const reference = isEventTriggerId(triggerId) ? await config.getAgentScheduleReference(triggerId) : undefined;
   if (!reference || reference.agentId !== agent.id) throw new Refusal(404, 'not_found');
   return { reference, routine: await current(routines, triggerId) };

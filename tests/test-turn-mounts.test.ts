@@ -21,6 +21,7 @@ import { start } from '@flue/runtime/node';
 
 import { CHICKPEA_SLACK_AGENT_NAME, CHICKPEA_TEST_TURN_AGENT_NAME } from '../src/agents/names.ts';
 import { parseRoutineExecutionInitialData } from '../src/agents/routine-execution-data.ts';
+import { ChickpeaRoutineExecution } from '../src/agents/routine-execution.ts';
 import { compileAgentRunPlan, type AgentRunPlanParts } from '../src/agents/run-plan-resolution.ts';
 import { deriveRuntimePlanInstanceId, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { PART_SEPARATOR, slackSystemBase, slackSystemBaseParts } from '../src/agents/shared-prefix-layout.ts';
@@ -39,6 +40,7 @@ import {
   TEST_TURN_OMITTED_PARTS,
   testTurnFraming,
   testTurnSystemBase,
+  parseTestTurnInitialData,
 } from '../src/agents/test-turn.ts';
 import { saveConnectionAccountSecret } from '../src/config/connector-secrets.ts';
 import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
@@ -79,7 +81,9 @@ import {
 import { practiceMessage } from '../src/agents/practice-history.ts';
 import { ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution-data.ts';
 import { ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-result.ts';
+import { eventPreviewFraming } from '../src/admin/event-preview.ts';
 import { previewFraming } from '../src/management/mcp-v5/schedule-preview.ts';
+import { eventRunParts } from '../src/routines/event-run.ts';
 import { createSlackTurnInput, parseSlackTurnInput } from '../src/agents/turn-input.ts';
 import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 
@@ -882,5 +886,37 @@ test('a turn given the conversation\'s cards mounts update_card over them, and a
     assert.ok(systemOf(seen[0]!).includes(PRESSED_CARD_FRAMING), 'the turn is told what a press is here');
     const [plain] = await runTestTurn(plan, ASK);
     assert.ok(!namesOf(plain!).includes('update_card'));
+  });
+});
+
+test('a trigger\'s preview mounts exactly what its real run mounts, but for what writes, and reads the same instructions', async () => {
+  await withTestRunLane(async (lane) => {
+    const parts = eventRunParts(await renderableParts(lane));
+    const instructions = 'Triage events.';
+    const compiled = compileAgentRunPlan(parts, { turn: { ...lane.turn, channelId: 'C0EVENTS' }, instructions, memoryEpoch: 1, artifactThreadTs: null });
+    const [real] = await run(ChickpeaRoutineExecution, ChickpeaRoutineExecution.agentName!, {
+      message: { kind: 'signal', type: 'schedule', tagName: 'schedule', body: ASK, attributes: {
+        routineId: 'trigger_1', occurrenceId: 'rrun_1', workspaceId: WORKSPACE, conversationId: compiled.conversation.channelId,
+        destinationKind: 'channel', ownerAgentId: compiled.agentId, ownerMembershipId: lane.actorMembershipId, threadTs: '',
+        triggerSource: 'event', scheduledFor: '1793440000000', actorSlackUserId: SLACK_USER,
+      } },
+      initialData: { runtimePlan: compiled, requestedModel: MODEL, events: 1 },
+    });
+    const plan = compileTestRunPlan(parts, {
+      workspaceId: WORKSPACE, actorMembershipId: lane.actorMembershipId, testRunId: 'testrun_event', coordinateToken: 'abcdefghijklmnopqrst234567',
+      instructions, memoryEpoch: 1,
+    });
+    const data = { runtimePlan: plan, requester: REQUESTER, routine: eventPreviewFraming('Ada'), events: 1 };
+    const [preview] = await run(ChickpeaTestTurn, ChickpeaTestTurn.agentName!, { message: ASK, initialData: data });
+    const writes = namesOf(real!).filter((name) => !namesOf(preview!).includes(name));
+    assert.deepEqual(writes.sort(), ['gmail_send_message', MCP_TOOL(MCP_TOOLS.undeclared), MCP_TOOL(MCP_TOOLS.write)].sort());
+    assert.deepEqual(namesOf(preview!).filter((name) => !namesOf(real!).includes(name)), [], 'and nothing that a real run lacks');
+    assert.ok(namesOf(preview!).includes('present_table') && namesOf(preview!).includes('submit_routine_result'));
+    assert.ok(systemOf(preview!).includes(instructions) && systemOf(preview!).includes('This is a preview of one run of a trigger'));
+    for (const [why, wrong] of Object.entries({
+      'reads Slack as someone': { slack: SLACK }, 'has the Agent\'s memory': { memoryBlock: 'Remember.' }, 'has no real run\'s end': { routine: undefined },
+      'follows other turns': { quotesEarlierTurns: true }, 'has more events than a run takes': { events: ROUTINE_LIMITS.eventsPerRun + 1 },
+      'may use a repository': { runtimePlan: { ...plan, repositories: [{ provider: 'github', repository: 'octo-org/shop' }] } },
+    })) assert.throws(() => parseTestTurnInitialData({ ...data, ...wrong }), why);
   });
 });

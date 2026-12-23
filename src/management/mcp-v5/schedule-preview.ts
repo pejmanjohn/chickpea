@@ -11,15 +11,13 @@ import { createHash } from 'node:crypto';
 import type { z } from 'zod';
 
 import { practiceReply } from '../../agents/practice-steps.ts';
-import { resolveAgentRunPlan } from '../../agents/run-plan-resolution.ts';
 import { compileTestRunPlan, untestableConnections } from '../../agents/test-run-plan.ts';
 import { practiceCodeAccess, practiceCodeSentence, practiceOffList, type PracticeCodeAccess } from '../../agents/practice-code-framing.ts';
 import type { TestTurnInitialData } from '../../agents/test-turn.ts';
-import { resolvedAssignmentFromEffectiveConfig } from '../../config/effective-config.ts';
 import { installationOwnershipOf } from '../../config/installation-scope.ts';
-import { resolveModelCredentialAttribution } from '../../config/model-credential-refs.ts';
 import { dayResults, prepareRoutineDayPost } from '../../routines/day-post.ts';
 import { routinePlanInstructions } from '../../routines/plan-instructions.ts';
+import { routinePreviewParts } from '../../routines/preview-parts.ts';
 import { normalizeRoutineModelResult, prepareRoutinePrompt } from '../../routines/prompt.ts';
 import { routineReportDate, routineReportDay } from '../../routines/report-date.ts';
 import { resolveRoutineRuntimeAccess, RoutineRuntimeError } from '../../routines/runtime.ts';
@@ -144,22 +142,9 @@ export async function previewSchedule(
   }
   if (!stores.settings) fail('model_unavailable', `${agent.name} can't run right now. This deployment cannot resolve its model.`);
   const { model: runModel, effort } = access.config;
-  const assignment = resolvedAssignmentFromEffectiveConfig(access.config);
-  const route = access.config.modelRoute ?? await (await import('../../config/model-routing.ts')).resolveModelRoute(runModel, stores.config, stores.env);
-  if (route?.harness !== 'standard') {
+  const resolved = await routinePreviewParts(access, routine.workspaceId, { env, settings: stores.settings, config: stores.config }) ??
     fail('model_unavailable', `${agent.name} can't run right now. This deployment cannot resolve its model.`);
-  }
-  const credential = assignment.modelCredential ?? await resolveModelCredentialAttribution(runModel, env, stores.settings, undefined, { modelRoute: route });
-  const parts = await resolveAgentRunPlan({
-    assignment: { ...assignment, modelRoute: route, ...(credential ? { modelCredential: credential } : {}) },
-    model: runModel,
-    workspaceId: routine.workspaceId,
-    // Only the connections its runs may use, as a scheduled run resolves them.
-    connections: { admitted: access.effectiveConnections ?? [] },
-    env,
-    settings: stores.settings,
-    roles: stores.config,
-  });
+  const { parts, assignment, credential } = resolved;
   const dayPost = await prepareRoutineDayPost({ env, store: schedules, run, routine, access, now: timing.now });
   const prompt = await prepareRoutinePrompt(run, routine, access, env, undefined, seams.prompt, dayPost).catch(cannotRun);
 
