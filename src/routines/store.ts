@@ -3131,6 +3131,7 @@ export class RoutineStoreLogic {
         routine_id TEXT PRIMARY KEY, scheme TEXT NOT NULL, filter_json TEXT NOT NULL, correlation_path TEXT
       )`,
     );
+    addColumnIfMissing(this.db, 'routine_event_sources', 'heard_revision', 'TEXT');
     // `body` goes long before its row, which keeps a repeated delivery out.
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS routine_events (
@@ -3536,6 +3537,10 @@ export class RoutineStoreLogic {
 
   async saveEventSecret(input: SaveEventSecretInput): Promise<boolean> {
     return (await import('./event-store.ts')).saveEventSecret(this, input);
+  }
+
+  async noteEventSourceHeard(routineId: string, secretRevision: string): Promise<void> {
+    (await import('./event-store.ts')).noteEventSourceHeard(this, routineId, secretRevision);
   }
 
   async enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome> {

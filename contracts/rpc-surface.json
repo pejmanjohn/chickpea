@@ -12250,6 +12250,7 @@
             }
           }
         },
+        "heard?": "boolean",
         "routineId": "string",
         "scheme": {
           "union": [
@@ -18988,6 +18989,13 @@
             "kind": "\"get_occurrence_events\"",
             "occurrenceId": "string"
           }
+        },
+        {
+          "object": {
+            "kind": "\"note_event_source_heard\"",
+            "routineId": "string",
+            "secretRevision": "string"
+          }
         }
       ]
     },
@@ -19022,6 +19030,11 @@
                 "null"
               ]
             }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"noted_event_source_heard\""
           }
         },
         {

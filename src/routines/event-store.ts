@@ -38,6 +38,7 @@ export function executeEventRequest(store: RoutineStoreLogic, request: RoutineEv
     case 'save_event_trigger': return { kind: 'saved_event_trigger', routine: saveEventTrigger(store, request.input, request.source) };
     case 'save_event_secret': return { kind: 'saved_event_secret', saved: saveEventSecret(store, request.input) };
     case 'get_event_source': return { kind: 'event_source', source: getEventSource(store, request.routineId) ?? null };
+    case 'note_event_source_heard': noteEventSourceHeard(store, request.routineId, request.secretRevision); return { kind: 'noted_event_source_heard' };
     case 'enqueue_event': return { kind: 'enqueued', outcome: enqueueEvent(store, request.input) };
     case 'claim_due_events': return { kind: 'claimed_events', claim: claimDueEvents(store, request.now) };
     case 'get_occurrence_events': return { kind: 'occurrence_events', events: occurrenceEvents(store, request.occurrenceId) };
@@ -78,12 +79,25 @@ const secretKey = (routineId: string) => connectionSecretCredentialKey(eventSour
 
 export function getEventSource(store: RoutineStoreLogic, routineId: string): KeptEventSource | undefined {
   const row = store.db.get('SELECT * FROM routine_event_sources WHERE routine_id = ?', routineId);
+  const secretRevision = new SettingsStoreLogic(store.db).getEncryptedCredentialRevision(secretKey(routineId))?.revision ?? null;
   return row && {
     routineId, scheme: row.scheme as RoutineEventSource['scheme'],
     filter: JSON.parse(String(row.filter_json)) as RoutineEventSource['filter'],
     ...(row.correlation_path === null ? {} : { correlationPath: String(row.correlation_path) }),
-    secretRevision: new SettingsStoreLogic(store.db).getEncryptedCredentialRevision(secretKey(routineId))?.revision ?? null,
+    secretRevision,
+    heard: secretRevision !== null && row.heard_revision === secretRevision,
   };
+}
+
+/**
+ * Kept by the secret it signed with, so that replacing a secret needs no second write to forget it. A request that
+ * was signed with an older one, and ends after it was replaced, changes nothing.
+ */
+export function noteEventSourceHeard(store: RoutineStoreLogic, routineId: string, secretRevision: string): void {
+  store.db.transaction(() => {
+    if (getEventSource(store, routineId)?.secretRevision !== secretRevision) return;
+    store.db.run('UPDATE routine_event_sources SET heard_revision = ? WHERE routine_id = ?', secretRevision, routineId);
+  });
 }
 
 export function enqueueEvent(store: RoutineStoreLogic, input: EnqueueRoutineEventInput): EnqueueEventOutcome {

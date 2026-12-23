@@ -141,7 +141,7 @@ test('a trigger made in Admin takes its sender\'s events at the address it was g
   assert.ok(isEventTriggerId(trigger.id));
   assert.match(trigger.secretVersion, /^cs_/);
   assert.deepEqual({ ...trigger, id: 'ID', secretVersion: 'V', address: trigger.address.replace(trigger.id, 'ID') }, {
-    id: 'ID', version: 1, status: 'active', needs: null, lastRunAt: null, channel: { id: 'C_OPEN', name: 'c_open' },
+    id: 'ID', version: 1, status: 'active', needs: null, lastRunAt: null, channel: { id: 'C_OPEN', name: 'c_open' }, connected: false,
     ...EDITABLE, sender: 'github', secretVersion: 'V', address: 'http://localhost/webhooks/ID',
     actions: { edit: true, replaceSecret: true, pause: true, resume: false, delete: true },
   });
@@ -775,6 +775,80 @@ test('a preview asks for the right to edit the Agent itself, whatever its route 
   await assert.rejects(start('stranger'), { failureClass: 'creator_ineligible' });
   assert.deepEqual(instances.dispatched, []);
   assert.ok('run' in await start('maker'));
+});
+
+test('a trigger is connected once its sender signs a request, whatever it holds, and not again until a new secret is used', async (t) => {
+  const kit = await admin(t);
+  const { ask, made, shown, routines, settings } = kit;
+  const connected = async (id: string) => (await ask('maker', 'GET', `/${id}/connected`))[1];
+  const sent = async (address: string, secret: string, body: string, event = 'issues', store: object = routines) => {
+    const { status } = await createEventIngressRoutes({
+    routines: () => store as typeof routines, settings: () => settings, identity: () => ({ getAuthControl: async () => undefined }),
+  }).request(new URL(address).pathname, { method: 'POST', body, headers: { 'x-github-event': event,
+    'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } });
+    await new Promise((resolve) => setImmediate(resolve));
+    return status;
+  };
+  const ping = '{"zen":"Keep it simple.","hook_id":1}';
+  for (const [what, body] of [['its own test', ping], ['an event outside the filter', '{"action":"closed"}'], ['an event it takes', '{"action":"opened","issue":{"number":7}}']] as const) {
+    const { id, trigger, secret } = await made({ name: what });
+    assert.deepEqual([trigger.connected, await connected(id)], [false, { connected: false }]);
+    assert.equal(await sent(trigger.address, 'wrong', body), 401);
+    assert.equal(await sent(trigger.address, secret, 'not json'), 400);
+    assert.deepEqual(await connected(id), { connected: false }, 'neither a wrong signature nor what cannot be read connects it');
+    assert.equal(await sent(trigger.address, secret, body), 200);
+    assert.deepEqual(await connected(id), { connected: true }, what);
+  }
+  const { id, trigger, secret } = await made({ name: 'Counted' });
+  const notes: string[] = [];
+  const counting = new Proxy(routines, { get: (store, name) => name === 'noteEventSourceHeard'
+    ? async (...given: [string, string]) => { notes.push(given[1]); await store.noteEventSourceHeard(...given); }
+    : typeof Reflect.get(store, name) === 'function' ? (Reflect.get(store, name) as Function).bind(store) : Reflect.get(store, name) });
+  await sent(trigger.address, secret, ping, 'ping', counting); await sent(trigger.address, secret, ping, 'ping', counting);
+  assert.equal(notes.length, 1, 'it is written once');
+  const [, { secret: next }] = await ask('maker', 'POST', `/${id}/secret`, { expectedSecretVersion: trigger.secretVersion });
+  assert.equal((await shown('maker')).find((each) => each.id === id)!.connected, false, 'a new secret is not in use yet');
+  await sent(trigger.address, next, ping, 'ping');
+  assert.equal((await shown('maker')).find((each) => each.id === id)!.connected, true);
+  assert.deepEqual((await ask('admin', 'GET', `/${id}/connected`))[1].error, 'not_the_owner', 'only who sets it up waits for it');
+  assert.equal((await ask('stranger', 'GET', `/${id}/connected`))[0], 403);
+  assert.equal((await ask('maker', 'GET', '/trigger_of_nobody/connected'))[0], 404);
+});
+
+test('the note that a sender got through holds up no answer, loses no event and never undoes a newer secret', async (t) => {
+  const { made, ask, routines, settings } = await admin(t);
+  const waited: Promise<unknown>[] = [];
+  const context = { waitUntil: (work: Promise<unknown>) => { waited.push(work); }, passThroughOnException() {}, props: {} };
+  const instead = (note: unknown, heard?: 'older') => new Proxy(routines, { get(store, name) {
+    if (name === 'noteEventSourceHeard') return note;
+    if (name === 'getEventSource' && heard) return async (id: string) => { const { heard: _heard, ...source } = (await store.getEventSource(id))!; return source; };
+    const own = Reflect.get(store, name);
+    return typeof own === 'function' ? own.bind(store) : own;
+  } });
+  let number = 0;
+  const send = async (address: string, secret: string, store: typeof routines) => {
+    const body = `{"action":"opened","issue":{"number":${number += 1}}}`;
+    const response = await createEventIngressRoutes({ routines: () => store, settings: () => settings, identity: () => ({ getAuthControl: async () => undefined }) })
+      .request(new URL(address).pathname, { method: 'POST', body, headers: { 'x-github-event': 'issues', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } }, undefined, context);
+    return [response.status, (await response.json() as Answer).status];
+  };
+  const { id, trigger, secret } = await made();
+  assert.deepEqual(await send(trigger.address, secret, instead(() => new Promise(() => {}))), [200, 'queued'], 'one that never ends');
+  assert.equal(waited.length, 1, 'the Worker is kept alive for it');
+  assert.deepEqual(await send(trigger.address, secret, instead(() => { throw new Error('at once'); })), [200, 'queued']);
+  assert.deepEqual(await send(trigger.address, secret, instead(undefined)), [200, 'queued'], 'one that is not there');
+  let asked = 0;
+  assert.deepEqual(await send(trigger.address, secret, instead(async () => { asked += 1; }, 'older')), [200, 'queued']);
+  assert.equal(asked, 0, 'a store that does not say is not asked');
+
+  // A request signed with the old secret ends after its successor is in use.
+  const [, { secret: next, trigger: replaced }] = await ask('maker', 'POST', `/${id}/secret`, { expectedSecretVersion: trigger.secretVersion });
+  assert.deepEqual(await send(trigger.address, next, routines), [200, 'queued']);
+  await Promise.all(waited.slice(-1));
+  assert.equal((await routines.getEventSource(id))!.heard, true);
+  await routines.noteEventSourceHeard(id, trigger.secretVersion);
+  assert.equal((await routines.getEventSource(id))!.heard, true, 'the late one changes nothing');
+  assert.notEqual(replaced.secretVersion, trigger.secretVersion);
 });
 
 test('only asking for something new gives up a preview: a late retry and an answer moments old do not', async (t) => {

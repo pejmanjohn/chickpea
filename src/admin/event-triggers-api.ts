@@ -48,7 +48,9 @@ import type { SlackChannel, SlackTransport } from '../slack/transport/types.ts';
 import { readIdempotencyKey, readJson, safeMutationRequest } from './api-support.ts';
 import type { EventPreviewSeams } from './event-preview.ts';
 
-export type EventTriggerRoute = 'list' | 'create' | 'check' | 'preview' | 'previewed' | 'edit' | 'control' | 'secret';
+export type EventTriggerRoute = 'list' | 'create' | 'check' | 'preview' | 'previewed' | 'connected' | 'edit' | 'control' | 'secret';
+
+const READS: ReadonlySet<EventTriggerRoute> = new Set(['list', 'previewed', 'connected']);
 
 export interface EventTriggerRouteHost {
   principal: AuthPrincipal | undefined;
@@ -167,12 +169,13 @@ class Refusal extends Error {
 }
 
 export async function handleEventTriggerRoute(c: Context, host: EventTriggerRouteHost, route: EventTriggerRoute): Promise<Response> {
-  if (route !== 'list' && route !== 'previewed' && !safeMutationRequest(c)) return c.json({ error: 'cross_origin_denied' }, 403);
+  if (!READS.has(route) && !safeMutationRequest(c)) return c.json({ error: 'cross_origin_denied' }, 403);
   try {
     const { principal } = host;
     if (!principal) throw new AuthorizationError('principal_required');
     const agent = await host.config.getAgent(c.req.param('id')!);
     requireAgentEdit(principal, agent);
+    if (route === 'connected') return await connected(c, host, principal, agent);
     // Where many installations are served, an address reaches one of them only through the host.
     const available = host.capability.available && (!deploymentServesManyInstallations(host.env) || hostedEventIngressConfigured());
     if ((route === 'create' || route === 'secret') && !available) throw new Refusal(409, 'triggers_unavailable');
@@ -250,6 +253,19 @@ async function create(c: Context, request: Request): Promise<Response> {
     return false;
   });
   return c.json({ trigger: await view(request, trigger, channel), ...(kept ? { secret: issued } : {}) }, 201);
+}
+
+/**
+ * Asked every few seconds by the page of whoever is setting the trigger up, so it reads two rows and asks Slack
+ * nothing. It says less than the list says to an editor outside the Channel, who sees when the trigger last ran.
+ */
+async function connected(c: Context, { config, routines }: EventTriggerRouteHost, principal: AuthPrincipal, agent: CustomAgentConfig): Promise<Response> {
+  const triggerId = c.req.param('triggerId')!;
+  const [reference, source] = isEventTriggerId(triggerId)
+    ? await Promise.all([config.getAgentScheduleReference(triggerId), routines.getEventSource(triggerId)]) : [];
+  if (!source || !reference || reference.agentId !== agent.id) throw new Refusal(404, 'not_found');
+  if (reference.runsAsMembershipId !== principal.membershipId) throw new Refusal(403, 'not_the_owner');
+  return c.json({ connected: source.heard === true });
 }
 
 /** What the endpoint would make of an event. It keeps nothing and starts nothing. */
@@ -524,6 +540,8 @@ async function contents(request: Request, routine: RoutineDefinition, reference:
     groupBy: source.correlationPath ?? null,
     connectionAccountIds: reference.requiredConnectionAccountIds,
     secretVersion: source.secretRevision,
+    /** Its sender has got through with the secret it has now. */
+    connected: source.heard === true,
     // One that nothing serves is not given out, even for a trigger made while a host served it.
     address: request.available ? `${await request.origin()}${addressPath(request.env, routine.id)}` : null,
   };

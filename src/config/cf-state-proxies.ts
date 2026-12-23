@@ -3383,6 +3383,9 @@ export class CfRoutineStore implements RoutineStore {
   async saveEventSecret(input: SaveEventSecretInput): Promise<boolean> {
     return (await this.events({ kind: 'save_event_secret', input }, 'saved_event_secret')).saved;
   }
+  async noteEventSourceHeard(routineId: string, secretRevision: string): Promise<void> {
+    await this.events({ kind: 'note_event_source_heard', routineId, secretRevision }, 'noted_event_source_heard');
+  }
   async enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome> {
     return (await this.events({ kind: 'enqueue_event', input }, 'enqueued')).outcome;
   }

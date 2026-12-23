@@ -98,7 +98,7 @@ test('an address that does not exist, a wrong signature and a missing secret get
 test('a request with no signature at all costs the store nothing', async () => {
   let reads = 0;
   const app = createEventIngressRoutes({ now: () => NOW, identity: open, settings: () => ({ getSetting: async () => { reads += 1; return SECRET; } }), routines: () => ({
-    getEventSource: async () => { reads += 1; return undefined; }, enqueueEvent: async () => 'queued' }) });
+    getEventSource: async () => { reads += 1; return undefined; }, noteEventSourceHeard: async () => {}, enqueueEvent: async () => 'queued' }) });
   const send = (headers: Record<string, string>) => app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers, body: OPENED });
   assert.deepEqual([(await send({})).status, (await send({ 'x-github-event': 'issues' })).status, reads], [401, 401, 0]);
   assert.deepEqual([(await send(signed(OPENED))).status, reads], [401, 1], 'and an unknown address costs one read');
@@ -181,7 +181,7 @@ test('when the store does not answer, the sender may try again and nothing of th
   t.mock.method(console, 'error', (...line: unknown[]) => { logged.push(line); });
   const app = createEventIngressRoutes({ now: () => NOW, identity: open, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
     getEventSource: async () => ({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] }, secretRevision: 'cs_1' }),
-    enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
+    noteEventSourceHeard: async () => {}, enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
   }) });
   const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });
   assert.deepEqual([response.status, response.headers.get('retry-after'), await response.json()], [503, '30', { error: 'unavailable' }]);
