@@ -188,16 +188,41 @@ export function readSignedEvent(scheme: EventScheme, secret: string, request: Si
   const payload = readBody(request.body, rules.form === true);
   const fields = isRecord(payload) ? payload : {};
   if (rules.bodyTime && !recent(rules.bodyTime(fields), now, tolerance)) return { kind: 'refused' };
-  if (payload === undefined) return { kind: 'unreadable' };
-  if (rules.ping?.(fields)) return { kind: 'ping' };
+  const told = whatItTells(rules, request.headers, payload);
+  if (told.kind !== 'event') return told;
   const id = rules.id?.(request.headers, fields);
   return { kind: 'event', event: {
-    type: eventTypeLabel(rules.type(request.headers, fields)),
+    type: told.type,
     dedupeKey: typeof id === 'string' && id
       ? `id:${id}`
       : `body:${createHash('sha256').update(claim.prefix ?? '').update('\0').update(request.body).digest('hex')}`,
     payload,
   } };
+}
+
+type Told = { kind: 'event'; type: string; payload: unknown } | { kind: 'ping' } | { kind: 'unreadable' };
+
+/**
+ * What a sample would be read as, had its sender signed and sent it just now.
+ * It is only ever told back to whoever typed it. `name` is what GitHub and
+ * Sentry send in a header. A time in the body may be old, as in any event
+ * copied from a log. `untimed`: it has none, so no signature would save it.
+ */
+export function readSampleEvent(scheme: EventScheme, name: string | undefined, body: string): Told | { kind: 'untimed' } {
+  const rules = SCHEMES[scheme];
+  const payload = readBody(new TextEncoder().encode(body), rules.form === true);
+  if (payload !== undefined && rules.bodyTime && !Number.isFinite(rules.bodyTime(isRecord(payload) ? payload : {}))) return { kind: 'untimed' };
+  return whatItTells(rules, { get: () => name ?? null }, payload);
+}
+
+/** Whether this sender names its events in a header, so a body alone does not say what happened. */
+export const namesEventsInHeader = (scheme: EventScheme): boolean => scheme === 'github' || scheme === 'sentry';
+
+function whatItTells(rules: Scheme, headers: Pick<Headers, 'get'>, payload: unknown): Told {
+  if (payload === undefined) return { kind: 'unreadable' };
+  const fields = isRecord(payload) ? payload : {};
+  if (rules.ping?.(fields)) return { kind: 'ping' };
+  return { kind: 'event', type: eventTypeLabel(rules.type(headers, fields)), payload };
 }
 
 function signedBy(rules: Scheme, key: Uint8Array, claim: Claim, body: Uint8Array): boolean {

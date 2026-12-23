@@ -118,11 +118,18 @@ test('a full inbox asks the sender to come back, and a body too large is never r
   const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });
   assert.deepEqual([response.status, response.headers.get('retry-after')], [429, '30']);
 
-  let sent = 0;
-  const endless = new ReadableStream<Uint8Array>({ pull(controller) { sent += 65_536; controller.enqueue(new Uint8Array(65_536)); } });
-  const large = await app.request(new Request(`http://x/webhooks/${TRIGGER}`, { method: 'POST', body: endless, duplex: 'half' } as RequestInit));
+  const endless = async (headers: Record<string, string>) => {
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({ pull(controller) { sent += 65_536; controller.enqueue(new Uint8Array(65_536)); } });
+    const { status } = await app.request(new Request(`http://x/webhooks/${TRIGGER}`, { method: 'POST', headers, body, duplex: 'half' } as RequestInit));
+    return { status, sent };
+  };
+  const large = await endless(signed(OPENED));
   assert.equal(large.status, 413);
-  assert.ok(sent <= MAX_EVENT_REQUEST_BYTES + 3 * 65_536, String(sent));
+  assert.ok(large.sent <= MAX_EVENT_REQUEST_BYTES + 3 * 65_536, String(large.sent));
+  const unsigned = await endless({});
+  assert.equal(unsigned.status, 401);
+  assert.ok(unsigned.sent <= 65_536, 'and one with no signature is not read at all');
 });
 
 test('an address answers only for the installation its host scoped, and each kind of deployment has one form', async (t) => {

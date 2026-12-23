@@ -242,6 +242,52 @@ test('an edit changes the task and the filter together, and only from the versio
   assert.equal((await routines.getEventSource(id))?.scheme, 'github', 'the secret it has stays with the sender it is for');
 });
 
+test('a check says what the address would answer to the same event, and leaves nothing behind', async (t) => {
+  const { ask, made, deliver, routines, disk } = await admin(t);
+  const filters = [
+    { types: [], conditions: [] }, { types: ['issues.opened'], conditions: [] }, { types: ['issues.*'], conditions: [] }, { types: ['issues.closed', 'issue.*'], conditions: [] },
+    ...[{ path: 'issue.number', op: 'is', value: '7' }, { path: 'issue.number', op: 'is_not', value: '7' }, { path: 'issue.title', op: 'contains', value: 'broke' },
+      { path: 'issue.title', op: 'contains', value: 'fine' }, { path: 'issue.title', op: 'exists' }, { path: 'issue.labels', op: 'exists' },
+      { path: 'issue.state', op: 'is_not', value: 'closed' }].map((rule) => ({ types: [], conditions: [rule] })),
+    { types: ['issues.opened'], conditions: [{ path: 'issue.number', op: 'is', value: '7' }, { path: 'issue.state', op: 'is', value: 'open' }] },
+  ];
+  const { trigger, id, secret } = await made();
+  const event = JSON.stringify({ action: 'opened', issue: { number: 7, title: 'It broke' } });
+  const check = (over: object = {}) => ask('maker', 'POST', '/check', { sender: 'github', filter: filters[0], groupBy: null, eventName: 'issues', event, ...over });
+  let version = trigger.version as number;
+  const agreed: boolean[] = [];
+  for (const filter of filters) {
+    const [edited, body] = await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, filter, expectedVersion: version });
+    assert.equal(edited, 200, JSON.stringify(body));
+    version = body.trigger.version;
+    const [, answer] = await check({ filter });
+    const [, { status }] = await deliver(trigger.address, secret) as [number, Answer];
+    assert.equal(answer.starts, status !== 'filtered', JSON.stringify([filter, answer, status]));
+    agreed.push(answer.starts);
+  }
+  assert.deepEqual(new Set(agreed), new Set([true, false]));
+
+  const [, told] = await check({ filter: filters.at(-1), groupBy: 'issue.number' });
+  assert.deepEqual(told, { starts: false, type: { name: 'issues.opened', wanted: true }, grouped: true,
+    conditions: [{ holds: true, missing: false }, { holds: false, missing: true }] });
+  assert.equal((await check({ groupBy: 'issue.milestone' }))[1].grouped, false);
+  assert.deepEqual((await check({ event: '{"zen":"Design for failure.","hook_id":1}', eventName: 'ping' }))[1], { starts: false, ping: true });
+
+  const refused = async (over: object) => { const [status, body] = await check(over); return [status, body.error]; };
+  assert.deepEqual(await refused({ eventName: ' ' }), [400, 'sample_name_missing']);
+  assert.deepEqual(await refused({ event: 'action: opened' }), [400, 'sample_not_json']);
+  assert.deepEqual(await refused({ sender: 'linear', event: '{"type":"Issue","action":"create"}' }), [400, 'sample_time_missing']);
+  assert.deepEqual(await refused({ event: JSON.stringify('x'.repeat(256 * 1024)) }), [400, 'sample_too_large']);
+  // Every byte of it is written as two.
+  assert.deepEqual((await check({ event: `[${'"",'.repeat(80_000)}""]` }))[1].starts, true, 'an event the address would take');
+  assert.equal((await ask('stranger', 'POST', '/check', { sender: 'github', filter: filters[0], groupBy: null, eventName: 'issues', event }))[0], 403);
+
+  const marked = JSON.stringify({ action: 'opened', issue: { title: 'only-ever-a-sample' } });
+  assert.equal((await check({ event: marked }))[1].starts, true);
+  assert.ok(!disk().includes('only-ever-a-sample'));
+  assert.equal((await routines.getRoutineOrTrigger(id))!.version, version);
+});
+
 test('a new secret replaces the old one at once, and a repeat of the request replaces nothing', async (t) => {
   const { ask, made, deliver } = await admin(t);
   const { id, trigger, secret } = await made();

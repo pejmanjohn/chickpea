@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 import { eventFilterSchema } from '../src/events/filter.ts';
-import { EVENT_SCHEMES } from '../src/events/schemes.ts';
+import { EVENT_SCHEMES, readSampleEvent } from '../src/events/schemes.ts';
 import * as v from 'valibot';
 
 type Answer = Record<string, any>;
@@ -274,6 +274,84 @@ test('an edit survives a pause made elsewhere, and does not silently overwrite s
   assert.doesNotMatch(html(), /show theirs/);
   answers.push({ trigger: { ...TRIGGER, version: 10 } }); await click('trigger-form-save');
   assert.equal(calls.at(-1)!.body.expectedVersion, 9);
+});
+
+test('an event is checked against the form as it stands, before anything is saved', async () => {
+  const { click, type, calls, answers, html, focused, it, refuse } = await tab([]);
+  await click('trigger-new');
+  await click('trigger-sample-open');
+  assert.equal(it.dirty('agent_a'), false, 'a look at a sample is nothing to save');
+  type('trigger-types', 'issues.closed'); type('trigger-group', 'issue.number');
+  await click('trigger-condition-add');
+  type('trigger-condition-path', 'issue.state', {}, { 'data-at': '0' });
+  await click('trigger-sample-check');
+  assert.match(html(), /Say what the field is compared with\./);
+  assert.deepEqual([calls.length, focused.at(-1)], [0, 'trigger-condition-value-0']);
+  type('trigger-condition-value', '<shut>', {}, { 'data-at': '0' });
+  answers.push({ starts: false, type: { name: 'issues.opened', wanted: false }, conditions: [{ holds: false, missing: false }], grouped: true });
+  await click('trigger-sample-check');
+  const { method, path, body } = calls[0]!;
+  assert.deepEqual([method, path, body.sender, body.groupBy, body.eventName, JSON.parse(body.event).issue.number, body.filter], ['POST', '/admin/api/agents/agent_a/triggers/check',
+    'github', 'issue.number', 'issues', 1347, { types: ['issues.closed'], conditions: [{ path: 'issue.state', op: 'is', value: '<shut>' }] }]);
+  const refusal = /would be ignored\.<.*It is called issues\.opened, which isn't one of the events you chose\..*\u201cissue\.state is &#60;shut&#62;\u201d isn't true of it\./;
+  assert.match(html(), refusal);
+  assert.equal(focused.at(-1), 'trigger-sample-check');
+  type('trigger-name', 'Triage');
+  assert.match(html(), refusal, 'its name decides nothing');
+  type('trigger-types', 'issues.opened');
+  assert.doesNotMatch(html(), /would be ignored/, 'an answer about another filter is not shown');
+
+  answers.push({ starts: false, type: { name: 'issues.opened', wanted: true }, conditions: [{ holds: false, missing: true }], grouped: true });
+  await click('trigger-sample-check');
+  assert.match(html(), /<ul><li>It has no issue\.state\.<\/li><\/ul>/);
+  await click('trigger-condition-remove', { 'data-at': '0' });
+  for (const [answer, said] of [[{ grouped: true }, /would start a run\.<\/strong> Later events with the same issue\.number would share its Slack thread\./],
+    [{ grouped: false }, /It has nothing to group by in issue\.number, so it would be handled on its own\./],
+    [{ starts: false, ping: true }, /about the webhook itself, not an event in GitHub\. It starts nothing\./],
+    [{ starts: false, type: { name: 'other', wanted: false } }, /Chickpea counts it as other, which isn't one of the events you chose\./]] as const) {
+    answers.push({ starts: true, type: { name: 'issues.opened', wanted: true }, conditions: [], ...answer });
+    await click('trigger-sample-check');
+    assert.match(html(), said);
+  }
+  refuse('That isn\'t JSON.'); type('trigger-sample-event', 'nonsense'); await click('trigger-sample-check');
+  assert.match(html(), /That isn't JSON\./);
+  assert.match(html(), />nonsense<\/textarea>/);
+  type('trigger-sample-event', '{}');
+  assert.doesNotMatch(html(), /That isn't JSON/, 'an error about another event is not shown');
+  answers.push({ starts: true, type: { name: 'issues.opened', wanted: true }, conditions: [], grouped: true });
+  await click('trigger-sample-check');
+  assert.match(html(), /would start a run/);
+  await click('trigger-condition-add');
+  assert.doesNotMatch(html(), /would start a run/, 'nor an answer from before a condition was begun');
+  assert.equal(calls.filter(({ path: at }) => !at.endsWith('/check')).length, 0);
+});
+
+test('every sender\'s samples name an event it could send, and a person can paste their own', async () => {
+  const { click, type, calls, html, focused } = await tab([]);
+  await click('trigger-new');
+  await click('trigger-sample-open');
+  const named: string[] = [];
+  for (const sender of EVENT_SCHEMES) {
+    type('trigger-sender', sender);
+    for (const at of [...html().matchAll(/<option value="(\d)"/g)].map(([, value]) => value!)) {
+      type('trigger-sample', at);
+      await click('trigger-sample-check');
+      const { body } = calls.at(-1)!;
+      assert.equal(body.sender, sender);
+      const read = readSampleEvent(sender, body.eventName, body.event);
+      named.push(read.kind === 'event' ? read.type : `${sender}: ${read.kind}`);
+    }
+  }
+  assert.deepEqual(named, ['order.created', 'issues.opened', 'pull_request.opened', 'charge.dispute.created', 'invoice.payment_failed', 'issue.created', 'event_alert.triggered',
+    'Issue.create', 'Comment.create', 'zen:event-type:ticket.created']);
+  type('trigger-sender', 'github'); type('trigger-sample', 'own');
+  const asked = calls.length;
+  await click('trigger-sample-check');
+  assert.deepEqual([calls.length, focused.at(-1)], [asked, 'trigger-sample-name']);
+  type('trigger-sample-name', ' release '); await click('trigger-sample-check');
+  assert.deepEqual([calls.length, focused.at(-1)], [asked, 'trigger-sample-event']);
+  type('trigger-sample-event', '{"action":"published"}'); await click('trigger-sample-check');
+  assert.deepEqual([calls.at(-1)!.body.eventName, calls.at(-1)!.body.event], ['release', '{"action":"published"}']);
 });
 
 test('a condition is sent as it was typed, spaces and all', async () => {

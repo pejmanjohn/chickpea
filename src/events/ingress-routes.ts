@@ -46,9 +46,9 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
   const now = (dependencies.now ?? Date.now)();
   // One answer for an address that does not exist, a wrong signature and an old one.
   const refused = () => c.json({ error: 'signature_refused' }, 401);
+  if (!isOpaqueRoutineId(triggerId) || !carriesSignature(c.req.raw.headers)) return refused();
   const read = await readBoundedRequestBody(c.req.raw, MAX_EVENT_REQUEST_BYTES);
   if (!read.ok) return c.json({ error: read.reason }, read.reason === 'body_too_large' ? 413 : 400);
-  if (!isOpaqueRoutineId(triggerId) || !carriesSignature(c.req.raw.headers)) return refused();
   try {
     const store = (dependencies.routines ?? getRoutineStore)(env);
     const source = await store.getEventSource(triggerId);

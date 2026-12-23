@@ -2455,6 +2455,12 @@ button.capability-pill { cursor: pointer; }
 .trigger-form { display: flex; flex-direction: column; gap: 18px; }
 .trigger-title { color: var(--text); font-size: .9375rem; font-weight: 750; margin: 0; }
 .trigger-condition { align-items: center; display: grid; gap: 8px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) minmax(0, 3fr) auto; }
+.trigger-sample { border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 14px; padding: 14px; }
+.trigger-sample .textarea { min-height: 190px; }
+.trigger-answer { color: var(--text); font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
+.trigger-answer:empty { display: none; }
+.trigger-answer p, .trigger-answer ul { margin: 0; }
+.trigger-answer ul { padding-left: 18px; }
 .trigger-connections { border: 0; margin: 0; padding: 0; }
 .trigger-connections .field-label { margin-bottom: 6px; padding: 0; }
 .trigger-connection { align-items: center; color: var(--text); display: flex; font-size: .8125rem; gap: 8px; min-height: 28px; overflow-wrap: anywhere; }

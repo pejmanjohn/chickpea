@@ -181,7 +181,7 @@ of who made it and of their request's random key. It is hard to guess, but the
 signature is what grants access.
 
 1. Check the method, the ID's shape, and that some sender's signature header is
-   there. A request without one costs the store nothing.
+   there. A request without one is not read, and costs the store nothing.
 2. Read at most 256 KiB, else `413`.
 3. Read the source and its secret.
 4. Check the timestamp, within five minutes, where the scheme signs one, and
@@ -288,6 +288,20 @@ dotted path. A value is compared as text, because whoever writes the condition
 cannot see whether the sender's `7` is a number. There are no expressions to
 evaluate.
 
+### Trying a trigger
+
+The form can hold an event against its filter before anything is saved. The
+event is a made-up one in the shape its sender documents, or one the person
+pastes. The route reads it with the code that reads a signed request and applies
+the filter with the code that decides a real one, so the two cannot disagree.
+It says which part of the filter did not hold. It keeps nothing, starts nothing
+and works for anyone who may edit the Agent, because it is told only what that
+person typed.
+
+The last real event is not offered. One that the filter leaves out is never
+stored, so it could not explain why nothing happened, and a stored one is cut to
+size after the filter has read all of it.
+
 ## Slices
 
 | Slice | Contents | Class |
@@ -297,9 +311,19 @@ evaluate.
 | E3 | Endpoint, schemes, filter and secrets, then the Admin API that creates a trigger. | T3 |
 | E4 | The Agent's **Triggers** tab. | T2 |
 | E5 | Events with one correlation key post in one Slack thread. | T2 |
-| E6 | Try a trigger with a sample, and set one up by asking in Slack. | T2 |
+| E6 | Hold a sample event against a trigger's filter before saving it. | T2 |
 | E7 | MCP Events (SEP-3415), feeding the same inbox. | T3 |
 | E8 | The hosted path, with the Cloud change. | T3 |
+| E9 | See what the Agent would post for a sample, without posting it. | T2 |
+| E10 | Set a trigger up by asking in Slack. | T3 |
+
+E9 follows E8, because it is a practice run. Those need a deployment that serves
+many installations, whose state store erases each one, and until E8 no such
+deployment has triggers.
+
+E10 follows E8 too, because most people who would ask are on a hosted
+installation. Whoever asks still finishes in Admin, since a signing secret never
+goes through Slack or a model.
 
 Until E3, no customer can create a trigger, so E1 and E2 change nothing that
 anyone sees. The strict creation data covers a deployment that skips a release.
