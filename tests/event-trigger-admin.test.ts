@@ -351,7 +351,13 @@ test('an edit cut off before its connections were saved runs nothing, and no ear
   await deliver(trigger.address, secret);
   assert.deepEqual((await routines.claimDueEvents(Date.now())).started, []);
 
-  const [status] = await ask('maker', 'PUT', `/${trigger.id}`, change, { key: 'edit' });
+  // A second edit is cut off too. The first may no longer finish, since the task it was for is gone.
+  const later = { ...change, task: 'Do a third thing.', expectedVersion: 3 };
+  assert.equal((await ask('maker', 'PUT', `/${trigger.id}`, later, { key: 'later', stores: unbound }))[0], 500);
+  assert.equal((await ask('maker', 'PUT', `/${trigger.id}`, change, { key: 'edit' }))[1].error, 'routine_version_conflict');
+  assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.boundRoutineVersion, 1);
+
+  const [status] = await ask('maker', 'PUT', `/${trigger.id}`, later, { key: 'later' });
   assert.equal(status, 200);
   assert.deepEqual((await config.getAgentScheduleReference(trigger.id))?.requiredConnectionAccountIds, [], 'its own repeat finishes the edit');
   assert.deepEqual([(await shown('maker'))[0]!.status, (await shown('maker'))[0]!.actions.resume], ['paused', true]);
