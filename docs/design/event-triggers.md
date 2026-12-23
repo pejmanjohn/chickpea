@@ -334,6 +334,24 @@ The host does what Core cannot do for one installation alone:
 Every installation has its own store, so each limit in this note that counts a
 whole deployment counts one installation there.
 
+### What the form asks
+
+A trigger is one sentence: when something happens in an app, the Agent should do
+this, and post there. What can happen is chosen in plain words. Each choice stands
+for event names, conditions and the field that tells two events are about one thing,
+and it is only a way to write a filter: nothing but the filter is saved, and one that
+no words fit is shown by its event names. So a trigger made before this, or in
+another way, is edited without changing what it takes. A test runs every choice's
+example through the code that reads a signed request.
+
+Limits, connections and a shared thread are offered and not asked for. The name is
+made from what was chosen and can be changed later.
+
+Then the app is connected, by numbered steps in that app's own words. They say what
+to tick there, because GitHub sends only pushes unless it is told, and Stripe's thin
+events leave out what a filter and the Agent read. The page waits for the sender's
+first signed request and says when it came.
+
 ### Trying a trigger
 
 The form can hold an event against its filter before anything is saved. The

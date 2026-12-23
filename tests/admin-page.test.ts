@@ -5753,7 +5753,7 @@ test('Schedules and Triggers say what a run counts as, only where a plan is sold
     says('Each run that posts a result counts as one task.');
     press('profile-tab', { 'data-tab': 'triggers' });
     press('trigger-new');
-    says('A run that posts a result counts as one task. A run with nothing to report doesn\'t.');
+    says('Each run that posts a result is one task.');
   }
 });
 
@@ -23321,7 +23321,7 @@ test('an unsaved trigger keeps the person on its Agent\'s page, and only while t
     harness.listeners.click?.({ target: actionTarget({ 'data-action': action, ...attributes }) });
   press('trigger-new');
   assert.equal(harness.beforeunload().prevented, false, 'an untouched form keeps nobody');
-  harness.listeners.input?.({ target: inputTarget({ 'data-action': 'trigger-name' }, 'Half written') });
+  harness.listeners.input?.({ target: inputTarget({ 'data-action': 'trigger-task' }, 'Half written') });
   for (const action of ['open-settings', 'open-billing', 'composio-setup-settings', 'open-channels', 'edit-profile', 'profiles-back']) {
     press('profile-tab', { 'data-tab': 'instructions' });
     press(action, action === 'edit-profile' ? { 'data-agent': 'agent_ops' } : {});

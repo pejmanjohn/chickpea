@@ -18055,6 +18055,10 @@
           var control = document.getElementById(id);
           if (control && control.focus) control.focus();
         },
+        agent: function () {
+          var draft = state.profileDraft;
+          return { name: draft && draft.name || "", avatar: draft ? agentAvatarUrlForAdmin(draft) : "" };
+        },
         // The Channels this Agent works in, for the workspace this page shows.
         channels: function () {
           var works = state.profileDraft && state.profileDraft.whereItWorks;
