@@ -24536,7 +24536,8 @@
         "modelLabel?": "string",
         "modelRepair?": "boolean",
         "publicUrl?": "string",
-        "scheduled?": "boolean"
+        "scheduled?": "boolean",
+        "startedByEvent?": "boolean"
       }
     },
     "SlackReplySplit": {
