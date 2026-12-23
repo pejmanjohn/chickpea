@@ -636,9 +636,16 @@ test('hosted ChatGPT device sign-in requires OpenAI enrollment and own funding t
   enrolled = true;
   configure();
   assert.equal((await f.request('openai', 'GET')).subscriptionAvailable, true);
+  funding(t, () => 'platform');
+  await f.start(null, 409);
+  assert.equal(f.calls.length, 0);
+  funding(t);
   const attempt = await f.start();
   assert.ok(attempt.verificationUri && attempt.userCode && attempt.attemptId);
   f.advance();
+  funding(t, () => 'platform');
+  await f.device('poll', attempt, 409);
+  funding(t);
   assert.equal((await f.device('poll', attempt)).ready, true);
   funding(t, () => 'platform');
   await f.device('complete', attempt, 409);
