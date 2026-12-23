@@ -52,6 +52,12 @@ export const PRACTICE_LISTED_RUNS = 20;
  * and no listing holds it.
  */
 export const PREVIEW_PRACTICE_ID_PREFIX = 'pv_';
+/** A trigger's preview (routines/event-preview.ts). It is a preview too, so whatever leaves those out leaves it out. */
+export const EVENT_PREVIEW_PRACTICE_ID_PREFIX = `${PREVIEW_PRACTICE_ID_PREFIX}event_`;
+
+export function isEventPreview(practiceId: string | null): boolean {
+  return practiceId?.startsWith(EVENT_PREVIEW_PRACTICE_ID_PREFIX) ?? false;
+}
 /** How often the state store's alarm looks at a run whose instance is not erased yet. */
 export const TEST_RUN_WAKE_MS = 10_000;
 
@@ -191,6 +197,9 @@ interface Caller {
   actorMembershipId: string;
 }
 
+/** What tells whether a request is already answered. */
+type TestRunAsk = Caller & PracticeAsk & Pick<TestRunAdmissionRequest, 'idempotencyKey' | 'planDigest'>;
+
 type Conversation =
   | { kind: 'open'; practiceId: string; turn: number; earlier: PracticeTurn[]; expired: number; captured: UiSurfaceRecord[] }
   | Extract<TestRunAdmission, { kind: 'ended' | 'in_progress' }>;
@@ -227,18 +236,13 @@ export class TestRunStoreLogic {
   ): TestRunAdmission {
     return this.db.transaction((): TestRunAdmission => {
       let { idempotencyKey } = request;
+      const kept = this.kept(request, at);
+      if (kept) return kept;
       if (this.row('actor_membership_id = ? AND idempotency_key = ?', request.actorMembershipId, idempotencyKey)) {
-        const replayed = this.replay(request, at);
-        if (replayed) return { kind: 'replayed', row: replayed };
         idempotencyKey = `minted_${request.testRunId}`;
       }
-      const same = this.sameAsks(request, at);
-      const running = same.find(liveTestRun);
-      if (running) return { kind: 'running', row: running };
-      // Only an answer is given again: a run that failed is asked again, as a direct message would be.
-      const repeat = same.find((row) => row.status === 'answered' && row.settledAt !== null &&
-        row.settledAt >= at - PRACTICE_REPEAT_MS && row.planDigest === request.planDigest);
-      if (repeat) return { kind: 'repeat', row: repeat };
+      // The lifecycle stopped the member's last one before it asked. Two requests at once still admit only one.
+      if (isEventPreview(request.newPracticeId) && this.liveEventPreviews(request).length > 0) return { kind: 'in_progress' };
       let conversation: Extract<Conversation, { kind: 'open' }> = {
         kind: 'open', practiceId: request.newPracticeId, turn: 1, earlier: [], expired: 0, captured: [],
       };
@@ -301,6 +305,31 @@ export class TestRunStoreLogic {
         ...(conversation.captured.length ? { captured: conversation.captured } : {}),
       };
     });
+  }
+
+  /** The run that already answers this request, if any: by its key, or the same ask going or answered moments ago. */
+  kept(request: TestRunAsk, at: number): Extract<TestRunAdmission, { kind: 'replayed' | 'running' | 'repeat' }> | undefined {
+    const replayed = this.replay(request, at);
+    if (replayed) return { kind: 'replayed', row: replayed };
+    const same = this.sameAsks(request, at);
+    const running = same.find((row) => liveTestRun(row) && (!isEventPreview(row.practiceId) || row.planDigest === request.planDigest));
+    if (running) return { kind: 'running', row: running };
+    // Only an answer is given again: a run that failed is asked again, as a direct message would be.
+    const repeat = same.find((row) => row.status === 'answered' && row.settledAt !== null &&
+      row.settledAt >= at - PRACTICE_REPEAT_MS && row.planDigest === request.planDigest);
+    return repeat && { kind: 'repeat', row: repeat };
+  }
+
+  /** The member's previews of a trigger that are going. One of an Agent as it was before an edit is as old as any. */
+  liveEventPreviews(ask: Caller): TestRunRow[] {
+    return this.db.all(
+      `SELECT * FROM management_test_runs
+       WHERE organization_id = ? AND actor_membership_id = ? AND ${LIVE} AND substr(practice_id, 1, ?) = ?`,
+      ask.organizationId,
+      ask.actorMembershipId,
+      EVENT_PREVIEW_PRACTICE_ID_PREFIX.length,
+      EVENT_PREVIEW_PRACTICE_ID_PREFIX,
+    ).map((row) => testRunFromRow(row));
   }
 
   /**

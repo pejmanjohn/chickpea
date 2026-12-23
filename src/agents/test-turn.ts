@@ -7,7 +7,8 @@ import { parseRuntimePlanV2, type RuntimePlanV2 } from './runtime-plan.ts';
 import { practiceCodeAccess, practiceCodeSentence, practiceOffList, type PracticeCodeAccess } from './practice-code-framing.ts';
 import { PART_SEPARATOR, slackAgentKind, slackSystemBaseParts, type SlackSystemPart } from './shared-prefix-layout.ts';
 import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
-import { slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents } from './slack-run-capabilities.ts';
+import { eventRunSlackMount, slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents } from './slack-run-capabilities.ts';
+import { eventRunPlanAllowed } from './routine-execution-data.ts';
 import { useRoutineResult } from './routine-result.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
@@ -21,6 +22,7 @@ import { parseCapturedSurfaces, SLACK_CAPTURED_SURFACES_DATA_NAME } from '../sla
 import { createUpdateCardTool } from '../slack/ui/card-outcome-tool.ts';
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME, SlackDisplayComponentsSchema } from '../slack/ui/display-tools.ts';
 import { SLACK_SCHEDULED_SURFACE_DATA_NAME, SlackScheduledSurfaceSchema } from '../slack/ui/interactive-tools.ts';
+import { ROUTINE_LIMITS } from '../routines/limits.ts';
 import { ADVISORY_MEMORY_FINAL_CHECK } from '../slack/web-client-context.ts';
 import { requestTokens } from '../web/page.ts';
 import { useWebTurn } from '../web/turn.ts';
@@ -44,8 +46,14 @@ const TestTurnDataSchema = v.strictObject({
     admittedListIds: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^F[A-Z0-9]{1,64}$/))), v.minLength(1), v.maxLength(16))),
     speakerBotUserId: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
   })),
-  /** A schedule's preview: its framing, and its scheduled run's end. */
+  /** A schedule's or a trigger's preview: its framing, and its real run's end. */
   routine: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(8_000))),
+  /**
+   * How many events the prompt holds: a trigger's preview, which may use what
+   * its real run may and no more. A release that does not know it refuses these
+   * data, as it does a real run's.
+   */
+  events: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(ROUTINE_LIMITS.eventsPerRun))),
   /**
    * Set by the state store alone: the conversation's components as surfaces,
    * a press applied, so update_card can show an outcome on one of its cards.
@@ -61,13 +69,16 @@ export function parseTestTurnInitialData(value: unknown): TestTurnInitialData {
   const data = v.parse(TestTurnDataSchema, value);
   const runtimePlan = parseRuntimePlanV2(data.runtimePlan);
   if (runtimePlan.conversation.surface !== 'test') throw new Error('A test run needs a test run plan.');
+  if (data.events && (!data.routine || data.slack || data.memoryBlock || data.captured || data.quotesEarlierTurns || !eventRunPlanAllowed(runtimePlan))) {
+    throw new Error('A trigger\'s preview cannot use what its real run may not.');
+  }
   return { ...data, runtimePlan };
 }
 
 /** One read-only practice run of an Agent on a question, as the caller, posting nowhere. */
 export function ChickpeaTestTurn({ id }: AgentProps) {
   const data = parseTestTurnInitialData(useInitialData());
-  const { runtimePlan: plan, requester, slack, routine, captured } = data;
+  const { runtimePlan: plan, requester, slack, routine, events, captured } = data;
   const principal = slack && practicePrincipal(plan, slack, requester, `practice:${id}`);
   const webTurn = useWebTurn(id);
   // The conversation's earlier components, which this turn carries on and whose cards it can settle.
@@ -88,7 +99,9 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
     // A model wrote the ask, so none of its URLs counts as typed by a person.
     web: { turn: webTurn, request: { typed: [], tokens: requestTokens(useDelivery().body) } },
     // Slack's read families, read as the caller; its system base leaves out their guidance.
-    ...(principal
+    ...(events
+      ? eventRunSlackMount(plan, { table: writeTable, display: writeDisplay }, resolveAgentPlatformEnv)
+      : principal
       ? {
           slackCapabilities: { slackListToolNames: slackRunListToolNames(principal.origin), workspaceManagementMounted: false },
           mountBeforeTenantTools: () => {

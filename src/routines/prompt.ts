@@ -251,8 +251,8 @@ function requiredRoutineBotToken(access: RoutineRuntimeAccess): string {
 
 export function normalizeRoutineModelResult(
   result: RoutineModelResult,
-  run: RoutineRun,
-  routine: RoutineDefinition,
+  run: Pick<RoutineRun, 'baselineChangeKeyHash'>,
+  routine: Pick<RoutineDefinition, 'outputPolicy'>,
 ): NormalizedRoutineResult {
   // The first post that remains is the run's message.
   const texts = [result.message, ...result.moreMessages ?? []];
