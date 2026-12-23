@@ -1,3 +1,4 @@
+import { missingMethodError } from './helpers/mixed-build.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -918,7 +919,7 @@ test('Create has no fallback: a store without the recipe method fails the call a
     getChannel: (workspaceId, channelId) => k.f.config.getChannel(workspaceId, channelId),
     getAgentRecipeCreate: async () => null,
     // What an RPC to a state store on older code does.
-    createAgentFromRecipe: async () => { throw new TypeError('The RPC receiver does not implement the method "configRecipe".'); },
+    createAgentFromRecipe: async () => { throw missingMethodError('configRecipe'); },
   };
   const response = await k.post(AGENT_RECIPE_CREATE_PATH, MEMBER, k.reviewed());
   assert.equal(response.status, 500);

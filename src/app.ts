@@ -53,7 +53,7 @@ import { startNodeGatewaySession } from './slack/gateway/node-runtime.ts';
 import { currentFlueObservationContext, workModelInvocationInterceptor } from './work/model-invocation.ts';
 import { ModelStepMarks } from './observability/runtime-latency.ts';
 import { readStagedSlackObservationTarget } from './agents/turn-input.ts';
-import { modelAccessInterceptor } from './agents/model-access-lookup.ts';
+import { nativeEngineInterceptor } from './agents/native-engine-gate.ts';
 import { runFeeInterceptor } from './config/run-fee-interceptor.ts';
 import { observeModelAccess } from './config/model-access.ts';
 import { workspaceRegistryInterceptor } from './sandbox/workspace-registry.ts';
@@ -185,8 +185,17 @@ instrument({
 // the work interceptor, so a Slack attempt reuses its TurnJob match.
 instrument({
   key: Symbol.for('chickpea.model-access'),
-  interceptor: modelAccessInterceptor,
+  interceptor: async (...args) => (await import('./agents/model-access-lookup.ts')).modelAccessInterceptor(...args),
   observe: observeModelAccess,
+  dispose() {},
+});
+
+// Registered after the two above, so it runs inside them. A native engine's
+// turn needs the attempt's TurnJob and its model access.
+instrument({
+  key: Symbol.for('chickpea.native-engine'),
+  interceptor: nativeEngineInterceptor,
+  observe() {},
   dispose() {},
 });
 
@@ -335,16 +344,18 @@ app.route('/', lazyRoutes('Admin routes', ADMIN_ROUTE_PATHS, async () => {
     import('./management/connect-routes.ts'),
     import('./admin/routes.ts'),
   ]);
+  const admin = createAdminRoutes({
+    onOAuthContinuationReady: resumeOAuthContinuation,
+    productTelemetry: productTelemetryForRequest,
+  });
   return new Hono()
     .route('/', createManagementSetupRoutes({
+      admin,
       productTelemetry: productTelemetryForRequest,
       wakeAgent: admitSetupWake,
     }))
     .route('/', createConnectRoutes())
-    .route('/', createAdminRoutes({
-      onOAuthContinuationReady: resumeOAuthContinuation,
-      productTelemetry: productTelemetryForRequest,
-    }));
+    .route('/', admin);
 }));
 app.route('/', createAgentSlackAppRoutes({ serveDelivery: serveAgentAppSlackDelivery }));
 // A host's calls for a recipe's member. Without the host's handoff these paths

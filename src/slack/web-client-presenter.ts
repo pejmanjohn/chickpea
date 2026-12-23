@@ -266,7 +266,9 @@ export interface SlackPresenterOptions {
   /** Successful non-ephemeral final, for the ownership handoff ledger. */
   onPublicDelivery?: (input: SlackPublicDelivery) => void | Promise<void>;
   /** Observability only: Slack acknowledged the final's text. */
+  timeline?: import('../observability/turn-timeline.ts').TurnTimeline;
   onAnswerVisible?: () => void;
+  answerMarks?: import('./answer-marks.ts').AnswerMarks;
   /** Rehydrates the one V3 activity artifact after an isolate restart. */
   activityProjection?: SlackPresentationActivityProjection;
   /** A native write had an ambiguous receipt and therefore still needs clear. */
@@ -422,6 +424,7 @@ export class WebClientPresenter {
     }
     const display = this.statusDisplay(update);
     try {
+      this.options.timeline?.mark('openingStatusSent');
       await this.client.assistant.threads.setStatus({
         channel_id: this.target.channelId,
         thread_ts: this.target.threadTs,
@@ -429,6 +432,7 @@ export class WebClientPresenter {
         loading_messages: display?.loadingMessages ?? slackLoadingMessages(update),
         ...this.persona(),
       });
+      this.options.timeline?.mark('openingStatusAck');
       this.statusWasSet = true;
       this.lastActivityReceiptCertainty = 'acknowledged';
       this.emitTransport('assistant_status', 'acknowledged', startedAt, update);
@@ -932,7 +936,9 @@ export class WebClientPresenter {
       });
       let started: Awaited<ReturnType<WebClient['chat']['startStream']>>;
       try {
+        this.options.answerMarks?.send();
         started = await this.client.chat.startStream(startPayload);
+        this.options.answerMarks?.ack();
       } catch (error) {
         const outcome = this.deliveryOutcome(error);
         await this.observeAfterDelivery({
@@ -996,7 +1002,10 @@ export class WebClientPresenter {
       renderedPayload: JSON.stringify({ method: 'slack_chat_post_message', payload: postPayload }),
     });
     try {
+      this.options.answerMarks?.send();
+      this.options.timeline?.mark('presenterSend');
       const posted = await this.client.chat.postMessage(postPayload);
+      this.options.answerMarks?.ack();
       this.observeAnswerVisible();
       if (forcePostFallback) {
         // Persist the exact replacement coordinate before the Work delivery

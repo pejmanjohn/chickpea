@@ -548,3 +548,13 @@ test('a new connection is tested only after the person finishes its setup link',
   assert.match(workspaceManagementToolDescription('get_operation'),
     /a setup link's status by its setupOperationId/);
 });
+
+test('a refused skill command ends with its receipt on both Slack routes', () => {
+  assert.match(workspaceManagementToolDescription('manage_agent_skill'), /If the current command is refused, report the refusal and stop/);
+  assert.match(workspaceManagementToolDescription('propose_workspace_changes'), /Never retry a refused manage_agent_skill command here/);
+});
+
+test('the Agent edits its instructions directly unless asked for a preview', () => {
+  assert.match(workspaceManagementToolDescription('apply_workspace_changes'), /change only your instructions now, use update_agent with patch.instructions/);
+  assert.match(workspaceManagementToolDescription('propose_workspace_changes'), /For a direct instruction edit, use apply_workspace_changes/);
+});

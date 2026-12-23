@@ -11,6 +11,13 @@ const SANDBOX_TURN_ID_STORAGE_KEY = 'chickpea.sandbox.turn-id.v1';
 const SANDBOX_TURN_PROGRESS_STORAGE_KEY = 'chickpea.sandbox.turn-progress.v1';
 
 /**
+ * The permanent marker left by legacy engine hosts.
+ * The workspace path already reads that slot wherever it must refuse such an
+ * object, so refusing one costs a workspace turn no read. No turn has this ID.
+ */
+const ENGINE_HOST_TURN_ID = 'chickpea:engine-host';
+
+/**
  * How a turn's container reaches its repositories: `app` with the GitHub
  * App's write token, `app_read` (a practice run) with a read-only token and
  * only requests that surely read, and only GET and HEAD to the registries. A
@@ -43,6 +50,8 @@ export interface SandboxEgressContext {
   /** The installation the Sandbox serves: absent on standalone, and when it cannot tell. */
   installationId?: string;
   turnId?: string;
+  /** A native engine's host: it reaches no registry and no GitHub. */
+  engine?: true;
   policy: SandboxEgressPolicy;
 }
 
@@ -66,6 +75,7 @@ export class SandboxPolicyState {
 
   async prepareTurn(turnId: string): Promise<void> {
     const previousTurnId = await this.getTurnId();
+    if (previousTurnId === ENGINE_HOST_TURN_ID || turnId === ENGINE_HOST_TURN_ID) throw new Error('An engine host opens no workspace turn.');
     // The same turn preparing again is a replayed activation (a retried
     // coordinator re-acquiring its workspace while its worker still runs).
     // The stored policy is that turn's own, and configureEgress replaces it
@@ -124,6 +134,7 @@ export class SandboxPolicyState {
   /** The turn and its policy, for an egress handler; the caller adds the installation. */
   async egressContext(): Promise<Omit<SandboxEgressContext, 'installationId'>> {
     const [turnId, policy] = await Promise.all([this.getTurnId(), this.getEgressPolicy()]);
+    if (turnId === ENGINE_HOST_TURN_ID) return { engine: true, policy };
     return { ...(turnId ? { turnId } : {}), policy };
   }
 

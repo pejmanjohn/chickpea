@@ -25,7 +25,6 @@ test('a fresh process resolves every bundled internal model route before sandbox
 
     bootstrapRuntimeProviders();
     const routes = [
-      'openai-subscription/gpt-5.4',
       'chickpea-openai-platform-bundled-v1/gpt-5.6-terra',
       'chickpea-anthropic-api-bundled-v1/claude-opus-5',
     ];
@@ -51,11 +50,6 @@ test('a fresh process resolves every bundled internal model route before sandbox
 
   assert.deepEqual(resolved, [
     {
-      route: 'openai-subscription/gpt-5.4',
-      provider: 'openai-subscription',
-      id: 'gpt-5.4',
-    },
-    {
       route: 'chickpea-openai-platform-bundled-v1/gpt-5.6-terra',
       provider: 'chickpea-openai-platform-bundled-v1',
       id: 'gpt-5.6-terra',
@@ -68,7 +62,7 @@ test('a fresh process resolves every bundled internal model route before sandbox
   ]);
 });
 
-test('Cloudflare bootstrap omits the Node-only subscription provider', () => {
+test('Cloudflare bootstrap omits both retired providers', () => {
   const script = String.raw`
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
@@ -79,7 +73,7 @@ test('Cloudflare bootstrap omits the Node-only subscription provider', () => {
       import('./src/config/pi-provider-registry.ts'),
     ]);
     bootstrapRuntimeProviders();
-    process.stdout.write(String(registeredPiProvider('openai-subscription') === undefined));
+    process.stdout.write(String(!registeredPiProvider('openai-subscription') && !registeredPiProvider('chatgpt-plan')));
   `;
   const output = execFileSync(
     process.execPath,
@@ -193,6 +187,11 @@ test('a frozen hosted route registers its revisioned provider in a fresh process
     const result = cases.map((entry) => {
       const providerId = revisionedAlias(entry.family, 9, sha256).providerId;
       const runtime = providerId + '/' + entry.canonical.split('/')[1];
+      if (entry.family === 'openaiSubscription') {
+        try { registerFrozenRuntimeModelRoute(entry.canonical, runtime, entry.route); }
+        catch (error) { return { unavailable: error.status }; }
+        throw new Error('Registered a retired provider');
+      }
       registerFrozenRuntimeModelRoute(entry.canonical, runtime, entry.route);
       const model = resolveModel(runtime);
       return { runtime, provider: model.provider, id: model.id };
@@ -214,13 +213,13 @@ test('a frozen hosted route registers its revisioned provider in a fresh process
     id: string;
   }>;
 
-  assert.equal(resolved.length, 3);
+  assert.deepEqual(resolved.shift(), { unavailable: 'provider_setup_required' });
+  assert.equal(resolved.length, 2);
   assert.deepEqual(
     resolved.map(({ provider, id }) => ({ provider, id })),
     [
-      { provider: resolved[0]!.runtime.split('/')[0], id: 'gpt-hosted' },
-      { provider: resolved[1]!.runtime.split('/')[0], id: 'gpt-hosted-api' },
-      { provider: resolved[2]!.runtime.split('/')[0], id: 'claude-hosted' },
+      { provider: resolved[0]!.runtime.split('/')[0], id: 'gpt-hosted-api' },
+      { provider: resolved[1]!.runtime.split('/')[0], id: 'claude-hosted' },
     ],
   );
 });

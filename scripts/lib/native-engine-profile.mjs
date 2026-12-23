@@ -1,0 +1,108 @@
+import { isDeepStrictEqual } from 'node:util';
+
+import { retiredEngineInputs, transportKey } from './deploy-operator-secrets.mjs';
+import { isQaTarget, QA_TARGETS } from '../../src/config/qa-targets.ts';
+import { companionRoutes as parseEngineRoutes } from '../../src/sandbox/native/engine-spec.ts';
+
+export function engineRoutes(raw) {
+  const routes = parseEngineRoutes(raw);
+  if (!routes.length) {
+    throw new Error('CHICKPEA_NATIVE_ENGINES must list distinct installed engines.');
+  }
+  return JSON.stringify(routes);
+}
+
+export function assertEngineInputs(env) {
+  if ([transportKey, ...retiredEngineInputs].some(key => key in env)) {
+    throw new Error('Use only the dedicated transport key in the private deployment secrets file.');
+  }
+  if (Object.keys(env).some(key => /^CHICKPEA_(?:DEPLOY_)?(?:NATIVE_)?ENGINE_.*NAME$/.test(key))) {
+    throw new Error('The companion name is derived from the lane. Remove engine name overrides.');
+  }
+  if (env.CHICKPEA_DEPLOY_NATIVE_ENGINE !== undefined && env.CHICKPEA_DEPLOY_NATIVE_ENGINE !== 'on') {
+    throw new Error('CHICKPEA_DEPLOY_NATIVE_ENGINE must be on or unset.');
+  }
+}
+
+export function companionName(env, authority) {
+  assertEngineInputs(env);
+  const { registration, claim } = authority ?? {};
+  const target = env.CHICKPEA_DEPLOY_TARGET;
+  if (!isQaTarget(target) || registration?.target !== target || claim?.target !== target || !claim.leaseNonce) {
+    throw new Error('Native engine deployment requires a claimed standalone QA lane matching CHICKPEA_DEPLOY_TARGET.');
+  }
+  if (registration.role !== 'branch' || registration.installation || !registration.authDatabaseId) {
+    throw new Error('Expected a branch lane with AUTH_DB and no installation.');
+  }
+  // The claimed registration names the lane's Worker. Lanes registered before
+  // the chickpea-<lane>-live convention keep their names, so refuse by what a
+  // lane Worker is never called. The length leaves room for the companion
+  // suffix in a 63 character script name.
+  const name = registration.workerName ?? '';
+  if (!/^chickpea-[a-z0-9-]{1,40}$/.test(name) || /production|staging|cloud/.test(name)
+    || QA_TARGETS.some(lane => lane !== target && name.includes(lane))
+    || (env.CHICKPEA_DEPLOY_WORKER_NAME && env.CHICKPEA_DEPLOY_WORKER_NAME !== name)) {
+    throw new Error(`Expected the claimed main Worker registered for ${target}.`);
+  }
+  for (const [key, value] of Object.entries({
+    CHICKPEA_DEPLOY_STATE_MODE: 'permanent', CHICKPEA_TELEMETRY_ENVIRONMENT: 'test', CHICKPEA_TENANCY: 'standalone',
+  })) {
+    if ((env[key] ?? value) !== value) throw new Error(`Native engines require ${key}=${value}.`);
+  }
+  for (const key of ['CI', 'WORKERS_CI', 'WORKERS_CI_BUILD_UUID', 'CHICKPEA_INSTALLATION_LANE',
+    'CHICKPEA_UPGRADE_CONTEXT', 'CHICKPEA_LOCAL_LANE', 'CLOUDFLARE_ENV']) {
+    if (env[key]) throw new Error(`Native engines refuse ${key}.`);
+  }
+  return registration.workerName + '-native-engine';
+}
+
+function overlay(config, selected, env, authority) {
+  assertEngineInputs(env);
+  if (env.CHICKPEA_DEPLOY_NATIVE_ENGINE === undefined) {
+    if (env.CHICKPEA_NATIVE_ENGINES !== undefined) throw new Error('Engine routes require CHICKPEA_DEPLOY_NATIVE_ENGINE=on.');
+    return;
+  }
+  const script_name = companionName(env, authority);
+  if (selected?.stateMode !== 'permanent' || selected.target !== authority.registration.target
+    || selected.authDatabaseId !== authority.registration.authDatabaseId
+    || selected.workerName !== authority.registration.workerName || config.name !== selected.workerName
+    || (config.vars?.CHICKPEA_TENANCY ?? 'standalone') !== 'standalone') {
+    throw new Error('The native engine must match the claimed permanent standalone Worker.');
+  }
+  return { binding: { name: 'ENGINE', class_name: 'NativeEngine', script_name }, routes: engineRoutes(env.CHICKPEA_NATIVE_ENGINES) };
+}
+
+function checkMain(config, expected) {
+  const bindings = (config.durable_objects?.bindings ?? []).filter(binding =>
+    binding.name === 'ENGINE_OWNER' || binding.class_name === 'EngineOwner' ||
+    binding.name === 'ENGINE' || binding.class_name === 'NativeEngine' || binding.script_name?.endsWith('-native-engine'));
+  const vars = config.vars ?? {};
+  if (!isDeepStrictEqual(bindings, expected ? [expected.binding] : [])
+    || vars.CHICKPEA_NATIVE_ENGINES !== expected?.routes
+    || ['ENGINE', transportKey, ...retiredEngineInputs, 'CHICKPEA_ENGINE_UNTIL', 'CHICKPEA_ENGINE_ACTIVATION'].some(key => key in vars)
+    || config.services?.some(service => service.binding === 'ENGINE' || service.service?.endsWith('-native-engine')
+      || service.entrypoint === 'EngineOutbound')
+    || config.exports?.EngineOwner !== undefined
+    || JSON.stringify(config.migrations ?? []).includes('"EngineOwner"')
+    || config.containers?.some(container => container.class_name === 'EngineOwner')
+    || config.exports?.NativeEngine !== undefined
+    || JSON.stringify(config.migrations ?? []).includes('"NativeEngine"')
+    || config.containers?.some(container => container.class_name === 'NativeEngine' || container.name?.endsWith('-native-engine-app'))) {
+    throw new Error('Unsafe native engine resources on the main Worker.');
+  }
+}
+
+export function applyNativeEngineOverlay(config, selected, env, authority) {
+  checkMain(config);
+  const expected = overlay(config, selected, env, authority);
+  if (!expected) return;
+  config.durable_objects ??= {};
+  config.durable_objects.bindings ??= [];
+  config.durable_objects.bindings.push(expected.binding);
+  config.vars.CHICKPEA_NATIVE_ENGINES = expected.routes;
+
+}
+
+export function validateNativeEngineOverlay(config, selected, env, authority) {
+  checkMain(config, overlay(config, selected, env, authority));
+}

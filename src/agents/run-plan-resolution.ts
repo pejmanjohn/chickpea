@@ -60,6 +60,8 @@ import {
 import { webSearchConfigured } from '../web/exa.ts';
 
 export interface AgentRunPlanRequest {
+  imageSelection?: ModelRoleReader['getModelConnection'];
+  toolSelections?: RuntimePlanV2['toolSelections'];
   /** The Agent as assigned to the place, with its effort and model credential. */
   assignment: ResolvedAssignment;
   /** The canonical model the run uses. */
@@ -87,7 +89,9 @@ export interface AgentRunPlanParts {
   runtimeModelRoute?: FrozenRuntimeModelRoute;
   /** Mounts `generate_image`; an unresolved role is unfilled. */
   imageCapability: RuntimePlanImageCapabilityV3;
-  /** Present when the coding workspace mounts this run. */
+  /** Present when the coding workspace mounts this run without a worker. */
+  directCodingWorkspace?: true;
+  /** A workspace with its own frozen worker route. */
   codingWorkspace?: { codingModel: RuntimePlanCodingModelV1 };
   /** The coding workspace is configured, but this deployment has no sandbox. */
   sandboxUnavailableFallback: boolean;
@@ -107,16 +111,29 @@ export interface AgentRunPlanParts {
 /** What a conversation adds; `request` is what a request selected from the connections. */
 export type AgentRunConversation =
   Pick<CompileRuntimePlanV2Input, 'turn' | 'installation' | 'instructions' | 'memoryEpoch' |
-    'frontDesk' | 'artifactThreadTs'> & { request?: ConnectionRequestResolution };
+    'frontDesk' | 'artifactThreadTs' | 'toolSelections'> & { request?: ConnectionRequestResolution };
 
 export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<AgentRunPlanParts> {
+  const { assignmentForPlan } = await import('../config/model-routing.ts');
+  const [parts, assignment] = await Promise.all([
+    resolveAgentRunPlanParts(input),
+    assignmentForPlan(input.assignment, input.roles, input.env, input.toolSelections),
+  ]);
+  return { ...parts, assignment };
+}
+
+/** Interactive turns finish the assignment after resolving the tool roles,
+ * so the same selection snapshot decides the route and both tools. */
+export async function resolveAgentRunPlanParts(input: AgentRunPlanRequest): Promise<AgentRunPlanParts> {
   const { assignment, env, settings } = input;
   const resolveModel = input.resolveModel ?? resolveRuntimeModel;
   const connections = input.connections;
+  const hosted = deploymentServesManyInstallations(env) && assignment.modelRoute?.payer === 'workspace-subscription';
   // Independent reads, in one round to the state store.
   const [workspaceDecision, connectionContext, resolved, imageRole, browserCapability, websiteLogins] =
     await Promise.all([
-      input.decideCodingWorkspace?.() ?? resolveCodingWorkspaceDecision(assignment, env, settings),
+      hosted ? { capability: 'unavailable', unavailableFallback: false } as const
+        : input.decideCodingWorkspace?.() ?? resolveCodingWorkspaceDecision(assignment, env, settings),
       connections && 'actorMembershipId' in connections
         ? resolveConnectionAccountContext({
             config: connections.config,
@@ -126,7 +143,9 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
           })
         : undefined,
       input.resolvedModel ? undefined : resolveModel(assignment.agentId, input.model, { settings, ...(env ? { env } : {}) }),
-      resolveAgentModelRoleFromStore({
+      hosted ? undefined : resolveAgentModelRoleFromStore({
+        imageSelection: input.imageSelection,
+        frozenImageKey: input.toolSelections?.openai === null ? null : !!input.toolSelections?.openai,
         role: 'image',
         workspaceId: input.workspaceId,
         agent: { id: assignment.agent.id, kind: assignment.agent.kind },
@@ -142,7 +161,8 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
     ]);
   // The route is frozen once every read is in, from the active catalog as it then stands.
   const runtimeModel = input.resolvedModel ?? withFrozenRoute(input.model, resolved!, env);
-  const codingModel = workspaceDecision.capability === 'available'
+  const available = workspaceDecision.capability === 'available';
+  const codingModel = available && runtimeModel.runtimeModelRoute?.source !== 'native_engine'
     ? await freezeCodingModelForTurn({
         workspaceId: input.workspaceId,
         agent: assignment.agent,
@@ -156,13 +176,14 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
         ...(env ? { env } : {}),
         resolveModel,
         agentCredential: assignment.modelCredential ?? null,
+        toolSelections: input.toolSelections,
       })
     : undefined;
   return {
     assignment,
     ...runtimeModel,
-    imageCapability: imageCapabilityForResolution(imageRole),
-    ...(codingModel ? { codingWorkspace: { codingModel } } : {}),
+    imageCapability: imageRole ? imageCapabilityForResolution(imageRole) : { role: 'image', filled: false, acceptsImageInput: false },
+    ...(codingModel ? { codingWorkspace: { codingModel } } : available ? { directCodingWorkspace: true } : {}),
     sandboxUnavailableFallback: workspaceDecision.unavailableFallback,
     ...(browserCapability ? { browserCapability } : {}),
     websiteLogins,
@@ -196,7 +217,8 @@ export function compileAgentRunPlan(parts: AgentRunPlanParts, conversation: Agen
     runtimeModel: parts.runtimeModel,
     ...(parts.runtimeModelRoute ? { runtimeModelRoute: parts.runtimeModelRoute } : {}),
     imageCapability: parts.imageCapability,
-    ...(parts.codingWorkspace ? { codingWorkspace: true, codingModel: parts.codingWorkspace.codingModel } : {}),
+    ...(parts.directCodingWorkspace || parts.codingWorkspace ? { codingWorkspace: true } : {}),
+    ...(parts.codingWorkspace ? { codingModel: parts.codingWorkspace.codingModel } : {}),
     ...(parts.browserCapability
       ? { browserCapability: parts.browserCapability, websiteLogins: parts.websiteLogins }
       : {}),
@@ -249,6 +271,7 @@ export async function resolveCodingWorkspaceDecision(
 
 /** Freeze the coding model for a run that has a coding workspace. */
 export async function freezeCodingModelForTurn(input: {
+  toolSelections?: RuntimePlanV2['toolSelections'];
   workspaceId: string;
   agent: { id: string; kind: ResolvedAssignment['agent']['kind'] };
   reader: ModelRoleReader;
@@ -261,7 +284,7 @@ export async function freezeCodingModelForTurn(input: {
   resolveCredential?: typeof resolveModelCredentialAttribution;
 }): Promise<RuntimePlanCodingModelV1> {
   const coding = await resolveCodingModelRoute(input);
-  return deploymentServesManyInstallations(input.env) ? withHostedCodingCredential(coding, input) : coding;
+  return !coding.modelUnavailable && deploymentServesManyInstallations(input.env) ? withHostedCodingCredential(coding, input) : coding;
 }
 
 /**
@@ -295,7 +318,8 @@ async function withHostedCodingCredential(
 }
 
 async function resolveCodingModelRoute(input: Parameters<typeof freezeCodingModelForTurn>[0]) {
-  return resolveCodingModelForPlan({
+  let modelUnavailable = false;
+  const coding = await resolveCodingModelForPlan({
     workspaceId: input.workspaceId,
     agent: { id: input.agent.id, kind: input.agent.kind },
     reader: {
@@ -305,6 +329,17 @@ async function resolveCodingModelRoute(input: Parameters<typeof freezeCodingMode
     },
     agentRoute: input.agentRoute,
     resolveRoute: async (canonicalModel) => {
+      // A role on a subscription cannot be delegated. Keep its identity so the
+      // worker refuses it, even if a key becomes available after this turn starts.
+      const { workspaceVendor, workerSelection } = await import('../config/model-routing.ts');
+      const vendor = canonicalModel.split('/')[0]!;
+      if (workspaceVendor(vendor)) {
+        const live = input.toolSelections ? undefined : await workerSelection(vendor, input.env, input.settings);
+        if (live ? live.method !== 'api_key' || !live.usable : !input.toolSelections?.[vendor]) {
+          modelUnavailable = true;
+          return { runtimeModel: canonicalModel };
+        }
+      }
       const resolved = await (input.resolveModel ?? resolveRuntimeModel)(
         input.agent.id,
         canonicalModel,
@@ -321,4 +356,5 @@ async function resolveCodingModelRoute(input: Parameters<typeof freezeCodingMode
       };
     },
   });
+  return modelUnavailable ? { ...coding, modelUnavailable: true as const } : coding;
 }

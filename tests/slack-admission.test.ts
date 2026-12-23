@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { SlackAdmissionService } from '../src/auth/slack-admission.ts';
@@ -360,8 +363,10 @@ test('an invitation admits only its exact Slack actor and consumes authority bef
   }
 });
 
-test('a removed Admin needs a fresh invitation and exact OIDC reactivates the same binding', async () => {
-  const fixture = await installedFixture();
+test('a removed Admin needs a fresh invitation and exact OIDC reactivates the same binding', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-reactivation-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const fixture = await installedFixture(join(directory, 'state.db'));
   const backend = new NodeBetterAuthBackend(':memory:');
   try {
     const ownerService = admissionService(fixture, backend, () => ({
@@ -403,6 +408,17 @@ test('a removed Admin needs a fresh invitation and exact OIDC reactivates the sa
     });
     assert.equal((await fixture.identity.resolveSlackIdentity('TACME', 'UREMOVED'))?.membership.status, 'removed');
 
+    // Simulate removal by an older build that left the member's connection behind.
+    const keys = ['codex', 'codex-refresh', 'codex-pending'].map(part => 'engine_subscription.' + part + '.' + firstResolution.membership.id);
+    const control = 'engine_subscription_state.codex.' + firstResolution.membership.id;
+    for (const key of keys) {
+      assert.ok(await fixture.settings.replaceEncryptedCredentialRevision({
+        key, revision: crypto.randomUUID(), contextId: crypto.randomUUID(), expectedRevision: null,
+        envelope: { version: 1, algorithm: 'AES-GCM-256', keyId: 'old', nonce: 'fixture', ciphertext: 'fixture' },
+      }));
+    }
+    await fixture.settings.setSetting(control, '{}');
+
     const freshLocator = 'removed-admin-fresh-locator-0123456789abcdef';
     await fixture.identity.createInvitation({
       organizationId: owner.membership.organizationId,
@@ -423,6 +439,8 @@ test('a removed Admin needs a fresh invitation and exact OIDC reactivates the sa
     assert.equal(reactivated.binding.id, firstResolution.binding.id);
     assert.equal(reactivated.membership.role, 'admin');
     assert.equal(reactivated.membership.status, 'active');
+    for (const key of keys) assert.equal((await fixture.settings.getEncryptedCredentialRevision(key))?.envelope.keyId, 'old');
+    assert.equal(await fixture.settings.getSetting(control), '{}');
   } finally {
     backend.close();
     fixture.close();
@@ -627,12 +645,12 @@ function admissionService(
   });
 }
 
-async function installedFixture() {
+async function installedFixture(path = ':memory:') {
   const clock = { now: NOW };
   const now = () => clock.now;
-  const identity = new SqliteIdentityStore(':memory:', { now });
+  const identity = new SqliteIdentityStore(path, { now });
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion);
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = new SqliteSettingsStore(path);
   const credentials = { state: identity, keyring: generateCredentialKeyring('key_v1') };
   const minted = await mintSetupCapability({ now });
   const opened = await openSlackSetupTransaction(identity, {

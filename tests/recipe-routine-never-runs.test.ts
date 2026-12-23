@@ -1,3 +1,5 @@
+import { recipeKit, waitingSetup, AGENT as recipeId, WORKSPACE as recipeTeam, CHANNEL as recipeChannel, CREATOR } from './helpers/agent-recipe-setup.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 /**
  * The probe C2 of docs/design/agent-recipes.md waits on: a routine stored in
  * `pending_authority` with a Channel destination never runs, is returned by
@@ -230,3 +232,28 @@ test('a DM routine in the same state is still listed, as it was', () => {
   assert.deepEqual(routines.listRoutines(WORKSPACE, CHANNEL).map(({ id, state }) => [id, state]), [[ROUTINE, 'pending_authority']]);
   assert.deepEqual(routines.listAdminRoutinePage({ state: 'all', limit: 20 }).routines.map(({ id }) => id), [ROUTINE]);
 });
+
+for (const stage of ['save', 'activate']) {
+  test('recipe ' + stage + ' accepts a workspace connection change without bypassing activation', async t => {
+    const kit = recipeKit();
+    t.after(() => kit.db.close());
+    await kit.create();
+    await kit.join();
+    const activationId = 'activation_test';
+    const routineId = kit.startRoutineId(activationId, 'changes');
+    const step = { agentId: recipeId, activationId, routineId, scheduleKey: 'changes' };
+    const start = waitingSetup({ activation: {
+      id: activationId, channelId: recipeChannel, actorMembershipId: CREATOR,
+      schedules: [{ key: 'changes', scheduleId: routineId, requiredConnectionAccountIds: [] }],
+    } });
+    assert.equal((await kit.config.updateAgentPendingSetup(recipeId, start, 1)).outcome, 'written');
+    const save = () => kit.routines.saveRecipeRoutineInactive({ ...step, workspaceId: recipeTeam, actorUserId: 'user_test' });
+    if (stage === 'activate') assert.equal((await save()).outcome, 'saved');
+    await enroll(kit.config, recipeId);
+    if (stage === 'save') assert.equal((await save()).outcome, 'saved');
+    assert.equal((await kit.routines.getRoutine(routineId))?.state, 'pending_authority');
+    assert.deepEqual(kit.references(), []);
+    assert.equal((await kit.routines.activateRecipeRoutine(step)).outcome, 'activated');
+    assert.equal(kit.references().length, 1);
+  });
+}

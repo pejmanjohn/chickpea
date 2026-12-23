@@ -111,6 +111,8 @@ export type WorkspaceResolver = (
 ) => Promise<WorkspaceSession | undefined> | WorkspaceSession | undefined;
 
 export interface WorkspaceToolsOptions {
+  directOnly?: boolean;
+  scheduledWorkspace?: import('./workspace-skill.ts').ScheduledWorkspace;
   resolve: WorkspaceResolver;
   /** The conversation's workspace names; only the default workspace without one. */
   roster?: WorkspaceRoster;
@@ -189,7 +191,8 @@ export function createWorkspaceTools(options: WorkspaceToolsOptions) {
   const open = defineTool({
     name: WORKSPACE_OPEN_TOOL_NAME,
     description:
-      `Open a coding workspace (a real Linux container with the granted repositories reachable). Prepares it without starting the container; the first command or file operation starts it. Each workspace is its own container: at most ${MAX_OPEN_WORKSPACES} can be open in this thread, and each counts as one coding session. A workspace is ephemeral: its files survive only while it is warm or checkpointed, dependencies are never checkpointed, and a pushed branch is the only durable result. Never assume a file from an earlier request exists without checking, and never store secrets in it.`,
+      `Open a coding workspace (a real Linux container with the granted repositories reachable). Prepares it without starting the container; the first command or file operation starts it. Each workspace is its own container: at most ${MAX_OPEN_WORKSPACES} can be open in this ${options.scheduledWorkspace ? 'run' : 'thread'}, and each counts as one coding session. ` +
+      (options.scheduledWorkspace?.lifetime ?? `A workspace is ephemeral: its files survive only while it is warm or checkpointed, dependencies are never checkpointed, and a pushed branch is the only durable result. Never assume a file from an earlier request exists without checking, and never store secrets in it.`),
     input: v.object({ workspace: WORKSPACE_NAME }),
     timeoutMs: SHORT_TIMEOUT_MS,
     async run({ data }) {
@@ -206,7 +209,8 @@ export function createWorkspaceTools(options: WorkspaceToolsOptions) {
   const list = defineTool({
     name: WORKSPACE_LIST_TOOL_NAME,
     description:
-      `List this thread's coding workspaces. For each: whether it is open (at most ${MAX_OPEN_WORKSPACES} can be), its state (running: the container is up; checkpointed: asleep with its files saved; empty: nothing kept), whether a coding task is running in it, and when it was last used. Never starts a container.`,
+      options.scheduledWorkspace?.list ??
+      `List this thread's coding workspaces. For each: whether it is open (at most ${MAX_OPEN_WORKSPACES} can be), its state (running: the container is up; checkpointed: asleep with its files saved; empty: nothing kept),${options.directOnly ? '' : ' whether a coding task is running in it,'} and when it was last used. Never starts a container.`,
     input: v.object({}),
     timeoutMs: SHORT_TIMEOUT_MS,
     annotations: { readOnlyHint: true },
@@ -245,7 +249,9 @@ export function createWorkspaceTools(options: WorkspaceToolsOptions) {
   const close = defineTool({
     name: WORKSPACE_CLOSE_TOOL_NAME,
     description:
-      'Close a coding workspace so it no longer counts as open. By default its files stay warm for follow-ups and are checkpointed when this request ends; opening it again by name picks them up. With discard: true the container is destroyed and its checkpoint dropped (use it when the workspace is broken or its contents must not carry over); the next open of that name starts fresh with a new coding worker.',
+      options.scheduledWorkspace?.close ??
+      'Close a coding workspace so it no longer counts as open. By default its files stay warm for follow-ups and are checkpointed when this request ends; opening it again by name picks them up. With discard: true the container is destroyed and its checkpoint dropped (use it when the workspace is broken or its contents must not carry over); the next open of that name starts fresh' +
+      (options.directOnly ? '.' : ' with a new coding worker.'),
     input: v.object({ workspace: WORKSPACE_NAME, discard: v.optional(v.boolean()) }),
     timeoutMs: SHORT_TIMEOUT_MS,
     async run({ data }) {

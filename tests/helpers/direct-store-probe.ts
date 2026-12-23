@@ -10,7 +10,6 @@ import { deploymentTenancy, installationOwnershipOf } from '../../src/config/ins
 import type { PlatformEnv } from '../../src/config/state-backend.ts';
 import type { StateRpcResult } from '../../src/config/state-rpc.ts';
 import { emitRuntimeLatency, StateRpcSummary } from '../../src/observability/runtime-latency.ts';
-import { admissionStatusPresentation, showAdmissionStatus } from '../../src/slack/admission-activity.ts';
 import { admissionAgentInstance } from '../../src/slack/admission-agent-wake.ts';
 import { withAgentAppExecution } from '../../src/slack/agent-apps/live.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../../src/slack/bounded-agent-observation.ts';
@@ -74,8 +73,8 @@ const StoreProbe = vm.runInNewContext(
     `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'RECEIPT_OUTBOX_WRITERS', 'localSlackPresentationState', 'slackEventConversationKey']
       .map(moduleStatement).join('\n')}
 class StoreProbe { ${[
-      'admitSlackDelivery', 'admitDirectDelivery', 'admittingSlackState', 'afterSlackAdmission', 'admitToRunner', 'armReceiptDrainAfter',
-      'wakeRunnerAtReceipt', 'sendRunnerWake', 'createAlarmIdentityResolver', 'wakeAgentAtHandoff', 'showStatusAtHandoff',
+      'admitSlackDelivery', 'admitDirectDelivery', 'admittingSlackState', 'afterSlackAdmission', 'admitToRunner', 'showStatusAtHandoff', 'armReceiptDrainAfter',
+      'wakeRunnerAtReceipt', 'sendRunnerWake', 'createAlarmIdentityResolver', 'wakeAgentAtHandoff',
       'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold', 'offerCreatedStop',
     ].map(stateMethod).join('\n')} }\nStoreProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
@@ -112,8 +111,6 @@ class StoreProbe { ${[
     admissionAgentInstance,
     wakeSlackAgentObject,
     CHICKPEA_SLACK_AGENT_BINDING,
-    admissionStatusPresentation,
-    showAdmissionStatus,
     localSlackPresentationStatePort,
     resolveSlackInstallationExecutionContext,
     withAgentAppExecution,
@@ -123,6 +120,7 @@ class StoreProbe { ${[
 ) as new () => object;
 
 export interface DirectStore {
+  beforeAdmit?: () => Promise<void>;
   admitSlackDelivery(delivery: SlackDirectDelivery): Promise<StateRpcResult<SlackDirectDeliveryResult>>;
   /** What each hand-off sent a runner, in order, with the runner's name. */
   handed: Array<{ name: string; job: ThreadRunnerJob }>;
@@ -153,6 +151,7 @@ export function directStore(stores: TagStateStores, env: PlatformEnv): DirectSto
     getByName: (name: string) => ({
       wake: async () => { wakes.push(name); },
       admit: async (job: ThreadRunnerJob) => {
+        await result.beforeAdmit?.();
         handed.push({ name, job: JSON.parse(JSON.stringify(job)) as ThreadRunnerJob });
         return { admitted: true };
       },
@@ -183,7 +182,7 @@ export function directStore(stores: TagStateStores, env: PlatformEnv): DirectSto
     },
     deliverStopNotices: async () => { stopOffers += 1; },
   }) as unknown as DirectStore;
-  return {
+  const result: DirectStore = {
     admitSlackDelivery: (delivery) => probe.admitSlackDelivery(delivery),
     handed,
     wakes,
@@ -192,4 +191,5 @@ export function directStore(stores: TagStateStores, env: PlatformEnv): DirectSto
     get stopOffers() { return stopOffers; },
     heldUntil: () => timers.pending(),
   };
+  return result;
 }

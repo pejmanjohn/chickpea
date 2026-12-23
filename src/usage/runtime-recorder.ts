@@ -1,3 +1,5 @@
+import { engineSpec as knownEngine } from '../sandbox/native/engine-spec.ts';
+import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
 import type { AgentDispatchResult } from '../slack/flue-dispatch.ts';
 import type { CodingWorkerUsageRecord } from '../slack/coding-worker-run.ts';
 import { slackTurnSurface } from '../slack/thread-key.ts';
@@ -38,6 +40,8 @@ interface InteractiveUsageRecorderOptions {
   turn: NormalizedSlackTurn;
   assignment: ResolvedAssignment;
   requestedModel: string | null;
+  /** The native engine that answers this turn on its owner's plan. Its row names no stored credential and no price. */
+  engine?: NativeEngineId;
   operationId: string;
   executionId: string;
   runId?: string;
@@ -76,6 +80,7 @@ export class InteractiveUsageRecorder {
     this.budgetMs = boundedBudget(options.writeBudgetMs);
     this.runExecutionId = options.runExecutionId;
     const requested = splitModelSpecifier(options.requestedModel);
+    const credential = options.engine ? undefined : options.assignment.modelCredential;
     const direct = slackTurnSurface(options.turn) === 'direct';
     // A UI answer's or a setup wake's ts is the host's time, not a message; the thread is one.
     const sourceMessageTs = options.turn.uiResponse || options.turn.setupWake
@@ -101,10 +106,11 @@ export class InteractiveUsageRecorder {
       requesterMembershipId: options.turn.actorMembershipId ?? null,
       executionPrincipalId: options.assignment.agentId,
       ...modelPolicyUsage(options.assignment.modelAttribution),
-      requestedProvider: requested.provider,
+      // A terminal with no returned provider falls back to this one, so an engine turn must not name the API's.
+      requestedProvider: options.engine ?? requested.provider,
       requestedModel: requested.model,
-      credentialRefId: options.assignment.modelCredential?.credentialRefId ?? null,
-      credentialVersion: options.assignment.modelCredential?.version ?? null,
+      credentialRefId: credential?.credentialRefId ?? null,
+      credentialVersion: credential?.version ?? null,
     };
   }
 
@@ -347,16 +353,17 @@ export class InteractiveUsageRecorder {
     };
     return {
       ...terminal,
-      ...estimateForRuntime(
+      ...(this.options.engine ? notPriced() : estimateForRuntime(
         { ...terminal, cacheWrite1hTokens },
         this.options.platformEnv,
         this.options.processEnv,
-      ),
+      )),
     };
   }
 }
 
 interface RoutineUsageRecorderOptions {
+  engine?: NativeEngineId;
   operationId: string;
   executionId: string;
   runId?: string;
@@ -634,10 +641,10 @@ export class RoutineUsageRecorder {
       requesterMembershipId: options.requesterMembershipId ?? null,
       executionPrincipalId: options.executionPrincipalId ?? options.agentId,
       ...modelPolicyUsage(options.modelAttribution),
-      requestedProvider: requested.provider,
+      requestedProvider: options.engine ?? requested.provider,
       requestedModel: requested.model,
-      credentialRefId: options.credentialRefId,
-      credentialVersion: options.credentialVersion,
+      credentialRefId: options.engine ? null : options.credentialRefId,
+      credentialVersion: options.engine ? null : options.credentialVersion,
     };
   }
 
@@ -690,10 +697,10 @@ export class RoutineUsageRecorder {
       status: input.status,
       finishedAt,
       observedAt: finishedAt,
-      providerRoute: input.returnedModel?.provider ?? this.admission.requestedProvider,
+      providerRoute: this.options.engine ?? input.returnedModel?.provider ?? this.admission.requestedProvider,
       requestedProvider: this.admission.requestedProvider,
       requestedModel: this.admission.requestedModel,
-      returnedProvider: input.returnedModel?.provider ?? null,
+      returnedProvider: input.returnedModel ? this.options.engine ?? input.returnedModel.provider : null,
       returnedModel: input.returnedModel?.id ?? null,
       credentialRefId: this.admission.credentialRefId,
       credentialVersion: this.admission.credentialVersion,
@@ -707,11 +714,11 @@ export class RoutineUsageRecorder {
     };
     this.terminalInput = {
       ...terminal,
-      ...estimateForRuntime(
+      ...(this.options.engine ? notPriced() : estimateForRuntime(
         { ...terminal, cacheWrite1hTokens: usage?.cacheWrite1h ?? null },
         this.options.platformEnv,
         this.options.processEnv,
-      ),
+      )),
     };
     const outcome = await persistUsage(
       () => this.writeTerminal(),
@@ -783,7 +790,7 @@ export class RoutineUsageRecorder {
  * is. Returns whether the execution's terminal is recorded.
  */
 export async function recordRoutineTerminalWithoutRecorder(input: {
-  store: UsageStore;
+  store: UsageStore | Pick<import('./store.ts').UsageStoreLogic, 'getOperation' | 'recordTerminal'>;
   operationId: string;
   executionId: string;
   runExecutionId?: string;
@@ -822,7 +829,8 @@ export async function recordRoutineTerminalWithoutRecorder(input: {
   };
   await input.store.recordTerminal({
     ...terminal,
-    ...estimateForRuntime(terminal, input.platformEnv, undefined),
+    ...(knownEngine(operation.requestedProvider)
+      ? notPriced() : estimateForRuntime(terminal, input.platformEnv, undefined)),
   });
   return true;
 }

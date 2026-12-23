@@ -124,7 +124,7 @@ test('a routine freezes only the connections its schedule admitted, and its codi
 async function partsWithoutEvent(lane: RunPlanLane, fixture: SlackFixture) {
   const assignment = await lane.assignment(fixture.agentId, fixture.place);
   return resolveAgentRunPlan({
-    assignment,
+    assignment: await (await import('../src/config/model-routing.ts')).routeAssignment(assignment, lane.stores.config, lane.platformEnv(fixture)),
     model: assignment.model!,
     workspaceId: WORKSPACE,
     ...(fixture.actor ? { connections: { actorMembershipId: fixture.actor, config: lane.stores.config } } : {}),

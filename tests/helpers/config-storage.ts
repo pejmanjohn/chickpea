@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SqlParam, StateDb } from '../../src/state/state-db.ts';
+import { routeForEnrollment } from '../fixtures/engine-binding.ts';
 import { SCENARIO_NOW, type ConfigStorageKit } from './config-storage-scenario.ts';
 
 /** `src/config/storage-contract.json`: what `release.json`'s `configuration` digest declares. */
@@ -13,6 +14,7 @@ export interface StorageContract {
   tables: Record<string, number>;
   columns: Record<string, number>;
   settings: Record<string, number>;
+  credentialPurposes: Record<string, number>;
 }
 
 /** A versioned contract entry: a table's schema and plain columns, a `*_json` column, or a settings namespace. */
@@ -79,7 +81,8 @@ const SYSTEM_AGENT_COPY = new Set(['name', 'description', 'instructions']);
 const EMPTY_SEED = { agents: [] };
 
 /** One source tree's stores, loaded from that tree: the current one in tests, a release checkout when its fixture is written. */
-export async function storesOf(root: string): Promise<{ kit: ConfigStorageKit; open: () => StateDb }> {
+export async function storesOf(root: string): Promise<{ kit: ConfigStorageKit; open: () => StateDb & { close(): void } }> {
+  const namespaces = readContract(root).settings;
   const load = (path: string) => import(pathToFileURL(join(root, path)).href);
   const [{ ConfigStoreLogic }, { SettingsStoreLogic }, routines, { openStateDb }] = await Promise.all([
     load('src/config/store.ts'), load('src/config/settings-store.ts'),
@@ -87,6 +90,8 @@ export async function storesOf(root: string): Promise<{ kit: ConfigStorageKit; o
   ]);
   return {
     kit: (db) => ({
+      memberConnections: !!namespaces['engine_subscription_state.*'],
+      workspaceConnections: !!namespaces['provider.openai.connection'],
       settings: new SettingsStoreLogic(db),
       // v0.1.37's config store takes (db, seed); later ones take (db, agentRoutines, seed).
       config: routines.agentRoutineDeletion
@@ -103,6 +108,7 @@ export function readContract(root: string): StorageContract {
 
 /** Stores stamp rows with `Date.now()` and `new Date()`; both read the scenario's instant here. */
 export function atScenarioClock<T>(fn: () => T): T {
+  const restore = routeForEnrollment('agent_scenario_researcher', 'membership_scenario_owner');
   const RealDate = Date;
   globalThis.Date = class extends RealDate {
     constructor(...args: ConstructorParameters<typeof Date> | []) {
@@ -117,6 +123,7 @@ export function atScenarioClock<T>(fn: () => T): T {
   try {
     return fn();
   } finally {
+    restore();
     globalThis.Date = RealDate;
   }
 }
@@ -300,4 +307,23 @@ export function readbackLosses(expected: unknown, actual: unknown, path = '$'): 
       readbackLosses(value, (actual as Record<string, unknown>)[key], `${path}.${key}`));
   }
   return expected === actual ? [] : [path];
+}
+
+/** Include unregistered and empty tables, and every setting and column. */
+export function snapshotAllTables(db: StateDb) {
+  const catalogue = db.all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name");
+  return Object.fromEntries(catalogue.map(({ name }) => {
+    const table = '"' + String(name).replaceAll('"', '""') + '"';
+    const columns = Object.fromEntries(db.all(`PRAGMA table_info(${table})`).map(column =>
+      [String(column.name), [column.type, column.notnull, column.dflt_value, column.pk]]));
+    const indexes = Object.fromEntries(db.all(`PRAGMA index_list(${table})`).map(index =>
+      [String(index.name), db.get("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", String(index.name))!.sql]));
+    const rows = db.all(`SELECT * FROM ${table}`).map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
+      if (key.endsWith('_json') && typeof value === 'string') {
+        try { return [key, JSON.stringify(canonical(JSON.parse(value)))]; } catch { /* Preserve invalid JSON verbatim. */ }
+      }
+      return [key, value];
+    })));
+    return [String(name), { columns, indexes, rows }] as const;
+  }));
 }

@@ -3,12 +3,9 @@ import { test, type TestContext } from 'node:test';
 
 import { resolveEffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { configureModelRequestRecorder, resetModelAccessForTests } from '../src/config/model-access.ts';
-import { saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
-import { commitOpenAiSubscriptionCredentials } from '../src/openai-subscription/credentials.ts';
-import { clearOpenAiSubscriptionTransport } from '../src/openai-subscription/transport.ts';
 import {
   classifySlackInteraction,
   parseSlackInteractionIntent,
@@ -194,20 +191,21 @@ test('classifier failures use quiet owned-thread and written guaranteed fallback
   );
 });
 
-async function subscriptionClassifier(t: TestContext) {
+async function classifier(t: TestContext, legacy = false) {
   const settings = new SqliteSettingsStore(':memory:');
-  await saveOpenAiAuthMethod(settings, 'subscription');
-  await commitOpenAiSubscriptionCredentials({
-    accessToken: 'classifier-access',
-    refreshToken: 'classifier-refresh',
-    idToken: undefined,
-    expiresAt: Date.now() + 3_600_000,
-    accountId: 'classifier-account',
-  }, {
-    settings,
-    randomBytes: (length) => new Uint8Array(length).fill(7),
-  });
-
+  if (!legacy) {
+    const { saveProviderApiKey } = await import('../src/config/provider-keys.ts');
+    const { SqliteUsageStore } = await import('../src/usage/store.ts');
+    const usage = new SqliteUsageStore(':memory:');
+    t.after(() => usage.close());
+    await saveProviderApiKey('openai', 'classifier-key', undefined, settings, usage);
+    const { createInstallationModelAccessResolver } = await import('../src/config/installation-model-access.ts');
+    const { configureModelAccessResolver } = await import('../src/config/model-access.ts');
+    (await import('../src/runtime-bootstrap.ts')).bootstrapRuntimeProviders();
+    configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
+  } else {
+    await settings.setSetting('provider.openai.authMethod', 'subscription');
+  }
   let requestBody: Record<string, unknown> | undefined;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -256,15 +254,30 @@ async function subscriptionClassifier(t: TestContext) {
     });
   };
   t.after(() => {
-    clearOpenAiSubscriptionTransport();
     globalThis.fetch = originalFetch;
     settings.close();
   });
   return { settings, requestBody: () => requestBody };
 }
 
-test('subscription interaction classification omits unsupported temperature', async (t) => {
-  const { settings, requestBody } = await subscriptionClassifier(t);
+test('legacy subscription selection makes interaction classification unavailable before transport', async (t) => {
+  const { settings, requestBody } = await classifier(t, true);
+
+  const classification = await classifySlackInteraction({
+    ...baseContext,
+    text: 'Is this result significant?',
+    requestedModel: 'openai/gpt-5.6-terra',
+  }, undefined, undefined, undefined, { settings });
+
+  assert.equal(classification.failed, true);
+  assert.equal(requestBody(), undefined);
+});
+
+test('the interaction intent check records its request as an intent, outside any run or Agent', async (t) => {
+  const { settings, requestBody } = await classifier(t);
+  const written: ModelRequestRecord[] = [];
+  configureModelRequestRecorder(async (record) => { written.push(record); });
+  t.after(resetModelAccessForTests);
 
   const classification = await classifySlackInteraction({
     ...baseContext,
@@ -279,21 +292,6 @@ test('subscription interaction classification omits unsupported temperature', as
   });
   assert.equal(requestBody()?.model, 'gpt-5.6-terra');
   assert.equal(Object.hasOwn(requestBody() ?? {}, 'temperature'), false);
-});
-
-test('the interaction intent check records its request as an intent, outside any run or Agent', async (t) => {
-  const { settings } = await subscriptionClassifier(t);
-  const written: ModelRequestRecord[] = [];
-  configureModelRequestRecorder(async (record) => { written.push(record); });
-  t.after(resetModelAccessForTests);
-
-  const classification = await classifySlackInteraction({
-    ...baseContext,
-    text: 'Is this result significant?',
-    requestedModel: 'openai/gpt-5.6-terra',
-  }, undefined, undefined, undefined, { settings });
-
-  assert.equal(classification.failed, false);
   assert.deepEqual(written.map(({ purpose, runId, agentId }) => ({ purpose, runId, agentId })), [
     { purpose: 'intent', runId: 'slack-interaction-intent', agentId: null },
   ]);

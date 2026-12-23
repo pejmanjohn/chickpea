@@ -13,7 +13,7 @@ const FLARE_2_6 = 'openai/gpt-image-2.6-flare';
 const SUNBURST_2_6 = 'openai/gpt-image-2.6-sunburst';
 const FLARE = 'openai/gpt-image-2.5-flare';
 const SUNBURST = 'openai/gpt-image-2.5-sunburst';
-const CHATGPT_IMAGE = 'openai/chatgpt-image';
+const CHATGPT_IMAGE = 'openai/gpt-image-2';
 const CHAT_MODEL = 'local-stub/release';
 const OPUS = 'anthropic/claude-opus-5-5';
 const SONNET = 'anthropic/claude-sonnet-5';
@@ -30,6 +30,7 @@ interface FakeResponse {
 type Listener = (event: { target: unknown; key?: string; preventDefault?(): void }) => void;
 
 interface ImageCatalogFixture {
+  keyModelNames?: Record<string, string>;
   models: Array<{
     id: string;
     name: string;
@@ -117,9 +118,9 @@ function imageCatalog(configured: boolean): ImageCatalogFixture {
       apiKeyImageModel(SUNBURST, 'GPT Image 2.5 Sunburst', true),
       {
         id: CHATGPT_IMAGE,
-        name: 'ChatGPT Image',
+        name: 'GPT Image 2',
         providerId: 'openai',
-        acceptsImageInput: false,
+        acceptsImageInput: true,
         lowerCost: false,
         authMethod: 'subscription',
         maxOutputs: 1,
@@ -209,6 +210,7 @@ function runHarness(options: HarnessOptions = {}) {
     },
     set innerHTML(html: string) {
       appHtml = html;
+      imageModelInput.value = html.match(/id="p-image-model"[^>]* value="([^"]*)"/)?.[1] ?? '';
       modelInput.value = html.match(/id="p-model"[^>]* value="([^"]*)"/)?.[1] ?? '';
     },
   };
@@ -340,11 +342,13 @@ function runHarness(options: HarnessOptions = {}) {
                 live: true,
               };
         }
-        agent.imageModel = (body.imageModel as string | null) ?? null;
-        agent.imageModelPolicy = {
-          source: body.imageModel ? 'pinned' : 'workspace_default',
-          effectiveModel: (body.imageModel as string | null) ?? imageRole?.modelId ?? null,
-        };
+        if ('imageModel' in body) {
+          agent.imageModel = (body.imageModel as string | null) ?? null;
+          agent.imageModelPolicy = {
+            source: body.imageModel ? 'pinned' : 'workspace_default',
+            effectiveModel: (body.imageModel as string | null) ?? imageRole?.modelId ?? null,
+          };
+        }
       }
       return Promise.resolve(jsonResponse({ agent }));
     }
@@ -618,7 +622,8 @@ test('Settings hints at connecting OpenAI instead of rendering an empty image se
   const html = harness.app.innerHTML;
   assert.match(html, /id="workspace-image-model-heading">Default image model<\/h2>/);
   assert.doesNotMatch(html, /data-action="workspace-image-model"/);
-  assert.match(html, /Connect an OpenAI API key or ChatGPT subscription/);
+  assert.match(html, /Add an OpenAI API key/);
+  assert.doesNotMatch(html, /ChatGPT subscription/);
 });
 
 test('saving the default image model sends the current revision and re-renders the readback', async () => {
@@ -706,6 +711,18 @@ test('an image model whose provider credential is gone shows repair required', a
   assert.match(html, new RegExp(SUNBURST.replace('/', '\\/')));
 });
 
+test('a retired image pin stays visible until an editor chooses a replacement', async () => {
+  const imageModel = 'openai/chatgpt-image';
+  const harness = runHarness({
+    initialPath: '/admin/agents/agent_release?tab=model',
+    agents: [{ ...releaseAgent, imageModel, imageModelPolicy: { source: 'pinned', effectiveModel: imageModel } }],
+  });
+  await flushAsync();
+  assert.match(harness.app.innerHTML, /value="openai\/chatgpt-image"/);
+  assert.match(harness.app.innerHTML, /This image model is no longer available. Choose another image model./);
+  assert.deepEqual(harness.agentPatchBodies, []);
+});
+
 test('the Agent image picker lists image models only', async () => {
   const harness = runHarness({ initialPath: '/admin/agents/agent_release?tab=model' });
   await flushAsync();
@@ -725,7 +742,7 @@ test('the Agent image picker lists image models only', async () => {
   assert.match(picker, /<div class="combo-group">OpenAI<\/div>/);
   const option = (name: string, rest: string) =>
     `<span class="combo-name">${name}</span><span class="combo-id"> · ${rest}</span></button>`;
-  assert.ok(picker.includes(option('ChatGPT Image', 'openai/chatgpt-image · ChatGPT subscription · generation only · one per call')));
+  assert.ok(picker.includes(option('GPT Image 2', 'openai/gpt-image-2 · ChatGPT subscription · generation and edits · one per call')));
   assert.ok(picker.includes(option('GPT Image 2.5 Flare', 'openai/gpt-image-2.5-flare · lower cost')));
   assert.ok(picker.includes(option('GPT Image 2.5 Sunburst', 'openai/gpt-image-2.5-sunburst · lower cost')));
   assert.ok(picker.includes(option('GPT Image 2.6 Flare', 'openai/gpt-image-2.6-flare')));
@@ -733,7 +750,7 @@ test('the Agent image picker lists image models only', async () => {
   assert.doesNotMatch(picker, new RegExp(`data-action="pick-image-model" data-model="${CHAT_MODEL.replace('/', '\\/')}"`));
 });
 
-test('Settings explains the bounded ChatGPT Image capability beside the image picker', async () => {
+test('Settings explains the bounded GPT Image 2 capability beside the image picker', async () => {
   const harness = runHarness({
     initialPath: '/admin/settings/providers',
     imageRole: { workspaceId: 'T_DESIGN', role: 'image', modelId: CHATGPT_IMAGE, revision: 1 },
@@ -741,9 +758,9 @@ test('Settings explains the bounded ChatGPT Image capability beside the image pi
   await flushAsync();
 
   const html = harness.app.innerHTML;
-  assert.match(html, /ChatGPT Image · openai\/chatgpt-image · ChatGPT subscription · generation only/);
+  assert.match(html, /GPT Image 2 · openai\/gpt-image-2 · ChatGPT subscription · generation and edits/);
   assert.match(html, /uses the connected ChatGPT subscription and generates one image per call/);
-  assert.match(html, /It is generation only, and exact output settings are unavailable/);
+  assert.match(html, /It can edit images. Exact output settings are unavailable/);
 });
 
 test('the system Agent has no image model override field', async () => {
@@ -1404,4 +1421,102 @@ test('removing a provider key leaves out a default coding model on another provi
   click({ target: actionTarget({ 'data-action': 'prov-remove', 'data-provider': 'openai' }) });
   assert.match(harness.app.innerHTML, /Remove the stored OpenAI key\?/);
   assert.doesNotMatch(harness.app.innerHTML, /Default coding model<\/b> uses/);
+});
+
+test('the subscription picture picker describes edits and a single output', async () => {
+  const imageModels = imageCatalog(true);
+  imageModels.models = [{ ...imageModels.models.at(-1)!, id: 'openai/gpt-image-2', name: 'GPT Image 2', acceptsImageInput: true }];
+  const page = runHarness({ initialPath: '/admin/agents/agent_release?tab=model', imageModels });
+  await flushAsync();
+  page.listeners.click?.({ target: comboTarget({ 'data-action': 'profile-image-model' }) });
+  await flushAsync();
+  const picker = page.app.innerHTML.slice(page.app.innerHTML.indexOf('id="p-image-model"'));
+  assert.match(picker, /GPT Image 2.*ChatGPT subscription · generation and edits · one per call/);
+  assert.doesNotMatch(picker, /generation only|Flare|Sunburst/);
+});
+
+const pictureNote = 'On the ChatGPT subscription, pictures use GPT Image 2.';
+
+function subscriptionImages(): ImageCatalogFixture {
+  const catalog = imageCatalog(true);
+  const keys = catalog.models.filter(m => m.authMethod === 'api_key');
+  return { ...catalog, models: catalog.models.filter(m => m.authMethod === 'subscription'),
+    keyModelNames: Object.fromEntries(keys.map(m => [m.id, m.name])) };
+}
+
+for (const choice of imageCatalog(true).models.filter(m => m.authMethod === 'api_key')) {
+  test('subscription, key, subscription preserves the saved picture choice ' + choice.name, async () => {
+    const key = imageCatalog(true);
+    key.models = key.models.filter(m => m.authMethod === 'api_key');
+    const imageRole: ImageRoleFixture = { workspaceId: 'T_DESIGN', role: 'image', modelId: choice.id, revision: 3 };
+    for (const imageModels of [subscriptionImages(), key, subscriptionImages()]) {
+      const subscription = !!imageModels.keyModelNames;
+      const page = runHarness({ initialPath: '/admin/settings/providers', imageRole, imageModels });
+      await flushAsync();
+      const section = page.app.innerHTML.split('id="workspace-image-model-heading"')[1]!.split('</section>')[0]!;
+      assert.match(section, />Ready</);
+      assert.doesNotMatch(section, /Repair required|no longer available/);
+      assert.ok(section.includes('value="' + choice.id + '" selected>' + choice.name));
+      assert.equal(section.includes(pictureNote), subscription);
+      assert.match(section, /workspace-image-model-save" disabled/);
+      assert.deepEqual(page.imageRolePuts, []);
+      for (const pinned of [false, true]) {
+        const agent = { ...releaseAgent, imageModel: pinned ? choice.id : null,
+          imageModelPolicy: { source: pinned ? 'pinned' : 'workspace_default', effectiveModel: choice.id } };
+        const f = runHarness({ initialPath: '/admin/agents/agent_release?tab=model', agents: [agent], imageRole, imageModels });
+        await flushAsync();
+        const field = f.app.innerHTML.split('for="p-image-model"')[1]!.split('</label>')[1]!.split('Manage image models')[0]!;
+        assert.ok(field.includes(choice.name));
+        assert.equal(field.includes(pictureNote), subscription);
+        if (subscription) {
+          assert.match(field, />Ready</);
+          assert.ok(!field.includes(choice.id));
+          f.listeners.click?.({ target: comboTarget({ 'data-action': 'profile-image-model' }) });
+          await flushAsync();
+          assert.doesNotMatch(f.app.innerHTML, /data-action="pick-image-model" data-model="[^"]*-(flare|sunburst)"/);
+          if (pinned) {
+            f.listeners.click?.({ target: actionTarget({ 'data-action': 'save-profile' }) });
+            await flushAsync();
+            assert.equal(f.agentPatchBodies.length, 1);
+            assert.equal('imageModel' in f.agentPatchBodies[0]!.body, false);
+          }
+        }
+      }
+    }
+  });
+}
+
+test('subscription picture compatibility excludes retired and unknown ids and labels read-only pins', async () => {
+  for (const modelId of ['openai/chatgpt-image', 'openai/unknown', SUNBURST]) {
+    const agent = { ...releaseAgent, canEdit: false, imageModel: modelId, imageModelPolicy: { source: 'pinned', effectiveModel: modelId } };
+    const page = runHarness({ initialPath: '/admin/agents/agent_release?tab=model', agents: [agent], imageModels: subscriptionImages() });
+    await flushAsync();
+    assert.equal(page.app.innerHTML.includes(pictureNote), modelId === SUNBURST);
+    if (modelId === SUNBURST) assert.match(page.app.innerHTML, /GPT Image 2.5 Sunburst.*>Ready</);
+    const settings = runHarness({ initialPath: '/admin/settings/providers', imageModels: subscriptionImages(),
+      imageRole: { workspaceId: 'T_DESIGN', role: 'image', modelId, revision: 2 } });
+    await flushAsync();
+    const section = settings.app.innerHTML.split('id="workspace-image-model-heading"')[1]!.split('</section>')[0]!;
+    assert.equal(section.includes('Repair required'), modelId !== SUNBURST);
+    assert.equal(section.includes(pictureNote), modelId === SUNBURST);
+  }
+});
+
+test('changing or clearing a saved key pin still sends the explicit image edit on a subscription', async () => {
+  for (const model of [CHATGPT_IMAGE, null]) {
+    const f = runHarness({
+      initialPath: '/admin/agents/agent_release?tab=model',
+      agents: [{ ...releaseAgent, imageModel: FLARE, imageModelPolicy: { source: 'pinned', effectiveModel: FLARE } }],
+      imageModels: subscriptionImages(),
+    });
+    await flushAsync();
+    const click = f.listeners.click!;
+    if (model) {
+      click({ target: comboTarget({ 'data-action': 'profile-image-model' }) });
+      click({ target: comboTarget({ 'data-action': 'pick-image-model', 'data-model': model }) });
+    } else click({ target: actionTarget({ 'data-action': 'profile-image-model-reset' }) });
+    click({ target: actionTarget({ 'data-action': 'save-profile' }) });
+    await flushAsync();
+    assert.equal(f.agentPatchBodies[0]?.body.imageModel, model);
+  }
 });

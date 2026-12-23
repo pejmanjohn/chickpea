@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import vm from 'node:vm';
 
 import ts from 'typescript';
 
+import type { AdmissionTimes } from '../../src/observability/handoff-timing.ts';
 import { processGatewaySlackEnvelope } from '../../src/channels/slack.ts';
 import {
   carriedGatewayIdentity,
@@ -164,6 +167,7 @@ export function receiptStore(config: ConfigStoreLogic, options: {
     objectInventory: options.inventory ?? { recordAgentInstance() {} },
   };
   const probe = Object.assign(new ReceiptProbe(), {
+    firstHandoffs: new Set<string>(),
     env,
     stores,
     call(fn: (value: typeof stores) => unknown) {
@@ -197,7 +201,7 @@ export interface Lane {
   /** What Slack answers for each person (`users.info`), over a full member's defaults; change it between admissions. */
   people: Map<string, Record<string, unknown>>;
   /** Admit a delivery as the state store's inbox drain does; fails unless the drain completed it. */
-  admit(delivery: GatewayInboundDelivery): Promise<void>;
+  admit(delivery: GatewayInboundDelivery, onAdmitted?: (key: string, times: AdmissionTimes) => void): Promise<void>;
 }
 
 // The production inbox drain, which builds the execution each delivery is admitted with.
@@ -221,7 +225,7 @@ function drainWith(collaborators: Record<string, unknown>) {
     gatewayDeliveryRetryDelayMs: () => 0,
     recordGatewayDeliveryDeadLetter() {},
     ...collaborators,
-  }) as (stores: unknown, env: unknown, onAdmitted?: () => void) => Promise<boolean>;
+  }) as (stores: unknown, env: unknown, onAdmitted?: (key: string, times: AdmissionTimes) => void) => Promise<boolean>;
 }
 
 /**
@@ -232,10 +236,12 @@ function drainWith(collaborators: Record<string, unknown>) {
 export async function withLane(scenario: (lane: Lane) => Promise<void>): Promise<void> {
   const envKeys = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
   const previousEnv = envKeys.map((key) => process.env[key]);
-  for (const key of envKeys) process.env[key] = ':memory:';
+  const directory = mkdtempSync(join(tmpdir(), 'gateway-admission-'));
+  const path = join(directory, 'state.sqlite');
+  for (const key of envKeys) process.env[key] = path;
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   closeNodeStateStores();
-  const db = openStateDb(':memory:');
+  const db = openStateDb(path);
   const config = new ConfigStoreLogic(db, agentRoutineDeletion);
   const base = resolveStores();
   const visibility = new Map<string, string>();
@@ -318,7 +324,7 @@ export async function withLane(scenario: (lane: Lane) => Promise<void>): Promise
       calls,
       channel,
       people,
-      async admit(received) {
+      async admit(received, onAdmitted) {
         const completed: string[] = [];
         const failures: unknown[] = [];
         await drainWith({
@@ -339,7 +345,7 @@ export async function withLane(scenario: (lane: Lane) => Promise<void>): Promise
             retryOrRecover: () => 'pending',
             hasPending: () => false,
           },
-        }, undefined, () => undefined);
+        }, undefined, onAdmitted ?? (() => undefined));
         assert.deepEqual(failures, [], 'the drain admitted the delivery');
         assert.deepEqual(completed, [received.deliveryId]);
       },
@@ -349,6 +355,7 @@ export async function withLane(scenario: (lane: Lane) => Promise<void>): Promise
     else Reflect.deleteProperty(globalThis, 'navigator');
     closeNodeStateStores();
     db.close();
+    rmSync(directory, { recursive: true, force: true });
     envKeys.forEach((key, index) => {
       if (previousEnv[index] === undefined) delete process.env[key];
       else process.env[key] = previousEnv[index];

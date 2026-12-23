@@ -86,6 +86,7 @@ export interface FakeSlackBehaviorConfig {
   rejectSetStatus?: boolean;
   rejectStartStream?: boolean;
   failStopStreamOnce?: boolean;
+  rejectClosedStream?: boolean;
   /**
    * Make conversations.history AND conversations.replies return `{ ok:false }`
    * so the product's WebClient throws during hydration. Exercises the
@@ -255,6 +256,7 @@ export class FakeSlackBackend {
   private rejectSetStatus: boolean;
   private rejectStartStream: boolean;
   private failStopStreamOnce: boolean;
+  private rejectClosedStream: boolean;
   private failConversationReads: boolean;
   private failFinalDeliveryOnce: boolean;
   private identity: Required<FakeSlackIdentityConfig>;
@@ -297,11 +299,12 @@ export class FakeSlackBackend {
   private finalPostFailedOnce = false;
   private servers: Server[] = [];
 
-  constructor(config: FakeSlackBackendConfig = {}) {
+  constructor(config: FakeSlackBackendConfig = {}, private readonly timestamp?: () => string) {
     const slack = config.slack ?? {};
     this.rejectSetStatus = slack.rejectSetStatus ?? false;
     this.rejectStartStream = slack.rejectStartStream ?? false;
     this.failStopStreamOnce = slack.failStopStreamOnce ?? false;
+    this.rejectClosedStream = slack.rejectClosedStream ?? false;
     this.failConversationReads = slack.failConversationReads ?? false;
     this.failFinalDeliveryOnce = slack.failFinalDeliveryOnce ?? false;
     this.identity = {
@@ -561,6 +564,9 @@ export class FakeSlackBackend {
       }
       if (config.slack.failStopStreamOnce !== undefined) {
         this.failStopStreamOnce = config.slack.failStopStreamOnce;
+      }
+      if (config.slack.rejectClosedStream !== undefined) {
+        this.rejectClosedStream = config.slack.rejectClosedStream;
       }
       if (config.slack.failConversationReads !== undefined) {
         this.failConversationReads = config.slack.failConversationReads;
@@ -1009,6 +1015,10 @@ export class FakeSlackBackend {
       case 'chat.appendStream':
         return { ok: true, channel: body.channel, ts: body.ts };
       case 'chat.stopStream':
+        if (this.rejectClosedStream && this.wireLog.some((entry) => entry.method === method && entry.ok &&
+            entry.body.channel === body.channel && entry.body.ts === body.ts)) {
+          return { ok: false, error: 'message_not_in_streaming_state' };
+        }
         if (this.failStopStreamOnce && this.stopStreamCalls === 0) {
           this.stopStreamCalls += 1;
           return { ok: false, error: 'timeout' };
@@ -1434,6 +1444,7 @@ export class FakeSlackBackend {
   }
 
   private nextTs(): string {
+    if (this.timestamp) return this.timestamp();
     this.tsCounter += 1;
     return `1990000000.${String(this.tsCounter).padStart(6, '0')}`;
   }

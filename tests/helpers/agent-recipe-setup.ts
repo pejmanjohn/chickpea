@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 
 import type { StoredAgentPendingSetup } from '../../src/config/agent-pending-setup.ts';
+import { SettingsStoreLogic } from '../../src/config/settings-store.ts';
 import { ConfigStoreLogic, type ConfigStore } from '../../src/config/store.ts';
 import type { AgentCreateInput } from '../../src/config/types.ts';
 import type { IdentityStore, OrganizationRole } from '../../src/identity/types.ts';
@@ -79,6 +80,8 @@ export function waitingSetup(overrides: Partial<StoredAgentPendingSetup> = {}): 
 export function recipeKit() {
   const db = openStateDb(':memory:');
   let now = START;
+  // Funding checks the owner's credential inventory on this same connection.
+  new SettingsStoreLogic(db);
   const configLogic = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
   const routineLogic = new RoutineStoreLogic(db, () => now);
   const config: ConfigStore = promisify(configLogic, { close: () => undefined });

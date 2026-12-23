@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -669,13 +670,16 @@ function runnerHarness(db: ReturnType<typeof openStateDb>, rows: ReturnType<type
     ...(stops ? { stops } : {}),
   };
   return {
-    jobs, events, ephemerals, deps, records, stops: stops!, port,
+    jobs, events, ephemerals, deps, records, stops: stops!, port, ports,
     backstops: () => backstops,
     advance: (ms: number) => { offset += ms; },
   };
 }
 
-test('a runner runs its thread strictly in order and settles each job', async () => {
+test('a runner runs its thread strictly in order and settles each job', async t => {
+  // The store and runner share one clock. Keep both jobs within one
+  // budget here. The next case exercises actual yield and resume.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const db = openStateDb(':memory:');
   try {
     const rows = fakeRows(['j1', 'j2']);
@@ -3048,4 +3052,137 @@ test('an executor port without fold, as on the alarm executor, runs each message
     await runThreadRunnerAlarm(h.deps);
     assert.deepEqual(h.runs, ['head:', 'm1:', 'm2:']);
   } finally { db.close(); }
+});
+
+test('each begin selects the settlement reader, including a retry across a deployment', async t => {
+  const { portsForBegin } = await import('../src/slack/legacy-turn-store.ts');
+  const { releasedSettlement } = await import('./helpers/mixed-build.ts');
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const completed = {
+    outcome: 'completed', settledAt: 1,
+    result: { text: 'ok', requestedModel: null, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' },
+  } as const;
+  const rich = { ...completed, fileRepairRequested: false, workspaceChangeToolsKept: true };
+  assert.throws(() => releasedSettlement(rich), /unknown field fileRepairRequested/);
+  let modern = false;
+  const writes: FlueSettlementCheckpointV1[] = [];
+  const remote = new CfTurnJobsForRunner(() => ({
+    async threadRunnerTurn(op: { kind: string; nativeTurns?: true }) {
+      assert.equal(op.kind, 'begin');
+      assert.equal(op.nativeTurns, true);
+      return { ok: true, value: { settings: {}, view: {}, ...(modern ? { nativeTurns: true } : {}) } };
+    },
+    async slackFlueSettlementRecord(_id: string, value: FlueSettlementCheckpointV1) {
+      writes.push(value);
+      try {
+        return { ok: true, value: modern ? value : releasedSettlement(value) };
+      } catch (error) {
+        return { ok: false, error: { code: 'internal', message: (error as Error).message } };
+      }
+    },
+  } as unknown as TagStateRpc));
+  const ports = { turnJobs: runnerTurnJobsPort(remote, new ThreadRunnerJobStore(db)) } as TurnExecutionPorts;
+  const old = portsForBegin(ports, await remote.begin('a')).turnJobs;
+  assert.deepEqual(await old.recordFlueSettlement('a', rich), completed);
+  assert.throws(() => old.freezeRuntimePlan('a', { runtimeModelRoute: { source: 'native_engine' } } as never), /lacks engine/);
+  await assert.rejects(async () => old.recordFlueSettlement('a', { ...rich, future: true } as never), /unknown field future/);
+  modern = true;
+  const current = portsForBegin(ports, await remote.begin('b')).turnJobs;
+  assert.deepEqual(await current.recordFlueSettlement('b', rich), rich);
+  modern = false;
+  for (const hint of [{ fileRepairRequested: false }, { workspaceChangeToolsKept: true }]) {
+    writes.length = 0;
+    const value = { ...completed, ...hint };
+    assert.deepEqual(await current.recordFlueSettlement('b', value), completed);
+    assert.deepEqual(writes, [value, completed]);
+  }
+  writes.length = 0;
+  await assert.rejects(async () => current.recordFlueSettlement('b', { ...completed, future: true } as never), /unknown field future/);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(await old.recordFlueSettlement('a', rich), completed);
+});
+
+// Compile the production alarm callback, including its choice of ports, without loading cloudflare:workers.
+test('the runner needs no private funding read to deliver a terminal settlement through an old store', async t => {
+  const { readFileSync } = await import('node:fs');
+  const { createRequire } = await import('node:module');
+  const { runInNewContext } = await import('node:vm');
+  const { default: ts } = await import('typescript');
+  const { withTurnReads } = await import('../src/config/turn-reads.ts');
+  const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
+  const { missingMethodError, releasedSettlement } = await import('./helpers/mixed-build.ts');
+  const { recipeKit, recipeAgent, CREATOR, AGENT } = await import('./helpers/agent-recipe-setup.ts');
+  const { routeForEnrollment, enroll } = await import('./fixtures/engine-binding.ts');
+  const { config, db } = recipeKit();
+  t.after(() => db.close());
+  t.after(routeForEnrollment(AGENT, CREATOR));
+  await config.createAgent(recipeAgent());
+  await enroll(config, AGENT);
+  assert.ok(savedSubscription(config));
+
+  const rows = fakeRows(['paid', 'ordinary']);
+  const h = runnerHarness(db, rows);
+  const begin = rows.turns.begin;
+  rows.turns.begin = async id => {
+    const start = await begin(id);
+    const job = start.view.job!;
+    job.turn.actorMembershipId = CREATOR;
+    if (id === 'paid') {
+      job.assignment.agentId = AGENT;
+      job.assignment.agent = await config.getAgent(AGENT);
+    }
+    return start;
+  };
+  const reads: string[] = [];
+  const old = new CfConfigStore({
+    async configModelConnection(id: string) {
+      reads.push(id);
+      throw missingMethodError('configModelConnection');
+    },
+  } as never);
+  const requests: string[] = [];
+  const checkpoints: string[] = [];
+  const ports = {
+    ...h.ports, appStores: { config: old },
+    turnJobs: {
+      ...h.port,
+      recordFlueSettlement(id: string, value: FlueSettlementCheckpointV1) {
+        releasedSettlement(value);
+        checkpoints.push(id);
+        return h.port.recordFlueSettlement(id, value);
+      },
+    },
+    async runTurn(_turn: unknown, _assignment: unknown, _env: unknown, options: RunTurnOptions) {
+      requests.push(options.turnId!);
+      await options.flueDispatch!.recordSettlement({
+        outcome: 'completed', settledAt: NOW, fileRepairRequested: false, workspaceChangeToolsKept: true,
+        result: { text: 'done', requestedModel: null, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' },
+      });
+      await options.onDelivered!();
+    },
+  };
+  const url = new URL('../src/slack/thread-runner.ts', import.meta.url);
+  const source = ts.createSourceFile('thread-runner.ts', readFileSync(url, 'utf8'), ts.ScriptTarget.Latest, true);
+  function executeSource(node: import('typescript').Node): string | undefined {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'execute') return node.initializer.getText(source);
+    return ts.forEachChild(node, executeSource);
+  }
+  const callback = executeSource(source);
+  assert.ok(callback);
+  const compiled = ts.transpileModule('(' + callback + ')', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  });
+  h.deps.execute = runInNewContext(compiled.outputText, {
+    require: createRequire(url), ports, executeTurnJob, withTurnReads, installations: new Map(), env: {},
+    presentation: { seedLatestThreadSessionGeneration() {} }, takeHandoff: () => ({ latency: {} }),
+    resolveSlackPublicUrl: async () => null, prefetchedSettings() {}, getSettingsStore() {},
+  });
+  for (const id of ['paid', 'ordinary']) h.jobs.admit({ id, threadKey: 'thread', payload: {} }, 1);
+  await runThreadRunnerAlarm({ ...h.deps, budgetMs: 5000, hardCapMs: 10000 });
+  assert.deepEqual(reads, []);
+  assert.equal(rows.rows.get('paid')!.status, 'done');
+  assert.equal(rows.rows.get('ordinary')!.status, 'done');
+  assert.deepEqual(requests, ['paid', 'ordinary']);
+  assert.deepEqual(checkpoints, requests);
 });

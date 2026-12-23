@@ -41,6 +41,8 @@ export function artifactFilename(
 export interface ArtifactToolsInstructionOptions {
   /** The image role resolved to a credentialed model, so `generate_image` is mounted. */
   imageTool: boolean;
+  /** This turn cannot use pictures even if the workspace has a model. */
+  picturesDisabled?: boolean;
   /** That model accepts image input, so it can edit or combine thread images. */
   canEdit: boolean;
   /** The turn is a web chat in Admin, whose reply no Slack connection carries. */
@@ -83,6 +85,7 @@ export function buildArtifactToolsInstruction(
 ): string {
   const failures = artifactToolsFailures(options.webChat ? 'in this chat' : 'through this Slack connection');
   if (!options.imageTool) {
+    if (options.picturesDisabled) return [ARTIFACT_TOOLS_CORE, failures].join('\n\n');
     return [ARTIFACT_TOOLS_CORE, NO_IMAGE_MODEL, failures].join('\n\n');
   }
   const image = [

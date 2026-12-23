@@ -1,23 +1,23 @@
 import type { SettingsStore } from './settings-store.ts';
 import type { OpenAiAuthMethod } from './types.ts';
 
-/** Non-secret, installation-wide choice for every canonical openai/* model. */
+/** Read-only compatibility guard when there is no workspace choice. */
 export const OPENAI_AUTH_METHOD_SETTING_KEY = 'provider.openai.authMethod';
 
 /** Existing installs keep their API-key behavior until an operator changes it. */
 export async function resolveOpenAiAuthMethod(
   settings: SettingsStore,
 ): Promise<OpenAiAuthMethod> {
-  const stored = await settings.getSetting(OPENAI_AUTH_METHOD_SETTING_KEY);
-  if (stored === undefined || stored === 'api_key') return 'api_key';
-  if (stored === 'subscription') return 'subscription';
-  throw new Error('Stored OpenAI authentication method is invalid');
+  const { workerSelection } = await import('./model-routing.ts');
+  const view = await workerSelection('openai', undefined, settings);
+  if (!view.method) {
+    const { providerSetupRequired } = await import('./installation-model-access.ts');
+    throw providerSetupRequired('openai', true);
+  }
+  return view.method;
 }
 
-export async function saveOpenAiAuthMethod(
-  settings: SettingsStore,
-  method: OpenAiAuthMethod,
-): Promise<OpenAiAuthMethod> {
-  await settings.setSetting(OPENAI_AUTH_METHOD_SETTING_KEY, method);
-  return method;
+/** A broken selection must hide key-backed choices without hiding other providers. */
+export async function openAiKeySelected(settings: SettingsStore): Promise<boolean> {
+  return await resolveOpenAiAuthMethod(settings).catch(() => undefined) === 'api_key';
 }

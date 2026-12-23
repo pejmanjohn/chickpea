@@ -1,5 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-
 import {
   useAgentFinish, useDelivery, useDispatchMessage, usePersistentState, useResponseStart,
   type DeliveredMessageInput, type FlueExecutionInterceptor, type FlueObservation, type LlmMessage,
@@ -20,6 +18,7 @@ import {
 } from './follow-ups.ts';
 import type { MidRunReadMessage } from './midrun-reply.ts';
 import { endsResponseWork } from './presentation-tool-policy.ts';
+import { toolBoundaries } from './tool-boundary.ts';
 import type { TurnFoldClaim, TurnFoldRequest } from './turn-job-types.ts';
 
 /** Late folds this response's model read; written in the same durable batch as each fold. */
@@ -79,6 +78,7 @@ export type LateFoldRequest = Exclude<TurnFoldRequest, { phase: 'start' }>;
  */
 export function useSlackFollowUpFold(input: {
   instanceId: string;
+  native?: boolean;
   /** True while another would-stop continuation must finish first (file delivery). */
   blocked: () => boolean;
   /** The state store's fold (TurnJobStoreLogic.fold); undefined where the store has none. */
@@ -162,10 +162,11 @@ export function useSlackFollowUpFold(input: {
   // past the gate answers no.
   const waiting = async () => {
     const { cycles } = current();
-    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || input.blocked()) return false;
+    const boundary = toolBoundaries.getStore();
+    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || input.blocked() || boundary?.pending) return false;
+    if (input.native && !boundary?.canSteer?.(validTurnJobId(attributes.turnJobId))) return false;
     if (!(await claim('turn', cycles, true))?.messages.length) return false;
     // The step returns for these messages, so its boundary pulls whenever the last check was.
-    const boundary = toolBoundaries.getStore();
     if (boundary) delete boundary.pulledAt;
     return true;
   };
@@ -173,9 +174,40 @@ export function useSlackFollowUpFold(input: {
   // Nothing to confirm here when the gate is shut: the would-stop call does.
   bindToolBoundaryFold(async () => {
     const { cycles, finishes, read } = current();
-    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || input.blocked()) return;
+    const boundary = toolBoundaries.getStore();
+    const trace = boundary?.steering;
+    if (!framing || cycles >= MAX_TURN_FOLD_CYCLES || boundary?.pending) {
+      if (trace) trace.reason = !framing ? 'framing' : boundary?.pending ? 'no_permit' : 'limit';
+      return;
+    }
+    if (input.blocked()) {
+      if (trace) trace.reason = 'unchecked';
+      // Unchecked shell work made no store call. A native client has no finish
+      // pull, so let the very next tool that clears delivery check the queue.
+      if (input.native && boundary) delete boundary.pulledAt;
+      return;
+    }
+    if (trace) trace.reason = 'store';
     const claimed = await claim('turn', cycles, true);
+    if (trace) trace.reason = claimed?.messages.length ? 'no_permit' : 'not_claimed';
     if (!claimed?.messages.length) return;
+    if (input.native) {
+      // The CLI still owes this exact tool result. Dispatching a second Flue signal
+      // here would start another submission and leave the tool unanswered.
+      if (!boundary) return;
+      boundary.pending = {
+        ids: claimed.messages.map(m => m.turnJobId),
+        headId: validTurnJobId(attributes.turnJobId),
+        text: followUp(claimed, 'turn', framing).body,
+        async received() {
+          update({ cycles: cycles + 1, finishes, read: reading(read, claimed) });
+          delete boundary.pending;
+          await claim('turn', cycles + 1, false);
+          publishActivityStatus(input.instanceId, foldActivityStatus(claimed.messages, 'turn'));
+        },
+      };
+      return;
+    }
     // Counted only once dispatched: a lost dispatch is claimed again, never confirmed unread.
     await dispatch(followUp(claimed, 'turn', framing));
     update({ cycles: cycles + 1, finishes, read: reading(read, claimed) });
@@ -185,7 +217,7 @@ export function useSlackFollowUpFold(input: {
   useAgentFinish(async ({ append, response, log }) => {
     if (!signal) return;
     const { cycles, finishes, read } = current();
-    const take = framing !== undefined && finishes < MAX_FOLD_CYCLES &&
+    const take = !input.native && framing !== undefined && finishes < MAX_FOLD_CYCLES &&
       !response.toolCalls.some((call) => endsResponseWork(call.tool) && !call.isError) &&
       !input.blocked() && !(await answerMayBeReleased());
     if (!take && cycles === 0) return;
@@ -202,32 +234,6 @@ export function useSlackFollowUpFold(input: {
 
   return { waiting, read: () => current().read };
 }
-
-interface ToolBoundary {
-  /** Model tool calls running now: Pi runs a batch's calls in parallel. */
-  running: number;
-  /** A successful stream_answer or posted question: the response does no more work (endsResponseWork). */
-  workEnded: boolean;
-  /**
-   * The text of the model steps since the response's last tool step: what the
-   * host release would show (observeSlackAnswerStep). A resumed response that
-   * continues interrupted partials starts from their text.
-   */
-  answerText: string;
-  /** The latest render's check (useSlackFollowUpFold). */
-  pull?: () => Promise<void>;
-  /** The check in progress, so two never claim the same cycle. */
-  pulling: Promise<void>;
-  /**
-   * When the latest check started (`performance.now()`), for
-   * TOOL_BOUNDARY_PULL_INTERVAL_MS. In memory: a monotonic time means
-   * nothing in another process, and a restarted response that checks at its
-   * first boundary again costs one call.
-   */
-  pulledAt?: number;
-}
-
-const toolBoundaries = new AsyncLocalStorage<ToolBoundary>();
 
 function bindToolBoundaryFold(pull: () => Promise<void>): void {
   const boundary = toolBoundaries.getStore();
@@ -259,6 +265,7 @@ export const slackToolBoundaryFoldInterceptor: FlueExecutionInterceptor = async 
     boundary.running -= 1;
     const pull = boundary.pull;
     const now = performance.now();
+    if (!boundary.running && boundary.steering) boundary.steering.reason = boundary.workEnded ? 'ended' : 'interval';
     if (boundary.running === 0 && !boundary.workEnded && pull &&
       (boundary.pulledAt === undefined || now - boundary.pulledAt >= TOOL_BOUNDARY_PULL_INTERVAL_MS)) {
       boundary.pulledAt = now;

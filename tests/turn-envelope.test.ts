@@ -284,6 +284,25 @@ test('without an envelope the same turn reads the singleton for every fact, as b
   assert.ok(keys.includes(MODEL_CATALOG_SETTING_KEYS.mode));
 });
 
+test('retired replies and standalone coding jobs stop before reading settings or contacting a provider', async t => {
+  const model = 'openai/gpt-5.4';
+  const runtimeModel = 'openai-subscription/gpt-5.4';
+  const load = t.mock.fn(async () => { throw new Error('unexpected envelope read'); });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request'); });
+  const turn = new TurnEnvelopeContext('turn_retired', AGENT_ID, load);
+  const refusal = { status: 'provider_setup_required', providerId: 'openai' };
+  await assert.rejects(prepareRuntimePlanModel({ ...repositoryPlan(), model, runtimeModel }, undefined, turn), refusal);
+  await assert.rejects(prepareCodingModel({ ...workerBinding(), codingModel: { model, runtimeModel } }, {}, turn), refusal);
+  for (const runtimeModelRoute of [{ source: 'chatgpt_plan' }, { source: 'hosted_catalog', lane: 'openai_subscription',
+    revision: 1, sha256: 'a'.repeat(64), profile: 'openai-platform-responses-sol-tier@1' }] as const) {
+    await assert.rejects(prepareRuntimePlanModel({ ...repositoryPlan(), model, runtimeModelRoute }, undefined, turn), refusal);
+  }
+  const { retiredPlan } = await import('../src/config/retired-model.ts');
+  assert.ok(retiredPlan({ model, codingWorkspace: { codingModel: { model, runtimeModel } } }));
+  assert.equal(load.mock.callCount(), 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('an Agent disabled at dispatch seals the turn without a singleton read', async () => {
   resetTurnEnvelopeCacheForTests();
   const disabled = { ...envelopeFor({}), agent: { ...envelopeFor({}).agent!, enabled: false } };

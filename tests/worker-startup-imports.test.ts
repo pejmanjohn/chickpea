@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { importGraph, reachable, workerEntries } from './helpers/import-graph.ts';
+import { directImporters, importGraph, reachable, workerEntries } from './helpers/import-graph.ts';
 // @ts-expect-error Build tooling JavaScript helper.
 import { compareSizes, exportCommit, formatGrowth, growthFailure, growthLine, growthPlan, short } from '../scripts/lib/budget-growth.mjs';
 
@@ -18,6 +18,8 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
  * the lazy loads of just-bash and shared-prefix.ts stopped working unnoticed.
  */
 const LAZY_MODULES: Record<string, string> = {
+  'src/agents/model-access-lookup.ts': 'the model access interceptor on its first operation',
+  'src/slack/turn-judges.ts': 'Slack admission judges',
   'just-bash': "a Flue agent's sandbox (agents/slack-thread.ts, config/egress.ts)",
   'src/agents/shared-prefix.ts': "the Anthropic platform-funded payload hook (config/model-access.ts)",
   'src/agents/shared-prefix-tools.json': "the Anthropic platform-funded payload hook (config/model-access.ts)",
@@ -69,6 +71,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/agents/board-tools.ts': "a Slack Agent's first create_board_task or list_board_tasks call (agents/board-tool-mount.ts)",
   'src/slack/answer-release.ts': "a turn's shadow of the host answer release, with its latency log (slack/run-turn.ts), or the host release itself",
   'src/slack/host-release-relay.ts': "a reply's relay while host answer release is on (slack/agent-view-presentation.ts)",
+  'src/routines/commands.ts': "a person's exact !routine or !routines command (slack/run-turn.ts)",
+  'src/routines/service.ts': "a routine command, schedule action, confirmed deletion or takeover, or Admin (routines/commands.ts, routines/slack-command.ts, management/service.ts, admin/routes.ts)",
   'src/routines/pause-notice.ts': "a routine's out-of-usage pause, or the good run after it (routines/execution.ts)",
   'src/routines/post-components.ts': "a routine result that posts (routines/execution.ts) and a post with components (routines/delivery.ts)",
   'src/routines/recovery-store.ts': "a routine's observation lease, notice receipt, recovery event or operator incident (cloudflare.ts routinesRecovery, routines/store.ts)",
@@ -109,7 +113,9 @@ const LAZY_MODULES: Record<string, string> = {
   'src/management/mcp-v5/schedule-preview-schemas.ts': 'the management MCP server (management/mcp-v5/tools.ts, from management/mcp.ts)',
   'src/management/mcp-v5/setup-reason.ts': 'get_setup_status reading a failed setup (management/mcp-v5/reads.ts)',
   'src/browser/approval.ts': "browser_open's or browser_act's first call (browser/tools.ts)",
-  'src/slack/turn-plan-reads.ts': "a thread runner's first turn (slack/thread-runner.ts)",
+  'src/slack/turn-plan-reads.ts': "a turn's hand-off and begin (cloudflare.ts, slack/thread-runner.ts)",
+  'src/observability/turn-timeline.ts': "a turn's latency record (slack/thread-runner.ts, slack/run-turn.ts)",
+  'src/slack/turn-envelope-builder.ts': "the runner prepares its Agent dispatch (slack/run-turn.ts)",
   'src/config/turn-read-batch.ts': "a thread runner's first turn, or a state store's first read batch (cloudflare.ts)",
   'src/routines/principal-attributes.ts': "a scheduled occurrence's first dispatch as its runs-as member (routines/execution.ts)",
   'src/routines/day-post.ts': "a scheduled occurrence's first prompt or post (routines/execution.ts, routines/delivery.ts)",
@@ -132,6 +138,14 @@ const LAZY_MODULES: Record<string, string> = {
   'src/web-chat/turn-fence.ts': "a web turn's admission, dispatch or repair (channels/slack-admission.ts, channels/slack-admission-commit.ts, slack/web-conversation-binding.ts, the repair drains)",
   'src/web-chat/access.ts': "the chat rule, decided for a web turn (web-chat/turn-fence.ts)",
   'src/web-chat/store.ts': "a web conversation's first read or write (slack/claim-store.ts, state/tag-state-stores.ts, config/state-backend.ts)",
+  'src/agents/engine-route.ts':
+    "a Slack turn's plan freeze where native engines are configured, or a native plan's render (slack/run-turn.ts, agents/slack-thread.ts)",
+  'src/agents/native-engine-provider.ts':
+    "an agent operation where native engines are configured (agents/native-engine-gate.ts)",
+  'src/agents/engine-turn.ts': "a native plan's Slack turn (agents/native-engine-provider.ts)",
+  'src/sandbox/native/engine-host.ts': "a native plan's Slack turn (agents/engine-turn.ts)",
+  'src/agents/slack-harness.ts': "a native plan's Slack turn (agents/engine-turn.ts)",
+  'src/agents/slack-harness-stream.ts': "a native plan's model step (agents/native-engine-provider.ts)",
 };
 
 /**
@@ -208,5 +222,46 @@ test('a change adds at most its allowance to Worker startup over its merge base'
     t.diagnostic(growthLine(change, growth));
     assert.ok(growth <= change.allowance,
       growthFailure({ what: "Worker startup's repository source", change, ref: plan.ref, growth, rows }));
+  }
+});
+
+test('the main Worker cannot load the companion grant or provider token swap, even lazily', () => {
+  const graph = reachable(workerEntries(), true);
+  for (const module of ['engine-worker', 'engine-container', 'engine-grant', 'engine-outbound',
+    'engine-policies', 'claude-outbound', 'codex-picture', 'codex-policy']) {
+    assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
+  }
+  assert.equal(graph.get('src/config/engine-transport-outbound.ts'), undefined);
+});
+
+test('the container daemon cannot load the grant, a vendor policy or the code that opens a credential', () => {
+  const graph = reachable(['src/sandbox/native/daemon.ts'], true);
+  for (const module of ['engine-policies', 'claude-outbound', 'codex-picture', 'codex-policy', 'engine-grant', 'engine-outbound']) {
+    assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
+  }
+  assert.equal(graph.get('src/config/engine-transport-outbound.ts'), undefined);
+});
+
+test('transport opening is companion-only and resealing is state-owner-only', () => {
+  const state = 'src/config/engine-transport.ts';
+  const outbound = 'src/config/engine-transport-outbound.ts';
+  const daemon = reachable(['src/sandbox/native/daemon.ts'], true);
+  assert.equal(daemon.get(state), undefined);
+  assert.equal(daemon.get(outbound), undefined);
+  assert.equal(reachable(workerEntries(), true).get(outbound), undefined);
+  assert.equal(reachable(['src/sandbox/native/engine-worker.ts'], true).get(state), undefined);
+  const primitives = 'src/config/engine-transport-keys.ts';
+  assert.deepEqual(directImporters(state), ['src/config/engine-source.ts']);
+  assert.deepEqual(directImporters('src/config/engine-source.ts'), ['src/cloudflare.ts']);
+  assert.deepEqual(directImporters(outbound), ['src/sandbox/native/claude-outbound.ts', 'src/sandbox/native/codex-picture.ts', 'src/sandbox/native/codex-policy.ts']);
+  assert.deepEqual(directImporters(primitives), [state, outbound, 'src/sandbox/native/engine-worker.ts'].sort());
+  assert.deepEqual(directImporters('src/sandbox/native/codex-picture.ts'), ['src/sandbox/native/engine-policies.ts']);
+  assert.equal(daemon.get(primitives), undefined);
+  const verifier = 'src/config/hosted-source-verifier.ts';
+  assert.deepEqual(directImporters(verifier), ['src/agents/hosted-attempt.ts']);
+  assert.equal(daemon.get(verifier), undefined);
+  assert.equal(reachable([verifier], true).get(primitives), undefined);
+  for (const entry of ['src/admin/routes.ts', 'src/slack/run-turn.ts', 'src/agents/slack-thread.ts']) {
+    assert.equal(reachable([entry], true).get(state), undefined);
   }
 });

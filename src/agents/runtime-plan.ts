@@ -1,3 +1,5 @@
+import { parseModelRoute, parseToolSelections, type FrozenToolSelections } from '../config/model-route-record.ts';
+import { engines } from '../sandbox/native/engine-routes.ts';
 import { createHash } from 'node:crypto';
 
 import {
@@ -30,7 +32,7 @@ import {
   CONNECTION_REQUEST_TOOL_NAME,
   planAllowsConnectionRequests,
 } from '../connections/request-tool.ts';
-import { WORKSPACE_TOOL_NAMES } from '../sandbox/workspace-tools.ts';
+import { WORKSPACE_DIRECT_TOOL_NAMES, WORKSPACE_TOOL_NAMES } from '../sandbox/workspace-tools.ts';
 import { ownerBoundSandboxKey, runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
 import { conversationThreadTs, slackAgentContinuityKey, slackConversationKey, slackTurnSurface } from '../slack/thread-key.ts';
 import { FRONT_DESK_MAX_AGENTS } from '../slack/front-desk.ts';
@@ -104,6 +106,15 @@ export type RuntimePlanRepositoryAccess = 'read' | 'write';
 
 export function runtimePlanRepositoryAccess(plan: Pick<RuntimePlanV2, 'conversation'>): RuntimePlanRepositoryAccess {
   return plan.conversation.surface === 'test' ? 'read' : 'write';
+}
+
+/**
+ * Whether a run may hand work to a coding worker: its tools, their
+ * instruction and the check that waits on them. A test run may not, since a
+ * worker pushes, and it reads code only (runtimePlanRepositoryAccess).
+ */
+export function runtimePlanCodingTasks(plan: Pick<RuntimePlanV2, 'conversation' | 'runtimeModelRoute'>): boolean {
+  return plan.runtimeModelRoute?.source !== 'native_engine' && runtimePlanRepositoryAccess(plan) === 'write';
 }
 
 export interface RuntimePlanConversationV2 {
@@ -286,6 +297,9 @@ export interface RuntimePlanV2 {
   runtimeModel?: string;
   /** Safe hosted-catalog inputs needed to register that route in a cold isolate. */
   runtimeModelRoute?: FrozenRuntimeModelRoute;
+  modelRoute?: import('../config/model-route-record.ts').FrozenModelRoute;
+  /** Worker tools use the provider selections of their delegating turn. */
+  toolSelections?: FrozenToolSelections;
   model: string;
   /** Reasoning effort frozen with `model`; absent runs the model's standard level. */
   effort?: ModelEffort;
@@ -376,6 +390,8 @@ export interface RuntimePlanCodingWorkspaceV1 {
  * `fallback` marks a role that was set but could not be used this turn.
  */
 export interface RuntimePlanCodingModelV1 {
+  /** A role that this worker cannot serve must not be rebound to another model. */
+  modelUnavailable?: true;
   /** Canonical provider/model id, used for attribution in the reply footer. */
   model: string;
   /** Internal Flue route for the coding model. */
@@ -419,6 +435,7 @@ export interface RuntimePlanWebsiteLoginV1 {
 }
 
 export interface CompileRuntimePlanV2Input {
+  toolSelections?: FrozenToolSelections;
   turn: NormalizedSlackTurn;
   assignment: ResolvedAssignment;
   /** The admitting installation, from the scoped env (`installationOwnershipOf`). */
@@ -596,6 +613,8 @@ export function compileRuntimePlan(
     conversation,
     runtimeModel: input.runtimeModel ?? requireFrozenModel(input.assignment),
     ...(input.runtimeModelRoute ? { runtimeModelRoute: input.runtimeModelRoute } : {}),
+    ...(input.toolSelections ? { toolSelections: input.toolSelections } : {}),
+    ...(input.assignment.modelRoute ? { modelRoute: input.assignment.modelRoute } : {}),
     model: requireFrozenModel(input.assignment),
     ...(input.assignment.effort ? { effort: input.assignment.effort } : {}),
     ...(input.imageCapability
@@ -719,7 +738,7 @@ export function buildRuntimePlanActivityContext(
   }
   // The coding-workspace tools are the same primitives on the container.
   if (plan.codingWorkspace !== undefined) {
-    for (const toolName of WORKSPACE_TOOL_NAMES) {
+    for (const toolName of runtimePlanCodingTasks(plan) ? WORKSPACE_TOOL_NAMES : WORKSPACE_DIRECT_TOOL_NAMES) {
       descriptors.push({ toolName, descriptor: sandboxDescriptor });
     }
   }
@@ -1033,7 +1052,7 @@ export function parseRuntimePlanV2(
     'handoffContext',
     'conversation',
     'runtimeModel',
-    'runtimeModelRoute',
+    'runtimeModelRoute', 'modelRoute', 'toolSelections',
     'model',
     'effort',
     'imageCapability',
@@ -1069,7 +1088,7 @@ export function parseRuntimePlanV2(
     'ownerIncarnation',
     'handoffContext',
     'runtimeModel',
-    'runtimeModelRoute',
+    'runtimeModelRoute', 'modelRoute', 'toolSelections',
     'effort',
     'imageCapability',
     'browserCapability',
@@ -1203,6 +1222,9 @@ export function parseRuntimePlanV2(
     ? undefined
     : parseFrozenRuntimeModelRoute(record.runtimeModelRoute);
   validateFrozenRuntimeModelRoute(model, runtimeModel ?? model, runtimeModelRoute);
+  const modelRoute = record.modelRoute === undefined ? undefined :
+    parseModelRoute(record.modelRoute, model, runtimeModelRoute?.source === 'native_engine' ? runtimeModelRoute.engine : undefined);
+  if (modelRoute?.payer === 'workspace-subscription' && modelCredential) throw new Error('Conflicting model credential.');
   const effort = record.effort === undefined ? undefined : modelEffort(record.effort, 'effort');
   const imageCapability = record.imageCapability === undefined
     ? undefined
@@ -1318,6 +1340,8 @@ export function parseRuntimePlanV2(
     conversation,
     ...(runtimeModel ? { runtimeModel } : {}),
     ...(runtimeModelRoute ? { runtimeModelRoute } : {}),
+    ...(modelRoute ? { modelRoute } : {}),
+    ...(record.toolSelections === undefined ? {} : { toolSelections: parseToolSelections(record.toolSelections) }),
     model,
     ...(effort ? { effort } : {}),
     ...(imageCapability ? { imageCapability } : {}),
@@ -1650,6 +1674,8 @@ function computeHarnessRevision(plan: HarnessRevisionInput): string {
       ...(plan.codingWorkspace ? { codingWorkspace: plan.codingWorkspace } : {}),
       ...(plan.websiteLogins ? { websiteLogins: plan.websiteLogins } : {}),
       ...(plan.modelAttribution ? { modelAttribution: plan.modelAttribution } : {}),
+      ...(plan.toolSelections ? { toolSelections: plan.toolSelections } : {}),
+      ...(plan.modelRoute ? { modelRoute: plan.modelRoute } : {}),
       ...(plan.modelCredential ? { modelCredential: plan.modelCredential } : {}),
       instructions: plan.instructions,
       memoryEpoch: plan.memoryEpoch,
@@ -1747,8 +1773,8 @@ function parseCodingModel(value: unknown): RuntimePlanCodingModelV1 {
   const record = exactRecord(
     value,
     'codingWorkspace.codingModel',
-    ['model', 'runtimeModel', 'runtimeModelRoute', 'effort', 'attribution', 'modelCredential'],
-    ['runtimeModelRoute', 'effort', 'modelCredential'],
+    ['model', 'runtimeModel', 'runtimeModelRoute', 'effort', 'attribution', 'modelCredential', 'modelUnavailable'],
+    ['runtimeModelRoute', 'effort', 'modelCredential', 'modelUnavailable'],
   );
   const { model, runtimeModel, runtimeModelRoute, effort } = parseCodingModelRoute(record);
   const attributionRecord = exactRecord(
@@ -1766,7 +1792,11 @@ function parseCodingModel(value: unknown): RuntimePlanCodingModelV1 {
   if (fallback && source !== 'agent_model') {
     throw new Error('Runtime plan codingModel fallback must use the Agent model.');
   }
+  if (record.modelUnavailable !== undefined && record.modelUnavailable !== true) {
+    throw new Error('Invalid coding model availability.');
+  }
   return {
+    ...(record.modelUnavailable ? { modelUnavailable: true } : {}),
     model,
     runtimeModel,
     ...(runtimeModelRoute ? { runtimeModelRoute } : {}),
@@ -2019,11 +2049,16 @@ export function parseRuntimePlanModelCredential(value: unknown): RuntimePlanMode
 }
 
 function parseFrozenRuntimeModelRoute(value: unknown): FrozenRuntimeModelRoute {
-  if ((value as { source?: unknown } | null)?.source === 'chatgpt_plan') {
+  const source = (value as { source?: unknown } | null)?.source;
+  if (source === 'chatgpt_plan') {
     exactRecord(value, 'runtimeModelRoute', ['source']);
-    return { source: 'chatgpt_plan' };
+    return { source };
   }
-  if ((value as { source?: unknown } | null)?.source === 'openrouter_live_catalog') {
+  if (source === 'native_engine') {
+    const { engine } = exactRecord(value, 'runtimeModelRoute', ['source', 'engine']);
+    return { source, engine: oneOf(engine, 'runtimeModelRoute.engine', engines) };
+  }
+  if (source === 'openrouter_live_catalog') {
     return parseFrozenOpenRouterLiveModelRoute(value);
   }
   const record = exactRecord(value, 'runtimeModelRoute', [

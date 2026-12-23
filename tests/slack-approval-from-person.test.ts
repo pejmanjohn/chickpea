@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -866,6 +867,28 @@ test('in Slack, a later new Agent in the same recipe is created by the approval 
       (await agentConnections(f, agents.get('Pilot')!)).map(([id]) => id),
       (await agentConnections(f, agents.get('Ranger')!)).map(([id]) => id),
     ], [['wiki'], []]);
+  } finally {
+    f.close();
+  }
+});
+
+
+test('a Slack-approved self-edit keeps the verified creator subscription on the new revision', async () => {
+  const { f, desk, turn, signal, tool, hostApproves } = await setup('funded-self-edit');
+  try {
+    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, desk.id);
+    const current = await f.config.getAgent(desk.id);
+    const result = await tool(signal(desk.id, turn('Rewrite your description and instructions.')), 'apply_workspace_changes', {
+      idempotencyKey: 'funded-self-edit',
+      operations: [{
+        itemId: 'profile', kind: 'update_agent', agentId: desk.id, expectedRevision: current.revision,
+        patch: { description: 'Greets visitors.', instructions: 'Greet every visitor by name.' },
+      }],
+    });
+    const approved = await hostApproves(current, turn('approve'), heldProposalId(result));
+    assert.equal(approved.kind, 'message');
+    assert.equal((await f.config.getAgent(desk.id)).instructions, 'Greet every visitor by name.');
+    assert.ok(savedSubscription(f.config));
   } finally {
     f.close();
   }

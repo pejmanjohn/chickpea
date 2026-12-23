@@ -26,6 +26,7 @@ test('a third unexpected schedule failure terminates its request, replays durabl
   const management = new SqliteManagementStore(statePath);
   const routines = new SqliteRoutineStore(statePath, () => now);
   const service = {
+    preflightScheduleAction: async () => undefined,
     applyWorkspaceChanges: async () => {
       applyAttempts += 1;
       throw new Error('simulated unexpected apply failure');

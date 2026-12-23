@@ -503,7 +503,19 @@ export class UsageStoreLogic {
     return this.db.run(
       `INSERT INTO usage_model_requests (${MODEL_REQUEST_COLUMNS})
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(request_id) DO NOTHING`,
+       ON CONFLICT(request_id) DO UPDATE SET
+         input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
+         cache_read_tokens=excluded.cache_read_tokens, cache_write_tokens=excluded.cache_write_tokens,
+         provider_response_id=excluded.provider_response_id
+       WHERE provider IN ('codex','claude-code') AND provider=excluded.provider AND purpose='reply' AND purpose=excluded.purpose
+         AND outcome IN ('error','stopped') AND funding_source='customer' AND funding_source=excluded.funding_source
+         AND installation_id=excluded.installation_id AND run_id=excluded.run_id AND agent_id IS excluded.agent_id AND model=excluded.model
+         AND list_price_usd_micros IS NULL AND excluded.list_price_usd_micros IS NULL
+         AND (provider_response_id IS NULL OR provider_response_id=excluded.provider_response_id)
+         AND input_tokens<=excluded.input_tokens AND output_tokens<=excluded.output_tokens
+         AND cache_read_tokens<=excluded.cache_read_tokens AND cache_write_tokens<=excluded.cache_write_tokens
+         AND (input_tokens<excluded.input_tokens OR output_tokens<excluded.output_tokens
+           OR cache_read_tokens<excluded.cache_read_tokens OR cache_write_tokens<excluded.cache_write_tokens)`,
       record.requestId,
       record.installationId,
       record.runId,
@@ -531,28 +543,28 @@ export class UsageStoreLogic {
     ).changes > 0;
   }
 
-  /**
-   * A failed or interrupted run reports no usage, so its terminal cannot be
-   * priced from tokens, though each of its model requests was priced at list
-   * as it ended and charged under the run's billing key. When that is the
-   * run's only measurement, its estimate is their sum once every one is
-   * priced: what Usage shows for a cancelled direct message or test run.
-   * Repeated as each later request or measurement lands, it only ever sums
-   * what is recorded, and returns to the terminal's unknown once the sum no
-   * longer holds: a request with no price, or a second measurement under the
-   * run, as a coding worker's is under its turn's, whose own estimate already
-   * counts those requests. A deployment that prices nothing (`not_priced`)
-   * stays unpriced; on a measurement with no usage, a complete estimate can
-   * only be this sum.
-   */
+  // Recompute after either write. Abort can settle before its last request.
   private priceUnreportedRun(billingRunId: string): void {
     const unreported = `usage_completeness = 'not_reported' AND operation_status IN ('failed', 'interrupted')
       AND estimate_completeness IN ('unknown', 'complete')`;
+    const incomplete = `(operation_status='interrupted' AND usage_unknown_reason='stream_interrupted'
+      OR operation_status='failed' AND usage_unknown_reason='provider_request_unknown')`;
     const run = this.db.get(
-      `SELECT COUNT(*) AS measurements, COUNT(CASE WHEN ${unreported} THEN 1 END) AS unreported
+      `SELECT COUNT(*) AS measurements, COUNT(CASE WHEN ${unreported} THEN 1 END) AS unreported,
+        MAX(CASE WHEN ${incomplete}
+          AND provider_route IN ('claude-code','codex') THEN provider_route END) AS engine
        FROM usage_measurements WHERE billing_run_id = ?`,
       billingRunId,
     );
+    // Started reports give a lower bound. Missing counts stay unknown.
+    if (Number(run?.measurements) === 1 && typeof run?.engine === 'string') this.db.run(`UPDATE usage_measurements SET
+      (input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,usage_completeness)
+        = (i,o,r,w,i+o+r+w,'partial') FROM
+      (SELECT SUM(input_tokens) i,SUM(output_tokens) o,SUM(cache_read_tokens) r,SUM(cache_write_tokens) w
+       FROM usage_model_requests WHERE run_id=? AND provider=? AND purpose='reply')
+      WHERE billing_run_id=? AND provider_route=? AND ${incomplete} AND i+o+r+w>0`,
+      billingRunId, run.engine, billingRunId, run.engine);
+    // Only a sole measurement can use the sum of request prices.
     if (!Number(run?.unreported)) return;
     const requests = Number(run!.measurements) === 1 ? this.db.get(
       `SELECT COUNT(*) AS requests, COUNT(list_price_usd_micros) AS priced, SUM(list_price_usd_micros) AS micros,
@@ -1337,7 +1349,7 @@ export class UsageStoreLogic {
     activeCurrency: string | null,
     mixedCurrency: boolean,
   ) {
-    const expressions = usageGroupExpressions(query.groupBy!);
+    const expressions = usageGroupExpressions(query.groupBy!, query.providerView);
     const aggregate = aggregateSelect(mixedCurrency ? '__MIXED__' : activeCurrency);
     const rows = this.db.all(
       `SELECT ${expressions.key} AS group_key, ${expressions.label} AS group_label,
@@ -1995,6 +2007,15 @@ function sameAdmission(operation: UsageOperation, input: AdmitUsageOperationInpu
 }
 
 function sameTerminal(measurement: UsageMeasurement, input: RecordUsageTerminalInput): boolean {
+  // Only our UPDATE can produce partial + stream_interrupted or provider_request_unknown. Validation
+  // requires usage_partial for every caller-supplied partial measurement.
+  if (measurement.usageCompleteness === 'partial' && input.usageCompleteness === 'not_reported' &&
+      ((measurement.operationStatus === 'interrupted' && measurement.usageUnknownReason === 'stream_interrupted') ||
+       (measurement.operationStatus === 'failed' && measurement.usageUnknownReason === 'provider_request_unknown')) &&
+      ['claude-code', 'codex'].includes(measurement.providerRoute ?? '')) {
+    measurement = { ...measurement, usageCompleteness: 'not_reported', inputTokens: null, outputTokens: null,
+      cacheReadTokens: null, cacheWriteTokens: null, totalTokens: null };
+  }
   return measurement.executionId === input.executionId &&
     measurement.operationId === input.operationId &&
     (measurement.runExecutionId ?? null) === (input.runExecutionId ?? null) &&

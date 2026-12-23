@@ -1,43 +1,64 @@
-import { planDependencies, planStatus } from '../chatgpt-plan/connection.ts';
-import { imageModelProfileReady } from '../images/provider.ts';
-import { findImageModel, listImageModels } from '../model-catalog/image-profiles.ts';
-import { activeModelCatalogSnapshot, loadModelCatalog } from '../model-catalog/index.ts';
+import { engineBound } from './installation-admission.ts';
+import { routeFor, workerSelection, type ModelConnection, type Vendor } from './model-routing.ts';
+import { allowedForNewSubscription, specs } from '../sandbox/native/engine-spec.ts';
+import { imageModelProfileReady, pictureSelection } from '../images/provider.ts';
+import { findImageModel, listImageModels, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
+import { activeModelCatalogSnapshot, loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import { getBuiltinModel } from '../model-catalog/pi-builtin-models.ts';
-import { openAiSubscriptionAvailable } from '../openai-subscription/availability.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
-import { deploymentServesManyInstallations } from './installation-scope.ts';
+import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import { modelEffortChoiceError, type ModelEffortRejection } from './model-effort-capability.ts';
 import type { ModelEffort } from './model-effort.ts';
 import { modelProviderUnavailable, pricedModelRoute } from './model-policy.ts';
 import {
   activeCatalogCompatibilityError,
   chatModelProviderReady,
-  chatSubscriptionStatus,
-  openAiSubscriptionIsReady,
   PLATFORM_NOT_OFFERED_TEXT,
   resolveModelReadiness,
 } from './model-readiness.ts';
-import { resolveOpenAiAuthMethod } from './openai-auth.ts';
+import { openAiKeySelected } from './openai-auth.ts';
 import { installationFunding, platformFundsProvider } from './platform-funding.ts';
 import { isProviderKeyId } from './provider-key-ids.ts';
 import { describeProviderKeySources } from './provider-keys.ts';
 import { getProviderFavorites, getWorkersAiEnabled } from './provider-models.ts';
-import type { RuntimeModelProvider } from './providers.ts';
+import { builtinModelSuggestions, type RuntimeModelProvider } from './providers.ts';
 import type { SettingsStore } from './settings-store.ts';
-import { isCloudflareTarget, type PlatformEnv } from './state-backend.ts';
+import type { PlatformEnv } from './state-backend.ts';
 import type { ConfigStore } from './store.ts';
-import type { ModelRole, NonChatModelRole, OpenAiAuthMethod, WorkspaceInstallation } from './types.ts';
+import type { ModelRole, NonChatModelRole, WorkspaceInstallation } from './types.ts';
+
+export function subscriptionOffered(vendor: Vendor, env?: PlatformEnv) {
+  return engineBound(env) && !!routeFor(vendor, 'workspace-subscription', env);
+}
+
+// Members need the model group, never the browser-only connection response.
+export async function subscriptionModels(vendor: Vendor, env: PlatformEnv | undefined,
+  read = (): Promise<ModelConnection> => workerSelection(vendor, env)) {
+  if (!engineBound(env)) return;
+  const hosted = deploymentServesManyInstallations(env);
+  if (hosted && vendor !== 'anthropic') return;
+  const view = await read().catch(() => undefined);
+  if (view?.method !== 'subscription' || !view.revision) return;
+  if (hosted) {
+    const { warmHostedClaude, hostedClaudeCurrent } = await import('./hosted-engine.ts');
+    if (view.installationId !== requireInstallationScope(env)?.installationId ||
+        !await warmHostedClaude(env) || !hostedClaudeCurrent(env)) return;
+  }
+  if (!subscriptionOffered(vendor, env)) return;
+  const spec = specs[vendor === 'openai' ? 'codex' : 'claude-code'];
+  // Some key suggestions are built into the runtime and have no catalog entry.
+  const suggestions = uniqueStrings([
+    ...activeCatalogModels(spec.lane, env).map(({ canonical }) => canonical),
+    ...builtinModelSuggestions(vendor),
+  ]).filter(model => allowedForNewSubscription(model) && spec.pattern.test(model) &&
+    resolveActiveCatalogRoute(model, spec.lane, env));
+  return { source: 'workspace_subscription', configured: view.usable, suggestions };
+}
 
 export const PLATFORM_MODELS_SOURCE = 'Chickpea’s models';
 
 /** One provider group of Admin's chat model picker. */
 export interface ChatModelPickerProvider extends RuntimeModelProvider {
-  authMethods?: {
-    activeMethod: OpenAiAuthMethod;
-    apiKeyConfigured: boolean;
-    subscription?: Awaited<ReturnType<typeof chatSubscriptionStatus>>;
-    subscriptionAvailable: boolean;
-  };
   /** Each suggestion's name, for the suggestions that have one. */
   modelNames: Record<string, string>;
 }
@@ -62,6 +83,7 @@ type ChatModelPickerInput = {
   settings: SettingsStore;
   env: PlatformEnv | undefined;
   runtimeProviders: RuntimeModelProvider[];
+  anthropicSelection?: import('./model-routing.ts').ModelConnection | null;
   funding?: ModelRequestFundingSource;
 };
 
@@ -84,19 +106,8 @@ export async function chatModelPickerProviders(input: ChatModelPickerInput): Pro
 
 async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatModelPickerGroup[]> {
   const { settings, env, runtimeProviders } = input;
-  // A deployment serving many offers its installations no subscription lane.
-  const subscriptionAvailable = !deploymentServesManyInstallations(env);
-  const [subscription, activeAuthMethod, workersAiEnabled] = await Promise.all([
-    subscriptionAvailable ? chatSubscriptionStatus(settings, env) : undefined,
-    resolveOpenAiAuthMethod(settings),
-    getWorkersAiEnabled(settings),
-  ]);
+  const workersAiEnabled = await getWorkersAiEnabled(settings);
   const openAiApiModels = activeCatalogModels('openai_api_key', env);
-  const subscriptionModels = !subscriptionAvailable
-    ? []
-    : isCloudflareTarget()
-    ? (await planStatus(planDependencies(env, settings))).models.map((model) => ({ ...model, canonical: `openai/${model.id}` }))
-    : activeCatalogModels('openai_subscription', env);
   const anthropicApiModels = activeCatalogModels('anthropic_api_key', env);
   const providers = await Promise.all(
     runtimeProviders
@@ -109,29 +120,19 @@ async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatM
           return { ...provider, suggestions: favorites.map((model) => `cloudflare/${model}`) };
         }
         if (!isProviderKeyId(provider.id)) return provider;
+        if (provider.id === 'openai' || provider.id === 'anthropic') {
+          const selected = provider.id === 'anthropic' ? input.anthropicSelection : undefined;
+          const group = selected === null ? undefined : await subscriptionModels(provider.id, env,
+            selected ? async () => selected : undefined);
+          if (group) return { id: provider.id, ...group };
+        }
         switch (provider.id) {
-          case 'openai': {
-            const subscriptionActive = activeAuthMethod === 'subscription';
+          case 'openai':
             return {
               ...provider,
-              configured: subscriptionActive
-                ? subscription !== undefined && openAiSubscriptionIsReady(subscription)
-                : provider.configured,
-              source: subscriptionActive ? 'ChatGPT subscription' : provider.source,
-              suggestions: subscriptionActive
-                ? subscriptionModels.map((model) => model.canonical)
-                : uniqueStrings([
-                    ...openAiApiModels.map((model) => model.canonical),
-                    ...provider.suggestions,
-                  ]),
-              authMethods: {
-                activeMethod: activeAuthMethod,
-                apiKeyConfigured: provider.configured,
-                ...(subscription ? { subscription } : {}),
-                subscriptionAvailable,
-              },
+              configured: provider.configured && await openAiKeySelected(settings),
+              suggestions: uniqueStrings([...openAiApiModels.map((model) => model.canonical), ...provider.suggestions]),
             };
-          }
           case 'openrouter': {
             const favorites = await getProviderFavorites('openrouter', settings);
             return { ...provider, suggestions: favorites.map((model) => `openrouter/${model}`) };
@@ -153,7 +154,7 @@ async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatM
   if (funding !== 'platform') return providers;
   // Chickpea's models are a lane like the ChatGPT subscription. They need no
   // key or starred model, and serve only the models with a price.
-  const unavailable = await resolveModelReadiness({ settings, env, runtimeProviders, funding });
+  const unavailable = await resolveModelReadiness({ ...input, funding });
   const funded = providers.filter(({ id }) => !isProviderKeyId(id) || platformFundsProvider(id));
   return Promise.all(funded.map(async (provider) => {
     const candidates = uniqueStrings([
@@ -208,12 +209,14 @@ export async function availableRoleModels(
   role: NonChatModelRole,
   settingsStore: SettingsStore,
   platformEnv?: PlatformEnv,
+  funding?: ModelRequestFundingSource,
 ): Promise<RoleModelChoice[]> {
   if (role !== 'image') return [];
+  const selection = await pictureSelection(platformEnv);
   const models = [];
   for (const provider of IMAGE_ROLE_PROVIDER_IDS) {
     for (const profile of listImageModels(provider)) {
-      if (!await imageModelProfileReady(profile, platformEnv, settingsStore)) continue;
+      if (!await imageModelProfileReady(profile, platformEnv, settingsStore, funding, selection)) continue;
       models.push({
         id: profile.id,
         name: profile.name,
@@ -249,11 +252,7 @@ export async function modelRoleChoiceError(input: {
   if (available.some(({ id }) => id === input.modelId)) return undefined;
   const profile = findImageModel(input.modelId);
   if (!profile) return `${input.modelId} is not an image model.`;
-  if (profile.authMethod === 'subscription') {
-    return openAiSubscriptionAvailable()
-      ? `Connect a ChatGPT subscription before choosing ${input.modelId}.`
-      : `${input.modelId} is not available on this installation.`;
-  }
+  if (profile.id === WORKSPACE_PICTURE_ID) return 'Select a connected ChatGPT subscription before choosing GPT Image 2.';
   return `Add an OpenAI API key before choosing ${input.modelId}.`;
 }
 
@@ -272,28 +271,28 @@ export async function codingModelChoiceError(input: {
   const providerId = chatModelProviderId(input.modelId);
   if (!providerId) return 'Choose a provider/model value.';
   await loadModelCatalog(input.settingsStore, input.platformEnv);
-  const [openAiAuthMethod, workersAiEnabled, openAiSubscription] = await Promise.all([
-    resolveOpenAiAuthMethod(input.settingsStore),
-    getWorkersAiEnabled(input.settingsStore),
-    chatSubscriptionStatus(input.settingsStore, input.platformEnv),
-  ]);
-  const incompatible = await activeCatalogCompatibilityError(input.modelId, openAiAuthMethod, input.settingsStore, input.platformEnv);
+  const workersAiEnabled = await getWorkersAiEnabled(input.settingsStore);
+  const group = providerId === 'anthropic' || providerId === 'openai'
+    ? await subscriptionModels(providerId, input.platformEnv) : undefined;
+  if (group) return group.configured && group.suggestions.includes(input.modelId)
+    ? undefined : 'Choose a model available through the connected subscription.';
+  if (providerId === 'openai' && !await openAiKeySelected(input.settingsStore)) {
+    return 'Set up openai in Model providers before choosing ' + input.modelId + '.';
+  }
+  const incompatible = await activeCatalogCompatibilityError(input.modelId, 'api_key', input.settingsStore, input.platformEnv);
   if (incompatible) return incompatible;
   const unavailable = await modelProviderUnavailable(
     pricedModelRoute(input.modelId, 'standard_input_output'),
     async () => {
       // A key-lane provider is ready when the turn's own key lookup finds a key,
       // so Admin never calls ready what a turn would silently replace.
-      if (isProviderKeyId(providerId) &&
-          !(providerId === 'openai' && openAiAuthMethod === 'subscription')) {
+      if (isProviderKeyId(providerId)) {
         return (await describeProviderKeySources(input.platformEnv, input.settingsStore))[providerId] !== 'missing';
       }
       return chatModelProviderReady(providerId, {
         runtimeProviders: input.runtimeProviders,
         platformEnv: input.platformEnv,
-        openAiAuthMethod,
         workersAiEnabled,
-        openAiSubscription,
       });
     },
     installationFunding(input.platformEnv),
@@ -341,7 +340,12 @@ export async function workspaceModelChoiceRefusal(input: {
     let message: string | undefined;
     if (role === 'chat') {
       await loadModelCatalog(settings, env);
-      message = await activeCatalogCompatibilityError(modelId, await resolveOpenAiAuthMethod(settings), settings, env);
+      const providerId = chatModelProviderId(modelId);
+      const group = providerId === 'anthropic' || providerId === 'openai'
+        ? await subscriptionModels(providerId, env) : undefined;
+      message = group
+        ? group.suggestions.includes(modelId) ? undefined : 'Choose a model available through the connected subscription.'
+        : await activeCatalogCompatibilityError(modelId, 'api_key', settings, env);
     } else if (role === 'coding') {
       message = await codingModelChoiceError({
         modelId,

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 
 import { platformBilling } from '../config/platform-billing.ts';
+import { customerProvider } from '../usage/customer-model.ts';
 import { UsageStateError } from '../usage/store.ts';
 import { COMPOSIO_CONNECTOR_PRICE_VERSION } from '../usage/connectors/pricing.ts';
 import { USAGE_PROVIDER_GUIDANCE } from '../usage/provider-guidance.ts';
@@ -428,6 +429,9 @@ function redactedUsageDetail(
 function usageMeasurements(detail: UsageOperationDetail) {
   return detail.measurements.map((measurement) => ({
     ...measurement,
+    providerRoute: customerProvider(measurement.providerRoute),
+    requestedProvider: customerProvider(measurement.requestedProvider),
+    returnedProvider: customerProvider(measurement.returnedProvider),
     estimateByTokenType: estimateByTokenType(measurement),
   }));
 }
@@ -453,7 +457,7 @@ function usageOperationBase(
     routineId: operation.routineId,
     routineRunId: operation.routineRunId,
     slackMessagePath,
-    requestedProvider: operation.requestedProvider,
+    requestedProvider: customerProvider(operation.requestedProvider),
     requestedModel: operation.requestedModel,
     credentialRefId: operation.credentialRefId,
     credentialVersion: operation.credentialVersion,
@@ -533,6 +537,7 @@ function parseCustomerUsageQuery(c: Context, includeGroup: boolean): UsageQuery 
     from,
     to,
     excludePrivateRoutines: true,
+    providerView: 'vendor',
     ...(limit === undefined ? {} : { limit }),
     ...(groupBy === undefined ? {} : { groupBy: groupBy as UsageGroupBy }),
     ...(currency === undefined ? {} : { currency }),

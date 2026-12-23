@@ -15,8 +15,8 @@ const commands = [
     'tests/model-catalog-concurrency.test.ts',
     'tests/model-catalog-routing.test.ts',
     'tests/model-compat-provider.test.ts',
-    'tests/openai-subscription-model-catalog.test.ts',
-    'tests/openai-subscription-provider.test.ts',
+    'tests/workspace-routing.test.ts',
+    'tests/workspace-connection.test.ts',
   ],
 ];
 

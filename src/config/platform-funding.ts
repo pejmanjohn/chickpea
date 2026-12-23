@@ -268,6 +268,9 @@ const loggedAt = new Map<string, number>();
 /** The composition seam: the host's port, installed once at module scope; undefined removes it. */
 export function configurePlatformFunding(next: PlatformFundingPort | undefined): void {
   port = next;
+  runFundingHighWater = -Infinity;
+  runFunding.clear();
+  pendingFunding.clear();
   admittedAt.start.clear();
   admittedAt.continue.clear();
 }
@@ -289,6 +292,67 @@ export function credentialFundingSource(
   credential: { readonly credentialRefId: string; readonly providerId: string },
 ): ModelRequestFundingSource {
   return credential.credentialRefId === platformCredentialRefId(credential.providerId) ? 'platform' : 'customer';
+}
+
+// A new subscription selection needs an affirmative answer. The run path's
+// customer fallback on a failed funding read is intentionally separate.
+export async function subscriptionFunding(env: PlatformEnv) {
+  const id = requireInstallationScope(env)?.installationId;
+  if (!id || !port) return;
+  return askWithinBudget(current => current.funding(id),
+    { event: 'subscription_funding_failed' }, 'subscription_funding_settled_late');
+}
+
+// Execution alone tolerates a short revocation window. Connecting or selecting
+// still requires a fresh affirmative answer, as before.
+// Independent of ordinary funding, reserve and credit admission.
+const UNANSWERED_RUN_FUNDING_TTL_MS = 5_000;
+let runFundingHighWater = -Infinity;
+const runFunding = new Map<string, { customer: boolean; at: number; ttl: number }>();
+const pendingFunding = new Map<string, Promise<boolean>>();
+
+function cachedRunFunding(id: string) {
+  const entry = runFunding.get(id);
+  const now = clock();
+  runFundingHighWater = Math.max(runFundingHighWater, now);
+  if (entry && runFundingHighWater - entry.at < entry.ttl) return now >= entry.at && entry.customer;
+}
+
+export function subscriptionFundingRetryAfter(env: PlatformEnv) {
+  const id = requireInstallationScope(env)?.installationId;
+  const entry = id && runFunding.get(id);
+  if (entry && entry.ttl === UNANSWERED_RUN_FUNDING_TTL_MS) {
+    return Math.max(0, entry.at + entry.ttl - Math.max(clock(), runFundingHighWater));
+  }
+}
+
+export function subscriptionFundingCurrent(env: PlatformEnv) {
+  const scope = requireInstallationScope(env);
+  return !!scope && cachedRunFunding(scope.installationId) === true;
+}
+
+export async function subscriptionRunFunded(env: PlatformEnv): Promise<boolean> {
+  const id = requireInstallationScope(env)?.installationId;
+  if (!port || !id) return false;
+  const cached = cachedRunFunding(id);
+  if (cached !== undefined) return cached;
+  const pending = pendingFunding.get(id);
+  if (pending) return pending;
+  const start = Math.max(clock(), runFundingHighWater);
+  const read = subscriptionFunding(env).then(answer => {
+    if (pendingFunding.get(id) !== read) return false;
+    pendingFunding.delete(id);
+    const now = clock();
+    runFundingHighWater = Math.max(runFundingHighWater, now);
+    const customer = answer === 'customer' && now >= start && runFundingHighWater - start < PORT_CALL_BUDGET_MS;
+    const ttl = customer || answer === 'platform' ? PLATFORM_ADMISSION_TTL_MS : UNANSWERED_RUN_FUNDING_TTL_MS;
+    runFunding.delete(id);
+    runFunding.set(id, { customer, at: customer ? start : runFundingHighWater, ttl });
+    if (runFunding.size > MAX_CACHED_INSTALLATIONS) runFunding.delete(runFunding.keys().next().value!);
+    return customer;
+  });
+  pendingFunding.set(id, read);
+  return read;
 }
 
 /**

@@ -38,7 +38,7 @@ type FixtureOverrides =
 export async function createManagementAdapterFixture(
   suffix: string,
   overrides: FixtureOverrides = {},
-  options: { teamId?: string } = {},
+  options: { teamId?: string; statePath?: string } = {},
 ) {
   let sequence = 0;
   const now = FIXTURE_NOW;
@@ -67,10 +67,10 @@ export async function createManagementAdapterFixture(
     betterAuthUserId: `ba_user_${suffix}_admin`,
     betterAuthMembershipId: `ba_member_${suffix}_admin`,
   });
-  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  const config = new SqliteConfigStore(options.statePath ?? ':memory:', agentRoutineDeletion, { agents: [] });
   const management = new SqliteManagementStore(':memory:');
   const memory = new SqliteMemoryStateStore(':memory:', () => now);
-  const routines = new SqliteRoutineStore(':memory:', () => now);
+  const routines = new SqliteRoutineStore(options.statePath ?? ':memory:', () => now);
   const settings = new SqliteSettingsStore(':memory:', () => now);
   const service = new WorkspaceManagementService({
     identity,

@@ -364,7 +364,7 @@ test('a key typed for a shape this build does not send is never saved, checked o
     // A check's changes never make a stored v2 policy savable, even if they name a legacy one.
     const { keySending: _v2, ...legacy } = UNSENT_MCP;
     for (const check of [{ ok: false as const, reason }, { ok: true as const }, { ok: true as const, changes: { policy: legacy } }]) {
-      await assert.rejects(saveTypedKey(stores, { account: maps, binding: binding! }, 'synthetic-typed-key', check, options),
+      await assert.rejects(saveTypedKey(stores, { account: maps, binding: binding! }, 'synthetic-typed-key', check, { ...options }),
         ConnectionKeyShapeUnsupportedError);
     }
     assert.deepEqual(await slotValues(f.settings, maps.secretRefId), [undefined, undefined, undefined, undefined, undefined]);
@@ -376,7 +376,7 @@ test('a key typed for a shape this build does not send is never saved, checked o
     const weatherBinding = (await f.config.listAgentConnectionBindings(AGENT)).find(({ connectionAccountId }) => connectionAccountId === weather.id)!;
     const { keySending: _weatherV2, ...weatherLegacy } = weatherPolicy;
     await assert.rejects(saveTypedKey(stores, { account: weather, binding: weatherBinding }, 'synthetic-typed-key',
-      { ok: true, changes: { policy: weatherLegacy } }, options), ConnectionKeyShapeUnsupportedError);
+      { ok: true, changes: { policy: weatherLegacy } }, { ...options }), ConnectionKeyShapeUnsupportedError);
     assert.deepEqual(await f.current(weather.id), weather, 'the ready account is as it was');
 
     // The slot write itself refuses, for every caller: Replace key, the catalog replacement, the typed save.

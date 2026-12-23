@@ -14,7 +14,6 @@ import { SettingsStoreLogic } from '../src/config/settings-store.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import type { ConfigStoreLogic } from '../src/config/store.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
-import { admissionStatusPresentation, showAdmissionStatus } from '../src/slack/admission-activity.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../src/slack/bounded-agent-observation.ts';
 import type { SlackCanonicalAdmissionInput, SlackFrontDeskHandoffNote } from '../src/slack/claim-store.ts';
@@ -241,8 +240,8 @@ const HandoffProbe = vm.runInNewContext(
   ts.transpileModule(
     `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'localSlackPresentationState'].map(moduleStatement).join('\n')}
 class HandoffProbe { ${[
-      'noteFrontDeskHandoff', 'sendRunnerWake', 'admitSlackTurn', 'afterSlackAdmission', 'admitToRunner', 'wakeAgentAtHandoff',
-      'showStatusAtHandoff', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold',
+      'noteFrontDeskHandoff', 'sendRunnerWake', 'admitSlackTurn', 'afterSlackAdmission', 'admitToRunner', 'showStatusAtHandoff', 'wakeAgentAtHandoff',
+      'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold',
     ].map(stateMethod).join('\n')} }\nHandoffProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText,
@@ -266,8 +265,6 @@ class HandoffProbe { ${[
     admissionAgentInstance,
     wakeSlackAgentObject,
     CHICKPEA_SLACK_AGENT_BINDING,
-    admissionStatusPresentation,
-    showAdmissionStatus,
     localSlackPresentationStatePort,
   },
 ) as new () => {

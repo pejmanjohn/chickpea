@@ -34,7 +34,7 @@ import type {
 } from './recovery-types.ts';
 import { routineOccurrenceRunKey } from './schedule-signal.ts';
 import { planWritesOutsideLedgers, runLedgerKeys, runLedgerWrites } from './side-effect-ledgers.ts';
-import type { RoutineStoreLogic } from './store.ts';
+import { requireOrdinaryRun, type RoutineStoreLogic } from './store.ts';
 import { RoutineStateError, type RoutineRun } from './types.ts';
 
 type RecoveryStore = Pick<RoutineStoreLogic, 'db' | 'getRun'>;
@@ -48,10 +48,12 @@ const OUTCOMES = new Set(['deferred', 'reconciled', 'retried', 'recovered', 'fai
 const INCIDENT_KINDS = new Set(['delivery_failed_after_recovery', 'platform_fault_paused', 'uncertain_external_effect']);
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-export function executeRecoveryRequest(store: BackstopStore, request: RoutineRecoveryRpcRequest): RoutineRecoveryRpcResponse {
+export function executeRecoveryRequest(store: BackstopStore, request: RoutineRecoveryRpcRequest, engineSchedules?: 1): RoutineRecoveryRpcResponse {
+  if (engineSchedules !== 1 && 'input' in request && 'occurrenceId' in request.input && request.input.occurrenceId &&
+      request.kind !== 'list_recovery_events') requireOrdinaryRun(store.db, request.input.occurrenceId);
   switch (request.kind) {
     case 'settle_expired_runs':
-      return { kind: 'settled', count: settleExpiredRuns(store, request.at) };
+      return { kind: 'settled', count: settleExpiredRuns(store, request.at, engineSchedules === 1) };
     case 'claim_running_observation':
     case 'renew_running_observation':
       return { kind: 'observation', outcome: claimRunningObservation(store, request.input) };
@@ -95,12 +97,11 @@ export function claimRunningObservation(store: RecoveryStore, input: ClaimRoutin
     if (run.observationOwner && run.observationOwner !== input.owner && (run.observationLeaseUntil ?? 0) > input.at) {
       return 'held';
     }
-    store.db.run(
+    return store.db.run(
       `UPDATE routine_runs SET observation_owner = ?, observation_lease_until = ?
-       WHERE id = ? AND status = 'running'`,
+       WHERE id = ? AND status = 'running' AND json_extract(engine_run_json, '$.stopPending') IS NULL`,
       input.owner, input.leaseUntil, run.id,
-    );
-    return 'claimed';
+    ).changes ? 'claimed' : 'superseded';
   });
 }
 
@@ -138,7 +139,9 @@ export function claimNoticeDelivery(store: RecoveryStore, input: ClaimRoutineNot
     }
     store.db.run(
       `UPDATE routine_runs SET notice_delivery_status = 'leased', notice_delivery_lease_until = ?, notice_kind = ?
-       WHERE id = ? AND notice_delivery_status = 'none'`,
+       WHERE id = ? AND notice_delivery_status = 'none'
+         AND json_extract(engine_run_json, '$.stopPending') IS NULL
+         AND (engine_run_json IS NULL OR status != 'skipped')`,
       input.leaseUntil, input.kind, run.id,
     );
     return store.getRun(run.id)?.noticeDeliveryStatus === 'leased' ? 'claimed' : 'superseded';
@@ -331,10 +334,12 @@ export function listRecoveryEvents(store: RecoveryStore, input: ListRoutineRecov
  * unless the customer clears its cause, its operator incident (stored and
  * logged) says none was sent. Returns how many it settled.
  */
-export function settleExpiredRuns(store: BackstopStore, at: number): number {
+export function settleExpiredRuns(store: BackstopStore, at: number, engines = true): number {
   if (!Number.isSafeInteger(at)) throw invalid('routine_maintenance_invalid', 'Routine maintenance time is invalid.');
   const candidates = store.db.all(
-    `SELECT id FROM routine_runs WHERE status = 'running' AND deadline_at + ? < ? ORDER BY deadline_at, id LIMIT 100`,
+    `SELECT id FROM routine_runs WHERE status = 'running' AND deadline_at + ? < ?
+       ${engines ? '' : 'AND engine_run_json IS NULL'}
+       AND json_extract(engine_run_json, '$.stopPending') IS NULL ORDER BY deadline_at, id LIMIT 100`,
     ROUTINE_LIMITS.deliveryLeaseMs, at,
   );
   let settled = 0;
@@ -362,7 +367,10 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
       ? { failureClass: settlement.failureClass, publicError: settlement.publicError }
       : uncertain
         ? { failureClass: 'unknown_external_outcome' as const, publicError: 'The routine stopped after an external change Chickpea could not confirm.' }
-        : { failureClass: 'deadline_exceeded' as const, publicError: 'The routine did not finish before its deadline.' };
+        : store.db.get(`SELECT 1 FROM routine_runs WHERE id = ? AND json_extract(engine_run_json, '$.v') IN (1, 2)
+            AND json_extract(engine_run_json, '$.refusal.v') = 1 AND json_extract(engine_run_json, '$.refusal.kind') = 'plan_limit'`, run.id)
+          ? { failureClass: 'spend_limited' as const, publicError: 'The routine could not complete safely.' }
+          : { failureClass: 'deadline_exceeded' as const, publicError: 'The routine did not finish before its deadline.' };
   const failed = store.transitionRun({ occurrenceId, from: ['running'], to: 'failed', at, ...failure });
   // A blocker the customer clears is not Chickpea's to investigate.
   if (ROUTINE_CUSTOMER_BLOCKERS.has(failure.failureClass)) return true;
@@ -390,7 +398,7 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
  * Slack write its ledgers hold as unconfirmed, or a write tool its plan
  * mounted outside them. A connector capability counts as a write here.
  */
-function unsettledWritesUncertain(store: BackstopStore, run: RoutineRun): boolean {
+export function unsettledWritesUncertain(store: BackstopStore, run: RoutineRun): boolean {
   const plan = (run.flueAgentEnvelope?.initialData as { runtimePlan?: unknown } | undefined)?.runtimePlan;
   if (planWritesOutsideLedgers(plan, () => true)) return true;
   if (!store.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'")) return false;

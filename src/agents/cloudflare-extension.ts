@@ -144,6 +144,8 @@ export const creationPlanAgentExtension = {
       onStart?(props?: unknown): unknown;
     };
     return class CreationPlanAgentObject extends Installation {
+      async chickpeaRoutineEngine(): Promise<1> { return 1; }
+
       async onStart(props?: unknown): Promise<unknown> {
         await preloadAllConnectorDetails().catch(() => undefined);
         return super.onStart?.(props);

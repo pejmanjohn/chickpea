@@ -1,0 +1,1682 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
+import { engineAuthorityRequest, prepareHostedFreeze } from '../src/config/engine-authority.ts';
+import { authorizeEngineSource, rejectEngineCredential, requestEngineRenewal } from '../src/config/engine-source.ts';
+import { verifySource } from '../src/config/engine-transport-keys.ts';
+import { configurePlatformFunding, resetPlatformFundingForTests, type PlatformFundingPort } from '../src/config/platform-funding.ts';
+import { installationOwnershipOf } from '../src/config/installation-scope.ts';
+import { assignmentForPlan, routeAssignment } from '../src/config/model-routing.ts';
+import { admitSlackTurn } from '../src/channels/slack-admission.ts';
+import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
+import { createGatewaySlackWebClient } from '../src/slack/gateway/web-client.ts';
+import { runTurn, freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
+import { stageTurnInputForDispatch } from '../src/slack/stage-turn.ts';
+import { CHICKPEA_SLACK_AGENT_BINDING } from '../src/slack/bounded-agent-observation.ts';
+import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
+import { localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { frozenSubscription, unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { hostedClaude, hostedOwner, transportEnv } from './fixtures/hosted-claude.ts';
+import { turnJob } from './fixtures/state-db/maintenance.ts';
+import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
+import { attestConnectionAction, workspaceConnection } from '../src/config/workspace-connection.ts';
+import { checkWindow, type OutboundEnv } from '../src/sandbox/native/engine-policy.ts';
+import { engineBounds, oauthResumeTurnJobId, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
+import { linkedRunner } from './fixtures/hosted-engine-run.ts';
+import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
+import { releaseAdmission, releaseStoredAdmission } from '../src/slack/engine-admission.ts';
+import { engineHost } from '../src/sandbox/native/engine-host.ts';
+import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
+import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
+import { readWorkspaceConnection } from '../src/config/workspace-connection-record.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { normalizeContext } from '@earendil-works/pi-ai';
+import { installationModelAccessGrant, createInstallationModelAccessResolver } from '../src/config/installation-model-access.ts';
+import { configureModelAccessResolver, createModelAccessInterceptor, currentHostedAttempt } from '../src/config/model-access.ts';
+import { runFeeInterceptor } from '../src/config/run-fee-interceptor.ts';
+import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
+import { answers, callsTools, scriptedProvider } from './helpers/scripted-provider.ts';
+import { configureInstallationAdmission, configureWorkspaceSubscriptionEnrollment,
+  resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
+
+const model = 'anthropic/claude-sonnet-4-6';
+function ports(t: TestContext) {
+  const state = { now: 0, enrolled: true, customer: true, enrollment: 0, funding: 0 };
+  const clock = { now: () => state.now };
+  resetInstallationAdmissionForTests(clock);
+  resetPlatformFundingForTests(clock);
+  configureInstallationAdmission(async () => 'admitted');
+  configureWorkspaceSubscriptionEnrollment(async (_, provider) => {
+    state.enrollment++;
+    return provider === 'anthropic' && state.enrolled;
+  });
+  configurePlatformFunding({ funding: async () => {
+    state.funding++;
+    return state.customer ? 'customer' : 'platform';
+  } } as unknown as PlatformFundingPort);
+  t.after(() => { resetInstallationAdmissionForTests(); resetPlatformFundingForTests(); });
+  return state;
+}
+
+type SlackCase = 'app_mention' | 'dm_message' | 'implicit_thread_reply';
+async function staged(t: TestContext, installationId = 'fixture_a', linked = true, source?: SlackCase,
+  stored?: Partial<ReturnType<typeof turnJob>['turn']>, reuse?: Awaited<ReturnType<typeof hostedOwner>> & { step: number }) {
+  const job = turnJob(reuse ? 'turn_' + reuse.step : 'same_job');
+  if (stored) {
+    Object.assign(job.turn, stored);
+    job.assignment.channelId = job.turn.channelId;
+  }
+  let { turn, assignment } = job;
+  const state = reuse ?? await hostedClaude(t, { ...transportEnv(installationId), ENGINE: unusedEngineBinding }, turn.workspaceId);
+  const { stores, env } = state;
+  const { config, turnJobs, identity } = stores;
+  const owner = identity.resolveSlackIdentity(turn.workspaceId, 'U12345678')!;
+  turn.userId = linked ? owner.user.slackUserId! : 'U87654321';
+  if (linked) turn.actorMembershipId = owner.membership.id;
+  if (!reuse || reuse.step === 1) config.createAgent({ id: assignment.agentId, name: 'Reader', instructions: 'Read.', enabled: true,
+    creatorMembershipId: owner.membership.id, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
+  const agent = config.getAgent(assignment.agentId);
+  const app = localGatewayAppStores(stores);
+  Object.assign(assignment, { model, agent });
+  turn.text = 'Order?';
+  if (source) {
+    const installation = config.ensureWorkspaceInstallation({ workspaceId: turn.workspaceId, transportMode: 'gateway',
+      gatewayBindingId: 'fixture', appId: 'A1', defaultAgentId: agent.id, botUserId: 'UBOT' });
+    config.putAgentChannelGrant({ agentId: assignment.agentId, workspaceId: turn.workspaceId, channelId: turn.channelId,
+      status: 'active', createdByMembershipId: owner.membership.id, channelLabel: 'orders' });
+    turn.source = source;
+    if (source === 'implicit_thread_reply') turn.threadTs = '1799999999.000001';
+    if (source === 'dm_message') {
+      turn.channelId = assignment.channelId = 'D12345678';
+      turn.channelType = 'im';
+      turn.contextMode = 'dm_history';
+    }
+    if (source === 'implicit_thread_reply') {
+      config.putAgentThreadRoute({ workspaceId: turn.workspaceId, channelId: turn.channelId, threadTs: turn.threadTs,
+        agentId: agent.id, agentGeneration: agent.configurationGeneration ?? agent.revision });
+    }
+    const gateway = {
+      workspaceId: turn.workspaceId,
+      async call(operation: string) {
+        if (operation === 'users.info') return { user: { id: turn.userId, name: 'Member', team_id: turn.workspaceId,
+          deleted: false, is_bot: false, is_app_user: false, is_restricted: false, is_ultra_restricted: false, is_stranger: false } };
+        if (operation === 'conversations.info') return { channel: { id: turn.channelId, name: 'orders', is_member: true, is_private: false, is_archived: false,
+          is_im: turn.channelType === 'im', user: turn.userId } };
+        if (operation === 'conversations.members') return { members: ['UBOT', turn.userId] };
+        if (operation === 'users.conversations') return { channels: [{ id: 'C_TEST' }] };
+        if (operation === 'chat.postMessage') return { ts: '1800000000.000999', channel: turn.channelId };
+        throw new Error('Unexpected Slack operation');
+      },
+    } as unknown as import('../src/slack/gateway/client.ts').GatewayDeploymentClient;
+    const admitted = await admitSlackTurn({ turn, eventId: turn.eventId, files: undefined, installation, stores: app,
+      credentials: { connectionRevision: null } as never, botUserId: 'UBOT', siblingBotUserIds: [], appBots: [],
+      threadRoute: (channel, ts) => app.config.getAgentThreadRoute(turn.workspaceId, channel, ts), platformEnv: env,
+      ui: undefined, ask: undefined, admitCoAddressedTurns: async () => {},
+      execution: { botUserId: 'UBOT', stores: app, transport: createGatewaySlackTransport(gateway),
+        client: createGatewaySlackWebClient(gateway), enqueueTurn: async queued => {
+          Object.assign(job, queued);
+          ({ turn, assignment } = job);
+          return { ok: true, value: null };
+        } },
+    });
+    assert.equal(admitted.kind, 'admitted');
+    assert.equal(assignment.modelRoute?.payer, 'workspace-subscription');
+  } else if ('binding' in state) {
+    assignment.modelRoute = { ...frozenSubscription(turn.workspaceId, 'claude-code'), connection: state.binding,
+      ...(agent.credentialIncarnation ? { incarnation: agent.credentialIncarnation } : {}) };
+  } else {
+    Object.assign(assignment, await routeAssignment(assignment, app.config, env, turn));
+    assert.equal(assignment.modelRoute?.payer, 'workspace-subscription');
+  }
+  if (!source || turnJobs.runnerView(job.id).status === 'missing') turnJobs.enqueue(job);
+  assert.ok(turnJobs.assignRunner(job.id));
+  turnJobs.confirmRunner(job.id);
+  const persist = async (candidate: ReturnType<typeof compileRuntimePlanV2>) =>
+    turnJobs.freezeRuntimePlan(job.id, candidate, await prepareHostedFreeze(stores, env));
+  const decision = source ? (await freezeRuntimePlanForTurn({ turn, assignment, memoryEpoch: Promise.resolve(1),
+    configStore: app.config, settingsStore: app.settings, platformEnv: env, persist })).decision
+    : await persist(compileRuntimePlanV2({ turn, assignment, installation: installationOwnershipOf(env)!,
+      instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel({ engine: 'claude-code' }, model) }));
+  const { instanceId, runtimePlan: plan } = decision;
+  const dispatch = turnJobs.prepareFlueDispatch(job.id, turn.text, { generation: job.id, executor: 'runner',
+    runnerKey: turnJobs.runnerThreadKey(job.id, slackAgentThreadKey)! });
+  const submissionId = await slackTurnSubmissionId(instanceId, job.id);
+  const request = { ...engineAuthorityRequest({ turnJobId: job.id, instanceId, submissionId }, plan, turn.actorMembershipId),
+    kind: 'slack_turn' as const, hosted: { v: 1 as const, phase: 'permit' as const, harnessRevision: plan.harnessRevision } };
+  const issue = () => authorizeEngineSource(stores, env, request, true);
+  const permit = async () => {
+    const result = await issue();
+    assert.ok(typeof result === 'object' && result.kind === 'workspace' && verifySource(env, result.source));
+    return result.source;
+  };
+  const denied = async () => {
+    const result = await issue();
+    assert.ok(typeof result === 'string' && result !== 'allowed');
+  };
+  return { env, plan, stores, request, job, issue, permit, denied, db: config.db, app, decision, dispatch, fromSlack: !!source };
+}
+
+test('owner admits only exact scoped Slack authority, even without a receipt or a linked member', t => withCloudflareUserAgent(async () => {
+  const state = ports(t);
+  const a = await staged(t);
+  const b = await staged(t, 'fixture_b', false);
+  for (const [here, there] of [[a, b], [b, a]] as const) {
+    const { env, stores, request } = here;
+    const source = await here.permit();
+    assert.equal(verifySource(there.env, source), false);
+    assert.equal(typeof await authorizeEngineSource(stores, env, request, false), 'string');
+    assert.equal(typeof await authorizeEngineSource(stores, there.env, request, true), 'string');
+    for (const wrong of [there.request, { submissionId: 'foreign' }, { instanceId: there.request.instanceId },
+      { kind: 'occurrence' }, { early: {} }, { claimBy: Date.now() + 1000 }, { hosted: undefined }, { hosted: { ...request.hosted, v: 2 } },
+      { hosted: { ...request.hosted, harnessRevision: 'different' } }]) {
+      assert.equal(typeof await authorizeEngineSource(stores, env, { ...request, ...wrong } as typeof request, true), 'string');
+    }
+    await here.permit();
+  }
+  assert.deepEqual([state.enrollment, state.funding], [2, 2]);
+}));
+
+for (const condition of ['enrolled', 'customer'] as const) {
+  test(condition + ' lost at read start denies at 30 seconds without another warm host call', t => withCloudflareUserAgent(async () => {
+    const state = ports(t);
+    const f = await staged(t);
+    const start = Date.now();
+    t.mock.method(Date, 'now', () => start + state.now);
+    await f.permit();
+    state[condition] = false;
+    state.now = 29_999;
+    const last = await f.permit();
+    assert.deepEqual([state.enrollment, state.funding], [1, 1]);
+    state.now++;
+    await f.denied();
+    const window = () => checkWindow({ CHICKPEA_ENGINE_UNTIL: String(start + 60_000) } as OutboundEnv,
+      new AbortController().signal, last);
+    state.now = 44_998;
+    window();
+    state.now++;
+    assert.throws(window, /Grant ended/);
+  }));
+}
+
+for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organization', 'installation', 'Stop', 'recovery'] as const) {
+  test('loss of ' + loss + ' denies the next permit without waiting for cache expiry', t => withCloudflareUserAgent(async () => {
+    const state = ports(t);
+    const { permit, denied, db, request, stores, job, env, plan } = await staged(t);
+    const start = Date.now();
+    t.mock.method(Date, 'now', () => start + state.now);
+    const last = await permit();
+    switch (loss) {
+      case 'member': db.run("UPDATE identity_memberships SET status = 'removed'"); break;
+      case 'agent': db.run("UPDATE config_agents SET credential_incarnation = ? WHERE id = ?", 'agent_' + '0'.repeat(32), request.agentId); break;
+      case 'selection': db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'", crypto.randomUUID()); break;
+      case 'key':
+      case 'disconnect': {
+        const member = stores.identity.getMembership(request.actorMembershipId!)!;
+        const actor = { membershipId: member.id, userId: member.userId, organizationId: member.organizationId,
+          session: '0'.repeat(64), installationId: plan.installation!.installationId };
+        const result = await workspaceConnection({ db, env, identity: stores.identity, settings: stores.settings },
+          attestConnectionAction(env, { actor, vendor: 'anthropic', expectedRevision: last.selectionRevision,
+            ...(loss === 'key' ? { kind: 'select', method: 'api_key' } : { kind: 'disconnect' }) }));
+        assert.ok('status' in result && result.status.method === 'api_key');
+        assert.equal(result.status.revision === null, loss === 'disconnect');
+        break;
+      }
+      case 'installation': db.run("UPDATE installation_binding SET installation_id = 'fixture_b'"); break;
+      case 'organization': db.run("UPDATE installation_binding SET organization_id = 'different'"); break;
+      case 'Stop': {
+        stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(job.turn, job.assignment), source: 'typed',
+          stopperUserId: job.turn.userId, cutoffTs: '1800000000.000002' });
+        assert.equal(stores.turnJobs.runnerView(job.id).job?.stop?.role, 'stopped');
+        break;
+      }
+      case 'recovery': db.run("UPDATE turn_jobs SET status = 'recovery_required'"); break;
+    }
+    const warnings = t.mock.method(console, 'warn', () => {});
+    await denied();
+    const reason = { member: 'member_inactive', agent: 'agent_changed', selection: 'selection_revision',
+      key: 'connection_method', disconnect: 'connection_method', organization: 'owner_organization',
+      installation: 'owner_installation', Stop: 'stopped', recovery: 'turn_ended' }[loss];
+    const event = 'chickpea.native_engine.hosted_refusal';
+    const { opaqueTurnRef } = await import('../src/observability/runtime-latency.ts');
+    assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
+      [[{ event, site: 'owner_permit', reason, turnRef: opaqueTurnRef(job.id) }]]);
+    assert.equal(state.now, 0);
+    state.now = 15_000;
+    assert.throws(() => checkWindow({ CHICKPEA_ENGINE_UNTIL: String(start + 60_000) } as OutboundEnv,
+      new AbortController().signal, last), /Grant ended/);
+    if (loss === 'key' || loss === 'disconnect') {
+      const before = [state.enrollment, state.funding];
+      state.now = 30_000;
+      await denied();
+      assert.deepEqual([state.enrollment, state.funding], before);
+    }
+  }));
+}
+
+test('the state owner refuses a suspended installation even with both decisions warm', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  await f.permit();
+  configureInstallationAdmission(async () => 'refused');
+  await f.denied();
+}));
+
+test('a hung admission read cannot keep the owner waiting past the issue deadline', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const gate = Promise.withResolvers<'admitted'>();
+  configureInstallationAdmission(() => gate.promise);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const pending = f.issue().then(result => result === 'route_changed' ? 'refused' : 'unexpected');
+  const observe = () => Promise.race([pending, new Promise<string>(resolve => setImmediate(() => resolve('pending')))]);
+  try {
+    t.mock.timers.tick(14_999);
+    assert.equal(await observe(), 'pending');
+    t.mock.timers.tick(1);
+    assert.equal(await observe(), 'refused');
+  } finally {
+    gate.resolve('admitted');
+    await pending;
+  }
+}));
+
+test('a transport seal consuming the entire issue budget cannot be signed', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const original = crypto.subtle.encrypt.bind(crypto.subtle);
+  let calls = 0;
+  Object.defineProperty(crypto.subtle, 'encrypt', { configurable: true, value: async (...args: Parameters<typeof original>) => {
+    const result = await original(...args);
+    calls++;
+    now += 15_000;
+    return result;
+  } });
+  try { await f.denied(); } finally { Reflect.deleteProperty(crypto.subtle, 'encrypt'); }
+  assert.equal(calls, 1);
+}));
+
+test('a live permit ends at the exact dispatch expiry', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const expires = engineBounds(f.stores.turnJobs.runnerView(f.job.id).job!.dispatchStartedAt!).expiresAt;
+  let now = expires - 1;
+  t.mock.method(Date, 'now', () => now);
+  await f.permit();
+  now++;
+  await f.denied();
+}));
+
+test('only a live runner job without early records or extra capabilities gets a permit', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  const job = view.job!;
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  await f.permit();
+  for (const patch of [
+    { recoveryReason: 'post_dispatch_redrive_required' }, { flueSettlement: { outcome: 'completed' } },
+    { stop: { role: 'held' } }, { earlyEngine: { version: 2, ordinary: true } },
+    { runtimePlan: { ...job.runtimePlan, codingWorkspace: { available: true } } },
+    { runtimePlan: { ...job.runtimePlan, imageCapability: { role: 'image', filled: true, acceptsImageInput: false } } },
+  ]) {
+    view.job = { ...job, ...patch } as typeof job;
+    await f.denied();
+  }
+  view.job = job;
+  delete view.executor;
+  await f.denied();
+}));
+
+test('a sign-in continuation job id cannot authorize an ordinary-looking Slack event', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  const turnJobId = 'oauthresume:fixture';
+  const submissionId = await slackTurnSubmissionId(f.request.instanceId, turnJobId);
+  view.job!.dispatchEnvelope!.idempotencyKey = turnJobId;
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  t.mock.method(f.stores.turnJobs, 'matchFlueObservation', () => ({ turnJobId }));
+  const decision = await authorizeEngineSource(f.stores, f.env, { ...f.request, turnJobId, submissionId }, true);
+  assert.ok(decision === 'not_staged');
+}));
+
+test('the default resolver without a Slack requester never authorizes a hosted assignment', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const { env, stores, job } = await staged(t);
+  const result = await routeAssignment(job.assignment, localGatewayAppStores(stores).config, env);
+  assert.equal(result.modelUnavailable, true);
+}));
+
+for (const boundary of ['decrypt', 'encrypt'] as const) {
+  for (const lost of ['enrolled', 'customer', 'member'] as const) {
+    test('authority rechecks ' + lost + ' after ' + boundary, t => withCloudflareUserAgent(async () => {
+      const state = ports(t);
+      const f = await staged(t);
+      const subtle = crypto.subtle;
+      const original = subtle[boundary].bind(subtle);
+      let calls = 0;
+      // Do not capture crypto parameters in a mock call log.
+      const wrapped = async (...args: Parameters<typeof original>) => {
+        const result = await Reflect.apply(original, subtle, args);
+        if (lost === 'member') f.db.run("UPDATE identity_memberships SET status = 'removed'");
+        else { state[lost] = false; state.now += 30_000; }
+        calls++;
+        return result;
+      };
+      Object.defineProperty(subtle, boundary, { configurable: true, value: wrapped });
+      let reseals = 0;
+      if (boundary === 'decrypt') Object.defineProperty(subtle, 'encrypt', {
+        configurable: true, value: async () => { reseals++; throw new Error('unexpected seal'); },
+      });
+      try { await f.denied(); } finally {
+        Reflect.deleteProperty(subtle, boundary);
+        if (boundary === 'decrypt') Reflect.deleteProperty(subtle, 'encrypt');
+      }
+      assert.equal(reseals, 0);
+      assert.equal(calls, 1);
+    }));
+  }
+}
+
+test('an expired positive decision is refreshed after reseal, and checks never issue', t => withCloudflareUserAgent(async () => {
+  const state = ports(t);
+  const f = await staged(t);
+  // The freeze primed both caches. The first owner transaction must also
+  // work after they expire, before any access material has been opened.
+  state.now = 30_000;
+  const check = await authorizeEngineSource(f.stores, f.env, { ...f.request,
+    hosted: { ...f.request.hosted, phase: 'check' } }, true);
+  assert.ok(typeof check === 'object' && check.kind === 'checked' && !('source' in check));
+  assert.deepEqual([state.enrollment, state.funding], [2, 2]);
+  const original = crypto.subtle.encrypt.bind(crypto.subtle);
+  Object.defineProperty(crypto.subtle, 'encrypt', { configurable: true, value: async (...args: Parameters<typeof original>) => {
+    const result = await original(...args);
+    state.now += 30_000;
+    return result;
+  } });
+  state.now += 30_000;
+  try { await f.permit(); } finally { Reflect.deleteProperty(crypto.subtle, 'encrypt'); }
+  assert.deepEqual([state.enrollment, state.funding], [4, 4]);
+}));
+
+const dm = { source: 'dm_message', channelType: 'im', channelId: 'D_TEST', contextMode: 'dm_history' } as const;
+for (const [kind, turn] of [
+  ['DM', dm],
+  ['legacy DM', { ...dm, sessionThreadTs: '1700000000.000001' }],
+  ['thread follow-up', { source: 'implicit_thread_reply', messageTs: '1800000000.000005' }],
+  ['group DM', { ...dm, channelType: 'mpim', channelId: 'G_TEST' }],
+  ['reaction', { source: 'reaction_added', reaction: 'eyes', reactionTargetTs: '1800000000.000001' }],
+  ['unlinked DM', dm],
+] as const) {
+  test('the owner permits a stored ' + kind, t => withCloudflareUserAgent(async () => {
+    ports(t);
+    const linked = kind !== 'unlinked DM';
+    const f = await staged(t, 'fixture_a', linked, undefined, turn);
+    const stored = f.stores.turnJobs.runnerView(f.job.id).job!.turn;
+    assert.equal(stored.source, turn.source);
+    assert.equal(!!stored.actorMembershipId, linked);
+    assert.equal(f.plan.conversation.threadTs, stored.sessionThreadTs ?? stored.threadTs);
+    assert.equal(f.plan.conversation.surface, turn.source === 'dm_message' ? 'direct_message' : 'channel_thread');
+    await f.permit();
+  }));
+}
+
+test('only a person on the stored Slack surface can authorize, independent of input kind', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  const job = view.job!;
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  const original = job.turn;
+  for (const patch of [{ source: 'reaction_added' }, { uiResponse: {} }, { managementApprovalProposalId: 'fixture' },
+    { frontDesk: { via: 'click' } }]) {
+    job.turn = { ...original, ...patch } as typeof original;
+    await f.permit();
+  }
+  const { mintWebConversationId } = await import('../src/slack/web-conversation-id.ts');
+  for (const patch of [{ agentAsk: {} }, { setupWake: {} }, { eventId: 'oauthresume:fixture' }, { userId: 'other' },
+    { frontDesk: { via: 'handoff' } }, { channelId: mintWebConversationId() }]) {
+    job.turn = { ...original, ...patch } as typeof original;
+    await f.denied();
+  }
+  job.turn = original;
+  job.runtimePlan!.conversation.surface = 'test';
+  await f.denied();
+}));
+
+test('a failed, foreign or changed assignment cannot underwrite a matching plan', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  const assignment = view.job!.assignment;
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  for (const change of [{ modelUnavailable: true }, { model: 'anthropic/other' }, { modelCredential: {} },
+    { modelRoute: undefined }, { modelRoute: { ...assignment.modelRoute, payer: 'workspace-key' } }, { workspaceId: 'foreign' }, { agent: { ...assignment.agent, id: 'foreign' } }]) {
+    view.job!.assignment = { ...assignment, ...change } as typeof assignment;
+    await f.denied();
+  }
+}));
+
+test('a Slack sender absent from the plan cannot bypass an existing removed membership', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t, 'fixture_a', false);
+  await f.permit();
+  const view = f.stores.turnJobs.runnerView(f.job.id);
+  view.job!.turn.userId = 'U12345678';
+  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
+  f.db.run("UPDATE identity_memberships SET status = 'removed'");
+  await f.denied();
+}));
+
+test('caller installation hints never determine the source or the sealing ring', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  Object.assign(f.request, { installationId: 'fixture_b', deploymentId: 'fixture_b' });
+  const source = await f.permit();
+  assert.ok(source.installationId === 'fixture_a' && !verifySource(transportEnv('fixture_b'), source));
+}));
+
+test('the owner refuses if funding disappears inside the last synchronous check', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const f = await staged(t);
+  const original = f.stores.turnJobs.runnerView.bind(f.stores.turnJobs);
+  let count = 0;
+  t.mock.method(f.stores.turnJobs, 'runnerView', (id: string) => {
+    if (++count === 3) configurePlatformFunding(undefined);
+    return original(id);
+  });
+  await f.denied();
+  assert.equal(count, 3);
+}));
+
+test('the exact staged Agent pays for two scoped model steps with one launch and no warm host calls', t => withCloudflareUserAgent(async () => {
+  const state = ports(t);
+  let funding = 0;
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => { funding++; return 'customer'; },
+    admit: async () => assert.fail(), charge: async () => assert.fail() });
+  const f = await staged(t);
+  const runner = linkedRunner(t, f);
+  assert.equal(await runner.run(), 'Order 43: shipped');
+  assert.deepEqual(runner.phases, ['check', 'check', 'permit', 'permit', 'check', 'check', 'permit', 'check', 'check']);
+  assert.deepEqual(runner.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
+  assert.deepEqual(runner.sends, [true, true]);
+  assert.deepEqual(runner.records, ['customer', 'customer']);
+  assert.deepEqual([state.enrollment, funding, runner.seats.rows], [1, 1, 0]);
+  assert.equal((await runner.spend()).status, 520);
+}));
+
+test('the hosted submission owns Flue’s nested session prompt and model operations', t => withCloudflareUserAgent(async () => {
+  ports(t);
+  const installation = 'trial';
+  const until = Date.now() + 60_000;
+  configureWorkspaceSubscriptionEnrollment(async (id, provider) =>
+    id === installation && provider === 'anthropic' && until - Date.now() > 30_000);
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async id => {
+    if (id !== installation) throw new Error('Funding unverified');
+    return 'customer';
+  }, admit: async () => assert.fail(), charge: async () => assert.fail() });
+  const f = await staged(t, installation);
+  assert.ok(f.env.CHICKPEA_ENGINE_TRANSPORT_KEY);
+  const runner = linkedRunner(t, f);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  assert.equal(await runner.run(), 'Order 43: shipped');
+  assert.ok(!warnings.mock.calls.some(call => call.arguments[0]?.event === 'chickpea.native_engine.hosted_refusal'));
+  assert.deepEqual(runner.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
+  assert.deepEqual(runner.sends, [true, true]);
+  assert.equal(runner.seats.rows, 0);
+}));
+
+function linkedPorts(t: TestContext) {
+  const state = ports(t);
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => {
+    state.funding++;
+    return state.customer ? 'customer' : 'platform';
+  }, admit: async () => assert.fail(), charge: async () => assert.fail() });
+  return state;
+}
+
+test('hosted cleanup needs a matching stored dispatch and an explicit Stop', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const a = await staged(t), b = await staged(t, 'fixture_b');
+  const jobs = a.stores.turnJobs;
+  const calls: string[] = [];
+  const counting = (env: typeof a.env) => ({ ...env, ENGINE: { idFromName: String, get: () => ({
+    async engineLink(call: { op: string }) { calls.push(call.op); return { ok: false, reason: 'no_grant' }; },
+  }) } });
+  const own = counting(a.env);
+  await releaseAdmission(own, jobs.runnerView(a.job.id).job!);
+  await releaseStoredAdmission(own, jobs, a.job.id, false);
+  await releaseStoredAdmission(counting(b.env), jobs, a.job.id, true);
+  assert.deepEqual(calls, []);
+  assert.ok(jobs.enqueue({ ...a.job, id: 'pending', evtKey: 'pending', msgKey: 'pending' }));
+  assert.ok(jobs.resumeAfterOAuth(a.job.id, 'callback'));
+  for (const id of ['pending', oauthResumeTurnJobId('callback')]) {
+    const job = jobs.runnerView(id).job!;
+    assert.equal(job.assignment.modelRoute?.payer, 'workspace-subscription');
+    assert.ok(!job.runtimePlan);
+    await releaseAdmission(own, job);
+    await releaseStoredAdmission(own, jobs, id, false);
+    await releaseStoredAdmission(own, jobs, id, true);
+    assert.deepEqual(calls, []);
+  }
+  await releaseStoredAdmission(own, jobs, a.job.id, true);
+  assert.deepEqual(calls, ['release']);
+}));
+
+for (const first of ['completed', 'failed', 'evicted'] as const) {
+  test('the companion fences the same job after the first Agent ' + first, t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const r = linkedRunner(t, await staged(t));
+    const send = r.links.engineLink.bind(r.links);
+    const claims: string[] = [];
+    let gone = false;
+    r.links.engineLink = async (call, max) => {
+      if (gone) throw new Error('Agent gone');
+      if (call.op === 'claim') claims.push(JSON.stringify(call.request.job));
+      return send(call, max);
+    };
+    if (first === 'completed') assert.equal(await r.run(), 'Order 43: shipped');
+    else await assert.rejects(r.run(async () => {
+      gone = first === 'evicted';
+      throw new Error('Interrupted');
+    }), /Interrupted/);
+    assert.equal(r.sends.length, first === 'completed' ? 2 : 1);
+    assert.equal(r.seats.rows, gone ? 2 : 0);
+    gone = false;
+    assert.equal(await r.run(), first === 'evicted' ? 'Order 43: shipped' : 'error');
+    assert.ok(claims.length === 2 && claims[0] === claims[1]);
+    assert.equal(r.sends.length, first === 'failed' ? 1 : 2);
+    assert.equal(r.seats.rows, 0);
+  }));
+}
+
+test('the active attempt cannot spread or serialize the Agent environment', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const r = linkedRunner(t, await staged(t));
+  Object.assign(r.env, { sentinel: 'private-environment-value' });
+  assert.equal(await r.run(async () => {
+    const attempt = currentHostedAttempt()!;
+    assert.ok(attempt.live());
+    assert.ok(!('env' in { ...attempt }));
+    assert.ok(!Object.hasOwn(attempt.plan, 'instructions'));
+    assert.ok(!JSON.stringify(attempt).includes('private-environment-value'));
+  }), 'Order 43: shipped');
+}));
+
+test('only an exact first job can stop a dispatched turn after eviction and revocation', t => withCloudflareUserAgent(async () => {
+  const state = linkedPorts(t);
+  const f = await staged(t);
+  const r = linkedRunner(t, f);
+  const link = r.links.engineLink.bind(r.links);
+  let first = '', stopped = '';
+  r.links.engineLink = async (call, max) => {
+    if (call.op === 'claim') first = JSON.stringify(call.request.job);
+    if (call.op === 'release' && call.stop) stopped = JSON.stringify(call.first);
+    return link(call, max);
+  };
+  const answer = await r.run(async () => {
+    const jobs = f.stores.turnJobs;
+    jobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment), source: 'typed',
+      stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
+    state.enrolled = false;
+    state.now = 30_000;
+    r.wake();
+    await releaseStoredAdmission(r.env, jobs, f.job.id, true);
+    assert.equal((await r.spend()).status, 520);
+  });
+  assert.ok(first && first === stopped);
+  assert.notEqual(answer, 'Order 43: shipped');
+  assert.deepEqual(r.sends, [true]);
+}));
+
+for (const loss of ['customer', 'enrolled', 'member', 'disconnect', 'Stop'] as const) {
+  test('a live turn ends before spending again after loss of ' + loss, t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const f = await staged(t);
+    const r = linkedRunner(t, f);
+    const result = await r.run(async () => {
+      if (loss === 'member') f.db.run("UPDATE identity_memberships SET status = 'removed'");
+      else if (loss === 'disconnect') f.db.run("DELETE FROM app_settings WHERE key = 'provider.anthropic.connection'");
+      else if (loss === 'Stop') f.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment),
+        source: 'typed', stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
+      else { state[loss] = false; state.now = 30_000; }
+    });
+    assert.ok(result === 'error' || result === 'aborted');
+    assert.deepEqual(r.sends, [true]);
+    assert.equal(r.seats.rows, 0);
+  }));
+}
+
+function watchRetry(t: TestContext) {
+  const schedule = globalThis.setTimeout;
+  const retry = t.mock.fn(() => {});
+  t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number) => {
+    if (ms === 5000) { retry(); return schedule(fn, 0); }
+    return schedule(fn, ms);
+  });
+  return retry.mock;
+}
+
+test('an unanswered first Agent check refuses without scheduling a retry', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const r = linkedRunner(t, await staged(t));
+  const retry = watchRetry(t);
+  const read = t.mock.fn(async () => { throw new Error('offline'); });
+  configureWorkspaceSubscriptionEnrollment(read);
+  await assert.rejects(r.run(), /Slack turn access ended/);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(retry.callCount(), 0);
+  assert.deepEqual(r.phases, []);
+}));
+
+test('a retained Agent context cannot request another permit after exit', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const r = linkedRunner(t, await staged(t));
+  let retained!: ReturnType<typeof AsyncLocalStorage.snapshot>;
+  assert.equal(await r.run(async () => { retained = AsyncLocalStorage.snapshot(); }), 'Order 43: shipped');
+  const before = [r.phases.length, r.commands.length];
+  await retained(async () => {
+    const attempt = currentHostedAttempt()!;
+    assert.ok(attempt);
+    await assert.rejects(attempt.check('permit'), /Slack turn access ended/);
+    assert.equal(await attempt.refresh(), false);
+  });
+  assert.deepEqual([r.phases.length, r.commands.length], before);
+}));
+
+for (const host of ['enrollment', 'funding'] as const) {
+  test('the Agent waits out one unanswered ' + host + ' read without sending', t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const r = linkedRunner(t, await staged(t));
+    const started = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<boolean>();
+    const budget = host === 'enrollment' ? 3000 : 2000;
+    let reads = 0;
+    const read = async () => {
+      if (++reads > 1) return true;
+      started.resolve();
+      return answer.promise;
+    };
+    const result = r.run(async () => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      if (host === 'enrollment') configureWorkspaceSubscriptionEnrollment(read);
+      else configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
+        funding: async () => await read() ? 'customer' : 'platform',
+        admit: async () => assert.fail(), charge: async () => assert.fail() });
+    });
+    // An earlier refusal must fail here without waiting for a host read that never starts.
+    assert.equal(await Promise.race([started.promise.then(() => true), result.then(() => false)]), true);
+    const phases = r.phases.length;
+    const advance = async (ms: number) => {
+      state.now += ms;
+      t.mock.timers.tick(ms);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    };
+    await advance(budget);
+    answer.resolve(true);
+    await advance(4999);
+    assert.deepEqual([reads, r.sends.length, r.phases.length], [1, 1, phases]);
+    await advance(1);
+    t.mock.timers.reset();
+    assert.equal(await result, 'Order 43: shipped');
+    assert.deepEqual([reads, r.sends.length], [2, 2]);
+  }));
+
+  test('the Agent honours a definite ' + host + ' refusal for 30 seconds', t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const r = linkedRunner(t, await staged(t));
+    assert.equal(await r.run(async () => {
+      const attempt = currentHostedAttempt()!;
+      const retry = watchRetry(t);
+      const flag = host === 'enrollment' ? 'enrolled' : 'customer';
+      state[flag] = false;
+      state.now = 30_000;
+      assert.equal(await attempt.refresh(), false);
+      state[flag] = true;
+      state.now += 29_999;
+      assert.equal(await attempt.refresh(), false);
+      assert.equal(retry.callCount(), 0);
+      assert.equal(state[host], 2);
+      state.now++;
+      assert.equal(await attempt.refresh(), true);
+      assert.equal(state[host], 3);
+    }), 'Order 43: shipped');
+  }));
+}
+
+function rejectionFixture(f: Awaited<ReturnType<typeof staged>>) {
+  const { db, env, stores, request } = f;
+  const store = { db, env, identity: stores.identity, settings: stores.settings };
+  const member = stores.identity.getMembership(request.actorMembershipId!)!;
+  const actor = { membershipId: member.id, userId: member.userId, organizationId: member.organizationId,
+    session: '0'.repeat(64), installationId: f.plan.installation!.installationId };
+  const read = () => readWorkspaceConnection(store, 'anthropic');
+  const status = () => workspaceConnection(store, attestConnectionAction(env, { kind: 'status', actor, vendor: 'anthropic' }));
+  return { store, read, status, actor };
+}
+
+function refusal(status = 401, type = 'authentication_error', message = 'Token revoked') {
+  return async () => Response.json({ type: 'error', error: { type, message } }, { status });
+}
+
+test('hosted Claude rejection retires only its subscription and the next turn needs setup before any lookup', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'app_mention');
+    const { store, read, status } = rejectionFixture(f);
+    const before = read();
+    const key = store.settings.readModelCredential('anthropic');
+    assert.ok(key && before.usable);
+    store.settings.setSetting('provider.openai.connection', JSON.stringify({ version: 2, method: 'api_key', vendor: 'openai',
+      workspaceId: before.workspaceId, installationId: before.installationId, revision: crypto.randomUUID(),
+      key: { source: 'stored', ref: 'other', endpointPolicyId: 'a'.repeat(64) } }));
+    const other = store.settings.getSetting('provider.openai.connection');
+    const { r, posts } = await slackReply(t, { ...f, failure: refusal() });
+    const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    assert.ok(posts.includes(AGENT_FAILURE_TEXT));
+    assert.deepEqual(r.sends, [true]);
+    assert.equal(r.seats.rows, 0);
+    assert.deepEqual(await status(), { status: { method: 'subscription', revision: before.revision,
+      state: 'retired', subscriptionConnected: false, pending: false } });
+    assert.equal(store.settings.getEncryptedCredentialRevision(before.ref!), undefined);
+    assert.deepEqual(store.settings.readModelCredential('anthropic'), key);
+    assert.equal(store.settings.getSetting('provider.openai.connection'), other);
+    const get = t.mock.method(unusedEngineBinding, 'get');
+    const { modelRoute, ...fresh } = f.job.assignment;
+    const assignment = await routeAssignment(fresh, f.app.config, f.env, f.job.turn);
+    assert.equal(assignment.modelUnavailable, true);
+    await assert.rejects(freezeRuntimePlanForTurn({ turn: f.job.turn, assignment, platformEnv: f.env,
+      configStore: f.app.config, settingsStore: f.app.settings, memoryEpoch: Promise.resolve(1),
+      persist: () => assert.fail('unexpected plan') }), { status: 'provider_setup_required', providerId: 'anthropic' });
+    assert.equal(get.mock.callCount(), 0);
+  }));
+
+for (const [name, failure] of Object.entries({
+  plan: refusal(401, 'authentication_error', 'This token is only authorized for use with Claude Code'),
+  usage: refusal(401, 'authentication_error', 'Third-party apps now draw from your extra usage'),
+  limit: refusal(429, 'rate_limit_error'), model: refusal(403), outage: refusal(503),
+  network: async () => { throw new Error('offline'); },
+  timeout: async () => { throw new DOMException('late', 'TimeoutError'); },
+  malformed: async () => new Response('{', { status: 401 }), unrelated: refusal(401, 'api_error'),
+})) test('hosted Claude keeps its sign-in after ' + name, t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const { read } = rejectionFixture(f);
+  const before = read();
+  const r = linkedRunner(t, { ...f, failure });
+  const rejected = t.mock.method(r.rpc, 'engineRejected');
+  assert.equal(await r.run(), 'error');
+  assert.deepEqual(r.sends, [true]);
+  assert.equal(rejected.mock.callCount(), 0);
+  assert.deepEqual(read(), before);
+  await f.permit();
+}));
+
+async function heldRejection(t: TestContext, f: Awaited<ReturnType<typeof staged>>) {
+  const source = await f.permit();
+  const r = linkedRunner(t, { ...f, failure: refusal() });
+  const held = t.mock.method(r.rpc, 'engineRejected', async () => ({ ok: true, value: false }));
+  assert.equal(await r.run(), 'error');
+  assert.deepEqual(r.sends, [true]);
+  const [engine, digest, proof] = held.mock.calls[0]?.arguments ?? [];
+  assert.ok(engine === 'claude-code' && digest === source.bindingDigest && proof);
+  return { source, digest, proof, deliver: () => rejectEngineCredential(f.stores, f.env, engine, digest, proof) };
+}
+
+test('only the issuing installation accepts a signed rejection, once, even with a shared transport root', t =>
+  withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const a = await staged(t), b = await staged(t, 'fixture_b');
+    const { source, digest, proof, deliver } = await heldRejection(t, a);
+    const other = await b.permit();
+    const { rejectionProof } = await import('../src/config/engine-transport-keys.ts');
+    const foreign = rejectionProof(b.env, digest);
+    const reads = state.enrollment;
+    assert.equal(await rejectEngineCredential(a.stores, a.env, 'claude-code', digest, foreign), false);
+    const tampered = (proof.startsWith('a') ? 'b' : 'a') + proof.slice(1);
+    assert.equal(await rejectEngineCredential(a.stores, a.env, 'claude-code', digest, tampered), false);
+    assert.equal(await rejectEngineCredential(a.stores, a.env, 'claude-code', digest, source.proof), false);
+    assert.equal(await rejectEngineCredential(a.stores, a.env, 'codex', digest, proof), false);
+    assert.equal(await rejectEngineCredential(b.stores, b.env, 'claude-code', digest, proof), false);
+    assert.equal(await rejectEngineCredential(b.stores, b.env, 'claude-code', other.bindingDigest, proof), false);
+    assert.equal(await rejectEngineCredential(b.stores, a.env, 'claude-code', digest, proof), false);
+    assert.equal(state.enrollment, reads);
+    await a.permit();
+    assert.equal(await deliver(), true);
+    assert.equal(await deliver(), false);
+    assert.equal(rejectionFixture(a).read().state, 'retired');
+    await b.permit();
+  }));
+
+for (const change of ['off', 'unanswered', 'late enrollment', 'selection', 'access', 'key', 'reconnect',
+  'installation', 'organization', 'reselection'] as const) {
+  test('a late hosted rejection cannot retire after ' + change, t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const f = await staged(t);
+    const { read, actor, store } = rejectionFixture(f);
+    const { source, deliver } = await heldRejection(t, f);
+    const expectedRevision = source.selectionRevision;
+    if (change === 'off') state.enrolled = false; // The original positive is still cached.
+    if (change === 'unanswered') configureWorkspaceSubscriptionEnrollment(async () => { throw new Error('offline'); });
+    if (change === 'late enrollment') configureWorkspaceSubscriptionEnrollment(async () => { state.now += 3000; return true; });
+    const reselect = () => f.db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'", crypto.randomUUID());
+    if (change === 'selection') reselect();
+    if (change === 'reselection') configureWorkspaceSubscriptionEnrollment(async () => { reselect(); return true; });
+    if (change === 'key') {
+      const selected = await workspaceConnection(store, attestConnectionAction(f.env, {
+        kind: 'select', actor, vendor: 'anthropic', method: 'api_key', expectedRevision,
+      }));
+      assert.ok('status' in selected && selected.status.method === 'api_key');
+    }
+    if (change === 'reconnect') {
+      const { intakeContext } = await import('../src/config/workspace-connection.ts');
+      const { workspaceRing, workspaceScope } = await import('../src/config/workspace-connection-record.ts');
+      const { encryptSlackSecretEnvelope } = await import('../src/slack/secret-envelope.ts');
+      const { loadWorkerCredentialKeyring } = await import('../src/slack/worker-credential-keyring.ts');
+      const scope = workspaceScope(store, 'anthropic');
+      const revision = crypto.randomUUID();
+      const envelope = await encryptSlackSecretEnvelope(workspaceRing(loadWorkerCredentialKeyring(f.env), 'pending', f.env),
+        intakeContext(scope, actor.session, expectedRevision, revision), { token: 'sk-ant-oat01-' + 'replacement'.repeat(4) });
+      const connected = await workspaceConnection(store, attestConnectionAction(f.env, {
+        kind: 'connect', actor, vendor: 'anthropic', expectedRevision, revision, scope, envelope,
+      }));
+      assert.ok('status' in connected && connected.status.subscriptionConnected);
+      assert.notEqual(read().generation, source.generation);
+    }
+    if (change === 'access') {
+      // Change only the access revision during the last asynchronous wait.
+      const { seedHostedClaude } = await import('./fixtures/hosted-claude.ts');
+      configureWorkspaceSubscriptionEnrollment(async () => { await seedHostedClaude(store); return true; });
+    }
+    if (change === 'installation' || change === 'organization') {
+      configureWorkspaceSubscriptionEnrollment(async () => {
+        if (change === 'installation') f.db.run("UPDATE installation_binding SET installation_id = 'fixture_b'");
+        else f.db.run("UPDATE installation_binding SET organization_id = 'other'");
+        return true;
+      });
+    }
+    const before = read();
+    assert.equal(await deliver(), false);
+    const after = read();
+    assert.ok(after.usable);
+    if (change === 'access') {
+      assert.notEqual(after.accessRevision, before.accessRevision);
+      assert.equal(after.revision, expectedRevision);
+      assert.equal(after.generation, source.generation);
+    } else if (change === 'reselection') {
+      assert.notEqual(after.revision, expectedRevision);
+      assert.equal(after.accessRevision, source.revision);
+    } else assert.deepEqual(after, before);
+  }));
+}
+
+for (const invalid of ['crossed installation echo', 'missing proof']) {
+  test('the hosted link drops a rejection with ' + invalid, t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const r = linkedRunner(t, { ...f, failure: refusal() });
+    const send = r.links.engineLink.bind(r.links);
+    const rejected = t.mock.method(r.rpc, 'engineRejected');
+    let changed = false;
+    r.links.engineLink = async (call, max) => {
+      const result = await send(call, max);
+      if (!result.ok || result.report?.refusal?.kind !== 'rejected') return result;
+      changed = true;
+      if (invalid === 'crossed installation echo') return { ...result, installationId: 'fixture_b' };
+      const { proof, ...refusal } = result.report.refusal;
+      return { ...result, report: { ...result.report, refusal } };
+    };
+    assert.equal(await r.run(), 'error');
+    assert.ok(changed);
+    assert.equal(rejected.mock.callCount(), 0);
+    await f.permit();
+  }));
+}
+
+test('replacing an enrollment reader invalidates a rejection confirmation already in flight', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const { deliver } = await heldRejection(t, f);
+    configureWorkspaceSubscriptionEnrollment(async () => {
+      configureWorkspaceSubscriptionEnrollment(async () => false);
+      return true;
+    });
+    assert.equal(await deliver(), false);
+    assert.ok(rejectionFixture(f).read().usable);
+  }));
+
+test('multiple rejection replies in one failed hosted turn share one declined host read', t =>
+  withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const f = await staged(t);
+    const r = linkedRunner(t, { ...f, failure: async () => {
+      state.enrolled = false;
+      return refusal()();
+    } });
+    const rejected = t.mock.method(r.rpc, 'engineRejected');
+    const before = state.enrollment;
+    assert.equal(await r.run(), 'error');
+    assert.ok(rejected.mock.callCount() >= 2);
+    assert.equal(state.enrollment - before, 1);
+    assert.ok(rejectionFixture(f).read().usable);
+  }));
+
+for (const [answer, ttl] of [['off', 30_000], ['unanswered', 5_000]] as const) {
+  test('concurrent rejection confirmations share one read and remember ' + answer + ' until expiry', t =>
+    withCloudflareUserAgent(async () => {
+      const state = linkedPorts(t);
+      const f = await staged(t);
+      const { deliver } = await heldRejection(t, f);
+      const read = t.mock.fn(async () => {
+        if (state.enrolled) return true;
+        if (answer === 'unanswered') throw new Error('offline');
+        return false;
+      });
+      configureWorkspaceSubscriptionEnrollment(read);
+      state.enrolled = false;
+      assert.deepEqual(await Promise.all([deliver(), deliver()]), [false, false]);
+      assert.equal(read.mock.callCount(), 1);
+      state.enrolled = true;
+      state.now += ttl - 1;
+      assert.equal(await deliver(), false);
+      assert.equal(read.mock.callCount(), 1);
+      assert.ok(rejectionFixture(f).read().usable);
+      state.now++;
+      assert.equal(await deliver(), true);
+      assert.equal(read.mock.callCount(), 2);
+      assert.equal(rejectionFixture(f).read().state, 'retired');
+    }));
+}
+
+test('outbound cannot sign a rejection for a spend whose claim proof was replaced', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const r = linkedRunner(t, { ...f, failure: refusal() });
+    const egress = r.engine.engineEgress.bind(r.engine);
+    let changed = false;
+    t.mock.method(r.engine, 'engineEgress', async (...args: Parameters<typeof egress>) => {
+      const result = await egress(...args);
+      if (result.allow && 'source' in result && result.source) {
+        changed = true;
+        return { ...result, source: { ...result.source, proof: '0'.repeat(64) } };
+      }
+      return result;
+    });
+    const rejected = t.mock.method(r.rpc, 'engineRejected');
+    assert.equal(await r.run(), 'error');
+    assert.ok(changed);
+    assert.equal(rejected.mock.callCount(), 0);
+    await f.permit();
+  }));
+
+test('a guest with the placeholder and exact spend coordinates cannot report a fabricated rejection', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const installationId = f.plan.installation!.installationId;
+    let accepted: boolean | undefined;
+    const r = linkedRunner(t, { ...f, failure: async (): Promise<Response> => {
+      const placeholder = r.container.launches[0]!.placeholder;
+      const checked = await r.engine.engineEgress({ op: 'check', placeholder, installationId });
+      assert.ok(checked.allow && 'seal' in checked && checked.seal && checked.bindingDigest && checked.deploymentId);
+      const { seq, seal, deploymentId, bindingDigest } = checked;
+      const result = await r.engine.engineEgress({ op: 'report', installationId, deploymentId, bindingDigest, seal, placeholder,
+        report: { seq, responseId: '', state: 'unknown', refusal: { v: 1, kind: 'rejected', id: bindingDigest },
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } });
+      accepted = result.allow;
+      return refusal(503)();
+    } });
+    assert.equal(await r.run(), 'error');
+    assert.equal(accepted, false);
+    await f.permit();
+  }));
+
+test('a bare hosted digest cannot retire, refresh or rewrite the selected pair', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const store = { db: f.db, env: f.env, identity: f.stores.identity, settings: f.stores.settings };
+  const before = readWorkspaceConnection(store, 'anthropic');
+  const { bindingDigest } = await f.permit();
+  assert.equal(await rejectEngineCredential(f.stores, f.env, 'claude-code', bindingDigest), false);
+  assert.equal(requestEngineRenewal(f.stores, f.env, bindingDigest, { waitUntil: () => assert.fail() }), false);
+  assert.ok(JSON.stringify(before) === JSON.stringify(readWorkspaceConnection(store, 'anthropic')));
+  await f.permit();
+}));
+
+test('a hung owner cannot hold Agent authorization beyond 15 seconds', async t => {
+  const { boundedOwnerWait } = await import('../src/agents/hosted-attempt.ts');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const gate = Promise.withResolvers<void>();
+  const attempt = boundedOwnerWait(() => gate.promise);
+  t.mock.timers.tick(15_000);
+  await assert.rejects(attempt, /Slack turn access ended/);
+  gate.resolve();
+});
+
+for (const attack of ['owner', 'source', 'replayed permit', 'stale', 'legacy', 'untagged permit', 'revision', 'installation', 'digest', 'ambiguous', 'forged proof'] as const) {
+  test('a crossed or ambiguous ' + attack + ' never authorizes another request', t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const a = await staged(t), b = await staged(t, 'fixture_b');
+    for (const [f, other] of [[a, b], [b, a]] as const) {
+      const r = linkedRunner(t, f);
+      const original = r.rpc.engineAuthority.bind(r.rpc);
+      let previous = '';
+      let saved: Awaited<ReturnType<typeof f.permit>> | undefined;
+      r.rpc.engineAuthority = async (request, scoped) => {
+        const reply = await original(attack === 'owner' ? other.request : request, scoped);
+        if (!reply.ok || typeof reply.value === 'string' || reply.value.kind !== 'hosted') return reply;
+        const result = reply.value;
+        if (attack === 'legacy' || attack === 'untagged permit' && request.hosted?.phase === 'permit') return { ok: true, value: result.decision };
+        if (attack === 'stale' && previous) result.nonce = previous;
+        previous = result.nonce;
+        if (attack === 'replayed permit' && typeof result.decision === 'object' && result.decision.kind === 'workspace') {
+          result.decision.source = saved ??= result.decision.source;
+        }
+        if (attack === 'forged proof' && typeof result.decision === 'object' && result.decision.kind === 'workspace') {
+          result.decision.source.proof = '0'.repeat(64);
+        }
+        if (attack === 'source' && typeof result.decision === 'object' && result.decision.kind === 'workspace') {
+          result.decision.source = await other.permit();
+        }
+        return reply;
+      };
+      const send = r.links.engineLink.bind(r.links);
+      r.links.engineLink = async (call, max) => {
+        const reply = await send(call, max);
+        if (reply.ok && call.op === 'claim') {
+          if (attack === 'revision') reply.sourceRevision = crypto.randomUUID();
+          if (attack === 'installation') reply.installationId = other.plan.installation!.installationId;
+          if (attack === 'digest') reply.bindingDigest = '0'.repeat(64);
+          if (attack === 'ambiguous') throw new Error('disconnected');
+        }
+        return reply;
+      };
+      const result = await r.run().catch(() => 'refused');
+      assert.notEqual(result, 'Order 43: shipped');
+      assert.equal(r.sends.length, 0);
+      // Refuse here even when the companion would independently fence a bad revision.
+      assert.equal(r.commands.includes('permit'), false);
+      if (attack === 'untagged permit') assert.ok(r.phases.includes('permit') && !r.commands.includes('claim'));
+      if (attack === 'forged proof') assert.deepEqual(r.commands, ['stop', 'release']);
+      assert.ok(r.commands.filter(c => c === 'claim').length <= 1);
+    }
+  }));
+}
+
+test('the Agent refuses a stale permit before sending and notices a changed stage at the same revision', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const r = linkedRunner(t, f);
+  let checked = false;
+  await r.run(async () => {
+    const attempt = currentHostedAttempt()!;
+    assert.ok(await attempt.check('permit') === 'allowed');
+    const now = Date.now();
+    const clock = t.mock.method(Date, 'now', () => now + 15_000);
+    try {
+      assert.ok(attempt.live());
+      assert.throws(() => attempt.takeSource(), /access ended/);
+    } finally { clock.mock.restore(); }
+    r.replacePlan({ ...f.plan, artifactDestination: { ...f.plan.artifactDestination, threadTs: '1811111111.000002' } });
+    assert.equal(attempt.live(), false);
+    checked = true;
+  });
+  assert.ok(checked);
+  assert.equal(r.sends.length, 1);
+}));
+
+test('a replacement fails at the turn and revocation after result authorization prevents the link', t => withCloudflareUserAgent(async () => {
+  const state = linkedPorts(t);
+  const f = await staged(t);
+  const r = linkedRunner(t, f);
+  const { SlackHarnessTurn } = await import('../src/agents/slack-harness.ts');
+  const steps = t.mock.method(SlackHarnessTurn.prototype, 'step');
+  let revoked = false;
+  await r.run(async () => {
+    const harness = steps.mock.calls[0]!.this as InstanceType<typeof SlackHarnessTurn>;
+    const submission = harness['submission'];
+    assert.throws(() => submission.open(undefined, 'summary'), /engine launch was refused/);
+    const authorize = submission.authorize;
+    submission.authorize = async phase => {
+      const allowed = await authorize(phase);
+      if (allowed && phase === 'result') {
+        revoked = true;
+        state.enrolled = false;
+        state.now = 30_000;
+      }
+      return allowed;
+    };
+  });
+  assert.ok(revoked);
+  assert.ok(!r.commands.includes('result'));
+  assert.equal(r.sends.length, 1);
+}));
+
+test('even in a live turn the caller cannot replace the launch, present a bare link or reuse a permit', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const r = linkedRunner(t, f);
+  const send = r.links.engineLink.bind(r.links);
+  let attempts = 0;
+  r.links.engineLink = async (call, max) => {
+    if (call.op === 'claim') {
+      attempts++;
+      const bare = connectEngine(r.env, engineSandboxId(f.job.id, f.plan.installation!.installationId));
+      assert.equal((await bare.engineLink(call)).ok, false);
+      assert.ok(currentHostedAttempt());
+      assert.throws(() => currentHostedAttempt()!.takeSource());
+      assert.throws(() => engineHost(r.env, f.job.id).open(call.turn));
+    }
+    return send(call, max);
+  };
+  assert.equal(await r.run(), 'Order 43: shipped');
+  assert.equal(attempts, 1);
+}));
+
+async function runKeyTurn(b: Awaited<ReturnType<typeof staged>>) {
+  const { config, settings } = localGatewayAppStores(b.stores);
+  const { modelRoute: previous, ...assignment } = b.job.assignment;
+  const { modelRoute } = await routeAssignment(assignment, config, b.env);
+  assert.equal(modelRoute?.payer, 'workspace-key');
+  const runId = b.request.submissionId;
+  const grant = await installationModelAccessGrant('anthropic', b.env, runId, settings, modelRoute);
+  assert.ok(grant?.fundingSource === 'customer' && modelRoute);
+  configureModelAccessResolver(createInstallationModelAccessResolver({ settings: () => settings }));
+  const modelAccess = createModelAccessInterceptor({ lookup: async () => ({ grant, modelRoute, runId,
+    env: b.env, agentId: assignment.agentId, runKind: 'interactive' }), installationGrants: async () => assert.fail() });
+  const context = { agentName: 'chickpea-slack-v2', instanceId: b.request.instanceId, submissionId: runId };
+  const { model: keyModel, sent } = scriptedProvider([callsTools('read_slack_channel'), answers], { providerId: 'anthropic' });
+  await modelAccess({ type: 'agent', operationKind: 'prompt', operationId: 'reply' }, context, async () => {
+    const ask = () => registeredPiProvider('anthropic')!.streamSimple({ ...keyModel, id: model.split('/')[1]! },
+      normalizeContext({ messages: [{ role: 'user', content: 'Order?', timestamp: 1 }] }), {}).result();
+    assert.equal((await ask()).stopReason, 'toolUse');
+    await runFeeInterceptor({ type: 'tool', toolName: 'read_slack_channel' } as never, context, async () => {});
+    assert.equal((await ask()).stopReason, 'stop');
+  });
+  assert.equal(sent.length, 2);
+  return { modelAccess, context };
+}
+
+for (const mode of ['off', 'unanswered']) for (const exit of ['disconnect', 'api_key']) {
+  test(exit + ' with enrollment ' + mode + ' restores key execution without enrollment or companion calls', t =>
+    withCloudflareUserAgent(async () => {
+      linkedPorts(t);
+      const f = await staged(t);
+      const member = f.stores.identity.getMembership(f.request.actorMembershipId!)!;
+      const store = { db: f.db, env: f.env, identity: f.stores.identity, settings: f.stores.settings };
+      const read = t.mock.fn(async () => {
+        if (mode === 'unanswered') throw new Error('offline');
+        return false;
+      });
+      configureWorkspaceSubscriptionEnrollment(read);
+      const result = await workspaceConnection(store, attestConnectionAction(f.env, {
+        ...(exit === 'disconnect' ? { kind: 'disconnect' } : { kind: 'select', method: 'api_key' }),
+        vendor: 'anthropic', expectedRevision: f.plan.modelRoute!.connection!.selectionRevision, actor: {
+          session: '0'.repeat(64), userId: member.userId, membershipId: member.id,
+          organizationId: member.organizationId, installationId: 'fixture_a',
+        },
+      }));
+      assert.ok('status' in result && result.status.method === 'api_key');
+      const { resetModelAccessForTests } = await import('../src/config/model-access.ts');
+      t.after(resetModelAccessForTests);
+      const get = t.mock.method(unusedEngineBinding, 'get');
+      read.mock.resetCalls();
+      await runKeyTurn(f);
+      assert.equal(read.mock.callCount(), 0);
+      assert.equal(get.mock.callCount(), 0);
+    }));
+}
+
+test('the ledger behind the funding port has identical fee rows and no model debit on either installation', t =>
+  withCloudflareUserAgent(async () => {
+    const state = ports(t);
+    const ledger = new DatabaseSync(':memory:');
+    t.after(() => ledger.close());
+    ledger.exec('CREATE TABLE fees (installation, run, tier, agent, UNIQUE(installation,run,tier))');
+    const attempts: string[] = [];
+    const post = ledger.prepare('INSERT OR IGNORE INTO fees VALUES (?, ?, ?, ?)');
+    configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+      admit: async () => assert.fail(),
+      async charge() { post.run('unexpected', 'unexpected', 'model', 'unexpected'); },
+      async postFee(row) {
+        attempts.push(row.installationId + '/' + row.tier);
+        return post.run(row.installationId, row.runId, row.tier, row.agentId).changes ? { kind: 'posted' } : { kind: 'duplicate' };
+      },
+    });
+    const a = await staged(t, 'fixture_a', true, 'app_mention'), b = await staged(t, 'fixture_b');
+    const member = b.stores.identity.getMembership(b.request.actorMembershipId!)!;
+    const store = { db: b.db, env: b.env, identity: b.stores.identity, settings: b.stores.settings };
+    const result = await workspaceConnection(store, attestConnectionAction(b.env, { kind: 'select', vendor: 'anthropic',
+      method: 'api_key', expectedRevision: b.plan.modelRoute!.connection!.selectionRevision, actor: {
+        session: '0'.repeat(64), userId: member.userId, membershipId: member.id, organizationId: member.organizationId,
+        installationId: 'fixture_b',
+      } }));
+    assert.ok('status' in result && result.status.method === 'api_key');
+    const { posts, r } = await slackReply(t, a);
+    assert.ok(posts.includes('Order 43: shipped'));
+    const before = state.enrollment;
+    const { modelAccess, context } = await runKeyTurn(b);
+    assert.equal(state.enrollment, before);
+    assert.deepEqual(attempts, ['fixture_a/chat', 'fixture_a/task', 'fixture_b/chat', 'fixture_b/task']);
+    // Each attempt repeats chat once under the same fee identity. Only the
+    // original reaches a qualifying tool. The host deduplicates the retry.
+    assert.equal(await r.run(), 'error');
+    await modelAccess({ type: 'agent', operationKind: 'prompt', operationId: 'retry' }, context, async () => {});
+    assert.deepEqual(attempts.slice(4), ['fixture_a/chat', 'fixture_b/chat']);
+    assert.deepEqual(ledger.prepare('SELECT * FROM fees ORDER BY installation, tier').all().map(r => ({ ...r })),
+      [a, b].flatMap(f => ['chat', 'task'].map(tier => ({ installation: f.plan.installation!.installationId,
+        run: f.request.submissionId, tier, agent: f.plan.agentId }))));
+  }));
+
+test('owner must revalidate the installed assignment inside the freeze transaction', t => withCloudflareUserAgent(async () => {
+  const state = linkedPorts(t);
+  const a = await staged(t), b = await staged(t, 'fixture_b');
+  for (const [f, other] of [[a, b], [b, a]] as const) {
+    const { turnJobs } = f.stores;
+    const id = 'pending_freeze';
+    turnJobs.enqueue({ ...f.job, id, evtKey: id, msgKey: id });
+    assert.ok(turnJobs.assignRunner(id));
+    turnJobs.confirmRunner(id);
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan));
+    const verify = await prepareHostedFreeze(f.stores, f.env);
+    const { modelRoute, ...legacy } = f.job.assignment;
+    const old = 'unrouted';
+    assert.ok(turnJobs.enqueue({ ...f.job, id: old, evtKey: old, msgKey: old, assignment: legacy }));
+    assert.ok(turnJobs.assignRunner(old));
+    turnJobs.confirmRunner(old);
+    assert.throws(() => turnJobs.freezeRuntimePlan(old, f.plan, verify));
+    assert.equal(turnJobs.getFrozenRuntimePlan(old), undefined);
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, other.plan, verify));
+    state.now += 30_000;
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan, verify));
+    f.db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'", crypto.randomUUID());
+    const replaced = await prepareHostedFreeze(f.stores, f.env);
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan, replaced));
+    assert.equal(turnJobs.getFrozenRuntimePlan(id), undefined);
+    f.db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key = 'provider.anthropic.connection'",
+      modelRoute!.connection!.selectionRevision);
+    const warmed = await prepareHostedFreeze(f.stores, f.env);
+    f.db.run("DELETE FROM app_settings WHERE key = 'provider.anthropic.connection'");
+    assert.throws(() => turnJobs.freezeRuntimePlan(id, f.plan, warmed));
+    assert.equal(turnJobs.getFrozenRuntimePlan(id), undefined);
+    state.now += 30_000;
+    const before = state.enrollment;
+    await assert.rejects(prepareHostedFreeze(f.stores, f.env));
+    assert.equal(state.enrollment, before);
+  }
+}));
+
+test('a hosted native plan cannot mount or invoke coding, picture or screenshot tools', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const { canViewSlackPictures } = await import('../src/slack/thread-files.ts');
+  const { createRuntimePlanArtifactTools, runtimePlanWorkspaceToolsMounted } = await import('../src/agents/slack-thread.ts');
+  const { createArtifactReceiptAccumulator } = await import('../src/slack/artifact-receipts.ts');
+  const forged = { ...f.plan, codingWorkspace: { available: true as const },
+    imageCapability: { role: 'image' as const, filled: true, acceptsImageInput: true },
+    browserCapability: { provider: 'browserbase' as const } };
+  assert.equal(canViewSlackPictures(f.plan), false);
+  assert.equal(runtimePlanWorkspaceToolsMounted(forged, false), false);
+  const tools = createRuntimePlanArtifactTools(forged, createArtifactReceiptAccumulator(() => {}), () => {});
+  assert.ok(tools.every(tool => !['generate_image', 'recover_image', 'browser_look'].includes(tool.name)));
+  const r = linkedRunner(t, f);
+  assert.equal(await r.run(async () => {
+    const { currentPictureReceiver, currentUploadReceiver } = await import('../src/agents/native-engine-provider.ts');
+    assert.equal(currentPictureReceiver(), undefined);
+    assert.equal(currentUploadReceiver(), undefined);
+    await assert.rejects(r.nested('absent'), { code: 'scope_missing' });
+    await assert.rejects(r.nested('joined'), { code: 'scope_missing' });
+    for (const tool of ['workspace_task', 'workspace_open', 'generate_image', 'recover_image', 'browser_look']) {
+      await assert.rejects(r.invoke(tool, async () => assert.fail()), { code: 'scope_missing' });
+    }
+  }), 'Order 43: shipped');
+  assert.equal(r.sends.length, 2);
+}));
+
+test('a hosted subscription follow-up is never folded into a key or subscription head, or vice versa', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const rows = f.stores.turnJobs;
+  for (const pair of ['sk', 'ss', 'ks']) {
+    const threadTs = '180000000' + (['sk', 'ss', 'ks'].indexOf(pair) + 1) + '.000001';
+    for (let i = 0; i < 2; ++i) {
+      const id = pair + i;
+      const assignment = { ...f.job.assignment };
+      if (pair[i] === 'k') delete assignment.modelRoute;
+      rows.enqueue({ id, msgKey: id, evtKey: id, assignment, turn: { ...f.job.turn, eventId: id,
+        threadTs, messageTs: threadTs.slice(0, -1) + (i + 1), source: i ? 'implicit_thread_reply' : 'app_mention' } });
+    }
+    assert.equal(rows.fold({ phase: 'start', headId: pair + 0 }).messages.length, 0);
+  }
+}));
+
+async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & { failure?: () => Promise<Response> }, tool = async () => {}, prior = '', limits?: string) {
+  const r = linkedRunner(t, f, limits);
+  const { turn, assignment } = f.job;
+  const posts: string[] = [];
+  const ok = async () => ({ ok: true, channel: turn.channelId, ts: '1800000000.000005', messages: [] });
+  const post = async (input: { text?: string; markdown_text?: string; chunks?: { text?: string }[] }) => {
+    posts.push(input.text ?? input.markdown_text ?? input.chunks?.map(c => c.text).join('') ?? '');
+    return ok();
+  };
+  const client = { apiCall: ok, assistant: { threads: { setStatus: ok } }, reactions: { add: ok, remove: ok },
+    conversations: { replies: ok, history: ok, info: async () => ({ ok: true, channel: { id: turn.channelId, is_member: true } }),
+      members: async () => ({ ok: true, members: [turn.userId, 'UBOT'] }) },
+    users: { info: async () => ({ ok: true, user: { id: turn.userId, team_id: turn.workspaceId } }) },
+    chat: { postMessage: post, startStream: post, appendStream: post, stopStream: post, update: post, delete: ok } };
+  const env = { ...f.env, [CHICKPEA_SLACK_AGENT_BINDING]: {
+    idFromName: (id: string) => id, get: () => ({ chickpeaWake: async () => 'history' }),
+  } };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ ok: true, channel: { id: turn.channelId, is_member: true },
+    members: ['UBOT', turn.userId], user: { id: turn.userId, team_id: turn.workspaceId } });
+  t.after(() => { globalThis.fetch = originalFetch; });
+  await runTurn(turn, assignment, env, {
+    installationContext: { workspaceId: turn.workspaceId, transportMode: 'direct', botUserId: 'UBOT',
+      botToken: 'synthetic', sharedAppReads: false, client: client as never }, turnId: f.job.id, appStores: f.app, settingsStore: f.app.settings,
+    locallyStopped: () => f.stores.turnJobs.runnerView(f.job.id).job?.stop?.role === 'stopped',
+    stopEnding: { finish: async () => ({ stopperUserId: turn.userId, unread: 0, pullRequests: [], windingDown: false }) },
+    runtimePlanDecision: f.decision, usageRecordingEnabled: false, publicUrl: 'https://example.invalid',
+    async agentPrompt(input) {
+      assert.equal(input.runtimePlan?.harnessRevision, f.plan.harnessRevision);
+      await stageTurnInputForDispatch({ ...input, stageTurnInput: r.stageInput }, f.dispatch, f.plan,
+        r.observation, undefined, Date.now(), true);
+      const text = await r.run(tool, prior);
+      if (!text || text === 'error' || text === 'aborted') {
+        const { AgentPromptFailure } = await import('../src/slack/flue-dispatch.ts');
+        throw new AgentPromptFailure('agent');
+      }
+      return { text, requestedModel: model, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' };
+    },
+  });
+  return { r, posts: posts.join('') };
+}
+
+test('a hosted refusal matches its link log and leaves the Slack failure and Owner status unchanged', t =>
+  withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const f = await staged(t, 'trial', true, 'app_mention');
+    const { status } = rejectionFixture(f);
+    const before = await status();
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const logs = t.mock.method(console, 'log', () => {});
+    const { r, posts } = await slackReply(t, f, async () => {
+      state.customer = false;
+      state.now += 30_000;
+    });
+    const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    assert.ok(posts.includes(AGENT_FAILURE_TEXT));
+    assert.ok(!posts.includes('unfunded'));
+    assert.deepEqual(r.sends, [true]);
+    const link = logs.mock.calls.find(call => call.arguments[0]?.event === 'chickpea.native_engine.link_attempt');
+    assert.ok(link?.arguments[0].turnRef);
+    const event = 'chickpea.native_engine.hosted_refusal';
+    assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
+      [[{ event, site: 'model', reason: 'unfunded', turnRef: link.arguments[0].turnRef }]]);
+    state.customer = true;
+    assert.deepEqual(await status(), before);
+  }));
+
+for (const source of ['app_mention', 'dm_message', 'implicit_thread_reply'] as const) {
+  test('Slack ' + source + ' freezes, stages and delivers a scoped two-step reply', t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const thread = source === 'implicit_thread_reply';
+    const f = await staged(t, 'fixture_a', true, source);
+    assert.equal(f.plan.codingWorkspace, undefined);
+    assert.equal(f.plan.imageCapability?.filled, false);
+    const { r, posts } = await slackReply(t, f, async () => {}, thread ? 'Number 43' : '');
+    assert.ok(posts.includes('Order 43: shipped'), 'missing delivered answer');
+    assert.equal(r.history(), thread);
+    assert.deepEqual(r.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
+    assert.deepEqual(r.sends, [true, true]);
+    assert.deepEqual([state.enrollment, state.funding, r.seats.rows], [1, 1, 0]);
+  }));
+}
+
+for (const origin of ['ask', 'setup', 'handoff', 'oauth', 'web'] as const) {
+  test('a held subscription cannot answer a ' + origin + ' continuation', t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'dm_message');
+    const { mintWebConversationId } = await import('../src/slack/web-conversation-id.ts');
+    const { turn } = f.job;
+    if (origin === 'ask') Object.assign(turn, { agentAsk: {} });
+    if (origin === 'setup') Object.assign(turn, { setupWake: { notice: 'Setup completed.' } });
+    if (origin === 'handoff') Object.assign(turn, { frontDesk: { via: 'handoff' } });
+    if (origin === 'oauth') turn.eventId = 'oauthresume:fixture';
+    if (origin === 'web') turn.channelId = f.job.assignment.channelId = mintWebConversationId();
+    const { r, posts } = await slackReply(t, f);
+    assert.equal(r.phases.length, 0);
+    assert.equal(r.commands.length, 0);
+    const { AGENT_FAILURE_TEXT, WEB_CHAT_AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    const text = origin === 'web' ? WEB_CHAT_AGENT_FAILURE_TEXT : AGENT_FAILURE_TEXT;
+    assert.ok(posts.includes(origin === 'setup' ? 'Setup completed.\n\n' + text : text));
+  }));
+}
+
+test('released peers refuse the unchanged stored subscription plan without a plain retry', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'app_mention');
+    const { portsForBegin } = await import('../src/slack/legacy-turn-store.ts');
+    const { hasImplicitKeys } = await import('../src/agents/turn-selections.ts');
+    const { releasedPlan } = await import('./helpers/mixed-build.ts');
+    const stored = f.stores.turnJobs.getFrozenRuntimePlan(f.job.id)!.runtimePlan;
+    assert.equal(stored.modelRoute?.payer, 'workspace-subscription');
+    assert.equal(stored.modelRoute?.harness, 'claude-code');
+    assert.ok(stored.modelRoute?.connection?.selectionRevision);
+    assert.equal(hasImplicitKeys(f.plan), false);
+    assert.deepEqual(f.plan, stored);
+    assert.deepEqual(f.dispatch.initialData, stored);
+    let writes = 0;
+    const old = portsForBegin({ env: f.env, turnJobs: { freezeRuntimePlan() { writes++; } } } as never, {});
+    await assert.rejects(async () => old.turnJobs.freezeRuntimePlan(f.job.id, f.plan), /lacks engine/);
+    assert.equal(writes, 0);
+    // A peer change after the capability check can still reach a released parser.
+    const stages: unknown[] = [];
+    const agent = {
+      async chickpeaWake() { return true; },
+      async chickpeaStageTurnInput(json: string, ...rest: unknown[]) {
+        const { runtimePlan } = JSON.parse(json);
+        stages.push({ runtimePlan, implicit: rest[3] });
+        releasedPlan(runtimePlan);
+      },
+    };
+    const env = { ...f.env, [CHICKPEA_SLACK_AGENT_BINDING]: { idFromName: String, get: () => agent } };
+    await assert.rejects(stageTurnInputForDispatch({
+      env, turnId: f.job.id, conversationKey: f.plan.conversation.continuityKey, requestedModel: model,
+      message: f.job.turn.text, state: {} as never,
+    }, f.dispatch, f.plan, { generation: f.job.id }, undefined, Date.now()), { status: 503 });
+    assert.deepEqual(stages, [{ runtimePlan: JSON.parse(JSON.stringify(stored)), implicit: undefined }]);
+    assert.deepEqual(f.stores.turnJobs.getFrozenRuntimePlan(f.job.id)!.runtimePlan, stored);
+    assert.deepEqual(f.plan, stored);
+  }));
+
+for (const loss of ['customer', 'enrolled', 'member', 'agent', 'disconnect', 'key', 'Stop', 'overflow'] as const) {
+  test('Slack ends with the existing text after ' + loss, t => withCloudflareUserAgent(async () => {
+    const state = linkedPorts(t);
+    const { SlackHarnessTurn } = await import('../src/agents/slack-harness.ts');
+    const steps = loss === 'overflow' ? t.mock.method(SlackHarnessTurn.prototype, 'step') : undefined;
+    const f = await staged(t, 'fixture_a', true, loss === 'overflow' ? 'implicit_thread_reply' : 'dm_message');
+    const { r, posts } = await slackReply(t, f, async () => {
+      if (loss === 'customer' || loss === 'enrolled') { state[loss] = false; state.now += 30_000; }
+      if (loss === 'member') f.db.run("UPDATE identity_memberships SET status = 'removed'");
+      if (loss === 'agent') f.db.run("UPDATE config_agents SET credential_incarnation = 'changed'");
+      if (loss === 'disconnect' || loss === 'key') {
+        const member = f.stores.identity.getMembership(f.request.actorMembershipId!)!;
+        const actor = { membershipId: member.id, userId: member.userId, organizationId: member.organizationId,
+          session: '0'.repeat(64), installationId: f.plan.installation!.installationId };
+        const result = await workspaceConnection({ db: f.db, env: f.env, identity: f.stores.identity, settings: f.stores.settings },
+          attestConnectionAction(f.env, { actor, vendor: 'anthropic', expectedRevision: f.plan.modelRoute!.connection!.selectionRevision,
+            ...(loss === 'key' ? { kind: 'select', method: 'api_key' } : { kind: 'disconnect' }) }));
+        assert.ok('status' in result);
+      }
+      if (loss === 'Stop') f.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment),
+        source: 'typed', stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
+    }, loss === 'overflow' ? 'earlier '.repeat(550_000) : '');
+    if (loss === 'disconnect' || loss === 'key') {
+      // A later turn can use the saved key. The frozen turn still cannot.
+      const before = state.enrollment;
+      const { modelRoute: previous, ...fresh } = f.job.assignment;
+      const next = await routeAssignment(fresh, f.app.config, f.env, f.job.turn);
+      assert.equal(next.modelRoute?.payer, 'workspace-key');
+      const admitted = await assignmentForPlan(next, f.app.config, f.env);
+      assert.equal(admitted.modelRoute?.payer, loss === 'key' ? 'workspace-key' : undefined);
+      assert.equal(state.enrollment, before);
+      assert.equal(previous?.payer, 'workspace-subscription');
+      await f.denied();
+      assert.equal(r.commands.filter(command => command === 'claim').length, 1);
+    }
+    if (steps) {
+      assert.equal(steps.mock.callCount(), 1);
+      await assert.rejects(steps.mock.calls[0]!.result!, /^Error: Slack worker failed\.$/);
+      assert.ok(!r.commands.includes('claim'));
+    }
+    assert.equal(r.sends.length, loss === 'overflow' ? 0 : 1);
+    assert.equal(r.seats.rows, 0);
+    const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    assert.ok(posts.includes(loss === 'Stop' ? 'Stopped by <@U12345678>.' : AGENT_FAILURE_TEXT));
+  }));
+}
+
+test('a scripted model can disclose the limits from its first launch in a Slack reply', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'dm_message');
+    const { HOSTED_CLAUDE_LIMITS } = await import('../src/agents/slack-thread.ts');
+    const { r, posts } = await slackReply(t, f, undefined, '', HOSTED_CLAUDE_LIMITS);
+    assert.equal(r.sends.length, 1);
+    assert.ok(posts.includes('Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn.'));
+  }));
+
+test('hosted Slack lists text handles and explicitly refuses pictures and native PDF without a second model', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const { plan } = await staged(t);
+    const { createSlackAttachmentAnalysis, formatSlackAttachmentSignal } = await import('../src/slack/attachment-context.ts');
+    const { HOSTED_CLAUDE_LIMITS } = await import('../src/agents/slack-thread.ts');
+    assert.equal(HOSTED_CLAUDE_LIMITS, 'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn. Say so if requested. Read text files with read_slack_file.');
+    let calls = 0;
+    const result = await createSlackAttachmentAnalysis({
+      plan, gateway: {} as never, intake: { kind: 'ready', request: 'Read', fileIds: ['F1', 'F2', 'F3'], count: 3 },
+      async prompt() { calls++; return { text: 'unexpected' }; },
+      normalize: async () => ({ attachments: [
+        { ordinal: 1, fileId: 'F1', label: 'A', filename: 'a.txt', kind: 'text', text: 'hello', handle: 'file:1',
+          representation: 'text_original', contentType: 'text/plain' },
+        { ordinal: 2, fileId: 'F2', label: 'B', filename: 'b.png', kind: 'image', representation: 'image_original',
+          contentType: 'image/png', image: { type: 'image', data: 'aQ==', mimeType: 'image/png' } },
+        { ordinal: 3, fileId: 'F3', label: 'C', filename: 'c.pdf', kind: 'pdf', representation: 'pdf_original',
+          contentType: 'application/pdf', bytes: new Uint8Array(), text: '', pdfCompleteness: 'native_required' },
+      ], failures: [], totalBytes: 10, totalCharacters: 5 }),
+    });
+    assert.equal(calls, 0);
+    const { body } = formatSlackAttachmentSignal(result);
+    assert.match(body, /handle=file:1 .*read_slack_file/);
+    assert.match(body, /This Agent’s model cannot read images/);
+    assert.match(body, /Provide a text-searchable PDF so its contents can be verified completely/);
+  }));
+
+for (const transition of ['reconnect', 'replace', 'reselect'] as const) test(
+  'hosted turns use the current sign-in after ' + transition, t => withCloudflareUserAgent(async () => {
+  const state = linkedPorts(t);
+  const installationId = 'trial';
+  const workspace = turnJob('first').turn.workspaceId;
+  const fixture = await hostedOwner(t, { ...transportEnv(installationId), ENGINE: unusedEngineBinding }, workspace);
+  const { env, store, stores } = fixture;
+  const member = stores.identity.resolveSlackIdentity(workspace, 'U12345678')!.membership;
+  const actor = { membershipId: member.id, userId: member.userId, organizationId: member.organizationId,
+    session: '0'.repeat(64), installationId };
+  const { intakeContext } = await import('../src/config/workspace-connection.ts');
+  const { workspaceRing, workspaceScope } = await import('../src/config/workspace-connection-record.ts');
+  const { encryptSlackSecretEnvelope } = await import('../src/slack/secret-envelope.ts');
+  const { loadWorkerCredentialKeyring } = await import('../src/slack/worker-credential-keyring.ts');
+  const scope = workspaceScope(store, 'anthropic');
+  const read = () => readWorkspaceConnection(store, 'anthropic');
+  let token = 'sk-ant-oat01-' + 'synthetic'.repeat(5);
+  async function connect() {
+    const revision = crypto.randomUUID();
+    const expectedRevision = read().revision;
+    const envelope = await encryptSlackSecretEnvelope(workspaceRing(loadWorkerCredentialKeyring(env), 'pending', env),
+      intakeContext(scope, actor.session, expectedRevision, revision), { token });
+    const result = await workspaceConnection(store, attestConnectionAction(env, {
+      kind: 'connect', actor, vendor: 'anthropic', expectedRevision, revision, scope, envelope,
+    }));
+    assert.ok('status' in result && result.status.subscriptionConnected);
+  }
+  async function select(method: 'api_key' | 'subscription') {
+    const selected = await workspaceConnection(store, attestConnectionAction(env, {
+      kind: 'select', actor, vendor: 'anthropic', expectedRevision: read().revision, method,
+    }));
+    assert.ok('status' in selected && selected.status.method === method);
+  }
+  async function run(step: number) {
+    const ts = '1800000000.00000' + step;
+    const f = await staged(t, installationId, true, undefined, { threadTs: ts, messageTs: ts }, { ...fixture, step });
+    const r = linkedRunner(t, { ...f, expectedToken: token });
+    assert.equal(await r.run(), 'Order 43: shipped');
+    assert.deepEqual(r.sends, [true, true]);
+    assert.equal(r.seats.rows, 0);
+    return f;
+  }
+  await connect();
+  await select('subscription');
+  let previous = await run(1);
+  for (const step of [2, 3]) {
+    if (transition === 'reselect') await select('api_key');
+    else {
+      if (transition === 'reconnect') {
+        const disconnected = await workspaceConnection(store, attestConnectionAction(env, {
+          kind: 'disconnect', actor, vendor: 'anthropic', expectedRevision: read().revision,
+        }));
+        assert.ok('status' in disconnected && disconnected.status.revision === null);
+      } else token = 'sk-ant-oat01-' + 'replacement'.repeat(4) + step;
+      await connect();
+    }
+    await select('subscription');
+    state.now += 80_000;
+    const old = previous.plan.modelRoute!.connection!;
+    assert.notEqual(read().revision, old.selectionRevision);
+    assert.equal(read().generation === old.generation, transition === 'reselect');
+    const warnings = t.mock.method(console, 'warn', () => {});
+    assert.equal(await previous.issue(), 'route_changed');
+    const event = 'chickpea.native_engine.hosted_refusal';
+    const reason = transition === 'reselect' ? 'selection_revision' : 'connection_generation';
+    const { opaqueTurnRef } = await import('../src/observability/runtime-latency.ts');
+    assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
+      [[{ event, site: 'owner_permit', reason, turnRef: opaqueTurnRef(previous.job.id) }]]);
+    warnings.mock.restore();
+    previous = await run(step);
+  }
+}));
+
+for (const failure of ['transport_key', 'access_open', 'transport_seal'] as const) {
+  test('owner names ' + failure + ' only in its permit log', t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const env: import('../src/config/state-backend.ts').PlatformEnv = { ...f.env, ENGINE: { idFromName: () => 'object', get: () => assert.fail() } };
+    if (failure === 'transport_key') delete env.CHICKPEA_ENGINE_TRANSPORT_KEY;
+    else {
+      // Keep crypto arguments out of the mock call history.
+      const method = failure === 'access_open' ? 'decrypt' : 'encrypt';
+      Object.defineProperty(crypto.subtle, method, { configurable: true, value: async () => {
+        throw new Error('private failure details');
+      } });
+      t.after(() => { Reflect.deleteProperty(crypto.subtle, method); });
+    }
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const checked = await authorizeEngineSource(f.stores, env, { ...f.request,
+      hosted: { ...f.request.hosted, phase: 'check' } }, true);
+    assert.ok(typeof checked === 'object' && checked.kind === 'checked');
+    assert.equal(await authorizeEngineSource(f.stores, env, f.request, true), 'route_changed');
+    const event = 'chickpea.native_engine.hosted_refusal';
+    const { opaqueTurnRef } = await import('../src/observability/runtime-latency.ts');
+    assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
+      [[{ event, site: 'owner_permit', reason: failure, turnRef: opaqueTurnRef('object') }]]);
+  }));
+}

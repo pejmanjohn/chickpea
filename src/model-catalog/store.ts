@@ -193,7 +193,7 @@ function candidateToLkg(
   };
 }
 
-function parseStoredLkg(raw: string): ModelCatalogLkg {
+export function parseStoredLkg(raw: string): ModelCatalogLkg {
   if (raw.length > 140 * 1024) throw new Error('Stored model catalog LKG is oversized.');
   let value: unknown;
   try {

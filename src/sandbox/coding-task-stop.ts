@@ -1,3 +1,4 @@
+import { nativeDriver, type NativeCodingWorker } from './coding-worker-route.ts';
 import { CHICKPEA_CODING_WORKER_AGENT_NAME } from '../agents/names.ts';
 import type { TurnProgress, TurnPullRequestProgress } from '../config/state-rpc.ts';
 import {
@@ -41,6 +42,7 @@ export interface CodingTaskStopPorts {
   /** Drop a record the stop settled or reconciled. */
   settleTask(taskKey: string): Promise<void>;
   workers: CodingWorkerStopClient;
+  native?: ReadonlyMap<string, Pick<NativeCodingWorker, 'stop'>>;
   /** The pull request egress recorded in a job's workspace for the host turn, for the stop note. */
   recordedPullRequest?(workspaceId: string): Promise<TurnPullRequestProgress | undefined>;
 }
@@ -123,13 +125,15 @@ export async function stopCodingTasks(
   // abort() is instance-wide, so each worker is stopped once for all its jobs.
   const instances = new Map<string, Promise<WorkerAbort>>();
   for (const record of records) {
-    if (instances.has(record.instanceId)) continue;
+    if (nativeDriver(record.instanceId) !== undefined || instances.has(record.instanceId)) continue;
     instances.set(record.instanceId, abortUntilClear(ports.workers, record.instanceId, attempts, retryDelayMs, sleep));
   }
 
   const tasks = await Promise.all(records.map(async (record): Promise<CodingTaskStopResult> => {
-    const worker = await instances.get(record.instanceId)!;
-    const outcome = await confirmTask(ports.workers, record, worker, settlementWaitMs);
+    const driver = nativeDriver(record.instanceId);
+    const outcome = driver === undefined
+      ? await confirmTask(ports.workers, record, (await instances.get(record.instanceId))!, settlementWaitMs)
+      : await stopNativeTask(ports.native?.get(driver), record.instanceId, settlementWaitMs);
     const confirmed = outcome !== 'unconfirmed';
     if (confirmed) {
       // The job is confirmed either way; a record left behind is dropped by
@@ -152,6 +156,19 @@ export async function stopCodingTasks(
     };
   }));
   return { recordsRead: true, allSettled: tasks.every((task) => task.confirmed), tasks };
+}
+
+async function stopNativeTask(
+  worker: Pick<NativeCodingWorker, 'stop'> | undefined,
+  instanceId: string,
+  timeoutMs: number,
+): Promise<CodingTaskStopOutcome> {
+  if (!worker) return 'unconfirmed';
+  try {
+    return await worker.stop(instanceId, AbortSignal.timeout(timeoutMs));
+  } catch {
+    return 'unconfirmed';
+  }
 }
 
 interface WorkerAbort {
@@ -242,6 +259,7 @@ export function threadCodingTaskStopPorts(input: {
   turnSandboxKey: string;
   hostTurnId: string;
   workers: CodingWorkerStopClient;
+  native?: ReadonlyMap<string, Pick<NativeCodingWorker, 'stop'>>;
 }): CodingTaskStopPorts {
   // The coordinator writes through the primary Sandbox identity
   // (CLOUDFLARE_SANDBOX_OPTIONS), which cloudflareSandboxOptionVariants
@@ -261,6 +279,7 @@ export function threadCodingTaskStopPorts(input: {
     },
     settleTask: (taskKey) => thread().settleCodingTask(input.hostTurnId, taskKey),
     workers: input.workers,
+    ...(input.native ? { native: input.native } : {}),
     recordedPullRequest: async (workspaceId) => (await readSandboxTurnProgress(
       input.sandboxes(workspaceId) as Array<() => ThreadSandbox>,
       input.hostTurnId,

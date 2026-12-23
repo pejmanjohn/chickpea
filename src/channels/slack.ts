@@ -1572,6 +1572,7 @@ export async function processGatewaySlackEnvelope(
   providedClient?: GatewayDeploymentClient,
   providedExecution?: {
     stores: AppStores;
+    timing?: SlackEventExecution['timing'];
     enqueueTurn?(job: TurnJob): Promise<StateRpcResult<null>>;
     durableIngress?: boolean;
   },
@@ -1590,6 +1591,7 @@ export async function processGatewaySlackEnvelope(
     binding.workspaceId !== envelope.workspaceId || binding.appId !== installation.appId ||
     binding.botUserId !== installation.botUserId
   ) return 'rejected';
+  if (providedExecution?.timing) providedExecution.timing.binding = Date.now();
   const transport = createGatewaySlackTransport(gateway);
   const client = createGatewaySlackWebClient(gateway);
   const payload: SlackEventFixture = {
@@ -1646,6 +1648,7 @@ export async function processGatewaySlackEnvelope(
     client,
     botUserId: installation.botUserId,
     stores,
+    ...(providedExecution?.timing ? { timing: providedExecution.timing } : {}),
     ...(providedExecution?.enqueueTurn ? { enqueueTurn: providedExecution.enqueueTurn } : {}),
     ...(providedExecution?.durableIngress ? { durableIngress: true } : {}),
   }, undefined, undefined, { installation });
@@ -1979,7 +1982,7 @@ export async function processSlackFrontDeskHandoff(
     execution,
     ...(provided?.enqueueTurn ? { enqueueTurn: provided.enqueueTurn } : {}),
   });
-  if (outcome === 'admitted' || outcome === 'duplicate') return;
+  if (outcome === 'admitted' || outcome === 'duplicate' || outcome === 'silent') return;
   const client = execution?.client ?? await directSlackClient(platformEnv);
   if (!client) return;
   await postFrontDeskFailure({ client, stores, turn: request.turn, agentName: request.agentName }).catch(() => {
@@ -2030,7 +2033,7 @@ async function admitFrontDeskTakeover(input: {
       channel_type: 'im',
     },
   }, input.platformEnv, input.execution, admission);
-  if (before && (admission.outcome === 'refused' || admission.outcome === 'failed')) {
+  if (before && (admission.outcome === 'silent' || admission.outcome === 'refused' || admission.outcome === 'failed')) {
     await giveBackFrontDeskThread(config, turn, before, input.agentId).catch((err: unknown) => {
       console.warn('[chickpea] front desk thread was not given back:', sanitizeError(err));
     });
@@ -3336,8 +3339,8 @@ export async function processSlackEvent(
     threadRoutes.set(key, route);
     return route;
   };
-  // Nothing was posted in a web conversation: a person's message enters the thread record only with its accepted admission.
-  if (!ask && installation.runtimeContract === 'chickpea-v1' && payload.event.type === 'message' && !isWebConversationId(payload.event.channel)) {
+  // A card click is a synthetic message. Only admission can say whether the person answered.
+  if (!ask && !ui && installation.runtimeContract === 'chickpea-v1' && payload.event.type === 'message' && !isWebConversationId(payload.event.channel)) {
     await recordAgentThreadMessage(stores.config, payload.team_id, payload.event, {
       ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
       siblingBotUserIds: tenantBots,

@@ -92,7 +92,15 @@ export function importGraph(root: string) {
     return chains;
   }
 
-  return { workerEntries, reachable };
+  function directImporters(module: string) {
+    return readdirSync(join(root, 'src'), { recursive: true, encoding: 'utf8' })
+      .filter(file => /\.(ts|mts|js|mjs)$/.test(file))
+      .map(file => join('src', file))
+      .filter(file => edgesOf(file).some(edge => edge.to === module))
+      .sort();
+  }
+
+  return { workerEntries, reachable, directImporters };
 }
 
-export const { workerEntries, reachable } = importGraph(ROOT);
+export const { workerEntries, reachable, directImporters } = importGraph(ROOT);

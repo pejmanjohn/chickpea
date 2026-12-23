@@ -1,3 +1,5 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import * as v from 'valibot';
@@ -535,4 +537,36 @@ test('on Chickpea Cloud, an installation with no bot token refuses a DM schedule
   assert.deepEqual(await f.routines.listRoutines(teamId), []);
   assert.ok(warnings.some((line) => line.startsWith('[chickpea:management] schedule DM did not open') &&
     line.includes('"reasonCode":"credentials_missing"')), warnings.join('\n'));
+});
+
+test('a DM save and retry on a subscription start one thread and write one schedule', async t => {
+  const { f, slack, member } = await harness(t, 'dm-refusal');
+  await enroll(f.config, DM_SCHEDULE.agentId, 'anthropic/claude-sonnet-4-6');
+  for (let retry = 0; retry < 2; retry++) {
+    const result = await member('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'dm-refusal' });
+    assert.equal(structured(result).status, 'done');
+  }
+  assert.equal(slack.calls.started.length, 1);
+  assert.equal((await f.config.listAgentScheduleReferences(DM_SCHEDULE.agentId)).length, 1);
+  assert.equal((await f.routines.listRoutines(f.workspaceId, 'D_' + f.member.user.slackUserId)).length, 1);
+  assert.ok(savedSubscription(f.config));
+});
+
+test('a funded DM creator can save, run once per nonce, pause and resume without revealing the schedule', async t => {
+  const { f, member, owner, slack } = await harness(t, 'engine-dm');
+  const { routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+  t.after(routeForEnrollment(DM_SCHEDULE.agentId, f.member.membership.id));
+  await enroll(f.config, DM_SCHEDULE.agentId, 'anthropic/claude-sonnet-4-6');
+  assert.equal(structured(await member('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'save' })).status, 'done');
+  const [{ scheduleId, version }] = structured(await member('list_schedules')).schedules;
+  const paused = structured(await member('pause_schedule', { scheduleId, version, idempotencyKey: 'pause' }));
+  const resumed = structured(await member('resume_schedule', { scheduleId, version: paused.version, idempotencyKey: 'resume' }));
+  assert.equal(resumed.status, 'done');
+  for (let index = 0; index < 2; index++) {
+    assert.equal(structured(await member('run_schedule_now', { scheduleId, idempotencyKey: 'run' })).status, 'done');
+  }
+  assert.equal(slack.calls.started.length, 1);
+  assert.deepEqual(structured(await owner('list_schedules')).schedules, []);
+  assert.equal((await f.routines.listRuns()).length, 1);
+  assert.ok(savedSubscription(f.config));
 });

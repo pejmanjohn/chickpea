@@ -125,7 +125,12 @@ export async function previewSchedule(
 
   const env = stores.env;
   const run = previewOccurrence(routine, timing.now());
-  const access = await resolveRoutineRuntimeAccess(run, routine, env, seams.access).catch(cannotRun);
+  const access = await resolveRoutineRuntimeAccess(run, routine, env, seams.access).catch(async error => {
+    if (error instanceof (await import('../../config/installation-model-access.ts')).ModelRouteUnavailableError) {
+      fail('model_unavailable', `${agent.name} can't run right now. This deployment cannot resolve its model.`);
+    }
+    return cannotRun(error);
+  });
   // Its real run reads as the member it runs as: a preview runs only as that member.
   if (access.actorMembershipId !== actor.membershipId || !access.actorSlackUserId) notRunsAs(undefined);
   const placed = {
@@ -140,9 +145,13 @@ export async function previewSchedule(
   if (!stores.settings) fail('model_unavailable', `${agent.name} can't run right now. This deployment cannot resolve its model.`);
   const { model: runModel, effort } = access.config;
   const assignment = resolvedAssignmentFromEffectiveConfig(access.config);
-  const credential = assignment.modelCredential ?? await resolveModelCredentialAttribution(runModel, env, stores.settings);
+  const route = access.config.modelRoute ?? await (await import('../../config/model-routing.ts')).resolveModelRoute(runModel, stores.config, stores.env);
+  if (route?.harness !== 'standard') {
+    fail('model_unavailable', `${agent.name} can't run right now. This deployment cannot resolve its model.`);
+  }
+  const credential = assignment.modelCredential ?? await resolveModelCredentialAttribution(runModel, env, stores.settings, undefined, { modelRoute: route });
   const parts = await resolveAgentRunPlan({
-    assignment: credential ? { ...assignment, modelCredential: credential } : assignment,
+    assignment: { ...assignment, modelRoute: route, ...(credential ? { modelCredential: credential } : {}) },
     model: runModel,
     workspaceId: routine.workspaceId,
     // Only the connections its runs may use, as a scheduled run resolves them.

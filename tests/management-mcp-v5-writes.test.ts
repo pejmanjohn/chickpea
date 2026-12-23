@@ -1,3 +1,4 @@
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -38,6 +39,7 @@ async function harness(
   suffix: string,
   options: {
     member?: boolean;
+    statePath?: string;
     overrides?: Partial<WorkspaceManagementServiceInput>;
     slackFacts?: WorkspaceManagementServiceInput['slackFacts'];
   } = {},
@@ -47,7 +49,7 @@ async function harness(
     now: () => clock.now,
     ...(options.slackFacts ? { slackFacts: options.slackFacts } : {}),
     ...options.overrides,
-  });
+  }, options.statePath ? { statePath: options.statePath } : {});
   t.after(() => f.close());
   if (options.member) {
     await f.identity.updateMembershipAuthority({
@@ -1248,4 +1250,58 @@ test('a skill edit changes one passage in place, keeps the skill on or off and w
   assert.equal(structured(await call('undo_change', { undoToken: changelog.undoToken, idempotencyKey: 'undo-changelog' })).status, 'done');
   assert.deepEqual((await f.config.getAgent('agent_research')).skills.slice(1), skills.slice(1));
   assertNoInternalIds(JSON.stringify({ edited, same, changelog, tips, several }), f);
+});
+
+test('MCP can save, edit, resume and run a schedule on a workspace subscription', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join((await import('node:os')).tmpdir(), 'schedule-state-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { f, call, teamId } = await harness(t, 'shared-schedules', { statePath: join(dir, 'state.db') });
+  const agentId = 'agent_research';
+  await createFixtureAgent(f, agentId);
+  await grantChannel(f, teamId, agentId, 'C_ROUTINE');
+  const { workspaceIdentity, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+  await workspaceIdentity(f.config, teamId);
+  await f.config.ensureWorkspaceInstallation({ workspaceId: teamId, transportMode: 'direct', runtimeContract: 'chickpea-v1' });
+  t.after(routeForEnrollment(agentId, f.owner.membership.id));
+  await enroll(f.config, agentId, 'anthropic/claude-sonnet-4-6');
+  const save = { agentId, channelId: 'C_ROUTINE', name: 'Morning digest', description: '', task: 'Summarize new papers.',
+    when: { cron: '0 9 * * 1-5' }, timezone: 'UTC', post: 'always', requiredConnections: [] };
+  const run = async (name: string, args: Record<string, unknown>) =>
+    structured(await call(name, { ...args, idempotencyKey: name + ('scheduleId' in args ? '_existing' : '_new') }));
+  assert.equal((await run('save_schedule', save)).status, 'done');
+  const [{ scheduleId, version }] = structured(await call('list_schedules', { agentId })).schedules;
+  const edited = await run('save_schedule', { ...save, scheduleId, version, name: 'Weekday digest' });
+  const paused = await run('pause_schedule', { scheduleId, version: edited.version });
+  const resumed = await run('resume_schedule', { scheduleId, version: paused.version });
+  assert.equal(resumed.status, 'done');
+  assert.equal((await run('run_schedule_now', { scheduleId })).status, 'done');
+  assert.equal((await f.config.listAgentScheduleReferences(agentId)).length, 1);
+});
+
+test('an unauthorized schedule save gets the same refusal regardless of funding in either Channel or a DM', async t => {
+  const { f, as, teamId } = await harness(t, 'private-funding', { member: true });
+  const member = as('admin');
+  const agentId = 'agent_research';
+  await createFixtureAgent(f, agentId);
+  await grantChannel(f, teamId, agentId, 'C_GRANTED');
+  const refusals = async (key: string) => {
+    const errors = [];
+    for (const destination of [{ channelId: 'C_GRANTED' }, { channelId: 'C_OTHER' }, { dm: 'me' }]) {
+      const result = await member('save_schedule', {
+        agentId, ...destination, name: 'Morning digest', task: 'Summarize new papers.',
+        when: { cron: '0 9 * * 1-5' }, timezone: 'UTC', post: 'always', requiredConnections: [],
+        idempotencyKey: key + errors.length,
+      });
+      assert.equal(result.isError, true);
+      const { code, message } = result.structuredContent!.error!;
+      errors.push({ code, message });
+    }
+    return errors;
+  };
+  const before = await refusals('before');
+  assert.deepEqual(before.map(({ code }) => code), ['not_allowed', 'invalid_input', 'invalid_input']);
+  await enroll(f.config, agentId);
+  assert.deepEqual(await refusals('after'), before);
 });

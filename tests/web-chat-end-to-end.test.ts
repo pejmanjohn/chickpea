@@ -486,3 +486,16 @@ test('a Slack DM turn runs and answers in Slack as before, and touches no web co
     assert.equal(lane.ran.length, 1);
   });
 });
+
+
+test('a subscription for another provider leaves web approvals on the ordinary path', async () => {
+  await withLane(async lane => {
+    const conversation = await opened(lane);
+    await (await import('./fixtures/engine-binding.ts')).enroll(lane.stores.config, AGENT);
+    lane.models.push(() => 'No changes pending.');
+    const send = await lane.request('owner', '/messages', { key: 'shared-1', body: { conversation, text: 'approve' } });
+    assert.equal(send.status, 200);
+    assert.deepEqual(slackWrites(lane), []);
+    assert.ok(texts(await lane.settled('owner', conversation)).includes('No changes pending.'));
+  });
+});

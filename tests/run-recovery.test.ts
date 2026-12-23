@@ -2442,3 +2442,50 @@ test('a fresh state store finds an interrupted alarm dispatch to resume', () => 
     assert.equal(turns.hasInterruptedAlarmDispatch(), false);
   } finally { db.close(); }
 });
+
+test('the ledger executes and retries an interrupted teammate request', async () => {
+  const { enroll, unusedEngineBinding, useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
+  const { getConfigStore, closeNodeStateStores } = await import('../src/config/state-backend.ts');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const dir = mkdtempSync((await import('node:os')).tmpdir() + '/ledger-fold-');
+  const previous = process.env.SLACK_STATE_DB_PATH;
+  process.env.SLACK_STATE_DB_PATH = dir + '/test.db';
+  const db = openStateDb(process.env.SLACK_STATE_DB_PATH);
+  try {
+    const work = new WorkStoreLogic(db, { now: () => NOW });
+    const turns = new TurnJobStoreLogic(db, () => NOW);
+    const admission = work.admitShadowRun(prepareSubmitRun(submission('foreign')));
+    const job = turnJob(admission.run.id, 'foreign');
+    job.assignment.model = 'anthropic/claude-sonnet-4-6';
+    job.turn.actorMembershipId = 'other';
+    await getConfigStore().createAgent({ ...job.assignment.agent, creatorMembershipId: 'owner' });
+    await enroll(getConfigStore(), job.assignment.agentId);
+    turns.enqueue(job);
+    const claim = work.claimNextInteractiveRun({
+      ownerId: 'worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: NOW,
+    })!;
+    useOfflineEngineLaneForTests({
+      ENGINE: unusedEngineBinding,
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
+    });
+    const actors: unknown[] = [];
+    const handler = createLedgerSlackRunHandler({
+      work: work as unknown as WorkStore, turns, client: {} as WebClient,
+      executeTurn: (async turn => {
+        actors.push(turn.actorMembershipId);
+        throw new Error('interrupted before submit');
+      }) as LedgerSlackTurnExecutor,
+    });
+    assert.deepEqual(await handler(claim), {
+      kind: 'requeue', reasonCode: 'ledger_turn_failed_before_submit',
+    });
+    assert.deepEqual(actors, ['other']);
+  } finally {
+    useOfflineEngineLaneForTests(undefined);
+    db.close();
+    closeNodeStateStores();
+    if (previous === undefined) delete process.env.SLACK_STATE_DB_PATH;
+    else process.env.SLACK_STATE_DB_PATH = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

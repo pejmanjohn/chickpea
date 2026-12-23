@@ -30,7 +30,7 @@ export function decideProgressiveEligibility(
   const plan = input.runtimePlan;
   if (!plan) return { allowed: false, reason: 'other' };
   if (runtimePlanMountsEffectTools(plan)) {
-    // Text streams only after the model declares its final answer, once its
+    // In declared mode, text streams after the model declares its final answer, once its
     // last tool has settled; the answer-only lock refuses any later tool.
     return { allowed: true, reason: 'final_answer_release' };
   }

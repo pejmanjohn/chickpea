@@ -1,3 +1,4 @@
+import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { SlackPublicContextEntry, SlackPublicContextFileRef } from '../config/types.ts';
 import { IMAGE_MIME_TYPES, readableFileKind } from '../files/magic.ts';
 import { isThreadFileId, SLACK_TS } from './ids.ts';
@@ -10,6 +11,14 @@ export const READ_SLACK_FILE_TOOL_NAME = 'read_slack_file';
 export const FILE_HANDLE_PATTERN = /^file:([1-9][0-9]{0,2})$/;
 export const MAX_THREAD_FILES = 20;
 const SLACK_MIME_TYPE = /^[a-z0-9.+-]{1,40}\/[a-z0-9.+-]{1,80}$/;
+
+export function hostedNative(plan: Pick<RuntimePlanV2, 'installation' | 'runtimeModelRoute'> | undefined) {
+  return !!plan?.installation && plan.runtimeModelRoute?.source === 'native_engine';
+}
+
+export function canViewSlackPictures(plan: RuntimePlanV2 | undefined): boolean {
+  return plan?.runtimeModelRoute?.source === 'native_engine' && !hostedNative(plan);
+}
 
 export function fileHandle(ordinal: number): FileHandle {
   return `file:${ordinal}`;
@@ -69,21 +78,23 @@ export function threadFileRecordsFromRecord(entries: readonly SlackPublicContext
   }));
 }
 
-export function retainThreadFiles(records: readonly ThreadFileRecord[]): ThreadFileRecord[] {
+export function retainThreadFiles(records: readonly ThreadFileRecord[], pictures = false): ThreadFileRecord[] {
   const seen = new Set<string>();
   const firstShares: ThreadFileRecord[] = [];
   for (const record of [...records].sort((left, right) => compareSlackTs(left.messageTs, right.messageTs))) {
     if (seen.has(record.id)) continue;
     seen.add(record.id);
-    if (readableFileKind(record.name, record.mimeType)) firstShares.push(record);
+    if (readableFileKind(record.name, record.mimeType) ||
+        (pictures && record.mimeType?.startsWith('image/'))) firstShares.push(record);
   }
   return firstShares.slice(-MAX_THREAD_FILES);
 }
 
-export function threadFileManifest(records: readonly ThreadFileRecord[], currentMessageTs: string): string {
+export function threadFileManifest(records: readonly ThreadFileRecord[], currentMessageTs: string, pictures = false): string {
   const lines = records.flatMap((record, index) => record.messageTs === currentMessageTs ? [] : [[
     `- handle=${fileHandle(index + 1)}`,
     `filename=${manifestFileLabel(record.name)}`,
+    ...(pictures && record.mimeType?.startsWith('image/') ? [`kind=${record.mimeType}`] : []),
     ...(record.sizeBytes === undefined ? [] : [`size=${formatBytes(record.sizeBytes)}`]),
   ].join(' | ')]);
   if (lines.length === 0) return '';

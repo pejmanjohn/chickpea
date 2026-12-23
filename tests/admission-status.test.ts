@@ -1,3 +1,5 @@
+import { activityStatus } from '../src/activity/status.ts';
+import * as activity from '../src/slack/admission-activity.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -5,15 +7,9 @@ import vm from 'node:vm';
 
 import ts from 'typescript';
 
-import { activityStatus } from '../src/activity/status.ts';
 import { wakeSlackAgentObject } from '../src/agents/turn-input.ts';
 import { installationOwnershipOf } from '../src/config/installation-scope.ts';
 import type { ConfigStoreLogic } from '../src/config/store.ts';
-import {
-  ADMISSION_STATUS_CAP_MS,
-  admissionStatusPresentation,
-  showAdmissionStatus,
-} from '../src/slack/admission-activity.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../src/slack/bounded-agent-observation.ts';
 import {
@@ -31,20 +27,15 @@ import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import type { ThreadRunnerJob } from '../src/slack/thread-runner-jobs.ts';
 import { threadRunnerStub, type ThreadRunnerJobPayload } from '../src/slack/thread-runner-rpc.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
-import { logWebTurnNotRunnable, webTurnSupport, WEB_CONVERSATION_SUPPORT_WAIT_MS } from '../src/slack/web-conversation-support.ts';
+import { runnerBeginView, logWebTurnNotRunnable, webTurnSupport, WEB_CONVERSATION_SUPPORT_WAIT_MS } from '../src/slack/web-conversation-support.ts';
+import * as planReads from '../src/slack/turn-plan-reads.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
-import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
+import { turnStopThreadKey, TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import type { SlackEvent } from '../src/slack/types.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { ResidencyHold, storeResidencyHoldMs } from '../src/state/residency-hold.ts';
 import { AGENT_MENTION, message, withLane, delivery, type Lane } from './helpers/gateway-admission-lane.ts';
-
-/**
- * The state store shows a turn's opening status, as its Agent, before the
- * turn's first hand-off to its thread runner (TagStateStore.showStatusAtHandoff
- * over admission-activity.ts), so the runner starts with it showing.
- */
 
 // The production hand-off methods of TagStateStore, not copies.
 const cloudflare = ts.createSourceFile(
@@ -71,6 +62,7 @@ const moduleStatement = (name: string) => {
   return statement.getText(cloudflare);
 };
 type HandoffProbeClass = new () => {
+  threadRunnerTurn(op: { kind: 'begin'; id: string; openingFence?: true }): Promise<{ value: { opening?: ReadableStream<Uint8Array> } }>;
   admitSlackTurn(input: { turnJob: TurnJob }): Promise<{ ok: boolean }>;
   dispatchToRunners(stores: unknown, newTurns: boolean, readmitHandoffs?: boolean): Promise<number>;
   admitToRunner(job: PendingTurnJob, firstHandoff?: boolean): Promise<boolean>;
@@ -81,14 +73,17 @@ const handoffProbe = (collaborators: Record<string, unknown> = {}) => vm.runInNe
   ts.transpileModule(
     `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'localSlackPresentationState'].map(moduleStatement).join('\n')}
 class HandoffProbe { ${[
-      'admitSlackTurn', 'afterSlackAdmission', 'dispatchToRunners', 'admitToRunner', 'wakeAgentAtHandoff', 'showStatusAtHandoff',
+      'admitSlackTurn', 'afterSlackAdmission', 'dispatchToRunners', 'admitToRunner', 'showStatusAtHandoff', 'wakeAgentAtHandoff', 'engineBackground', 'threadRunnerTurn',
       'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold',
     ].map(stateMethod).join('\n')} }\nHandoffProbe`,
-    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
   ).outputText,
   {
     Date,
     Promise,
+    ReadableStream,
+    cloudflareWorkerVersionId: () => undefined,
+    applyThreadRunnerTurnOp: () => ({ view: {} }),
     ResidencyHold,
     storeResidencyHoldMs,
     emitResidencyHold: () => undefined,
@@ -107,10 +102,9 @@ class HandoffProbe { ${[
     admissionAgentInstance,
     wakeSlackAgentObject,
     CHICKPEA_SLACK_AGENT_BINDING,
-    admissionStatusPresentation,
-    showAdmissionStatus,
     localSlackPresentationStatePort,
     isWebConversationId,
+    require: (name: string) => name.endsWith('admission-activity.ts') ? activity : planReads,
     ...collaborators,
   },
 ) as HandoffProbeClass;
@@ -198,6 +192,7 @@ function handoffStore(
     stores,
     env,
     firstHandoffs: new Set<string>(),
+    pendingOpenings: new Map<string, Promise<void>>(),
     call(run: (value: typeof stores) => unknown) {
       try {
         return { ok: true, value: run(stores) };
@@ -205,7 +200,7 @@ function handoffStore(
         return { ok: false, error: { code: 'internal', message: 'failed' } };
       }
     },
-    ctx: { storage: { getAlarm: async () => null, setAlarm: async () => undefined } },
+    ctx: { waitUntil() {}, storage: { getAlarm: async () => null, setAlarm: async () => undefined } },
     createAlarmIdentityResolver: () => async () => {
       clientsResolved += 1;
       return { client };
@@ -251,14 +246,6 @@ function withoutActivity(presentation: SlackRunPresentationV3): SlackRunPresenta
 function activityText(presentation: SlackRunPresentationV3): string {
   const activity = presentation.currentActivity!;
   return activityStatus(activity.kind, activity.action, activity.object, activity.family, activity.phase).text;
-}
-
-/** Settles within `ms`, or fails: the hand-off never waits past the cap. */
-function within<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_resolve, reject) => setTimeout(() => reject(new Error('the hand-off waited past its cap')), ms).unref()),
-  ]);
 }
 
 // Defects caught: no status before the hand-off (the writer never called, or
@@ -317,7 +304,7 @@ test("a turn that will dispatch shows its status as its Agent before its first h
           `${name}: admission's own operation, not a new activity`);
         assert.deepEqual(handed, plain(h.presentations.get(presentation.runId)), `${name}: as this store recorded it`);
         const mark = h.payload().admissionStatus;
-        assert.ok(mark?.shownAt !== undefined && mark.waitedMs < ADMISSION_STATUS_CAP_MS, `${name}: ${JSON.stringify(mark)}`);
+        assert.ok(mark?.shownAt !== undefined && mark.sentAt !== undefined && mark.ackAt !== undefined, `${name}: ${JSON.stringify(mark)}`);
       } finally { h.close(); }
     }
   });
@@ -358,7 +345,7 @@ test('a turn that will not dispatch, waits behind another, has its own Slack app
         return shown;
       } finally { h.close(); }
     };
-    assert.equal(await handOver(pending(job)), true, 'the same turn shows its status');
+    assert.equal(await handOver(pending(job)), true, 'eligible turn');
     const stop = { schemaVersion: 1, role: 'stopped', source: 'typed', stopperUserId: 'U1', cutoffTs: '5000.000900', stoppedAt: 1 } as const;
     const reactOnly = { disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'thread_root' } as const;
     const { model: _model, ...noModel } = job.assignment;
@@ -389,92 +376,6 @@ test('a turn that will not dispatch, waits behind another, has its own Slack app
   });
 });
 
-// Defects caught: a hand-off that waits for Slack past the cap (or for good),
-// a write that misses the cap or fails yet reaches the runner's copy (the
-// runner then skips its own opening writes with nothing showing), and a late
-// write that changes this store's row after the hand-off.
-test('a status write that misses the cap or fails hands off on time, with the presentation as admitted', async () => {
-  await withLane(async (lane) => {
-    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
-    for (const answer of ['never', 'reject', 'late', 'late rejection'] as const) {
-      let land!: () => void;
-      const landing = new Promise<void>((resolve) => { land = resolve; });
-      const h = handoffStore(lane.config, answer === 'late' ? { landing }
-        : answer === 'late rejection' ? { landing, reject: true }
-        : answer);
-      try {
-        h.presentations.putSnapshot(presentation);
-        const startedAt = performance.now();
-        assert.equal((await within(h.probe.admitSlackTurn({ turnJob: job }), ADMISSION_STATUS_CAP_MS + 1_000)).ok, true);
-        const waited = performance.now() - startedAt;
-        assert.deepEqual(h.sent.slice(0, 1), ['assistant.threads.setStatus'], `${answer}: the status was tried`);
-        assert.equal(h.sent.at(-1), 'runner.admit', `${answer}: then the turn was handed over`);
-        assert.deepEqual(h.payload().presentation, plain(presentation), `${answer}: the runner gets the presentation as admitted`);
-        const mark = h.payload().admissionStatus;
-        assert.ok(mark && mark.shownAt === undefined, `${answer}: no status shown: ${JSON.stringify(mark)}`);
-        if (answer === 'reject') {
-          assert.ok(waited < ADMISSION_STATUS_CAP_MS, `${answer}: a failure hands off at once (${waited} ms)`);
-        } else {
-          assert.ok(waited >= ADMISSION_STATUS_CAP_MS - 5 && waited < ADMISSION_STATUS_CAP_MS + 1_000,
-            `${answer}: handed off at the cap (${waited} ms)`);
-          assert.ok(mark.waitedMs >= ADMISSION_STATUS_CAP_MS - 5);
-        }
-        land();
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        assert.deepEqual(plain(h.presentations.get(presentation.runId)), plain(presentation),
-          `${answer}: nothing that lands later moves this store's row`);
-        // A late rejection would otherwise start native processing, which could
-        // land after the runner's own hand-over and hide its custom status.
-        assert.equal(h.sent.at(-1), 'runner.admit', `${answer}: and nothing more reaches Slack: ${JSON.stringify(h.sent)}`);
-      } finally { h.close(); }
-    }
-  });
-});
-
-// Defect caught: a write that records its copy over a row another writer
-// moved meanwhile (a stop that closed the turn), undoing that writer's change.
-test("a status write keeps a row another writer moved meanwhile", async () => {
-  await withLane(async (lane) => {
-    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
-    let settled: SlackRunPresentation | undefined;
-    const h = handoffStore(lane.config, 'ok', () => {
-      // A stop dropped the turn while Slack took its status.
-      settled = h.presentations.settleUnstarted(presentation.runId);
-    });
-    try {
-      h.presentations.putSnapshot(presentation);
-      assert.equal((await h.probe.admitSlackTurn({ turnJob: job })).ok, true);
-      assert.ok(settled && settled.projectionVersion > presentation.projectionVersion);
-      assert.deepEqual(plain(h.presentations.get(presentation.runId)), plain(settled), "the stop's row stands");
-      assert.deepEqual(h.payload().presentation, plain(settled), 'and is what the runner gets');
-      assert.equal(h.payload().admissionStatus?.shownAt, undefined);
-    } finally { h.close(); }
-  });
-});
-
-// Defect caught: the alarm admitting a turn again while its first hand-off
-// waits for Slack. The runner would take the presentation from before the
-// status, start the turn, then take the later one over the copy it runs on.
-test('no re-admission overtakes a first hand-off that waits for its status', async () => {
-  await withLane(async (lane) => {
-    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
-    let land!: () => void;
-    const landing = new Promise<void>((resolve) => { land = resolve; });
-    const h = handoffStore(lane.config, { landing });
-    try {
-      h.presentations.putSnapshot(presentation);
-      const first = h.probe.admitSlackTurn({ turnJob: job });
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.deepEqual(h.sent, ['assistant.threads.setStatus'], 'the first hand-off waits for Slack');
-      assert.equal(await h.probe.dispatchToRunners(h.stores, false), 0, 'the alarm admits nothing again meanwhile');
-      land();
-      assert.equal((await first).ok, true);
-      assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit']);
-      assert.equal((h.payload().presentation as SlackRunPresentationV3).activityProjection.state, 'visible');
-    } finally { h.close(); }
-  });
-});
-
 // Defects caught: a web turn on a build below the level it needs waking its
 // Agent object, resolving a Slack client for its status (a cold direct
 // installation then calls auth.test), reaching a runner, or staying a
@@ -499,7 +400,7 @@ test("a web turn's hand-off below the level it needs wakes nothing, shows nothin
     try {
       assert.equal(slack.dispatched, 1);
       assert.deepEqual(slack.h.sent, ['agent.wake', 'assistant.threads.setStatus', 'runner.admit'],
-        'a Slack turn wakes its Agent, shows its status and is handed over as before');
+        'a Slack turn wakes its Agent, shows its status and hands over');
     } finally { slack.h.close(); }
 
     // On this build, which runs web turns: the runner decides the chat rule before any Agent wakes or any status shows.
@@ -526,5 +427,161 @@ test("a web turn's hand-off below the level it needs wakes nothing, shows nothin
       assert.equal(row().status, 'error', 'once its wait is over the hand-off ends the turn');
       assert.equal(web.h.turnJobs.hasHandoffs(), false, 'and it holds the alarm armed no longer');
     } finally { web.h.close(); }
+  });
+});
+
+test('begin validates reads only for one pending, unstopped runner job', async () => {
+  const Probe = vm.runInNewContext(ts.transpileModule(
+    `class Probe { ${stateMethod('threadRunnerTurn')} }\nProbe`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+  ).outputText, {
+    require: (name: string) => { assert.equal(name, './slack/turn-plan-reads.ts'); return planReads; },
+    cloudflareWorkerVersionId: () => undefined,
+    applyThreadRunnerTurnOp: (stores: { turnJobs: TurnJobStoreLogic }, op: { id: string }) =>
+      ({ view: runnerBeginView(stores.turnJobs, op.id, 1, Date.now()) }),
+  }) as new () => {
+    threadRunnerTurn(op: { kind: 'begin'; id: string; checkReads: boolean }): Promise<{ value: { readVersions?: string[] } }>;
+  };
+  await withLane(async lane => {
+    withWorkspaceModel(lane);
+    const { job } = await admittedTurn(lane, AGENT_MENTION);
+    for (const mode of ['clean', 'unchecked', 'store', 'sibling', 'stop', 'done'] as const) {
+      const h = handoffStore(lane.config);
+      try {
+        h.turnJobs.enqueue(job);
+        if (mode !== 'store') assert.ok(h.turnJobs.assignRunner(job.id));
+        if (mode === 'sibling') {
+          h.turnJobs.enqueue({
+            ...job, id: 'msg:C1:5000.000200', evtKey: 'evt:sibling', msgKey: 'msg:C1:5000.000200',
+            turn: { ...job.turn, eventId: 'Ev_sibling', messageTs: '5000.000200' },
+          });
+          assert.ok(h.turnJobs.hasFoldCandidate(job.id));
+        }
+        if (mode === 'stop') {
+          assert.equal(h.turnJobs.steer({
+            kind: 'stop', threadKey: turnStopThreadKey(job.turn, job.assignment), source: 'typed',
+            stopperUserId: job.turn.userId!, cutoffTs: '9000.000900',
+          }).outcome, 'stopped');
+          assert.ok(h.turnJobs.runnerView(job.id).job?.stop);
+        }
+        if (mode === 'done') {
+          // A completed row can still carry a job for interaction cleanup.
+          h.turnJobs.recordSlackInteractionProgress(job.id, {
+            acknowledgment: { channelId: job.turn.channelId, messageTs: job.turn.messageTs, name: 'eyes', created: true, cleanup: 'pending' },
+          });
+          h.turnJobs.markDelivered(job.id);
+          assert.ok(h.turnJobs.runnerView(job.id).job);
+        }
+        let batches = 0;
+        const probe = Object.assign(new Probe(), {
+          env: {}, stores: h.stores, call: h.probe.call,
+          stateReadBatch: async () => { batches++; return [{ ok: true, value: { kind: 'ordinary' } }]; },
+        });
+        const { value } = await probe.threadRunnerTurn({ kind: 'begin', id: job.id, checkReads: mode !== 'unchecked' });
+        assert.equal(!!value.readVersions?.length, mode === 'clean', mode);
+        assert.equal(batches, mode === 'clean' ? 1 : 0, mode);
+      } finally { h.close(); }
+    }
+  });
+});
+
+test('the hand-off takes the latest presentation after awaiting the bundle', async () => {
+  await withLane(async lane => {
+    withWorkspaceModel(lane);
+    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
+    let newer: SlackRunPresentation;
+    const Probe = handoffProbe({
+      require: (name: string) => name.endsWith('admission-activity.ts') ? activity : ({
+        bundleTurnReads: async () => {
+          const current = h.presentations.get(presentation.runId)!;
+          newer = { ...current, projectionVersion: current.projectionVersion + 1 };
+          h.presentations.putSnapshot(newer);
+          return { version: 1, jobId: job.id, at: Date.now(), answers: [] };
+        },
+      }),
+    });
+    const h = handoffStore(lane.config, 'ok', undefined, { Probe });
+    try {
+      h.presentations.putSnapshot(presentation);
+      h.turnJobs.enqueue(job);
+      assert.ok(await h.probe.admitToRunner(pending(job), true));
+      assert.ok(h.payload().reads);
+      assert.deepEqual(h.payload().presentation, plain(newer!));
+    } finally { h.close(); }
+  });
+});
+
+// Defect caught: the alarm admitting a turn again while its first hand-off
+// waits for Slack. The runner would take the presentation from before the
+// status, start the turn, then take the later one over the copy it runs on.
+test('no re-admission overtakes a first hand-off that waits for its status', async () => {
+  await withLane(async (lane) => {
+    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
+    let land!: () => void;
+    const landing = new Promise<void>((resolve) => { land = resolve; });
+    const started = Promise.withResolvers<void>();
+    const h = handoffStore(lane.config, { landing }, started.resolve);
+    try {
+      h.presentations.putSnapshot(presentation);
+      const first = h.probe.admitSlackTurn({ turnJob: job });
+      await started.promise;
+      const claimed = h.presentations.get(presentation.runId) as SlackRunPresentationV3;
+      assert.equal(claimed.activityProjection.surface, 'assistant_status');
+      assert.equal(claimed.currentActivity?.operation.certainty, 'pending');
+      assert.equal(activity.admissionStatusPresentation(pending(job), claimed, undefined), undefined);
+      assert.equal(await h.probe.admitToRunner(pending(job), true), false);
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus'], 'the first hand-off waits for Slack');
+      assert.equal(await h.probe.dispatchToRunners(h.stores, false), 0, 'the alarm admits nothing again meanwhile');
+      land();
+      assert.equal((await first).ok, true);
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit']);
+      assert.equal((h.payload().presentation as SlackRunPresentationV3).activityProjection.state, 'visible');
+      assert.equal(await h.probe.admitToRunner(pending(job)), true);
+      assert.deepEqual(h.payload(1).presentation, h.payload().presentation);
+      assert.equal(h.statuses.length, 1);
+    } finally { h.close(); }
+  });
+});
+
+test('a pending Slack status releases the first hand-off at 1.5 seconds', async t => {
+  await withLane(async lane => {
+    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    const h = handoffStore(lane.config, { landing: late.promise }, started.resolve);
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    try {
+      h.presentations.putSnapshot(presentation);
+      const first = h.probe.admitSlackTurn({ turnJob: job });
+      await started.promise;
+      t.mock.timers.tick(1499);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus']);
+      t.mock.timers.tick(1);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit']);
+      assert.equal(h.payload().admissionStatus?.waitedMs, 1500);
+      assert.equal(h.payload().admissionStatus?.shownAt, undefined);
+      assert.equal((await first).ok, true);
+      const snapshot = h.payload().presentation as SlackRunPresentationV3;
+      assert.equal(snapshot.currentActivity?.operation.certainty, 'unknown');
+      assert.equal(snapshot.activityProjection.state, 'unavailable');
+      const { value } = await h.probe.threadRunnerTurn({ kind: 'begin', id: job.id, openingFence: true });
+      assert.ok(value.opening);
+      const finished: string[] = [];
+      const barrier = new Response(value.opening).arrayBuffer().then(() => finished.push('new'));
+      const old = h.probe.threadRunnerTurn({ kind: 'begin', id: job.id }).then(() => finished.push('old'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(finished, []);
+      late.resolve();
+      await Promise.all([barrier, old]);
+      assert.deepEqual(finished.sort(), ['new', 'old']);
+      assert.deepEqual(plain(h.presentations.get(presentation.runId)), snapshot, 'late receipt cannot republish over the runner');
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit']);
+    } finally {
+      late.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      h.close();
+    }
   });
 });

@@ -1,3 +1,6 @@
+import { engineEnv } from '../config/installation-admission.ts';
+import { legacySettlement } from './legacy-turn-store.ts';
+import { ENGINE_TURN_MAX_MS } from '../sandbox/native/engine-clock.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
 import { parseSlackMemoryUpdate } from './memory-update-terminal.ts';
@@ -8,6 +11,7 @@ import type {
 } from '../config/state-rpc.ts';
 import {
   deriveRuntimePlanInstanceId,
+  deriveSlackTurnInstanceId,
   isRuntimePlanInstanceId,
   parseRuntimePlanV2,
   runtimePlanInstanceIdMatches,
@@ -237,6 +241,7 @@ export interface PendingTurnJob {
   executionAuthority: RunExecutionAuthority;
   /** Deliveries already attempted (0 before the alarm has ever run it). */
   attempts: number;
+  earlyEngine?: import('../config/engine-authority.ts').StoredStart;
   progress: TurnProgress;
   runtimePlan?: RuntimePlanV2;
   agentInstanceId?: string;
@@ -344,6 +349,7 @@ interface TurnJobRow {
   run_id?: string | null;
   execution_authority: RunExecutionAuthority;
   attempts: number;
+  early_engine_json?: string | null;
   progress_json: string;
   runtime_plan_json?: string | null;
   agent_instance_id?: string | null;
@@ -363,7 +369,7 @@ interface TurnJobRow {
 
 const TURN_JOB_SELECT_COLUMNS = `id, evt_key, msg_key, turn_json, assignment_json, run_id,
   execution_authority, attempts, progress_json, runtime_plan_json,
-  agent_instance_id, dispatch_envelope_json,
+  agent_instance_id, dispatch_envelope_json, early_engine_json,
   dispatch_receipt_json, flue_settlement_json, dispatch_started_at,
   submission_id, observation_json, recovery_reason, enqueued_at, received_at, executor,
   stop_json, fold_json`;
@@ -400,6 +406,11 @@ interface StopThreadRow {
   ownBotUserId?: string;
   enqueuedAt: number;
   order: number;
+}
+
+export function engineBounds(dispatchStartedAt: number) {
+  // One state clock lets the runner stage in parallel with authorization.
+  return { attachBy: dispatchStartedAt + 10_000, expiresAt: dispatchStartedAt + ENGINE_TURN_MAX_MS };
 }
 
 export class TurnJobStoreLogic {
@@ -467,6 +478,9 @@ export class TurnJobStoreLogic {
     if (!columns.some((column) => column.name === 'agent_instance_id')) {
       db.exec('ALTER TABLE turn_jobs ADD COLUMN agent_instance_id TEXT');
     }
+    if (!columns.some(column => column.name === 'early_engine_json')) {
+      db.exec('ALTER TABLE turn_jobs ADD COLUMN early_engine_json TEXT');
+    }
     if (!columns.some((column) => column.name === 'dispatch_envelope_json')) {
       db.exec('ALTER TABLE turn_jobs ADD COLUMN dispatch_envelope_json TEXT');
     }
@@ -528,6 +542,10 @@ export class TurnJobStoreLogic {
         `SELECT id, turn_json, assignment_json FROM turn_jobs WHERE thread_key IS NULL AND delivered = 0`,
       )) keyStopThreadRow(db, row);
     }
+    db.exec('CREATE INDEX IF NOT EXISTS turn_jobs_age_idx ON turn_jobs(enqueued_at)');
+    db.exec('CREATE INDEX IF NOT EXISTS turn_jobs_event_idx ON turn_jobs(evt_key)');
+    db.exec('CREATE INDEX IF NOT EXISTS turn_jobs_message_idx ON turn_jobs(msg_key)');
+    db.exec("CREATE INDEX IF NOT EXISTS turn_jobs_decision_idx ON turn_jobs('decision:' || msg_key)");
     db.exec('CREATE INDEX IF NOT EXISTS turn_jobs_thread_key_idx ON turn_jobs(thread_key)');
     db.exec(
       `CREATE INDEX IF NOT EXISTS turn_jobs_stop_notice_idx
@@ -556,6 +574,9 @@ export class TurnJobStoreLogic {
         updated_at INTEGER NOT NULL
       )`,
     );
+    if (!db.all('PRAGMA table_info(slack_agent_bindings)').some(c => c.name === 'mirror_job_id')) {
+      db.exec('ALTER TABLE slack_agent_bindings ADD COLUMN mirror_job_id TEXT');
+    }
     // Node only in practice: the host stages each turn's input here too, so
     // an agent render after a process restart can still read it (see
     // src/agents/turn-input.ts). Cloudflare stages in the agent object.
@@ -566,9 +587,9 @@ export class TurnJobStoreLogic {
         staged_at INTEGER NOT NULL
       )`,
     );
-    // This ephemeral beta bridge mixed per-turn Slack coordinates with Flue
-    // identity. RuntimePlanV2 now carries immutable coordinates and the binding
-    // table is the sole long-lived incarnation pin.
+    db.exec('CREATE INDEX IF NOT EXISTS slack_bindings_age_idx ON slack_agent_bindings(updated_at)');
+    db.exec('CREATE INDEX IF NOT EXISTS slack_inputs_age_idx ON slack_turn_inputs(staged_at)');
+    // RuntimePlanV2 superseded this beta bridge. Only the binding pins an incarnation.
     db.exec('DROP TABLE IF EXISTS slack_agent_execution_contexts');
   }
 
@@ -1133,6 +1154,8 @@ export class TurnJobStoreLogic {
   } {
     const head = this.db.get(
       `SELECT rowid AS row_order, id, turn_json, assignment_json, delivered, status, execution_authority,
+         CASE WHEN json_valid(runtime_plan_json) THEN json_extract(runtime_plan_json, '$.runtimeModelRoute.source') END AS runtime_source,
+         CASE WHEN json_valid(runtime_plan_json) THEN json_extract(runtime_plan_json, '$.actorMembershipId') END AS frozen_actor,
          dispatch_started_at, agent_instance_id, stop_json, fold_json, thread_key, enqueued_at
        FROM turn_jobs WHERE id = ?`,
       request.headId,
@@ -1148,6 +1171,9 @@ export class TurnJobStoreLogic {
     } catch {
       return none;
     }
+    if (headAssignment.modelRoute?.payer === 'workspace-subscription' && engineEnv(this.db)) return none;
+    // A follow-up can come from another member. The head still belongs to its admitted requester.
+    if (head.runtime_source === 'native_engine' && (head.frozen_actor ?? undefined) !== headTurn.actorMembershipId) return none;
     let confirmed = 0;
     let informed = 0;
     let toolBoundary = 0;
@@ -1266,6 +1292,7 @@ export class TurnJobStoreLogic {
         break;
       }
       if (runnerKeyOf({ turn, assignment }) !== runnerKey) continue;
+      if (assignment.modelRoute?.payer === 'workspace-subscription' && engineEnv(this.db)) break;
       if (isEditTurn(turn)) {
         if (group.has(turn.messageTs)) continue;
         break;
@@ -1343,6 +1370,11 @@ export class TurnJobStoreLogic {
         continue;
       }
       if (!isEditTurn(turn) || !group.has(turn.messageTs)) continue;
+      const original = turn.messageTs === headTurn.messageTs ? headTurn :
+        this.foldMembers(threadKey, headId).find(({ message }) =>
+          !isEditTurn(message) && message.messageTs === turn.messageTs);
+      const author = original && ('message' in original ? original.message : original);
+      if (!author || author.userId !== turn.userId || original?.actorMembershipId !== turn.actorMembershipId) continue;
       const stop = row.stop_json ? this.effectiveStop(parseTurnStopRecord(row.stop_json)) : undefined;
       const fold = this.effectiveFold(parseTurnFoldRecord(row.fold_json));
       if (Number(row.attempts) !== 0 ||
@@ -1393,7 +1425,7 @@ export class TurnJobStoreLogic {
   private foldMembers(
     threadKey: string,
     headId: string,
-  ): Array<{ record: TurnFoldMemberRecordV1; message: ClaimedFoldRow }> {
+  ): Array<{ record: TurnFoldMemberRecordV1; message: ClaimedFoldRow; actorMembershipId?: string }> {
     return this.db.all(
       `SELECT id, turn_json, fold_json FROM turn_jobs
        WHERE thread_key = ? AND fold_json IS NOT NULL AND json_extract(fold_json, '$.headId') = ?
@@ -1412,6 +1444,7 @@ export class TurnJobStoreLogic {
       }
       return [{
         record,
+        ...(turn.actorMembershipId ? { actorMembershipId: turn.actorMembershipId } : {}),
         message: {
           turnJobId: String(row.id), userId: turn.userId, messageTs: turn.messageTs, text: turn.text,
           ...(record.role === 'informed' ? { informationOnly: true as const } : {}),
@@ -1807,6 +1840,14 @@ export class TurnJobStoreLogic {
     this.quarantineUnreadable(unreadable);
   }
 
+  /** A sibling may change the start fold. Leave that turn on live reads. */
+  hasFoldCandidate(id: string): boolean {
+    return !!this.db.get(
+      `SELECT 1 FROM turn_jobs WHERE thread_key = (SELECT thread_key FROM turn_jobs WHERE id = ?)
+       AND id != ? AND ${PENDING_ROW} LIMIT 1`, id, id,
+    );
+  }
+
   /**
    * Whether an undelivered turn of the same conversation was enqueued before
    * this one: one running or waiting ahead of it there. A row without a
@@ -1839,7 +1880,7 @@ export class TurnJobStoreLogic {
    */
   assignRunner(id: string): boolean {
     return this.db.run(
-      `UPDATE turn_jobs SET executor = 'handoff'
+      `UPDATE turn_jobs SET executor = 'handoff', recovery_reason = NULL
        WHERE id = ? AND executor = 'alarm' AND ${PENDING_ROW}`,
       id,
     ).changes === 1;
@@ -1966,7 +2007,9 @@ export class TurnJobStoreLogic {
        LIMIT 1`,
       runId,
     ) as unknown as TurnJobRow | undefined;
-    return row ? this.decodeRow(row) : undefined;
+    if (!row) return undefined;
+    const records = parseTurnJobRecords(row);
+    return this.decodeRow(row, records);
   }
 
   /** The conversation of a ledger run's ended turn. */
@@ -2110,10 +2153,16 @@ export class TurnJobStoreLogic {
   }
 
   /** First successful write owns the plan and target for every later retry. */
-  freezeRuntimePlan(id: string, candidate: RuntimePlanV2): FrozenRuntimePlanDecision {
+  freezeRuntimePlan(id: string, candidate: RuntimePlanV2,
+    verify?: (id: string, plan: RuntimePlanV2) => boolean): FrozenRuntimePlanDecision {
     const plan = parseRuntimePlanV2(candidate);
     return this.db.transaction(() => {
       const current = this.getFrozenRuntimePlan(id);
+      const winner = current?.runtimePlan ?? plan;
+      if (engineEnv(this.db) && (winner.runtimeModelRoute?.source === 'native_engine' ||
+          winner.modelRoute?.payer === 'workspace-subscription') && !verify?.(id, winner)) {
+        throw new Error('Slack turn access ended.');
+      }
       if (current) return current;
       const instanceId = deriveRuntimePlanInstanceId(plan);
       this.objects?.recordAgentInstance('slack_agent', instanceId);
@@ -2276,7 +2325,9 @@ export class TurnJobStoreLogic {
       // A stopped row, or one a stop holds, never dispatches: Flue's abort()
       // does not cover a dispatch that arrives after it (KTD2).
       // A follow-up another run took is answered by that run, never by its own.
-      const records = this.db.get('SELECT stop_json, fold_json, thread_key FROM turn_jobs WHERE id = ?', id);
+      const records = this.db.get(
+        'SELECT stop_json, fold_json, thread_key, turn_json FROM turn_jobs WHERE id = ?', id,
+      );
       const stop = this.effectiveStop(parseTurnStopRecord(records?.stop_json));
       if (stop?.role === 'stopped' || stop?.role === 'held') throw new TurnJobStopRefusal();
       if (holdsFold(this.effectiveFold(parseTurnFoldRecord(records?.fold_json)))) {
@@ -2288,9 +2339,8 @@ export class TurnJobStoreLogic {
       }
       const binding = this.readAgentBinding(decision.runtimePlan.conversation.continuityKey);
       const continuing = binding?.instanceId === decision.instanceId ? binding : undefined;
-      const row = this.db.get('SELECT turn_json FROM turn_jobs WHERE id = ?', id);
-      if (!row?.turn_json) throw new Error('TurnJob is unavailable for Flue dispatch.');
-      const turn = storedTurn(row.turn_json);
+      if (!records?.turn_json) throw new Error('TurnJob is unavailable for Flue dispatch.');
+      const turn = storedTurn(records.turn_json);
       const signalThreadTs = decision.runtimePlan.conversation.threadTs;
       const signalThreadMatchesTurn = signalThreadTs === turn.threadTs ||
         signalThreadTs === turn.sessionThreadTs;
@@ -2321,6 +2371,9 @@ export class TurnJobStoreLogic {
         agentName: 'chickpea-slack-v2',
         instanceId: decision.instanceId,
         uid: continuing?.uid ?? null,
+        ...(!decision.runtimePlan.modelRoute || continuing?.fileRepairRequested === undefined ? {} : { fileRepairRequested: continuing.fileRepairRequested }),
+        ...(!decision.runtimePlan.modelRoute || continuing?.workspaceChangeToolsKept === undefined ? {}
+          : { workspaceChangeToolsKept: continuing.workspaceChangeToolsKept }),
         message: {
           kind: 'signal',
           type: 'slack.message',
@@ -2380,8 +2433,41 @@ export class TurnJobStoreLogic {
         if (winner) return winner;
         throw new Error('TurnJob is unavailable for Flue dispatch.');
       }
+      if (decision.runtimePlan.runtimeModelRoute?.source === 'native_engine') {
+        envelope.engineBounds = engineBounds(startedAt);
+      }
+      // Invalidate the previous answer before dispatch, including a lost receipt.
+      if (continuing) this.pointMirror(continuing, id);
+      // Only an original Slack root inside job retention can rule out a
+      // purged predecessor. The winning create alone gets this transient fact.
+      if (!binding && records.thread_key && signalThreadTs === turn.threadTs && turn.threadTs === turn.messageTs &&
+          validSlackTs(turn.messageTs) && !turn.edit && !turn.agentAsk && !turn.frontDesk && !turn.setupWake && !turn.uiResponse &&
+          ['app_mention', 'agent_mention', 'dm_message'].includes(turn.source)) {
+        const root = slackTimestampUnits(turn.messageTs);
+        const plan = decision.runtimePlan;
+        if (root && root <= BigInt(startedAt) * 1000n && root > BigInt(startedAt - TURN_JOB_TTL_MS) * 1000n) {
+          const first = this.db.get(`SELECT j.assignment_json FROM turn_jobs j WHERE j.id = ?
+            AND NOT EXISTS (SELECT 1 FROM turn_jobs p WHERE p.agent_instance_id = j.agent_instance_id
+              AND p.id != j.id AND p.dispatch_started_at IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM turn_jobs p WHERE p.thread_key = j.thread_key
+              AND p.rowid < j.rowid AND json_extract(p.assignment_json, '$.agentId') = ?)`, id, plan.agentId);
+          const owner = first && JSON.parse(String(first.assignment_json)) as ResolvedAssignment;
+          if (owner?.runtimeContract === 'chickpea-v1' && owner.agentId === plan.agentId && owner.agent.id === plan.agentId &&
+              records.thread_key === turnStopThreadKey(turn, owner) &&
+              deriveSlackTurnInstanceId(turn, owner, plan.installation) === decision.instanceId) {
+            return { ...envelope, freshInstance: true };
+          }
+        }
+      }
       return envelope;
     });
+  }
+
+  private pointMirror(binding: SlackAgentBinding, id: string, receipt = false) {
+    this.db.run(`UPDATE slack_agent_bindings SET mirror_job_id = ?
+      WHERE continuity_key = ? AND instance_id = ? AND uid = ?
+        ${receipt ? 'AND mirror_job_id IS NULL' : ''}`,
+    id, binding.continuityKey, binding.instanceId, binding.uid);
   }
 
   /** The settings envelope frozen with this turn's dispatch, if one was. */
@@ -2490,8 +2576,14 @@ export class TurnJobStoreLogic {
     id: string,
     value: FlueSettlementCheckpointV1,
   ): FlueSettlementCheckpointV1 {
-    const settlement = parseFlueSettlement(value);
-    const current = this.getFlueSettlement(id);
+    // A local observer or a previous runner may still supply both hints.
+    // Bind the durable shape to this job's actual freeze, including on replay.
+    const parsed = parseFlueSettlement(value);
+    const row = this.db.get(
+      `SELECT flue_settlement_json, json_type(runtime_plan_json, '$.modelRoute') AS routed FROM turn_jobs WHERE id = ?`, id,
+    );
+    const settlement = row?.routed ? parsed : legacySettlement(parsed);
+    const current = row?.flue_settlement_json ? parseFlueSettlement(JSON.parse(String(row.flue_settlement_json))) : undefined;
     if (current) {
       if (!sameJson(current, settlement)) {
         this.markRecoveryRequired(id, 'flue_settlement_conflict');
@@ -2639,7 +2731,7 @@ export class TurnJobStoreLogic {
       }
       this.db.run(
         `UPDATE slack_agent_bindings
-         SET instance_id = ?, uid = ?, updated_at = ?
+         SET instance_id = ?, uid = ?, updated_at = ?, mirror_job_id = NULL
          WHERE continuity_key = ?`,
         input.instanceId,
         input.uid,
@@ -2658,12 +2750,20 @@ export class TurnJobStoreLogic {
 
   private readAgentBinding(continuityKey: string): SlackAgentBinding | undefined {
     const row = this.db.get(
-      `SELECT continuity_key, instance_id, uid, updated_at
-       FROM slack_agent_bindings WHERE continuity_key = ?`,
+      `SELECT b.*, json_type(j.flue_settlement_json, '$.fileRepairRequested') AS repair,
+         json_type(j.flue_settlement_json, '$.workspaceChangeToolsKept') AS kept
+       FROM slack_agent_bindings b LEFT JOIN turn_jobs j ON j.id = b.mirror_job_id
+         AND j.agent_instance_id = b.instance_id AND json_extract(j.dispatch_receipt_json, '$.uid') = b.uid
+         AND j.stop_json IS NULL AND json_extract(j.flue_settlement_json, '$.outcome') = 'completed'
+         AND NOT EXISTS (SELECT 1 FROM turn_jobs newer WHERE newer.agent_instance_id = b.instance_id
+           AND newer.id != j.id AND newer.dispatch_started_at >= j.dispatch_started_at)
+       WHERE b.continuity_key = ?`,
       continuityKey,
     );
     return row
       ? {
+          ...(row.repair === 'true' || row.repair === 'false' ? { fileRepairRequested: row.repair === 'true' } : {}),
+          ...(row.kept === 'true' || row.kept === 'false' ? { workspaceChangeToolsKept: row.kept === 'true' } : {}),
           continuityKey: String(row.continuity_key),
           instanceId: String(row.instance_id),
           uid: String(row.uid),
@@ -2681,7 +2781,7 @@ export class TurnJobStoreLogic {
     }
     const plan = envelope.initialData ?? this.getFrozenRuntimePlan(envelope.idempotencyKey)?.runtimePlan;
     if (!plan) throw new Error('RuntimePlanV2 is unavailable for Flue binding.');
-    this.pinAgentBinding(
+    const binding = this.pinAgentBinding(
       {
         continuityKey: plan.conversation.continuityKey,
         instanceId: envelope.instanceId,
@@ -2690,6 +2790,8 @@ export class TurnJobStoreLogic {
       },
       envelope.previousBinding,
     );
+    // Only seed an empty pointer. Recovery can receipt a much older job.
+    this.pointMirror(binding, envelope.idempotencyKey, true);
   }
 
   /**
@@ -2779,12 +2881,18 @@ export class TurnJobStoreLogic {
    * checkpoints and the attempt counter stay intact so the relay reattaches
    * instead of paying for a second model run. Ledger-owned turns keep their
    * Work recovery boundary until a coordinated Run + Turn recovery API exists.
+   * Installation preflight can fail before attempt one. Keep the reason on
+   * undispatched Slack retries until assignRunner, even across repeated
+   * reconnects or an executor switch. Web stop delivery uses its own rule
+   * for recoveryReason, so leave web rows unchanged.
    */
   retrySlackInstallationRecovery(workspaceId: string): number {
     validateBoundedString(workspaceId, 'Slack workspace id', 160);
     return this.db.run(
       `UPDATE turn_jobs
-       SET status = 'pending', recovery_reason = NULL, executor = 'alarm'
+       SET status = 'pending', executor = 'alarm',
+           recovery_reason = CASE WHEN dispatch_started_at IS NULL
+             AND NOT ${webConversationIdSql("json_extract(turn_json, '$.channelId')")} THEN recovery_reason END
        WHERE delivered = 0
          AND status = 'recovery_required'
          AND recovery_reason = 'slack_installation_unavailable'
@@ -3049,14 +3157,11 @@ export class TurnJobStoreLogic {
       now - SLACK_AGENT_BINDING_TTL_MS,
     );
     this.db.run('DELETE FROM slack_turn_inputs WHERE staged_at < ?', now - TURN_JOB_TTL_MS);
-    // Keep each actor/Agent's latest dispatched context per live binding. Other completed
-    // turns retain the ordinary redelivery TTL; expired bindings retain none.
-    // Build the retained-ID list once, independently of the terminal-row scan.
-    // An operator-cancelled turn (cancelPendingWork) is never delivered: it is
-    // terminal once settled, when nothing was dispatched or its submission
-    // settled. One dispatched and unsettled is kept, for a repeat cancellation
-    // to abort again. No cleanup sweep reads an undelivered row, so a cleanup
-    // it still owes holds it no longer than any other.
+    // Rank all dispatched context for keys with an old candidate. Keep the latest
+    // per actor and Agent even when a newer dispatch is inside the TTL.
+    // A cancelled job is terminal only if never dispatched or already settled.
+    const cutoff = now - TURN_JOB_TTL_MS;
+    const ages = [cutoff, cutoff];
     const expiredTerminalPredicate = `WHERE enqueued_at < ?
          AND (
            (delivered = 1 AND progress_json NOT LIKE '%"cleanup":"pending"%')
@@ -3074,20 +3179,26 @@ export class TurnJobStoreLogic {
              FROM slack_agent_bindings b JOIN turn_jobs prior
                ON json_extract(prior.runtime_plan_json, '$.conversation.continuityKey') = b.continuity_key
              WHERE prior.runtime_plan_json IS NOT NULL AND prior.dispatch_receipt_json IS NOT NULL
+               AND json_extract(prior.runtime_plan_json, '$.conversation.continuityKey') IN (
+                 SELECT json_extract(runtime_plan_json, '$.conversation.continuityKey')
+                 FROM turn_jobs WHERE enqueued_at < ?
+                   AND runtime_plan_json IS NOT NULL AND dispatch_receipt_json IS NOT NULL
+               )
            ) WHERE position = 1
          )`;
     // Isolated TurnJob stores may not have installed SettingsStore yet.
     const purgeTerminalRows = () => {
       if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'")) {
-        const receiptKeys = RUN_RECEIPT_KEY_PREFIXES
-          .map(() => `SELECT ? || id FROM turn_jobs ${expiredTerminalPredicate}`)
-          .join(' UNION ALL ');
+        // Expand each expired ID across the three prefixes after finding it once.
+        const prefixes = RUN_RECEIPT_KEY_PREFIXES.map(() => '(?)').join(',');
         this.db.run(
-          `DELETE FROM app_settings WHERE key IN (${receiptKeys})`,
-          ...RUN_RECEIPT_KEY_PREFIXES.flatMap((prefix) => [prefix, now - TURN_JOB_TTL_MS]),
+          `DELETE FROM app_settings WHERE key IN (
+             SELECT column1 || id FROM turn_jobs CROSS JOIN (VALUES ${prefixes}) ${expiredTerminalPredicate}
+           )`,
+          ...RUN_RECEIPT_KEY_PREFIXES, ...ages,
         );
       }
-      this.db.run(`DELETE FROM turn_jobs ${expiredTerminalPredicate}`, now - TURN_JOB_TTL_MS);
+      this.db.run(`DELETE FROM turn_jobs ${expiredTerminalPredicate}`, ...ages);
     };
     if (transaction === 'borrowed') purgeTerminalRows();
     else this.db.transaction(purgeTerminalRows);
@@ -3117,7 +3228,6 @@ export class TurnJobStoreLogic {
     }
     return this.decodeRow(row, records);
   }
-
   /** Decode a one-page sweep, parking the rows this release cannot read. */
   private decodeSweep(rows: readonly TurnJobRow[]): PendingTurnJob[] {
     const unreadable: string[] = [];
@@ -3162,6 +3272,12 @@ export class TurnJobStoreLogic {
     const stop = row.stop_json ? this.effectiveStop(parseTurnStopRecord(row.stop_json)) : undefined;
     const fold = this.effectiveFold(parseTurnFoldRecord(row.fold_json));
     const previousStop = this.previousThreadStop(row, turn, assignment);
+    const earlyEngine = row.early_engine_json ? JSON.parse(row.early_engine_json) : undefined;
+    // Keep receipts and settlements recoverable. A previous-format start is never a fresh admission.
+    if ((earlyEngine && earlyEngine.version !== 2) ||
+        (runtimePlan?.runtimeModelRoute?.source === 'native_engine' && !runtimePlan.modelRoute)) {
+      assignment.modelUnavailable = true;
+    }
     return {
       id: row.id,
       evtKey: row.evt_key,
@@ -3171,6 +3287,7 @@ export class TurnJobStoreLogic {
       ...(row.run_id ? { runId: row.run_id } : {}),
       executionAuthority: row.execution_authority,
       attempts: Number(row.attempts),
+      ...(earlyEngine ? { earlyEngine } : {}),
       progress: parseTurnProgress(row.progress_json),
       ...(runtimePlan ? { runtimePlan } : {}),
       ...(row.agent_instance_id ? { agentInstanceId: row.agent_instance_id } : {}),
@@ -3226,38 +3343,11 @@ export class TurnJobStoreLogic {
   }
 }
 
-/**
- * Deliver the stop notices due now (see TurnJobStoreLogic.listDueStopNotices),
- * side by side: a receiver answer of true acknowledges one; false or a
- * rejection leaves it owed with a backoff, the way an unconfirmed runner
- * hand-off is admitted again. Never throws for a single notice.
- */
-export async function deliverDueStopNotices(input: {
-  turnJobs: Pick<TurnJobStoreLogic, 'listDueStopNotices' | 'acknowledgeStopNotice' | 'deferStopNotice'>;
-  receiver(notice: TurnStopNotice): Promise<boolean>;
-  now?: () => number;
-  limit?: number;
-}): Promise<{ acknowledged: number; deferred: number }> {
+export async function deliverDueStopNotices(input: import('./deliver-stop-notices.ts').StopDelivery) {
   const now = input.now ?? Date.now;
   const notices = input.turnJobs.listDueStopNotices(now(), input.limit ?? STOP_NOTICE_BATCH);
-  const outcomes = await Promise.all(notices.map(async (notice) => {
-    let acknowledged = false;
-    try {
-      acknowledged = await input.receiver(notice);
-    } catch {
-      // The runner is unreachable or refused; the outbox retries.
-    }
-    if (acknowledged) input.turnJobs.acknowledgeStopNotice(notice.turnJobId);
-    else input.turnJobs.deferStopNotice(notice.turnJobId, now());
-    return acknowledged;
-  }));
-  const acknowledged = outcomes.filter(Boolean).length;
-  if (acknowledged < outcomes.length) {
-    console.warn('[chickpea] stop notice delivery will retry', {
-      deferred: outcomes.length - acknowledged,
-    });
-  }
-  return { acknowledged, deferred: outcomes.length - acknowledged };
+  if (!notices.length) return { acknowledged: 0, deferred: 0 };
+  return (await import('./deliver-stop-notices.ts')).deliver(input, notices, now);
 }
 
 const SLACK_REACTION_NAME = /^[a-z0-9_+-]{1,80}$/;
@@ -3562,6 +3652,8 @@ function parseFlueDispatchEnvelope(value: unknown): FlueDispatchEnvelopeV1 {
     'initialData',
     'idempotencyKey',
     'previousBinding',
+    'fileRepairRequested',
+    'workspaceChangeToolsKept',
   ]);
   if ((record.schemaVersion !== 1 && record.schemaVersion !== 2) ||
       record.agentName !== 'chickpea-slack-v2') {
@@ -3611,6 +3703,8 @@ function parseFlueDispatchEnvelope(value: unknown): FlueDispatchEnvelopeV1 {
     agentName: 'chickpea-slack-v2',
     instanceId,
     uid,
+    ...(typeof record.fileRepairRequested === 'boolean' ? { fileRepairRequested: record.fileRepairRequested } : {}),
+    ...(typeof record.workspaceChangeToolsKept === 'boolean' ? { workspaceChangeToolsKept: record.workspaceChangeToolsKept } : {}),
     message,
     ...(admittedData ? { initialData: admittedData } : {}),
     idempotencyKey,
@@ -3831,6 +3925,8 @@ function parseFlueSettlement(value: unknown): FlueSettlementCheckpointV1 {
     'failureKind',
     'dailyLimit',
     'toolCallCount',
+    'fileRepairRequested',
+    'workspaceChangeToolsKept',
     // Read compatibility for the bounded diagnostic briefly written by the
     // disposable authoring investigation. New checkpoints never write it.
     'debugDiagnostic',
@@ -3868,6 +3964,8 @@ function parseFlueSettlement(value: unknown): FlueSettlementCheckpointV1 {
   return {
     outcome: 'completed',
     settledAt,
+    ...(typeof record.fileRepairRequested === 'boolean' ? { fileRepairRequested: record.fileRepairRequested } : {}),
+    ...(typeof record.workspaceChangeToolsKept === 'boolean' ? { workspaceChangeToolsKept: record.workspaceChangeToolsKept } : {}),
     result: parseSettledResult(record.result),
   };
 }

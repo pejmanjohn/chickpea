@@ -1053,7 +1053,7 @@ test('a steered canonical admission holds its claims and writes no Run, TurnJob 
       msgKey: 'msg:stop',
       threadKey: 'T1:C1:1800000000.000100',
       admission: {},
-      turnJob: { id: 'msg:stop' },
+      turnJob: { id: 'msg:stop', assignment: { agentId: 'agent_steering' } },
       steering: {
         kind: 'stop' as const, threadKey: 'T1:C1:1800000000.000100', source: 'typed' as const,
         stopperUserId: 'U2', cutoffTs: '1800000010.000100',
@@ -1092,7 +1092,7 @@ test('a steered canonical admission holds its claims and writes no Run, TurnJob 
       return { outcome: 'enqueue', undelivered: false } as never;
     };
     const admitted = slack.admitCanonical(
-      { ...input, evtKey: 'evt:plain', msgKey: 'msg:plain', turnJob: { id: 'msg:plain', runId: 'run_plain' } } as never,
+      { ...input, evtKey: 'evt:plain', msgKey: 'msg:plain', turnJob: { ...input.turnJob, id: 'msg:plain', runId: 'run_plain' } } as never,
       {
         admitShadowRunInTransaction() {
           calls.push('work');

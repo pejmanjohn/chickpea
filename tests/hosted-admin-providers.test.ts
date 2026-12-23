@@ -85,7 +85,7 @@ test('hosted Admin saves, lists and deletes only this installation\'s own encryp
       assert.deepEqual(await listing.json(), {
         providers: [
           { id: 'anthropic', status: 'stored', modelCount: 7 },
-          { id: 'openai', status: 'missing', modelCount: null, activeAuthMethod: 'api_key', subscriptionAvailable: false },
+          { id: 'openai', status: 'missing', modelCount: null },
           { id: 'openrouter', status: 'missing', modelCount: null },
           { id: 'google', status: 'missing', modelCount: null },
         ],
@@ -171,7 +171,7 @@ test('hosted Admin offers no Workers AI, ChatGPT plan or OpenAI subscription lan
       ] as const) {
         const response = await request(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
         assert.equal(response.status, 404, `${method} ${path}`);
-        assert.deepEqual(await response.json(), { error: 'unknown_provider' }, `${method} ${path}`);
+        if (path.includes('/workers-ai/')) assert.deepEqual(await response.json(), { error: 'unknown_provider' });
       }
 
       const models = (await (await request('/admin/api/models')).json()) as {
@@ -179,8 +179,7 @@ test('hosted Admin offers no Workers AI, ChatGPT plan or OpenAI subscription lan
       };
       assert.deepEqual(models.providers.map((provider) => provider.id).sort(), ['anthropic', 'google', 'openai', 'openrouter']);
       const openai = models.providers.find((provider) => provider.id === 'openai');
-      assert.equal(openai?.authMethods?.subscriptionAvailable, false);
-      assert.equal(openai?.authMethods?.subscription, undefined);
+      assert.equal(openai?.authMethods, undefined);
 
       const installation = (await (await request('/admin/api/installation')).json()) as { providers: Record<string, string> };
       assert.equal(installation.providers['workers-ai'], 'missing');

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 
+import vm from 'node:vm';
+import ts from 'typescript';
 import type { WebClient } from '@slack/web-api';
 
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
@@ -17,6 +19,7 @@ import { agentRoutineDeletion } from '../src/routines/store.ts';
 import type { SlackArtifactReceipt } from '../src/slack/artifact-receipts.ts';
 import type { AgentDispatchResult } from '../src/slack/flue-dispatch.ts';
 import { SlackRunPresentationStoreLogic } from '../src/slack/run-presentations.ts';
+import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
 import { runTurn } from '../src/slack/run-turn.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
@@ -159,6 +162,7 @@ async function harness(turn: NormalizedSlackTurn, memoryBody: string, fixture?: 
       replies: async () => ({ ok: true, messages: [] }),
       history: async () => ({ ok: true, messages: [] }),
     },
+    reactions: { add: record('reactions.add'), remove: record('reactions.remove') },
     chat: {
       startStream: record('chat.startStream', { ts: streamTs }),
       appendStream: record('chat.appendStream'),
@@ -191,11 +195,11 @@ async function harness(turn: NormalizedSlackTurn, memoryBody: string, fixture?: 
     }),
   };
   const outcomes: Array<string | undefined> = [];
-  const run = (
+  const runWith = (env?: Record<string, string>) => (
     agentPrompt: NonNullable<Parameters<typeof runTurn>[3]>['agentPrompt'],
     extra: Partial<NonNullable<Parameters<typeof runTurn>[3]>> = {},
   ) =>
-    runTurn(turn, resolved, undefined, {
+    runTurn(turn, resolved, env, {
       ...extra,
       client,
       runId,
@@ -216,23 +220,23 @@ async function harness(turn: NormalizedSlackTurn, memoryBody: string, fixture?: 
       onDelivered: (outcome) => { outcomes.push(outcome); },
       ...(agentPrompt ? { agentPrompt } : {}),
     });
+  const run = runWith();
+  const runDeclared = runWith({ CHICKPEA_SLACK_ANSWER_RELEASE: 'declared' });
   const close = () => {
     if (fixture) fixture.close();
     else { config.close(); memory.close(); }
     work.close();
     db.close();
   };
-  return { config, memory, store, runId, turnJobId, instanceId, slack, streamTs, outcomes, run, close };
+  return { config, memory, store, state, db, runId, turnJobId, instanceId, slack, streamTs, outcomes, run, runDeclared, close };
 }
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 
-/** Stream `text` as the Agent's declared answer, through the turn's own relay. */
-async function streamAnswer(
+async function openRelay(
   h: Harness,
   input: Parameters<NonNullable<Parameters<typeof runTurn>[3]>['agentPrompt'] & {}>[0],
-  text: string,
-): Promise<void> {
+) {
   const relay = await input.prepareProgressiveRelay?.({
     instanceId: h.instanceId,
     receipt: { submissionId: 'submission_memstream', acceptedAt: '2026-11-06T12:00:00.000Z', uid: 'uid_memstream' },
@@ -243,6 +247,12 @@ async function streamAnswer(
     submissionId: 'submission_memstream', messageId: 'message_memstream',
     position: { batch: 1, index: 0 },
   });
+  return relay;
+}
+
+/** Open the turn’s own relay through a successful declaration. */
+async function declaredRelay(h: Harness, input: Parameters<typeof openRelay>[1]) {
+  const relay = await openRelay(h, input);
   relay.onEvent({
     type: 'tool-input', conversationId: 'conversation', messageId: 'message_memstream',
     toolCallId: 'stream_call_1', toolName: 'stream_answer', input: {},
@@ -253,6 +263,11 @@ async function streamAnswer(
     output: 'Delivery preference noted. Continue with the answer.',
     position: { batch: 3, index: 0 },
   });
+  return relay;
+}
+
+async function streamAnswer(h: Harness, input: Parameters<typeof declaredRelay>[1], text: string): Promise<void> {
+  const relay = await declaredRelay(h, input);
   relay.onEvent({
     type: 'message-delta', conversationId: 'conversation', messageId: 'message_memstream',
     kind: 'text', delta: text, position: { batch: 4, index: 0 },
@@ -284,13 +299,33 @@ function streamedText(h: Harness): string {
     .join('');
 }
 
+test('a default Slack turn streams 120 settled characters without a declaration', async () => {
+  const h = await harness(dmTurn('1790200098.000100'), MEMORY);
+  try {
+    const prefix = 'word '.repeat(23) + 'ready';
+    await h.run(async input => {
+      const relay = await openRelay(h, input);
+      relay.onEvent({
+        type: 'message-delta', conversationId: 'conversation', messageId: 'message_memstream',
+        kind: 'text', delta: prefix + ' ', position: { batch: 2, index: 0 },
+      });
+      await relay.closeAndDrain();
+      assert.equal(streamedText(h), prefix);
+      return answerResult(prefix + ' now.');
+    });
+    assert.deepEqual(h.slack.filter(call => call.method.startsWith('chat.')).map(call => call.method),
+      ['chat.startStream', 'chat.stopStream']);
+    assert.equal(h.store.get(h.runId)?.stream.presentationOutcome, 'progressive');
+  } finally { h.close(); }
+});
+
 for (const [label, memoryBody] of [['with memory', MEMORY], ['without memory', '']] as const) {
   test(`an Agent ${label} is offered streaming and streams its answer`, async () => {
     const turn = dmTurn(memoryBody ? '1790200001.000100' : '1790200002.000100');
     const h = await harness(turn, memoryBody);
     try {
       let prompt: { message: string; memoryBlock?: string } | undefined;
-      await h.run(async (input) => {
+      await h.runDeclared(async (input) => {
         prompt = { message: input.message, ...(input.memoryBlock ? { memoryBlock: input.memoryBlock } : {}) };
         await streamAnswer(h, input, ANSWER);
         return answerResult(ANSWER);
@@ -350,7 +385,7 @@ test('memory another writer forgets mid-turn never holds back the answer: the st
   const turn = dmTurn('1790200003.000100');
   const h = await harness(turn, MEMORY);
   try {
-    await h.run(async (input) => {
+    await h.runDeclared(async (input) => {
       await streamAnswer(h, input, ANSWER);
       // An Owner saves an empty body in Admin while the answer streams.
       const live = await h.memory.getAgentMemory(assignment.agentId);
@@ -369,7 +404,7 @@ test('an Agent disabled mid-turn fails the lease: the failure notice replaces th
   const warn = console.warn;
   console.warn = (...args: unknown[]) => { warnings.push(args[0]); };
   try {
-    await h.run(async (input) => {
+    await h.runDeclared(async (input) => {
       await streamAnswer(h, input, ANSWER);
       const live = await h.config.getAgent(assignment.agentId);
       await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision);
@@ -440,7 +475,7 @@ test('a turn that writes its own memory streams its answer and closes the stream
   const turn = ownWriteTurn(f, '1790200004.000100');
   const h = await harness(turn, MEMORY, f);
   try {
-    await h.run(async (input) => {
+    await h.runDeclared(async (input) => {
       const memoryUpdate = await writeOwnMemory(f, h, turn, 1, `${MEMORY}\nBring the sprint notes.`);
       await streamAnswer(h, input, ANSWER);
       return { ...answerResult(ANSWER), memoryUpdate };
@@ -456,7 +491,7 @@ test('an own write over memory another writer changed never holds back the answe
   const turn = ownWriteTurn(f, '1790200005.000100');
   const h = await harness(turn, MEMORY, f);
   try {
-    await h.run(async (input) => {
+    await h.runDeclared(async (input) => {
       // An Owner forgets everything in Admin before the turn's own write lands.
       await f.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: 1 });
       const memoryUpdate = await writeOwnMemory(f, h, turn, 2, 'Use readable dates.');
@@ -576,3 +611,100 @@ test("a turn whose reply stream opens as the task card says so on its answer_rel
     assert.equal(logs[0]?.taskCardStream, true);
   } finally { h.close(); }
 });
+
+for (const disposition of ['reply', 'react_only'] as const) {
+  test('no answer dispatch or Slack text before the recorded ' + disposition + ' judgment', async () => {
+    const turn = dmTurn(disposition === 'reply' ? '1790200029.000100' : '1790200030.000100');
+    delete turn.interactionIntent;
+    turn.text = disposition === 'reply' ? 'yes' : 'thanks!';
+    const h = await harness(turn, '');
+    const recording = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let dispatched = false;
+    try {
+      const running = h.runDeclared(async input => {
+        dispatched = true;
+        await streamAnswer(h, input, ANSWER);
+        return answerResult(ANSWER);
+      }, { onInteractionIntent: async intent => {
+        assert.equal(intent.disposition, disposition);
+        recording.resolve();
+        await release.promise;
+      } });
+      await Promise.race([running, recording.promise]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(dispatched, false);
+      assert.deepEqual(h.slack.filter(call => call.method.startsWith('chat.')), []);
+      release.resolve();
+      await running;
+      assert.equal(dispatched, disposition === 'reply');
+      if (disposition === 'reply') assert.ok(streamedText(h).startsWith('Your stand-up'));
+      else assert.deepEqual(h.slack.filter(call => call.method.startsWith('chat.')), []);
+    } finally { release.resolve(); h.close(); }
+  });
+}
+
+// The Durable Object imports cloudflare:workers. Execute the two actual option
+// callbacks in Node with the job store and snapshot that the runner closes over.
+function localStopCallback(file: string, scope: object): () => boolean {
+  const source = ts.createSourceFile(file, readFileSync(new URL('../src/slack/' + file, import.meta.url), 'utf8'),
+    ts.ScriptTarget.Latest, true);
+  function find(node: ts.Node): ts.Expression | undefined {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'locallyStopped') return node.initializer;
+    return ts.forEachChild(node, find);
+  }
+  const callback = find(source);
+  assert.ok(callback, file + ' must forward locallyStopped');
+  return vm.runInNewContext('(' + callback.getText(source) + ')', scope);
+}
+
+for (const action of ['Stop', 'attempt abort', 'invalidation', 'continue'] as const) {
+  test('a paced declared append after ' + action, { timeout: 10000 }, async () => {
+    const h = await harness(dmTurn('1790200099.000100'), MEMORY);
+    const job = { id: h.turnJobId };
+    const jobs = new ThreadRunnerJobStore(h.db);
+    const options = { locallyStopped: localStopCallback('thread-runner.ts', { jobs, job }) };
+    const locallyStopped = localStopCallback('turn-executor.ts', { options, job });
+    const observation = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let accepted: number[] | undefined;
+    const reserve = h.state.reserveSlackAppend;
+    Object.assign(h.state, { reserveSlackAppend: async (workspace: string) => {
+      waiting.resolve();
+      await release.promise;
+      return reserve(workspace);
+    } });
+    try {
+      await h.runDeclared(async input => {
+        const relay = await declaredRelay(h, input);
+        const text = (batch: number, delta: string) => relay.onEvent({
+          type: 'message-delta', conversationId: 'conversation', messageId: 'message_memstream',
+          kind: 'text', delta, position: { batch, index: 0 },
+        });
+        text(4, 'First line.\n');
+        for (let i = 0; i < 100 && !h.store.get(h.runId)?.stream.acknowledgedByteLength; i++) {
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        assert.ok(h.store.get(h.runId)?.stream.acknowledgedByteLength);
+        text(5, 'Second line.\n');
+        await waiting.promise;
+        if (action === 'Stop') {
+          jobs.recordStop({
+            turnJobId: job.id, runnerKey: 'T1:C1:1.0', executor: 'runner', attempts: 0,
+            record: { schemaVersion: 1, role: 'stopped', source: 'typed', stopperUserId: 'U1', cutoffTs: '1.5', stoppedAt: 10 },
+          }, { abort: 'none', cascade: 'none' }, Date.now());
+        }
+        if (action === 'attempt abort') observation.abort();
+        const drained = action === 'invalidation' ? relay.invalidateAndDrain('read_interrupted') : relay.closeAndDrain();
+        release.resolve();
+        const result = await drained;
+        accepted = [result.acceptedChunks, result.acceptedBytes];
+        return answerResult('First line.\nSecond line.\n');
+      }, { locallyStopped, observationSignal: observation.signal });
+      assert.deepEqual(accepted, action === 'Stop' ? [1, 12] : [2, 25]);
+      assert.equal(h.slack.filter(call => call.method === 'chat.startStream').length, 1);
+      assert.equal(h.slack.filter(call => call.method === 'chat.appendStream').length, action === 'Stop' ? 0 : 1);
+    } finally { h.close(); }
+  });
+}

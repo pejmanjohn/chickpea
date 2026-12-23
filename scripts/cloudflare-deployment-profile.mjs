@@ -10,6 +10,7 @@ import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { applyNativeEngineOverlay } from './lib/native-engine-profile.mjs';
 import { QA_TARGETS } from '../src/config/qa-targets.ts';
 import { isCobaltGrid } from './lib/qa-lanes.mjs';
 import { SECRET_EGRESS_BINDING, SECRET_EGRESS_SCRIPT_SUFFIX } from '../src/secret-egress/contract.ts';
@@ -462,6 +463,7 @@ export function applyCloudflareDeploymentProfile(config, env = process.env, opti
     // Worker's maintenance cron deletes checkpoints past their 3-day window.
     config.r2_buckets = [...(config.r2_buckets ?? []), { binding: 'BACKUP_BUCKET' }];
   }
+  applyNativeEngineOverlay(config, preparedTarget?.selected, env, options.nativeEngineClaim);
   return preparedTarget?.selected;
 }
 

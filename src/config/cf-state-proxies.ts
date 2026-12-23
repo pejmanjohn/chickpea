@@ -1,3 +1,4 @@
+import type { ModelConnection, Vendor } from './model-routing.ts';
 import {
   AgentConnectionCredentialConflictError,
   AgentRevisionConflictError,
@@ -498,6 +499,16 @@ export function replaySafeStateRpc(method: string, op?: string): boolean {
     return op !== undefined && (READ_EXECUTE_KIND.test(op) || REPLAY_SAFE_EXECUTE_KINDS.has(op));
   }
   return REPLAY_SAFE_STATE_METHODS.has(method);
+}
+
+/** Each engine gate samples state once. Never batch, memoize or retry this call. */
+export async function engineAuthorityVia(stub: TagStateRpc, request: import('./engine-authority.ts').EngineAuthorityRequest) {
+  const result = await sentRpc('engineAuthority', stub.engineAuthority(request, true));
+  if (result?.ok !== true || Object.keys(result).length !== 2) return 'turn_ended';
+  const { value } = result;
+  if (request.hosted) return typeof value === 'object' && value?.kind === 'hosted' && value.v === 1 &&
+    request.hosted.nonce && value.nonce === request.hosted.nonce ? value.decision : 'turn_ended';
+  return typeof value === 'string' || value?.kind === 'workspace' ? value : 'turn_ended';
 }
 
 async function rpcVia<T>(
@@ -1580,7 +1591,7 @@ export class CfManagementStore implements ManagementStore {
 }
 
 export class CfConfigStore implements ConfigStore {
-  constructor(private readonly stub: TagStateStubSource) {}
+  constructor(private readonly stub: TagStateStubSource, _engineEnv?: Record<string, unknown>) {}
 
   async listAgents(): Promise<CustomAgentConfig[]> {
     return rpcVia(this.stub,'configListAgents', (stub) => stub.configListAgents());
@@ -1590,12 +1601,42 @@ export class CfConfigStore implements ConfigStore {
     return rpcVia(this.stub,'configListUserAgents', (stub) => stub.configListUserAgents());
   }
 
-  /** A store on code from before configListAgentAppBots answers from its whole Agent list. */
+  /** Older stores list all Agents. */
   async listAgentAppBots(): Promise<AgentAppBot[]> {
     return rpcVia(this.stub, 'configListAgentAppBots', (stub) => withStoreFallback(
       'configListAgentAppBots',
       () => stub.configListAgentAppBots(),
       async () => ({ ok: true, value: agentAppBots(await this.listAgents()) }),
+    ));
+  }
+
+  async getModelConnections() {
+    const { readSelectionBatch } = await import('./model-selection-rpc.ts');
+    const vendors = ['anthropic', 'openai'] as const;
+    const reads = vendors.map(vendor => ({ method: 'configModelConnection', args: [vendor] }));
+    const results = await rpcVia(this.stub, 'stateReadBatch', async stub =>
+      ({ ok: true, value: await readSelectionBatch(stub, reads) }));
+    const answers: Partial<Record<Vendor, ModelConnection>> = {};
+    vendors.forEach((vendor, i) => {
+      const result = results[i];
+      if (result?.ok) answers[vendor] = result.value as ModelConnection;
+    });
+    return answers;
+  }
+
+  async getModelConnection(vendor: Vendor): Promise<ModelConnection> {
+    return readVia(this.stub, 'configModelConnection', [vendor], stub => withStoreFallback(
+      'configModelConnection',
+      () => stub.configModelConnection(vendor),
+      async (reason, error) => {
+        // Only an owner that predates the method takes the settings path. The
+        // settings alone cannot say a subscription is usable, so any other
+        // rejection keeps the caller's reconnect and retry.
+        if (reason !== 'method_missing') throw error;
+        const { selectionFromSettings, selectionKeys } = await import('./model-selection-rpc.ts');
+        const result = await rpcResultVia(this.stub, 'settingGetMany', fresh => fresh.settingGetMany(selectionKeys(vendor)));
+        return selectionFromSettings(vendor, result);
+      },
     ));
   }
 
@@ -2307,8 +2348,8 @@ export class CfSlackStateStore implements SlackStateStore {
   }
 
   async getAgentBinding(continuityKey: string) {
-    return orUndefined(await rpcVia(this.stub,
-      'slackAgentBindingGet',
+    return orUndefined(await readVia(this.stub,
+      'slackAgentBindingGet', [continuityKey],
       (stub) => stub.slackAgentBindingGet(continuityKey),
     ));
   }
@@ -2376,7 +2417,7 @@ export class CfSlackStateStore implements SlackStateStore {
     return orUndefined(
       await rpcVia(this.stub,
         'slackFlueObservationMatch',
-        (stub) => stub.slackFlueObservationMatch(instanceId, submissionId),
+        (stub) => stub.slackFlueObservationMatch(instanceId, submissionId ),
       ),
     );
   }
@@ -2620,8 +2661,8 @@ export class CfTurnJobsForRunner implements RunnerTurnJobsPort {
   }
 
   /** The row plus what the turn reads before its first Slack status, in one call. */
-  begin(id: string) {
-    return this.op({ kind: 'begin', id, webConversationLevel: BUILD_WEB_CONVERSATION_LEVEL });
+  begin(id: string, checkReads = false) {
+    return this.op({ kind: 'begin', id, nativeTurns: true, openingFence: true, ...(checkReads ? { checkReads } : {}), webConversationLevel: BUILD_WEB_CONVERSATION_LEVEL });
   }
 
   /** The Worker version the state store serves; reads no storage. */
@@ -2747,7 +2788,7 @@ export class CfTurnJobsForRunner implements RunnerTurnJobsPort {
   }
 
   matchFlueObservation(instanceId: string, submissionId?: string) {
-    return this.slack((store) => store.matchFlueObservation(instanceId, submissionId));
+    return this.slack((store) => store.matchFlueObservation(instanceId, submissionId ));
   }
 
   getLatestThreadSessionGeneration(
@@ -3105,11 +3146,17 @@ export class CfRoutineStore implements RoutineStore {
     if (response.kind !== 'revisions') throw unexpectedRoutineResponse();
     return response.revisions;
   }
-  async control(input: ControlRoutineInput): Promise<RoutineDefinition> {
-    return this.requiredRoutine(await this.execute({ kind: 'control', input }));
+  async control(input: ControlRoutineInput, editor?: 'system'): Promise<RoutineDefinition> {
+    return this.requiredRoutine(await this.execute({ kind: 'control', input, ...(editor ? { editor } : {}) }));
   }
   async createOccurrence(input: CreateRoutineOccurrenceInput): Promise<RoutineRun> {
-    return this.requiredRun(await this.execute({ kind: 'create_occurrence', input }));
+    if (input.requesterMembershipId === undefined) return this.requiredRun(await this.execute({ kind: 'create_occurrence', input }));
+    const result = await this.execute({ kind: 'engine_run_now', v: 2, input });
+    if (result?.kind !== 'engine_run_now' || result.v !== 2 || !result.run) {
+      const { SCHEDULE_AGENT_NOT_AVAILABLE } = await import('./store.ts');
+      throw new RoutineStateError('routine_action_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
+    }
+    return result.run;
   }
   async getRun(occurrenceId: string): Promise<RoutineRun | undefined> {
     const response = await this.execute({ kind: 'get_run', occurrenceId });
@@ -3273,7 +3320,7 @@ export class CfRoutineStore implements RoutineStore {
   }
 
   private async execute(request: RoutineRpcRequest): Promise<RoutineRpcResponse> {
-    return rpcVia(this.stub,'routinesExecute', (stub) => stub.routinesExecute(request), request.kind);
+    return rpcVia(this.stub,'routinesExecute', (stub) => stub.routinesExecute(request, 1), request.kind);
   }
   /** `fallback` answers only for a store whose code lacks routinesRecovery; otherwise a failed call throws. */
   private async recovery(
@@ -3287,7 +3334,7 @@ export class CfRoutineStore implements RoutineStore {
         'routinesRecovery',
         async () => {
           try {
-            return await stub.routinesRecovery(request);
+            return await stub.routinesRecovery(request, 1);
           } catch (error) {
             failure = error;
             throw error;
@@ -3305,7 +3352,7 @@ export class CfRoutineStore implements RoutineStore {
     return response;
   }
   private async dayPost(request: RoutineDayPostRpcRequest): Promise<RoutineDayPostRpcResponse> {
-    return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request), request.kind);
+    return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request, 1), request.kind);
   }
 
   // A recipe's start. No fallback: a store on older code rejects routinesRecipe, and no routine is saved active.

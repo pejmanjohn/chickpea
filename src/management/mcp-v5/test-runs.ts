@@ -403,8 +403,12 @@ async function resolvePracticeRun(
   if (!assignment || !stores.settings) {
     fail('model_unavailable', `${agent.name} can't run right now. This deployment cannot resolve its model.`);
   }
-  const credential = await resolveModelCredentialAttribution(assignment.model, stores.env, stores.settings);
-  const admitted = credential ? { ...assignment, modelCredential: credential } : assignment;
+  const route = await (await import('../../config/model-routing.ts')).resolveModelRoute(assignment.model, stores.config, stores.env);
+  if (route?.harness !== 'standard') {
+    fail('model_unavailable', `${agent.name} can't run right now. This deployment cannot resolve its model.`);
+  }
+  const credential = await resolveModelCredentialAttribution(assignment.model, stores.env, stores.settings, undefined, { modelRoute: route });
+  const admitted = { ...assignment, modelRoute: route, ...(credential ? { modelCredential: credential } : {}) };
   const parts = await resolveAgentRunPlan({
     assignment: admitted,
     model: assignment.model,

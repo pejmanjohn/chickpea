@@ -33,7 +33,6 @@ export const ADMIN_UI_ASSET_PATHS = [
 // turn a request pathname into an unrestricted filesystem path.
 export const PUBLIC_ASSET_PATHS = [
   ...ADMIN_UI_ASSET_PATHS,
-  'chickpea-chatgpt-connect.mjs',
   // Every published card, read by the MCP server (management/mcp-v5/cards.ts).
   ...CARD_ASSET_PATHS,
   'chickpea-mark-128.png', 'chickpea-favicon-32.png', 'chickpea-wordmark-512.png',

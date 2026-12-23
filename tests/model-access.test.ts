@@ -71,9 +71,8 @@ import {
 import { recordRegisteredProvider } from '../src/config/providers.ts';
 import { registerPiProvider, registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
-import { saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
-import { getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
+import { closeNodeStateStores, getConfigStore, getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
@@ -206,10 +205,39 @@ function assistantAssignment(): ResolvedAssignment {
   };
 }
 
-function compiledPlan(env?: PlatformEnv): RuntimePlanV2 {
-  const installation = installationOwnershipOf(env);
+function retiredAssignment() {
   const assignment = assistantAssignment();
+  delete assignment.modelCredential;
+  assignment.model = assignment.agent.model = 'openai/gpt-5.4-mini';
+  assignment.modelAttribution = { source: 'pinned', providerId: 'openai' };
+  return assignment;
+}
+
+async function rejectsRetiredAttempt(lookup: () => Promise<unknown>) {
+  const before = globalThis.fetch;
+  let sends = 0;
+  globalThis.fetch = async () => { sends++; throw new Error('unexpected request'); };
+  try {
+    await assert.rejects(lookup, (error: unknown) => error instanceof RuntimeModelReadinessError &&
+      error.status === 'provider_setup_required' && error.providerId === 'openai');
+    assert.equal(sends, 0);
+  } finally { globalThis.fetch = before; }
+}
+
+function compiledPlan(env?: PlatformEnv, engineRevision?: number, route?: RuntimePlanV2['modelRoute'], retired = false): RuntimePlanV2 {
+  const installation = installationOwnershipOf(env);
+  const assignment = retired ? retiredAssignment() : assistantAssignment();
+  if (engineRevision) {
+    delete assignment.modelCredential;
+    assignment.agent.revision = engineRevision;
+    if (route) assignment.modelRoute = route;
+  }
   return compileRuntimePlanV2({
+    ...(retired ? { runtimeModel: 'chatgpt-plan/gpt-5.4-mini', runtimeModelRoute: { source: 'chatgpt_plan' as const } } : {}),
+    ...(engineRevision ? {
+      runtimeModel: 'claude-code/claude-haiku-4-5',
+      runtimeModelRoute: { source: 'native_engine' as const, engine: 'claude-code' as const },
+    } : {}),
     ...(installation ? { installation } : {}),
     turn: {
       workspaceId: 'T1', channelId: 'C1', eventId: 'E1', text: 'Hello', userId: 'U1', actorMembershipId: 'membership_1',
@@ -368,9 +396,9 @@ test('a deployment serving many installations refuses calls without scope, deplo
       await assert.rejects(resolveRuntimeModel('agent', model, { settings, env: envA }), (error: unknown) =>
         error instanceof RuntimeModelReadinessError && error.status === 'unsupported', model);
     }
-    await saveOpenAiAuthMethod(settings, 'subscription');
+    await settings.setSetting('provider.openai.authMethod', 'subscription');
     await assert.rejects(resolveRuntimeModel('agent', 'openai/gpt-5.4', { settings, env: envA }), (error: unknown) =>
-      error instanceof RuntimeModelReadinessError && error.providerId === 'openai-subscription');
+      error instanceof RuntimeModelReadinessError && error.providerId === 'openai');
 
     // Flue's model operation outside any bound attempt is refused too.
     const interceptor = createModelAccessInterceptor({
@@ -553,6 +581,12 @@ test('an installation\'s coding worker binds the credential its coordinator froz
         async () => ({ runId: 'sub_coordinator', agentId: 'agent_lookup' }));
     const worker = (id: string) => ({ instanceId: id, submissionId: `sub_${id}`, agentName: 'chickpea-coding-worker-v1' });
 
+    const earlier = hostedWorkerBinding('inst_a');
+    earlier.codingModel = { model: 'openai/gpt-5.4', runtimeModel: 'openai-subscription/gpt-5.4' };
+    const oldId = codingWorkerInstanceId(earlier);
+    staged.set(oldId, earlier);
+    await rejectsRetiredAttempt(() => lookup(worker(oldId), envA));
+
     const access = await lookup(worker(instanceId), envA);
     assert.equal(access.runKind, undefined, 'its coordinator posts the run\'s fees; a worker posts none');
     assert.deepEqual('grant' in access && access.grant, {
@@ -695,7 +729,7 @@ test('a coding worker\'s request is recorded under the run that delegated it, no
   });
 });
 
-test('routine intent is refused on a deployment serving many installations, with nothing sent; standalone keeps live keys', async (t) => {
+test('routine intent is refused on a deployment serving many installations, with nothing sent; unbound standalone refuses too', async (t) => {
   const { envA, grant } = await withEnv(NO_DEPLOYMENT_KEYS, () => twoInstallations(t));
   const savedGrant = await withEnv(NO_DEPLOYMENT_KEYS, () => grant(envA, 'sub_intent'));
   // A deployment key is present too: the refusal comes first, by name.
@@ -719,13 +753,69 @@ test('routine intent is refused on a deployment serving many installations, with
     ));
     assert.deepEqual(sent, [], 'no request left the process');
 
-    // Standalone binds the installation's current keys for it, as before.
-    const standalone = await lookupAttemptModelAccess({ ...intent, instanceId: 'routineintent_x' }, async () => undefined);
-    assert.deepEqual(standalone, { env: undefined });
+    await assert.rejects(lookupAttemptModelAccess({ ...intent, instanceId: 'routineintent_x' }, async () => undefined),
+      (error: unknown) => error instanceof ModelAccessError && error.code === 'scope_missing');
   });
 });
 
-test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and never falls back without it', async () => {
+test('a frozen Flue lookup survives edits and does not replace its frozen connection after reconnection', async t => {
+  t.after(closeNodeStateStores);
+  await withEnv({ ...NO_DEPLOYMENT_KEYS, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
+    const config = getConfigStore();
+    const { enroll, useOfflineEngineLaneForTests, unusedEngineBinding, workspaceIdentity, workspaceEnv } = await import('./fixtures/engine-binding.ts');
+    const ownerMembershipId = 'membership_1';
+    const { id: agentId } = await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: ownerMembershipId });
+    const engine = 'claude-code' as const;
+    const env = { ...workspaceEnv, ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine }]) };
+    await workspaceIdentity(config, 'T1');
+  t.after((await import('./fixtures/engine-binding.ts')).fixtureKeyring());
+    useOfflineEngineLaneForTests(env);
+    t.after(() => useOfflineEngineLaneForTests(undefined));
+    await enroll(config, agentId, assistantAssignment().model!);
+    const { revision } = await config.getAgent(agentId);
+    const { resolveModelRoute } = await import('../src/config/model-routing.ts');
+    const route = await resolveModelRoute(assistantAssignment().model!, config, env);
+    assert.ok(route);
+    const plan = compiledPlan(undefined, revision, route);
+    const instanceId = deriveRuntimePlanInstanceId(plan);
+    const turnJobId = 'turn_frozen_engine';
+    rememberInProcessTurnInput(createSlackTurnInput({ turnJobId, instanceId, runtimePlan: plan }));
+    const context = attemptContext(instanceId);
+    const work = createWorkModelInvocationInterceptor({
+      resolveTarget: async () => ({ generation: 'g1', turnJobId, instanceId }),
+    });
+    const lookup = () => work(AGENT_OPERATION, context, () => lookupAttemptModelAccess(context, async () => env));
+    assert.ok('engineModel' in await lookup());
+    const { engineAccess } = await import('../src/agents/engine-route.ts');
+    assert.doesNotThrow(() => engineAccess(env, {
+      ...plan, imageCapability: { role: 'image', filled: true, acceptsImageInput: true },
+    }, turnJobId));
+    await config.updateAgent(agentId, {}, revision);
+    assert.ok('engineModel' in await lookup());
+    await (await import('./helpers/funded-schedule.ts')).clearFunding(config, agentId);
+    assert.equal(await resolveModelRoute(plan.model, config, env, route), undefined);
+    await enroll(config, agentId, assistantAssignment().model!);
+    assert.equal(await resolveModelRoute(plan.model, config, env, route), undefined);
+  });
+});
+
+test('an earlier ChatGPT turn ends unavailable even with a current key', async t => {
+  t.after(closeNodeStateStores);
+  await withEnv({ ...NO_DEPLOYMENT_KEYS, OPENAI_API_KEY: 'fixture', SLACK_STATE_DB_PATH: ':memory:' }, async () => {
+    const plan = compiledPlan(undefined, undefined, undefined, true);
+    const instanceId = deriveRuntimePlanInstanceId(plan);
+    const turnJobId = 'turn_retired';
+    rememberInProcessTurnInput(createSlackTurnInput({ turnJobId, instanceId, runtimePlan: plan }));
+    const context = attemptContext(instanceId);
+    const work = createWorkModelInvocationInterceptor({
+      resolveTarget: async () => ({ generation: 'g1', turnJobId, instanceId }),
+    });
+    await rejectsRetiredAttempt(() => work(AGENT_OPERATION, context, () => lookupAttemptModelAccess(context, async () => undefined)));
+  });
+});
+
+test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and never falls back without it', async t => {
+  t.after(closeNodeStateStores);
   await withEnv({ ...NO_DEPLOYMENT_KEYS, ANTHROPIC_API_KEY: 'sk-ant-worker-secret', SLACK_STATE_DB_PATH: ':memory:' }, async () => {
     const plan = compiledPlan();
     const instanceId = deriveRuntimePlanInstanceId(plan);
@@ -745,13 +835,27 @@ test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and nev
     assert.equal(JSON.stringify(plan).includes('sk-ant-worker-secret'), false, 'the plan freezes a reference, never the key');
     assert.equal(attempt.runKind, 'interactive', 'a Slack turn is a reply run a person asked for');
 
+    // The very same staged attempt must no longer bind its frozen key after enrollment.
+    const config = getConfigStore();
+    await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: 'membership_1' });
+    await (await import('./fixtures/engine-binding.ts')).enroll(config, plan.agentId);
+    const denied = async () => {
+      const attempt = await lookupWithin('turn_lookup', 'sub_lookup');
+      assert.ok('grant' in attempt);
+      await assert.rejects(withModelAccess(attempt.grant, undefined, 'reply', async () => assert.fail('sent')), RuntimeModelReadinessError);
+    };
+    await denied();
+    await config.updateAgent(plan.agentId, {}, undefined);
+    await denied();
+
     // A thread instance's TurnJob with no staged plan: the lookup broke, so the attempt fails closed.
     await assert.rejects(lookupWithin('turn_never_staged', 'sub_other'),
       (error: unknown) => error instanceof ModelAccessError && error.code === 'scope_missing');
   });
 });
 
-test('the routine lookup binds the running occurrence\'s frozen plan, owned by the attempt\'s installation', async () => {
+test('the routine lookup binds the running occurrence\'s frozen plan, owned by the attempt\'s installation', async t => {
+  t.after(closeNodeStateStores);
   await withEnv({ ...NO_DEPLOYMENT_KEYS, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
     const store = getRoutineStore();
     const now = Date.now();
@@ -793,6 +897,9 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
     const routineContext = (instanceId: string) =>
       ({ instanceId, submissionId: 'sub_routine', agentName: 'chickpea-routine-execution-v2' });
 
+    await dispatch('retired', 'routineagent_retired', compiledPlan(undefined, undefined, undefined, true));
+    await rejectsRetiredAttempt(() => lookupAttemptModelAccess(routineContext('routineagent_retired'), async () => undefined));
+
     // Standalone: the plan's frozen credential.
     await dispatch('s', 'routineagent_standalone', compiledPlan());
     const standalone = await lookupAttemptModelAccess(routineContext('routineagent_standalone'), async () => undefined);
@@ -816,6 +923,18 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
       lookupAttemptModelAccess(routineContext(scopedObjectName({ installationId: 'inst_a' }, 'routineagent_unowned')), async () => envA),
       /another installation/, 'a plan with no installation never runs under one');
 
+    const config = getConfigStore();
+    await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: 'membership_1' });
+    await (await import('./fixtures/engine-binding.ts')).enroll(config, 'agent_lookup');
+    const scheduled = async () => {
+      const attempt = await lookupAttemptModelAccess(routineContext('routineagent_standalone'), async () => undefined);
+      assert.ok('grant' in attempt);
+      return withModelAccess(attempt.grant, undefined, 'reply', async () => assert.fail('sent'));
+    };
+    await assert.rejects(scheduled(), RuntimeModelReadinessError);
+    await config.updateAgent('agent_lookup', {}, undefined);
+    await assert.rejects(scheduled(), RuntimeModelReadinessError);
+
     // No running occurrence names the instance: the attempt fails closed, never falls back.
     await assert.rejects(lookupAttemptModelAccess(routineContext('routineagent_unknown'), async () => undefined),
       (error: unknown) => error instanceof ModelAccessError && error.code === 'scope_missing');
@@ -829,10 +948,11 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
 });
 
 /** A test run of the lookup's Agent, as admission compiles it for a member's DM. */
-function testRunPlan(env?: PlatformEnv): RuntimePlanV2 {
+function testRunPlan(env?: PlatformEnv, retired = false): RuntimePlanV2 {
   const installation = installationOwnershipOf(env);
   return compileTestRunPlan({
-    assignment: assistantAssignment(), runtimeModel: 'anthropic/claude-haiku-4-5',
+    assignment: retired ? retiredAssignment() : assistantAssignment(),
+    runtimeModel: retired ? 'openai-subscription/gpt-5.4-mini' : 'anthropic/claude-haiku-4-5',
     imageCapability: { role: 'image', filled: false, acceptsImageInput: false }, sandboxUnavailableFallback: false,
     websiteLogins: [], webSearch: false, connections: [],
   }, {
@@ -872,6 +992,10 @@ test('a test run binds model access only through its live run row, and never get
       });
       assert.equal(attempt.runKind, 'interactive', 'a test run is a reply its caller asked for');
       assert.deepEqual(asked, [[instanceId, 'sub_test']], 'the store binds the attempt\'s own submission');
+
+      const retired = testRunPlan(undefined, true);
+      row = { runtimePlan: retired };
+      await rejectsRetiredAttempt(() => lookupAttemptModelAccess(testRun('sub_old', deriveRuntimePlanInstanceId(retired)), async () => undefined));
 
       // Settled, expired or bound to another submission: the store answers none, and the attempt fails closed.
       row = undefined;
@@ -949,7 +1073,7 @@ test('a provider error that echoes the injected key never records it', async (t)
     assistant('anthropic', 'error', `401 invalid x-api-key: ${options?.apiKey}`));
   configureModelAccessResolver({ resolve: async () => ({ apiKey: KEY_A1 }) });
   const grant: ModelAccessGrant = {
-    installationId: 'installation_oss', providerId: 'anthropic', credentialRefId: 'cred_x',
+    installationId: 'installation_oss', providerId: 'anthropic', credentialRefId: 'cred_anthropic',
     credentialVersion: 1, runId: 'run', fundingSource: 'customer',
   };
   const events: string[] = [];
@@ -961,4 +1085,76 @@ test('a provider error that echoes the injected key never records it', async (t)
   assert.equal(sent[0]?.apiKey, KEY_A1, 'the request itself carried the key');
   assert.equal(result.errorMessage, '401 invalid x-api-key: [redacted]');
   assert.equal(events.some((event) => event.includes(KEY_A1)), false);
+});
+
+test('only the pinned engine model can serve any purpose, including attachment analysis', async () => {
+  const { modelAccessRequest, withModelRequestPurpose, currentModelRequestPurpose } =
+    await import('../src/config/model-access.ts');
+  const { createSlackAttachmentAnalysis } = await import('../src/slack/attachment-context.ts');
+  const { MODEL_REQUEST_PURPOSES } = await import('../src/usage/model-requests.ts');
+  const engineModel = 'claude-code/probe-model';
+  const interceptor = createModelAccessInterceptor({
+    lookup: async () => ({ env: undefined, engineModel, agentId: 'sprout' }),
+    installationGrants: async () => assert.fail('no grant on an engine turn'),
+  });
+  await interceptor(AGENT_OPERATION, attemptContext('engine'), async () => {
+    const model = { provider: 'claude-code', id: 'probe-model' } as Model<'anthropic-messages'>;
+    for (const purpose of MODEL_REQUEST_PURPOSES) {
+      await withModelRequestPurpose(purpose, async () => {
+        for (const provider of ['cloudflare-workers-ai', 'anthropic']) {
+          assert.throws(() => modelAccessRequest(provider, { ...model, provider }, undefined),
+            { code: 'provider_mismatch' });
+        }
+        assert.throws(() => modelAccessRequest(model.provider, { ...model, id: 'other' }, undefined),
+          { code: 'provider_mismatch' });
+      });
+    }
+    const result = await createSlackAttachmentAnalysis({
+      intake: { kind: 'ready', request: 'Read this.', count: 1, fileIds: ['F1'] },
+      model: engineModel, gateway: {} as never,
+      normalize: async () => ({
+        attachments: [{ kind: 'text', ordinal: 1, fileId: 'F1', filename: 'order.txt', text: 'order',
+          label: 'Attachment 1', representation: 'text_original', contentType: 'text/plain' }],
+        failures: [], totalBytes: 5, totalCharacters: 5,
+      }),
+      async prompt(_, options) {
+        assert.deepEqual([currentModelRequestPurpose(), options.model, options.tools], ['attachment', engineModel, []]);
+        modelAccessRequest(model.provider, model, undefined);
+        return { text: 'One order.' };
+      },
+    });
+    assert.equal(result.successCount, 1);
+  });
+});
+
+test('switching to subscription between tool results preserves only the running key attempt', async t => {
+  resetModelAccessForTests();
+  closeNodeStateStores();
+  t.after(resetModelAccessForTests);
+  t.after(closeNodeStateStores);
+  await withEnv({ ...NO_DEPLOYMENT_KEYS, TAG_DB_PATH: ':memory:', SLACK_STATE_DB_PATH: ':memory:',
+    ANTHROPIC_API_KEY: 'environment' }, async () => {
+    const config = getConfigStore();
+    const { db } = config as unknown as import('../src/config/store.ts').ConfigStoreLogic;
+    const { SettingsStoreLogic } = await import('../src/config/settings-store.ts');
+    const settings = new SettingsStoreLogic(db);
+    const { resolveModelRoute } = await import('../src/config/model-routing.ts');
+    const route = await resolveModelRoute('anthropic/claude-sonnet-4-6', config);
+    const grant = await installationModelAccessGrant('anthropic', undefined, 'running');
+    assert.ok(grant && route);
+    configureModelAccessResolver(createInstallationModelAccessResolver());
+    const sent: SentRequest[] = [];
+    const model = recordingProvider('anthropic', sent);
+    const attempt = createModelAccessInterceptor({
+      lookup: async () => ({ grant, modelRoute: route, env: undefined }),
+      installationGrants: async () => [],
+    });
+    await attempt(AGENT_OPERATION, attemptContext('agent_active'), async () => {
+      await modelCall(model, 'first');
+      settings.setSetting('provider.anthropic.authMethod', 'subscription');
+      await modelCall(model, 'second');
+    });
+    assert.equal(await installationModelAccessGrant('anthropic', undefined, 'new'), undefined);
+    assert.deepEqual(sent.map(r => r.apiKey), ['environment', 'environment']);
+  });
 });

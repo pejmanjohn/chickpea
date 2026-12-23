@@ -1,11 +1,12 @@
 import type { PlatformEnv } from '../config/state-backend.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 
 /**
- * The deployment variable that turns host release on: `host` lets the host
- * stream an Agent's answer text into Slack once a model step holds enough
- * settled text and no tool call (src/slack/host-release-relay.ts). Unset, or
- * any other value, keeps the model's `stream_answer` declaration as the only
- * way an answer streams.
+ * Slack defaults to `host`. The host streams an Agent's answer once a model
+ * step holds enough settled text and has made no tool call so far
+ * (src/slack/host-release-relay.ts). Set `declared` to require the model's
+ * successful `stream_answer` declaration before streaming. Unrecognized
+ * values keep that same declaration requirement.
  */
 export const ANSWER_RELEASE_VARIABLE = 'CHICKPEA_SLACK_ANSWER_RELEASE';
 
@@ -13,7 +14,7 @@ export const ANSWER_RELEASE_VARIABLE = 'CHICKPEA_SLACK_ANSWER_RELEASE';
 export const ANSWER_RELEASE_CHARS_VARIABLE = 'CHICKPEA_SLACK_ANSWER_RELEASE_CHARS';
 
 /** The hold when ANSWER_RELEASE_CHARS_VARIABLE is unset. */
-export const DEFAULT_ANSWER_RELEASE_CHARS = 400;
+export const DEFAULT_ANSWER_RELEASE_CHARS = 120;
 export const MIN_ANSWER_RELEASE_CHARS = 100;
 export const MAX_ANSWER_RELEASE_CHARS = 4_000;
 
@@ -35,8 +36,8 @@ function readHold(value: unknown): number | RefusedHold {
 /**
  * The hold an ANSWER_RELEASE_CHARS_VARIABLE value sets. Unset or empty is the
  * default. Throws for anything but a whole number from MIN_ANSWER_RELEASE_CHARS
- * to MAX_ANSWER_RELEASE_CHARS. No deploy check calls it yet, so such a value
- * reaches the Worker, where `answerReleaseSetting` turns host release off.
+ * to MAX_ANSWER_RELEASE_CHARS. The native engine deploy guard also checks
+ * this range. A refused hold reaching the Worker turns host release off.
  */
 export function parseAnswerReleaseChars(value: unknown): number {
   const hold = readHold(value);
@@ -54,9 +55,14 @@ let refusedHoldLogged = false;
  * hold the parser refuses turns it off rather than guess a value, and the
  * first refusal in an isolate logs why, without the value.
  */
-export function answerReleaseSetting(env: PlatformEnv | undefined): AnswerReleaseSetting | undefined {
+export function answerReleaseSetting(env: PlatformEnv | undefined, channelId?: string): AnswerReleaseSetting | undefined {
   const value = env?.[ANSWER_RELEASE_VARIABLE];
-  if (typeof value !== 'string' || value.trim().toLowerCase() !== 'host') return undefined;
+  // Web chat shares the Slack turn path but keeps its declaration default.
+  if (value === undefined) {
+    if (isWebConversationId(channelId)) return undefined;
+  } else if (typeof value !== 'string' || value.trim().toLowerCase() !== 'host') {
+    return undefined;
+  }
   const hold = readHold(env?.[ANSWER_RELEASE_CHARS_VARIABLE]);
   if (typeof hold === 'number') return { holdChars: hold };
   if (!refusedHoldLogged) {

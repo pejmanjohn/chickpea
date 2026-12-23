@@ -1,3 +1,4 @@
+import { classifyPromptFailure, prompt } from '../observability/prompt.ts';
 import type { FlueEventContext, FlueExecutionInterceptor, FlueObservation } from '@flue/runtime';
 
 import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
@@ -237,6 +238,7 @@ export function observeAgentResultDiagnostics(
   if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME || event.type !== 'turn' ||
       event.purpose !== 'agent') return;
   try {
+    if (prompt.getStore()?.stopped) return;
     const content = event.response.output?.content ?? [];
     const hasText = content.some((block) => block.type === 'text' && block.text.length > 0);
     const hasToolCalls = content.some((block) => block.type === 'toolCall');
@@ -252,7 +254,7 @@ export function observeAgentResultDiagnostics(
     const messageFacts = failed ? serializedProviderFailure(event.response.error?.message) : {};
     // The code of an error OpenAI sent inside the stream, which the message lacks.
     const streamErrorCode = takeProviderStreamErrorCode(event.turnId);
-    console.error(failed ? '[chickpea] agent model turn failed:' : '[chickpea] agent model returned no text:', {
+    classifyPromptFailure(stopped => !stopped && console.error(failed ? '[chickpea] agent model turn failed:' : '[chickpea] agent model returned no text:', {
       submissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : null,
       finishReason: finishReason(event.response.finishReason),
       providerFinishReason: finishReason(event.response.providerFinishReason),
@@ -271,51 +273,10 @@ export function observeAgentResultDiagnostics(
         status: typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
           ? status : null,
       } : {}),
-    });
+    }));
   } catch {
     // Never interrupt execution, even when diagnostics are unavailable.
   }
-}
-
-interface FailureDiagnostic {
-  kind: string;
-  status?: number;
-  frames: { fileRef: string; line: number; column: number }[];
-}
-
-/** Local operator logs only: no error prose, paths, payloads, or credentials. */
-function failureDiagnostics(error: unknown): FailureDiagnostic[] {
-  const causes: FailureDiagnostic[] = [];
-  const seen = new Set<unknown>();
-  let current = error;
-  while (current && causes.length < 4 && !seen.has(current)) {
-    seen.add(current);
-    if (!(current instanceof Error)) {
-      causes.push({ kind: 'non_error', frames: [] });
-      break;
-    }
-    const status: unknown = Object.getOwnPropertyDescriptor(current, 'status')?.value;
-    const frames: FailureDiagnostic['frames'] = [];
-    // Fingerprint basenames so operators can match the deployed bundle locally
-    // without copying filesystem paths, function names, or arbitrary stack text.
-    for (const line of (current.stack ?? '').slice(0, 16_384).split('\n').slice(1, 33)) {
-      const match = /(?:^|[/\\( ])([^/\\():\s]+):(\d{1,9}):(\d{1,9})\)?$/.exec(line);
-      if (match) frames.push({
-        fileRef: opaqueId('errorfile', match[1]!),
-        line: Number(match[2]),
-        column: Number(match[3]),
-      });
-      if (frames.length === 4) break;
-    }
-    causes.push({
-      kind: ERROR_KINDS.has(current.name) ? current.name : 'unknown',
-      ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
-        ? { status } : {}),
-      frames,
-    });
-    current = Object.getOwnPropertyDescriptor(current, 'cause')?.value;
-  }
-  return causes;
 }
 
 // Catch before Flue serializes unexpected errors to a generic internal_error.
@@ -327,17 +288,27 @@ export const agentFailureDiagnosticsInterceptor: FlueExecutionInterceptor = asyn
 ) => {
   if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME ||
       operation.type !== 'agent' || operation.operationKind !== 'prompt') return next();
+  let checking: Promise<boolean> | undefined;
+  const current = prompt.getStore() ?? {
+    stopped: false, pending: [],
+    check: () => checking ??= import('./prompt-failure.ts')
+      .then(m => m.stoppedSubmission(context.instanceId, context.submissionId)).catch(() => false)
+      .finally(() => { checking = undefined; }),
+  };
   try {
-    return await next();
+    return await prompt.run(current, next);
   } catch (error) {
+    if (current.stopped || await current.check()) throw error;
     try {
       console.error('[chickpea] agent execution failed:', {
         submissionRef: context.submissionId ? opaqueId('fluesubmission', context.submissionId) : null,
-        causes: failureDiagnostics(error),
+        causes: (await import('./prompt-failure.ts')).failureDiagnostics(error, ERROR_KINDS),
       });
     } catch {
       // Diagnostics must never replace the execution failure or affect retries.
     }
     throw error;
+  } finally {
+    await Promise.all(current.pending);
   }
 };

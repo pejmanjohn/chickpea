@@ -62,6 +62,7 @@ before(async () => {
   previousStatePath = process.env.SLACK_STATE_DB_PATH;
   process.env.SLACK_STATE_DB_PATH = statePath;
   const store = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
+  await (await import('./fixtures/engine-binding.ts')).workspaceIdentity(store, assignment.workspaceId);
   await store.createAgent(assignment.agent);
   const installation = await store.ensureWorkspaceInstallation({
     workspaceId: assignment.workspaceId,
@@ -393,10 +394,10 @@ async function firstStatusTimeline(
  * round trip.
  */
 for (const surface of ['channel_mention', 'dm', 'thread_follow_up'] as const) {
-  test(`${surface}: native first, before any other read, then the custom status`, async () => {
+  test(`${surface}: native first after public URL, then the custom status`, async () => {
     const { beforeFirstWrite, firstSlackCall, slackWrites, timeline } = await firstStatusTimeline(surface);
     assert.deepEqual(beforeFirstWrite, ['settings.getSetting'],
-      'only the public URL is read before the native start');
+      'only the public URL precede the native start');
     assert.equal(firstSlackCall, 'slack:session:processing', 'no Slack read goes before the native start');
     assert.deepEqual(slackWrites.slice(0, 3), [
       'slack:session:processing', // the fast first write
@@ -418,10 +419,10 @@ for (const surface of ['channel_mention', 'dm', 'thread_follow_up'] as const) {
       'one native start');
   });
 
-  test(`${surface}: a runner that read the public URL at begin writes to Slack first`, async () => {
+  test(`${surface}: a runner that read the public URL at begin writes to Slack without further reads`, async () => {
     const { beforeFirstWrite, timeline } =
       await firstStatusTimeline(surface, 'https://chickpea.example');
-    assert.deepEqual(beforeFirstWrite, [], 'the native start is the first thing the turn does');
+    assert.deepEqual(beforeFirstWrite, [], 'no read precedes the native start');
     // The generation fence before the custom write: the runner seeds it from
     // the same `begin` round trip (see slack-thread-runner-execution tests).
     const custom = timeline.indexOf('slack:assistant.threads.setStatus');
@@ -766,8 +767,19 @@ test('a confident Clef react_only takes the classifier\'s reaction and target an
   classifierAnswer = JSON.stringify({ disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'thread_root' });
   holdClassifierAnswer = async (timeline) => { timeline.push('classifier:answered'); };
   await withScriptedClassifier(async () => {
-    const { timeline, recordedIntents, reactionsAdded } = await firstStatusTimeline('dm', null, {}, classifiedAssignment);
+    const usage = new SqliteUsageStore(':memory:');
+    const { timeline, recordedIntents, reactionsAdded } = await firstStatusTimeline('dm', null, {
+      usageRecordingEnabled: true,
+      usageStore: usage,
+      onTitle: () => currentTimeline.push('titleDone'),
+    }, classifiedAssignment);
     assert.equal(timeline.includes('agentPrompt'), false, `no dispatch: ${timeline.join(' ')}`);
+    const { items } = await usage.listOperations({
+      from: Date.now() - 365 * 86_400_000, to: Date.now() + 1, limit: 5, filters: { workKind: ['interactive_turn'] },
+    });
+    usage.close();
+    assert.deepEqual(items, []);
+    assert.ok(timeline.includes('titleDone') && timeline.indexOf('titleDone') < timeline.indexOf('slack:reactions.add'), timeline.join(' '));
     assert.deepEqual(recordedIntents, [
       { disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'thread_root' },
     ]);
@@ -1300,5 +1312,40 @@ test('a live turn keeps the write steps its stream showed, beside its usage term
     assert.doesNotMatch(JSON.stringify(row), /daily_budget|graph\.example|Budget raised|card set not found/);
   } finally {
     usage.close();
+  }
+});
+
+test('runner dispatches during the single opening write and joins it before the reply and clear', async () => {
+  holdCustomStatus = timeline => waitUntil(() => timeline.includes('agentPrompt'));
+  try {
+    const { timeline } = await firstStatusTimeline('dm', null, {
+      turnLatency: { lane: 'cloudflare', executor: 'runner', admittedAt: Date.now() },
+    }, dmAssignment);
+    const sent = timeline.indexOf('slack:assistant.threads.setStatus');
+    const ack = timeline.indexOf('acknowledged:assistant.threads.setStatus');
+    const dispatch = timeline.indexOf('agentPrompt');
+    const reply = timeline.findIndex(item => item.startsWith('slack:chat.'));
+    assert.ok(sent >= 0 && dispatch >= 0 && dispatch < ack && ack < reply, timeline.join(' '));
+    assert.equal(timeline.filter(item => item === 'slack:assistant.threads.setStatus').length, 2, timeline.join(' '));
+    assert.ok(timeline.lastIndexOf('slack:assistant.threads.setStatus') > ack);
+  } finally {
+    holdCustomStatus = undefined;
+  }
+});
+
+test('the title may still be in flight at dispatch but finishes before terminal delivery', async () => {
+  holdSlackWrite = async (method, timeline) => {
+    if (method !== 'assistant.threads.setTitle') return;
+    await waitUntil(() => timeline.includes('agentPrompt'));
+    timeline.push('titleDone');
+  };
+  try {
+    const { timeline, presentation } = await firstStatusTimeline('dm', null, {}, dmAssignment);
+    const dispatch = timeline.indexOf('agentPrompt');
+    const title = timeline.indexOf('titleDone');
+    assert.ok(dispatch >= 0 && dispatch < title && title < timeline.indexOf('slack:chat.startStream'), timeline.join(' '));
+    assert.equal(presentation?.title?.outcome, 'set');
+  } finally {
+    holdSlackWrite = undefined;
   }
 });

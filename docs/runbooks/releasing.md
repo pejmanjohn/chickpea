@@ -300,6 +300,10 @@ not replace this real Slack/Admin acceptance.
 
 ## Publish
 
+Build a release engine image from an empty builder cache, so its Debian packages are resolved on the day of the build and `/opt/pdf-page-packages.txt` records them.
+
+A prebuilt engine image conveys the PDF page helper binary (GPL-3.0-only) and Debian packages under GPL, LGPL and MPL licences, including Poppler. Publish it only together with their corresponding source at the exact versions it contains, offered from the same place as the image.
+
 The release PR carries matching package/lockfile versions and release notes.
 Publish only after the source gates and attended acceptance pass on it. Notes
 must cover prerequisites, installation links, changes, known limitations,

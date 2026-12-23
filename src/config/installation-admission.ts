@@ -14,11 +14,15 @@
  * check configured refuses, as the model resolver does, and says so loudly:
  * the host installs one once, at module scope, and proves it is there.
  */
+import { subscriptionProviders } from '../sandbox/native/engine-spec.ts';
+import { nativeEnginesConfigured, type EngineRoute } from '../sandbox/native/engine-routes.ts';
+import type { PlatformEnv } from './state-backend.ts';
 import { errorChainIncludes } from './error-chain.ts';
 import {
   deploymentServesManyInstallations,
   InstallationContextError,
   installationScopeOf,
+  requireInstallationScope,
 } from './installation-scope.ts';
 
 export type InstallationAdmission = 'admitted' | 'refused';
@@ -173,6 +177,179 @@ function logAtMostEachMinute(event: string, level: 'error' | 'warn'): void {
 
 export function resetInstallationAdmissionForTests(options: { now?: () => number } = {}): void {
   configureInstallationAdmission(undefined);
+  configureWorkspaceSubscriptionEnrollment(undefined);
   clock = options.now ?? Date.now;
   loggedAt.clear();
 }
+
+type Provider = typeof subscriptionProviders[number];
+const subscriptionEngines = { anthropic: 'claude-code', openai: 'codex' } as const satisfies Record<Provider, EngineRoute['engine']>;
+export type WorkspaceSubscriptionReader = (installationId: string, provider: Provider) => Promise<boolean>;
+
+let reader: WorkspaceSubscriptionReader | undefined;
+const ENROLLMENT_TIMEOUT_MS = 3_000;
+const UNANSWERED_ENROLLMENT_TTL_MS = 5_000;
+// Age never runs backwards. The raw clock must still reach the read start.
+let enrollmentHighWater = -Infinity;
+const decisions = new Map<string, { enabled: boolean; at: number; ttl: number }>();
+const reads = new Map<string, Promise<boolean>>();
+
+/** Installed once by the composing host in each isolate, independently of admission. */
+export function configureWorkspaceSubscriptionEnrollment(next: WorkspaceSubscriptionReader | undefined) {
+  reader = next;
+  enrollmentHighWater = -Infinity;
+  decisions.clear();
+  reads.clear();
+}
+
+export function workspaceSubscriptionEnrollmentConfigured(): boolean {
+  return reader !== undefined;
+}
+
+async function readEnrollment(current: WorkspaceSubscriptionReader, installationId: string, provider: Provider) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), ENROLLMENT_TIMEOUT_MS);
+  });
+  try {
+    const answer = await Promise.race([Promise.resolve().then(() => current(installationId, provider)), timeout]);
+    if (typeof answer === 'boolean') return answer;
+  } catch {
+    // A failed, late or malformed answer is never authorization.
+  } finally {
+    clearTimeout(timer);
+  }
+  logAtMostEachMinute('workspace_subscription_enrollment_unavailable', 'warn');
+  return undefined;
+}
+
+function cachedDecision(key: string) {
+  const entry = decisions.get(key);
+  const now = clock();
+  enrollmentHighWater = Math.max(enrollmentHighWater, now);
+  if (entry && enrollmentHighWater - entry.at < entry.ttl) return now >= entry.at && entry.enabled;
+}
+
+export function enrollmentRetryAfter(env: PlatformEnv, provider: Provider) {
+  const id = requireInstallationScope(env)?.installationId;
+  const entry = id && decisions.get(id + '/' + provider);
+  if (entry && entry.ttl === UNANSWERED_ENROLLMENT_TTL_MS) {
+    return Math.max(0, entry.at + entry.ttl - Math.max(clock(), enrollmentHighWater));
+  }
+}
+
+/** Only call for the requested subscription, never for every provider in a selection batch. */
+export function workspaceSubscriptionEnabled(env: PlatformEnv | undefined, provider: Provider): Promise<boolean> {
+  return enrollmentDecision(env, provider, 'run');
+}
+
+// A delayed rejection can outlive the enrollment that authorized its send.
+// Share pending confirmations and declines, but never reuse a positive.
+export function confirmClaudeEnrollment(env: PlatformEnv) {
+  return enrollmentDecision(env, 'anthropic', 'retire');
+}
+
+async function enrollmentDecision(env: PlatformEnv | undefined, provider: Provider, purpose: 'run' | 'retire') {
+  const current = reader;
+  if (!current || !subscriptionProviders.includes(provider)) return false;
+  let installationId: string | undefined;
+  try { installationId = requireInstallationScope(env)?.installationId; }
+  catch { return false; }
+  if (!installationId) return false;
+  const key = installationId + '/' + provider + (purpose === 'retire' ? '/retire' : '');
+  const cached = cachedDecision(key);
+  if (cached !== undefined) return cached;
+  const pendingRead = reads.get(key);
+  if (pendingRead) return pendingRead;
+  const nowAtRead = clock();
+  const start = Math.max(nowAtRead, enrollmentHighWater);
+  // A clock correction must not extend the deadline for removing a sign-in.
+  const deadline = (purpose === 'retire' ? nowAtRead : start) + ENROLLMENT_TIMEOUT_MS;
+  const read = readEnrollment(current, installationId, provider).then(answer => {
+    // Replacing the reader invalidates even a pending read by the same function.
+    if (reads.get(key) !== read) return false;
+    reads.delete(key);
+    decisions.delete(key);
+    // Timers can run late. A positive decision ages from before the host read.
+    const now = clock();
+    enrollmentHighWater = Math.max(enrollmentHighWater, now);
+    const enabled = answer === true && now >= start && enrollmentHighWater < deadline;
+    if (enabled && purpose === 'retire') return true;
+    const ttl = enabled || answer === false ? INSTALLATION_ADMISSION_TTL_MS : UNANSWERED_ENROLLMENT_TTL_MS;
+    decisions.set(key, { enabled, at: enabled ? start : enrollmentHighWater, ttl });
+    if (decisions.size > MAX_CACHED_INSTALLATIONS * subscriptionProviders.length) {
+      const oldest = decisions.keys().next();
+      if (!oldest.done) decisions.delete(oldest.value);
+    }
+    return enabled;
+  });
+  reads.set(key, read);
+  return read;
+}
+
+interface EngineEnrollment {
+  routes: readonly EngineRoute[];
+}
+export function engineEnrollment(env: PlatformEnv | undefined): EngineEnrollment | undefined {
+  try {
+    if (!deploymentServesManyInstallations(env)) return;
+    // Synchronous consumers never start a read or inherit another request's scope.
+    const id = requireInstallationScope(env)?.installationId;
+    const routes: EngineRoute[] = [];
+    if (id && reader) for (const provider of subscriptionProviders) {
+      if (cachedDecision(id + '/' + provider)) routes.push({ engine: subscriptionEngines[provider] });
+    }
+    return { routes };
+  } catch {
+    return { routes: [] };
+  }
+}
+
+export function engineEnrolled(env: PlatformEnv | undefined, subject: Partial<EngineRoute> = {}) {
+  if (!env) return false;
+  const enrollment = engineEnrollment(env);
+  return !enrollment || enrollment.routes.some(route =>
+    (subject.engine === undefined || subject.engine === route.engine));
+}
+
+type EngineEnv = PlatformEnv & { ENGINE: import('../sandbox/native/engine-routes.ts').EngineNamespace };
+
+// Revocation must still reach the original object after its route disappears.
+export function engineBound(env: unknown): env is EngineEnv {
+  const platform = env as PlatformEnv | undefined;
+  if (deploymentServesManyInstallations(platform) && !installationScopeOf(platform)) return false;
+  const binding = platform?.ENGINE as Partial<EngineEnv['ENGINE']> | undefined;
+  return typeof binding?.get === 'function' && typeof binding.idFromName === 'function';
+}
+
+export function enginesConfigured(env: unknown): env is EngineEnv {
+  const enrollment = engineEnrollment(env as PlatformEnv | undefined);
+  return enrollment ? !!enrollment.routes.length && engineBound(env) : nativeEnginesConfigured(env);
+}
+
+// Like engineEnrollment, treat an invalid tenancy declaration as no route.
+export function standaloneEngineDeployment(env: unknown): boolean {
+  try { return !deploymentServesManyInstallations(env as PlatformEnv | undefined); }
+  catch { return false; }
+}
+
+// Enrollment describes capability only. A hosted operation must not even
+// read the staged native input or look up a scheduled engine occurrence.
+export function standaloneEnginesConfigured(env: unknown): env is EngineEnv {
+  return standaloneEngineDeployment(env) && nativeEnginesConfigured(env);
+}
+
+// The state owner binds its own database. No request or serialized funding
+// record can select the installation of a synchronous store or schedule read.
+const scopes = new WeakMap<object, PlatformEnv>();
+export function bindEngineEnv<T extends object>(key: T, env: PlatformEnv | undefined): T {
+  if (env && deploymentServesManyInstallations(env)) {
+    const current = scopes.get(key);
+    if (current && installationScopeOf(current)?.installationId !== installationScopeOf(env)?.installationId) {
+      throw new InstallationContextError('installation_context_mismatch', 'Wrong engine installation.');
+    }
+    scopes.set(key, env);
+  }
+  return key;
+}
+export function engineEnv(key: object) { return scopes.get(key); }

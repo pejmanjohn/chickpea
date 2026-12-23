@@ -1,0 +1,240 @@
+import { envelopeDigest, validSource } from './engine-source-contract.ts';
+import { EngineTiming, type TimingRefs } from './engine-timing.ts';
+import { scopeInstallationEnv } from '../../config/installation-scope.ts';
+import { companionRoutes, decodeEngine, expiringSubscription } from './engine-spec.ts';
+import { companion } from './engine-policies.ts';
+import {
+  denied, localReply, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
+  type Arrival, type OutboundPolicy, type Outcome, type UsageReport,
+} from './engine-policy.ts';
+import { engineUntil } from './engine-config.ts';
+
+export { decideEngineEgress, usageScanner, type EngineEgressDecision } from './engine-policies.ts';
+export { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
+export type { EngineOutboundDeps } from './engine-policy.ts';
+
+type Policies = Readonly<Record<string, { policy: OutboundPolicy; provider: string }>>;
+
+function owner(props: unknown, registry: Policies) {
+  if (!isRecord(props) || Object.getPrototypeOf(props) !== Object.prototype) return;
+  const id: unknown = Object.getOwnPropertyDescriptor(props, 'containerId')?.value;
+  const explicit = Object.hasOwn(props, 'engine');
+  const scoped = Object.hasOwn(props, 'installationId');
+  const installationId: unknown = scoped ? Object.getOwnPropertyDescriptor(props, 'installationId')?.value : undefined;
+  if (scoped && (!explicit || typeof installationId !== 'string' || !installationId)) return;
+  if (Reflect.ownKeys(props).length !== (scoped ? 3 : explicit ? 2 : 1)) return;
+  const engine: unknown = explicit ? Object.getOwnPropertyDescriptor(props, 'engine')?.value : decodeEngine();
+  if (typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && typeof engine === 'string' && Object.hasOwn(registry, engine)) return {
+    containerId: id, engine, ...(typeof installationId === 'string' ? { installationId } : {}),
+  };
+}
+
+class OutboundTiming extends EngineTiming {
+  refs: TimingRefs | undefined;
+
+  end() {
+    if (this.refs) this.flush('outbound', this.refs);
+  }
+}
+
+async function answer(
+  request: Request, rawEnv: unknown, target: ReturnType<typeof owner>, deps: EngineOutboundDeps, timing: OutboundTiming, registry: Policies,
+): Promise<Outcome> {
+  const env = rawEnv as OutboundEnv;
+  const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
+  if (!target || Date.now() >= until) return denied('denied_request');
+  const { engine, containerId, installationId } = target;
+  const { policy, provider } = registry[engine]!;
+  if (env.CHICKPEA_TENANCY === 'installation') {
+    if (!installationId || provider === expiringSubscription + '/' ||
+        !companionRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === engine)) return denied('denied_request');
+  } else if (env.CHICKPEA_TENANCY !== 'standalone' || installationId !== undefined) return denied('denied_request');
+  const installation = installationId ? { installationId } : {};
+  const decision = policy.identify(request);
+  if (!decision) return denied('denied_request');
+  if ('response' in decision) return decision;
+  const { placeholder } = decision;
+  const id = env.ENGINE.idFromString(containerId);
+  if (id.toString() !== containerId) return denied('denied_request');
+  const stub = env.ENGINE.get(id);
+  // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
+  const arrival = await timing.measure('provider', 'grant_check',
+    () => stub.engineEgress({ op: 'check', placeholder, ...installation }, decision.local), result => !result.allow);
+  if (arrival.allow && (decision.local || policy.traceCheck)) timing.refs = arrival.timing;
+  if (!arrival.allow || arrival.installationId !== installationId || (!arrival.seq && !decision.local)) return denied('denied_grant');
+  const { deploymentId, bindingDigest, seal } = arrival;
+  const checked = await decision.validate(arrival, timing);
+  if ('response' in checked) return checked;
+  if (!deploymentId || installationId && deploymentId !== installationId || !bindingDigest || !seal || arrival.source || !arrival.seq) return denied('denied_grant');
+  const authority = { deploymentId, bindingDigest, seal, ...installation };
+  const scoped = (answer: Arrival) => answer.installationId === installationId && answer.deploymentId === deploymentId &&
+    answer.bindingDigest === bindingDigest && answer.seal === authority.seal && answer.seq === arrival.seq;
+  const matches = (answer: Arrival) => answer.source?.installationId === deploymentId &&
+    (!installationId || answer.source.expiresAt === null) && validSource(answer.source) &&
+    answer.source.provider + '/' === provider && answer.source.bindingDigest === bindingDigest &&
+    envelopeDigest(answer.source) === authority.seal;
+  // Only a pre-consumption refusal for this exact binding can replace the
+  // seal. Never replay a lost RPC, change credit, or repeat a vendor request.
+  const reserve = async (operation: { op: 'models' } | { op: 'spend'; model: string }) => {
+    const attempt = () => stub.engineEgress({ ...operation, placeholder, seq: arrival.seq, ...authority });
+    const result = await attempt();
+    if (result.allow || result.resealed?.v !== 1 || arrival.seq !== 1 || result.resealed.seal === seal ||
+        request.signal.aborted || Date.now() >= until) return result;
+    authority.seal = result.resealed.seal;
+    return attempt();
+  };
+  if ('read' in checked) {
+    if (!arrival.binding) return denied('denied_grant');
+    const reserved = await reserve({ op: 'models' });
+    if (!reserved.allow) return localReply(arrival.seq);
+    const { source, listEpoch: epoch } = reserved;
+    if (!scoped(reserved) || !source || !epoch || !matches(reserved) || request.signal.aborted ||
+        Date.now() >= until) return denied('denied_grant');
+    const renew = async () => {
+      const call = { op: 'listRenewal' as const, placeholder, ...authority, seq: reserved.seq, epoch };
+      try { await stub.engineEgress(call); }
+      catch { await env.ENGINE.get(id).engineEgress(call).catch(() => {}); }
+    };
+    return checked.read({ env, deps, reserved: { ...reserved, source }, renew });
+  }
+  const spend = await timing.measure('provider', 'grant_spend',
+    () => reserve({ op: 'spend', model: checked.model }), result => !result.allow);
+  if (!spend.allow || !scoped(spend)) return denied('denied_grant');
+  timing.refs = spend.timing ?? timing.refs;
+  let latest: UsageReport | undefined;
+  const storeReport = async (report: UsageReport) => {
+    const call = { op: 'report' as const, placeholder, ...authority, report: { ...report, seq: spend.seq } };
+    const stored = await timing.measure('provider', 'usage_report', async () => {
+      try { return await stub.engineEgress(call); }
+      catch (error) {
+        if (error && typeof error === 'object' &&
+            ('overloaded' in error && error.overloaded || 'name' in error && error.name === 'AbortError')) throw error;
+        // Only the observation is replayable. Never repeat spend or the POST.
+        return env.ENGINE.get(id).engineEgress(call);
+      }
+    }, result => !result.allow);
+    if (!stored.allow || !scoped(stored)) throw new Error('The grant ended before its usage was stored.');
+    latest = report;
+  };
+  const interrupted = async () => {
+    const report = policy.interrupted?.(latest);
+    if (report) await storeReport(report);
+  };
+  const { source } = spend;
+  if (!source || !matches(spend) || Date.now() >= until || request.signal.aborted) {
+    await interrupted();
+    return denied('denied_grant');
+  }
+  // The object installed these props and acknowledged them at both check
+  // and spend. Never select a decryption key from the returned source.
+  const transport = installationId ? scopeInstallationEnv({
+    ENGINE: env.ENGINE, CHICKPEA_TENANCY: env.CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL: env.CHICKPEA_ENGINE_UNTIL,
+    ...(env.CHICKPEA_ENGINE_TRANSPORT_KEY ? { CHICKPEA_ENGINE_TRANSPORT_KEY: env.CHICKPEA_ENGINE_TRANSPORT_KEY } : {}),
+  }, { installationId }) : env;
+  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(transport, deps, source), response => !response.ok)
+    .catch(async error => { await interrupted(); throw error; });
+  if (upstream.ok && !upstream.body) await interrupted();
+  const headersAt = timing.now();
+  const sent = { seq: spend.seq, ...policy.metadata?.(upstream.headers) };
+
+  const { status } = upstream;
+  if (status < 200 || status > 299) {
+    // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
+    // A rejected credential must not wait on a possibly stalled error stream.
+    const { fields, rejected, renew, exhausted } = await policy.refusal(upstream, sent.limits);
+    if (rejected || renew) {
+      const proof = installationId && rejected ? policy.rejectionProof?.(transport, source) : undefined;
+      if (installationId && !proof) return denied('denied_grant');
+      await storeReport({
+        state: 'unknown', responseId: '', refusal: { v: 1, kind: renew ? 'renew' : 'rejected', id: bindingDigest,
+          ...(proof ? { proof } : {}) },
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      });
+    } else if (spend.occurrenceReport === 1 && exhausted) {
+      await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+    } else await interrupted();
+    if (rejected) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
+    const passable = status >= 300 && status <= 599 && status !== 304 ? status : 502;
+    const retryAfter = policy.retryAfter?.(upstream.headers);
+    return {
+      response: json(passable, UPSTREAM_ERROR_BODY, retryAfter && retryAfter.length <= 64 ? retryAfter : undefined),
+      decision: 'upstream_refused', ...sent, ...fields,
+    };
+  }
+
+  // Timestamp bytes as they enter the existing scanner, before any usage RPC.
+  const first = timing.start('provider', 'first_sse', headersAt);
+  const text = timing.start('provider', 'first_answer_delta', headersAt);
+  const last = timing.start('provider', 'last_byte', headersAt);
+  let lastAt: number | undefined;
+  const scanner = policy.scan(storeReport, () => {
+    lastAt = timing.now();
+    first('ok', undefined, lastAt);
+  }, () => text('ok', undefined, lastAt));
+  const passed = policy.responseHeaders(upstream.headers);
+  // Observe the same pipe's completion (including cancellation) without a
+  // second consumer, buffering, or delaying the return of the response.
+  const body = upstream.body;
+  if (body) {
+    const end = (outcome: 'ok' | 'error') => {
+      if (lastAt !== undefined) last(outcome, undefined, lastAt);
+      timing.end();
+    };
+    void body.pipeTo(scanner.writable, policy.pipeOptions?.(request) ?? {}).then(() => end('ok'), async () => {
+      try { await interrupted(); } catch { /* Stop also settles pending usage under the grant fence. */ }
+      end('error');
+    });
+  }
+  return {
+    response: new Response(body ? scanner.readable : null, { status, headers: passed }),
+    decision: 'forwarded', ...sent,
+  };
+}
+
+const LOGGED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
+
+export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = companion) {
+  // Keep recognized path labels even on a request with invalid owner props.
+  const loggedPath = (url: string) => {
+    for (const { policy } of Object.values(registry)) {
+      const label = policy.path(url);
+      if (label) return label;
+    }
+    return 'other';
+  };
+  return async (request: Request, rawEnv: unknown, props: unknown) => {
+    const began = deps.now();
+    const timing = new OutboundTiming();
+    let outcome: Outcome;
+    let target: ReturnType<typeof owner>;
+    try {
+      target = owner(props, registry);
+      outcome = await answer(request, rawEnv, target, deps, timing, registry);
+    } catch {
+      outcome = denied('failed');
+    }
+    if (outcome.decision !== 'forwarded' || !outcome.response.body) timing.end();
+    if (target && (outcome.decision === 'denied_request' || outcome.decision === 'denied_grant' || outcome.decision === 'failed')) {
+      try {
+        registry[target.engine]!.policy.failure?.(outcome.reason && /^[a-z_]{1,40}$/.test(outcome.reason) ? outcome.reason : outcome.decision, loggedPath(request.url), target.containerId, timing.refs);
+      } catch { /* Timing never gates a turn. */ }
+    }
+    // Only policy-filtered fields belong here. Never log headers or body text.
+    console.log(JSON.stringify({
+      component: 'engine_egress', event: 'request', decision: outcome.decision,
+      ...('reason' in outcome && outcome.reason && /^[a-z_]{1,40}$/.test(outcome.reason) ? { reason: outcome.reason } : {}),
+      ...(outcome.decision === 'models' ? { models: outcome.models } : {}),
+      method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
+      status: outcome.response.status, seq: outcome.seq, requestId: outcome.requestId, ms: deps.now() - began,
+      limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,
+      errorCode: outcome.errorCode, errorParam: outcome.errorParam,
+    }));
+    return outcome.response;
+  };
+}
+
+export const engineModelOutbound = engineOutbound({
+  fetch: (input, init) => fetch(input, init),
+  now: Date.now,
+});

@@ -155,7 +155,7 @@ async function world() {
     slackPresence: { requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'healthy', avatar: { kind: 'generated', revision: 1, seed: 'support' } },
   });
   for (const channelId of ['C_SUPPORT', 'C_BILLING']) {
-    await f.config.putAgentChannelGrant({ workspaceId: teamId, channelId, agentId: 'agent_support', status: 'active', createdByMembershipId: f.owner.membership.id });
+    await f.config.putAgentChannelGrant({ workspaceId: teamId, channelId, agentId: 'agent_support', status: 'active', createdByMembershipId: f.owner.membership.id }, undefined, 'system');
   }
 
   const created = () => f.config.getAgent('agent_invoice_chaser');
@@ -263,8 +263,8 @@ async function world() {
   const account = async (id, fields) => {
     const stored = await f.config.putConnectionAccount({
       id, workspaceId: teamId, ownerKind: 'team', createdByMembershipId: f.owner.membership.id, secretRefId: `secret_${id}`, ...fields,
-    });
-    await f.config.putAgentConnectionBinding({ agentId: 'agent_support', connectionAccountId: id, providerId: fields.providerId, allowedCapabilities: [], enabled: true });
+    }, undefined, 'system');
+    await f.config.putAgentConnectionBinding({ agentId: 'agent_support', connectionAccountId: id, providerId: fields.providerId, allowedCapabilities: [], enabled: true }, 'system');
     return stored;
   };
   const api = (host) => ({ kind: 'api', allowedHosts: [host], pathPrefixes: ['/v1'], headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential' });
@@ -302,7 +302,7 @@ async function world() {
     custom: async () => {
       const result = await link({ custom: { kind: 'api', name: 'Status board', hosts: ['api.statusboard.example'], pathPrefixes: ['/v1'] }, checkPath: '/v1/me', version: await version('agent_support') });
       const added = (await f.config.listConnectionAccounts(teamId)).find(({ label }) => label === 'Status board');
-      await f.config.putConnectionAccount({ ...added, lifecycle: 'ready' }, added.revision);
+      await f.config.putConnectionAccount({ ...added, lifecycle: 'ready' }, added.revision, 'system');
       return result;
     },
     health: async () => {
@@ -456,15 +456,15 @@ async function world() {
       policy: { kind: 'mcp', url: 'https://mcp.help.example/mcp', transport: 'streamable-http', authMode: 'bearer', headerNames: [], allowedTools: ['search'], discoveredTools: [{ name: 'search' }] },
     }],
   ]) {
-    await f.config.putConnectionAccount({ workspaceId: teamId, secretRefId: `secret_${account.id}`, ...account });
-    await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true });
+    await f.config.putConnectionAccount({ workspaceId: teamId, secretRefId: `secret_${account.id}`, ...account }, undefined, 'system');
+    await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true }, 'system');
   }
   await createFixtureAgent(f, 'agent_clean', {
     name: 'Billing Helper',
     model: 'local-stub/billing',
     slackPresence: { requestedHandle: 'billing', normalizedHandle: 'billing', desiredState: 'active', health: 'healthy', avatar: { kind: 'generated', revision: 1, seed: 'billing' } },
   });
-  await f.config.putAgentChannelGrant({ workspaceId: teamId, channelId: 'C_FINANCE', agentId: 'agent_clean', status: 'active', createdByMembershipId: f.owner.membership.id, channelIsPrivate: false });
+  await f.config.putAgentChannelGrant({ workspaceId: teamId, channelId: 'C_FINANCE', agentId: 'agent_clean', status: 'active', createdByMembershipId: f.owner.membership.id, channelIsPrivate: false }, undefined, 'system');
   // An Agent that answers only in DMs, wearing one of the default pictures.
   await createFixtureAgent(f, 'agent_dm', {
     name: 'People Helper',
@@ -491,7 +491,7 @@ async function world() {
   async function channels(status) {
     const agent = await created();
     for (const grant of (await f.config.listAgentChannelGrants()).filter(({ agentId }) => agentId === agent.id)) {
-      await f.config.putAgentChannelGrant({ ...grant, status });
+      await f.config.putAgentChannelGrant({ ...grant, status }, undefined, 'system');
     }
   }
   /** The welcome Chickpea delivers once Slack has the Agent; a Channel may still be joining. */

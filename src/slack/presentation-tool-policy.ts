@@ -1,3 +1,4 @@
+import { answerReleaseSetting } from './answer-release-setting.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type {
@@ -9,6 +10,7 @@ import type {
 
 import {
   CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME,
+  CHICKPEA_SLACK_AGENT_NAME,
   CHICKPEA_TEST_TURN_AGENT_NAME,
   MANAGED_SUBMISSION_AGENT_NAMES,
 } from '../agents/names.ts';
@@ -17,6 +19,7 @@ import {
   currentRequestOffersProgressiveStreaming,
   currentRequestProgressiveStreamingMode,
   isCurrentRequestContinuationMarker,
+  parseCurrentRequestEnvelope,
   parseModelVisibleCurrentRequestEnvelope,
   type CurrentRequestEnvelope,
 } from '../memory/tool-policy.ts';
@@ -36,6 +39,7 @@ import { DISPLAY_TOOL_KINDS, type RecordedDisplayComponent } from './ui/display-
 import { SURFACE_TOOL_KINDS, type ScheduledSurfacePart } from './ui/interactive-tools.ts';
 
 interface PresentationToolPolicyState {
+  batch?: { lastEnd?: number };
   envelope?: CurrentRequestEnvelope;
   /** A scheduled run: its reply ends with submit_routine_result, not with text. */
   routine?: true;
@@ -113,7 +117,7 @@ export class SlackInteractiveComponentLimitError extends Error {
 }
 
 const ROUTINE_RESULT_TOOL_NAME = 'submit_routine_result';
-const FILE_REPAIR_TOOLS = new Set([
+export const FILE_REPAIR_TOOLS: ReadonlySet<string> = new Set([
   'read', 'glob', 'grep', 'post_artifact', 'complete_file_delivery', ROUTINE_RESULT_TOOL_NAME,
   SLACK_STREAM_ANSWER_TOOL_NAME, SLACK_PRESENT_TABLE_TOOL_NAME,
 ]);
@@ -222,6 +226,7 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
       answerOnly: false,
       artifactDeliveryAttempted: false,
       inFlightTools: 0,
+      ...(context.agentName === CHICKPEA_SLACK_AGENT_NAME ? { batch: {} } : {}),
       ...(context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME ? { routine: true as const } : {}),
     }, next);
   }
@@ -321,6 +326,11 @@ function artifactDeliveryAttempted(state: PresentationToolPolicyState): boolean 
   return state.artifactDeliveryAttempted || state.fileDeliveryAttempted?.() === true;
 }
 
+export function checkRoutineFiles() {
+  const active = submissionPolicy.getStore();
+  if (active) assertFileDeliveryChecked(active);
+}
+
 function assertFileDeliveryChecked(state: PresentationToolPolicyState): void {
   if (state.fileDeliveryPending?.()) {
     throw new Error('Finish file delivery with complete_file_delivery before declaring the final presentation.');
@@ -332,13 +342,14 @@ export function observePresentationToolPolicy(
   observation: FlueObservation,
   context: FlueEventContext,
 ): void {
-  if (
-    observation.type !== 'turn_request' ||
-    observation.purpose !== 'agent' ||
-    !MANAGED_SUBMISSION_AGENT_NAMES.some((name) => name === context.agentName)
-  ) return;
   const active = submissionPolicy.getStore();
   if (!active) return;
+  // Flue publishes deltas only after their writer flush.
+  if (active.batch && (observation.type === 'text_delta' || observation.type === 'thinking_delta')) {
+    active.batch.lastEnd = Date.now();
+  }
+  if (observation.type !== 'turn_request' || observation.purpose !== 'agent' ||
+    !MANAGED_SUBMISSION_AGENT_NAMES.some(name => name === context.agentName)) return;
 
   const current = currentResponsePolicy(observation.request.input.messages);
   // A test run's ask carries no host envelope, whatever its text says; its components are rebuilt as a reply's are.
@@ -505,4 +516,26 @@ function envelopeFromUserMessage(
 function userMessageTexts(message: Extract<LlmMessage, { role: 'user' }>): string[] {
   return typeof message.content === 'string' ? [message.content]
     : message.content.flatMap((content) => content.type === 'text' ? [content.text] : []);
+}
+
+export const answerBatchClock = () => submissionPolicy.getStore()?.batch;
+
+/** A scheduling hint only. The receipt relay still decides what may reach Slack. */
+export function hostAnswerRelease(env: Parameters<typeof answerReleaseSetting>[0], message?: string, channelId?: string) {
+  const setting = answerReleaseSetting(env, channelId);
+  if (!setting) return false;
+  // Before dispatch there is no tool history. Flue supplies the live policy at attach.
+  if (message === undefined) return canBatchAnswer(true) && setting;
+  const envelope = parseCurrentRequestEnvelope(message);
+  return !!envelope && batchAllowed(true, { envelope, answerOnly: false, artifactDeliveryAttempted: false, inFlightTools: 0 }) && setting;
+}
+
+export function canBatchAnswer(host: boolean): boolean {
+  return batchAllowed(host, submissionPolicy.getStore());
+}
+
+function batchAllowed(host: boolean, state: PresentationToolPolicyState | undefined): boolean {
+  return !!state && (host || state.answerOnly) && currentRequestOffersProgressiveStreaming(state.envelope) &&
+    !state.presented && !state.questionAsked && !state.fileDeliveryPending?.() &&
+    !state.fileDeliveryRepairing?.() && !declarationRefused(state);
 }

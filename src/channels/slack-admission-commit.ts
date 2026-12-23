@@ -146,6 +146,7 @@ export async function commitTurnAdmission(input: {
 
   // A web conversation admits through its own store method, which the legacy claim path never reaches.
   const webTurn = isWebConversationId(turn.channelId);
+  const recordHumanMessage = typedByPerson || (ui !== undefined && !webTurn);
   if (webTurn && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return NOT_ADMITTED;
   // A click resolves its surface inside canonical admission, atomically with
   // its TurnJob; it never takes the legacy claim path that could not.
@@ -274,10 +275,12 @@ export async function commitTurnAdmission(input: {
               }
             : {}),
         };
+        if (execution?.timing) execution.timing.transaction = Date.now();
         // A web conversation admits through its own store method; a refusal is left on the admission.
         const result = webTurn
           ? await (await import('../web-chat/turn-fence.ts')).admitWebCanonically(state, input.admission.web ??= {}, canonical)
           : await state.admitCanonical(canonical);
+        if (execution?.timing) execution.timing.committed = Date.now();
         if (!result.claimed) {
           if (input.admission.web?.refusal) return NOT_ADMITTED;
           if (ui) {
@@ -484,11 +487,13 @@ export async function commitTurnAdmission(input: {
     // An ask admitted inside the state store enqueues into its own queue
     // whatever the installation's transport; the stub is for a Worker.
     const enqueueTurn = execution?.enqueueTurn ?? ask?.enqueueTurn;
+    if (execution?.timing) execution.timing.enqueue = Date.now();
     const enqueued = enqueueTurn
       ? await enqueueTurn(job)
       : durableCanonicalTurnJob
         ? { ok: true as const, value: null }
         : await tagStateStub(platformEnv).enqueueTurn(job);
+    if (execution?.timing) execution.timing.enqueued = Date.now();
     if (!enqueued.ok) {
       // Enqueue failed before anything ran: free the claims so a Slack
       // redelivery can re-drive, and stay silent.
@@ -503,7 +508,7 @@ export async function commitTurnAdmission(input: {
     if (midRunReceipt && slackClient) {
       await addMidRunReaction({ client: midRunReceiptClient, state, jobId: job.id, receipt: midRunReceipt });
     }
-    if (typedByPerson) {
+    if (recordHumanMessage) {
       await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
     }
     if (ask?.kind === 'takeover') ask.outcome = 'admitted';
@@ -545,7 +550,7 @@ export async function commitTurnAdmission(input: {
   if (midRunReceipt && slackClient) {
     await addMidRunReaction({ client: midRunReceiptClient, state, jobId: msgKey, receipt: midRunReceipt });
   }
-  if (typedByPerson) {
+  if (recordHumanMessage) {
     await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
   }
   if (ask?.kind === 'takeover') ask.outcome = 'admitted';

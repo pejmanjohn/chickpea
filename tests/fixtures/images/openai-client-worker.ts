@@ -126,9 +126,16 @@ function client(stub: string, route = '') {
     installationId: 'chickpea', providerId: 'openai', credentialRefId: 'cred_probe', credentialVersion: 1,
     runId: 'image-generation', fundingSource: 'customer',
   } as const;
+  const env = { TAG_STATE: { getByName: () => ({
+    configModelConnection: async () => ({ ok: true, value: {
+      installationId: grant.installationId, workspaceId: 'T_PROBE', vendor: grant.providerId,
+      method: 'api_key', usable: true, state: 'active', ref: grant.credentialRefId,
+      generation: 'probe', revision: null, accessRevision: null, endpointPolicyId: 'probe',
+    } }),
+  }) } };
   return createOpenAiImagesClient({
     profile,
-    send: (call) => sendImageRequest({ grant, env: undefined, model: profile.model, defaultBaseUrl: BASE, fetchImpl }, call),
+    send: (call) => sendImageRequest({ grant, env, model: profile.model, defaultBaseUrl: BASE, fetchImpl }, call),
   });
 }
 

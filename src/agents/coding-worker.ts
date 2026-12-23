@@ -12,6 +12,8 @@ import * as v from 'valibot';
 import { repositoriesSkillForGrants } from '../config/connector-skills.ts';
 import { resolveProfileSkills } from '../config/profile-skills.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { providerSetupRequired } from '../config/installation-model-access.ts';
+import { retiredModel } from '../config/retired-model.ts';
 import { resolveRuntimeModel } from '../config/runtime-model.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { resolveSandboxSettings } from '../config/sandbox-settings.ts';
@@ -167,14 +169,18 @@ export async function prepareCodingModel(
   env: PlatformEnv,
   turn?: TurnEnvelopeContext,
 ): Promise<void> {
+  if (retiredModel(binding.codingModel)) throw providerSetupRequired('openai', true);
   const envelope = await turn?.envelope();
   const enabled = envelope
     ? envelope.agent?.enabled === true
     : (await getConfigStore(env).getAgent(binding.agentId)).enabled;
   if (!enabled) throw new Error('The Agent for this coding workspace is disabled.');
+  const { currentCodingRoute } = await import('../config/model-access.ts');
+  const route = await currentCodingRoute(codingWorkerInstanceId(binding), binding.codingModel.model);
+  const admittedRoute = await (await import('../config/model-routing.ts')).requireStandardRoute(binding.codingModel.model, env, undefined, route);
   const live = getSettingsStore(env);
   const resolve = (settings: SettingsStore) =>
-    resolveRuntimeModel(binding.agentId, binding.codingModel.model, { settings, env });
+    resolveRuntimeModel(binding.agentId, binding.codingModel.model, { settings, env, admittedRoute });
   const resolved = turn ? await turn.withSettings(live, resolve) : await resolve(live);
   if (resolved.model !== binding.codingModel.runtimeModel) {
     throw new Error('The coding model route changed after this workspace task was sent.');

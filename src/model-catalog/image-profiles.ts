@@ -9,15 +9,15 @@ export const OPENAI_IMAGES_API = 'openai-images';
 const OPENAI_API_BASE = 'https://api.openai.com/v1';
 const OPENAI_SUBSCRIPTION_BASE = 'https://chatgpt.com/backend-api';
 
-export const OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID = 'openai/chatgpt-image' as const;
-
 /** Edits accept at most 16 input images (OpenAI Images API reference). */
 export const IMAGE_EDIT_INPUT_CAP = 16;
 /** Generations and edits return at most 10 images per call (`n`, OpenAI Images API reference). */
 export const IMAGE_OUTPUT_CAP = 10;
 
+export const WORKSPACE_PICTURE_ID = 'openai/gpt-image-2' as const;
+
 export const IMAGE_MODEL_IDS = [
-  OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
+  WORKSPACE_PICTURE_ID,
   'openai/gpt-image-2.6-flare',
   'openai/gpt-image-2.6-sunburst',
   'openai/gpt-image-2.5-flare',
@@ -40,7 +40,7 @@ export interface ImageModelProfile extends ImageModel<typeof OPENAI_IMAGES_API> 
 }
 
 function apiKeyImageProfile(
-  id: Exclude<ImageModelId, typeof OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID>,
+  id: Exclude<ImageModelId, typeof WORKSPACE_PICTURE_ID>,
   name: string,
 ): ImageModelProfile {
   const profile: ImageModelProfile = {
@@ -69,20 +69,17 @@ function apiKeyImageProfile(
 
 function subscriptionImageProfile(): ImageModelProfile {
   const profile: ImageModelProfile = {
-    id: OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
+    id: WORKSPACE_PICTURE_ID,
     type: 'image',
-    name: 'ChatGPT Image',
+    name: 'GPT Image 2',
     api: OPENAI_IMAGES_API,
     provider: 'openai',
     baseUrl: OPENAI_SUBSCRIPTION_BASE,
-    // This is only the bounded request hint verified by the private proof. The
-    // catalog id and returned appliedModel stay generic because the response
-    // did not attest which image model actually rendered the output.
-    model: 'gpt-image-2.5-flare',
-    input: ['text'],
+    model: WORKSPACE_PICTURE_ID.slice('openai/'.length),
+    input: ['text', 'image'],
     output: ['image'],
     authMethod: 'subscription',
-    maxEditInputs: 0,
+    maxEditInputs: 5,
     maxOutputs: 1,
     supportsOutputControls: false,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

@@ -37,14 +37,18 @@ const ASSIGNMENT: ResolvedAssignment = {
 };
 
 export function testRunPlan(
-  installation: HostedInstallation | undefined,
+  installation: Pick<HostedInstallation, 'env'> | undefined,
   run: { testRunId: string; coordinateToken: string; actorMembershipId: string },
+  fixtureModel?: string,
+  webSearch = false,
 ): RuntimePlanV2 {
   const ownership = installation ? installationOwnershipOf(installation.env) : undefined;
+  const { modelCredential: _credential, ...unfunded } = ASSIGNMENT;
   return compileTestRunPlan({
-    assignment: ASSIGNMENT, runtimeModel: TEST_RUN_MODEL,
+    assignment: fixtureModel ? { ...unfunded, model: fixtureModel } : ASSIGNMENT,
+    runtimeModel: fixtureModel ?? TEST_RUN_MODEL,
     imageCapability: { role: 'image', filled: false, acceptsImageInput: false }, sandboxUnavailableFallback: false,
-    websiteLogins: [], webSearch: false, connections: [],
+    websiteLogins: [], webSearch, connections: [],
   }, {
     workspaceId: TEST_RUN_WORKSPACE, actorMembershipId: run.actorMembershipId, testRunId: run.testRunId,
     coordinateToken: run.coordinateToken, ...(ownership ? { installation: ownership } : {}),
@@ -56,7 +60,7 @@ let sequence = 0;
 
 /** A start request for one caller, with fresh IDs unless given. */
 export function startRequest(
-  installation: HostedInstallation,
+  installation: Pick<HostedInstallation, 'env' | 'organizationId'>,
   options: {
     organizationId?: string;
     actorMembershipId?: string;
@@ -67,6 +71,8 @@ export function startRequest(
     /** The conversation the question continues; a first question's own is minted. */
     practiceId?: string;
     planDigest?: string;
+    /** Compile this model without a stored credential for a simulated provider. */
+    fixtureModel?: string;
     /** The caller's Slack profile timezone, which the message gives the time in. */
     requesterTimezone?: string;
   } = {},
@@ -77,7 +83,7 @@ export function startRequest(
   const actorMembershipId = options.actorMembershipId ?? 'membership_caller';
   const organizationId = options.organizationId ?? installation.organizationId;
   const question = options.question ?? `Where is order ${sequence}?`;
-  const plan = testRunPlan(installation, { testRunId, coordinateToken, actorMembershipId });
+  const plan = testRunPlan(installation, { testRunId, coordinateToken, actorMembershipId }, options.fixtureModel);
   return {
     run: {
       testRunId,
@@ -96,7 +102,7 @@ export function startRequest(
       admitted: { off: ['Posting, files and images in Slack'] },
       usage: TestRunUsageRecorder.admission({
         testRunId, startedAt: options.at ?? Date.now(), workspaceId: TEST_RUN_WORKSPACE, agentId: ASSIGNMENT.agentId,
-        agentLabel: ASSIGNMENT.agent.name, requesterMembershipId: actorMembershipId, requestedModel: TEST_RUN_MODEL,
+        agentLabel: ASSIGNMENT.agent.name, requesterMembershipId: actorMembershipId, requestedModel: plan.model,
         credentialRefId: null, credentialVersion: null, platformEnv: installation.env,
       }),
     },

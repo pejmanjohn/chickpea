@@ -1,3 +1,5 @@
+import type { FrozenToolSelections } from './model-route-record.ts';
+import type { FrozenModelRoute, ModelConnection, Vendor } from './model-routing.ts';
 /**
  * Core's model access for one installation: the default resolver and the
  * grants a trusted host attaches to a run or a stateless call.
@@ -62,8 +64,20 @@ export class RuntimeModelReadinessError extends Error {
   }
 }
 
-export function providerSetupRequired(providerId: string): RuntimeModelReadinessError {
-  return new RuntimeModelReadinessError(
+export class ModelSelectionReadError extends RuntimeModelReadinessError {
+  readonly retryable = true;
+  constructor(providerId: string) {
+    super('provider_setup_required', providerId, 'Model connection temporarily unavailable.', true);
+  }
+}
+
+// A route refusal can be terminal even for a pinned model. A missing key
+// keeps the provider's ordinary readiness error.
+export class ModelRouteUnavailableError extends RuntimeModelReadinessError {}
+
+export function providerSetupRequired(providerId: string, routeUnavailable = false): RuntimeModelReadinessError {
+  const Failure = routeUnavailable ? ModelRouteUnavailableError : RuntimeModelReadinessError;
+  return new Failure(
     'provider_setup_required',
     providerId,
     `Provider ${providerId} needs setup before this model can run.`,
@@ -132,7 +146,8 @@ export function createInstallationModelAccessResolver(options: {
         if (!saved) throw new ModelCredentialRevisionError(grant.credentialRefId, grant.credentialVersion);
         return Object.freeze({ apiKey: saved.apiKey });
       }
-      const current = (await currentInstallationCredentials([grant.providerId], env, settingsFor(env)))
+      const current = (await currentInstallationCredentials([grant.providerId], env, settingsFor(env),
+        grant.credentialRefId !== environmentCredentialRefId(grant.providerId as ProviderKeyId)))
         .get(grant.providerId);
       if (
         !current ||
@@ -175,15 +190,25 @@ export async function installationModelAccessGrant(
   env: PlatformEnv | undefined,
   runId: string,
   settings?: SettingsStore,
+  frozen?: FrozenModelRoute,
 ): Promise<ModelAccessGrant | undefined> {
   requireNoDeploymentModelKeys(env);
   if (providerId === 'local-stub' && !localStubBaseUrl(env)) return undefined;
+  const { workspaceVendor, requireStandardRoute } = await import('./model-routing.ts');
+  let route: FrozenModelRoute | undefined;
+  if (frozen || workspaceVendor(providerId)) {
+    try { route = await requireStandardRoute(providerId + '/', env, settings, frozen); }
+    catch (error) {
+      if (error instanceof RuntimeModelReadinessError && !error.transient) return;
+      throw error;
+    }
+  }
   const attribution = await resolveModelCredentialAttribution(
     `${providerId}/`,
     env,
     settings ?? getSettingsStore(env),
     undefined,
-    { registerUsage: false },
+    { registerUsage: false, modelRoute: route },
   );
   return attribution
     ? frozenModelAccessGrant(attribution, modelAccessInstallationId(env), runId)
@@ -199,11 +224,20 @@ export async function installationModelAccessGrants(
   env: PlatformEnv | undefined,
   runId: string,
   settings: SettingsStore = getSettingsStore(env),
+  frozen?: FrozenToolSelections,
 ): Promise<ModelAccessGrant[]> {
   requireNoDeploymentModelKeys(env);
   if (deploymentServesManyInstallations(env)) return [];
   const installationId = modelAccessInstallationId(env);
-  const credentials = await currentInstallationCredentials(MODEL_ACCESS_PROVIDER_IDS, env, settings);
+  const selections = frozen ? undefined : new Map<Vendor, ModelConnection>();
+  const credentials = await currentInstallationCredentials(MODEL_ACCESS_PROVIDER_IDS, env, settings, false, selections, frozen);
+  const { routeFor } = await import('./model-routing.ts');
+  for (const vendor of ['anthropic', 'openai'] as const) {
+    const live = selections?.get(vendor);
+    const choice = frozen ? frozen[vendor] : live?.method === 'api_key' && live.usable ? live : null;
+    if (!choice || !routeFor(vendor, 'workspace-key', env) ||
+        (choice !== 'implicit' && choice.ref && choice.ref !== credentials.get(vendor)?.credentialRefId)) credentials.delete(vendor);
+  }
   return [...credentials].map(([providerId, credential]) => Object.freeze({
     installationId,
     providerId,
@@ -222,14 +256,16 @@ export async function installationModelAccessGrants(
  */
 export async function withStatelessModelAccess<T>(
   runtimeModel: string,
-  input: { env: PlatformEnv | undefined; settings?: SettingsStore; runId: string; purpose: ModelRequestPurpose },
+  input: { env: PlatformEnv | undefined; settings?: SettingsStore; modelRoute?: FrozenModelRoute | undefined; runId: string; purpose: ModelRequestPurpose },
   fn: () => Promise<T>,
 ): Promise<T> {
   const providerId = modelAccessProviderId(providerPrefix(runtimeModel));
   if (!providerId) return withDeploymentLane(input.env, input.runId, input.purpose, fn);
-  const grant = await installationModelAccessGrant(providerId, input.env, input.runId, input.settings);
+  const { requireStandardRoute } = await import('./model-routing.ts');
+  const route = await requireStandardRoute(providerId + '/', input.env, input.settings, input.modelRoute);
+  const grant = await installationModelAccessGrant(providerId, input.env, input.runId, input.settings, route);
   if (!grant) throw providerSetupRequired(providerId);
-  return withModelAccess(grant, input.env, input.purpose, fn);
+  return withModelAccess(grant, input.env, input.purpose, fn, route);
 }
 
 /**
@@ -241,6 +277,9 @@ async function currentInstallationCredentials(
   providerIds: readonly ModelAccessProviderId[],
   env: PlatformEnv | undefined,
   settings: SettingsStore,
+  storedOnly = false,
+  selections?: Map<Vendor, ModelConnection>,
+  frozen?: FrozenToolSelections,
 ): Promise<Map<ModelAccessProviderId, InstallationCredential>> {
   const credentials = new Map<ModelAccessProviderId, InstallationCredential>();
   const localStub = providerIds.includes('local-stub') ? localStubBaseUrl(env) : undefined;
@@ -254,8 +293,11 @@ async function currentInstallationCredentials(
   }
   const storedIds: ProviderKeyId[] = [];
   for (const providerId of providerIds.filter(isProviderKeyId)) {
+    const selected = providerId === 'openai' || providerId === 'anthropic' ? frozen?.[providerId] : undefined;
+    if (selected === null) continue;
+    const useStored = selected && selected !== 'implicit' && selected.ref !== environmentCredentialRefId(providerId);
     const environmentKey = process.env[PROVIDER_KEY_ENV_VARS[providerId]];
-    if (environmentKey && trimmedNonEmpty(environmentKey)) {
+    if (!storedOnly && !useStored && environmentKey && trimmedNonEmpty(environmentKey)) {
       credentials.set(providerId, withBaseUrl(providerId, env, {
         credentialRefId: environmentCredentialRefId(providerId),
         version: environmentCredentialVersion(providerId),
@@ -265,8 +307,13 @@ async function currentInstallationCredentials(
       storedIds.push(providerId);
     }
   }
-  if (storedIds.length === 0) return credentials;
-  for (const [providerId, stored] of await readStoredModelCredentials(storedIds, settings)) {
+  if (storedIds.length === 0 && !selections) return credentials;
+  if (selections) for (const id of ['anthropic', 'openai'] as const) {
+    if (!storedIds.includes(id)) storedIds.push(id);
+  }
+  for (const [providerId, stored] of await readStoredModelCredentials(storedIds, settings, selections)) {
+    if (credentials.has(providerId) && !(providerId === 'anthropic' || providerId === 'openai'
+      ? selections?.get(providerId)?.source === 'stored' : false)) continue;
     credentials.set(providerId, withBaseUrl(providerId, env, {
       credentialRefId: stored.metadata.credentialRefId,
       version: stored.metadata.version,

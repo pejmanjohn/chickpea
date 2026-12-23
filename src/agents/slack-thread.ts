@@ -1,5 +1,6 @@
 'use agent';
 
+import { turnSelections } from './turn-selections.ts';
 import { apiOAuthLifecycleDependencies } from '../connections/api-oauth-lifecycle.ts';
 import { SLACK_MEMORY_UPDATE_DATA_NAME, SlackMemoryUpdateSchema, type SlackMemoryUpdate } from '../slack/memory-update-terminal.ts';
 import {
@@ -52,7 +53,7 @@ import {
 } from '../config/api-oauth-policy.ts';
 import { resolveConnectorCredential } from '../config/connector-secrets.ts';
 import { boundApiCredentialRef } from '../config/connection-credential-binding.ts';
-import { setRunRepositoryShell } from '../config/model-access.ts';
+import { currentImageAttempt, setRunRepositoryShell } from '../config/model-access.ts';
 import { revalidateModelCredentialAttribution } from '../config/model-credential-refs.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { ConfigStore } from '../config/store.ts';
@@ -83,6 +84,8 @@ import {
 } from '../config/mcp-policy-instructions.ts';
 import { isMetaAdsMcpConnection } from '../config/meta-ads-policy.ts';
 import { resolveProfileSkills } from '../config/profile-skills.ts';
+import { providerSetupRequired } from '../config/installation-model-access.ts';
+import { retiredPlan } from '../config/retired-model.ts';
 import { resolveRuntimeModel } from '../config/runtime-model.ts';
 import { resolveSandboxSettings, type SandboxContainerLimits } from '../config/sandbox-settings.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -233,14 +236,16 @@ import {
 } from '../connections/file-upload-tool.ts';
 import { BrowserTurnSession } from '../browser/turn-session.ts';
 import {
-  CODING_WORKSPACE_INSTRUCTION,
+  codingWorkspaceInstruction,
   codingWorkspaceSkill,
+  type ScheduledWorkspace,
 } from '../sandbox/workspace-skill.ts';
 import { publishActivityStatus } from '../slack/activity-publisher.ts';
 import {
   bindCurrentRequestConversation,
   parseCurrentRequestEnvelope,
 } from '../memory/tool-policy.ts';
+import { canViewSlackPictures, hostedNative } from '../slack/thread-files.ts';
 import { useReadSlackFileTool } from '../slack/slack-file-tool.ts';
 import { useSlackAttachmentContext } from '../slack/attachment-context.ts';
 import { slackPresentationIntentCapability } from '../slack/presentation-intent.ts';
@@ -289,7 +294,7 @@ import {
   type ThreadImageRecord,
 } from '../slack/thread-images.ts';
 import { resolveAgentModelRoleFromStore } from '../config/model-policy.ts';
-import { resolveImageProvider } from '../images/provider.ts';
+import { resolveImageProvider, type ImageProviderOptions } from '../images/provider.ts';
 import type { SlackFileTransport } from '../slack/file-transport.ts';
 import type { WebFileTransport } from '../slack/web-file-transport.ts';
 import { SLACK_CANVAS_TOOL_NAMES } from '../slack/canvases/tools.ts';
@@ -1123,6 +1128,12 @@ export function useChickpeaSlackRuntimeCapabilities(
   management?.skillUpload?.();
   const imageInventory = conversationThreadImageInventory(plan.conversation, threadImages);
   useReadSlackFileTool({
+    pictures: canViewSlackPictures(plan),
+    ...(canViewSlackPictures(plan) && plan.imageCapability?.filled ? {
+      savedImage: async (handle: string) => createImageOutputStore(
+        getSettingsStore(await resolveAgentPlatformEnv()), artifactDestination(plan),
+      ).read(handle),
+    } : {}),
     instanceId: id,
     turnKey: signal?.turnJobId ?? '',
     currentMessageFileIds: signal?.attachmentFileIds,
@@ -1336,13 +1347,15 @@ function runtimePlanRepositoryOwner(repository: RuntimePlanRepositoryV2): string
  * sandbox-derived workspace skill last so no stored Agent skill can hide it.
  */
 export function runtimePlanSkills(
-  plan: Pick<RuntimePlanV2, 'apiConnections' | 'mcpConnections' | 'repositories' | 'skills' | 'codingWorkspace' | 'browserCapability' | 'websiteLogins'> &
+  plan: Pick<RuntimePlanV2, 'apiConnections' | 'mcpConnections' | 'repositories' | 'skills' | 'codingWorkspace' | 'runtimeModelRoute' | 'browserCapability' | 'websiteLogins'> &
     Partial<Pick<RuntimePlanV2, 'agentId' | 'frontDesk'>>,
-  options: { browser?: boolean } = {},
+  options: { browser?: boolean; scheduledWorkspace?: ScheduledWorkspace } = {},
 ): ReturnType<typeof resolveProfileSkills> {
   const agentSkills = plan.skills.map((entry) => ({ ...entry, enabled: true }));
   // The Agent reaches its coding workspace through tools.
-  const workspaceSkill = plan.codingWorkspace ? codingWorkspaceSkill() : undefined;
+  const workspaceSkill = plan.codingWorkspace
+    ? codingWorkspaceSkill(plan.runtimeModelRoute?.source === 'native_engine' ? 'direct' : 'delegate', options.scheduledWorkspace)
+    : undefined;
   // The browser skill rides with its tools, so it mounts only when the render
   // mounted them; like the workspace skill it comes last so a stored Agent
   // skill cannot hide it.
@@ -1383,10 +1396,12 @@ export function useRuntimePlanAgent(
      * keeping it warm and checkpointed. Scheduled runs have no follow-up.
      */
     releaseCodingWorkspace?: boolean;
+    scheduledWorkspace?: ScheduledWorkspace;
     /** This turn's frozen settings envelope; absent, tools read settings live. */
     turn?: TurnEnvelopeContext;
     /** The scheduled occurrence this run is; its speaker stages the run's files. */
     schedule?: SlackSchedulePrincipal;
+    useSavedImage?: import('../routines/engine-turn.ts').ScheduledTurn['useSavedImage'];
     /** The caller's returned instruction already carries the unconditional instructions (slackSystemBase). */
     instructionsInSystemBase?: boolean;
     /**
@@ -1415,9 +1430,12 @@ export function useRuntimePlanAgent(
   }, !filesUnavailable);
   const followUps = useSlackFollowUpFold({
     instanceId: id,
-    blocked: () => fileCompletion.unresolved() || fileCompletion.state().repairRequested,
+    // A native engine launches once per turn, for the turn's requester, so a later message waits for its own turn
+    // unless that same client accepts it at a tool boundary.
+    native: plan.runtimeModelRoute?.source === 'native_engine',
+    blocked: () => hostedNative(plan) || fileCompletion.unresolved() || fileCompletion.state().repairRequested,
     fold: async (request) => getSlackStateStore(await resolveAgentPlatformEnv()).foldTurn?.(request),
-    answerRelease: async () => answerReleaseSetting(await resolveAgentPlatformEnv()),
+    answerRelease: async () => answerReleaseSetting(await resolveAgentPlatformEnv(), plan.conversation.channelId),
   });
   const reserveImageCall = useImageCallBudget();
   const writeWorkspaceUse = useDataWriter(CODING_WORKSPACE_USE_DATA_NAME, {
@@ -1464,7 +1482,8 @@ export function useRuntimePlanAgent(
     channelId: plan.conversation.channelId,
     threadTs: plan.conversation.threadTs,
   });
-  const skills = runtimePlanSkills(plan, { browser: browserMounted });
+  const workspaceGuidance = options.scheduledWorkspace ? { scheduledWorkspace: options.scheduledWorkspace } : {};
+  const skills = runtimePlanSkills(plan, { browser: browserMounted, ...workspaceGuidance });
   // Not artifact tools: an old routine occurrence without a file destination
   // still reads the web. A file-delivery repair may not.
   const webTools = options.web?.request && !fileCompletion.repairing
@@ -1494,13 +1513,14 @@ export function useRuntimePlanAgent(
   }
   const runtimeInstructions = options.instructionsInSystemBase !== true;
   if (runtimeInstructions) useInstruction(RUNTIME_PLAN_INSTRUCTIONS.honesty);
+  if (hostedNative(plan)) useInstruction(HOSTED_CLAUDE_LIMITS);
   useInstruction(runtimePlanConnectedServicesInstruction(plan));
   if (options.slackCapabilities) {
     useInstruction(runtimePlanSlackCapabilitiesInstruction(options.slackCapabilities));
   }
   if (runtimeInstructions) useInstruction(RUNTIME_PLAN_INSTRUCTIONS.sandboxMemory);
   if (plan.codingWorkspace && isCloudflareTarget() && !fileCompletion.repairing) {
-    useInstruction(CODING_WORKSPACE_INSTRUCTION);
+    useInstruction(codingWorkspaceInstruction(options.scheduledWorkspace?.lifetime));
   }
   if (runtimeInstructions) {
     useInstruction(RUNTIME_PLAN_INSTRUCTIONS.freshSandbox);
@@ -1518,11 +1538,7 @@ export function useRuntimePlanAgent(
   // which may not use connections, goes without.
   if (runtimePlanAllowsConnectionRequests(plan) && !fileCompletion.repairing) {
     tenantTools.push(createRuntimePlanConnectionRequestTool(plan));
-    useInstruction([
-      'API connections are declared for this turn. Call them with the connection_request tool, within the listed hosts, path prefixes, and methods, and report the service\'s answer including error messages. Credentials are added automatically; never supply, retrieve, or print authentication headers or credential values. The shell cannot reach these services.',
-      'These declarations describe the frozen permission ceiling, not a guarantee of availability. The runtime rechecks current account authority on every request; if access is denied or unavailable, report that result without bypassing it or claiming success.',
-      JSON.stringify(plan.apiConnections.map(({ id, displayName, allowedHosts, pathPrefixes, allowedMethods }) => ({ id, displayName, allowedHosts, pathPrefixes, allowedMethods }))),
-    ].join('\n'));
+    useInstruction(apiConnectionInstruction(plan));
   }
   const browserSession = browserMounted ? useBrowserSession(id, () => createRuntimePlanBrowserSession(plan)) : undefined;
   // The delivery's verified Slack signal, parsed once for the two uses below.
@@ -1597,6 +1613,7 @@ export function useRuntimePlanAgent(
   if (workspaceToolsMounted) {
     tenantTools.push(...createRuntimePlanCodingTools({
       ...codingTaskInput,
+      ...workspaceGuidance,
       roster: workspaceRoster,
       taskRunning: workspaceTaskRunning,
     }));
@@ -1631,8 +1648,14 @@ export function useRuntimePlanAgent(
       );
     }
     if (!fileCompletion.repairing) {
+      if (options.useSavedImage && plan.imageCapability?.filled) {
+        options.useSavedImage(async handle => createImageOutputStore(
+          getSettingsStore(await resolveAgentPlatformEnv()), artifactDestination(plan),
+        ).read(handle));
+      }
       useInstruction(buildArtifactToolsInstruction({
-        imageTool: plan.imageCapability?.filled === true,
+        imageTool: !hostedNative(plan) && plan.imageCapability?.filled === true,
+        picturesDisabled: hostedNative(plan),
         canEdit: plan.imageCapability?.acceptsImageInput === true,
         webChat,
       }));
@@ -1729,16 +1752,19 @@ function parseSlackRuntimePlan(value: unknown): RuntimePlanV2 {
   return plan;
 }
 
+export const HOSTED_CLAUDE_LIMITS =
+  'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn. Say so if requested. Read text files with read_slack_file.';
+
 /**
  * The coding-workspace tools mount when the plan has the coding-workspace
  * capability. Only the Cloudflare target has one, and an export-only file
  * repair may not change or run anything in it.
  */
 export function runtimePlanWorkspaceToolsMounted(
-  plan: Pick<RuntimePlanV2, 'codingWorkspace'>,
+  plan: Pick<RuntimePlanV2, 'codingWorkspace' | 'installation' | 'runtimeModelRoute'>,
   repairing: boolean,
 ): boolean {
-  return plan.codingWorkspace !== undefined && isCloudflareTarget() && !repairing;
+  return !hostedNative(plan) && plan.codingWorkspace !== undefined && isCloudflareTarget() && !repairing;
 }
 
 /** Persistent coordinator state: the thread's workspace names, open set, and retirements. */
@@ -1852,7 +1878,7 @@ async function createRuntimePlanWorkspace(
   generation: number,
   input: RuntimePlanWorkspaceInput,
 ): Promise<{ session: WorkspaceSession; end: () => Promise<void> } | undefined> {
-  if (!isCloudflareTarget() || !plan.codingWorkspace) {
+  if (!isCloudflareTarget() || !plan.codingWorkspace || hostedNative(plan)) {
     return undefined;
   }
   try {
@@ -2010,6 +2036,7 @@ export async function prepareRuntimePlanModel(
   env: PlatformEnv | undefined,
   turn?: TurnEnvelopeContext,
 ) {
+  if (retiredPlan(plan)) throw providerSetupRequired('openai', true);
   if (!turn) return prepareRuntimePlanModelOnce(plan, env);
   return turn.memo('runtime-model', () => prepareRuntimePlanModelOnce(plan, env, turn));
 }
@@ -2030,17 +2057,29 @@ async function prepareRuntimePlanModelOnce(
       env,
       settings,
       getUsageStore(env),
+      plan.modelRoute?.connection?.ref,
     );
   }
   // Keep the canonical model as the public/audit identity. Resolve its live
   // billing lane immediately before the call, then verify that it still
   // matches the secret-free internal route frozen when the turn was admitted.
   // Only non-secret routing settings come from the turn envelope.
-  const resolved = await withTurnSettings(turn, settings, (turnSettings) =>
-    resolveRuntimeModel(plan.agentId, plan.model, {
-      settings: turnSettings,
-      ...(env ? { env } : {}),
-    }));
+  const attempt = plan.runtimeModelRoute?.source === 'native_engine'
+    ? (await import('../config/model-access.ts')).currentHostedAttempt() : undefined;
+  if (attempt) {
+    if (!await attempt.refresh() || plan.harnessRevision !== attempt.plan.harnessRevision ||
+        plan.runtimeModel !== attempt.plan.runtimeModel || plan.model !== attempt.plan.model) {
+      throw new Error('Runtime model route changed after this Slack turn was admitted.');
+    }
+    return { model: attempt.plan.runtimeModel! };
+  }
+  const resolved = plan.runtimeModelRoute?.source === 'native_engine'
+    ? (await import('./engine-route.ts')).liveEngineModel(env, plan)
+    : await withTurnSettings(turn, settings, (turnSettings) =>
+      resolveRuntimeModel(plan.agentId, plan.model, {
+        settings: turnSettings,
+        ...(env ? { env } : {}),
+      }));
   if (plan.runtimeModel && resolved.model !== plan.runtimeModel) {
     throw new Error('Runtime model route changed after this Slack turn was admitted.');
   }
@@ -2133,6 +2172,15 @@ export function runtimeRepositoryMatches(
   return current.fullName.toLowerCase() === planned.fullName.toLowerCase();
 }
 
+function artifactDestination(plan: RuntimePlanV2) {
+  return {
+    workspaceId: plan.conversation.workspaceId,
+    agentId: plan.agentId,
+    channelId: plan.artifactDestination.channelId,
+    ...(plan.artifactDestination.threadTs ? { threadTs: plan.artifactDestination.threadTs } : {}),
+  };
+}
+
 /**
  * Destination-bound artifact staging for hook-mounted runtime plans.
  * Files follow the frozen artifact destination, not the conversation key: a
@@ -2149,12 +2197,7 @@ export function createRuntimePlanArtifactTools(
 ) {
   let transport: Promise<SlackFileTransport | WebFileTransport> | undefined;
   let runClient: Promise<WebClient> | undefined;
-  const destination = {
-    workspaceId: plan.conversation.workspaceId,
-    agentId: plan.agentId,
-    channelId: plan.artifactDestination.channelId,
-    ...(plan.artifactDestination.threadTs ? { threadTs: plan.artifactDestination.threadTs } : {}),
-  };
+  const destination = artifactDestination(plan);
   // The bot the run speaks as, so a file it makes belongs to the bot whose reply shares it.
   const resolveRunClient = (): Promise<WebClient> => {
     runClient ??= (async () => (await import('../slack/agent-apps/files.ts'))
@@ -2212,28 +2255,10 @@ export function createRuntimePlanArtifactTools(
     getSettingsStore(await resolveAgentPlatformEnv()), destination,
   );
   const imageInventory = options.imageInventory ?? conversationThreadImageInventory(plan.conversation, options.threadImages);
-  const imageOptions = imageCapability?.filled && reserveImageCall ? {
-    acceptsImageInput: imageCapability.acceptsImageInput,
-    ...(imageCapability.maxOutputsPerCall === undefined ? {} : {
-      maxOutputsPerCall: imageCapability.maxOutputsPerCall,
-    }),
-    ...(imageCapability.supportsOutputControls === undefined ? {} : {
-      supportsOutputControls: imageCapability.supportsOutputControls,
-    }),
+  const engineSchedule = !!options.schedule && !hostedNative(plan) && plan.runtimeModelRoute?.source === 'native_engine';
+  const recovery = {
     inventory: imageInventory,
-    reserveImageCall,
     resolveTransport: binding.resolveTransport,
-    resolveClient: options.resolveImageClient ?? (() => resolveRuntimePlanImageClient(plan, options.turn)),
-    // Runs inside the turn's agent operation, so the call carries its model access.
-    inspectOutput: async (input: ImageInspectionInput) => {
-      try {
-        const env = await resolveAgentPlatformEnv();
-        const model = await prepareRuntimePlanModel(plan, env, options.turn);
-        return await inspectImageOutput(model.model, input);
-      } catch {
-        return { status: 'unavailable' as const, observations: 'Visual inspection is unavailable with the configured chat model.' };
-      }
-    },
     outputStore: {
       save: async (bytes: Uint8Array, metadata: Record<string, unknown>) => (await resolveOutputStore()).save(bytes, metadata),
       read: async (id: string) => (await resolveOutputStore()).read(id),
@@ -2246,6 +2271,29 @@ export function createRuntimePlanArtifactTools(
     stageArtifact: binding.stageArtifact,
     reuseImage: async (input: { record: ThreadImageRecord; filename: string; byteLength: number }) =>
       reuseImageWithReceipt({ ...input, destination, accumulator, writeReceipts: writeArtifactReceipts }),
+  };
+  const imageOptions = !hostedNative(plan) && imageCapability?.filled && reserveImageCall ? {
+    pictures: canViewSlackPictures(plan),
+    acceptsImageInput: imageCapability.acceptsImageInput,
+    ...(imageCapability.maxOutputsPerCall === undefined ? {} : {
+      maxOutputsPerCall: imageCapability.maxOutputsPerCall,
+    }),
+    ...(imageCapability.supportsOutputControls === undefined ? {} : {
+      supportsOutputControls: imageCapability.supportsOutputControls,
+    }),
+    ...recovery,
+    reserveImageCall,
+    resolveClient: options.resolveImageClient ?? (() => resolveRuntimePlanImageClient(plan, options.turn)),
+    // Runs inside the turn's agent operation, so the call carries its model access.
+    inspectOutput: async (input: ImageInspectionInput) => {
+      try {
+        const env = await resolveAgentPlatformEnv();
+        const model = await prepareRuntimePlanModel(plan, env, options.turn);
+        return await inspectImageOutput(model.model, input);
+      } catch {
+        return { status: 'unavailable' as const, observations: 'Visual inspection is unavailable with the configured chat model.' };
+      }
+    },
   } : undefined;
   // The render owns the response's browser session and supplies it only when
   // the browser is mounted, like the image quota above.
@@ -2283,9 +2331,13 @@ export function createRuntimePlanArtifactTools(
           (await resolveOutputStore()).save(bytes, { format: 'png', source: 'browser_screenshot' }),
         retainRecording: async (input) => (await resolveRecordingStore()).save(input),
         transportMaxBytes: async () => (await resolveFileTransport()).maxBytes,
-        // Same route as the image tool's inspection: the frozen chat model
-        // with the turn's model access.
-        inspectScreenshot: async (input) => {
+        // Claude sees the captured viewport on this call's result. Ordinary
+        // turns use the same route as the image tool's inspection: the frozen
+        // chat model with the turn's model access.
+        inspectScreenshot: async (input, toolCallId) => {
+          if (canViewSlackPictures(plan)) {
+            return (await import('./tool-picture.ts')).toolPicture(toolCallId, input.bytes);
+          }
           const env = await resolveAgentPlatformEnv();
           const model = await prepareRuntimePlanModel(plan, env, options.turn);
           return answerScreenshotQuestion(model.model, input);
@@ -2336,9 +2388,9 @@ export function createRuntimePlanArtifactTools(
     ...(options.fileCompletion
       ? [options.fileCompletion.tool({ ...binding, sandboxKind: plan.sandbox.mode }, workspaceSource)]
       : []),
-    ...(!options.fileCompletion?.repairing && imageOptions
-      ? [createImageArtifactTool(imageOptions), createRecoverImageTool(imageOptions)] : []),
-    ...browserTools,
+    ...(!options.fileCompletion?.repairing && imageOptions ? [createImageArtifactTool(imageOptions)] : []),
+    ...(!options.fileCompletion?.repairing && (imageOptions || engineSchedule) ? [createRecoverImageTool(recovery)] : []),
+    ...browserTools.filter(tool => (!engineSchedule && !hostedNative(plan)) || canViewSlackPictures(plan) || tool.name !== 'browser_look'),
     ...(uploadTool ? [uploadTool] : []),
   ];
 }
@@ -2486,6 +2538,14 @@ async function resolveRuntimePlanUploadFetch(plan: RuntimePlanV2): Promise<Conne
   return access.fetchAll();
 }
 
+export function apiConnectionInstruction(plan: RuntimePlanV2) {
+  return [
+    'API connections are declared for this turn. Call them with the connection_request tool, within the listed hosts, path prefixes, and methods, and report the service\'s answer including error messages. Credentials are added automatically; never supply, retrieve, or print authentication headers or credential values. The shell cannot reach these services.',
+    'These declarations describe the frozen permission ceiling, not a guarantee of availability. The runtime rechecks current account authority on every request; if access is denied or unavailable, report that result without bypassing it or claiming success.',
+    JSON.stringify(plan.apiConnections.map(({ id, displayName, allowedHosts, pathPrefixes, allowedMethods }) => ({ id, displayName, allowedHosts, pathPrefixes, allowedMethods }))),
+  ].join('\n');
+}
+
 /** connection_request for a runtime plan, resolving the plan's connections per call. */
 export function createRuntimePlanConnectionRequestTool(plan: RuntimePlanV2) {
   const actorMembershipId = plan.actorMembershipId;
@@ -2545,6 +2605,23 @@ export interface RuntimePlanArtifactToolOptions {
   schedule?: SlackSchedulePrincipal | undefined;
 }
 
+export function runtimePlanImageOptions(plan: RuntimePlanV2, turn?: TurnEnvelopeContext): ImageProviderOptions {
+  return {
+    toolSelections: turnSelections(plan),
+    pictureSubject() {
+      const attempt = currentImageAttempt();
+      if (!attempt || attempt.attribution.agentId !== plan.agentId) return;
+      const instanceId = attempt.instanceId, submissionId = attempt.attribution.runId;
+      if (!turn) return { kind: 'schedule' as const, instanceId, submissionId };
+      const staged = readStagedSlackTurnInput(turn.turnJobId);
+      if (!staged || staged.instanceId !== instanceId || staged.submissionId !== submissionId) return;
+      return { turnJobId: turn.turnJobId, instanceId, submissionId, agentId: plan.agentId,
+        workspaceId: plan.conversation.workspaceId, ...(plan.actorMembershipId && { actorMembershipId: plan.actorMembershipId }),
+        ...(staged.early && { early: staged.early }) };
+    },
+  };
+}
+
 /**
  * Resolve the image role again inside the tool call, so a per-Agent override
  * saved after the plan was compiled still decides which model runs.
@@ -2557,6 +2634,7 @@ async function resolveRuntimePlanImageClient(
 ): Promise<ImageClientResolution> {
   const env = await resolveAgentPlatformEnv();
   const settings = getSettingsStore(env);
+  const options = runtimePlanImageOptions(plan, turn);
   // The role as of this turn's dispatch. If its model no longer resolves
   // (the frozen role went stale mid-turn), re-resolve the role live once.
   const envelope = await turn?.envelope();
@@ -2565,6 +2643,7 @@ async function resolveRuntimePlanImageClient(
       envelope.imageModelId,
       env,
       new TurnSettingsView(settings, envelope),
+      options,
     );
     if (frozen.ok) return { ok: true, client: frozen.client };
   }
@@ -2573,6 +2652,7 @@ async function resolveRuntimePlanImageClient(
   try {
     const agent = await config.getAgent(plan.agentId);
     const resolution = await resolveAgentModelRoleFromStore({
+      frozenImageKey: !!turnSelections(plan)?.openai,
       role: 'image',
       workspaceId: plan.conversation.workspaceId,
       agent: { id: agent.id, kind: agent.kind },
@@ -2588,7 +2668,7 @@ async function resolveRuntimePlanImageClient(
   } catch {
     return { ok: false, reason: 'misconfigured' };
   }
-  const provider = await resolveImageProvider(modelId, env, settings);
+  const provider = await resolveImageProvider(modelId, env, settings, options);
   return provider.ok ? { ok: true, client: provider.client } : { ok: false, reason: 'misconfigured' };
 }
 

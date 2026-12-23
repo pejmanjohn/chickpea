@@ -41,6 +41,8 @@ export interface BoundedObservationTarget {
   submissionId: string;
   onEvent?: (chunk: ConversationStreamChunk) => void;
   signal?: AbortSignal;
+  /** Scheduling only, scoped to this receipt's relay. */
+  awaitingAnswer?: () => boolean | number;
   /**
    * True while the last delivered chunk says a long quiet wait is expected
    * (a coding worker step has started). Only consulted when `adaptive` is on.
@@ -198,6 +200,9 @@ async function observeSettlement(
   let lastChunkAt = now();
   let seeded = target.initialIdleCandidate === true;
   let caughtUpOnce = false;
+  let burstStep: number | boolean | undefined;
+  let burstUntil = 0;
+  let burstReads = 0;
   const base = agentViewBase(target.agentName, target.instanceId);
   let offset = '-1';
   for (;;) {
@@ -233,6 +238,21 @@ async function observeSettlement(
       quietMs >= adaptive.idleAfterMs;
     interval = idle ? Math.min(adaptive.maxIntervalMs, interval * adaptive.factor)
       : quietMs < HOT_WINDOW_MS ? hotPollIntervalMs : pollIntervalMs;
+    // A declaration has one window. Host steps have separate windows,
+    // even if a tool and the next step arrive on the same page.
+    const step = target.awaitingAnswer?.();
+    if (step) {
+      if (step !== burstStep) {
+        burstStep = step;
+        burstUntil = now() + 3000;
+        burstReads = 0;
+      }
+      if (burstReads < 75 && now() + 40 <= burstUntil) {
+        burstReads++;
+        await sleep(Math.min(40, interval), target.signal);
+        continue;
+      }
+    }
     await sleep(interval, target.signal);
   }
 }
@@ -307,6 +327,7 @@ export interface BoundedReplyReaderInput {
   receipt: FlueDispatchReceiptV1;
   onEvent: (chunk: ConversationStreamChunk) => void;
   signal?: AbortSignal;
+  awaitingAnswer?: () => boolean | number;
   isIdleCandidate?: () => boolean;
   initialIdleCandidate?: boolean;
   onStalledRead?: () => void;
@@ -328,7 +349,7 @@ export function createBoundedAgentReplyReader(input: {
   now?: BoundedObservationOptions['now'];
   stalledReadMs?: number;
 }): BoundedReplyReader {
-  return async ({ instanceId, receipt, onEvent, signal, isIdleCandidate, initialIdleCandidate, onStalledRead }) => {
+  return async ({ instanceId, receipt, onEvent, signal, awaitingAnswer, isIdleCandidate, initialIdleCandidate, onStalledRead }) => {
     const target = { agentName: input.agentName, instanceId, ...(onStalledRead ? { onStalledRead } : {}) };
     const view = new AgentView(await input.resolveRoute(instanceId), target, {
       reconnect: () => input.resolveRoute(instanceId),
@@ -339,6 +360,7 @@ export function createBoundedAgentReplyReader(input: {
       submissionId: receipt.submissionId,
       onEvent,
       ...(signal ? { signal } : {}),
+      ...(awaitingAnswer ? { awaitingAnswer } : {}),
       ...(isIdleCandidate ? { isIdleCandidate } : {}),
       ...(initialIdleCandidate ? { initialIdleCandidate } : {}),
     }, {

@@ -34,11 +34,12 @@ export async function admitSlackBrowserActionReply(input: {
    * transaction that admits the reply's turn.
    */
   peek?: boolean;
+  once?: () => Promise<boolean>;
 }): Promise<{ kind: 'approved' | 'stopped'; id: string; reply?: WebBrowserReply } | undefined> {
   const word = slackBrowserActionReply(
     stripResolvedSlackCommandAddress(input.turn.text, input.address),
   );
-  if (!word) return undefined;
+  if (!word || (input.once && !await input.once())) return undefined;
   const { turn } = input;
   const scope = {
     workspaceId: turn.workspaceId,

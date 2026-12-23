@@ -55,6 +55,10 @@ export function useBoardTasksTools(
   resolveEnv: () => Promise<PlatformEnv | undefined>,
 ): void {
   if (!principal || !boardTasksMount(plan, principal, boardTasksEnabled(undefined))) return;
+  for (const tool of boardTools(plan, principal, resolveEnv)) useTool(tool);
+}
+
+export function boardTools(plan: RuntimePlanV2, principal: SlackRunPrincipal, resolveEnv: () => Promise<PlatformEnv | undefined>) {
   const create = defineTool({
     name: BOARD_CREATE_TOOL_NAME,
     description: 'Put a task for this Channel on Chickpea\'s work board, tied to this thread, and post its status card here. A teammate, or their AI client such as Claude Code, can then claim it, report progress and complete it, and the card follows along. Use it only when the requester asks to hand off or track a piece of work. Give a short title, and a body with what the work needs. Never put secrets in a task. Only in public Channels.',
@@ -75,6 +79,5 @@ export function useBoardTasksTools(
       return JSON.stringify(await listSlackBoardTasks(await slackBoardToolDeps(plan, principal, env), principal, data));
     },
   });
-  useTool(create);
-  useTool(list);
+  return [create, list];
 }

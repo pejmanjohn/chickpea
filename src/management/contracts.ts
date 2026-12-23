@@ -144,7 +144,13 @@ export function validateManagementOperations(
     }
     seen.add(operation.itemId);
   }
-  return [...operations];
+  // Pending Slack actions from an earlier writer carry a version that was
+  // excluded from their reservation digest. Replays must keep that identity.
+  return operations.map(operation => {
+    if (operation.kind !== 'run_routine' || !('runNow' in operation)) return operation;
+    const { runNow: _, ...request } = operation;
+    return request;
+  });
 }
 
 /**

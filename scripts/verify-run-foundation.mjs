@@ -119,7 +119,7 @@ const FOCUSED_TESTS = [
   'tests/routine-admission.test.ts',
   'tests/usage/interactive-capture.test.ts',
   'tests/usage/routine-capture.test.ts',
-  'tests/openai-subscription-routing.test.ts',
+  'tests/model-access.test.ts',
   'tests/model-catalog-routing.test.ts',
   'tests/provider-auth-audit.test.ts',
   'tests/runtime-model-route-evidence.test.ts',

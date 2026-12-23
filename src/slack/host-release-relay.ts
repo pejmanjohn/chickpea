@@ -118,7 +118,7 @@ export interface HostReleaseSink extends ProgressiveTextSink {
  * The host's answer release for one Flue receipt: a model step's text
  * streams once it holds `holdChars` settled characters and no tool call has
  * appeared in it. It replaces the model's `stream_answer` declaration as the
- * trigger while CHICKPEA_SLACK_ANSWER_RELEASE is `host`.
+ * trigger when CHICKPEA_SLACK_ANSWER_RELEASE is unset on Slack or set to `host`.
  *
  * - Holding: each model step's text is held. A tool call drops it (narration
  *   before a tool), and a step that ends short of the hold shows nothing
@@ -144,6 +144,7 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
   private targetMessageId: string | undefined;
   private targetMessageCompleted = false;
   private released = false;
+  private stepNumber = 0;
   /** `requested`: durable (this read's release, or an earlier attempt's). */
   private intent: 'unresolved' | 'requested' | 'decided';
   private step: ReleaseStep & { toolCalled: boolean } | undefined;
@@ -210,6 +211,7 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
           if (!continuation) this.late('step');
           return;
         }
+        this.stepNumber++;
         this.step = { text: '', toolCalled: false, nextCheckAt: 0 };
         return;
       }
@@ -279,6 +281,11 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
     this.effects.close();
     await this.effects.drain();
     return this.effects.summary(this.targetMessageCompleted);
+  }
+
+  awaitingAnswer(): number | false {
+    return this.accepting && !this.targetMessageCompleted && !!this.step?.text &&
+      !this.step.toolCalled && !this.released && this.stepNumber;
   }
 
   streamedAnswer(): boolean {

@@ -22,15 +22,18 @@ export function displayPath(path: string): string {
  * The archive's file list for the attachment analysis: path, kind by name, and
  * size for at most 200 files, then a count of the rest. Nothing is inflated.
  */
-export function archiveListing(bytes: Uint8Array, handle: FileHandle): string {
+export function archiveListing(bytes: Uint8Array, handle: FileHandle, preview?: { truncated: boolean }): string {
   const archive = openZip(bytes, { maxEntryBytes: 0, budget: createByteBudget(0) });
   const lines = [`Zip archive ${handle}: its file list, not file contents.`];
   if (archive.entries.length === 0) lines.push('It has no files.');
   else lines.push(`${archive.entries.length.toLocaleString('en-US')} ${archive.entries.length === 1 ? 'file' : 'files'}:`);
   for (const entry of archive.entries.slice(0, MAX_LISTED_ARCHIVE_ENTRIES)) {
-    lines.push(`- ${displayPath(entry.path)} (${sniffFileKind(entry.path).kind}, ${formatBytes(entry.size)})`);
+    const path = displayPath(entry.path);
+    if (preview && path !== entry.path) preview.truncated = true;
+    lines.push(`- ${path} (${sniffFileKind(entry.path).kind}, ${formatBytes(entry.size)})`);
   }
   const unlisted = archive.entries.length - MAX_LISTED_ARCHIVE_ENTRIES;
+  if (preview && (unlisted > 0 || archive.refused.length)) preview.truncated = true;
   if (unlisted > 0) lines.push(`${unlisted.toLocaleString('en-US')} more files are not listed.`);
   if (archive.refused.length > 0) {
     lines.push(`${archive.refused.length.toLocaleString('en-US')} more entries were left out because they repeat a path, share data with another file, or have control characters in their names.`);

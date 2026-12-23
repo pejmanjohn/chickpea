@@ -121,6 +121,59 @@ test('interactive capture persists only bounded attribution and aggregate respon
   }
 });
 
+test('a native engine turn\'s row names the engine, holds no credential and is not priced, whatever its terminal', async () => {
+  const store = new SqliteUsageStore(':memory:');
+  const owner: ResolvedAssignment = {
+    ...assignment, model: 'anthropic/claude-sonnet-4-6',
+    modelCredential: { ...assignment.modelCredential!, credentialRefId: 'cred_anthropic_environment', providerId: 'anthropic' },
+  };
+  const terminals: Record<string, (recorder: InteractiveUsageRecorder, provider: string) => Promise<void>> = {
+    completed: (recorder, provider) => recorder.recordSuccess(success({
+      requestedModel: owner.model!, returnedModel: { provider, id: 'claude-sonnet-4-6' },
+    })),
+    failed: (recorder) => recorder.recordFailure(),
+    interrupted: (recorder) => recorder.recordStopped(),
+  };
+  try {
+    for (const [status, record] of Object.entries(terminals)) {
+      for (const engine of ['claude-code', undefined] as const) {
+        const operationId = `msg:C_USAGE:3000.${status}.${engine ?? 'pi'}`;
+        const recorder = new InteractiveUsageRecorder({
+          turn, assignment: owner, requestedModel: owner.model!, operationId, executionId: `exec:${operationId}:1`, store,
+          processEnv: { CHICKPEA_INSTALLATION_ID: 'installation_usage' }, ...(engine ? { engine } : {}),
+        });
+        await recorder.admit();
+        await record(recorder, engine ?? 'anthropic');
+        const detail = await store.getOperation(operationId);
+        const { operation, measurements: [row] } = detail!;
+        const read = {
+          status: operation.status,
+          operation: [operation.requestedProvider, operation.requestedModel, operation.credentialRefId, operation.credentialVersion],
+          row: [row!.providerRoute, row!.requestedProvider, row!.requestedModel, row!.credentialRefId, row!.credentialVersion],
+        };
+        const named = engine
+          ? ['claude-code', 'claude-sonnet-4-6', null, null]
+          : ['anthropic', 'claude-sonnet-4-6', 'cred_anthropic_environment', 7];
+        assert.deepEqual(read, { status, operation: named, row: [named[0], ...named] }, `${status}, ${engine ?? 'Pi'}`);
+        const estimate = {
+          estimateCompleteness: row!.estimateCompleteness, estimateAmountMicros: row!.estimateAmountMicros,
+          estimateCurrency: row!.estimateCurrency, priceVersionId: row!.priceVersionId, priceUnknownReason: row!.priceUnknownReason,
+        };
+        if (engine) {
+          assert.deepEqual(estimate, {
+            estimateCompleteness: 'not_priced', estimateAmountMicros: null, estimateCurrency: null, priceVersionId: null,
+            priceUnknownReason: 'price_unknown',
+          }, status);
+        } else {
+          assert.notEqual(estimate.estimateCompleteness, 'not_priced', `a Pi turn that ${status} is still estimated`);
+        }
+      }
+    }
+  } finally {
+    store.close();
+  }
+});
+
 test('the run\'s write steps are written with its terminal, from the stream or a replayed settlement\'s history, and never hold the reply', async () => {
   const store = new SqliteUsageStore(':memory:');
   try {
@@ -1021,5 +1074,55 @@ test('an existing usage database gains the Slack message columns, and its old ro
     assert.deepEqual([operation?.slackMessageTs, operation?.slackThreadTs], [null, null]);
   } finally {
     db.close();
+  }
+});
+
+test('an interrupted native turn counts only its own observed reply tokens, including a late report and replay', async () => {
+  const store = new SqliteUsageStore(':memory:');
+  try {
+    const runId = 'sub_native';
+    const terminal = store.recordTerminal.bind(store);
+    let original: RecordUsageTerminalInput;
+    store.recordTerminal = input => terminal(original = input);
+    const recorder = () => new InteractiveUsageRecorder({
+      turn, assignment, requestedModel: assignment.model!, operationId: 'msg_native', executionId: 'exec_native',
+      store, now: () => 4_000_000, engine: 'claude-code', billingRunId: () => runId,
+    });
+    const measurement = async () => (await store.getOperation('msg_native'))!.measurements[0]!;
+    const stopped = recorder();
+    await stopped.admit();
+    await store.recordModelRequest(modelRequest('other', runId, null));
+    await stopped.recordStopped();
+    assert.equal((await measurement()).totalTokens, null);
+    const request = { ...modelRequest('late', runId, null), provider: 'claude-code', outcome: 'stopped' as const };
+    await store.recordModelRequest(request);
+    await store.recordModelRequest(request);
+    await terminal(original!);
+    assert.equal((await measurement()).totalTokens, 1500);
+    assert.equal((await measurement()).usageCompleteness, 'partial');
+    assert.equal((await measurement()).estimateAmountMicros, null);
+  } finally {
+    store.close();
+  }
+});
+
+test('two interrupted engine measurements cannot each take the same late request', async () => {
+  const store = new SqliteUsageStore(':memory:');
+  try {
+    const runId = 'sub_shared';
+    for (const id of ['one', 'two']) {
+      const recorder = new InteractiveUsageRecorder({
+        turn, assignment, requestedModel: assignment.model!, operationId: 'msg_' + id, executionId: 'exec_' + id,
+        store, now: () => 4_000_000, engine: 'claude-code', billingRunId: () => runId,
+      });
+      await recorder.admit();
+      await recorder.recordStopped();
+    }
+    await store.recordModelRequest({ ...modelRequest('late', runId, null), provider: 'claude-code', outcome: 'stopped' });
+    for (const id of ['one', 'two']) {
+      assert.equal((await store.getOperation('msg_' + id))!.measurements[0]!.totalTokens, null);
+    }
+  } finally {
+    store.close();
   }
 });

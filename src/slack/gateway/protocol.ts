@@ -242,12 +242,14 @@ export const GATEWAY_ATTACHMENT_REPRESENTATIONS = [
   'slack_pdf_conversion',
   /** The original bytes of a .zip or .skill file; returned only when accepted. */
   'zip_original',
+  /** Largest Slack image thumbnail within maxBytes. Only requested on its own. */
+  'image_thumbnail',
 ] as const;
 
 export type GatewayAttachmentRepresentation =
   (typeof GATEWAY_ATTACHMENT_REPRESENTATIONS)[number];
 
-/** What a read without `accept` can return: never zip_original. */
+/** What a read without `accept` can return: never zip_original or image_thumbnail. */
 export const DEFAULT_ATTACHMENT_ACCEPT: readonly GatewayAttachmentRepresentation[] = [
   'image_original',
   'text_original',

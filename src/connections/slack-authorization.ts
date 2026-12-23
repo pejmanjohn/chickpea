@@ -257,6 +257,21 @@ export function connectionChoiceInstructions(
   ].join(' ');
 }
 
+export function personalAuthorizationInstruction(options: NonNullable<RuntimePlanV2['connectionAuthorizations']>) {
+  const providers = options.map((option) => option.providerId);
+  return [
+    `Personal authorization is available for these Agent providers: ${providers.join(', ')}.`,
+    'Call authorize_personal_connection only when the current task needs one of them and no ready connection can complete the task.',
+    'If the tool returns choose_account, ask which labeled account to use. If it returns authorization_required, present its returned actionLinks and then stop the task until Chickpea resumes it.',
+  ].join(' ');
+}
+
+export const personalAuthorizationTool = {
+  name: 'authorize_personal_connection',
+  description: 'Start or continue the current Slack member’s personal authorization for a provider enabled on this Agent.',
+  input: AuthorizePersonalConnectionSchema,
+};
+
 /** Mount the one user-facing authorization tool only on verified Slack turns. */
 export function usePersonalConnectionAuthorizationSlackTool(
   plan: RuntimePlanV2,
@@ -268,16 +283,9 @@ export function usePersonalConnectionAuthorizationSlackTool(
     useInstruction(connectionChoiceInstructions(plan.connectionChoices, plan.teamReconnects));
   }
   if (!(plan.connectionAuthorizations?.length)) return;
-  const providers = plan.connectionAuthorizations.map((option) => option.providerId);
-  useInstruction([
-    `Personal authorization is available for these Agent providers: ${providers.join(', ')}.`,
-    'Call authorize_personal_connection only when the current task needs one of them and no ready connection can complete the task.',
-    'If the tool returns choose_account, ask which labeled account to use. If it returns authorization_required, present its returned actionLinks and then stop the task until Chickpea resumes it.',
-  ].join(' '));
+  useInstruction(personalAuthorizationInstruction(plan.connectionAuthorizations));
   useTool({
-    name: 'authorize_personal_connection',
-    description: 'Start or continue the current Slack member’s personal authorization for a provider enabled on this Agent.',
-    input: AuthorizePersonalConnectionSchema,
+    ...personalAuthorizationTool,
     async run({ data }) {
       const env = await resolvePlatformEnv();
       const identity = getIdentityStore(env);

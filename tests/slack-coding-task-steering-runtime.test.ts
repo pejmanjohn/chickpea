@@ -60,6 +60,7 @@ const BINDING = codingWorkerBindingForPlan({
 }, WORKSPACE_ID);
 
 interface Scenario {
+  native?: boolean;
   plan: RuntimePlanV2;
   instanceId: string;
   turns: TurnJobStoreLogic;
@@ -146,6 +147,7 @@ function SteerProbe({ id }: AgentProps) {
   bindCurrentRequestConversation(scenario.plan.conversation);
   const followUps = useSlackFollowUpFold({
     instanceId: id,
+    native: scenario.native === true,
     blocked: () => false,
     fold: async (request) => {
       scenario.calls.push(request);
@@ -304,6 +306,39 @@ test('a message sent during a coding job reaches the Agent at a pause, and the j
   const calls = () => scenario.calls.map(({ phase, received, take }) => ({ phase, received, take }));
 
   try {
+    await t.test('a native coding wait only pauses after this link has offered steering', async () => {
+      const { takeNativeFollowUp } = await import('../src/slack/tool-boundary.ts');
+      for (const link of ['unadvertised', 'replaced', 'current']) {
+        const offered = link === 'current';
+        scenario = openScenario();
+        scenario.native = true;
+        worker = {
+          dispatched: [], aborted: 0, observations: 0,
+          onObserve: async n => {
+            if (n === 1) {
+              if (link !== 'unadvertised') takeNativeFollowUp('head', () => link === 'current');
+              scenario.arrive('late', LATE);
+              await sleep(80);
+            }
+            return JOB_DONE;
+          },
+        };
+        try {
+          await run([
+            startTask(),
+            () => responseState.pauses ? call('workspace_task_resume', {}) : answer('Done.'),
+            answer('Done.'),
+          ]);
+          assert.equal(responseState.pauses, Number(offered));
+          assert.equal(worker.observations, offered ? 2 : 1);
+          assert.equal(worker.aborted, 0);
+          assert.equal(scenario.turns.runnerView('late').job!.fold?.received, false);
+        } finally {
+          scenario.close();
+        }
+      }
+    });
+
     await t.test('the wait pauses, the pull reads the message, the model relays it and resumes', async () => {
       scenario = openScenario();
       worker = {

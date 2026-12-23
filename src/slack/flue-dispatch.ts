@@ -3,7 +3,6 @@ import { isWebConversationId } from './web-conversation-id.ts';
 import { SLACK_FRONT_DESK_HANDOFF_DATA_NAME, decideFrontDesk, type FrontDeskHandoff } from './front-desk.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { SLACK_MEMORY_UPDATE_DATA_NAME, parseSlackMemoryUpdate, type SlackMemoryUpdate } from './memory-update-terminal.ts';
-import { SLACK_STREAM_ANSWER_TOOL_NAME } from './presentation-intent.ts';
 import { SLACK_INTERACTIVE_QUESTION_DATA_NAME } from './ui/interactive-tools.ts';
 import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from './ui/display-tools.ts';
 import { KEY_SETUP_TOOL_DATA_NAME, keySetupToolRanFromReplyData, type DisplaySurfaceSpec } from './ui/surface.ts';
@@ -33,24 +32,15 @@ import {
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { ThreadImageRecord } from './thread-images.ts';
 import type { TurnEnvelopeV1 } from '../agents/turn-envelope.ts';
-import {
-  createSlackTurnInput,
-  rememberInProcessTurnInput,
-  serializeSlackTurnInput,
-  slackTurnSubmissionId,
-  stageSlackTurnInputOnAgentObject,
-  type SlackTurnInputV1,
-} from '../agents/turn-input.ts';
+import type { SlackTurnInputV1 } from '../agents/turn-input.ts';
 import {
   BoundedObservationAbortedError,
-  CHICKPEA_SLACK_AGENT_BINDING,
   createCloudflareBoundedAgentReplyReader,
   type BoundedReplyReader,
 } from './bounded-agent-observation.ts';
 import { type DailyLimitAdmission, type OutOfUsage } from '../config/platform-funding.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
-import { preloadManagedConnectionDetails } from '../connections/catalog/index.ts';
 import {
   CODING_WORKSPACE_USE_DATA_NAME,
   codingWorkspaceOpenedFromReplyData,
@@ -192,12 +182,7 @@ export class AgentPromptFailure extends Error {
  */
 export class WebTurnUnstaged extends AgentPromptFailure {}
 
-/**
- * The run's Flue settlement is `aborted`, live or replayed: a stop's durable
- * abort took effect (KTD2). Nothing is retried. The turn ends with the
- * stopped ending when its row carries a stop record (KTD3); an abort without
- * one stays an ordinary Agent failure.
- */
+/** A durable abort is a stopped ending only with a recorded Stop. */
 export class AgentRunAborted extends AgentPromptFailure {
   constructor(kind: AgentFailure = 'agent') {
     super(kind);
@@ -253,6 +238,8 @@ export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): 
 }
 
 export interface SlackFlueDispatchState {
+  earlyEngine?: boolean;
+  earlySubmissionId?: string;
   dispatchEnvelope?: FlueDispatchEnvelopeV1;
   dispatchReceipt?: FlueDispatchReceiptV1;
   flueSettlement?: FlueSettlementCheckpointV1;
@@ -285,7 +272,9 @@ export interface SlackFlueDispatchState {
   stageTurnInput?(json: string): void | Promise<void>;
 }
 
-interface PromptSlackAgentInput {
+export interface PromptSlackAgentInput {
+  firstStart?: import('../agents/early-submission.ts').FirstStartFacts;
+  pendingStart?: { cancel(): Promise<void>; finish(): void };
   message: string;
   state: SlackFlueDispatchState;
   turnId: string;
@@ -300,11 +289,12 @@ interface PromptSlackAgentInput {
   /** This turn's Agent memory block, staged for the instructions of a thread whose context lacks it. */
   memoryBlock?: string;
   /** Focused seam; production stages in the agent object or the host process. */
-  stageTurnInput?: (input: SlackTurnInputV1) => Promise<void>;
+  stageTurnInput?: (input: SlackTurnInputV1, expectedBuild?: string) => Promise<string | void>;
   /**
    * The milliseconds staging this turn's input took. On Cloudflare that is
    * naming the thread's agent object and its staging call, which activate it.
    */
+  timeline?: import('../observability/turn-timeline.ts').TurnTimeline;
   onAgentStaged?: (ms: number) => void;
   /** A web turn's last fence, asked as its dispatch is sent, a saved envelope's too. False sends nothing. */
   dispatchAllowed?: () => Promise<boolean>;
@@ -387,52 +377,6 @@ interface PromptSlackAgentInput {
   observeReply?: BoundedReplyReader;
 }
 
-/**
- * Stage this turn's plan, memory, observation, and envelope beside its thread
- * instance, before the dispatch that renders them. Repeating it for a retried
- * dispatch is harmless: the first staged input for a turn wins, and its plan
- * is frozen. The envelope is the one this attempt froze; a retry that holds
- * its dispatch envelope froze none, and the agent fetches it then.
- */
-async function stageTurnInputForDispatch(
-  input: PromptSlackAgentInput,
-  envelope: FlueDispatchEnvelopeV1,
-  runtimePlan: RuntimePlanV2,
-  observation: FlueTurnObservationV1,
-  turnEnvelope: TurnEnvelopeV1 | undefined,
-): Promise<void> {
-  const turnInput = createSlackTurnInput({
-    turnJobId: envelope.idempotencyKey,
-    instanceId: envelope.instanceId,
-    runtimePlan,
-    memoryBlock: input.memoryBlock,
-    submissionId: await slackTurnSubmissionId(envelope.instanceId, envelope.idempotencyKey),
-    observation,
-    turnEnvelope,
-    webConversationLevel: input.webConversationLevel,
-  });
-  const now = input.now ?? Date.now;
-  const startedAt = now();
-  try {
-    if (input.stageTurnInput) {
-      await input.stageTurnInput(turnInput);
-    } else if (isCloudflareTarget()) {
-      // The agent object loads the connector details its render reads.
-      await stageSlackTurnInputOnAgentObject(input.env, CHICKPEA_SLACK_AGENT_BINDING, turnInput);
-    } else {
-      rememberInProcessTurnInput(turnInput);
-      await input.state.stageTurnInput?.(serializeSlackTurnInput(turnInput));
-    }
-    // Node renders in this process.
-    if (!isCloudflareTarget()) await preloadManagedConnectionDetails(runtimePlan.managedConnections);
-  } catch (error) {
-    // Nothing was admitted: the turn retries like any failed dispatch.
-    const Failure = isWebConversationId(runtimePlan.conversation.channelId) ? WebTurnUnstaged : AgentPromptFailure;
-    throw new Failure('agent', 503, false, true, error);
-  }
-  input.onAgentStaged?.(now() - startedAt);
-}
-
 /** A Slack thread's coordinator instance, as a persisted dispatch envelope names it. */
 export interface SlackThreadAgentTarget {
   instanceId: string;
@@ -454,13 +398,9 @@ function slackThreadAgentHandle(
 }
 
 /**
- * A stop's durable Flue abort (KTD2): the handle built from the stopped turn's
- * persisted dispatch envelope, exactly as its dispatch built it, asks Flue to
- * abort the instance's work. `abort()` covers the running submission and any
- * queued behind it, never a dispatch that arrives later; the turn's live
- * observation reads the `aborted` settlement through its normal path, so this
- * never touches an observation signal (that would be a yield). Resolves once
- * Flue recorded the intent.
+ * Abort the envelope's running and queued submissions. Later dispatches
+ * are unaffected. Flue records intent before returning. Leave observation
+ * running to read the aborted settlement. Cancelling it would yield.
  */
 export async function abortSlackThreadAgent(
   target: SlackThreadAgentTarget,
@@ -479,6 +419,18 @@ export async function abortSlackThreadAgent(
 export async function promptSlackThreadAgent(
   input: PromptSlackAgentInput,
 ): Promise<AgentDispatchResult> {
+  try {
+    return await dispatchAndObserve(input);
+  } catch (error) {
+    // A receipt owns the running operation from here on, even across an observation yield.
+    if (!input.state.dispatchReceipt) await input.pendingStart?.cancel();
+    throw error;
+  } finally {
+    input.pendingStart?.finish();
+  }
+}
+
+async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDispatchResult> {
   const now = input.now ?? Date.now;
   if (input.state.flueSettlement) {
     await input.beforeResult?.();
@@ -505,6 +457,10 @@ export async function promptSlackThreadAgent(
     (isCloudflareTarget() ? createCloudflareBoundedAgentReplyReader(input.env) : undefined);
   let turnEnvelope: TurnEnvelopeV1 | undefined;
   let envelope = input.state.dispatchEnvelope;
+  const fresh = !envelope;
+  if (input.state.earlyEngine && !input.state.dispatchReceipt) {
+    throw new AgentPromptFailure('agent');
+  }
   if (!envelope) {
     turnEnvelope = await buildTurnEnvelopeSafely(input.buildTurnEnvelope);
     envelope = await input.state.prepare(
@@ -518,8 +474,11 @@ export async function promptSlackThreadAgent(
     );
   }
   input.state.dispatchEnvelope = envelope;
+  const creation = envelope.initialData;
   if (!input.state.dispatchReceipt && input.runtimePlan) {
-    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope);
+    const lastInputAt = Date.now();
+    const { stageTurnInputForDispatch } = await import('./stage-turn.ts');
+    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt, fresh);
   }
   const agent = input.handle ? undefined : await slackThreadAgent();
   let handle = input.handle ?? slackThreadAgentHandle(agent!, envelope);
@@ -536,13 +495,11 @@ export async function promptSlackThreadAgent(
     };
     let admitted: DispatchReceipt;
     try {
-      admitted = await submit({
-        message: envelope.message,
-        ...(envelope.initialData ? { initialData: envelope.initialData } : {}),
-        idempotencyKey: envelope.idempotencyKey,
-      });
+      const request = { message: envelope.message, idempotencyKey: envelope.idempotencyKey };
+      admitted = await submit({ ...request, ...(creation ? { initialData: creation } : {}) });
     } catch (error) {
       if (error instanceof WebTurnUnstaged) throw error;
+      if (input.state.earlyEngine) throw new AgentPromptFailure('agent');
       if (error instanceof AgentInstanceExistsError && error.uid) {
         try {
           envelope = await input.state.reconcileExistingInstance(error.uid);
@@ -580,7 +537,14 @@ export async function promptSlackThreadAgent(
         throw new AgentPromptFailure('agent', 503, false, true, error);
       }
     }
-    receipt = await input.state.recordReceipt(boundedReceipt(admitted));
+    const checkpoint = boundedReceipt(admitted);
+    try {
+      receipt = await input.state.recordReceipt(checkpoint);
+    } catch (error) {
+      if (!input.state.earlyEngine) throw error;
+      // The keyed receipt is immutable. Recover only this checkpoint, never dispatch again.
+      receipt = await input.state.recordReceipt(checkpoint);
+    }
     input.state.dispatchReceipt = receipt;
   }
 
@@ -622,6 +586,7 @@ export async function promptSlackThreadAgent(
         (record) => onWorkspaceMilestone(record, milestoneTarget),
       )
     : undefined;
+  const { SubmissionToolCalls, settledToolState } = await import('./submission-tool-calls.ts');
   const toolCalls = new SubmissionToolCalls(receipt.submissionId);
   const { submissionId } = receipt;
   let reply: AgentReply;
@@ -648,11 +613,14 @@ export async function promptSlackThreadAgent(
           receipt,
           onEvent,
           ...(signal ? { signal } : {}),
+          ...(progressiveRelay ? { awaitingAnswer: () => progressiveRelay?.awaitingAnswer?.() ?? false } : {}),
           ...(milestones ? { isIdleCandidate: milestones.isIdleCandidate } : {}),
           ...(input.codingTaskStarted ? { initialIdleCandidate: true } : {}),
           ...(input.onStalledRead ? { onStalledRead: input.onStalledRead } : {}),
         })
       : await handle.read(receipt as DispatchReceipt, { onEvent });
+    input.timeline?.mark('runnerResult');
+    input.timeline?.fromAgent(reply.metadata?.chickpeaTiming);
   } catch (error) {
     await milestones?.drain();
     if (signal?.aborted && isObservationAbort(error, signal)) {
@@ -689,7 +657,9 @@ export async function promptSlackThreadAgent(
       throw new AgentReplyReadInterrupted(error);
     }
     const kind = classifyFlueRunFailure(error);
-    logDispatchFailure('settlement_failed', receipt.submissionId, undefined, error);
+    if (!await import('./prompt-failure.ts').then(m => m.stoppedJob(input.turnId, input.env)).catch(() => false)) {
+      logDispatchFailure('settlement_failed', receipt.submissionId, undefined, error);
+    }
     let checkpoint: FlueSettlementCheckpointV1;
     try {
       checkpoint = await input.state.recordSettlement({
@@ -753,6 +723,9 @@ export async function promptSlackThreadAgent(
       outcome: 'completed',
       settledAt: now(),
       result: settled,
+      // Across objects only a routed turn carries the early-start hints.
+      // Node observes the full result locally before the store checkpoints it.
+      ...(!isCloudflareTarget() || input.runtimePlan?.modelRoute ? settledToolState(reply.metadata) : {}),
     });
   } catch (settlementError) {
     await settlementNotSaved(settlementError);
@@ -791,76 +764,6 @@ const REGENERATION_PROBE_CHARS = 64;
 /** The canonical Slack markdown of an answer prefix, as a plain stream shows it. */
 function canonicalStreamPrefix(text: string): string {
   return streamableSlackMarkdownPrefix(text) || canonicalSlackMarkdownText(text);
-}
-
-type ConversationMessage = Extract<ConversationStreamChunk, { type: 'message-appended' }>['message'];
-
-/**
- * The distinct tools one submission called, its answer declaration aside. A
- * re-attached read replays the whole conversation, so only this submission's
- * messages count.
- */
-class SubmissionToolCalls {
-  readonly #ids = new Set<string>();
-  readonly #messageIds = new Set<string>();
-  /** Model steps: each step's turn id; Flue folds every step into one message id. */
-  readonly #steps = new Set<string>();
-  /** Each tool call's own reported duration. */
-  readonly #toolMs = new Map<string, number>();
-  constructor(private readonly submissionId: string) {}
-
-  get count(): number {
-    return this.#ids.size;
-  }
-
-  /** The count a failed settlement records, so a replay decides with it; omitted when no tool ran. */
-  settled(): { toolCallCount?: number } {
-    return this.count > 0 ? { toolCallCount: this.count } : {};
-  }
-
-  /** Steps this observation saw start, tool calls, and the tools' summed durations. */
-  work(): TurnWork {
-    let toolMs = 0;
-    for (const ms of this.#toolMs.values()) toolMs += ms;
-    return { modelSteps: this.#steps.size, toolCalls: this.count, toolMs };
-  }
-
-  /** Whether the chunk changed the submission's work. */
-  onEvent(chunk: ConversationStreamChunk): boolean {
-    const before = this.#steps.size + this.#ids.size + this.#toolMs.size;
-    if (chunk.type === 'message-started') {
-      if (chunk.submissionId === this.submissionId) {
-        this.#messageIds.add(chunk.messageId);
-        this.#steps.add(chunk.turnId ?? chunk.messageId);
-      }
-    } else if (chunk.type === 'tool-input') {
-      if (this.#messageIds.has(chunk.messageId)) this.#add(chunk.toolName, chunk.toolCallId);
-    } else if (chunk.type === 'tool-output' || chunk.type === 'tool-output-error') {
-      this.#timed(chunk.toolCallId, chunk.durationMs);
-    } else if (chunk.type === 'conversation-reset') {
-      for (const message of chunk.snapshot.messages) this.#observe(message);
-    } else if (chunk.type === 'message-appended') {
-      this.#observe(chunk.message);
-    }
-    return this.#steps.size + this.#ids.size + this.#toolMs.size !== before;
-  }
-
-  #observe(message: ConversationMessage): void {
-    if (message.submissionId !== this.submissionId) return;
-    for (const part of message.parts) {
-      if (part.type !== 'dynamic-tool') continue;
-      this.#add(part.toolName, part.toolCallId);
-      if (part.state !== 'input-available') this.#timed(part.toolCallId, part.durationMs);
-    }
-  }
-
-  #add(toolName: string, toolCallId: string): void {
-    if (toolName !== SLACK_STREAM_ANSWER_TOOL_NAME) this.#ids.add(toolCallId);
-  }
-
-  #timed(toolCallId: string, durationMs: number | undefined): void {
-    if (durationMs !== undefined && this.#ids.has(toolCallId)) this.#toolMs.set(toolCallId, durationMs);
-  }
 }
 
 /** Slack presents the final self-contained assistant step, not working narration. */

@@ -12,6 +12,7 @@ export interface SkillReplacementQuestion {
   skillNames: string[];
   /** The routed Agent's model. */
   model: string;
+  modelRoute?: import('../config/model-route-record.ts').FrozenModelRoute;
   modelAttribution: AgentModelAttribution;
   turn: {
     workspaceId: string;
@@ -39,11 +40,11 @@ export function createSkillReplacementJudge(dependencies: {
 }): (question: SkillReplacementQuestion) => Promise<boolean> {
   const { env, settings } = dependencies;
   const classify = dependencies.classify ?? classifySkillReplacement;
-  return async ({ text, skillNames, model, modelAttribution, turn }) => {
-    const judgment = await classify({ text, skillNames, requestedModel: model }, { env, settings });
+  return async ({ text, skillNames, model, modelRoute, modelAttribution, turn }) => {
+    const judgment = await classify({ text, skillNames, requestedModel: model }, { env, settings, modelRoute });
     try {
       const store = dependencies.usage();
-      const credential = await resolveModelCredentialAttribution(model, env, settings, store);
+      const credential = await resolveModelCredentialAttribution(model, env, settings, store, { modelRoute });
       const direct = turn.conversationKind === 'im' || turn.conversationKind === 'mpim';
       const startedAt = Number(turn.messageTs) * 1_000;
       await recordSideCallUsage({

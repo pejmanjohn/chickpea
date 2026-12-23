@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
+import { enroll } from './fixtures/engine-binding.ts';
 import { CfConfigStore } from '../src/config/cf-state-proxies.ts';
 import {
   ConnectionAccountAlreadyBoundError,
@@ -781,8 +783,14 @@ test('one member of a sign-in group changes its own fields but never the fields 
 });
 
 test('a sign-in group change applies to every member or to none', async () => {
-  const store = await platformStoreWithAgents('agent_support', 'agent_sales');
+  const store = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   try {
+    for (const id of ['agent_support', 'agent_sales']) {
+      await store.createAgent({ ...agent(id, id), creatorMembershipId: 'creator_' + id });
+    }
+    await store.ensureWorkspaceInstallation({
+      workspaceId: 'T_PLATFORM', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
     const { account: support } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_notion_support', 'agent_support', 'notion', 'ca_notion'),
     );
@@ -791,6 +799,7 @@ test('a sign-in group change applies to every member or to none', async () => {
       members: groupMembers([support]), shared: sharedPolicy(support),
       join: teamManagedConnection('connection_notion_sales', 'agent_sales', 'notion', 'ca_notion'),
     });
+    for (const id of ['agent_support', 'agent_sales']) await enroll(store, id);
     const rotation = (members: ReturnType<typeof groupMembers>) => store.applySignInGroup({
       adapterId: 'composio', accountRef: 'ca_notion', members,
       shared: { ...sharedPolicy(support), accountRef: 'ca_notion_rotated' },
@@ -810,7 +819,10 @@ test('a sign-in group change applies to every member or to none', async () => {
     );
     assert.deepEqual(await store.listConnectionAccounts('T_PLATFORM'), before);
 
+    assert.ok(savedSubscription(store));
     const rotated = await rotation(groupMembers(group));
+    assert.ok(savedSubscription(store));
+    assert.ok(savedSubscription(store));
     assert.deepEqual(
       rotated.map((account) => account.policy.kind === 'managed' && account.policy.accountRef),
       ['ca_notion_rotated', 'ca_notion_rotated'],
@@ -1199,6 +1211,28 @@ test('Cloudflare config proxy mirrors Agent platform state without projection ch
     'T_PLATFORM', 'D_OWNER', publicContext.rootTs,
   ), 1);
   assert.deepEqual(await store.listAgentScheduleReferences('agent_support'), [schedule]);
-  assert.equal((await store.archiveAgent('agent_support')).lifecycle, 'archived');
-  assert.equal((await store.restoreAgent('agent_support')).lifecycle, 'active');
+  assert.equal((await store.archiveAgent('agent_support', undefined)).lifecycle, 'archived');
+  assert.equal((await store.restoreAgent('agent_support', undefined, undefined)).lifecycle, 'active');
+});
+
+test('a group rotation and release check each bound Agent in the same transaction', async t => {
+  const store = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  t.after(() => store.close());
+  for (const id of ['agent_support', 'agent_sales']) await store.createAgent({ ...agent(id, id), creatorMembershipId: 'creator' });
+  const { account } = await store.createAgentOwnedConnection(
+    teamManagedConnection('connection_support', 'agent_support', 'notion', 'ca_one'));
+  const group = await store.applySignInGroup({
+    adapterId: 'composio', accountRef: 'ca_one', members: groupMembers([account]), shared: sharedPolicy(account),
+    join: teamManagedConnection('connection_sales', 'agent_sales', 'notion', 'ca_one'),
+  });
+  await enroll(store, 'agent_support');
+  const rotated = await store.applySignInGroup({
+    adapterId: 'composio', accountRef: 'ca_one', members: groupMembers(group),
+    shared: { ...sharedPolicy(account), accountRef: 'ca_two' },
+  });
+  assert.ok(savedSubscription(store));
+  await enroll(store, 'agent_support');
+  const released = await store.releaseSignInReference(groupMembers(rotated).find(m => m.connectionAccountId === account.id)!);
+  assert.equal(released.kind, 'released');
+  assert.ok(savedSubscription(store));
 });

@@ -37,15 +37,23 @@ export function createHarness() {
   mkdirSync(scriptsLibDir, { recursive: true });
   mkdirSync(authDir, { recursive: true });
   mkdirSync(path.join(root, 'src', 'config'), { recursive: true });
+  for (const file of ['model-route-record.ts', 'provider-key-ids.ts']) {
+    copyFileSync(path.join(PROJECT_ROOT, 'src/config', file), path.join(root, 'src/config', file));
+  }
   copyFileSync(path.join(PROJECT_ROOT, 'src/config/qa-targets.ts'), path.join(root, 'src/config/qa-targets.ts'));
   mkdirSync(path.join(root, 'src', 'secret-egress'), { recursive: true });
   copyFileSync(path.join(PROJECT_ROOT, 'src/secret-egress/contract.ts'), path.join(root, 'src/secret-egress/contract.ts'));
   mkdirSync(path.join(root, 'src', 'state'), { recursive: true });
   copyFileSync(path.join(PROJECT_ROOT, 'src/state/residency-hold.ts'), path.join(root, 'src/state/residency-hold.ts'));
+  mkdirSync(path.join(root, 'src/sandbox/native'), { recursive: true });
+  copyFileSync(path.join(PROJECT_ROOT, 'src/sandbox/native/engine-config.ts'), path.join(root, 'src/sandbox/native/engine-config.ts'));
+  copyFileSync(path.join(PROJECT_ROOT, 'src/sandbox/native/engine-routes.ts'), path.join(root, 'src/sandbox/native/engine-routes.ts'));
+  copyFileSync(path.join(PROJECT_ROOT, 'src/sandbox/native/engine-spec.ts'), path.join(root, 'src/sandbox/native/engine-spec.ts'));
   mkdirSync(releaseDir, { recursive: true });
   mkdirSync(authMigrationsDir, { recursive: true });
   mkdirSync(wranglerDir, { recursive: true });
-  for (const name of ['upgrade-source.mjs', 'build-identity.mjs', 'built-worker-config.mjs', 'inspect-deployment.mjs', 'auth-schema.mjs', 'upgrade-installation.mjs', 'upgrade-receipt.mjs', 'release-manifest.mjs', 'sandbox-deploy-preflight.mjs', 'deploy-operator-secrets.mjs', 'lane-secrets.mjs', 'qa-lanes.mjs', 'secret-egress-deploy.mjs']) {
+  symlinkSync(path.join(PROJECT_ROOT, 'node_modules/valibot'), path.join(root, 'node_modules/valibot'), 'dir');
+  for (const name of ['native-engine-profile.mjs', 'upgrade-source.mjs', 'build-identity.mjs', 'built-worker-config.mjs', 'inspect-deployment.mjs', 'auth-schema.mjs', 'upgrade-installation.mjs', 'upgrade-receipt.mjs', 'release-manifest.mjs', 'sandbox-deploy-preflight.mjs', 'deploy-operator-secrets.mjs', 'lane-secrets.mjs', 'qa-lanes.mjs', 'secret-egress-deploy.mjs']) {
     copyFileSync(path.join(PROJECT_ROOT, 'scripts/lib', name), path.join(scriptsLibDir, name));
   }
   copyFileSync(DEPLOY_SCRIPT, path.join(scriptsDir, 'deploy-with-epilogue.mjs'));
@@ -112,8 +120,8 @@ export function createHarness() {
       }
       return {
         schemaVersion: 'chickpea-environment-mutation-preflight/v1', target,
-        claim: { leaseNonce: 'nonce', claimedRevision: 'revision' },
-        registration: { workerName: 'chickpea-' + target, authDatabaseId: 'test-database-id', providerAuthConfigId: 'standard-' + target, evidenceRoot: (() => { const dir = join(process.env.CHICKPEA_ENVIRONMENT_ROOT, target, 'evidence'); mkdirSync(dir, { recursive: true }); return dir; })() },
+        claim: { target, leaseNonce: 'nonce', claimedRevision: 'revision' },
+        registration: { target, role: 'branch', workerName: process.env.DEPLOY_TEST_REGISTERED_WORKER ?? 'chickpea-' + target, authDatabaseId: 'test-database-id', providerAuthConfigId: 'standard-' + target, evidenceRoot: (() => { const dir = join(process.env.CHICKPEA_ENVIRONMENT_ROOT, target, 'evidence'); mkdirSync(dir, { recursive: true }); return dir; })() },
         deploymentMetadata: { target, sourceDirty: false, baselineDigest: 'sha256:test' },
       };
     }
@@ -122,8 +130,8 @@ export function createHarness() {
       appendFileSync(process.env.DEPLOY_TEST_LOG, 'environment-resume:' + target + ':' + JSON.stringify(options.providerContext || []) + '\\n');
       const preflight = {
         schemaVersion: 'chickpea-environment-mutation-preflight/v1', target,
-        claim: { leaseNonce: 'nonce', claimedRevision: 'revision' },
-        registration: { workerName: 'chickpea-' + target, authDatabaseId: 'test-database-id', providerAuthConfigId: 'standard-' + target, evidenceRoot: (() => { const dir = join(process.env.CHICKPEA_ENVIRONMENT_ROOT, target, 'evidence'); mkdirSync(dir, { recursive: true }); return dir; })() },
+        claim: { target, leaseNonce: 'nonce', claimedRevision: 'revision' },
+        registration: { target, role: 'branch', workerName: process.env.DEPLOY_TEST_REGISTERED_WORKER ?? 'chickpea-' + target, authDatabaseId: 'test-database-id', providerAuthConfigId: 'standard-' + target, evidenceRoot: (() => { const dir = join(process.env.CHICKPEA_ENVIRONMENT_ROOT, target, 'evidence'); mkdirSync(dir, { recursive: true }); return dir; })() },
         deploymentMetadata: { target, sourceDirty: false, baselineDigest: 'sha256:test' },
       };
       return {

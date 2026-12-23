@@ -1,3 +1,4 @@
+import type { FrozenModelRoute } from '../config/model-route-record.ts';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import type { AssistantMessage, Context } from '@earendil-works/pi-ai';
 import { resolveModel } from '@flue/runtime/internal';
@@ -232,7 +233,7 @@ export async function classifySlackInteraction(
   env: PlatformEnv | undefined,
   prompt: InteractionIntentPrompt | undefined = undefined,
   timeoutMs = DEFAULT_INTERACTION_TIMEOUT_MS,
-  dependencies: { settings?: SettingsStore } = {},
+  dependencies: { settings?: SettingsStore; modelRoute?: FrozenModelRoute | undefined } = {},
 ): Promise<SlackInteractionClassification> {
   const deterministic = resolveImmediateSlackInteractionIntent(context);
   if (deterministic) {
@@ -410,8 +411,10 @@ export interface GuaranteedInteractionJudgment {
 }
 
 export interface GuaranteedInteractionJudgmentOptions {
+  readonly localOnly?: boolean;
   readonly env: PlatformEnv | undefined;
   readonly settings?: SettingsStore;
+  readonly modelRoute?: FrozenModelRoute | undefined;
   readonly turnJobId?: string;
   /**
    * Persist the basis; the store keeps the first write. Called exactly once,
@@ -571,15 +574,6 @@ export function judgeGuaranteedInteraction(
     return { basis, lateChecklist: Promise.resolve(undefined), managementLikely: Promise.resolve(false), settled };
   }
 
-  const classify = options.classify ?? ((input: SlackInteractionIntentContext) =>
-    classifySlackInteraction(input, options.env, undefined, undefined, {
-      ...(options.settings ? { settings: options.settings } : {}),
-    }));
-  // The model side never rejects by contract; a rejection would otherwise hang `basis`.
-  const model = classify(context).then(
-    (classification) => ({ classification, ms: Date.now() - startedAt }),
-    () => ({ classification: { intent: fallbackIntent(true), failed: true }, ms: Date.now() - startedAt }),
-  );
   const adopted = options.early && sameJudgmentContext(options.early.context, context) ? options.early : undefined;
   const calls = adopted ?? askClefCalls(context, options.env);
   const { management } = calls;
@@ -593,6 +587,36 @@ export function judgeGuaranteedInteraction(
     ...(options.early && !adopted ? { rejudged: true } : {}),
   };
 
+  if (options.localOnly) {
+    const basis = clef.then(async ({ outcome, early }) => {
+      // Clef's disposition is calibrated. Its emoji and target are not.
+      const react = outcome.kind === 'read' && outcome.reading.choice === 'react_only' &&
+        outcome.reading.probabilities.react_only >= CLEF_CONFIDENT_TOP &&
+        outcome.reading.memory < CLEF_MEMORY_POSSIBLE && context.source !== 'reaction_added';
+      const intent: SlackInteractionIntent = early.kind === 'dispatch' ? early.intent : react
+        ? { disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'trigger' }
+        : fallbackIntent(true);
+      await options.record(intent);
+      basisMs = Date.now() - startedAt;
+      return intent;
+    });
+    const settled = Promise.all([basis.catch(() => undefined), clef, management]).then(([intent, { outcome, early }, managed]) =>
+      emit({ ...adoption, recordedBy: intent ? 'clef' : 'unrecorded', ...(intent ? { basis: intent.disposition } : {}),
+        ...(basisMs === undefined ? {} : { basisMs }), clef: outcome.kind, gate: early.kind,
+        management: managed.kind, managementFired: managementFired(managed) }));
+    return { basis, lateChecklist: Promise.resolve(undefined), managementLikely, settled };
+  }
+
+  const classify = options.classify ?? ((input: SlackInteractionIntentContext) =>
+    classifySlackInteraction(input, options.env, undefined, undefined, {
+      modelRoute: options.modelRoute,
+      ...(options.settings ? { settings: options.settings } : {}),
+    }));
+  // The model side never rejects by contract; a rejection would otherwise hang `basis`.
+  const model = classify(context).then(
+    (classification) => ({ classification, ms: Date.now() - startedAt }),
+    () => ({ classification: { intent: fallbackIntent(true), failed: true }, ms: Date.now() - startedAt }),
+  );
   // Exactly one decider. A promise keeps its first resolution, so whichever
   // settles first decides and a late Clef dispatch records nothing.
   type Decided =
@@ -851,6 +875,7 @@ export async function classifySlackManagementApproval(
     prompt?: ManagementApprovalPrompt;
     timeoutMs?: number;
     settings?: SettingsStore;
+    modelRoute?: FrozenModelRoute | undefined;
     once?: () => Promise<boolean>;
   } = {},
 ): Promise<SlackManagementApprovalJudgment> {
@@ -863,7 +888,7 @@ export async function classifySlackManagementApproval(
         : promptSideCall('slack-management-approval', context.requestedModel, {
             systemPrompt: SLACK_MANAGEMENT_APPROVAL_INSTRUCTIONS,
             messages: [{ role: 'user', content: slackManagementApprovalMessage(context), timestamp: Date.now() }],
-          }, { answerTokens: 64, env, ...(settings ? { settings } : {}) }),
+          }, { answerTokens: 64, env, modelRoute: options.modelRoute, ...(settings ? { settings } : {}) }),
       timeoutMs,
     );
     return {
@@ -926,6 +951,7 @@ export async function classifySkillReplacement(
   options: {
     env?: PlatformEnv | undefined;
     settings?: SettingsStore;
+    modelRoute?: FrozenModelRoute | undefined;
     /** Stands in for the model call. */
     prompt?: (message: string) => Promise<string | AgentDispatchResult>;
     timeoutMs?: number;
@@ -940,7 +966,7 @@ export async function classifySkillReplacement(
         : promptSideCall('slack-skill-replacement', context.requestedModel, {
             systemPrompt: SKILL_REPLACEMENT_INSTRUCTIONS,
             messages: [{ role: 'user', content: message, timestamp: Date.now() }],
-          }, { answerTokens: 64, env, ...(settings ? { settings } : {}) }),
+          }, { answerTokens: 64, env, modelRoute: options.modelRoute, ...(settings ? { settings } : {}) }),
       timeoutMs,
     );
     const value = parseJsonObject(typeof response === 'string' ? response : response.text);
@@ -1098,7 +1124,7 @@ type InteractionIntentPrompt = (
 async function promptSlackInteractionIntentAgent(
   context: SlackInteractionIntentContext,
   env: PlatformEnv | undefined,
-  dependencies: { settings?: SettingsStore } = {},
+  dependencies: { settings?: SettingsStore; modelRoute?: FrozenModelRoute | undefined } = {},
 ): Promise<AgentDispatchResult> {
   return promptSideCall('slack-interaction-intent', context.requestedModel, interactionClassifierContext(context), {
     answerTokens: 512,
@@ -1115,11 +1141,14 @@ async function promptSideCall(
   runId: string,
   requestedModel: string | null | undefined,
   sideCall: Context,
-  options: { answerTokens: number; env: PlatformEnv | undefined; settings?: SettingsStore },
+  options: { answerTokens: number; env: PlatformEnv | undefined; settings?: SettingsStore; modelRoute?: FrozenModelRoute | undefined },
 ): Promise<AgentDispatchResult> {
   const { env } = options;
   if (!requestedModel) throw new Error('Slack side-call model was unavailable.');
   const settings = options.settings ?? getSettingsStore(env);
+  const modelRoute = await (await import('../config/model-routing.ts')).requireStandardRoute(
+    requestedModel, env, settings, options.modelRoute,
+  );
   const runtimeModel = await resolveRuntimeModel(runId, requestedModel, {
     settings,
     ...(env ? { env } : {}),
@@ -1128,7 +1157,7 @@ async function promptSideCall(
   // A host boundary: the call carries this installation's current key.
   const response = await withStatelessModelAccess(
     runtimeModel.model,
-    { env, settings, runId, purpose: 'intent' },
+    { env, settings, modelRoute, runId, purpose: 'intent' },
     () => providerStreamsForModel(model).streamSimple(
       model,
       normalizeContext(sideCall),

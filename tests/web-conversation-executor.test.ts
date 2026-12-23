@@ -1,3 +1,4 @@
+import { missingMethodError } from './helpers/mixed-build.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -520,8 +521,8 @@ test('a store that admits no web turn, or is from before the methods, admits not
 
   const older: Array<[string, Partial<TagStateRpc>]> = [
     ['an older store', {
-      webChatAdmit: () => Promise.reject(new TypeError('The RPC receiver does not implement the method "webChatAdmit".')),
-      webChatRetire: () => Promise.reject(new TypeError('The RPC receiver does not implement the method "webChatRetire".')),
+      webChatAdmit: () => Promise.reject(missingMethodError('webChatAdmit')),
+      webChatRetire: () => Promise.reject(missingMethodError('webChatRetire')),
     }],
     ['a store with no such method', {}],
     ['a disconnected store', {

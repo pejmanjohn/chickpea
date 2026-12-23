@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 // @ts-expect-error Deployment tooling JavaScript helper.
-import { mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from '../scripts/lib/deploy-operator-secrets.mjs';
+import { engineTransport, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from '../scripts/lib/deploy-operator-secrets.mjs';
 
 // mkdtemp creates an owner-only (0700) directory, which readPrivateJson requires.
 function withSecretsFile(contents: string, mode = 0o600): { path: string; cleanup: () => void } {
@@ -59,6 +59,7 @@ test('refuses group- or world-readable files, relative paths, and malformed cont
 
 test('refuses wrapper-managed names, bad identifiers, and empty values', () => {
   for (const [contents, pattern] of [
+    [JSON.stringify({ NATIVE_ENGINE_CODEX_AUTH: 'x' }), /managed by the deployment wrapper/],
     [JSON.stringify({ CHICKPEA_AUTH_SECRET: 'x' }), /managed by the deployment wrapper/],
     [JSON.stringify({ 'browserbase-key': 'x' }), /not a valid secret name/],
     [JSON.stringify({ BROWSERBASE_API_KEY: '   ' }), /non-empty string/],
@@ -80,4 +81,20 @@ test('wrapper-generated secrets win over operator secrets on a name clash', () =
     { GENERATED: 'wrapper', BROWSERBASE_API_KEY: 'bb' },
   );
   assert.deepEqual(mergeDeploymentSecrets(undefined, undefined), {});
+});
+
+test('only explicit engine provisioning accepts a canonical transport secret and never a storage key', t => {
+  const key = Buffer.alloc(32, 7).toString('base64url');
+  const data = { CHICKPEA_ENGINE_TRANSPORT_KEY: key };
+  const file = withSecretsFile(JSON.stringify(data));
+  t.after(file.cleanup);
+  assert.throws(() => readOperatorSecretsFile(file.path));
+  const read = () => engineTransport({ [OPERATOR_SECRETS_ENV]: file.path });
+  assert.equal(read(), key);
+  for (const invalid of [{ ...data, CHICKPEA_CREDENTIAL_KEY_ENGINE_FIXTURE: key },
+    { ...data, NATIVE_ENGINE_CODEX_AUTH: 'fixture' }, { CHICKPEA_ENGINE_TRANSPORT_KEY: key + '=' },
+    { CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: 'fixture' }, { OTHER: key }]) {
+    writeFileSync(file.path, JSON.stringify(invalid));
+    assert.throws(read);
+  }
 });

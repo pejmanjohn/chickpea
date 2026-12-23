@@ -73,8 +73,8 @@ test('every suggested model and every API-key image model has a current price', 
   const profiles = IMAGE_MODEL_IDS.map((id) => findImageModel(id)!);
   assert.deepEqual(
     profiles.filter((profile) => profile.authMethod !== 'api_key').map((profile) => profile.id),
-    ['openai/chatgpt-image'],
-    'only the subscription image model is unmetered: its plan is a flat fee',
+    ['openai/gpt-image-2'],
+    'only subscription image models are unmetered',
   );
   const unpricedImages = profiles
     .filter((profile) => profile.authMethod === 'api_key')

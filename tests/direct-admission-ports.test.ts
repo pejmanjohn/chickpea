@@ -156,10 +156,28 @@ test('the scenarios admit turns and leave their record', async (t) => {
 // nothing, where the Worker's chain still keeps the thread record (a reply
 // recorded, a delete removed) before it stops for want of a bot.
 test('with no bot token, the record follows a reply and a delete in the store as over its RPCs', async (t) => {
-  const deliveries = [withChickpeaThread, THREAD_REPLY, DELETED_REPLY, EDITED_DM];
-  const overRpc = await admitted(t, 'rpc', deliveries, { credentials: 'app' }) as { turns: unknown[]; record: Array<{ text: unknown }> };
+  const deliveries = [withChickpeaThread, THREAD_REPLY, DELETED_REPLY, THREAD_REPLY, EDITED_DM];
+  const overRpc = await admitted(t, 'rpc', deliveries, { credentials: 'app' }) as {
+    turns: unknown[]; record: Array<{ text: unknown }>;
+  };
   assert.deepEqual(overRpc.turns, [], 'nothing is admitted without a bot');
-  assert.deepEqual(overRpc.record.map(({ text }) => text), ['hello again'], "the reply came and went; the edit changed the first message's text");
+  assert.deepEqual(overRpc.record.map(({ text }) => text), ['hello again']);
   assert.deepEqual(await admitted(t, 'local', deliveries, { credentials: 'app' }), overRpc, 'on local ports');
   assert.deepEqual(await admitted(t, 'store', deliveries, { credentials: 'app' }), overRpc, 'by the store');
+});
+
+test('deletion and redelivery use the same state calls as ordinary message reconciliation', async t => {
+  await withDirectWorker(t, async worker => {
+    withChickpeaThread(worker);
+    await admit(worker, 'rpc', worker.event(THREAD_REPLY));
+    const prefix = ['rpc:configGetWorkspaceInstallation', 'rpc:identityExecute', 'rpc:identityExecute', 'rpc:noteSlackDelivery'];
+    for (const [delivery, expected] of [
+      [DELETED_REPLY, [...prefix, 'rpc:uiSurfaceExecute', 'rpc:configDeleteSlackPublicContextMessage']],
+      [THREAD_REPLY, [...prefix, 'rpc:configGetAgentThreadRoute', 'rpc:configPutSlackPublicContext']],
+    ] as const) {
+      const start = worker.log.length;
+      await admit(worker, 'rpc', worker.event(delivery));
+      assert.deepEqual(worker.log.slice(start).filter(entry => entry.startsWith('rpc:')), expected);
+    }
+  }, { credentials: 'app' });
 });

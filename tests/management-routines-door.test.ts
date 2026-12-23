@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as v from 'valibot';
+import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
 
 import { managementOperationValibotSchema } from '../src/management/schemas.ts';
 import type {
@@ -208,6 +209,32 @@ test('an editor takes over a Channel routine whose Runs as authority broke, and 
     assert.equal(disposition(dmRefused), 'failed', JSON.stringify(dmRefused.outcomes));
     assert.match(dmRefused.outcomes[0]?.instruction ?? '', /DM routine/);
   }, { slackFacts: ROOMS }));
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' control_routine lets an Admin pause and resume another member’s shared schedule', t =>
+    withFixture('mcp-resume-' + engine, async f => {
+      const pulse = await createAgent(f, f.member, 'agent_member_pulse');
+      await grant(f, pulse.id, 'C_LOBBY');
+      const saved = await apply(f, mcp(f.member), 'member-save', [channelRoutine(f, pulse.id, 'C_LOBBY')]);
+      assert.equal(disposition(saved), 'applied');
+      const [routine] = await f.routines.listRoutines(f.workspaceId, 'C_LOBBY');
+      assert.ok(routine);
+      t.after(routeForEnrollment(pulse.id, f.member.membership.id, engine));
+      await enroll(f.config, pulse.id, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
+      const control = (person: Person, action: 'pause' | 'resume', expectedVersion: number) =>
+        apply(f, mcp(person), action + person.membership.id, [{
+          itemId: 'control', kind: 'control_routine', workspaceId: f.workspaceId, channelId: 'C_LOBBY',
+          routineId: routine.id, expectedVersion, action,
+        }]);
+      assert.equal(disposition(await control(f.owner, 'pause', routine.version)), 'applied');
+      const paused = (await f.routines.getRoutine(routine.id))!;
+      assert.equal(paused.state, 'paused');
+      assert.equal(disposition(await control(f.owner, 'resume', paused.version)), 'applied');
+      const reference = await f.config.getAgentScheduleReference(routine.id);
+      assert.equal(reference?.runsAsMembershipId, f.member.membership.id);
+      assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
+    }, { slackFacts: ROOMS }));
+}
 
 test('a disabled or paused routine shows no next run', () =>
   withFixture('mcp-disabled-next-run', async (f) => {

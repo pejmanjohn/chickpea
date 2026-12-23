@@ -1,4 +1,4 @@
-import { Cron } from 'croner';
+import { Cron, CronPattern } from 'croner';
 
 import { ROUTINE_LIMITS } from './limits.ts';
 import { RoutineStateError, type RoutineScheduleReservation } from './types.ts';
@@ -77,7 +77,6 @@ export function normalizeRoutineSchedule(
   if (occurrences.length === 0) {
     throw scheduleError('routine_schedule_out_of_range', 'Routine schedule has no occurrence in the next 370 days.');
   }
-  assertMinimumInterval(occurrences);
   const projectedDailyStarts = fixedMinuteInterval
     ? fixedMinuteInterval.startsPerDay
     : maximumInRollingWindow(occurrences, ROLLING_DAY_MS);
@@ -109,7 +108,21 @@ function simpleMinuteInterval(expression: string): {
   startsPerDay: number;
 } | undefined {
   const match = /^\*\/(\d+) \* \* \* \*$/.exec(expression);
-  if (!match) return undefined;
+  if (!match) {
+    // Croner accepts ranges, lists and shifted starts for the same cadence.
+    // Only extend the shortcut to grids that repeat every half hour, so a
+    // half-hour DST change cannot shorten a gap in an irregular minute list.
+    const pattern = new CronPattern(expression, undefined, { mode: '5-part' });
+    // Croner marks the first through fifth and last occurrences of each
+    // weekday separately. A nonzero mask alone could mean only the first.
+    if (!pattern.dayOfWeek.every(mask => mask === 0b111111) || !pattern.day.every(Boolean) ||
+        !pattern.month.every(Boolean) || !pattern.hour.every(Boolean)) return undefined;
+    const minutes = pattern.minute.flatMap((set, minute) => set ? [minute] : []);
+    const step = 60 / minutes.length;
+    if (!Number.isInteger(step) || 30 % step !== 0 ||
+        !minutes.every((minute, i) => minute === minutes[0]! + i * step)) return undefined;
+    return { minimumGapMinutes: step, startsPerDay: minutes.length * 24 };
+  }
   const step = Number(match[1]);
   if (!Number.isInteger(step) || step <= 0) return undefined;
   const startsPerHour = Math.ceil(60 / step);
@@ -311,6 +324,13 @@ function enumerateRoutineSchedule(
       const next = job.nextRun(new Date(cursor));
       if (!next || next.getTime() > through) break;
       const timestamp = next.getTime();
+      // A violating pair settles the proof, even for a dense calendar rule.
+      if (occurrences.length && timestamp - cursor < ROUTINE_LIMITS.minimumIntervalMs) {
+        throw scheduleError(
+          'routine_schedule_too_frequent',
+          'Routine schedules must be at least five minutes apart.',
+        );
+      }
       occurrences.push(timestamp);
       cursor = timestamp;
     }
@@ -343,7 +363,8 @@ function canonicalCronExpression(value: string): string {
 function cron(schedule: CanonicalRecurringRoutineSchedule, timezone: string): Cron {
   try {
     return new Cron(schedule.expression, {
-      timezone,
+      // UTC needs no per-occurrence conversion through Intl.DateTimeFormat.
+      ...(timezone === 'UTC' ? { utcOffset: 0 } : { timezone }),
       paused: true,
       mode: '5-part',
       domAndDow: false,
@@ -420,17 +441,6 @@ function resolveLocalDateTime(localDateTime: string, timezone: string): number {
     'routine_nonexistent_local_time',
     'That local time does not exist in the selected time zone. Choose another time.',
   );
-}
-
-function assertMinimumInterval(occurrences: readonly number[]): void {
-  for (let index = 1; index < occurrences.length; index += 1) {
-    if (occurrences[index]! - occurrences[index - 1]! < ROUTINE_LIMITS.minimumIntervalMs) {
-      throw scheduleError(
-        'routine_schedule_too_frequent',
-        'Routine schedules must be at least five minutes apart.',
-      );
-    }
-  }
 }
 
 function maximumInRollingWindow(values: readonly number[], width: number): number {

@@ -1,3 +1,4 @@
+import { missingMethodError } from './helpers/mixed-build.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -815,7 +816,7 @@ test('a store on older code refuses as updating; a dropped or rejected call fail
   } as const;
   const failing = (error: Error): TagStateRpc => ({ boardExecute: () => Promise.reject(error) }) as unknown as TagStateRpc;
 
-  const missing = new CfBoardStore(failing(new TypeError('The RPC receiver does not implement the method "boardExecute".')));
+  const missing = new CfBoardStore(failing(missingMethodError('boardExecute')));
   await assert.rejects(missing.createTask(input), BoardStoreUpdatingError);
   await assert.rejects(missing.getTask(ORG, 'bt_x' as BoardTaskId, T0), BoardStoreUpdatingError);
   await assert.rejects(new CfBoardStore(failing(new Error('Durable Object reset because its code was updated.'))).createTask(input), StateStoreDisconnectedError);

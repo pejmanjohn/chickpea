@@ -1,8 +1,8 @@
 import { parseMemoryCommand } from '../memory/commands.ts';
-import { parseRoutineCommand } from '../routines/commands.ts';
+import { parseRoutineCommand } from '../routines/command-routing.ts';
 import { isRoutineSlackTurn } from '../routines/slack-context.ts';
 import { isLaterCoAddressedTurn } from './agent-asks.ts';
-import type { SlackCommandAddress } from './command-address.ts';
+import { type SlackCommandAddress } from './command-address.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 
 /**

@@ -1,6 +1,6 @@
 import { activityStatus, type TypedActivityStatus } from '../activity/semantic.ts';
 import { parseMemoryCommand } from '../memory/commands.ts';
-import { parseRoutineCommand } from '../routines/commands.ts';
+import { parseRoutineCommand } from '../routines/command-routing.ts';
 import { stripUnresolvedSlackCommandAddress } from './command-address.ts';
 import { formatSlackContextRows, SLACK_CONTEXT_CONTINUATION_MARKER } from './context-format.ts';
 import { compareSlackTs } from './thread-context.ts';

@@ -377,7 +377,7 @@ try {
         agentId: 'agent_default',
         body: memorySentinel,
         expectedRevision: 0,
-      });
+      }, 'system');
       memoryStore.close();
       memoryStore = undefined;
 
@@ -398,7 +398,7 @@ try {
         agentId: 'agent_default',
         body: '',
         expectedRevision: 1,
-      });
+      }, 'system');
       memoryStore.close();
       memoryStore = undefined;
 
@@ -467,7 +467,7 @@ try {
         channelId: EXEC_CHANNEL,
         previewHash,
         idempotencyKey: 'routine:durability:confirm',
-      });
+      }, 'system');
       const occurrenceInput = {
         runId: 'rrun_durability',
         idempotencyKey: 'routine:durability:occurrence',

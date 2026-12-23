@@ -28,13 +28,13 @@
  * still runs, under its own submission. Standalone binds the installation's
  * current keys.
  *
- * Routine intent has no dispatch site and no persisted run. Standalone keeps
- * today's live keys for it; a deployment serving many installations refuses
- * it outright, so a future dispatcher fails loudly instead of running on an
- * installation's current key. Such a dispatcher would persist the attempt's
- * plan, with its frozen credential and installation, before `init`, and this
- * lookup would read it by instance as it does for routine execution.
+ * Routine intent has no persisted Agent binding. Refuse it until one exists.
  */
+import { hostedRefusal } from '../config/hosted-refusal.ts';
+import { retiredModel, retiredPlan } from '../config/retired-model.ts';
+import { turnSelections } from './turn-selections.ts';
+import { workspaceVendor } from '../config/model-route-record.ts';
+import { standaloneEnginesConfigured } from '../config/installation-admission.ts';
 import type { FlueExecutionContext } from '@flue/runtime';
 
 import {
@@ -92,7 +92,7 @@ import { currentFlueObservationContext } from '../work/model-invocation.ts';
 
 export const modelAccessInterceptor = createModelAccessInterceptor({
   lookup: (context) => lookupAttemptModelAccess(context),
-  installationGrants: installationModelAccessGrants,
+  installationGrants: (env, runId, selections) => installationModelAccessGrants(env, runId, undefined, selections),
 });
 
 /**
@@ -109,26 +109,44 @@ export async function lookupAttemptModelAccess(
 ): Promise<AttemptModelAccess> {
   const env = await agentEnv();
   const { instanceId, submissionId } = context;
+  let earlyRequestId: string | undefined;
   let plan: RuntimePlanV2 | undefined;
   switch (context.agentName) {
     case CHICKPEA_SLACK_AGENT_NAME:
-      if (instanceId && submissionId) plan = await slackTurnPlan(instanceId, submissionId, env);
+      if (instanceId && submissionId) {
+        const match = await slackTurnPlan(instanceId, submissionId, env);
+        plan = match?.plan;
+        earlyRequestId = match?.earlyRequestId;
+      } else if (deploymentServesManyInstallations(env)) {
+        hostedRefusal('lookup', !instanceId ? 'instance' : 'submission', currentFlueObservationContext()?.target?.turnJobId, env);
+      }
       break;
     case CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME:
       if (instanceId) plan = await routineOccurrencePlan(instanceId, env);
+      if (!plan && instanceId && submissionId && env && standaloneEnginesConfigured(env)) {
+        return (await import('../routines/engine-turn.ts')).scheduledEngineAccess(env, instanceId, submissionId);
+      }
       break;
     case CHICKPEA_TEST_TURN_AGENT_NAME:
       if (instanceId && submissionId) plan = await testRunPlan(instanceId, submissionId, env);
       break;
     case CHICKPEA_CODING_WORKER_AGENT_NAME: {
       const staged = submissionId ? await stagedCodingWorkerRun(submissionId) : undefined;
-      if (!deploymentServesManyInstallations(env)) return staged ? { env, ...staged } : { env };
+      const tools = staged?.tools;
+      if (tools && workspaceVendor(tools.provider) && !tools.selections[tools.provider]) {
+        throw providerSetupRequired(tools.provider);
+      }
+      if (!deploymentServesManyInstallations(env)) return staged ? {
+        env, runId: staged.runId, agentId: staged.agentId,
+        ...(tools ? { toolSelections: tools.selections } : {}),
+      } : { env };
       if (!instanceId) break;
       const access = await codingWorkerModelAccess(
         await stagedCodingWorkerBinding(instanceId),
         instanceId,
         staged?.runId ?? submissionId ?? instanceId,
         env,
+        tools?.selections,
       );
       if (!staged) console.warn('[chickpea] coding worker submission has no staged run', { submissionId, instanceId });
       return access;
@@ -140,15 +158,37 @@ export async function lookupAttemptModelAccess(
           'Routine intent is not offered on a deployment serving many installations.',
         );
       }
-      return { env };
+      throw new ModelAccessError('scope_missing', 'Routine intent has no persisted Agent funding binding.');
     default:
       return { env };
   }
   if (!plan || !instanceId) {
     throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
   }
+  if (retiredPlan(plan)) throw providerSetupRequired('openai', true);
+  if (plan.runtimeModelRoute?.source === 'native_engine') {
+    if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) {
+      throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
+    }
+    try {
+      assertRuntimePlanInstallation(plan, instanceId);
+      assertInstallationOwnership(plan.installation, env);
+    } catch (error) {
+      if (deploymentServesManyInstallations(env)) {
+        hostedRefusal('lookup', 'installation', currentFlueObservationContext()?.target?.turnJobId, env);
+      }
+      throw error;
+    }
+    if (env && deploymentServesManyInstallations(env) && submissionId) {
+      return (await import('./hosted-attempt.ts')).hostedAccess(env, plan, instanceId, submissionId);
+    }
+    const access = (await import('./engine-route.ts')).engineAccess(env, plan, submissionId ?? instanceId);
+    return earlyRequestId ? { ...access, earlyRequestId } : access;
+  }
+  const selections = turnSelections(plan);
   return {
     ...await planModelAccess(plan, instanceId, submissionId ?? instanceId, env),
+    ...(plan.modelRoute ? { modelRoute: plan.modelRoute } : selections ? { toolSelections: selections } : {}),
     runKind: context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME ? 'scheduled' : 'interactive',
   };
 }
@@ -167,6 +207,7 @@ async function planModelAccess(
       installation: plan.installation,
       runtimeModel: plan.runtimeModel ?? plan.model,
       credential: plan.modelCredential,
+      modelRoute: plan.modelRoute,
       agentId: plan.agentId,
     },
     runId,
@@ -185,6 +226,7 @@ async function codingWorkerModelAccess(
   instanceId: string,
   runId: string,
   env: PlatformEnv | undefined,
+  selections?: RuntimePlanV2['toolSelections'],
 ): Promise<AttemptModelAccess> {
   if (!binding) {
     throw new ModelAccessError('scope_missing', 'No staged binding binds model access for this coding worker.');
@@ -195,8 +237,18 @@ async function codingWorkerModelAccess(
   if (codingWorkerInstallationId(instanceId) !== binding.installation.installationId) {
     throw new ModelAccessError('installation_mismatch', 'The coding worker binding belongs to another installation.');
   }
-  return runModelAccess(
+  if (retiredModel(binding.codingModel)) throw providerSetupRequired('openai', true);
+  const provider = providerPrefix(binding.codingModel.model);
+  // Only a binding without a credential needs a route before grant creation.
+  let modelRoute;
+  if (!binding.modelCredential && selections && workspaceVendor(provider)) {
+    const { toolModelRoute } = await import('../config/model-routing.ts');
+    modelRoute = await toolModelRoute(provider, selections, env);
+    if (!modelRoute) throw providerSetupRequired(provider);
+  }
+  const access = await runModelAccess(
     {
+      modelRoute,
       installation: binding.installation,
       runtimeModel: binding.codingModel.runtimeModel,
       credential: binding.modelCredential,
@@ -205,6 +257,8 @@ async function codingWorkerModelAccess(
     runId,
     env,
   );
+  if (modelRoute) return { ...access, modelRoute };
+  return selections ? { ...access, toolSelections: selections } : access;
 }
 
 async function runModelAccess(
@@ -212,6 +266,7 @@ async function runModelAccess(
     installation: InstallationOwnership | undefined;
     runtimeModel: string;
     credential: RuntimePlanModelCredentialV3 | undefined;
+    modelRoute?: RuntimePlanV2['modelRoute'];
     agentId: string;
   },
   runId: string,
@@ -229,7 +284,7 @@ async function runModelAccess(
   }
   const grant = credential
     ? frozenModelAccessGrant(credential, modelAccessInstallationId(env), runId)
-    : await installationModelAccessGrant(providerId, env, runId);
+    : await installationModelAccessGrant(providerId, env, runId, undefined, run.modelRoute);
   if (!grant) throw providerSetupRequired(providerId);
   return { env, grant, agentId: run.agentId, runId };
 }
@@ -239,18 +294,50 @@ async function slackTurnPlan(
   instanceId: string,
   submissionId: string,
   env: PlatformEnv | undefined,
-): Promise<RuntimePlanV2 | undefined> {
+) {
   // Reuses the work interceptor's TurnJob match for this attempt.
   const observed = currentFlueObservationContext();
   const target = observed?.target && observed.instanceId === instanceId && observed.submissionId === submissionId
     ? observed.target
     : await getSlackStateStore(env).matchFlueObservation?.(instanceId, submissionId);
-  if (!target) return undefined;
-  const staged = readStagedSlackTurnInput(
-    target.turnJobId,
-    isCloudflareTarget() ? undefined : (turnJobId) => getSlackStateStore(env).readTurnInputJson?.(turnJobId),
-  );
-  return staged?.instanceId === instanceId ? staged.runtimePlan : undefined;
+  if (!target) {
+    if (deploymentServesManyInstallations(env)) hostedRefusal('lookup', 'active_turn', undefined, env);
+    return;
+  }
+  let staged;
+  try {
+    staged = readStagedSlackTurnInput(
+      target.turnJobId,
+      isCloudflareTarget() ? undefined : (turnJobId) => getSlackStateStore(env).readTurnInputJson?.(turnJobId),
+    );
+  } catch (error) {
+    if (deploymentServesManyInstallations(env)) hostedRefusal('lookup', 'stage_read', target.turnJobId, env);
+    throw error;
+  }
+  if (staged?.instanceId !== instanceId) {
+    if (deploymentServesManyInstallations(env)) {
+      hostedRefusal('lookup', staged ? 'stage_instance' : 'stage_missing', target.turnJobId, env);
+    }
+    return;
+  }
+  const plan = staged.runtimePlan;
+  const pending = observed?.target === target && observed.live;
+  const hosted = pending && plan.runtimeModelRoute?.source === 'native_engine' && deploymentServesManyInstallations(env);
+  let live;
+  if (hosted) {
+    const { boundedOwnerWait } = await import('./hosted-attempt.ts');
+    const by = Date.now() + 15_000;
+    try { live = await boundedOwnerWait(() => pending, by); }
+    catch (error) {
+      hostedRefusal('lookup', Date.now() >= by ? 'timeout' : 'owner_error', target.turnJobId, env);
+      throw error;
+    }
+  } else live = pending ? await pending : target;
+  if (!live || live.turnJobId !== target.turnJobId) {
+    if (hosted) hostedRefusal('lookup', live ? 'active_turn' : 'turn_ended', target.turnJobId, env);
+    return;
+  }
+  return { plan, earlyRequestId: staged.early?.executionId };
 }
 
 async function testRunPlan(

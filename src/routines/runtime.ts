@@ -56,6 +56,7 @@ const MEMBERS_MAX_PAGES = 5;
 const MEMBERSHIP_UNVERIFIED = 'Current channel membership could not be verified.';
 
 export interface RoutineRuntimeAccess {
+  engine?: ResolvedRoutineAuthority['engine'];
   config: EffectiveSlackConfig;
   accessHash: string;
   botToken?: string;
@@ -157,7 +158,8 @@ export async function resolveRoutineRuntimeAccess(
   let config: EffectiveSlackConfig;
   if (!dependencies.config || dependencies.authority) {
     try {
-      authority = await (dependencies.authority ?? resolveRoutineAgentAuthority)(routine, env);
+      authority = dependencies.authority ? await dependencies.authority(routine, env)
+        : await resolveRoutineAgentAuthority(routine, env, { initialData: run.flueAgentEnvelope?.initialData });
       config = effectiveSlackConfigFromAssignment(authority.assignment);
     } catch (error) {
       if (error instanceof RoutineAuthorityError) {
@@ -370,6 +372,7 @@ export async function resolveRoutineRuntimeAccess(
       ...(botToken ? { botToken } : {}),
       botUserId,
       client: directClient,
+      ...(authority.engine ? { engine: authority.engine } : {}),
       ...(speaker ? { speaker } : {}),
       ...siblings(botUserId),
       publicUrl: await resolveSlackPublicUrl(env).catch(() => undefined),
@@ -502,6 +505,7 @@ export async function resolveRoutineRuntimeAccess(
     avatarInstallationId: agentAvatarInstallation(env),
     ...(authority
       ? {
+          ...(authority.engine ? { engine: authority.engine } : {}),
           actorMembershipId: authority.reference.runsAsMembershipId,
           actorSlackUserId: authority.actorSlackUserId,
           ...(authority.actorUserId ? { actorUserId: authority.actorUserId } : {}),

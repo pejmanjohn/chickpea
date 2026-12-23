@@ -1,6 +1,7 @@
 import type { WebClient } from '@slack/web-api';
 
 import { activityStatus, type TypedActivityStatus } from '../activity/status.ts';
+import type { AdmissionStatusMark } from './admission-mark.ts';
 import { handedOverTurnDispatches, type HandedOverTurn } from './admission-agent-wake.ts';
 import {
   SlackAgentViewPresentation,
@@ -8,7 +9,6 @@ import {
 } from './agent-view-presentation.ts';
 import {
   presentationUnstarted,
-  transitionPresentationCopy,
   type SlackPresentationOwner,
   type SlackRunPresentation,
   type SlackRunPresentationV3,
@@ -16,6 +16,9 @@ import {
 import { WebClientPresenter } from './web-client-presenter.ts';
 
 interface AdmittedSlackActivityInput {
+  onSend?: (view: SlackAgentViewPresentation) => void;
+  handedOff?: () => boolean;
+  onAck?: () => void;
   client: WebClient;
   state: SlackPresentationStatePort;
   runId: string;
@@ -86,9 +89,12 @@ export async function presentAdmittedSlackActivity(
     presenter.preferredActivitySurface(),
   );
   // No write: a replay whose status is already resolved, or a fenced run.
-  if (!write) return false;
+  if (!write || input.handedOff?.()) return false;
+  input.onSend?.(agentView);
   await presenter.setStatus(input.activity, write);
+  if (input.handedOff?.()) return false;
   const receipt = presenter.activityReceipt();
+  if (receipt.certainty === 'acknowledged') input.onAck?.();
   await agentView.recordActivityReceipt(
     write.operationId,
     receipt.certainty,
@@ -99,49 +105,6 @@ export async function presentAdmittedSlackActivity(
     await agentView.beginAgentSessionProcessing();
   }
   return receipt.certainty === 'acknowledged';
-}
-
-/**
- * How long a turn's hand-off waits for admission's status write
- * (showAdmissionStatus). A warm isolate's write takes 0.2-0.3 s; the first
- * Slack call from a cold one took 0.9-1.1 s on Chickpea Cloud, so the cap
- * covers it rather than hand the runner a status that lands a moment later
- * and is replaced by its native start.
- */
-export const ADMISSION_STATUS_CAP_MS = 1_500;
-
-/**
- * Slack drops a custom status two minutes after it was set, and the status
- * registry refreshes the one a turn starts with an interval (90 s) after the
- * turn registers it. A status shown less than this long before the turn
- * started still shows when that refresh lands, so the turn need not write it
- * again at once. The 10 s left over covers the two objects' clocks and the
- * refresh's own round trip.
- */
-const ADMISSION_STATUS_FRESH_MS = 20_000;
-
-/** Whether the status the state store showed at `shownAt` (its clock), at this attempt's hand-off, is still fresh. */
-export function admissionStatusFresh(shownAt: number | undefined): boolean {
-  return shownAt !== undefined && Date.now() - shownAt < ADMISSION_STATUS_FRESH_MS;
-}
-
-/** Admission's status write, as the hand-off carries it to the turn's first attempt for `turn_latency`. */
-export interface AdmissionStatusMark {
-  /** How long the hand-off waited for the write: at most the cap. */
-  waitedMs: number;
-  /** When the state store recorded the status Slack acknowledged (its clock); absent when it did not show. */
-  shownAt?: number;
-}
-
-/** A carried mark as the runner takes it from a hand-off: anything malformed is none. */
-export function parseAdmissionStatusMark(value: unknown): AdmissionStatusMark | undefined {
-  const mark = value as Partial<AdmissionStatusMark> | null | undefined;
-  const time = (field: unknown): field is number =>
-    typeof field === 'number' && Number.isFinite(field) && field >= 0;
-  if (!mark || !time(mark.waitedMs)) return undefined;
-  return time(mark.shownAt)
-    ? { waitedMs: mark.waitedMs, shownAt: mark.shownAt }
-    : { waitedMs: mark.waitedMs };
 }
 
 /**
@@ -161,43 +124,36 @@ export function admissionStatusPresentation(
   return handedOverTurnDispatches(job, botUserId) ? presentation : undefined;
 }
 
-/**
- * Show a turn's admitted activity before its hand-off, waiting at most
- * `capMs`. The write runs on a copy of the presentation, committed only when
- * Slack acknowledged the status within the cap. The hand-off then carries
- * either the status shown, which the runner keeps without an opening write
- * of its own, or the presentation as admission left it, which the runner
- * shows as before. After the cap the copy takes no transition, so a write
- * that lands later changes no record the runner's copy competes with.
- */
+// Journal before sending. At the cap, transfer cleanup to the runner and
+// retire this writer, including any fallback it has yet to issue.
 export async function showAdmissionStatus(input: {
   presentation: SlackRunPresentationV3;
   agentId: string;
-  /** The state store's own: the thread's generation fence and the workspace's status budget. */
   state: SlackPresentationStatePort;
   client(): Promise<WebClient>;
-  /** Record the presentation with its status shown; false when the stored row moved meanwhile. */
-  commit(shown: SlackRunPresentation): boolean;
-  capMs?: number;
+  pending?(write: Promise<void>): void;
 }): Promise<AdmissionStatusMark> {
   const startedAt = Date.now();
   const { runId, root, owner, runFencingToken } = input.presentation;
-  let copy: SlackRunPresentation = input.presentation;
-  let open = true;
-  const state: SlackPresentationStatePort = {
-    ...input.state,
-    getRunPresentation: (id) => id === runId ? copy : input.state.getRunPresentation(id),
-    transitionRunPresentation: (transition) => {
-      if (!open || transition.runId !== runId) return { outcome: 'stale' };
-      const result = transitionPresentationCopy(copy, transition, Date.now());
-      if (result.outcome === 'applied') copy = result.presentation;
-      return result;
-    },
-  };
   const admitted = input.presentation.currentActivity!;
-  const write = input.client().then((client) => presentAdmittedSlackActivity({
+  const marks: Partial<AdmissionStatusMark> = {};
+  let handedOff = false;
+  let view: SlackAgentViewPresentation | undefined;
+  const write = input.client().then(client => !handedOff && presentAdmittedSlackActivity({
+    handedOff: () => handedOff,
+    onSend: writer => { view = writer; marks.sentAt = Date.now(); },
+    onAck: () => { marks.ackAt = Date.now(); },
     client,
-    state,
+    state: {
+      ...input.state,
+      // A native fallback can already be in flight when the cap fires.
+      // Its receipt belongs to the retired owner, too.
+      transitionRunPresentation: transition =>
+        handedOff && transition.mutation.kind !== 'record_activity_receipt' &&
+          transition.mutation.kind !== 'mark_activity_unavailable'
+          ? { outcome: 'stale' }
+          : input.state.transitionRunPresentation(transition),
+    },
     runId,
     runFencingToken,
     workspaceId: root.workspaceId,
@@ -207,18 +163,21 @@ export async function showAdmissionStatus(input: {
     owner,
     agentId: input.agentId,
     activity: activityStatus(admitted.kind, admitted.action, admitted.object, admitted.family, admitted.phase),
-  }));
+  })).catch(() => false);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const shown = await Promise.race([
-    write.catch(() => false),
-    new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), input.capMs ?? ADMISSION_STATUS_CAP_MS);
-    }),
-  ]);
+  const shown = await Promise.race([write, new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), 1500);
+  })]);
   clearTimeout(timer);
-  open = false;
   const at = Date.now();
-  return shown && input.commit(copy)
-    ? { waitedMs: at - startedAt, shownAt: at }
-    : { waitedMs: at - startedAt };
+  if (shown === undefined) {
+    handedOff = true;
+    if (view) {
+      input.pending?.(write.then(() => undefined));
+      // The runner must clear a possibly visible indicator even if the
+      // owner restarts and loses the in-flight response.
+      await view.recordActivityReceipt(admitted.operation.operationId, 'unknown', undefined, true);
+    }
+  }
+  return { ...marks, waitedMs: at - startedAt, ...(shown ? { shownAt: at } : {}) };
 }

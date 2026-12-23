@@ -201,6 +201,13 @@ export class ThreadRunnerJobStore {
     return { admitted: changes === 1 };
   }
 
+  waitingIds(head: string): string[] {
+    return this.db.all(
+      `SELECT id FROM runner_jobs WHERE state = 'admitted' AND thread_key =
+        (SELECT thread_key FROM runner_jobs WHERE id = ?)`, head,
+    ).map(row => String(row.id));
+  }
+
   get(id: string): ThreadRunnerJobRecord | undefined {
     const row = this.db.get(
       'SELECT id, thread_key, job_json, installation_id, state, retry_at, terminal_sync FROM runner_jobs WHERE id = ?',

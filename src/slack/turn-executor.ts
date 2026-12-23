@@ -10,7 +10,7 @@ import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
 import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
 import { endTurnReads } from '../config/turn-reads.ts';
-import { readSandboxTurnProgress, type CodingTaskStopReport } from '../sandbox/coding-task-stop.ts';
+import type { CodingTaskStopReport } from '../sandbox/coding-task-stop.ts';
 import { slackTurnSandboxKey } from '../sandbox/thread-key.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { givenUpRecoveryText } from '../usage/run-settlement.ts';
@@ -128,7 +128,7 @@ export interface TurnExecutionPorts {
     | 'markDelivered'
     | 'markError'
     | 'finishStop'
-  >> & Partial<AsyncCapable<Pick<TurnJobStoreLogic, 'fold'>>>;
+  >> & Partial<AsyncCapable<Pick<TurnJobStoreLogic, 'fold'>>> & { waitingIds?(id: string): string[] };
   /**
    * Slack claims and the per-thread active-work flag; and, from a thread
    * runner, the note of a front desk hand-off the state store wakes the
@@ -205,7 +205,7 @@ export interface TurnExecutionOptions {
   /** Which lane and executor the turn_latency record names, and what a runner's hand-off measured. */
   latency: Pick<
     TurnLatencyContext,
-    'lane' | 'executor' | 'handoffMs' | 'runnerWakeLeadMs' | 'admissionStatusMs' | 'admissionStatusAt'
+    'timeline' | 'lane' | 'executor' | 'handoffMs' | 'runnerWakeLeadMs' | 'admissionStatusMs' | 'admissionStatusAt'
   >;
   /** The wake admission sent this turn's Agent object as it handed the turn over (see RunTurnOptions). */
   agentWake?: AdmissionAgentWake;
@@ -239,6 +239,8 @@ export interface TurnExecutionOptions {
    * privately (R22). A stop on the row as read needs no check.
    */
   stopRecorded?: () => boolean | Promise<boolean>;
+  /** Synchronous Stop check at the progressive Slack write boundary. */
+  locallyStopped?: () => boolean;
   /** A level only a test names. */
   webConversationLevel?: number;
 }
@@ -348,6 +350,7 @@ export async function executeTurnJob(
   // This attempt saw the Agent delegate a coding task.
   let codingTaskSeen = false;
   const flueDispatch = {
+    ...(job.earlyEngine && !job.earlyEngine.ordinary ? { earlyEngine: true, earlySubmissionId: job.earlyEngine.submissionId } : {}),
     ...(job.dispatchEnvelope ? { dispatchEnvelope: job.dispatchEnvelope } : {}),
     ...(job.dispatchReceipt ? { dispatchReceipt: job.dispatchReceipt } : {}),
     ...(job.flueSettlement ? { flueSettlement: job.flueSettlement } : {}),
@@ -396,6 +399,7 @@ export async function executeTurnJob(
   };
   // The plan this job froze, kept current as runTurn freezes it.
   let frozenPlan = job.runtimePlan;
+  let startMembers: string[] | undefined;
   const deliverRecoveryFailure = async (reasonCode: string): Promise<boolean> => {
     const recoveryText = await givenUpRecoveryText(ports.env, flueDispatch, frozenPlan, job.turn.channelId);
     try {
@@ -508,6 +512,7 @@ export async function executeTurnJob(
     const readStoppedSandbox = async (): Promise<TurnProgress | undefined> => {
       if (!frozenPlan?.codingWorkspace) return undefined;
       const sandboxKey = slackTurnSandboxKey({ ...job, runtimePlan: frozenPlan });
+      const { readSandboxTurnProgress } = await import('../sandbox/coding-task-stop.ts');
       return readSandboxTurnProgress(ports.sandboxes(sandboxKey), job.id);
     };
     // The stopped ending (KTD3). The state store drops (and counts) the rows
@@ -560,6 +565,7 @@ export async function executeTurnJob(
       !stoppedBeforeDispatch;
     if (!claimsFollowUps) await attemptRecorded;
     await ports.runTurn(job.turn, job.assignment, ports.env, {
+      ...(options.observationRoute?.executor === 'runner' ? { engineRunnerAttempt: attempt } : {}),
       client,
       installationContext,
       turnId: job.id,
@@ -598,6 +604,7 @@ export async function executeTurnJob(
         ? {
             claimFold: async (request) => {
               const [claim] = await Promise.all([ports.turnJobs.fold!(request), attemptRecorded]);
+              startMembers = claim.messages.map(m => m.turnJobId);
               return claim;
             },
             recordFollowUpProgress: async (id, patch) => {
@@ -656,6 +663,7 @@ export async function executeTurnJob(
         }
       },
       ...(replayText === undefined ? {} : { replayText }),
+      locallyStopped: () => job.stop?.role === 'stopped' || options.locallyStopped?.() === true,
       stopEnding: stoppedEnding,
       ...(job.previousStop ? { previousStop: job.previousStop } : {}),
       beforeDelivery: persistSandboxProgress,
@@ -669,6 +677,15 @@ export async function executeTurnJob(
         // A stop that reached a run which finished first (R22).
         const raced = outcome !== 'stopped' && await stopKnown();
         const settled = await ports.turnJobs.markDelivered(job.id);
+        if (frozenPlan?.runtimeModelRoute?.source === 'native_engine' && ports.turnJobs.waitingIds) {
+          try {
+            const waiting = ports.turnJobs.waitingIds(job.id);
+            if (waiting.length || settled.length) {
+              const { recordSteering } = await import('../observability/native-steering.ts');
+              recordSteering(job.id, waiting, startMembers, settled, outcome === 'stopped', turnLatency.timeline?.steering);
+            }
+          } catch { /* A missing observation cannot affect delivery. */ }
+        }
         // Coding work a stop could not confirm keeps its marker until it expires.
         if (activeWorkKey && !keepCodingActiveWork) {
           await ports.slack.setActiveWork(activeWorkKey, job.id, false);

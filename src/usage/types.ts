@@ -283,6 +283,8 @@ export interface UsageQuery {
   to: number;
   /** Internal shared-surface privacy boundary; never derived from a customer query parameter. */
   excludePrivateRoutines?: boolean;
+  /** Group and filter by vendor for Admin. Operator queries retain recorded routes. */
+  providerView?: 'vendor';
   runHistory?: UsageRunHistoryScope;
   filters?: UsageFilters;
   groupBy?: UsageGroupBy;
@@ -295,6 +297,7 @@ export interface NormalizedUsageQuery {
   from: number;
   to: number;
   excludePrivateRoutines: boolean;
+  providerView: 'vendor' | 'recorded';
   runHistory: UsageRunHistoryScope | null;
   filters: UsageFilters;
   groupBy: UsageGroupBy | null;

@@ -1,3 +1,6 @@
+import * as actorNames from '../src/slack/actor-name.ts';
+import { clearSlackContextNameCache, lookupSlackDisplayNames } from '../src/slack/context-names.ts';
+import { RunnerReadBundles } from '../src/slack/runner-read-bundles.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -18,7 +21,7 @@ import { seedGatewayIdentity } from '../src/slack/installation-execution.ts';
 import { parseAdmissionAgentWake } from '../src/slack/admission-agent-wake.ts';
 import { runnerRefusesHandoff, WEB_CONVERSATION_UNSUPPORTED_REASON } from '../src/slack/web-conversation-support.ts';
 import { receiptRunnerWake } from '../src/slack/receipt-runner-wake.ts';
-import { parseAdmissionStatusMark } from '../src/slack/admission-activity.ts';
+import { parseAdmissionStatusMark } from '../src/slack/admission-mark.ts';
 import { SlackStatusRegistry } from '../src/slack/status-registry.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
@@ -217,6 +220,7 @@ assert.ok(runnerClass && leadWindow);
 interface RunnerProbe {
   wake(sentAt?: unknown, turnJobId?: unknown): Promise<void>;
   admit(job: unknown): Promise<{ admitted: boolean }>;
+  bundles?: RunnerReadBundles;
   takeHandoff(jobId: string): { latency: Record<string, unknown>; agentWake?: unknown };
 }
 
@@ -225,9 +229,15 @@ function runnerOver(storage: FakeObjectStorage, clock: { now: number }, records:
   const Runner = vm.runInNewContext(
     ts.transpileModule(
       `${leadWindow!.getText(runnerSource)}\n${runnerClass!.getText(runnerSource).replace(/^export /, '')}\nSlackThreadRunner`,
-      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+      { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
     ).outputText,
     {
+      require: (name: string) => {
+        if (name === './actor-name.ts') return actorNames;
+        if (name === './wake-imports.ts') return { primeRunner() {} };
+        assert.equal(name, './runner-read-bundles.ts');
+        return { RunnerReadBundles };
+      },
       Date: { now: () => clock.now },
       console,
       DurableObject: class {
@@ -271,14 +281,26 @@ test('a wake activates a fresh runner without storing anything, and the hand-off
   await runner.wake(9_400, 'msg:C1:5000.000100');
   assert.deepEqual(storage.tables(), [], 'a woken runner stores nothing');
   assert.equal(storage.alarm, null);
-  assert.deepEqual(records, [{
+  assert.deepEqual(records.filter(r => r.event === 'runner_boot'), [{
     component: 'runtime', event: 'runner_boot', firstMethod: 'wake', cold: true,
     turnRef: opaqueTurnRef('msg:C1:5000.000100'), sentToConstructMs: 600, constructMs: 0, constructToFirstCallMs: 0,
   }]);
 
   clock.now = 10_900;
   await runner.admit({ id: 'msg:C1:5000.000100', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 9_700 });
-  assert.equal(records.length, 1, 'the hand-off found the woken activation');
+  assert.equal((await runner.admit({ id: 'msg:C1:5000.000100', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 10_800 })).admitted, false);
+  const restarted = runnerOver(storage, clock, []);
+  await restarted.settled();
+  assert.equal((await restarted.runner.admit({ id: 'msg:C1:5000.000100', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 10_800 })).admitted, false);
+  await import('../src/observability/handoff-timing.ts');
+  assert.equal(records.filter(r => r.event === 'runner_boot').length, 1, 'the hand-off found the woken activation');
+  const entries = records.filter(r => r.event === 'handoff_entry');
+  assert.deepEqual(entries.map(r => [r.method, r.enteredAt, r.constructedAt, r.objectFirst, r.isolateFirst]), [
+    ['runner_wake', 10_000, 10_000, true, true],
+    ['runner_admit', 10_900, 10_000, false, false],
+    ['runner_admit', 10_900, 10_000, false, false],
+  ]);
+  assert.ok(entries.every(r => r.turnRef === opaqueTurnRef('msg:C1:5000.000100')));
   assert.deepEqual({ ...runner.takeHandoff('msg:C1:5000.000100').latency }, { handoffMs: 1_200, runnerWakeLeadMs: 300 });
   await runner.admit({ id: 'msg:C1:5000.000200', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 10_800 });
   assert.deepEqual({ ...runner.takeHandoff('msg:C1:5000.000200').latency }, { handoffMs: 100 }, 'one wake leads one hand-off');
@@ -337,7 +359,7 @@ test("a hand-off carries admission's status mark to its turn's first attempt onl
   assert.deepEqual({ ...runner.takeHandoff('s1').latency }, {}, 'a later attempt carries none');
   assert.equal(JSON.stringify(storage.database.prepare('SELECT * FROM runner_jobs').all()).includes('admissionStatus'), false,
     'the mark is never stored');
-  // A write that missed the cap: its wait only.
+  // An unacknowledged write carries only its wait.
   await runner.admit({ id: 's2', threadKey, payload: { admissionStatus: { waitedMs: 600 } }, sentAt: 29_950 });
   assert.deepEqual({ ...runner.takeHandoff('s2').latency }, { handoffMs: 50, admissionStatusMs: 600 });
   for (const [name, admissionStatus] of [
@@ -348,4 +370,73 @@ test("a hand-off carries admission's status mark to its turn's first attempt onl
     await runner.admit({ id: name, threadKey, payload: { admissionStatus }, sentAt: 29_950 });
     assert.deepEqual({ ...runner.takeHandoff(name).latency }, { handoffMs: 50 }, `${name}: no mark`);
   }
+});
+
+test('runner jobs omit hand-off reads, including on duplicate admission and restart', async () => {
+  const clock = { now: 30_000 };
+  const storage = new FakeObjectStorage();
+  const { runner, settled } = runnerOver(storage, clock, []);
+  await settled();
+  const threadKey = 'T1:C1:5000.000100:owner-i1';
+  const job = (id: string) => ({
+    id, threadKey, sentAt: clock.now,
+    payload: { reads: { version: 1, jobId: id, at: clock.now, answers: [{ ok: true, value: 'fixture-only' }] } },
+  });
+  const db = new DoSqlStateDb(storage.asDurableObjectStorage());
+  for (let i = 0; i < 5; i++) {
+    const id = String(i);
+    assert.ok((await runner.admit(job(id))).admitted);
+    assert.deepEqual(JSON.parse(String(db.get('SELECT job_json FROM runner_jobs WHERE id = ?', id)!.job_json)), {});
+    assert.equal(runner.bundles?.begin(id, clock.now), i < 4);
+  }
+  assert.equal((await runner.admit(job('0'))).admitted, false);
+  const restarted = runnerOver(storage, clock, []);
+  await restarted.settled();
+  assert.equal((await restarted.runner.admit(job('0'))).admitted, false);
+  assert.equal(restarted.runner.bundles?.begin('0', clock.now), false);
+  assert.deepEqual(new ThreadRunnerJobStore(db).get('0')!.payload, {});
+  assert.ok(runner.bundles?.take('0', clock.now));
+  assert.equal(runner.bundles?.take('0', clock.now), undefined);
+  await runner.admit(job('5'));
+  assert.ok(runner.bundles?.begin('5', clock.now), 'latency-only hand-offs do not consume slots');
+  clock.now += 1_001;
+  assert.equal(runner.bundles?.take('5', clock.now), undefined, 'slow abort after begin');
+  clock.now += 9_000;
+  assert.equal(runner.bundles?.begin('1', clock.now), false);
+  for (let i = 6; i < 10; i++) {
+    await runner.admit(job(String(i)));
+    assert.ok(runner.bundles?.begin(String(i), clock.now), 'expired entries free all slots');
+  }
+});
+
+test('admit seeds the sender even without a read bundle and stores no name', async () => {
+  clearSlackContextNameCache();
+  const storage = new FakeObjectStorage();
+  const { runner, settled } = runnerOver(storage, { now: Date.now() }, []);
+  await settled();
+  const actor = { userId: 'U123', workspaceId: 'T1', name: 'Dana', at: Date.now() };
+  const threadKey = 'T1:C1:5000.000100:owner-i1';
+  await runner.admit({ id: 'j1', threadKey, payload: { actor }, sentAt: actor.at });
+  const names = await lookupSlackDisplayNames({} as never, 'T1', ['U123']);
+  assert.equal(names.get('U123'), 'Dana');
+  const db = new DoSqlStateDb(storage.asDurableObjectStorage());
+  assert.doesNotMatch(String(db.get('SELECT job_json FROM runner_jobs')?.job_json), /Dana/);
+  clearSlackContextNameCache();
+});
+
+test('a cold settled runner activates and wakes without changing storage, schema or alarm', async () => {
+  const storage = new FakeObjectStorage();
+  const jobs = new ThreadRunnerJobStore(new DoSqlStateDb(storage.asDurableObjectStorage()));
+  jobs.admit({ id: 'done', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {} }, 1);
+  jobs.settleTerminal('done', 'done', 2);
+  jobs.terminalSynced('done');
+  const snapshot = () => [
+    storage.database.prepare('SELECT total_changes()').get(),
+    storage.database.prepare('PRAGMA schema_version').get(), storage.alarm, storage.kv.size,
+  ];
+  const before = snapshot();
+  const { runner, settled } = runnerOver(storage, { now: 60_002 }, []);
+  await settled();
+  await runner.wake(60_002);
+  assert.deepEqual(snapshot(), before);
 });

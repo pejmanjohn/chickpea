@@ -1181,3 +1181,11 @@ test('the footer names the coding model only when a coding worker ran on a diffe
     `Analyst | ${agentModel} · coding: ${codingModel}`,
   );
 });
+
+test('an ordinary reply attributes only the Agent and its model before Configure', () => {
+  for (const agentModel of ['anthropic/claude-sonnet-5-5', 'openai/gpt-6.1-terra']) {
+    const modelLabel = replyFooterModelLabel({ agentModel, codingWorkerRan: false });
+    const footer = renderSlackReplyFooterBlock({ agentName: 'Sprout', agentId: 'agent_sprout', modelLabel });
+    assert.equal(footer.elements[0]?.text, `Sprout | ${agentModel} | Configure`);
+  }
+});

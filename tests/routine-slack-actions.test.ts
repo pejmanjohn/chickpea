@@ -44,7 +44,7 @@ test('first-class DM actions create once, queue reactions, and run now without a
       editPolicy: 'creator_and_admins',
       lifecycle: 'active',
       configurationGeneration: 1,
-      model: 'openai/gpt-5.6-sol',
+      model: 'local-stub/schedules',
       skills: [], mcpServers: [], apiConnections: [], repositories: [],
     });
     const installation = await config.ensureWorkspaceInstallation({
@@ -341,12 +341,12 @@ test('a transient first-class action failure recovers from the durable alarm led
     config.putAgentScheduleReference = (() => {
       throw new Error('simulated post-save authority interruption');
     }) as typeof config.putAgentScheduleReference;
-    routines.control = (async (input) => {
+    routines.control = (async (input, editor) => {
       compensationAttempts += 1;
       if (compensationAttempts <= ACTION_SAFETY_FAILURES) {
         throw new Error('simulated authority compensation interruption');
       }
-      return originalControl(input);
+      return originalControl(input, editor);
     }) as typeof routines.control;
     const editSignal = {
       ...signal,

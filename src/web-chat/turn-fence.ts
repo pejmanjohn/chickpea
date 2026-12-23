@@ -16,11 +16,16 @@ import type { WebChatAuthority, WebChatStore, WebSendTurn } from './types.ts';
  * to decide it again; false leaves the refusal.
  */
 export async function authorizeWebAdmission(
-  admission: Pick<SlackTurnAdmission, 'turn' | 'stores' | 'execution'>,
+  admission: Pick<SlackTurnAdmission, 'turn' | 'stores' | 'execution' | 'ask'>,
   web: SlackWebAdmission,
   installationTransport: SlackTransport,
 ): Promise<boolean> {
   const { turn, stores } = admission;
+  // A web conversation stays with its Agent. Refuse before Slack routing can silence a takeover.
+  if (admission.ask?.kind === 'takeover') {
+    admission.ask.outcome = 'refused';
+    return false;
+  }
   const { conversation } = web;
   if (!conversation) {
     web.refusal = 'conversation_replaced';

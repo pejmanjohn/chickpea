@@ -1,3 +1,4 @@
+import { missingMethodError } from './helpers/mixed-build.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -24,7 +25,8 @@ import type { ResolvedAssignment } from '../src/config/types.ts';
 import { prepareMemoryTurn } from '../src/memory/runtime.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import type { PendingTurnJob } from '../src/slack/turn-jobs.ts';
-import { prefetchTurnReads, turnPlanReads } from '../src/slack/turn-plan-reads.ts';
+import { TurnTimeline } from '../src/observability/turn-timeline.ts';
+import { beginReadVersions, bundleTurnReads, prefetchTurnReads, turnPlanReads } from '../src/slack/turn-plan-reads.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
@@ -143,7 +145,7 @@ function loggingStub(answers: Record<string, (...args: never[]) => Promise<Answe
       if (name === 'stateReadBatch') {
         return batch
           ? answerStateReads((args as unknown[])[0] as readonly StateRead[], answers)
-          : Promise.reject(new TypeError('The RPC receiver does not implement the method "stateReadBatch".'));
+          : Promise.reject(missingMethodError('stateReadBatch'));
       }
       const answer = answers[name];
       return answer ? answer(...args) : Promise.resolve({ ok: false, error: { code: 'internal', message: `no ${name}` } });
@@ -279,7 +281,7 @@ test('the state store answers only the batchable reads, each by its own RPC meth
 });
 
 /** The state store's RPCs a turn's preparation reads, answered from a lane's Node stores. */
-function laneAnswers(stores: AppStores): Record<string, (...args: never[]) => Promise<Answer>> {
+function laneAnswers(stores: AppStores, env?: PlatformEnv): Record<string, (...args: never[]) => Promise<Answer>> {
   const answer = async (read: () => unknown): Promise<Answer> => {
     try {
       return okAnswer((await read()) ?? null);
@@ -292,6 +294,7 @@ function laneAnswers(stores: AppStores): Record<string, (...args: never[]) => Pr
   };
   const config = stores.config as unknown as Record<string, (...args: unknown[]) => unknown>;
   const answers: Record<string, (...args: never[]) => Promise<Answer>> = {
+    configModelConnection: (vendor: 'openai' | 'anthropic') => answer(() => stores.config.getModelConnection(vendor, env)),
     settingGet: (key: string) => answer(() => stores.settings.getSetting(key)),
     settingGetMany: (keys: readonly string[]) =>
       answer(async () => (await stores.settings.getSettings(keys)).map((value) => value ?? null)),
@@ -299,6 +302,7 @@ function laneAnswers(stores: AppStores): Record<string, (...args: never[]) => Pr
       answer(() => (stores.settings as unknown as ModelCredentialStore).readModelCredential(providerId)),
     memoryExecute: (request: { kind: string; agentId: string }) =>
       answer(async () => ({ kind: 'agent_memory', memory: await stores.memory.getAgentMemory(request.agentId) })),
+    slackAgentBindingGet: () => answer(() => null),
     threadRunnerTurn: () => answer(() => null),
   };
   for (const method of ['getAgent', 'listAgentChannelGrants', 'listConnectionAccounts', 'listAgentConnectionBindings',
@@ -328,7 +332,7 @@ async function prepareThroughProxies(
   batched: boolean,
   log: string[],
 ): Promise<Prepared> {
-  const stub = loggingStub(laneAnswers(lane.stores), log);
+  const stub = loggingStub(laneAnswers(lane.stores, env), log);
   const scopedEnv = { ...env, TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv;
   const turn: NormalizedSlackTurn = lane.turn(fixture);
   const assignment: ResolvedAssignment = await lane.assignment(fixture.agentId, fixture.place);
@@ -374,17 +378,14 @@ function hostedEnv(): PlatformEnv {
     { installationId: HOSTED_INSTALLATION });
 }
 
-/** Calls the batch did not answer, apart from the batch itself. */
-const separateReads = (log: readonly string[]) => log.filter((entry) => entry !== 'stateReadBatch');
-
 async function assertSamePreparation(lane: RunPlanLane, fixture: SlackFixture, env: PlatformEnv, label: string) {
   const separate: string[] = [];
   const batchedLog: string[] = [];
   const before = await prepareThroughProxies(lane, fixture, env, false, separate);
   const after = await prepareThroughProxies(lane, fixture, env, true, batchedLog);
   assert.deepEqual(after, before, `${label}: the batch prepares what the separate reads prepare`);
-  assert.ok(batchedLog.includes('stateReadBatch'), `${label}: the batch was sent`);
-  return { separate, batched: separateReads(batchedLog), prepared: after };
+  assert.deepEqual(batchedLog, ['stateReadBatch'], `${label}: the batch was sent`);
+  return { separate, batched: batchedLog, prepared: after };
 }
 
 // Defects caught: a batched read under other arguments than its reader's (it
@@ -400,7 +401,7 @@ test('the batch prepares the memory and plan the separate reads prepare, for eac
       const env = fixture.browserAndSearch ? lane.platformEnv(fixture)! : ({} as PlatformEnv);
       const { separate, batched, prepared } = await assertSamePreparation(lane, fixture, env, fixture.name);
       assert.ok(separate.length > 0, `${fixture.name}: the separate reads reach the state store`);
-      assert.deepEqual(batched, [], `${fixture.name}: no read leaves the batch (separately: ${separate.join(' ')})`);
+      assert.deepEqual(batched, ['stateReadBatch'], `${fixture.name}: no read leaves the batch (separately: ${separate.join(' ')})`);
       if (fixture.agentId === READY_AGENT) {
         assert.ok(prepared.plan, `${fixture.name}: a plan froze`);
         assert.match(prepared.memory.promptBlock ?? '', /queue closes at five/, `${fixture.name}: with the memory`);
@@ -425,8 +426,8 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
       env, settings: lane.stores.settings, usage: lane.stores.usage,
     });
     const byok = await assertSamePreparation(lane, fixture, env, 'BYOK');
-    assert.ok(byok.prepared.plan, 'the BYOK plan froze');
-    assert.deepEqual(byok.batched, [], 'batched, nothing is read again');
+    assert.ok(byok.prepared.plan, byok.prepared.failure ?? 'the BYOK plan froze');
+    assert.deepEqual(byok.batched, ['stateReadBatch'], 'batched, nothing is read again');
 
     // Defect caught: a hosted turn's batch reading the installation's stored
     // browser key, which a deployment serving many installations never reads.
@@ -444,6 +445,10 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
     const providerKeySettings = new Set<string>(Object.values(PROVIDER_KEY_SETTING_KEYS));
     const keysJob = { id: 'turn_keys', turn: lane.turn(fixture), assignment: await lane.assignment(READY_AGENT, fixture.place) } as unknown as PendingTurnJob;
     const allReads = (plannedEnv: PlatformEnv | undefined) => turnPlanReads(keysJob, plannedEnv);
+    assert.ok(!allReads(env).some(read => read.method === 'slackAgentBindingGet'));
+    assert.deepEqual(await answerStateReads([{ method: 'slackAgentBindingGet', args: ['key'] }], {
+      slackAgentBindingGet: async () => assert.fail('the mirror must not be prefetched'),
+    }), [null]);
     const namedKeySettings = (reads: ReturnType<typeof allReads>) => reads
       .filter((read) => read.method === 'settingGet' || read.method === 'settingGetMany')
       .flatMap((read) => (read.method === 'settingGet' ? [read.args[0]] : read.args[0]) as string[])
@@ -473,7 +478,7 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
     // The turn's other credential readers: readiness, usage attribution, and the classifier's key.
     const readCredentials = async (batched: boolean) => {
       const log: string[] = [];
-      const stub = loggingStub(laneAnswers(lane.stores), log);
+      const stub = loggingStub(laneAnswers(lane.stores, env), log);
       const scopedEnv = { ...env, TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv;
       const settings = new CfSettingsStore(stub);
       const read = async () => [
@@ -499,7 +504,7 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
     configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, funding: async () => 'platform', admit: async () => 'admitted', charge: async () => undefined, ...NO_RUN_FEES });
     const funded = await assertSamePreparation(lane, fixture, env, 'platform-funded');
     assert.ok(funded.prepared.plan, 'the platform-funded plan froze');
-    assert.deepEqual(funded.batched, []);
+    assert.deepEqual(funded.batched, ['stateReadBatch']);
   });
 });
 
@@ -595,5 +600,243 @@ test("a turn's lease check reads the state store, not the batch", async () => {
     });
     assert.equal(held, false, 'the revoked installation ends the lease');
     assert.ok(log.includes('configGetWorkspaceInstallation'), `the check read the installation: ${log.join(' ')}`);
+  });
+});
+
+
+test('a runner validates every carried read against begin and refreshes only stale parts', async () => {
+  for (const change of ['none', 'agent', 'grant', 'fold', 'stop', 'retry', 'expired', 'future', 'binary', 'oversize', 'missing'] as const) {
+    const job = {
+      id: 'turn_bundle', attempts: 0,
+      turn: { workspaceId: 'T1', channelId: 'C1', channelType: 'channel', threadTs: '1.0', messageTs: '1.0' },
+      assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
+    } as unknown as PendingTurnJob;
+    let revision = 1;
+    let allowed = true;
+    const calls: string[][] = [];
+    const store = {
+      async stateReadBatch(reads: readonly StateRead[]) {
+        calls.push(reads.map(r => r.method));
+        return reads.map(({ method }) => {
+          if (change === 'binary' && method === 'memoryExecute') return okAnswer({ nested: [new ArrayBuffer(2)] });
+          if (method === 'configGetAgent') return okAnswer({ revision });
+          if (method === 'configListAgentChannelGrants') return okAnswer([{ allowed }]);
+          if (method === 'settingGetMany') return okAnswer(change === 'oversize' ? ['x'.repeat(140000)] : []);
+          return okAnswer(null);
+        });
+      },
+    };
+    const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
+    const timing: { bundleOversize?: boolean } = {};
+    const bundle = await bundleTurnReads(store, env, job, undefined, timing);
+    assert.equal(timing.bundleOversize, change === 'oversize');
+    if (change === 'oversize') assert.equal(bundle, undefined);
+    if (change === 'agent') revision++;
+    if (change === 'grant') allowed = false;
+    if (change === 'missing') bundle!.answers[turnPlanReads(job, env).findIndex(r => r.method === 'configGetAgent')] = null;
+    if (change === 'future') bundle!.at += 5_000;
+    if (change === 'expired') bundle!.at -= TURN_READS_MAX_AGE_MS + 1;
+    const live = { ...job, attempts: change === 'retry' ? 1 : 0, ...(change === 'fold' ? { fold: { headId: 'other' } } : {}),
+      ...(change === 'stop' ? { stop: { requestedAt: 1 } } : {}) } as PendingTurnJob;
+    const current = await beginReadVersions(store, env, live);
+    calls.length = 0;
+    const timeline = new TurnTimeline();
+    const reads = prefetchTurnReads(env, live, undefined, timeline, bundle, current)!;
+    const unexpected = async (): Promise<never> => { throw new Error('unbatched read'); };
+    assert.deepEqual(await reads.read('configGetAgent', [READY_AGENT], unexpected), okAnswer({ revision }));
+    assert.deepEqual(await reads.read('configListAgentChannelGrants', ['T1', 'C1'], unexpected), okAnswer([{ allowed }]));
+    assert.equal(timeline.bundleVersions, !!current?.length);
+    assert.equal(timeline.bundleValidated, ['none', 'agent', 'grant', 'binary', 'missing'].includes(change), change);
+    if (change === 'none') assert.deepEqual(calls, []);
+    else if (change === 'agent' || change === 'missing') assert.deepEqual(calls, [['configGetAgent']]);
+    else if (change === 'binary') assert.deepEqual(calls, [['memoryExecute']]);
+    else if (change === 'grant') assert.deepEqual(calls, [['configListAgentChannelGrants']]);
+    else assert.deepEqual(calls, [[...turnPlanReads(job, env).map(read => read.method), 'settingGetMany', 'settingGetMany']], change);
+  }
+});
+
+test('a subscription hand-off never carries key reads or a cached route', async () => {
+  const job = { id: 'turn_engine_bundle', attempts: 0,
+    assignment: { modelRoute: { payer: 'workspace-subscription' } },
+  } as unknown as PendingTurnJob;
+  const store = { stateReadBatch: async () => assert.fail('unexpected key batch') };
+  assert.equal(await bundleTurnReads(store, {}, job), undefined);
+  assert.equal(await beginReadVersions(store, {}, job), undefined);
+  assert.equal(prefetchTurnReads({}, job), undefined);
+});
+
+test('carried settings expire ten seconds from admission even after a slow begin', async t => {
+  let now = 100_000;
+  t.mock.method(Date, 'now', () => now);
+  const job = {
+    id: 'turn_age', attempts: 0,
+    turn: { workspaceId: 'T1', channelId: 'D1', threadTs: '1.0', messageTs: '1.0' },
+    assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
+  } as unknown as PendingTurnJob;
+  const store = loggingStub({ settingGetMany: async (keys: string[]) => okAnswer(keys.map(() => 'held')) }, []);
+  const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
+  const key = (turnPlanReads(job, env)[0]!.args[0] as string[])[0]!;
+  const bundle = await bundleTurnReads(store, env, job);
+  now += 9_000;
+  const current = await beginReadVersions(store, env, job);
+  const reads = prefetchTurnReads(env, job, undefined, undefined, bundle, current)!;
+  const live = async () => okAnswer('live');
+  assert.deepEqual(await reads.read('settingGet', [key], live), okAnswer('held'));
+  now += 1_001;
+  assert.deepEqual(await reads.read('settingGet', [key], live), okAnswer('live'));
+});
+
+test('a standard Slack handoff freezes in one owner round trip, with no extra funding lookup', async t => {
+  const { primeProviderModelCache, invalidateProviderModelCache } = await import('../src/config/provider-models.ts');
+  const { routeAssignment } = await import('../src/config/model-routing.ts');
+  useDeploymentKeyring(t);
+  t.after(() => { resetPlatformFundingForTests(); invalidateProviderModelCache('openrouter'); });
+  for (const [provider, model] of [['anthropic', 'anthropic/claude-sonnet-5-5'],
+    ['openrouter', 'openrouter/moonshotai/kimi-k3']] as const) {
+    for (const funding of ['standalone', 'customer', 'platform'] as const) {
+      await withRunPlanLane(async lane => {
+        const env = funding === 'standalone' ? {} as PlatformEnv : hostedEnv();
+        const fixture = SLACK_FIXTURES[1]!;
+        const calls: string[] = [];
+        configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
+          funding: async id => { calls.push(id); return funding === 'platform' ? 'platform' : 'customer'; },
+          admit: async () => 'admitted', charge: async () => {},
+        });
+        await lane.stores.config.updateAgent(READY_AGENT, { model } as never, undefined);
+        if (funding !== 'platform') await rotateInstallationModelCredential(provider, { kind: 'save', apiKey: 'fixture' },
+          { env, settings: lane.stores.settings, usage: lane.stores.usage });
+        if (provider === 'openrouter') primeProviderModelCache(provider, [{ id: 'moonshotai/kimi-k3' }], env);
+        const assignment = await lane.assignment(READY_AGENT, fixture.place);
+        const credential = await resolveModelCredentialAttribution(model, env, lane.stores.settings, undefined,
+          { registerUsage: false });
+        assert.ok(credential);
+        const admission: string[] = [];
+        const proxy = new CfConfigStore(loggingStub(laneAnswers(lane.stores, env), admission));
+        const selections = await proxy.getModelConnections();
+        assert.deepEqual(admission, ['stateReadBatch']);
+        assert.equal(selections.anthropic?.method, 'api_key');
+        assert.equal(selections.openai?.method, 'api_key');
+        const admitted = await routeAssignment({ ...assignment, modelCredential: credential }, {
+          getModelConnection: async vendor => selections[vendor]!,
+        }, env);
+        const log: string[] = [];
+        const turn = await prepareThroughProxies({ ...lane, assignment: async () => admitted }, fixture, env, true, log);
+        assert.deepEqual(log, ['stateReadBatch'], provider + '/' + funding);
+        assert.ok(turn.plan, turn.failure ?? provider);
+        assert.equal(turn.plan.modelRoute, undefined);
+        assert.deepEqual(calls, funding === 'standalone' ? [] : [HOSTED_INSTALLATION, HOSTED_INSTALLATION]);
+      });
+    }
+  }
+});
+
+test("the first attempt's judge can check both providers without leaving the runner's batch", async () => {
+  const { requireStandardRoute } = await import('../src/config/model-routing.ts');
+  const { withCloudflareUserAgent } = await import('./helpers/cloudflare-target.ts');
+  await withRunPlanLane(async lane => {
+    const fixture = SLACK_FIXTURES[1]!;
+    const assignment = await lane.assignment(READY_AGENT, fixture.place);
+    const job = { id: 'turn_judge', turn: lane.turn(fixture), assignment } as unknown as PendingTurnJob;
+    const log: string[] = [];
+    const stub = loggingStub(laneAnswers(lane.stores, {} as PlatformEnv), log);
+    const env = { TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv;
+    await withCloudflareUserAgent(() => withTurnReads(prefetchTurnReads(env, job), async () => {
+      for (const model of ['anthropic/claude-sonnet-4-6', 'openai/gpt-6.1-terra']) {
+        const route = await requireStandardRoute(model, env, new CfSettingsStore(stub));
+        assert.equal(route?.payer, 'workspace-key');
+      }
+    }));
+    assert.deepEqual(log, ['stateReadBatch']);
+  });
+});
+
+test('an older owner answers Slack admission in one batch and rejects unreadable selections', async () => {
+  const { readSelection, resolveModelRoute } = await import('../src/config/model-routing.ts');
+  const { ModelSelectionReadError } = await import('../src/config/installation-model-access.ts');
+  const calls: string[] = [];
+  let pair: unknown = [null, null];
+  const stub = loggingStub({
+    settingGetMany: async () => okAnswer(pair),
+  }, calls);
+  const config = new CfConfigStore(stub);
+  const admitted = await config.getModelConnections();
+  assert.equal(admitted.anthropic?.method, 'api_key');
+  assert.equal(admitted.openai?.method, 'api_key');
+  assert.deepEqual(calls.splice(0), ['stateReadBatch']);
+
+  const old = new CfConfigStore({
+    async configModelConnection() { throw missingMethodError('configModelConnection'); },
+    settingGetMany: stub.settingGetMany,
+  } as unknown as TagStateRpc);
+  pair = [null, 'subscription'];
+  assert.equal((await readSelection(old, 'anthropic')).method, 'subscription');
+  assert.equal(await resolveModelRoute('anthropic/claude-sonnet-5-5', old), undefined);
+  for (const invalid of [[], [null], [null, undefined], [null, 0]]) {
+    pair = invalid;
+    await assert.rejects(readSelection(old, 'anthropic'), ModelSelectionReadError);
+  }
+  const partial = new CfConfigStore(loggingStub({
+    settingGetMany: async (keys: string[]) => okAnswer(keys[0] === 'provider.openai.connection' ? [] : [null, null]),
+  }, []));
+  const selections = await partial.getModelConnections();
+  assert.equal(selections.anthropic?.method, 'api_key');
+  assert.equal(selections.openai, undefined);
+  const failed = new CfConfigStore({
+    async configModelConnection() { return { ok: false, error: { code: 'internal', message: 'unavailable' } }; },
+    settingGetMany: stub.settingGetMany,
+  } as unknown as TagStateRpc);
+  pair = [null, null];
+  await assert.rejects(readSelection(failed, 'openai'), ModelSelectionReadError);
+});
+
+test('a key turn answers once through an older owner in the original batch', async () => {
+  const { runTurn } = await import('../src/slack/run-turn.ts');
+  const { routeFor } = await import('../src/config/model-routing.ts');
+  await withRunPlanLane(async lane => {
+    const fixture = SLACK_FIXTURES[0]!;
+    const turn = lane.turn(fixture);
+    turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
+    const model = 'anthropic/claude-sonnet-5-5';
+    await lane.stores.config.updateAgent(READY_AGENT, { model } as never, undefined);
+    await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'fixture' },
+      { env: {}, settings: lane.stores.settings, usage: lane.stores.usage });
+    const assignment = await lane.assignment(READY_AGENT, fixture.place);
+    const route = routeFor(model.split('/')[0]!, 'workspace-key');
+    assert.ok(route);
+    assignment.modelRoute = route;
+    const job = { id: 'answer', turn, assignment } as PendingTurnJob;
+    const calls: string[] = [];
+    const owner = laneAnswers(lane.stores);
+    delete owner.configModelConnection;
+    const stub = loggingStub(owner, calls);
+    const companion: string[] = [];
+    const env = {
+      TAG_STATE: { getByName: () => stub },
+      ENGINE: { idFromName: String, get: () => ({
+        async engineLink({ op }: { op: string }) { companion.push(op); return { ok: true }; },
+      }) },
+    };
+    const ok = async () => ({ ok: true, ts: '1800000000.000002', messages: [] });
+    const client = {
+      apiCall: ok, assistant: { threads: { setStatus: ok, setTitle: ok } },
+      reactions: { add: ok, remove: ok }, conversations: { replies: ok, history: ok },
+      chat: { postMessage: ok, update: ok, startStream: ok, stopStream: ok },
+    };
+    const events: string[] = [];
+    await withTurnReads(prefetchTurnReads(env, job), () => runTurn(turn, assignment, env, {
+      turnId: job.id, client: client as never, publicUrl: null, usageRecordingEnabled: false,
+      appStores: { ...lane.stores, config: new CfConfigStore(stub), settings: new CfSettingsStore(stub) },
+      agentPrompt: async () => {
+        events.push('answer');
+        return { text: 'Done.', requestedModel: model, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' };
+      },
+      onDelivered: async () => { events.push('delivered'); },
+    }));
+    assert.deepEqual(events, ['answer', 'delivered'], JSON.stringify(calls));
+    assert.deepEqual(calls, [
+      'stateReadBatch', 'configGetAgent', 'configGetWorkspaceInstallation',
+      'configGetAgent', 'configGetWorkspaceInstallation', 'settingGet',
+    ]);
+    assert.deepEqual(companion, []);
   });
 });

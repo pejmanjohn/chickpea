@@ -1,4 +1,5 @@
 import { CHICKPEA_AGENT_ID } from '../config/agent-id.ts';
+import { SCHEDULE_AGENT_NOT_AVAILABLE } from '../config/store.ts';
 import { AGENT_AUTHORING_GUIDE_VERSION } from './agent-authoring/index.ts';
 import { routineNextRunTime, routineUpcomingRunAt } from '../routines/message-format.ts';
 import { scheduleActionId } from '../routines/ids.ts';
@@ -78,6 +79,17 @@ export async function invokeSlackScheduleAction(input: {
   const operation = validateStandaloneScheduleOperation(input.signal, input.operation);
   const bound = await bindScheduleOperationToRequester(input.signal, input.context.membershipId, operation, input.dependencies.routines);
   const [validated] = validateManagementOperations([bound]) as [SlackScheduleManagementOperation];
+  if (validated.kind !== 'control_routine' || validated.action === 'resume') {
+    try {
+      await input.dependencies.service.preflightScheduleAction(input.context, validated);
+    } catch (error) {
+      if (!(error instanceof ManagementError)) throw error;
+      return {
+        outcome: 'failed', code: safeFailureCode(error.code),
+        ...(error.message === SCHEDULE_AGENT_NOT_AVAILABLE ? { message: SCHEDULE_AGENT_NOT_AVAILABLE } : {}),
+      };
+    }
+  }
   const digest = managementOperationDigest([validated]);
   const actionId = scheduleActionId(input.signal.turnJobId, digest);
   const publicIdempotencyKey = `schedule-action:${actionId}`;

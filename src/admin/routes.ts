@@ -1,4 +1,3 @@
-import { planDependencies, planStatus, preparePlanConnection, pollPlanHandoff, completePlanHandoff, confirmPlanConnection, cancelPlanConnection, disconnectPlan, resolvePlanSession } from '../chatgpt-plan/connection.ts';
 import {
   agentAppPresenceHooks, agentDmPlacementFacts, agentSlackAppsHost,
 } from '../slack/agent-apps/index.ts';
@@ -92,6 +91,7 @@ import {
   activeCatalogModels,
   availableRoleModels,
   chatModelName,
+  subscriptionModels,
   chatModelPickerProviders,
   codingModelChoiceError,
   IMAGE_ROLE_PROVIDER_IDS,
@@ -440,16 +440,11 @@ import {
 } from '../config/model-policy.ts';
 import {
   activeCatalogCompatibilityError,
-  chatSubscriptionStatus,
-  openAiSubscriptionIsReady,
   resolveModelReadiness,
   workersAiStatus,
 } from '../config/model-readiness.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
-import {
-  resolveOpenAiAuthMethod,
-  saveOpenAiAuthMethod,
-} from '../config/openai-auth.ts';
+import { openAiKeySelected } from '../config/openai-auth.ts';
 import { isProviderKeyId, PROVIDER_KEY_IDS, type ProviderKeyId } from '../config/provider-key-ids.ts';
 import {
   deleteProviderApiKey,
@@ -519,6 +514,7 @@ import {
   installationScopeOf,
   requireInstallationScope,
 } from '../config/installation-scope.ts';
+import { enrollmentRetryAfter, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
 import { cloudflareBuildSource } from '../config/runtime-target.ts';
 import type { AgentSnapshotStore } from '../config/snapshot-store.ts';
 import type { RuntimeDrainStatus } from '../config/state-rpc.ts';
@@ -557,7 +553,8 @@ import {
 } from '../browser/logins.ts';
 import {
   findImageModel,
-  OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
+  listImageModels,
+  WORKSPACE_PICTURE_ID,
   type ImageModelId,
 } from '../model-catalog/image-profiles.ts';
 import {
@@ -600,20 +597,6 @@ import type {
   SlackSetupTransaction,
 } from '../identity/types.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
-import {
-  cancelOpenAiSubscriptionAuthorization,
-  confirmOpenAiSubscriptionAccountChange,
-  pollOpenAiSubscriptionAuthorization,
-  startOpenAiSubscriptionAuthorization,
-  type OpenAiSubscriptionAuthorizationDependencies,
-  type OpenAiSubscriptionAuthorizationProtocol,
-} from '../openai-subscription/device-auth.ts';
-import { disconnectOpenAiSubscription } from '../openai-subscription/credentials.ts';
-import { OpenAiSubscriptionError } from '../openai-subscription/errors.ts';
-import {
-  openAiSubscriptionAvailable,
-  requireOpenAiSubscriptionAvailable,
-} from '../openai-subscription/availability.ts';
 import {
   MODEL_CATALOG_SETTING_KEYS,
   activateBundledModelCatalog,
@@ -1112,9 +1095,6 @@ interface AdminRoutesOptions {
     continuation: OAuthContinuation,
     env: PlatformEnv | undefined,
   ) => Promise<OAuthResumeOutcome | void>) | undefined;
-  openAiSubscriptionProtocol?: OpenAiSubscriptionAuthorizationProtocol | undefined;
-  openAiSubscriptionNow?: (() => number) | undefined;
-  openAiSubscriptionRandomBytes?: ((length: number) => Uint8Array) | undefined;
   // Catalog refresh stays deterministic in route tests without weakening the
   // immutable production origin: tests inject the transport/clock, never a URL.
   modelCatalogRefresh?: ((
@@ -1159,13 +1139,6 @@ const modelSpecifier = v.pipe(v.string(), v.regex(/^[^/]+\/.+$/));
 const modelEffortSchema = v.picklist(MODEL_EFFORTS);
 const MCP_CONNECTION_ID_PATTERN = CONNECTION_ID_PATTERN;
 const agentIdSchema = v.pipe(v.string(), v.regex(AGENT_ID_PATTERN));
-const openAiSubscriptionAttemptSchema = v.object({
-  attemptCapability: v.pipe(v.string(), v.minLength(32), v.maxLength(512)),
-});
-const openAiSubscriptionStartSchema = v.object({});
-const openAiAuthMethodSchema = v.object({
-  method: v.picklist(['api_key', 'subscription']),
-});
 const workersAiEnabledSchema = v.object({
   enabled: v.boolean(),
 });
@@ -1925,6 +1898,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   const app = new Hono();
   app.route('/', createPublicAssetRoutes());
   const principalByContext = new WeakMap<object, AuthPrincipal>();
+  const hostedConnection = new WeakSet<Context>();
   const chatAuditByContext = new WeakMap<object, (outcome: 'success' | 'denied') => Promise<void>>();
   const betterAuthByContext = new WeakMap<object, Promise<BetterAuthContext | undefined>>();
   const managedProvidersByContext = new WeakMap<object, ManagedConnectionProviderRegistry>();
@@ -2181,6 +2155,18 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // surfaces are not found, before any store read. So are the website-login
   // routes the host's browser does not serve now (hostedWebsiteLoginRoute).
   app.use('*', async (c, next) => {
+    const path = canonicalRoutePath(c.req.path);
+    if (/^\/admin\/api\/providers\/[^/]+\/connection(?:\/|$)/.test(path)) {
+      c.header('Cache-Control', 'no-store');
+      const env = c.env as PlatformEnv | undefined;
+      if (deploymentServesManyInstallations(env)) {
+        const connection = '/admin/api/providers/anthropic/connection';
+        const allowed = path === connection && ['GET', 'PUT', 'DELETE'].includes(c.req.method) ||
+          path === connection + '/subscription' && c.req.method === 'PUT';
+        if (!allowed) return c.json({ error: 'not_found' }, 404);
+        hostedConnection.add(c);
+      }
+    }
     if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation' &&
         (standaloneOnlyRoute(c.req.method, c.req.path) ||
           (websiteLoginRoute(c.req.path) && !hostedWebsiteLoginRoute(c.req.method)))) return c.notFound();
@@ -3440,18 +3426,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return isCurrentApiOAuthConnection(store(c), ref, provider, accountRevision);
     },
   });
-  const openAiSubscriptionDependencies = (
-    c: Context,
-  ): OpenAiSubscriptionAuthorizationDependencies => ({
-    settings: settings(c),
-    ...(options.openAiSubscriptionProtocol
-      ? { protocol: options.openAiSubscriptionProtocol }
-      : {}),
-    ...(options.openAiSubscriptionNow ? { now: options.openAiSubscriptionNow } : {}),
-    ...(options.openAiSubscriptionRandomBytes
-      ? { randomBytes: options.openAiSubscriptionRandomBytes }
-      : {}),
-  });
   const refreshCatalog = async (
     c: Context,
     force: boolean,
@@ -3581,6 +3555,20 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const chat = isWebChatRequest(c.req.method, c.req.path);
         const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw, { deferSuccessAudit: chat }));
         copyAuthResponseCookies(c, authService.takeResponseHeaders?.(c.req.raw));
+        // Only a browser session may discover installation enrollment.
+        if (hostedConnection.has(c)) {
+          if (!principal.credentialId || principal.machine !== false || principal.authenticatorKind !== 'better_auth' ||
+              c.req.raw.headers.has('authorization')) return c.json({ error: 'not_found' }, 404);
+          if (!await workspaceSubscriptionEnabled(c.env, 'anthropic')) {
+            const admin = permissionForRole(principal.role).has('admin.configure');
+            if (admin && c.req.method === 'GET' && enrollmentRetryAfter(c.env, 'anthropic') !== undefined) {
+              return c.json({ error: 'unavailable' }, 503);
+            }
+            if (!admin || !c.req.path.endsWith('/connection') || !['DELETE', 'PUT'].includes(c.req.method)) {
+              return c.json({ error: 'not_found' }, 404);
+            }
+          }
+        }
         principalByContext.set(c, principal);
         setRequestPrincipal(c.req.raw, principal);
         const permission = permissionForAdminRequest(c, principal);
@@ -3680,6 +3668,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (error instanceof AuthUnavailableError) {
           return c.json({ error: 'authentication_unavailable' }, 503);
         }
+        if (hostedConnection.has(c) && !principalByContext.has(c)) return c.json({ error: 'not_found' }, 404);
         // A page, or Sign out from a tab whose session already ended, goes
         // to sign-in rather than to a JSON error.
         if (isAdminPageGet(c) || isHumanAuthFormMutation(c)) {
@@ -5024,19 +5013,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // install during live testing.
   app.get('/', (c) => c.redirect('/admin', 302));
 
-  app.post('/auth/chatgpt-plan/handoff', actualBodyLimit({ maxSize: 16_384, onError: c => c.json({ error: 'body_too_large' }, 413) }), async (c) => {
-    if (!isCloudflareTarget()) return c.notFound();
-    c.header('Cache-Control', 'no-store');
-    // Native helper only. Browser requests must use authenticated Admin routes.
-    if (c.req.header('Origin') || c.req.header('Sec-Fetch-Site')) return c.json({ error: 'forbidden' }, 403);
-    const body = await readJson(c.req) as Record<string, unknown> | undefined;
-    if (!body) return invalidRequest(c);
-    const d = planDependencies(c.env as PlatformEnv | undefined, settings(c));
-    try {
-      return c.json(body.code === undefined ? await pollPlanHandoff(d, body.verifier) : await completePlanHandoff(d, { verifier: body.verifier, code: body.code, clientId: body.clientId }));
-    } catch (error) { return openAiSubscriptionRouteError(c, error instanceof OpenAiSubscriptionError ? error : new OpenAiSubscriptionError('provider_unavailable')); }
-  });
-
   app.use('/admin', adminGate);
   // Retired human-auth endpoints are dark before authentication so callers
   // cannot use them as a session or deployment-state oracle.
@@ -5119,9 +5095,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const env = c.env as PlatformEnv | undefined;
       const sources = await describeProviderKeySources(env, settings(c));
       for (const id of PROVIDER_KEY_IDS) details.providers[id] = sources[id] === 'missing' ? 'missing' : 'configured';
-      if (!deploymentServesManyInstallations(env)) {
-        const subscription = await chatSubscriptionStatus(settings(c), env);
-        if (subscription.state === 'connected') details.providers.openai = 'configured';
+      for (const id of ['anthropic', 'openai'] as const) {
+        const group = await subscriptionModels(id, env);
+        if (group) details.providers[id] = group.configured ? 'configured' : 'missing';
       }
       details.providers['workers-ai'] = workersAiStatus(env) === 'missing' ? 'missing' : 'configured';
     } catch { details.errors.push('provider-status-unavailable'); }
@@ -7079,6 +7055,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   app.route('/admin/api', createConnectedAppsAdminApi(managementService));
   app.route('/admin/api', createRoutineAdminApi({
     store: routines,
+    config: store,
     usage,
     work,
     contentAccess: routineContentAccess,
@@ -7588,6 +7565,16 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // Workers AI binding show ONLY the user's starred favorites (curated in the
   // Settings managers), so this route folds those favorites into their
   // suggestions — the per-provider search/favorites endpoints stay the editors.
+  const selectedSubscription = async (c: Context, id: string) => {
+    if (id !== 'anthropic' && id !== 'openai') return;
+    return subscriptionModels(id, c.env);
+  };
+  const adminModelCompatibility = async (c: Context, model?: string | null) => {
+    const group = model && await selectedSubscription(c, model.split('/')[0]!);
+    if (group && model) return group.suggestions.includes(model)
+      ? undefined : 'Choose a model available through the connected subscription.';
+    return activeCatalogCompatibilityError(model, 'api_key', settings(c), c.env);
+  };
   const chatPickerProviders = async (c: Context, funding?: ModelRequestFundingSource) => {
     await refreshCatalog(c, false);
     return chatModelPickerProviders({
@@ -7636,6 +7623,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       c.env as PlatformEnv | undefined,
     );
     return c.json({
+      // Existing key choices still work on the subscription. Keep their
+      // display names separate from the choices available for a new pin.
+      ...(models.some(model => model.id === WORKSPACE_PICTURE_ID) && {
+        keyModelNames: Object.fromEntries(listImageModels('openai')
+          .filter(model => model.authMethod === 'api_key').map(model => [model.id, model.name])),
+      }),
       models: models.map((model) => ({
         ...model,
         lowerCost: LOWER_COST_IMAGE_MODEL_IDS.has(model.id),
@@ -7971,51 +7964,20 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   });
 
-  // An installation of a deployment serving many is offered only the providers
-  // it brings its own key for; the deployment-funded and subscription lanes
-  // do not exist for it. Each lane handler checks too, so a route registered
-  // above this middleware cannot bypass the refusal.
+  // The deployment's Workers AI binding is never offered to a hosted installation.
   const deploymentLaneRefused = (c: Context) => deploymentServesManyInstallations(c.env as PlatformEnv | undefined);
   const unknownProvider = (c: Context) => c.json({ error: 'unknown_provider' }, 404);
   const deploymentLaneRoute = async (c: Context, next: Next) =>
     deploymentLaneRefused(c) ? unknownProvider(c) : next();
-  for (const path of [
-    '/admin/api/providers/workers-ai/*',
-    '/admin/api/providers/openai/subscription',
-    '/admin/api/providers/openai/subscription/*',
-    '/admin/api/providers/openai/chatgpt-plan/*',
-  ]) {
-    app.use(path, deploymentLaneRoute);
-  }
-
-  for (const action of ['prepare', 'confirm', 'cancel'] as const) {
-    app.post(`/admin/api/providers/openai/chatgpt-plan/${action}`, async (c) => {
-      if (deploymentLaneRefused(c)) return unknownProvider(c);
-      if (!isCloudflareTarget()) return c.notFound();
-      const principal = principalByContext.get(c);
-      if (!isOwnerSession(principal)) return c.json({ error: 'forbidden' }, 403);
-      const d = planDependencies(c.env as PlatformEnv | undefined, settings(c));
-      try {
-        if (action === 'prepare') await preparePlanConnection(d, await readJson(c.req));
-        else if (action === 'confirm') await confirmPlanConnection(d, (await readJson(c.req) as { challenge?: unknown } | undefined)?.challenge);
-        else await cancelPlanConnection(d);
-        return c.json({ status: await planStatus(d) });
-      } catch (error) { return openAiSubscriptionRouteError(c, error instanceof OpenAiSubscriptionError ? error : new OpenAiSubscriptionError('provider_unavailable')); }
-    });
-  }
+  app.use('/admin/api/providers/workers-ai/*', deploymentLaneRoute);
 
   app.get('/admin/api/providers', async (c) => {
     const platformEnv = c.env as PlatformEnv | undefined;
     const settingsStore = settings(c);
     if (deploymentServesManyInstallations(platformEnv)) {
-      // Only this installation's own keys; no subscription or Workers AI lane.
       let sources: Awaited<ReturnType<typeof describeProviderKeySources>>;
-      let activeAuthMethod: Awaited<ReturnType<typeof resolveOpenAiAuthMethod>>;
       try {
-        [sources, activeAuthMethod] = await Promise.all([
-          describeProviderKeySources(platformEnv, settingsStore),
-          resolveOpenAiAuthMethod(settingsStore),
-        ]);
+        sources = await describeProviderKeySources(platformEnv, settingsStore);
       } catch (err) {
         return internalError(c, err);
       }
@@ -8026,26 +7988,17 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return c.json({
         providers: PROVIDER_KEY_IDS.map((id) => ({
           ...providerSummary(id, sources[id], platformEnv),
-          ...(id === 'openai' ? { activeAuthMethod, subscriptionAvailable: false } : {}),
           ...(served.has(id) ? { platformFunded: true } : {}),
         })),
       });
     }
-    const [sources, subscription, activeAuthMethod, workersAiEnabled] = await Promise.all([
+    const [sources, workersAiEnabled] = await Promise.all([
       describeProviderKeySources(platformEnv, settingsStore),
-      chatSubscriptionStatus(settingsStore, c.env as PlatformEnv | undefined),
-      resolveOpenAiAuthMethod(settingsStore),
       getWorkersAiEnabled(settingsStore),
     ]);
-    const subscriptionAvailable = true;
     return c.json({
       providers: [
-        ...PROVIDER_KEY_IDS.map((id) => ({
-          ...providerSummary(id, sources[id], platformEnv),
-          ...(id === 'openai'
-            ? { activeAuthMethod, subscription, subscriptionAvailable, subscriptionProtocol: isCloudflareTarget() ? 'chatgpt-plan' : 'codex' }
-            : {}),
-        })),
+        ...PROVIDER_KEY_IDS.map((id) => providerSummary(id, sources[id], platformEnv)),
         {
           ...providerSummary('workers-ai', workersAiStatus(platformEnv), platformEnv),
           enabled: workersAiEnabled,
@@ -8064,126 +8017,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     });
   });
 
-  app.get('/admin/api/providers/openai/subscription', async (c) => {
-    if (deploymentLaneRefused(c)) return unknownProvider(c);
-    return c.json({
-      status: await chatSubscriptionStatus(settings(c), c.env as PlatformEnv | undefined),
-      subscriptionAvailable: true,
-    });
-  });
-
-  app.put('/admin/api/providers/openai/auth-method', async (c) => {
-    const parsed = v.safeParse(openAiAuthMethodSchema, await readJson(c.req));
-    if (!parsed.success) return invalidRequest(c);
-    const method = parsed.output.method;
-    const settingsStore = settings(c);
-    if (method === 'subscription' && deploymentLaneRefused(c)) return unknownProvider(c);
-    if (method === 'api_key') {
-      const sources = await describeProviderKeySources(c.env as PlatformEnv | undefined, settingsStore);
-      if (sources.openai === 'missing') {
-        return c.json({
-          error: 'openai_api_key_missing',
-          message: 'Add an OpenAI API key before selecting it.',
-        }, 409);
-      }
-    } else {
-      const subscription = await chatSubscriptionStatus(settingsStore, c.env as PlatformEnv | undefined);
-      if (!openAiSubscriptionIsReady(subscription)) {
-        return c.json({
-          error: 'openai_subscription_missing',
-          message: 'Connect a ChatGPT subscription before selecting it.',
-        }, 409);
-      }
-    }
-    return c.json({
-      activeAuthMethod: await saveOpenAiAuthMethod(settingsStore, method),
-    });
-  });
-
-  app.post('/admin/api/providers/openai/subscription/start', async (c) => {
-    if (deploymentLaneRefused(c)) return unknownProvider(c);
-    const parsed = v.safeParse(openAiSubscriptionStartSchema, await readJson(c.req));
-    if (!parsed.success) return invalidRequest(c);
-    try {
-      requireOpenAiSubscriptionAvailable();
-      return c.json(await startOpenAiSubscriptionAuthorization(openAiSubscriptionDependencies(c)));
-    } catch (error) {
-      return openAiSubscriptionRouteError(c, error);
-    }
-  });
-
-  app.post('/admin/api/providers/openai/subscription/poll', async (c) => {
-    if (deploymentLaneRefused(c)) return unknownProvider(c);
-    const parsed = v.safeParse(openAiSubscriptionAttemptSchema, await readJson(c.req));
-    if (!parsed.success) return invalidRequest(c);
-    try {
-      requireOpenAiSubscriptionAvailable();
-      const priorStatus = await chatSubscriptionStatus(settings(c), c.env as PlatformEnv | undefined);
-      const firstConnection = priorStatus.state === 'authorizing' &&
-        priorStatus.accountFingerprint === undefined && priorStatus.connectedAt === undefined;
-      const result = await pollOpenAiSubscriptionAuthorization(
-        parsed.output,
-        openAiSubscriptionDependencies(c),
-      );
-      if (firstConnection && result.state === 'connected') {
-        await initializeAuthenticatedWorkspaceImageDefault(
-          c,
-          OPENAI_SUBSCRIPTION_IMAGE_MODEL_ID,
-        );
-      }
-      return c.json(result);
-    } catch (error) {
-      return openAiSubscriptionRouteError(c, error);
-    }
-  });
-
-  app.post('/admin/api/providers/openai/subscription/confirm-account', async (c) => {
-    if (deploymentLaneRefused(c)) return unknownProvider(c);
-    const parsed = v.safeParse(openAiSubscriptionAttemptSchema, await readJson(c.req));
-    if (!parsed.success) return invalidRequest(c);
-    try {
-      requireOpenAiSubscriptionAvailable();
-      const status = await confirmOpenAiSubscriptionAccountChange(
-        parsed.output,
-        openAiSubscriptionDependencies(c),
-      );
-      return c.json(status);
-    } catch (error) {
-      return openAiSubscriptionRouteError(c, error);
-    }
-  });
-
-  app.post('/admin/api/providers/openai/subscription/cancel', async (c) => {
-    if (deploymentLaneRefused(c)) return unknownProvider(c);
-    const parsed = v.safeParse(openAiSubscriptionAttemptSchema, await readJson(c.req));
-    if (!parsed.success) return invalidRequest(c);
-    try {
-      return c.json(await cancelOpenAiSubscriptionAuthorization(
-        parsed.output,
-        openAiSubscriptionDependencies(c),
-      ));
-    } catch (error) {
-      return openAiSubscriptionRouteError(c, error);
-    }
-  });
-
-  app.delete('/admin/api/providers/openai/subscription', async (c) => {
-    if (deploymentLaneRefused(c)) return unknownProvider(c);
-    try {
-      const settingsStore = settings(c);
-      if (isCloudflareTarget()) {
-        const d = planDependencies(c.env as PlatformEnv | undefined, settingsStore);
-        await disconnectPlan(d);
-        return c.json({ status: await planStatus(d) });
-      }
-      const status = await disconnectOpenAiSubscription(settingsStore, {
-        ...(options.openAiSubscriptionNow ? { now: options.openAiSubscriptionNow } : {}),
-      });
-      return c.json({ status });
-    } catch (error) {
-      return openAiSubscriptionRouteError(c, error);
-    }
-  });
+  const providerConnection = async (c: Context) =>
+    (await import('./workspace-connection.ts')).providerConnection(c, principalByContext.get(c));
+  app.on(['GET', 'PUT', 'DELETE'], '/admin/api/providers/:id/connection', providerConnection);
+  app.put('/admin/api/providers/:id/connection/subscription', providerConnection);
+  app.post('/admin/api/providers/:id/connection/device/:action', providerConnection);
 
   app.post('/admin/api/providers/:id/key', async (c) => {
     const id = c.req.param('id');
@@ -8306,23 +8144,18 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const served = (await chatPickerProviders(c, funding)).find((provider) => provider.id === id)?.suggestions ?? [];
         return c.json({ provider: id, models: served.map((model) => ({ id: model.slice(id.length + 1) })), cached: true });
       }
-      if (id === 'openai' && !deploymentServesManyInstallations(platformEnv) &&
-          await resolveOpenAiAuthMethod(settingsStore) === 'subscription') {
-        if (isCloudflareTarget()) {
-          const bundle = await resolvePlanSession(planDependencies(platformEnv, settingsStore));
-          return c.json({ provider: id, models: bundle.models.map(model => ({ id: model.id, display_name: model.name })), cached: true });
-        }
-        await refreshCatalog(c, c.req.query('refresh') === '1');
-        const snapshot = activeModelCatalogSnapshot(platformEnv);
-        return c.json({
-          provider: id,
-          models: activeCatalogModels('openai_subscription', c.env as PlatformEnv | undefined).map((model) => ({ id: model.id })),
-          cached: true,
-          source: snapshot.source,
-        });
-      }
       if (catalogLane) {
         await refreshCatalog(c, c.req.query('refresh') === '1');
+        const group = await selectedSubscription(c, id);
+        if (group) return c.json({
+          provider: id, cached: true,
+          models: group.configured ? group.suggestions.map(model => ({
+            id: model.slice(id.length + 1), display_name: chatModelName(model, platformEnv) ?? model,
+          })) : [],
+        });
+      }
+      if (id === 'openai' && !await openAiKeySelected(settingsStore)) {
+        return c.json({ provider: id, cached: true, models: [] });
       }
       const result = await listProviderModels(id, {
         store: settingsStore,
@@ -8339,7 +8172,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         : result.models;
       return c.json({ provider: id, models, cached: result.cached });
     } catch (err) {
-      if (err instanceof OpenAiSubscriptionError) return openAiSubscriptionRouteError(c, err);
       if (err instanceof ProviderModelsUnavailableError) {
         return c.json({ error: err.code, provider: err.provider }, err.status as 409 | 502);
       }
@@ -8801,11 +8633,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (repositories === 'github_account_not_connected') return c.json({ error: repositories }, 400);
     agent = { ...agent, repositories };
     await loadModelCatalog(settings(c), c.env as PlatformEnv | undefined);
-    const modelCompatibilityError = await activeCatalogCompatibilityError(
-      agent.model,
-      await resolveOpenAiAuthMethod(settings(c)),
-      settings(c), c.env as PlatformEnv | undefined,
-    );
+    const modelCompatibilityError = await adminModelCompatibility(c, agent.model);
     if (modelCompatibilityError) return invalidRequest(c, modelCompatibilityError);
     const modelError = await configuredModelResolutionError(store(c), {
       ...agent,
@@ -10526,7 +10354,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       );
       const account = await service.revoke({
         principal,
-        connectionAccountId: c.req.param('connectionAccountId'),
+        connectionAccountId: managedAccount.id,
         onFailure: 'restore',
       });
       return c.json({ account: toConnectionAccountView(account) });
@@ -10901,7 +10729,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const agentId = c.req.param('id');
       const current = await configStore.getAgent(agentId);
       const principal = principalByContext.get(c);
-      if (principal) requireAgentEdit(principal, current);
+      if (!principal) throw new AuthorizationError();
+      requireAgentEdit(principal, current);
       if (current.revision !== parsed.output.expectedRevision) {
         throw new AgentRevisionConflictError(
           agentId,
@@ -10991,11 +10820,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         id: agentId,
       };
       await loadModelCatalog(settings(c), c.env as PlatformEnv | undefined);
-      const modelCompatibilityError = await activeCatalogCompatibilityError(
-        next.model,
-        await resolveOpenAiAuthMethod(settings(c)),
-        settings(c), c.env as PlatformEnv | undefined,
-      );
+      const modelCompatibilityError = await adminModelCompatibility(c, next.model);
       if (modelCompatibilityError) return invalidRequest(c, modelCompatibilityError);
       const modelError = await configuredModelResolutionError(configStore, {
         ...next,
@@ -11525,16 +11350,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     if (!isProviderKeyId(providerId)) return false;
     const env = c.env as PlatformEnv | undefined;
+    const group = await selectedSubscription(c, providerId);
+    if (group) return group.configured;
     // On Chickpea's models, Chickpea's own key pays for the request.
     if (await installationFunding(env) === 'platform') return platformFundsProvider(providerId);
-    if (providerId === 'openai') {
-      const settingsStore = settings(c);
-      const method = await resolveOpenAiAuthMethod(settingsStore);
-      if (method === 'subscription') {
-        return !deploymentServesManyInstallations(env) &&
-          openAiSubscriptionIsReady(await chatSubscriptionStatus(settingsStore, env));
-      }
-    }
+    if (providerId === 'openai' && !await openAiKeySelected(settings(c))) return false;
     return (await describeProviderKeySources(env, settings(c)))[providerId] !== 'missing';
   };
 
@@ -11543,6 +11363,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     providerId: OnboardingProviderId,
   ): Promise<string[]> => {
     await loadModelCatalog(settings(c), c.env as PlatformEnv | undefined);
+    const group = await selectedSubscription(c, providerId);
+    if (group) return group.configured ? group.suggestions : [];
     const runtime = (await modelProviders(c)).find((provider) => provider.id === providerId);
     if (providerId === 'cloudflare') {
       const favorites = await getProviderFavorites('workers-ai', settings(c));
@@ -11558,14 +11380,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           ...(runtime?.suggestions ?? []),
         ]);
       case 'openai': {
-        const method = await resolveOpenAiAuthMethod(settings(c));
-        if (method === 'subscription') {
-          if (deploymentServesManyInstallations(c.env as PlatformEnv | undefined)) return [];
-          if (isCloudflareTarget()) return (await planStatus(planDependencies(c.env as PlatformEnv | undefined, settings(c)))).models.map(model => `openai/${model.id}`);
-          return openAiSubscriptionAvailable()
-            ? activeCatalogModels('openai_subscription', c.env as PlatformEnv | undefined).map((model) => model.canonical)
-            : [];
-        }
+        if (!await openAiKeySelected(settings(c))) return [];
         return uniqueStrings([
           ...activeCatalogModels('openai_api_key', c.env as PlatformEnv | undefined).map((model) => model.canonical),
           ...(runtime?.suggestions ?? []),
@@ -11880,11 +11695,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (!await onboardingProviderReady(c, choice.providerId)) {
       return c.json({ error: 'onboarding_provider_not_configured' }, 409);
     }
-    const compatibilityError = await activeCatalogCompatibilityError(
-      choice.modelId,
-      await resolveOpenAiAuthMethod(settings(c)),
-      settings(c), c.env as PlatformEnv | undefined,
-    );
+    const compatibilityError = await adminModelCompatibility(c, choice.modelId);
     if (compatibilityError) return invalidRequest(c, compatibilityError);
     const slack = await onboardingSlackContext(c);
     if (!slack.connected || !slack.teamId) {
@@ -13788,8 +13599,7 @@ function isAdminPageGet(c: Context): boolean {
 
 // Standalone-only surfaces: first-run and manual setup, recovery, the Slack
 // app's install and sign-in, the gateway, deployment activation, the QA lane
-// environment bridge, the legacy configuration cutover, the ChatGPT plan
-// handoff, the browser's Browserbase key, the request
+// environment bridge, the legacy configuration cutover, the browser's Browserbase key, the request
 // to install or remove the coding sandbox, which only whoever deploys can
 // complete, and creating, storing or removing the deployment's own GitHub App
 // (the host owns the platform App). The host's policy owns the sandbox's
@@ -13802,7 +13612,6 @@ const STANDALONE_ONLY_PREFIXES = [
   '/internal/deployment',
   '/internal/environment',
   '/admin/api/chickpea-cutover',
-  '/auth/chatgpt-plan',
   '/admin/api/browser',
   '/admin/api/sandbox/install',
   // Creating and storing an installation's own GitHub App: its manifest and both setup callbacks.
@@ -13840,6 +13649,7 @@ function canonicalRoutePath(path: string): string {
 /** Whether a request names a standalone-only surface, however its path repeats or ends in slashes. */
 function standaloneOnlyRoute(method: string, path: string): boolean {
   const canonical = canonicalRoutePath(path);
+  if (/^\/admin\/api\/agents\/[^/]+\/funding$/.test(canonical)) return true;
   // Removing the stored Slack credentials is the host's installation lifecycle.
   if (method === 'DELETE' && canonical === '/admin/api/slack-connection') return true;
   // The host's policy owns a hosted coding sandbox; its status stays readable.
@@ -14604,32 +14414,6 @@ function invalidRequest(
       : { error: 'invalid_request' },
     400,
   );
-}
-
-function openAiSubscriptionRouteError(c: Context, error: unknown): Response {
-  if (!(error instanceof OpenAiSubscriptionError)) return internalError(c, error);
-  const body = {
-    error: error.code,
-    ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
-  };
-  switch (error.code) {
-    case 'attempt_forbidden':
-      return c.json(body, 403);
-    case 'authorization_expired':
-      return c.json(body, 410);
-    case 'authorization_rate_limited':
-      return c.json(body, 429);
-    case 'authorization_missing':
-    case 'authorization_pending':
-    case 'account_change_confirmation_required':
-    case 'auth_reconnect_required':
-    case 'unsupported_runtime':
-      return c.json(body, 409);
-    case 'unsupported_model':
-      return c.json(body, 422);
-    default:
-      return c.json(body, 502);
-  }
 }
 
 // Free text accepts any provider/model specifier (locked model-picker

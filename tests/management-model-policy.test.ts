@@ -5,7 +5,6 @@ import * as v from 'valibot';
 
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { resolveModelReadiness } from '../src/config/model-readiness.ts';
-import { saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import {
   configurePlatformFunding,
   resetPlatformFundingForTests,
@@ -30,7 +29,6 @@ import {
   type ManagementWorkspaceSnapshot,
 } from '../src/management/types.ts';
 import { MODEL_CATALOG_SETTING_KEYS } from '../src/model-catalog/index.ts';
-import { commitOpenAiSubscriptionCredentials } from '../src/openai-subscription/credentials.ts';
 import { authoringProposalMetadata } from './helpers/agent-authoring.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { withEnv } from './helpers/env.ts';
@@ -111,20 +109,6 @@ async function workspace(
 async function storeKey(settings: SqliteSettingsStore, provider: 'anthropic' | 'openai'): Promise<void> {
   await settings.setSetting(PROVIDER_KEY_SETTING_KEYS[provider], FAKE_PROVIDER_KEYS[provider]);
   invalidateProviderKeyCache();
-}
-
-async function connectChatGptPlan(settings: SqliteSettingsStore): Promise<void> {
-  await commitOpenAiSubscriptionCredentials({
-    accessToken: 'plan-access',
-    refreshToken: 'plan-refresh',
-    idToken: undefined,
-    expiresAt: NOW + 3_600_000,
-    accountId: 'plan-account',
-  }, {
-    settings,
-    randomBytes: (length) => new Uint8Array(length).fill(7),
-  });
-  await saveOpenAiAuthMethod(settings, 'subscription');
 }
 
 function agentInput(
@@ -251,11 +235,11 @@ async function addMember(f: ManagementAdapterFixture): Promise<ManagementActorCo
   };
 }
 
-test('inspect shows the Workspace models, what each Agent runs, and a catalog from the ChatGPT plan with its effort levels', async (t) => {
+test('inspect preserves pins and plan effort levels but omits unavailable legacy subscription models from ready chat models', async (t) => {
   await withEnv(NO_DEPLOYMENT_KEYS, async () => {
     const { f, settings, service, workspaceId } = await workspace(t);
     await storeKey(settings, 'anthropic');
-    await connectChatGptPlan(settings);
+    await settings.setSetting('provider.openai.authMethod', 'subscription');
     await f.config.putWorkspaceModelDefault({
       workspaceId, modelId: OPUS, effort: 'high', provenance: 'admin_selected',
     });
@@ -291,16 +275,18 @@ test('inspect shows the Workspace models, what each Agent runs, and a catalog fr
     });
 
     const plan = snapshot.modelCatalog.chat.find(({ id }) => id === SOL);
-    assert.deepEqual(plan, { id: SOL, efforts: ['low', 'medium', 'high', 'xhigh'] },
-      'a ChatGPT plan model lists the levels the plan accepts, which stop at xhigh');
+    assert.equal(plan, undefined, 'a legacy selector cannot serve a chat turn');
+    const { resolveModelEfforts } = await import('../src/config/model-effort-capability.ts');
+    assert.deepEqual(await resolveModelEfforts(SOL, { settings, env: undefined }), ['low', 'medium', 'high', 'xhigh'],
+      'the plan still reports its effort levels');
     assert.ok(snapshot.modelCatalog.chat.some(({ id }) => id === OPUS), 'an API-key model is listed too');
-    assert.deepEqual(snapshot.modelCatalog.image.map(({ id }) => id), [CHATGPT_IMAGE]);
+    assert.deepEqual(snapshot.modelCatalog.image, []);
 
     assert.deepEqual(
       [provider(snapshot, 'openai'), provider(snapshot, 'anthropic'), provider(snapshot, 'openrouter')]
         .map(({ id, available, access, source }) => ({ id, available, access, source })),
       [
-        { id: 'openai', available: true, access: 'chatgpt_plan', source: 'missing' },
+        { id: 'openai', available: false, access: undefined, source: 'missing' },
         { id: 'anthropic', available: true, access: 'api_key', source: 'stored' },
         { id: 'openrouter', available: false, access: undefined, source: 'missing' },
       ],
@@ -627,7 +613,7 @@ test('inspect loads the stored model catalog a fixed number of times, however ma
   });
 });
 
-test('on Cloudflare, asking about more ChatGPT plan models reads the plan no more often', async (t) => {
+test('asking about models never reads retired registrations', async (t) => {
   const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Cloudflare-Workers' } });
   t.after(() => {
@@ -637,20 +623,19 @@ test('on Cloudflare, asking about more ChatGPT plan models reads the plan no mor
   await withEnv(NO_DEPLOYMENT_KEYS, async () => {
     resetPlatformFundingForTests();
     invalidateProviderKeyCache();
-    // A plan status reads the plan's registration setting once.
     const { counter, store } = countingReadsOf(new SqliteSettingsStore(':memory:'), 'chatgpt-plan.registration');
     t.after(() => store.close?.());
-    await saveOpenAiAuthMethod(store, 'subscription');
+    await store.setSetting('provider.openai.authMethod', 'subscription');
     const unavailable = await resolveModelReadiness({
       settings: store, env: undefined, runtimeProviders: [], funding: 'customer',
     });
     const readsToResolve = counter.reads;
 
     for (const id of ['openai/plan-a', 'openai/plan-b', 'openai/plan-c', 'openai/plan-d']) {
-      assert.match((await unavailable(id))?.unavailable ?? '', /model_unsupported/, id);
+      assert.equal((await unavailable(id))?.unavailable, 'credential_missing', id);
     }
 
-    assert.ok(readsToResolve >= 1, 'resolving the check read the plan');
+    assert.equal(readsToResolve, 0);
     assert.equal(counter.reads, readsToResolve, 'four models cost no further reads of the plan');
   });
 });

@@ -1,3 +1,6 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
+import { startAgentPendingSetup } from '../src/management/agent-pending-setup.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 /**
  * The config store's side of Agent recipes (docs/design/agent-recipes.md):
  * the pending setup column, which only its own methods touch, and Create's
@@ -447,4 +450,28 @@ test('a start that names another Channel than the record, or a schedule the reco
   }
   assert.equal((await kit.config.getAgent(AGENT)).revision, 1);
   assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation }), 1)).outcome, 'written');
+});
+
+test('a subscription leaves ordinary recipe starts and reservations available', async t => {
+  const kit = recipeKit();
+  t.after(() => kit.db.close());
+  await kit.create();
+  await kit.join();
+  await enroll(kit.config, AGENT);
+  await startAgentPendingSetup(kit.dependencies, AGENT, { membershipId: CREATOR });
+  assert.ok(kit.allRoutines().length);
+  assert.equal(kit.references().length, kit.allRoutines().length);
+});
+
+test('a recipe writer records activation without changing the workspace subscription', async t => {
+  const kit = recipeKit();
+  t.after(() => kit.db.close());
+  await kit.create();
+  await enroll(kit.config, AGENT);
+  const start = waitingSetup({ activation: {
+    id: 'activation_old', channelId: CHANNEL, actorMembershipId: CREATOR,
+    schedules: [{ key: 'changes', scheduleId: kit.startRoutineId('activation_old', 'changes'), requiredConnectionAccountIds: [] }],
+  } });
+  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, start, 1)).outcome, 'written');
+  assert.ok(savedSubscription(kit.config));
 });

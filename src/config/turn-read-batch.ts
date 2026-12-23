@@ -27,6 +27,7 @@ const BATCH_READS: Record<string, { kinds?: ReadonlySet<string> }> = {
   settingGet: {},
   settingGetMany: {},
   modelCredentialRead: {},
+  configModelConnection: {},
   configGetAgent: {},
   configListAgentChannelGrants: {},
   configListConnectionAccounts: {},
@@ -65,7 +66,7 @@ export async function answerStateReads(
 type Store = 'settings' | 'config' | 'memory' | 'work' | 'turn';
 
 function storeOf(method: string): Store | undefined {
-  if (/^(?:setting|modelCredential|encryptedCredential)/.test(method)) return 'settings';
+  if (method === 'configModelConnection' || /^(?:setting|modelCredential|encryptedCredential)/.test(method)) return 'settings';
   if (method.startsWith('config')) return 'config';
   if (method === 'memoryExecute') return 'memory';
   if (method === 'workExecute') return 'work';
@@ -78,6 +79,8 @@ function storeOf(method: string): Store | undefined {
  * turn row's operations only the plan's freeze does (the bound plan).
  */
 function writtenStore(method: string, op: string | undefined): Store | undefined {
+  if (method === 'configModelConnection') return undefined;
+  if (/^slack(?:AgentBindingPin|Flue(?:DispatchPrepare|ReceiptRecord|SettlementRecord))$/.test(method)) return 'turn';
   const store = storeOf(method);
   if (store === 'turn') return op === 'freezeRuntimePlan' ? store : undefined;
   if (store === 'memory' || store === 'work') return op !== undefined && /^(?:get|list|find|count|has|latest|next)_/.test(op) ? undefined : store;
@@ -105,19 +108,18 @@ export class TurnReads implements TurnReadScope {
   private readonly written = new Set<Store>();
   private readonly prefetched: Promise<void>;
   private open = true;
-  private readonly openedAt: number;
 
   constructor(
     prefetch: Promise<ReadonlyArray<readonly [StateRead, StateRpcResult<unknown> | null]> | undefined>,
     private readonly now: () => number = Date.now,
+    private readonly openedAt = now(),
   ) {
-    this.openedAt = now();
     this.prefetched = prefetch.then((answered) => {
       if (!this.open || !answered) return;
       for (const [read, answer] of answered) {
         if (!answer?.ok || this.written.has(storeOf(read.method)!)) continue;
-        if (read.method === 'modelCredentialRead') {
-          this.credentials.set(String(read.args[0]), Promise.resolve(answer));
+        if (read.method === 'modelCredentialRead' || read.method === 'configModelConnection') {
+          this.credentials.set(readKey(read), Promise.resolve(answer));
         } else if (read.method === 'settingGet' || read.method === 'settingGetMany') {
           this.keepSettings(read, answer.value);
         } else {
@@ -125,6 +127,14 @@ export class TurnReads implements TurnReadScope {
         }
       }
     }, () => undefined);
+  }
+
+  /** Let the runner take both answers before slower plan work can expire the batch. */
+  async hasModelSelections(): Promise<boolean> {
+    await this.prefetched;
+    return this.open && this.now() - this.openedAt <= TURN_READS_MAX_AGE_MS &&
+      ['anthropic', 'openai'].every(vendor =>
+        this.credentials.has(readKey({ method: 'configModelConnection', args: [vendor] })));
   }
 
   async read<T>(
@@ -137,7 +147,9 @@ export class TurnReads implements TurnReadScope {
     if (this.now() - this.openedAt > TURN_READS_MAX_AGE_MS) this.close();
     if (!this.open) return send();
     if (method === 'settingGet' || method === 'settingGetMany') return this.readSettings({ method, args }, send);
-    if (method === 'modelCredentialRead') return this.readCredential(String(args[0]), send);
+    if (method === 'modelCredentialRead' || method === 'configModelConnection') {
+      return this.readCredential(readKey({ method, args }), send);
+    }
     const key = readKey({ method, args });
     const answer = this.once.get(key);
     if (!answer) return send();

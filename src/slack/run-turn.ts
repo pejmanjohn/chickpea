@@ -1,6 +1,8 @@
+import { retiredPlan } from '../config/retired-model.ts';
+import { resolveAgentModel as fallbackAgentModel, workspacePictureCapability } from '../config/model-policy.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
 import { conversationThreadImageInventory } from './thread-images.ts';
-import { retainThreadFiles, threadFileManifest } from './thread-files.ts';
+import { canViewSlackPictures, retainThreadFiles, threadFileManifest } from './thread-files.ts';
 import type { ConversationStreamChunk } from '@flue/runtime';
 import type { RoutineSideEffectTracker } from '../routines/side-effects.ts';
 import type { WebClient } from '@slack/web-api';
@@ -10,11 +12,11 @@ import {
   runtimePlanUsesPersonalAccess,
   type RuntimePlanV2,
 } from '../agents/runtime-plan.ts';
-import { compileAgentRunPlan, resolveAgentRunPlan } from '../agents/run-plan-resolution.ts';
+import { compileAgentRunPlan, resolveAgentRunPlanParts } from '../agents/run-plan-resolution.ts';
 import { agentTeammateHandles } from '../config/effective-config.ts';
 import { slackTenantInstructions } from '../agents/shared-prefix-layout.ts';
 import { CHICKPEA_AGENT_NAME } from '../config/agent-id.ts';
-import { resolveAgentModel } from '../config/model-policy.ts';
+import { turnReads } from '../config/turn-reads.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import {
   getConfigStore,
@@ -48,8 +50,7 @@ import type { PlatformFundingRefusal } from '../config/platform-funding.ts';
 import type { TurnEnvelopeV1 } from '../agents/turn-envelope.ts';
 import { wakeSlackAgentObject } from '../agents/turn-input.ts';
 import type { AdmissionAgentWake } from './admission-agent-wake.ts';
-import { admissionStatusFresh } from './admission-activity.ts';
-import { buildTurnEnvelope } from './turn-envelope-builder.ts';
+import { admissionStatusFresh } from './admission-mark.ts';
 import {
   compileFrontDeskPlan,
   decideFrontDesk,
@@ -71,14 +72,11 @@ import {
 import { parseMemoryCommand } from '../memory/commands.ts';
 import { handleMemoryCommand, prepareMemoryTurn } from '../memory/runtime.ts';
 import { promptMemory } from '../memory/thread-memory.ts';
-import {
-  handleRoutineSlackRequest,
-  routineResponseVisibility,
-  shouldHandleRoutineCommandTurn,
-} from '../routines/commands.ts';
+import { shouldHandleRoutineCommandTurn } from '../routines/command-routing.ts';
 import { replyFooterModelLabel } from './message-format.ts';
 import { createMidRunReplyHandler } from './midrun-reply.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
+import { releaseAdmission } from './engine-admission.ts';
 import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
 import {
   agentFailureText,
@@ -247,6 +245,16 @@ export { createSlackWebClient } from './web-client.ts';
  * `runTurn` accepts a client override; everything else is behavior-identical.
  */
 
+export function resolvedAssignmentModel(assignment: ResolvedAssignment): string | undefined {
+  if (assignment.model) return assignment.model;
+  if (assignment.runtimeContract === 'chickpea-v1') return undefined;
+  try {
+    return fallbackAgentModel(assignment.agent);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Lazily-constructed outbound Slack client, keyed by the bot token from the
  * one active encrypted credential revision. Resolving at first use keeps the
@@ -264,6 +272,7 @@ export async function getClient(env: PlatformEnv | undefined): Promise<WebClient
 }
 
 export interface RunTurnOptions {
+  engineBackground?(task: Promise<void>): void;
   /**
    * Slack client to use instead of the module-cached one. The relay alarm
    * passes a client it resolved from the state DO's local settings store, so
@@ -332,12 +341,16 @@ export interface RunTurnOptions {
   runId?: string;
   /** Durable relay attempt used as the canonical RunExecution fence. */
   runAttempt?: number;
+  engineRunnerAttempt?: number;
+  registerEngineStop?: import('../agents/early-submission.ts').FirstStartFacts['register'];
   /**
    * Ends observation of an already-dispatched reply without settling it. The
    * turn then rejects with AgentObservationYield, leaving its receipt, active
    * work, acknowledgment, and workspace turn for the reattaching attempt.
    */
   observationSignal?: AbortSignal;
+  /** Synchronous Stop check at the progressive Slack write boundary. */
+  locallyStopped?: () => boolean;
   /** The durable receipt exists and this attempt is now only observing. */
   onObservationStarted?: () => void;
   /** Explicit lease fence for a ledger-authoritative attempt. */
@@ -450,6 +463,7 @@ export interface RunTurnOptions {
   onAnswerTextStreamed?: () => void;
   /** Set by `runTurn` itself when `turnLatency` is present: Slack acknowledged the final's text. */
   onAnswerVisible?: () => void;
+  answerMarks?: import('./answer-marks.ts').AnswerMarks;
   /** Set by `runTurn` itself when `turnLatency` is present: Slack acknowledged native task card rows on the reply's stream. */
   onTaskCardStreamed?: () => void;
   /** Set by `runTurn` itself when `turnLatency` is present: what the host answer release did. */
@@ -556,6 +570,12 @@ export async function runTurn(
   platformEnv: PlatformEnv | undefined,
   options: RunTurnOptions = {},
 ): Promise<void> {
+  const plan = options.runtimePlanDecision?.runtimePlan;
+  if (plan?.runtimeModelRoute?.source === 'native_engine' && plan.actorMembershipId !== turn.actorMembershipId &&
+      options.replayText === undefined && !options.flueDispatch?.flueSettlement && !options.stopEnding) {
+    await options.onDelivered?.('no_op');
+    return;
+  }
   // A replay delivers a recorded answer and a turn stopped before its
   // dispatch reads nothing more: neither takes follow-ups.
   const claim = options.claimFold && options.turnId && options.replayText === undefined &&
@@ -567,7 +587,9 @@ export async function runTurn(
   const followUps = claim?.messages ?? [];
   const receipts = claim?.receipts ?? [];
   if (!options.turnLatency) return runTurnAttempt(head, assignment, platformEnv, options, followUps, receipts);
-  const tracker = new TurnLatencyTracker(options.turnLatency, {
+  const timeline = options.turnLatency.timeline ?? new (await import('../observability/turn-timeline.ts')).TurnTimeline();
+  timeline.directMessage = slackConversationKind(turn) === 'im';
+  const tracker = new TurnLatencyTracker({ ...options.turnLatency, timeline }, {
     ...(options.turnId ? { turnJobId: options.turnId } : {}),
     ...(options.runId ? { runId: options.runId } : {}),
     ...(options.runAttempt === undefined ? {} : { attempt: options.runAttempt }),
@@ -576,27 +598,30 @@ export async function runTurn(
   tracker.markFolded(followUps.length);
   // Loaded at a turn's first use, so the shadow stays out of what a Worker
   // loads at startup. A turn whose load fails runs without one.
-  const holdChars = answerReleaseSetting(platformEnv)?.holdChars;
+  const holdChars = answerReleaseSetting(platformEnv, turn.channelId)?.holdChars;
   const answerRelease = await import('./answer-release.ts')
     .then(({ AnswerReleaseShadow }) => new AnswerReleaseShadow(Date.now, holdChars), () => undefined);
+  if (answerRelease) tracker.answerMarks = answerRelease.marks;
   const { onDelivered, onDeferredTerminal } = options;
   let stopped = false;
   try {
     await tracker.observeStateRpcs(() => runTurnAttempt(head, assignment, platformEnv, {
       ...options,
+      ...(answerRelease ? { answerMarks: answerRelease.marks } : {}),
+      turnLatency: { ...options.turnLatency!, timeline },
       onSlackWrite: (surface) => tracker.markSlackWrite(surface),
-      onAnswerTextStreamed: () => tracker.markStreamedAnswerText(),
-      onAnswerVisible: () => tracker.markAnswerVisible(),
+      onAnswerTextStreamed: () => { timeline.mark('slackAck'); tracker.markStreamedAnswerText(); },
+      onAnswerVisible: () => { timeline.mark('slackAck'); tracker.markAnswerVisible(); },
       onTaskCardStreamed: () => tracker.markTaskCardStreamed(),
       onHostRelease: (record) => tracker.markHostRelease(record),
       onConversationChunk: (chunk, submissionId) => answerRelease?.onEvent(chunk, submissionId),
       onFollowUpsInformed: (count) => tracker.markFoldedInformed(count),
       onRead: () => tracker.markRead(),
       onMidRunReply: () => tracker.markMidRunReply(),
-      onAgentStaged: (ms) => tracker.markAgentStage(ms),
-      onTitle: (ms) => tracker.markTitle(ms),
+      onAgentStaged: (ms) => { timeline.mark('stageReturn'); tracker.markAgentStage(ms); },
+      onTitle: (ms) => { timeline.mark('titleDone'); tracker.markTitle(ms); },
       onAgentWake: (admissionSentAt) => tracker.markAgentWake(admissionSentAt),
-      onDispatchSent: () => tracker.markModelStart(),
+      onDispatchSent: () => { timeline.mark('dispatchSend'); tracker.markModelStart(); },
       onTurnWork: (work) => tracker.markWork(work),
       onStalledRead: () => tracker.markStalledRead(),
       onDelivered: async (outcome) => {
@@ -684,6 +709,7 @@ async function runTurnAttempt(
   followUps: readonly FoldedMessage[],
   receipts: readonly TurnReadReceipt[],
 ): Promise<void> {
+  const timeline = options.turnLatency?.timeline;
   // The person's words across the request's messages, for every reader that
   // weighs what was asked rather than which message asked it.
   const requestText = followUps.length > 0 ? foldedRequestText(turn, followUps) : turn.text;
@@ -706,6 +732,19 @@ async function runTurnAttempt(
   // A frozen assignment (from a thread snapshot) carries its model; otherwise
   // resolve it from the agent via policy.
   const resolvedModel = resolvedAssignmentModel(assignment);
+  const localOnly = assignment.modelUnavailable || assignment.modelRoute?.payer === 'workspace-subscription' ||
+    options.runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source === 'native_engine';
+  const discardPrediction = async () => {
+    if (!options.turnId || !platformEnv?.ENGINE) return;
+    const task = releaseAdmission(platformEnv, {
+      id: options.turnId, turn, assignment,
+      ...(options.runtimePlanDecision ? { runtimePlan: options.runtimePlanDecision.runtimePlan } : {}),
+      ...(options.flueDispatch?.dispatchEnvelope ? { dispatchEnvelope: options.flueDispatch.dispatchEnvelope } : {}),
+      earlyEngine: options.flueDispatch?.earlyEngine,
+    }).catch(() => undefined);
+    if (options.engineBackground) options.engineBackground(task);
+    else await task;
+  };
   const ledgerAuthority = options.executionAuthority === 'ledger';
   const commandAddress = {
     botUserId: installationContext?.botUserId,
@@ -725,6 +764,10 @@ async function runTurnAttempt(
       ? options.presentationState.getRunPresentation(options.runId)
       : undefined,
   ]);
+  if (localOnly && (await import('../agents/engine-route.ts')).failureDelivered(frozenPresentation)) {
+    await options.onDelivered?.('failed');
+    return;
+  }
   const agentAvatarUrl = agentAvatarUrlForPresentation(
     assignment.agent, publicUrl, agentAvatarInstallation(platformEnv),
   );
@@ -747,6 +790,7 @@ async function runTurnAttempt(
     assignment.runtimeContract === 'chickpea-v1' && !resolvedModel &&
     !turn.managementApprovalProposalId
   ) {
+    await discardPrediction();
     const repairPresenter = new WebClientPresenter(client, {
       channelId: turn.channelId,
       threadTs: turn.threadTs,
@@ -782,6 +826,7 @@ async function runTurnAttempt(
   // silently, so its reply never streams before it is known.
   const handedBack = isHandedBackTurn(turn, assignment);
   if (typedByPerson && shouldHandleRoutineCommandTurn(turn, commandAddress)) {
+    const { handleRoutineSlackRequest, routineResponseVisibility } = await import('../routines/commands.ts');
     const routineText = await handleRoutineSlackRequest(turn, platformEnv, {
       ...(installationContext ? { installationContext } : {}),
       assignment,
@@ -794,6 +839,7 @@ async function runTurnAttempt(
         : {}),
     });
     if (routineText !== undefined) {
+      await discardPrediction();
       const routinePresenter = new WebClientPresenter(client, {
         channelId: turn.channelId,
         threadTs: turn.threadTs,
@@ -836,7 +882,7 @@ async function runTurnAttempt(
   let onNativeStarted = async (): Promise<void> => {};
   // A reply mentions its teammates live; each mention asks that Agent.
   const liveAgentHandles = agentTeammateHandles(assignment);
-  const answerRelease = answerReleaseSetting(platformEnv);
+  const answerRelease = answerReleaseSetting(platformEnv, turn.channelId);
   const agentViewPresentation = options.presentationState && options.runId
     ? new SlackAgentViewPresentation({
         client,
@@ -857,6 +903,8 @@ async function runTurnAttempt(
           // Set once the turn's memory is prepared, before any delivery.
           memoryItems: undefined,
         },
+        cancelled: () => options.locallyStopped?.() === true,
+        ...(answerRelease ? { attemptSignal: options.observationSignal } : {}),
         onNativeStarted: () => onNativeStarted(),
         ...(options.onSlackWrite
           ? { onStreamStarted: () => options.onSlackWrite?.('stream') }
@@ -864,6 +912,8 @@ async function runTurnAttempt(
         ...(options.onAnswerTextStreamed
           ? { onAnswerTextStreamed: options.onAnswerTextStreamed }
           : {}),
+        ...(options.answerMarks ? { answerMarks: options.answerMarks } : {}),
+        ...(timeline ? { timeline } : {}),
         ...(options.onAnswerVisible ? { onAnswerVisible: options.onAnswerVisible } : {}),
         ...(options.onTaskCardStreamed
           ? { onTaskCardStreamed: options.onTaskCardStreamed }
@@ -949,6 +999,8 @@ async function runTurnAttempt(
           },
         }
       : {}),
+    ...(options.answerMarks ? { answerMarks: options.answerMarks } : {}),
+    ...(timeline ? { timeline } : {}),
     ...(options.onAnswerVisible ? { onAnswerVisible: options.onAnswerVisible } : {}),
   });
   const statusGeneration = options.turnId ?? `msg:${turn.channelId}:${turn.messageTs}`;
@@ -978,12 +1030,14 @@ async function runTurnAttempt(
   const semanticStatusCarriesSession = () => semanticActivityEnabled &&
     presenter.preferredActivitySurface() === 'assistant_status' &&
     !presenter.activityReceipt().unavailable;
-  /**
-   * The custom status the state store showed before the hand-off carries the
-   * session (admission-activity.ts): Slack's native processing never started
-   * for this Run, so showing it again starts it (`showNativeAgain`).
-   */
-  const admissionCarriesSession = admittedVisibleStatus !== undefined &&
+  const pendingOpening = options.presentationState?.openingSettled;
+  // Dispatch can overlap either opening. A pending admission send already
+  // owns the surface, so only an unclaimed opening needs a runner write.
+  const runnerOpening = !!pendingOpening || (options.turnLatency?.executor === 'runner' &&
+    frozenPresentation?.schemaVersion === 3 && frozenPresentation.owner.kind !== 'agent_app' &&
+    frozenPresentation.currentActivity?.operation.certainty === 'pending' &&
+    frozenPresentation.activityProjection.surface === 'unselected' && semanticStatusCarriesSession());
+  const admissionCarriesSession = (runnerOpening || admittedVisibleStatus !== undefined) &&
     frozenPresentation?.schemaVersion === 3 && frozenPresentation.agentSession.operation === undefined;
   /** Native processing shows and has not yet been handed to the custom status. */
   let nativeHeld = false;
@@ -1050,6 +1104,7 @@ async function runTurnAttempt(
   const activityPresenter = {
     async setStatus(update: SlackStatusUpdate): Promise<boolean> {
       if (!semanticActivityEnabled) return false;
+      if (pendingOpening) await pendingOpening;
       let activityWrite: Awaited<ReturnType<SlackAgentViewPresentation['beginActivity']>>;
       try {
         activityWrite = await agentViewPresentation?.beginActivity(
@@ -1145,9 +1200,19 @@ async function runTurnAttempt(
     },
   };
   const statusRegistry = options.statusRegistry ?? defaultSlackStatusRegistry;
-  let admissionStatusAttempted = false;
+  // A selected surface journals the first attempt, even across a lost receipt.
+  const openingClaimed = options.turnLatency?.executor === 'runner' &&
+    frozenPresentation?.schemaVersion === 3 && frozenPresentation.currentActivity !== undefined &&
+    frozenPresentation.activityProjection.surface !== 'unselected';
+  // A restart can lose the in-memory hand-off mark before attempt one.
+  // The opening cannot be older than its presentation. Later attempts
+  // still refresh immediately when they have no mark.
+  const openingAt = options.turnLatency?.admissionStatusAt ??
+    (options.runAttempt === 1 && options.turnLatency?.executor === 'runner'
+      ? frozenPresentation?.createdAt : undefined);
+  let admissionStatusAttempted = openingClaimed;
   /** Settles once the admitted activity's custom status landed or failed; none: settled. */
-  let admittedStatusShown: Promise<unknown> = Promise.resolve();
+  let admittedStatusShown: Promise<unknown> = pendingOpening ?? Promise.resolve();
   /**
    * The turn's first Slack writes, which need only the client and the frozen
    * presentation: the native indicator, then the admitted pending activity as
@@ -1161,7 +1226,10 @@ async function runTurnAttempt(
         ? {
             midRunReply: createMidRunReplyHandler({
               presentation: agentViewPresentation,
-              post: (text) => presenter.postMidRunReply(text),
+              post: async (text) => {
+                if (pendingOpening) await pendingOpening;
+                return presenter.postMidRunReply(text);
+              },
               onPosted: () => {
                 options.onSlackWrite?.('midrun_reply');
                 options.onMidRunReply?.();
@@ -1182,7 +1250,7 @@ async function runTurnAttempt(
             // One the state store showed at this attempt's hand-off is fresh
             // enough for the registry's ordinary refresh.
             ...(admittedVisibleStatus && !stoppedBeforeDispatch &&
-                !admissionStatusFresh(options.turnLatency?.admissionStatusAt)
+                !admissionStatusFresh(openingAt)
               ? { refreshInitialStatus: true }
               : {}),
           }
@@ -1197,7 +1265,7 @@ async function runTurnAttempt(
     // Native processing shows from the start (sent now, or by an earlier
     // attempt): keep it alive until a custom status takes over.
     if (nativeHeld) registered.holdNative(false);
-    if (frozenPresentation?.schemaVersion === 3 &&
+    if (!openingClaimed && frozenPresentation?.schemaVersion === 3 &&
         frozenPresentation.currentActivity?.operation.certainty === 'pending') {
       admissionStatusAttempted = true;
       const admitted = frozenPresentation.currentActivity;
@@ -1209,7 +1277,10 @@ async function runTurnAttempt(
         admitted.object,
         admitted.family,
         admitted.phase,
-      )).catch(() => {
+      )).then(async shown => {
+        // A refused intent never reached the presenter or its fallback.
+        if (!shown && runnerOpening && !presenter.assistantStatusVisible()) await beginNativeSessionFallback();
+      }).catch(() => {
         // The durable pending receipt remains repairable; status is cosmetic.
         console.warn('[chickpea] admitted Slack activity projection failed');
         return false;
@@ -1243,7 +1314,7 @@ async function runTurnAttempt(
     if (stoppedBeforeDispatch) {
       earlyStatusWork = registerStatusTurn(earlyStatusInstanceId);
     } else {
-      await startNativeIndicator();
+      if (!runnerOpening) await startNativeIndicator();
       earlyStatusWork = showAdmittedStatus(earlyStatusInstanceId);
     }
   }
@@ -1293,8 +1364,12 @@ async function runTurnAttempt(
     // an early memory rejection would be unhandled meanwhile. If the freeze
     // fails first, memory preparation finishes in the background unused:
     // harmless, because nothing is persisted without the epoch.
-    const memoryEpoch = memory?.then((value) => value.memoryEpoch);
+    const memoryEpoch = memory?.then((value) => {
+      timeline?.mark('memory');
+      return value.memoryEpoch;
+    });
     memoryEpoch?.catch(() => undefined);
+    const held = options.runtimePlanDecision?.runtimePlan;
     const [preparedMemory, frozen] = await Promise.all([
       memory,
       !options.runtimePlanDecision && memoryEpoch && resolvedModel
@@ -1311,16 +1386,32 @@ async function runTurnAttempt(
               ? { getBoundRuntimePlan: options.getBoundRuntimePlan }
               : {}),
           }).then((frozen) => {
+            timeline?.mark('planFreeze');
             wakeAgentObject(frozen.decision.instanceId);
             return frozen;
-          }).catch((error: unknown) => {
+          }).catch(async (error: unknown) => {
             // A model that needs repair ends the turn with its reply, below;
             // a retry could not change that.
+            if (error instanceof (await import('../agents/engine-route.ts')).EngineReplyRefused) {
+              return { modelRepairText: agentFailureTextIn(turn.channelId) };
+            }
             const modelRepairText = modelRepairReplyText(error, assignment);
-            if (modelRepairText === undefined) throw error;
+            if (modelRepairText === undefined) {
+              if (error instanceof (await import('../config/installation-model-access.ts')).ModelRouteUnavailableError) {
+                return { modelRepairText: agentFailureTextIn(turn.channelId) };
+              }
+              throw error;
+            }
             return { modelRepairText };
           })
-        : undefined,
+        : held && (retiredPlan(held) || assignment.modelUnavailable || (!held.modelRoute && held.runtimeModelRoute?.source === 'native_engine')) &&
+            !skipMemory && !options.flueDispatch?.flueSettlement
+          ? { modelRepairText: agentFailureTextIn(turn.channelId) }
+        : held && (held.modelRoute || /^(anthropic|openai)\//.test(held.model)) && !skipMemory && !options.flueDispatch?.flueSettlement
+          ? (await import('../config/model-routing.ts')).resolveModelRoute(held.model,
+              options.appStores?.config ?? getConfigStore(platformEnv), platformEnv, held.modelRoute, undefined, turn)
+            .then(route => route && (held.modelRoute || route.harness === 'standard') ? undefined : { modelRepairText: agentFailureTextIn(turn.channelId) })
+          : undefined,
     ]);
     const conversationKey = preparedMemory?.conversationKey ?? slackAgentThreadKey(turn, assignment);
     const agentConversationKey = options.continuityKey ?? conversationKey;
@@ -1355,6 +1446,7 @@ async function runTurnAttempt(
           ...(runtimePlanDecision
             ? { flueInstanceRef: opaqueId('flueinstance', runtimePlanDecision.instanceId) }
             : {}),
+          nativeEngine: runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source === 'native_engine',
           platformEnv,
           ...(options.workStore ? { workStore: options.workStore } : {}),
           ...(settingsStore ? { settingsStore } : {}),
@@ -1380,6 +1472,8 @@ async function runTurnAttempt(
   const judgment = deterministicCommand || turn.interactionIntent || stoppedBeforeDispatch
     ? undefined
     : judgeGuaranteedInteraction(guaranteedInteractionContext(turn, assignment, requestText), {
+        localOnly: !!localOnly,
+        // A queued turn's admission route may predate a connection change. Use the runner's batch.
         env: platformEnv,
         ...(settingsStore ? { settings: settingsStore } : {}),
         ...(options.turnId ? { turnJobId: options.turnId } : {}),
@@ -1397,6 +1491,11 @@ async function runTurnAttempt(
           options,
         }),
       });
+  if (timeline && judgment) {
+    void judgment.managementLikely.then(() => timeline.mark('managementJudgment'), () => undefined);
+    void judgment.basis.then(() => timeline.mark('judgmentBasis'), () => undefined);
+    void judgment.settled.then(trace => { timeline.awaitedClassifier = trace.recordedBy === 'model'; });
+  }
   const preparing = prepareTurn();
   const turnConfig = () => options.appStores?.config ?? getConfigStore(platformEnv);
   /** The Add key card for setups this turn issued; never fails the delivered reply. */
@@ -1439,6 +1538,7 @@ async function runTurnAttempt(
   const threadRecordFor = (frozenHandoff: readonly SlackPublicHandoffMessage[]) =>
     assignment.runtimeContract === 'chickpea-v1' && frozenHandoff.length === 0 ? turnConfig() : undefined;
   const readThread = async (threadRecord: ReturnType<typeof turnConfig> | undefined) => hydrateTurnSlackContext({
+    ...(timeline ? { timeline } : {}),
     client,
     turn,
     ...(installationContext ? { botUserId: installationContext.botUserId } : {}),
@@ -1447,6 +1547,9 @@ async function runTurnAttempt(
     state: options.appStores?.slackState ?? getSlackStateStore(platformEnv),
     ...(threadRecord ? { record: threadRecord } : {}),
     followUps,
+  }).then(context => {
+    timeline?.mark('history');
+    return context;
   });
   // The thread's messages wait for neither the memory nor the plan: only a
   // hand-off's context, which comes from the assignment, can stand in for
@@ -1486,6 +1589,7 @@ async function runTurnAttempt(
     modelRepairText,
   } = prepared;
   deliveryLifecycle = workLifecycle;
+  const engineRoute = runtimePlanDecision?.runtimePlan.runtimeModelRoute;
   const reviewRunId = options.runId ?? options.turnId;
   // Asked now so the answer overlaps the context reads; awaited where the Agent is prompted.
   const reviewStarting = reviewRunId !== undefined && runtimePlanDecision &&
@@ -1516,11 +1620,12 @@ async function runTurnAttempt(
   const readingFollowUps = followUps.length > 0 && !options.flueDispatch?.dispatchReceipt;
   // The turn's opening status writes, in order: the admitted activity, then
   // the follow-ups it reads. The lease check, the context read and the
-  // judgment do not wait for them; every visible write after those does.
+  // judgment overlap them. The registry serializes status updates and the clear.
   const openingStatusShown = readingFollowUps
     ? admittedStatusShown.then(() =>
         statusTurn.setStatus(foldActivityStatus(followUps, 'start')).catch(() => false))
     : admittedStatusShown;
+  let joinTitle: (() => Promise<void>) | undefined;
   // Once per turn; a failed hint never holds back the task's progress.
   let codingTaskSignalled = false;
   const signalCodingTaskStarted = async () => {
@@ -1614,12 +1719,13 @@ async function runTurnAttempt(
       turn,
       assignment,
       requestedModel: resolvedModel ?? null,
+      ...(engineRoute?.source === 'native_engine' ? { engine: engineRoute.engine } : {}),
       operationId: statusGeneration,
       executionId: options.usageExecutionId ?? `exec:${statusGeneration}:1`,
       store: options.usageStore ?? options.appStores?.usage ?? getUsageStore(platformEnv),
       ...(options.flueDispatch?.flueSettlement
         ? { replaySettlementAt: options.flueDispatch.flueSettlement.settledAt } : {}),
-      billingRunId: () => options.flueDispatch?.dispatchReceipt?.submissionId,
+      billingRunId: () => options.flueDispatch?.dispatchReceipt?.submissionId ?? options.flueDispatch?.earlySubmissionId,
       runSteps: () => stepsTracker?.steps(),
       ...(options.runId ? { runId: options.runId } : {}),
       ...(platformEnv ? { platformEnv } : {}),
@@ -1835,12 +1941,20 @@ async function runTurnAttempt(
 
   const dispatchExpected = modelRepairText === undefined && !turn.managementApprovalProposalId &&
     !memoryCommand && turn.interactionIntent?.disposition !== 'react_only';
+  if (!dispatchExpected || engineRoute?.source !== 'native_engine' || runtimePlanDecision?.runtimePlan.agentId !== assignment.agentId ||
+      runtimePlanDecision.runtimePlan.model !== resolvedModel) await discardPrediction();
   const turnEnvelope = dispatchExpected && options.replayText === undefined &&
       !stoppedBeforeDispatch && !options.flueDispatch?.dispatchEnvelope
-    ? turnEnvelopeBuilder(runtimePlanDecision?.runtimePlan, settingsStore, options.appStores?.config, platformEnv)
+    ? turnEnvelopeBuilder(runtimePlanDecision?.runtimePlan, settingsStore, options.appStores?.config, platformEnv, timeline)
     : {};
   const readTurnContext = async () => {
-    const continuationRead = readThreadContinuation(options, runtimePlanDecision, turn);
+    const native = engineRoute?.source === 'native_engine';
+    const history = native && platformEnv && runtimePlanDecision && dispatchExpected && !stoppedBeforeDispatch &&
+      options.turnId && options.replayText === undefined &&
+      turnRequestTs(turn) !== runtimePlanDecision.runtimePlan.conversation.threadTs &&
+      await (await import('./early-engine.ts')).readsHistory(platformEnv, runtimePlanDecision.runtimePlan,
+        options.turnId, runtimePlanDecision.instanceId);
+    const continuationRead = native && !history ? undefined : readThreadContinuation(options, runtimePlanDecision, turn);
     // A hand-off's context stands in for the thread's messages only while the
     // transcript holds no earlier turn of the thread; without one, the
     // messages are read (or were, beside the preparation) without waiting
@@ -1851,6 +1965,7 @@ async function runTurnAttempt(
     const hydratedContext = frozenHandoff.length > 0
       ? currentMessageOnlyContext(turn)
       : await (earlyThreadRead ?? readThread(threadRecord));
+    timeline?.mark('history');
     const context = await resolveSlackContextNames(
       client,
       turn.workspaceId,
@@ -1859,14 +1974,17 @@ async function runTurnAttempt(
         visibilityBarrierAt: preparedMemory?.visibilityBarrierAt ?? null,
         ...(threadRecord ? { store: threadRecord, agentId: assignment.agentId } : {}),
       }),
+      Date.now,
+      timeline,
     );
+    timeline?.mark('names');
     const continuation = await continuationRead;
     const promptContext = continuation
       ? slackContextSinceWatermark(context, continuation.messageTs, assignment.agentId)
       : context;
     // A frozen plan's turn carries the memory only when the thread's
     // transcript lacks it; without a plan, every prompt carries it.
-    const memory = runtimePlanDecision
+    const placement = runtimePlanDecision
       ? promptMemory({
           block: preparedMemory?.promptBlock,
           memoryEpoch: runtimePlanDecision.runtimePlan.memoryEpoch,
@@ -1875,6 +1993,10 @@ async function runTurnAttempt(
       : preparedMemory?.promptBlock
         ? { placement: 'prompt' as const, replacesEarlier: false }
         : { placement: 'none' as const };
+    // The replay contains no old memory blocks, including unchanged ones.
+    const memory = native && preparedMemory?.promptBlock
+      ? { placement: 'prompt' as const, replacesEarlier: placement.placement === 'prompt' && placement.replacesEarlier }
+      : placement;
     const continuityNote = continuation && runtimePlanDecision
       ? threadContinuityNote({
           previous: continuation,
@@ -1884,7 +2006,7 @@ async function runTurnAttempt(
           memory: memory.placement,
         })
       : undefined;
-    return { frozenHandoff, context, promptContext, continuityNote, memory };
+    return { frozenHandoff, context, promptContext, continuityNote, memory, history };
   };
 
   // 1. Visible work: set best-effort native status. A rejection degrades to
@@ -1905,7 +2027,7 @@ async function runTurnAttempt(
     // config snapshot. Fence every visible Slack effect as well as model/tool
     // execution when the selected owner lease has already gone stale.
     const leaseCheck = preparedMemory?.ownerBound ? preparedMemory.validateLease() : undefined;
-    leaseCheck?.catch(() => undefined);
+    void leaseCheck?.then(() => timeline?.mark('memoryLease'), () => undefined);
     const contextRead = dispatchExpected ? readTurnContext() : undefined;
     const contextReadSettled = contextRead?.catch(() => undefined);
     // A click's or form's text is host-authored, and an ask or a later
@@ -1925,8 +2047,13 @@ async function runTurnAttempt(
     // Nothing below acts before the basis is recorded; a retry restores it and
     // never judges again.
     const intent = await judgment?.basis ?? turn.interactionIntent;
+    if (dispatchExpected && intent?.disposition === 'react_only') await discardPrediction();
+    timeline?.mark('judgmentBasis');
     const leaseHeld = await leaseCheck;
-    await openingStatusShown;
+    timeline?.mark('memoryLease');
+    const overlapOpening = runnerOpening && dispatchExpected && options.replayText === undefined &&
+      intent?.disposition !== 'react_only' && (!preparedMemory?.ownerBound || leaseHeld);
+    if (!overlapOpening) await openingStatusShown;
     if (preparedMemory?.ownerBound && !leaseHeld) {
       // Fail closed, never silently: the durable relay only retires a turn job
       // once delivery is tombstoned, so an early `return` here left the job
@@ -1944,21 +2071,25 @@ async function runTurnAttempt(
     // The turn's model cannot run until Model providers is repaired: say so
     // once, as the thread's Agent, with nothing dispatched.
     if (modelRepairText !== undefined) {
-      presenter.setFooterModelRepair();
-      agentViewPresentation?.setFooterModelRepair();
+      if (modelRepairText === WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT) {
+        presenter.setFooterModelRepair();
+        agentViewPresentation?.setFooterModelRepair();
+      }
       await statusTurn.prepareFinal();
       await presenter.deliverFinal(failureFinalText(turn, modelRepairText), 'plain_text', 'error');
       await finishStatus('failure');
       await finishDelivery('failed');
       return;
     }
-    const sentTitle = await titleSent;
-    const titleSet = personTypedText
-      ? agentViewPresentation?.setTitle(turn.text, sentTitle).catch(() => {
-          console.warn('[chickpea] Slack Agent View title could not be recorded');
-        })
-      : undefined;
-    if (!dispatchExpected) await titleSet;
+    // The network call is already chained behind status and lease. Record
+    // its result once, outside concurrent edits to the presentation row.
+    if (personTypedText && agentViewPresentation) {
+      let recorded: Promise<void> | undefined;
+      joinTitle = () => recorded ??= Promise.resolve(titleSent)
+        .then(sent => agentViewPresentation.setTitle(turn.text, sent))
+        .catch(() => { console.warn('[chickpea] Slack Agent View title could not be recorded'); });
+    }
+    if (!dispatchExpected || options.replayText !== undefined) await joinTitle?.();
     if (turn.managementApprovalProposalId && options.replayText === undefined &&
         options.invokeManagementApproval && !options.managementApproval) {
       const persisted = await workLifecycle?.prepareExecution('Slack management approval');
@@ -2077,7 +2208,7 @@ async function runTurnAttempt(
       }
     }
     if (intent?.disposition === 'react_only') {
-      await titleSet;
+      await joinTitle?.();
       const prepared = await workLifecycle?.prepareExecution(
         `Slack reaction response: ${intent.reaction}`,
       );
@@ -2110,7 +2241,7 @@ async function runTurnAttempt(
       return;
     }
     if (usageRecordingEnabled && options.replayText === undefined) await openUsageRecorder();
-    await titleSet;
+    timeline?.mark('usageAdmission');
     const working = intent?.disposition === 'work';
     // Empty for a `work` basis Clef decided: its labels can only come late.
     const workChecklist = intent?.disposition === 'work' && intent.checklist.length > 0 ? intent.checklist : undefined;
@@ -2127,8 +2258,8 @@ async function runTurnAttempt(
         console.warn('[chickpea] Slack late native plan attachment failed');
       });
     }
-    // Labels owed after a Clef `work` basis. Started after the title, as the
-    // early plan is; the store refuses them once a stream or a terminal
+    // Labels owed after a Clef `work` basis. The store refuses them
+    // once a stream or a terminal
     // delivery began, and the reply then stands without a plan.
     latePlan = judgment?.lateChecklist.then(async (labels) => {
       if (!labels) return;
@@ -2176,7 +2307,7 @@ async function runTurnAttempt(
       await statusTurn.setStatus(initialStatus);
     }
 
-    const { frozenHandoff, context, promptContext, continuityNote, memory } =
+    const { frozenHandoff, context, promptContext, continuityNote, memory, history } =
       await (contextRead ?? readTurnContext());
     review.context = promptContext;
     // A frozen plan reaches the render with the turn's staged input, so the
@@ -2197,6 +2328,7 @@ async function runTurnAttempt(
     // Started with the judgment and bounded by it; the Agent's first render mounts the change tools on it.
     const workspaceChangeTools = runtimePlanDecision !== undefined &&
       (turn.managementProposalPending === true || await (judgment?.managementLikely ?? false));
+    timeline?.mark('managementJudgment');
     const handoffBlock = formatSlackPublicHandoff(frozenHandoff);
     const progressiveRelayFactory = options.prepareProgressiveRelay ??
       (agentViewPresentation
@@ -2229,6 +2361,7 @@ async function runTurnAttempt(
         frozenProgressiveEligibility = candidate;
       }
     }
+    timeline?.mark('presentationEligibility');
     const offeredEligibility =
       currentRequestPolicyVersion === 2 && frozenProgressiveEligibility?.allowed === true
         ? frozenProgressiveEligibility
@@ -2245,8 +2378,12 @@ async function runTurnAttempt(
     const threadImageManifest = threadImages && runtimePlanDecision
       ? conversationThreadImageInventory(runtimePlanDecision.runtimePlan.conversation, threadImages).manifest
       : '';
-    const threadFiles = retainThreadFiles(context.files ?? []);
-    const fileManifest = threadFileManifest(threadFiles, turn.messageTs);
+    const listed = canViewSlackPictures(runtimePlanDecision?.runtimePlan)
+      ? (await import('./upload-listing.ts')).pictureFiles(context, turn)
+      : undefined;
+    const threadFiles = listed?.files ?? retainThreadFiles(context.files ?? []);
+    const fileManifest = threadFileManifest(threadFiles, turn.messageTs, !!listed);
+    const listedImages = threadImages ?? listed?.images;
     // The store decides the same when the plan freezes, which is after it
     // took these messages (TurnJobStoreLogic.decideStartFoldRoles).
     const usesPersonalAccess = runtimePlanDecision === undefined ||
@@ -2295,6 +2432,7 @@ async function runTurnAttempt(
           }
         : {}),
     });
+    timeline?.mark('promptAssembled');
     // Usage names the execution only once it exists. A creation queued behind
     // a slow Work store links when it lands; usage recorded before then names
     // none, never one that may not exist.
@@ -2365,14 +2503,16 @@ async function runTurnAttempt(
           options.runId &&
           frozenProgressiveEligibility
         ) {
-          prepareProgressiveRelay = ({ instanceId, receipt }) =>
-            progressiveRelayFactory({
+          prepareProgressiveRelay = async ({ instanceId, receipt }) => {
+            if (pendingOpening) await pendingOpening;
+            return progressiveRelayFactory({
               runId: options.runId!,
               runFencingToken: options.runFencingToken ?? 0,
               instanceId,
               receipt,
               eligibility: frozenProgressiveEligibility,
             });
+          };
         }
         // A burst of milestone records (a reattached read replays them all)
         // publishes once, after it settles, for the state it left.
@@ -2398,6 +2538,14 @@ async function runTurnAttempt(
           agentResult = await (options.agentPrompt ?? promptSlackThreadAgent)({
             message: executionPrompt,
             state: options.flueDispatch!,
+            ...(engineRoute?.source === 'native_engine' ? { firstStart: {
+              history: !!history,
+              ...(options.registerEngineStop ? { register: options.registerEngineStop } : {}),
+              runner: options.engineRunnerAttempt !== undefined, attempt: options.engineRunnerAttempt ?? 0,
+              person: personTypedText && !isWebConversationId(turn.channelId) && !turn.reaction && !turn.approvedBrowserActionId,
+              command: deterministicCommand, recovery: !!options.runtimePlanDecision || options.replayText !== undefined,
+              stopped: () => options.locallyStopped?.() === true || options.observationSignal?.aborted === true,
+            } } : {}),
             turnId: statusGeneration,
             conversationKey: agentConversationKey,
             requestedModel: resolvedModel ?? null,
@@ -2407,7 +2555,7 @@ async function runTurnAttempt(
             ...(memoryRendered && preparedMemory?.promptBlock
               ? { memoryBlock: preparedMemory.promptBlock }
               : {}),
-            ...(threadImages ? { threadImages } : {}),
+            ...(listedImages?.length ? { threadImages: listedImages } : {}),
             ...(threadFiles.length ? { threadFileIds: threadFiles.map(({ id }) => id) } : {}),
             ...(admittedListIds.length ? { admittedListIds } : {}),
             ...(workspaceChangeTools ? { workspaceChangeTools } : {}),
@@ -2428,6 +2576,7 @@ async function runTurnAttempt(
             ...(options.onObservationStarted
               ? { onObservationStarted: options.onObservationStarted }
               : {}),
+            ...(timeline ? { timeline } : {}),
             ...(options.onAgentStaged ? { onAgentStaged: options.onAgentStaged } : {}),
             ...(options.onDispatchSent ? { onDispatchSent: options.onDispatchSent } : {}),
             ...(isWebConversationId(turn.channelId)
@@ -2471,6 +2620,8 @@ async function runTurnAttempt(
           });
         } finally {
           await streamAgeChecks?.stop();
+          await openingStatusShown;
+          await joinTitle?.();
           await executionPrepared?.catch(() => undefined);
         }
         text = sandboxUnavailableFallback
@@ -2525,7 +2676,7 @@ async function runTurnAttempt(
         review.error = err;
         // A stop's abort took effect (live or replayed): the stopped ending,
         // never the failure text or a replayed pull-request answer.
-        if (err instanceof AgentRunAborted && options.stopEnding) {
+        if (options.stopEnding && (err instanceof AgentRunAborted || options.locallyStopped?.())) {
           stopping = true;
           const facts = await options.stopEnding.finish();
           if (facts) {
@@ -2545,8 +2696,6 @@ async function runTurnAttempt(
           safeFailureCode: agentFailureSafeCode(err),
         });
         await usageRecorder?.recordFailure();
-        // A suspended or ended installation gets no new Slack output: its
-        // refused attempt ends without any reply, only its activity cleared.
         if (await installationRefusesWork(platformEnv)) {
           await statusTurn.prepareFinal();
           // A partial answer already streamed stays as shown, ended rather than left streaming.
@@ -2869,6 +3018,7 @@ async function runTurnAttempt(
         : undefined,
     );
   } catch (caught) {
+    await joinTitle?.();
     // A runner whose state store is being replaced retries the turn the same
     // way it reattaches after a yield: the Agent is still working. That
     // includes a store call anywhere in the turn (a memory lease check after
@@ -2884,6 +3034,7 @@ async function runTurnAttempt(
   } finally {
     // An attempt that ended before its opening status writes landed leaves none in flight.
     await openingStatusShown;
+    await joinTitle?.();
     await usageRecording;
     await publicDeliveries;
     // A yielded turn is still running: it ends nothing a reattaching attempt
@@ -3064,6 +3215,8 @@ async function createSlackShadowLifecycle(input: {
   canonicalModel: string;
   /** Absent for a turn the host answers without a Flue instance. */
   flueInstanceRef?: string;
+  /** The owner's subscription pays, so the run names no catalog route and no key. */
+  nativeEngine: boolean;
   platformEnv: PlatformEnv | undefined;
   workStore?: WorkStore;
   settingsStore?: SettingsStore;
@@ -3087,7 +3240,7 @@ async function createSlackShadowLifecycle(input: {
       agentName: input.assignment.agent.id,
       canonicalModel: input.canonicalModel,
       ...(input.flueInstanceRef ? { flueInstanceRef: input.flueInstanceRef } : {}),
-      routeEvidence: safeRuntimeModelRouteEvidence(
+      routeEvidence: input.nativeEngine ? {} : safeRuntimeModelRouteEvidence(
         input.canonicalModel,
         providerAuthRoute,
         input.assignment.modelCredential,
@@ -3205,13 +3358,17 @@ function turnEnvelopeBuilder(
   settings: SettingsStore | undefined,
   config: AppStores['config'] | undefined,
   env: PlatformEnv | undefined,
+  timeline?: TurnLatencyContext['timeline'],
 ): { buildTurnEnvelope?: () => Promise<TurnEnvelopeV1 | undefined> } {
   if (!plan || !isCloudflareTarget()) return {};
-  const building = buildTurnEnvelope({
+  const building = import('./turn-envelope-builder.ts').then(({ buildTurnEnvelope }) => buildTurnEnvelope({
     plan,
     settings: settings ?? getSettingsStore(env),
     config: config ?? getConfigStore(env),
     ...(env ? { env } : {}),
+  })).then(envelope => {
+    timeline?.mark('envelopeReady');
+    return envelope;
   });
   building.catch(() => undefined);
   return { buildTurnEnvelope: () => building };
@@ -3220,14 +3377,18 @@ function turnEnvelopeBuilder(
 /**
  * The thread instance's previous turn, if this turn continues its transcript.
  * A failed read degrades to a full bounded context: repeating rows the
- * transcript holds is harmless; omitting ones it lacks is not.
+ * transcript holds is harmless; omitting ones it lacks is not. A native
+ * engine starts fresh each turn. It can use the same watermark only
+ * after both the Agent and its blank process confirm transcript support.
  */
 async function readThreadContinuation(
   options: Pick<RunTurnOptions, 'getThreadContinuation' | 'replayText'>,
   decision: FrozenRuntimePlanDecision | undefined,
   turn: NormalizedSlackTurn,
 ): Promise<SlackThreadContinuation | undefined> {
-  if (!decision || !options.getThreadContinuation || options.replayText !== undefined) return undefined;
+  if (
+    !decision || !options.getThreadContinuation || options.replayText !== undefined
+  ) return undefined;
   try {
     return await options.getThreadContinuation(
       decision.runtimePlan.conversation.continuityKey,
@@ -3252,6 +3413,7 @@ export async function freezeRuntimePlanForTurn(input: {
   memoryEpoch: Promise<number>;
   persist?: (candidate: RuntimePlanV2) => FrozenRuntimePlanDecision | Promise<FrozenRuntimePlanDecision>;
   getBoundRuntimePlan?: RunTurnOptions['getBoundRuntimePlan'];
+  resolveRunPlan?: typeof resolveAgentRunPlanParts;
 }): Promise<{
   decision: FrozenRuntimePlanDecision;
   unavailableFallback: boolean;
@@ -3272,11 +3434,34 @@ export async function freezeRuntimePlanForTurn(input: {
   if (!canonicalModel) {
     throw new Error('Runtime plan compilation requires a frozen model.');
   }
-  // Everything no message decides, beside the thread's previous plan.
+  const { routeAssignment, freezeToolSelections, assignmentForPlan } = await import('../config/model-routing.ts');
+  // Keep the OpenAI view already read for routing or tool selection. A null
+  // frozen choice alone cannot distinguish a subscription from a missing key.
+  let openai: import('../config/model-routing.ts').ModelConnection | undefined;
+  const choices: Pick<ConfigStore, 'getModelConnection'> = {
+    async getModelConnection(vendor, env) {
+      const view = await configStore.getModelConnection(vendor, env);
+      if (vendor === 'openai') openai = view;
+      return view;
+    },
+  };
+  const assignment = await routeAssignment({ ...input.assignment, model: canonicalModel }, choices, input.platformEnv,
+    input.assignment.modelRoute ? input.turn : undefined);
+  const route = assignment.modelRoute;
+  if (!route || assignment.modelUnavailable) {
+    throw (await import('../config/installation-model-access.ts')).providerSetupRequired(canonicalModel.split('/')[0]!, true);
+  }
+  const engine = route.harness !== 'standard' ? {
+    resolvedModel: (await import('../agents/engine-route.ts')).engineRuntimeModel({ engine: route.harness }, canonicalModel),
+  } : undefined;
+  const selections = !engine && await turnReads()?.hasModelSelections?.()
+    ? await freezeToolSelections(choices, input.platformEnv) : undefined;
+  const imageSelection = openai;
   const [parts, previous] = await Promise.all([
-    resolveAgentRunPlan({
-      assignment: input.assignment,
+    (input.resolveRunPlan ?? resolveAgentRunPlanParts)({
+      assignment,
       model: canonicalModel,
+      ...(selections ? { toolSelections: selections } : {}),
       workspaceId: input.turn.workspaceId,
       ...(input.turn.actorMembershipId
         ? { connections: { actorMembershipId: input.turn.actorMembershipId, config: configStore } }
@@ -3284,6 +3469,8 @@ export async function freezeRuntimePlanForTurn(input: {
       env: input.platformEnv,
       settings: input.settingsStore ?? getSettingsStore(input.platformEnv),
       roles: configStore,
+      ...(imageSelection && { imageSelection: async () => imageSelection }),
+      ...engine,
     }),
     input.turn.actorMembershipId
       ? input.getBoundRuntimePlan?.(
@@ -3300,7 +3487,19 @@ export async function freezeRuntimePlanForTurn(input: {
     previous.conversation.channelId === input.turn.channelId &&
     previous.conversation.threadTs === input.turn.threadTs;
   const frontDesk = compileFrontDeskPlan(input.turn, input.assignment);
-  const candidate = compileAgentRunPlan(parts, {
+  const toolSelections = !engine && (parts.imageCapability.filled || parts.codingWorkspace || parts.directCodingWorkspace)
+    ? selections ?? await freezeToolSelections(choices, input.platformEnv) : undefined;
+  // Without a batch, tool choices arrive after role resolution. A native
+  // OpenAI reply also has a selection, even though it freezes no tool keys.
+  if (!selections && parts.imageCapability.filled && openai?.method === 'subscription') {
+    const { pictureCompanion, usablePictureSubscription } = await import('../images/provider.ts');
+    if (pictureCompanion(input.platformEnv) && await usablePictureSubscription(openai, input.platformEnv)) {
+      parts.imageCapability = workspacePictureCapability();
+    }
+  }
+  const admitted = await assignmentForPlan(assignment, configStore, input.platformEnv, selections ?? toolSelections);
+  const candidate = compileAgentRunPlan({ ...parts, assignment: admitted }, {
+    ...(admitted.modelRoute && toolSelections ? { toolSelections } : {}),
     ...(installation ? { installation } : {}),
     turn: input.turn,
     // The constant guidance opens the agent's system prompt in code
@@ -3314,6 +3513,12 @@ export async function freezeRuntimePlanForTurn(input: {
     }),
     ...(frontDesk ? { frontDesk } : {}),
   });
+  if (installation && route.payer === 'workspace-subscription') {
+    const { warmHostedClaude, hostedClaudeRoute } = await import('../config/hosted-engine.ts');
+    if (!input.platformEnv || !await warmHostedClaude(input.platformEnv) || !hostedClaudeRoute(input.platformEnv, candidate)) {
+      throw new (await import('../agents/engine-route.ts')).EngineReplyRefused();
+    }
+  }
   const decision = input.persist
     ? await input.persist(candidate)
       : {
@@ -3325,6 +3530,13 @@ export async function freezeRuntimePlanForTurn(input: {
     candidate.conversation.continuityKey
   ) {
     throw new Error('Frozen RuntimePlanV2 belongs to another Slack conversation.');
+  }
+  const { hasImplicitKeys, rememberImplicitKeys } = await import('../agents/turn-selections.ts');
+  if (!admitted.modelRoute && decision.runtimePlan.harnessRevision === candidate.harnessRevision) {
+    rememberImplicitKeys(decision.runtimePlan);
+  } else if (hasImplicitKeys(decision.runtimePlan)) {
+    // A store may reuse another admission's object. Leave that turn's mark alone.
+    return { decision: { ...decision, runtimePlan: { ...decision.runtimePlan } }, unavailableFallback: parts.sandboxUnavailableFallback };
   }
   return { decision, unavailableFallback: parts.sandboxUnavailableFallback };
 }
@@ -3448,20 +3660,6 @@ export async function deliverAgentFailureFinal(
 /** A setup's wake that fails before it replies still tells the person the setup finished. */
 function failureFinalText(turn: Pick<NormalizedSlackTurn, 'setupWake'>, text: string): string {
   return turn.setupWake ? `${turn.setupWake.notice}\n\n${text}` : text;
-}
-
-function resolvedAssignmentModel(assignment: ResolvedAssignment): string | undefined {
-  if (assignment.model) return assignment.model;
-  if (assignment.runtimeContract === 'chickpea-v1') return undefined;
-  return tryResolveAgentModel(assignment.agent);
-}
-
-function tryResolveAgentModel(agent: Parameters<typeof resolveAgentModel>[0]): string | undefined {
-  try {
-    return resolveAgentModel(agent);
-  } catch {
-    return undefined;
-  }
 }
 
 export function sanitizeError(err: unknown): string {

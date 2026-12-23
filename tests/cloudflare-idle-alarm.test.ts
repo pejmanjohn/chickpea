@@ -51,7 +51,7 @@ const compiled = ts.transpileModule(
 class StateStoreProbe { boot = { call() {} };
 ${[
     'alarm', 'drainRelayAlarm', 'deliverStopNotices', 'admitSlackTurn', 'afterSlackAdmission', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt',
-    'runnerMode', 'keepWarmTickAt', 'dispatchingWhile', 'hold', 'threadRunnerTurn', 'call',
+    'runnerMode', 'keepWarmTickAt', 'dispatchingWhile', 'hold', 'threadRunnerTurn', 'call', 'engineBackground',
   ].map(stateMethod).join('\n')} }\nStateStoreProbe`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
@@ -234,6 +234,7 @@ function idleStore(costs: PartCosts, options: {
     return { client: {} };
   };
   store.probe.stores = {
+    config: { db: {} },
     management: {
       cleanupRetention() {
         sweeps += 1;

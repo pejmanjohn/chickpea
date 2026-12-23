@@ -17,8 +17,8 @@ import { describeProviderKeySources } from './provider-keys.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
-import { findImageModel } from '../model-catalog/image-profiles.ts';
-import { imageModelProfileReady } from '../images/provider.ts';
+import { findImageModel, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
+import { pictureCompanion, usablePictureSubscription } from '../images/provider.ts';
 import type {
   RuntimePlanCodingModelV1,
   RuntimePlanImageCapabilityV3,
@@ -228,10 +228,12 @@ function catalogRevisionForModel(
 export type ModelRoleUnsetReason = 'role_unset' | 'credential_missing' | 'funding_not_offered';
 
 export type ModelRoleResolution =
-  | { modelId: string; providerId: string; source: 'pinned' | 'workspace_default'; effort?: ModelEffort }
+  | { modelId: string; providerId: string; source: 'pinned' | 'workspace_default'; effort?: ModelEffort; workspacePicture?: true }
   | { unset: true; reason: ModelRoleUnsetReason };
 
 export interface ModelRoleReader {
+  getModelConnections?: import('./store.ts').ConfigStore['getModelConnections'];
+  getModelConnection?: import('./store.ts').ConfigStore['getModelConnection'];
   getWorkspaceModelRole(
     workspaceId: string,
     role: NonChatModelRole,
@@ -243,6 +245,9 @@ export interface ModelRoleReader {
 }
 
 export interface ResolveAgentModelForRoleInput {
+  /** A frozen key stays on its route. Null denies a key. */
+  frozenImageKey?: boolean | null | undefined;
+  imageSelection?: ModelRoleReader['getModelConnection'];
   role: NonChatModelRole;
   agent: Pick<CustomAgentConfig, 'id'> & Pick<CustomAgentConfig, 'kind'>;
   /** The Agent's own override row, when one exists. */
@@ -274,7 +279,34 @@ export async function resolveAgentModelForRole(
         }
       : undefined;
   if (!resolved) return { unset: true, reason: 'role_unset' };
+  // A retired image pin must never become a request on the provider's key.
+  if (input.role === 'image' && resolved.modelId === 'openai/chatgpt-image') {
+    return { unset: true, reason: 'credential_missing' };
+  }
   const providerId = providerPrefix(resolved.modelId);
+  const image = input.role === 'image' && findImageModel(resolved.modelId);
+  // Only the effective picture model changes. A saved key pin survives a
+  // switch and the current selection takes precedence over a present key.
+  if (image && !input.frozenImageKey && !input.hasProviderCredential && pictureCompanion(input.env)) {
+    const missing = { unset: true, reason: 'credential_missing' } as const;
+    if (!input.imageSelection && input.frozenImageKey !== null && image.authMethod === 'api_key') {
+      // A legacy caller without a selection reader only needs a candidate.
+      // Keep its key lookup local. The sender always checks the live route.
+      const unavailable = await roleProviderUnavailable(input, resolved.modelId);
+      if (!unavailable) return { ...resolved, providerId };
+      if (unavailable !== 'credential_missing') return { unset: true, reason: unavailable };
+    }
+    try {
+      const view = input.imageSelection ? await input.imageSelection('openai', input.env) :
+        await (await import('./model-routing.ts')).workerSelection('openai', input.env);
+      if (view.method === 'subscription') {
+        return await usablePictureSubscription(view, input.env)
+          ? { ...resolved, modelId: WORKSPACE_PICTURE_ID, providerId, workspacePicture: true } : missing;
+      }
+      if (!input.imageSelection || input.frozenImageKey === null || view.method !== 'api_key' || !view.usable) return missing;
+    } catch { return missing; }
+  }
+  if (image && image.authMethod === 'subscription') return { unset: true, reason: 'credential_missing' };
   const unavailable = await roleProviderUnavailable(input, resolved.modelId);
   if (unavailable) return { unset: true, reason: unavailable };
   return { ...resolved, providerId };
@@ -284,12 +316,6 @@ async function roleProviderUnavailable(
   input: ResolveAgentModelForRoleInput,
   modelId: string,
 ): Promise<ModelProviderUnavailableReason | undefined> {
-  const imageProfile = input.role === 'image' ? findImageModel(modelId) : undefined;
-  if (imageProfile?.authMethod === 'subscription') {
-    // The provider-wide seam cannot make a Node-only subscription lane appear
-    // on Cloudflare or bypass its own connection status.
-    return (await imageModelProfileReady(imageProfile, input.env, input.settings)) ? undefined : 'credential_missing';
-  }
   const providerId = providerPrefix(modelId);
   if (input.hasProviderCredential) {
     return (await input.hasProviderCredential(providerId)) ? undefined : 'credential_missing';
@@ -303,10 +329,13 @@ async function roleProviderUnavailable(
 
 /** Read both role rows, then resolve. The store is the only role authority. */
 export async function resolveAgentModelRoleFromStore(input: {
+  /** A frozen key stays on its route. Null denies a key. */
+  frozenImageKey?: boolean | null | undefined;
   role: NonChatModelRole;
   workspaceId: string;
   agent: Pick<CustomAgentConfig, 'id' | 'kind'>;
   reader: ModelRoleReader;
+  imageSelection?: ModelRoleReader['getModelConnection'];
   env?: PlatformEnv;
   settings?: SettingsStore;
   hasProviderCredential?: (providerId: string) => Promise<boolean>;
@@ -316,6 +345,8 @@ export async function resolveAgentModelRoleFromStore(input: {
     input.reader.getWorkspaceModelRole(input.workspaceId, input.role),
   ]);
   return resolveAgentModelForRole({
+    frozenImageKey: input.frozenImageKey,
+    imageSelection: input.imageSelection ?? input.reader.getModelConnection?.bind(input.reader),
     role: input.role,
     agent: input.agent,
     ...(agentRole ? { agentRole } : {}),
@@ -340,6 +371,7 @@ export function imageCapabilityForResolution(
   if ('unset' in resolution) {
     return { role: 'image', filled: false, acceptsImageInput: false };
   }
+  if (resolution.workspacePicture) return workspacePictureCapability();
   const profile = findImageModel(resolution.modelId);
   return {
     role: 'image',
@@ -353,6 +385,10 @@ export function imageCapabilityForResolution(
       ? { supportsOutputControls: false }
       : {}),
   };
+}
+
+export function workspacePictureCapability(): RuntimePlanImageCapabilityV3 {
+  return { role: 'image', filled: true, acceptsImageInput: true, maxOutputsPerCall: 1, supportsOutputControls: false };
 }
 
 /** The Agent's own frozen chat route: the coding role's fallback. */
@@ -437,7 +473,9 @@ export async function resolveCodingModelForPlan(input: {
       ...roleEffort,
       attribution,
     };
-  } catch {
+  } catch (error) {
+    // An unanswered selection must not silently change the coding model.
+    if (error instanceof (await import('./installation-model-access.ts')).ModelSelectionReadError) throw error;
     // Missing key, removed provider, or a model the active catalog no longer
     // serves: fall back silently rather than disabling coding.
     return agentModel(true);

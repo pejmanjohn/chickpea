@@ -1,3 +1,4 @@
+import { classifyPromptFailure } from './prompt.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
@@ -22,6 +23,8 @@ import type { ResidencyHoldChange } from '../state/residency-hold.ts';
  */
 
 export type RuntimeLatencyEvent =
+  | 'handoff_call'
+  | 'handoff_entry'
   | 'relay_alarm'
   | 'turn_latency'
   | 'answer_release'
@@ -364,9 +367,16 @@ class ObjectBootMarks<Method extends string> {
     method: Method,
     from: { sentAt?: number | undefined; turnJobId?: string | undefined } = {},
   ): void {
-    if (this.served) return;
-    this.served = true;
+    const id = from.turnJobId;
+    const first = !this.served;
     const at = this.now();
+    if (id && (method === 'wake' || method === 'admit')) {
+      const call = method === 'admit' ? 'runner_admit' : this.event === 'agent_boot' ? 'agent_wake' : 'runner_wake';
+      void import('./handoff-timing.ts').then(m => m.entered(id, call, at, this.constructStartedAt,
+        first, first && this.cold, this.sink)).catch(() => undefined);
+    }
+    if (!first) return;
+    this.served = true;
     const constructedAt = this.constructedAt ?? at;
     emitRuntimeLatency(this.event, {
       ...this.fields,
@@ -459,6 +469,7 @@ export type TurnFirstWrite =
 export type TurnAnswerTextSurface = 'stream' | 'final';
 
 export interface TurnLatencyContext {
+  timeline?: import('./turn-timeline.ts').TurnTimeline;
   /** `turn_jobs.enqueued_at`: when the relay durably admitted the turn. */
   admittedAt?: number;
   /** `turn_jobs.received_at`: gateway inbox acceptance, else admission. */
@@ -494,6 +505,7 @@ export interface TurnWork {
 }
 
 export class TurnLatencyTracker {
+  answerMarks?: import('../slack/answer-marks.ts').AnswerMarks;
   private readonly startedAt: number;
   private modelStartAt: number | undefined;
   private work: TurnWork | undefined;
@@ -658,6 +670,8 @@ export class TurnLatencyTracker {
       : Math.min(releasedAnswerAt, answerTextAt ?? releasedAnswerAt);
     const model = modelToken(this.ids.model);
     emitRuntimeLatency('turn_latency', {
+      ...this.answerMarks?.fields(since),
+      ...this.context.timeline?.fields(admittedAt),
       turnRef: opaqueTurnRef(this.ids.turnJobId),
       runRef: opaqueRunRef(this.ids.runId),
       lane: this.context.lane,
@@ -1383,11 +1397,11 @@ export class ModelStepMarks {
       this.open.delete(turnId);
       const { usage, output, finishReason } = event.response;
       const { request } = event;
-      emitRuntimeLatency('model_step', {
+      const write = (stopped: boolean) => emitRuntimeLatency('model_step', {
         turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
         modelToken: modelToken(request && `${request.providerId}/${request.requestedModel}`),
         purpose: event.purpose,
-        outcome: event.isError ? 'error' : finishReason,
+        outcome: stopped ? 'aborted' : event.isError ? 'error' : finishReason,
         durationMs: event.durationMs,
         firstTokenMs: open?.firstTokenAt === undefined ? undefined : open.firstTokenAt - open.startedAt,
         firstTextMs: open?.firstTextAt === undefined ? undefined : open.firstTextAt - open.startedAt,
@@ -1406,6 +1420,8 @@ export class ModelStepMarks {
         clearedToolUses: open?.cleared?.toolUses,
         clearedInputTokens: open?.cleared?.inputTokens,
       }, this.sink);
+      if (event.isError) classifyPromptFailure(write);
+      else write(false);
     } catch {
       // Observability is best effort and never changes the model request.
     }

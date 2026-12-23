@@ -13,12 +13,13 @@ import type {
   RoutineReportDateDelivery,
 } from './day-post-types.ts';
 import { isOpaqueRoutineId } from './ids.ts';
-import { isReportDay, type RoutineStoreLogic } from './store.ts';
+import { isReportDay, requireOrdinaryRun, type RoutineStoreLogic } from './store.ts';
 import { routinePostCount, RoutineStateError, type RoutineDeliveryPosts, type RoutineRun } from './types.ts';
 
 type DayPostStore = Pick<RoutineStoreLogic, 'db' | 'getRun' | 'appendRunAudit'>;
 
-export function executeDayPostRequest(store: DayPostStore, request: RoutineDayPostRpcRequest): RoutineDayPostRpcResponse {
+export function executeDayPostRequest(store: DayPostStore, request: RoutineDayPostRpcRequest, engineSchedules?: 1): RoutineDayPostRpcResponse {
+  if (engineSchedules !== 1 && 'occurrenceId' in request.input) requireOrdinaryRun(store.db, request.input.occurrenceId);
   switch (request.kind) {
     case 'list_report_date_deliveries':
       return { kind: 'report_date_deliveries', deliveries: listReportDateDeliveries(store, request.input) };

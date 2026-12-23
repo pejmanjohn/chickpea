@@ -413,8 +413,7 @@
     // The device authorization capability is intentionally browser-memory only.
     // It is cleared on cancellation, expiry, completion, or navigation and is
     // never rendered or persisted.
-    chatgptPlan: { descriptor: null, dialog: false, dialogId: 0, copied: false, copyNotice: "", completed: false, baseline: null, deadline: 0, timer: null, epoch: 0 },
-    openAiSubscription: { attempt: null, timer: null, requestId: 0, busy: "", error: "", notice: "" },
+    providerConnections: {},
     // null = favorites not yet fetched (picker/Settings load them lazily). The
     // profile Model picker distinguishes "not loaded" (fall back to static
     // suggestions mid-load) from "loaded but empty" (suppress the group). Readers
@@ -1092,6 +1091,7 @@
       state.profileScreen = "list";
       render();
       loadOnboardingIfUnread();
+      if (!onboardingOnChickpeaModels() && state.onboarding && state.onboarding.stage === "choose_provider") loadProviderConnections().then(render);
       return;
     }
     if (parts[1] === "usage" && USAGE_ADMIN_UI) { applyUsageQuery(location.search || ""); openUsage(); return; }
@@ -1164,9 +1164,7 @@
       return;
     }
     clearDeferredRender();
-    if ((state.openAiSubscription.attempt || state.openAiSubscription.busy === "start") && (state.view !== "settings" || state.settingsSection !== "providers")) {
-      stopOpenAiSubscriptionAttempt(true);
-    }
+    leaveProviderForms();
     var renderedPath = pagePositionKey();
     var resetPagePosition = routeReady && !!lastRenderedPath && renderedPath !== lastRenderedPath;
     lastRenderedPath = renderedPath;
@@ -1176,14 +1174,15 @@
     // not pull focus out of the field a person is typing into: remember it and
     // its caret, and put them back below unless the render moves focus itself.
     var typingFocus = captureTypingFocus(app);
-    var chatgptFocusAction = state.chatgptPlan.dialog && document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute("data-action") : "";
+    var claudeField = document.getElementById("claude-sign-in-token");
+    var claudeDraft = claudeField && claudeField.value;
     // Native <details> menus carry their open state only in the DOM. Keep the
     // ones the person opened when a background render redraws the page; a
     // render from their own click still closes menus as that action intends.
     var openDetails = renderingForUserEvent() ? null : captureOpenDetails(app);
     var tokenField = document.getElementById && document.getElementById("slack-apps-token");
     var tokenDraft = tokenField && tokenField.value ? tokenField.value : "";
-    var overlays = chatgptPlanDialogHtml() + installationDialogHtml() + teamConfirmModalHtml() + composioSetupModalHtml() + managedAuthorizationModalHtml() + connectorSettingsConfirmModalHtml() + leavePromptModalHtml() + connectionRemoveModalHtml() + apiConnectionRemoveModalHtml() + slackDisconnectModalHtml() + slackAppsConfirmModalHtml() + githubDisconnectModalHtml() + sandboxConfirmModalHtml() + agentScheduleDeleteModalHtml() + websiteLoginDialogHtml() + scheduledRoutineSummaryModalHtml() + scheduledDeleteModalHtml();
+    var overlays = installationDialogHtml() + teamConfirmModalHtml() + composioSetupModalHtml() + managedAuthorizationModalHtml() + connectorSettingsConfirmModalHtml() + leavePromptModalHtml() + connectionRemoveModalHtml() + apiConnectionRemoveModalHtml() + slackDisconnectModalHtml() + slackAppsConfirmModalHtml() + githubDisconnectModalHtml() + sandboxConfirmModalHtml() + agentScheduleDeleteModalHtml() + websiteLoginDialogHtml() + scheduledRoutineSummaryModalHtml() + scheduledDeleteModalHtml();
     if (state.view === "onboarding") {
       app.className = "frame onboarding-frame";
       app.innerHTML = onboardingShellHtml() + overlays;
@@ -1210,14 +1209,9 @@
       var redrawnTokenField = document.getElementById("slack-apps-token");
       if (redrawnTokenField && !redrawnTokenField.disabled) redrawnTokenField.value = tokenDraft;
     }
-    if (state.chatgptPlan.dialog) {
-      [document.querySelector(".topbar"), document.querySelector(".body")].forEach(function (region) {
-        if (!region) return;
-        region.inert = true;
-        if (region.setAttribute) region.setAttribute("aria-hidden", "true");
-      });
-      var planFocusTarget = chatgptFocusAction && chatgptFocusAction.indexOf("chatgpt-plan-") === 0 && chatgptFocusAction !== "chatgpt-plan-open" ? chatgptFocusAction : "chatgpt-plan-close";
-      focusAction(document.querySelector('[data-action="' + planFocusTarget + '"]') ? planFocusTarget : "chatgpt-plan-close");
+    if (claudeDraft) {
+      var redrawnClaude = document.getElementById("claude-sign-in-token");
+      if (redrawnClaude && !redrawnClaude.disabled) redrawnClaude.value = claudeDraft;
     }
     if (state.mobileAgentRosterFocus) {
       var mobileRosterFocus = state.mobileAgentRosterFocus === "close"
@@ -2428,9 +2422,14 @@
     return rows.length ? rows : null;
   }
 
+  function usageProviderLabel(id) {
+    return id === "anthropic" || id === "openai" ? providerMeta(id).name : id;
+  }
+
   function usageOperationProvider(detail) {
     var measurement = (detail.measurements || []).at(-1);
-    return measurement && (measurement.returnedProvider || measurement.providerRoute || measurement.requestedProvider) || detail.operation.requestedProvider || "Unknown";
+    var provider = measurement && (measurement.returnedProvider || measurement.providerRoute || measurement.requestedProvider) || detail.operation.requestedProvider;
+    return usageProviderLabel(provider) || "Unknown";
   }
 
   function usageOperationModel(detail) {
@@ -2512,6 +2511,7 @@
       var channel = state.usageGroupBy === "channel" ? (state.channelIndex || []).find(function (candidate) { return candidate.channelId === group.key; }) : null;
       var agentName = state.usageGroupBy === "agent" && group.key !== "unknown" ? usageAgentName(group.key) : "";
       var label = group.label || agentName || (channel && normalizeChannelLabel(channel.channelName)) || (state.usageGroupBy === "channel" && group.key === "direct_message" ? "Direct message" : state.usageGroupBy === "channel" && group.key === "web_chat" ? "Web chat" : group.key) || "Unknown";
+      if (state.usageGroupBy === "provider") label = usageProviderLabel(label);
       label = state.usageGroupBy === "channel" && label !== "Direct message" && label !== "Web chat" && !String(label).startsWith("#") ? "#" + label : label;
       return '<tr><td><button type="button" class="usage-row-action" data-action="usage-group-filter" data-value="' + esc(group.key) + '" data-label="' + esc(label) + '">' + esc(label) + '</button></td>' +
         '<td class="number">' + usageInt(group.operationCount) + '</td><td class="number">' + usageInt(group.inputTokens) + '</td>' +
@@ -4371,6 +4371,9 @@
 
   function onboardingProviderConfigured(id) {
     var provider = onboardingRuntimeProvider(id);
+    var connection = state.providerConnections[id];
+    if (connection && (connection.recoverKey || connection.choiceFailed)) return false;
+    if (connection && connection.status.method === "subscription") return !!selectedSubscription(id);
     return !!(provider && provider.configured);
   }
 
@@ -4416,7 +4419,9 @@
       : configured
         ? (state.onboardingBusy ? "Continuing&hellip;" : "Continue with " + esc(selected.shortName || selected.name))
         : (state.onboardingBusy ? "Validating&hellip;" : "Validate key and continue");
-    return '<section class="onboarding-panel"><p class="onboarding-eyebrow">' + onboardingStepEyebrow() + '</p>' +
+    var signedIn = selected && selectedSubscription(selected.id)
+      ? '<p class="subscription-ready" role="status">✓ Signed in with your ' + subscriptionName(selected.id) + ' subscription. Continue below to choose a model.</p>' : "";
+    return '<section class="onboarding-panel">' + signedIn + '<p class="onboarding-eyebrow">' + onboardingStepEyebrow() + '</p>' +
       '<h1 class="onboarding-title">Choose your model provider</h1>' +
       '<p class="onboarding-lede">Chickpea uses this provider’s models to reply. You can change it later.</p>' +
       '<div class="onboarding-provider-list" role="group" aria-label="Model provider">' + providers.map(function (provider) {
@@ -4428,10 +4433,16 @@
 
   function onboardingProviderRowHtml(provider, selected) {
     var ready = onboardingProviderConfigured(provider.id);
-    // Hosted, OpenAI is an API key only: no ChatGPT subscription is offered there.
-    var offersSubscription = provider.id === "openai" && SELF_HOSTED && !ready;
+    var connection = state.providerConnections[provider.id];
+    var offered = connection && connection.offered;
+    var models = providerMeta(provider.id).sub;
+    var account = subscriptionName(provider.id);
+    var summary = selectedSubscription(provider.id) ? models + " via your " + account + " subscription" :
+      offered && !ready ? models + " with an API key or a " + account + " subscription" : provider.summary;
     var status = ready
       ? '<span class="onboarding-provider-status is-ready">Ready</span>'
+      : connection && connection.readFailed ? '<span class="onboarding-provider-status">Needs attention</span>'
+      : offered ? '<span class="onboarding-provider-status">API key or sign-in</span>'
       : '<span class="onboarding-provider-status">' + icon("key") + 'Needs API key</span>';
     return (provider.keyless ? '<p class="onboarding-provider-divider">Or try without a key</p>' : '') +
       '<div class="onboarding-provider-card' + (selected ? ' selected' : '') + '">' +
@@ -4439,21 +4450,29 @@
       '<span class="onboarding-provider-radio" aria-hidden="true"></span>' +
       '<span class="onboarding-provider-tile">' + onboardingProviderLogoHtml(provider) + '</span>' +
       '<span class="onboarding-provider-copy"><span class="onboarding-provider-name">' + esc(provider.name) + '</span>' +
-      '<span class="onboarding-provider-summary">' + esc(offersSubscription ? "GPT models with an API key or a ChatGPT subscription" : provider.summary) + '</span></span>' +
+      '<span class="onboarding-provider-summary">' + esc(summary) + '</span></span>' +
       status + '</button>' +
-      (selected && !ready ? onboardingProviderSetupHtml(provider, offersSubscription) : '') + '</div>';
+      (selected && !ready ? onboardingProviderSetupHtml(provider, connection) :
+        selected ? connectionFeedbackHtml(provider.id, connection) : '') + '</div>';
   }
 
-  function onboardingProviderSetupHtml(provider, offersSubscription) {
-    var subscriptionSetup = offersSubscription
-      ? '<div class="onboarding-provider-subscription"><p class="hint"><strong>Have a ChatGPT subscription?</strong><br>' + (IS_CLOUDFLARE ? 'Connect your plan with a local coding agent, then return here to choose a model.' : 'Sign in to use your plan for chat, then return here to choose a model.') + '</p><a class="btn btn-soft" href="/admin/settings/providers?return=onboarding">' + (IS_CLOUDFLARE ? 'Connect ChatGPT' : 'Connect ChatGPT subscription') + '</a></div>'
-      : "";
-    return '<div class="onboarding-provider-setup">' +
-      '<label class="field" for="onboarding-provider-key"><span class="field-label">' + esc(provider.keyLabel) + '</span><input class="input" id="onboarding-provider-key" type="password" autocomplete="off" spellcheck="false" data-action="onboarding-provider-key" data-provider="' + esc(provider.id) + '" value="' + esc(state.onboardingProviderKey) + '" placeholder="' + (provider.id === "google" ? "AQ.Ab..." : "Paste your key") + '"></label>' +
-      '<div class="onboarding-provider-key-meta"><span>' + icon("lock-closed") + 'Stored encrypted and never shown again.</span>' +
+  function onboardingProviderSetupHtml(provider, connection) {
+    var key = '<label class="field" for="onboarding-provider-key"><span class="field-label">' + esc(provider.keyLabel) + '</span><input class="input" id="onboarding-provider-key" type="password" autocomplete="off" spellcheck="false" data-action="onboarding-provider-key" data-provider="' + esc(provider.id) + '" value="' + esc(state.onboardingProviderKey) + '" placeholder="' + (provider.id === "google" ? "AQ.Ab..." : "Paste your key") + '"></label>' +
+      '<div class="onboarding-provider-key-meta"><span>' + icon("lock-closed") + (connection && connection.offered ? 'Stored encrypted' : 'Stored encrypted and never shown again.') + '</span>' +
       '<a href="' + esc(provider.keyUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(provider.keyLinkLabel) + ' <span aria-hidden="true">&#8599;</span></a></div>' +
-      (provider.id === "google" ? '<p class="hint">' + esc(GEMINI_KEY_HINT) + '</p>' : '') +
-      subscriptionSetup + '</div>';
+      (provider.id === "google" ? '<p class="hint">' + esc(GEMINI_KEY_HINT) + '</p>' : '');
+    if (!connection) return '<div class="onboarding-provider-setup">' + key + '</div>';
+    var id = provider.id;
+    var account = subscriptionName(id);
+    if (connection.savedKey) key = subscriptionButton(id, "key", "Use API key", "primary", connection.busy);
+    var form = subscriptionSignInHtml(id, connection);
+    if (form || !connection.offered) return '<div class="onboarding-provider-setup">' + key + form + connectionFeedbackHtml(id, connection) + '</div>';
+    var description = id === "openai" ? "Sign in with your ChatGPT subscription using a short code on OpenAI." :
+      "Sign in by pasting a token from a terminal on a computer where you use Claude.";
+    return '<div class="onboarding-provider-setup">' + connectionFeedbackHtml(id, connection) + '<div class="subscription-choices"><div><strong>API key</strong>' +
+      (connection.savedKey ? '<p>Saved in Chickpea</p>' : '<p>Paste an ' + provider.name + ' API key to use ' + providerMeta(id).sub + '.</p>') + key + '</div><div><strong>' + account + ' subscription</strong><p>' + description + '</p>' +
+      subscriptionNoticeHtml() + subscriptionButton(id, "start", "Sign in with " + account, "primary", state.onboardingBusy) + '</div></div></div>';
+
   }
 
   function onboardingModelOptions() {
@@ -7961,18 +7980,32 @@
     if (draft.canEdit === false) {
       return '<div class="field"><span class="field-label">Model</span>' + sourceSummary + '<div class="input mono" aria-label="Agent model">' + esc(effectiveId ? modelOptionLabel(effectiveId, effectiveName) : "Not selected") + '</div></div>';
     }
+    var entry = effectiveId && modelProviderEntry(effectiveId);
+    var disconnected = entry && entry.source === "workspace_subscription" && !entry.configured;
+    var recovery = "";
+    if (disconnected) {
+      var name = subscriptionName(entry.id);
+      sourceSummary = '<div class="workspace-default-meta"><span class="badge-src is-danger">Needs sign-in</span><span class="hint">' +
+        esc(effective) + ' · subscription disconnected</span></div>';
+      recovery = '<p class="field-error">The ' + name + ' subscription ' + (WORKSPACE_ADMIN_UI
+        ? 'is no longer connected. This Agent won’t reply until you reconnect it or switch ' + providerMeta(entry.id).name + ' to an API key.</p>' +
+          '<div class="prov-actions"><button type="button" class="btn btn-primary btn-sm" data-action="open-settings" data-section="providers">Reconnect in Model providers &#8599;</button>' +
+          (model ? '<span class="hint">Or <button type="button" class="link-btn" data-action="profile-model-reset">use the Workspace default</button></span>' : '') + '</div>'
+        : 'is disconnected. Ask a workspace Owner or Admin to reconnect it in Model providers, or pick another model.</p>' +
+          (model ? '<div><button type="button" class="btn btn-soft btn-sm" data-action="profile-model-reset">Use Workspace default</button></div>' : ''));
+    }
     var open = state.modelPickerOpen;
     // Click-to-open combobox (F6): the input is always the current pin; clicking
     // or focusing it opens the grouped options popover below, and typing filters.
     // The popover is a positioned overlay so it never reflows the form.
     return '<div class="field"><label class="field-label" for="p-model">Model</label>' + sourceSummary +
       '<div class="model-combo">' +
-      '<input class="input mono model-combo-input" id="p-model" name="model" type="text" value="' + esc(model) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (agentChatModelName(projected, workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-model">' +
+      '<input class="input mono model-combo-input" id="p-model"' + (disconnected ? ' aria-invalid="true"' : '') + ' name="model" type="text" value="' + esc(model) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (agentChatModelName(projected, workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-model">' +
       icon("chevron-down", "model-combo-caret") +
       (open ? modelPickerHtml(model) : "") +
       '</div>' +
-      '<p class="hint">' + (model ? 'This Agent stays on its pinned model until you <button type="button" class="link-btn" data-action="profile-model-reset">use the Workspace default</button>.' : 'This Agent follows live Workspace default changes.') + ' Manage choices in <button type="button" class="link-btn" data-action="open-settings">Settings &nearr;</button></p>' +
-      modelWarningHtml(model) +
+      (recovery || '<p class="hint">' + (model ? 'This Agent stays on its pinned model until you <button type="button" class="link-btn" data-action="profile-model-reset">use the Workspace default</button>.' : 'This Agent follows live Workspace default changes.') + ' Manage choices in <button type="button" class="link-btn" data-action="open-settings">Settings &nearr;</button></p>' +
+      modelWarningHtml(model)) +
       '</div>';
   }
 
@@ -8142,16 +8175,22 @@
       (projected.source === "workspace_default" ? projected.effectiveModel : "") || "";
     var source = model ? "Pinned" : "Workspace default";
     var effectiveId = model || workspaceModel;
+    var savedKeyModel = !model || model === draft.savedImageModel ? subscriptionPictureName(effectiveId) : "";
+    var inputValue = model && savedKeyModel ? savedKeyModel : model;
     var effectiveName = imageModelName(effectiveId);
     var effective = effectiveName || effectiveId || "Not selected";
-    var sourceSummary = '<div class="workspace-default-meta"><span class="badge-src">' + source + '</span><span class="' + (effectiveName ? "hint" : "mono hint") + '">' + esc(effective) + '</span></div>';
+    var retired = effectiveId === "openai/chatgpt-image";
+    var unavailable = retired ? '<p class="field-error">This image model is no longer available. Choose another image model.</p>' : "";
+    var sourceSummary = '<div class="workspace-default-meta"><span class="badge-src">' + source + '</span><span class="' + (effectiveName ? "hint" : "mono hint") + '">' + esc(effective) + '</span>' +
+      (savedKeyModel ? '<span class="badge badge-on"><span class="dot"></span>Ready</span>' : '') + '</div>';
+    if (savedKeyModel) sourceSummary += subscriptionPictureNote();
     if (draft.canEdit === false) {
-      return '<div class="field"><span class="field-label">Image model</span>' + sourceSummary + '<div class="input mono" aria-label="Agent image model">' + esc(effectiveId ? modelOptionLabel(effectiveId, effectiveName) : "Not selected") + '</div></div>';
+      return '<div class="field"><span class="field-label">Image model</span>' + sourceSummary + unavailable + '<div class="input mono" aria-label="Agent image model">' + esc(effectiveId ? modelOptionLabel(effectiveId, effectiveName) : "Not selected") + '</div></div>';
     }
     var open = state.imageModelPickerOpen;
-    return '<div class="field"><label class="field-label" for="p-image-model">Image model</label>' + sourceSummary +
+    return '<div class="field"><label class="field-label" for="p-image-model">Image model</label>' + sourceSummary + unavailable +
       '<div class="model-combo">' +
-      '<input class="input mono model-combo-input" id="p-image-model" name="imageModel" type="text" value="' + esc(model) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (imageModelName(workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-image-model">' +
+      '<input class="input mono model-combo-input" id="p-image-model" name="imageModel" type="text" value="' + esc(inputValue) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (imageModelName(workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-image-model">' +
       icon("chevron-down", "model-combo-caret") +
       (open ? imageModelPickerHtml(model) : "") +
       '</div>' +
@@ -8184,7 +8223,7 @@
       models.filter(function (model) { return model.providerId === providerId; })
         .forEach(function (model) {
           var note = model.authMethod === "subscription"
-            ? " \u00b7 ChatGPT subscription \u00b7 generation only" + (model.maxOutputs === 1 ? " \u00b7 one per call" : "")
+            ? " · ChatGPT subscription · generation and edits" + (model.maxOutputs === 1 ? " \u00b7 one per call" : "")
             : model.lowerCost ? " \u00b7 lower cost" : "";
           html += '<button type="button" class="combo-opt ' + (current === model.id ? "active" : "") + '" data-action="pick-image-model" data-model="' + esc(model.id) + '">' + modelOptionHtml(model.id, model.name, note) + '</button>';
         });
@@ -13268,6 +13307,7 @@
   // already user-facing and passes through.
   function pickerSourcePhrase(source) {
     if (!source) return "";
+    if (source === "workspace_subscription") return "via your subscription";
     if (source === "Workers AI binding") return "Workers AI binding";
     if (source === "registered in src/app.ts") return "via your key";
     if (source.indexOf("via ") === 0) return "via environment";
@@ -13282,6 +13322,7 @@
   // provider renders the server's suggestions, which carry the starred models.
   function pickerModelsFor(provider, adminId) {
     var suggestions = (provider.suggestions || []).slice();
+    if (provider.source === "workspace_subscription") return suggestions;
     if (adminId === "anthropic" || adminId === "openai") {
       var live = state.providerModels[adminId];
       if (live && state.providerModelsError[adminId] !== true) {
@@ -15007,10 +15048,6 @@
     var head = '<div style="display:flex; flex-direction:column; gap:6px;">' +
       '<h1 class="page-title">Settings</h1>' +
       '<p class="hint">Configure GitHub and model providers.</p></div>';
-    var onboardingReturn = typeof location !== "undefined" &&
-        new URLSearchParams(location.search || "").get("return") === "onboarding"
-      ? '<div class="callout"><span>Connect a ChatGPT subscription and select it for chat. Then return to setup to choose its model.</span><a class="btn btn-primary btn-sm" href="/admin/onboarding">Return to setup</a></div>'
-      : "";
     var planReturnCallout = planReturn()
       ? '<div class="callout"><span>' + (state.planReturnSwitchFailed
         ? 'Your key is saved, but the switch to your own key did not finish. Go back to Plan to try again.'
@@ -15033,7 +15070,7 @@
     return head +
       settingsPanelHtml("slack", slackWorkspaceSettingsHtml()) +
       settingsPanelHtml("connectors", connectorsSettingsHtml()) +
-      settingsPanelHtml("providers", onboardingReturn + planReturnCallout + workspaceDefaultSection + workspaceImageRoleSectionHtml() + workspaceCodingRoleSectionHtml() + providerSection) +
+      settingsPanelHtml("providers", planReturnCallout + workspaceDefaultSection + workspaceImageRoleSectionHtml() + workspaceCodingRoleSectionHtml() + providerSection) +
       settingsPanelHtml("github", githubSectionHtml()) +
       (SELF_HOSTED ? settingsPanelHtml("sandbox", sandboxSectionHtml()) : "");
   }
@@ -15392,9 +15429,18 @@
     return imageModelCatalog().filter(function (model) { return model.id === modelId; })[0] || null;
   }
 
+  function subscriptionPictureName(modelId) {
+    var names = state.imageModels && state.imageModels.keyModelNames;
+    return names && Object.prototype.hasOwnProperty.call(names, modelId) ? names[modelId] : "";
+  }
+
+  function subscriptionPictureNote() {
+    return '<p class="hint">On the ChatGPT subscription, pictures use GPT Image 2.</p>';
+  }
+
   function imageModelName(modelId) {
     var known = imageModelById(modelId);
-    return known ? known.name : "";
+    return known ? known.name : subscriptionPictureName(modelId);
   }
 
   function imageModelProviderId(modelId) {
@@ -15416,7 +15462,7 @@
     var sentence = "When an Agent makes an image, the prompt text it writes and any images people post in that Slack thread are sent to " +
       (providers.length ? providers.join(", ") : "the model provider") + ".";
     var detail = selected && selected.authMethod === "subscription"
-      ? " " + selected.name + " uses the connected ChatGPT subscription and generates one image per call. It is generation only, and exact output settings are unavailable."
+      ? " " + selected.name + " uses the connected ChatGPT subscription and generates one image per call. It can edit images. Exact output settings are unavailable."
       : lowerCostNames.length ? " " + joinNames(lowerCostNames) + (lowerCostNames.length === 1 ? " costs" : " cost") +
         " less per image than the newer models, except at high quality and above." : "";
     return '<p class="hint">' + esc(sentence + detail) + '</p>';
@@ -15439,9 +15485,10 @@
     }
     var models = imageModelCatalog();
     var chosen = String(role.modelId || "");
-    var known = !chosen || models.some(function (model) { return model.id === chosen; });
+    var savedKeyModel = subscriptionPictureName(chosen);
+    var known = !chosen || !!savedKeyModel || !!imageModelById(chosen);
     if (!models.length && !chosen) {
-      var connectionHint = IS_CLOUDFLARE
+      var connectionHint = !state.providerConnections.openai || !state.providerConnections.openai.offered
         ? "Add an OpenAI API key in Model providers below to enable this choice."
         : "Connect an OpenAI API key or ChatGPT subscription in Model providers below to enable this choice.";
       return shelf('<div class="workspace-default-title-row">' + title + '<span class="badge badge-off"><span class="dot"></span>Not set</span></div>' +
@@ -15453,22 +15500,24 @@
       : known
         ? '<span class="badge badge-on"><span class="dot"></span>Ready</span>'
         : '<span class="badge badge-off"><span class="dot"></span>Repair required</span>';
-    var repair = known
+    var retired = chosen === "openai/chatgpt-image";
+    var repair = known || retired
       ? ""
       : '<a class="link-btn" href="/admin/settings/providers">Review ' + esc(imageModelProviderId(chosen)) + ' provider settings</a>';
     var summary = '<div class="workspace-default-title-row">' + title + healthBadge + '</div>' +
       '<div class="workspace-default-copy"><p class="hint">The image model for Chickpea and every Agent that is not pinned to its own.</p>' +
-      (known ? "" : '<p class="hint">' + esc(chosen + " is no longer available. Reconnect its provider to keep using it.") + '</p>') +
+      (savedKeyModel ? subscriptionPictureNote() : "") +
+      (known ? "" : '<p class="hint">' + esc(retired ? "This image model is no longer available. Choose another image model." : chosen + " is no longer available. Reconnect its provider to keep using it.") + '</p>') +
       '</div>' + repair;
     if (!models.length) return shelf(summary, "");
     var draft = String(state.workspaceImageRoleDraft || "");
     var values = models.map(function (model) { return model.id; });
-    if (chosen && values.indexOf(chosen) < 0) values.unshift(chosen);
+    if (!retired && chosen && values.indexOf(chosen) < 0) values.unshift(chosen);
     var optionHtml = '<option value=""' + (draft ? "" : " selected") + '>Not set</option>' +
       values.map(function (modelId) {
         var model = imageModelById(modelId);
-        var label = modelOptionLabel(modelId, model ? model.name : "") +
-          (model && model.authMethod === "subscription" ? " · ChatGPT subscription · generation only" + (model.maxOutputs === 1 ? " · one per call" : "") : "");
+        var label = modelOptionLabel(modelId, imageModelName(modelId)) +
+          (model && model.authMethod === "subscription" ? " · ChatGPT subscription · generation and edits" + (model.maxOutputs === 1 ? " · one per call" : "") : "");
         return '<option value="' + esc(modelId) + '"' + (modelId === draft ? ' selected' : '') + '>' + esc(label) + '</option>';
       }).join("");
     var changed = draft !== chosen;
@@ -15644,184 +15693,170 @@
     return '<div class="provider-card-copy"><p><span class="openai-auth-title">API key</span> &middot; ' + esc(source) + '</p><p class="provider-card-muted">' + esc(availability) + '</p></div>';
   }
 
-  function standardProviderCardBodyHtml(id, summary, ui, meta, editor) {
+  function standardProviderCardBodyHtml(id, summary, ui, meta, editor, feedback) {
     return '<div class="prov-body">' + providerCardCopyHtml(id, summary, meta) +
       (editor ? '<div class="provider-card-editor">' + editor + '</div>' : '') +
-      '<div class="provider-card-footer">' + providerActionsHtml(id, summary, ui) + '</div></div>';
+      (feedback || "") + '<div class="provider-card-footer">' + providerActionsHtml(id, summary, ui) + '</div></div>';
   }
 
-  function openAiSubscriptionConnected(summary) {
-    var status = summary && summary.subscription;
-    return !!status && (status.state === "connected" || status.state === "account_change_confirmation_required");
+  function subscriptionName(id) {
+    return id === "openai" ? "ChatGPT" : "Claude";
   }
 
-  function openAiAuthChoiceHtml(method, title, detail, available, active, busy) {
-    var label = active ? "Selected" : "Use for chat";
-    return '<div class="provider-step' + (active ? ' complete' : '') + '"><div><strong>' + esc(title) + '</strong><p class="provider-card-muted">' + esc(detail) + '</p></div>' +
-      '<button type="button" class="btn ' + (active ? 'btn-soft' : 'btn-ghost') + ' btn-sm" data-action="openai-auth-method" data-method="' + esc(method) + '"' +
-      (!available || active || busy ? ' disabled' : '') + '>' + label + '</button></div>';
+  function selectedSubscription(id) {
+    var ui = state.providerConnections[id];
+    return ui && ui.status.method === "subscription" && ui.status.subscriptionConnected;
   }
 
-  function openAiSubscriptionControlsHtml(summary) {
-    var subscriptionUi = state.openAiSubscription;
-    var attempt = subscriptionUi.attempt;
-    var status = summary.subscription || { state: "disconnected" };
-    var busy = !!subscriptionUi.busy;
-    var controls = "";
-    var copy = "Connect a ChatGPT account to use its subscription for supported chat models and ChatGPT Image generation.";
-    if (status.state === "account_change_confirmation_required" && attempt) {
-      copy = "A different ChatGPT account was authorized. Confirm the account change or cancel it.";
-      controls = '<button type="button" class="btn btn-primary btn-sm" data-action="openai-subscription-confirm"' + (busy ? ' disabled' : '') + '>Confirm account change</button>' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-action="openai-subscription-cancel"' + (busy ? ' disabled' : '') + '>Cancel</button>';
-    } else if (attempt) {
-      copy = 'Open OpenAI and enter <strong class="mono">' + esc(attempt.userCode) + '</strong>, the 9-character code shown on this Chickpea page. OpenAI calls this sign-in &ldquo;Codex CLI&rdquo;; no terminal is needed. Keep this Chickpea tab open to finish connecting.';
-      controls = '<a class="btn btn-primary btn-sm" href="' + esc(attempt.verificationUri) + '" target="_blank" rel="noopener noreferrer">Open OpenAI &nearr;</a>' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-action="openai-subscription-cancel"' + (busy ? ' disabled' : '') + '>Cancel</button>';
-    } else if (status.state === "account_change_confirmation_required") {
-      copy = "The account change can no longer be confirmed in this browser. Start again to choose the account.";
-      controls = '<button type="button" class="btn btn-soft btn-sm" data-action="openai-subscription-start"' + (busy ? ' disabled' : '') + '>Start again</button>';
-    } else if (status.state === "authorizing") {
-      copy = "Continue in the original sign-in tab, or wait for that code to expire before starting again here.";
-      controls = '<button type="button" class="btn btn-soft btn-sm" data-action="openai-subscription-start"' + (busy ? ' disabled' : '') + '>Start again</button>';
-    } else if (status.state === "connected") {
-      copy = "This installation shares one connected ChatGPT account for supported chat models and ChatGPT Image.";
-      controls = '<button type="button" class="btn btn-soft btn-sm" data-action="openai-subscription-start"' + (busy ? ' disabled' : '') + '>Reauthenticate</button>' +
-        '<button type="button" class="btn btn-ghost btn-sm danger-text" data-action="openai-subscription-disconnect"' + (busy ? ' disabled' : '') + '>Disconnect</button>';
-    } else {
-      if (status.state === "reconnect_required") copy = "Reconnect the ChatGPT account before using the subscription for chat or ChatGPT Image generation.";
-      else if (status.state === "error") copy = "The ChatGPT connection needs attention. Start a fresh connection.";
-      controls = '<button type="button" class="btn btn-soft btn-sm" data-action="openai-subscription-start"' + (busy ? ' disabled' : '') + '>Connect subscription</button>';
+  function subscriptionButton(id, action, label, style, disabled) {
+    return '<button type="button" class="btn btn-' + (style || "soft") + ' btn-sm" data-action="subscription-' + action +
+      '" data-provider="' + id + '"' + (disabled ? ' disabled' : '') + '>' + label + '</button>';
+  }
+
+  function subscriptionNoticeHtml() {
+    return '<p class="subscription-notice">Subscriptions are for personal agents only.</p>';
+  }
+
+  function connectionFeedbackHtml(id, ui) {
+    if (!ui) return "";
+    return (ui.choiceFailed ? '<p role="alert">The key was saved. Press Use API key to use it for chat.</p>' : '') +
+      (ui.readFailed ? '<p role="alert">Could not check this connection. Refresh to try again.</p>' +
+        subscriptionButton(id, "refresh", "Refresh", "primary", ui.busy) : '');
+  }
+
+  function subscriptionSignInHtml(id, ui) {
+    var busy = !!ui.busy;
+    var cancel = subscriptionButton(id, "cancel", "Cancel", "ghost", busy && ui.busy !== "poll");
+    var copy = ui.copied ? "Copied" : id === "openai" ? "Copy code" : "Copy";
+    var feedback = ui.copyError ? '<p class="field-error" role="alert">Copy failed. Select the text and copy it manually.</p>' : "";
+    if (ui.paste) {
+      return subscriptionNoticeHtml() + '<div class="subscription-steps"><div><b>1</b><div>Run this in a terminal on a computer where you use Claude:' +
+        '<div class="subscription-command"><code>claude setup-token</code>' + subscriptionButton(id, "copy", copy) + '</div>' + feedback + '</div></div>' +
+        '<div><b>2</b><div><label for="claude-sign-in-token">Paste the sign-in token it prints:</label><div class="paste-row">' +
+        '<input class="input mono" type="password" id="claude-sign-in-token" placeholder="Paste sign-in token" autocomplete="off" spellcheck="false"' + (busy ? ' disabled' : '') + '>' +
+        subscriptionButton(id, "save", busy ? "Saving…" : "Save", "primary", busy) + '</div>' +
+        (ui.error ? '<p class="field-error" role="alert">' + esc(ui.error) + '</p>' : '') +
+        '<p class="hint">Stored encrypted like your API keys. Paste a sign-in token, not an Anthropic API key.</p></div></div></div>' +
+        '<div class="provider-card-footer">' + cancel + '</div>';
     }
-    return '<div class="provider-card-copy"><p><span class="openai-auth-title">ChatGPT subscription</span></p><p class="provider-card-muted">' + copy + '</p>' +
-      '<p class="provider-card-muted">Usage shares the connected ChatGPT account&rsquo;s subscription limits.</p></div>' +
-      (subscriptionUi.error ? '<p class="field-error" role="alert">' + esc(subscriptionUi.error) + '</p>' : '') +
-      (subscriptionUi.notice ? '<p class="inline-status" role="status">' + esc(subscriptionUi.notice) + '</p>' : '') +
-      '<div class="prov-actions">' + controls + '</div>';
-  }
-
-  function chatgptPlanControlsHtml(summary) {
-    var status = summary.subscription || {};
-    var ui = state.openAiSubscription;
-    var disabled = ui.busy ? ' disabled' : '';
-    var copy = status.state === "connected"
-      ? 'Connected as <strong>' + esc(status.email || "your ChatGPT account") + '</strong>. This account powers this installation’s Agents.'
-      : 'Use your plan for chat, with the models available to your account. One-time setup with Codex, Claude Code, or Cursor on this computer.';
-    var controls = '';
-    if (!INSTALLATION_OWNER) {
-      controls = '<p class="hint">Ask the installation owner to connect ChatGPT.</p>';
-    } else {
-      if (status.pending) copy = status.pending.state === "confirm" ? 'Your ChatGPT account is ready to confirm.' : 'Finish signing in to ChatGPT, then confirm your account here.';
-      controls = '<button type="button" class="btn btn-primary" data-action="chatgpt-plan-open"' + disabled + '>' + (status.pending || state.chatgptPlan.descriptor ? 'Continue setup' : status.state === "connected" ? 'Reconnect ChatGPT' : 'Connect ChatGPT') + '</button>';
-      if (status.state === "connected") controls += '<button type="button" class="btn btn-ghost danger-text" data-action="openai-subscription-disconnect"' + disabled + '>Disconnect</button>';
+    if (ui.attempt) {
+      var code = esc(ui.attempt.userCode);
+      var minutes = Math.max(0, Math.ceil((ui.expiresAt - performance.now()) / 60000));
+      return subscriptionNoticeHtml() + '<div class="subscription-code"><strong>' + code + '</strong><span class="hint">Expires in ' + minutes + ' min</span>' +
+        subscriptionButton(id, "copy", copy) + '</div>' + feedback +
+        '<p>Open OpenAI and enter <strong>' + code + '</strong>. Keep this Chickpea tab open to finish connecting.</p>' +
+        '<p class="hint" role="status"><span class="spinner"></span> Waiting for you to finish on OpenAI…</p>' +
+        '<div class="provider-card-footer"><a class="btn btn-primary btn-sm" target="_blank" rel="noopener noreferrer" href="' + esc(ui.attempt.verificationUri) + '">Open OpenAI &#8599;</a>' + cancel + '</div>';
     }
-    return '<div class="provider-card-copy"><p><span class="openai-auth-title">Use your ChatGPT plan</span></p><p class="provider-card-muted">' + copy + '</p><p class="provider-card-muted">Usage shares your plan’s limits. Image generation requires an OpenAI API key.</p></div>' +
-      (ui.error ? '<p class="field-error" role="alert">' + esc(ui.error) + '</p>' : '') +
-      (ui.notice ? '<p class="inline-status" role="status">' + esc(ui.notice) + '</p>' : '') + '<div class="prov-actions">' + controls + '</div>';
+    if (ui.busy === "start") return subscriptionNoticeHtml() + '<p role="status">Starting sign-in…</p>';
+    if (ui.error) return '<p class="field-error" role="alert">' + esc(ui.error) + '</p><div class="provider-card-footer">' +
+      (ui.retrySignIn ? subscriptionButton(id, "start", id === "openai" ? "Start again" : "Paste a new token", "primary") :
+        subscriptionButton(id, "refresh", "Refresh", "primary", busy)) + '</div>';
+    if (ui.status.pending) return '<p class="hint">A sign-in is already in progress. Finish it in the original tab or cancel it here.</p><div>' + cancel + '</div>';
+    return "";
   }
 
-  function chatgptSetupRequest() {
-    return 'Connect my ChatGPT account to this Chickpea installation using ' + location.origin + '/connect-chatgpt.md. Handle setup, open sign-in in my browser, and help me choose a model.';
-  }
-
-  function chatgptPlanDialogHtml() {
-    var setup = state.chatgptPlan;
-    if (!setup.dialog || !INSTALLATION_OWNER) return '';
-    var summary = providerSummaryById("openai") || {};
-    var status = summary.subscription || {};
-    var pending = status.pending;
-    var disabled = state.openAiSubscription.busy ? ' disabled' : '';
-    var content;
-    if (setup.completed && status.state === "connected") {
-      content = '<p class="chatgpt-setup-status" role="status">Connected as <strong>' + esc(status.email || 'your ChatGPT account') + '</strong></p><p>This account now powers OpenAI chat for this installation’s Agents. Choose a model to finish setup.</p><button class="btn btn-primary" data-action="chatgpt-plan-model">Choose model</button>';
-    } else if (pending && pending.state === "confirm") {
-      content = '<p class="chatgpt-setup-status" role="status">Confirm your account</p><p>Use <strong>' + esc(pending.email || 'this ChatGPT account') + '</strong> to power this installation’s Agents?</p><div class="prov-actions"><button class="btn btn-primary" data-action="chatgpt-plan-confirm"' + disabled + '>Use this account</button><button class="btn btn-ghost" data-action="chatgpt-plan-cancel"' + disabled + '>Cancel sign-in</button></div>';
-    } else if (pending) {
-      content = '<p class="chatgpt-setup-status" role="status">Finish signing in to ChatGPT</p><p>Continue in the OpenAI browser tab. Come back here to confirm your account.</p><button class="btn btn-ghost" data-action="chatgpt-plan-cancel"' + disabled + '>Cancel sign-in</button>';
-    } else if (setup.descriptor) {
-      content = '<p>Your coding agent is ready. Continue to OpenAI to choose the ChatGPT account for this installation.</p><button class="btn btn-primary" data-action="chatgpt-plan-prepare"' + disabled + '>Continue with ChatGPT</button>';
-    } else {
-      content = '<p>Your coding agent will handle setup and open OpenAI in your browser.</p><ol class="chatgpt-setup-steps"><li>Copy the setup request below.</li><li>Paste it into Codex, Claude Code, or Cursor running on this computer.</li><li>Sign in when OpenAI opens, then confirm your account here.</li></ol><label class="field" for="chatgpt-setup-request"><span class="field-label">Setup request</span><textarea id="chatgpt-setup-request" class="input chatgpt-setup-request" readonly rows="4">' + esc(chatgptSetupRequest()) + '</textarea></label><button class="btn btn-primary" data-action="chatgpt-plan-copy">Copy setup request</button>' +
-        (setup.copyNotice ? '<p class="inline-status" role="status">' + esc(setup.copyNotice) + '</p>' : '') +
-        (setup.copied ? '<p class="hint">Waiting for setup to start. Keep this page open; it will update automatically.</p>' : '');
+  function subscriptionProviderHtml(summary, keyUi, meta, ui) {
+    var id = summary.id;
+    var name = subscriptionName(id);
+    var title = name + " subscription";
+    var models = id === "openai" ? "supported GPT models" : "Claude models";
+    var all = id === "openai" ? "OpenAI" : "Claude";
+    var key = ui.savedKey || summary.status === "stored" || summary.status === "env";
+    var connected = ui.status.subscriptionConnected;
+    var selected = ui.status.method === "subscription";
+    var rejected = !connected && (selected && ui.status.revision || ui.status.state === "needs_reconnect");
+    var busy = !!ui.busy;
+    var signIn = subscriptionSignInHtml(id, ui);
+    var body = "";
+    var label = ui.status.pending || ui.attempt || ui.busy === "start" ? "Waiting for sign-in" :
+      rejected ? "Needs attention" : (selected ? connected : key && !ui.recoverKey) ? "Connected" : "Not connected";
+    var identity = providerCardIdentityHtml(id, meta);
+    if (ui.confirm) identity = providerCardIdentityHtml(id, { name: meta.name, sub: title, frag: models });
+    var head = '<div class="prov-head">' + identity +
+      '<div class="prov-status"><span class="badge ' + (label === "Connected" ? "badge-on" : label === "Not connected" ? "badge-off" : "badge-attention") +
+      '"><span class="dot"></span>' + label + '</span></div></div>';
+    function choice(action, title, detail, active, available) {
+      var useKey = action === "key" && available && (ui.recoverKey || ui.choiceFailed);
+      return '<div class="provider-step' + (active ? ' complete' : '') + '"><div><strong>' + title + '</strong><p class="provider-card-muted">' + detail + '</p></div>' +
+        subscriptionButton(id, action, active ? "Selected" : useKey ? "Use API key" : "Use for chat", active ? "soft" : "ghost", active || !available || busy) + '</div>';
     }
-    return '<div class="modal-backdrop"><section class="modal-card chatgpt-setup-dialog" data-role="chatgpt-plan-dialog" role="dialog" aria-modal="true" aria-labelledby="chatgpt-setup-title" tabindex="-1"><h2 class="modal-title" id="chatgpt-setup-title">Connect ChatGPT</h2>' + content +
-      (state.openAiSubscription.error ? '<p class="field-error" role="alert">' + esc(state.openAiSubscription.error) + '</p>' : '') +
-      '<p class="hint">Your ChatGPT plan covers chat. Image generation uses your OpenAI API key.</p><div class="modal-foot">' + (!setup.completed ? '<button class="btn btn-ghost" data-action="chatgpt-plan-check"' + disabled + '>Check status</button>' : '') + '<button class="btn btn-soft" data-action="chatgpt-plan-close">Close</button></div></section></div>';
-  }
-
-  function chatgptPlanProviderRowHtml(summary, ui, meta) {
-    var keyConnected = summary.status === "stored" || summary.status === "env";
-    var connected = openAiSubscriptionConnected(summary);
-    var active = summary.activeAuthMethod;
-    var ready = active === "subscription" ? connected : keyConnected;
-    var editor = ui.removeOpen ? removeConfirmHtml("openai", summary) : ui.open ? pasteBodyHtml("openai", ui, meta) : '';
-    var choices = connected || keyConnected ? '<div class="provider-step-list openai-auth-methods" aria-label="OpenAI chat method">' +
-      openAiAuthChoiceHtml("subscription", "ChatGPT plan", "Use your ChatGPT plan for chat.", connected, active === "subscription", !!state.openAiSubscription.busy) +
-      openAiAuthChoiceHtml("api_key", "OpenAI API key", "Chat requests are billed to your API account.", keyConnected, active === "api_key", !!state.openAiSubscription.busy) + '</div>' : '';
-    return '<article class="prov-row provider-card" data-provider-card="openai"><div class="prov-head">' + providerCardIdentityHtml("openai", meta) + '<span class="badge ' + (ready ? 'badge-on' : 'badge-off') + '">' + (ready ? 'Connected' : 'Connect OpenAI') + '</span></div><div class="prov-body">' + chatgptPlanControlsHtml(summary) + choices +
-      '<div class="provider-card-copy"><p><span class="openai-auth-title">Or use an API key</span></p><p class="provider-card-muted">An API key can power chat and image generation. API usage is billed separately from your ChatGPT plan.</p></div>' + (editor ? '<div class="provider-card-editor">' + editor + '</div>' : '') + '<div class="provider-card-footer">' + providerActionsHtml("openai", summary, ui) + '</div></div></article>';
-  }
-
-  function openAiProviderRowHtml(summary, ui, meta) {
-    if (summary.subscriptionProtocol === "chatgpt-plan") return chatgptPlanProviderRowHtml(summary, ui, meta);
-    var keyConnected = summary.status === "stored" || summary.status === "env";
-    var subscriptionConnected = openAiSubscriptionConnected(summary);
-    var active = summary.activeAuthMethod === "subscription" ? "subscription" : "api_key";
-    var activeReady = active === "subscription" ? subscriptionConnected : keyConnected;
-    var editor = "";
-    if (ui.removeOpen) editor = removeConfirmHtml("openai", summary);
-    else if (ui.open) editor = pasteBodyHtml("openai", ui, meta);
-    var keySource = keyConnected ? (summary.status === "env" ? "Environment managed" : "Saved in Chickpea") : "Add an API key for chat and API-key image models.";
-    var head = '<div class="prov-head">' + providerCardIdentityHtml("openai", meta) +
-      '<div class="prov-status"><span class="badge ' + (activeReady ? 'badge-on' : 'badge-off') + '"><span class="dot"></span>' + (activeReady ? 'Connected' : 'Needs attention') + '</span></div></div>';
-    var choices = '<div class="provider-step-list openai-auth-methods" aria-label="OpenAI chat method">' +
-      openAiAuthChoiceHtml("api_key", "API key", keySource, keyConnected, active === "api_key", !!state.openAiSubscription.busy) +
-      openAiAuthChoiceHtml("subscription", "ChatGPT subscription", subscriptionConnected ? "Connected for supported chat models." : "Connect an account to use its subscription for chat.", subscriptionConnected, active === "subscription", !!state.openAiSubscription.busy) + '</div>';
-    var keyBody = '<div class="provider-card-copy"><p><span class="openai-auth-title">API key</span> &middot; ' + esc(keySource) + '</p>' +
-      '<p class="provider-card-muted">Flare and Sunburst use the API key. ChatGPT Image uses the connected subscription.</p></div>' +
-      (editor ? '<div class="provider-card-editor">' + editor + '</div>' : '') +
-      '<div class="provider-card-footer">' + providerActionsHtml("openai", summary, ui) + '</div>';
-    return '<article class="prov-row provider-card" data-provider-card="openai">' + head + '<div class="prov-body">' + choices + keyBody + openAiSubscriptionControlsHtml(summary) + '</div></article>';
-  }
-
-  function openAiNeedsApiKeyRecovery(summary) {
-    return summary.activeAuthMethod === "subscription" && (summary.subscriptionAvailable !== true);
-  }
-
-  function openAiApiKeyRecoveryRowHtml(summary, ui, meta) {
-    var keyConnected = summary.status === "stored" || summary.status === "env";
-    var editor = "";
-    if (ui.removeOpen) editor = removeConfirmHtml("openai", summary);
-    else if (ui.open) editor = pasteBodyHtml("openai", ui, meta);
-    var source = keyConnected ? (summary.status === "env" ? "Environment managed" : "Saved in Chickpea") : "API key needed";
-    var guidance = keyConnected
-      ? "Select the API key to enable OpenAI chat on this installation."
-      : "Add an OpenAI API key, then select it to enable OpenAI chat on this installation.";
-    var recoveryAction = keyConnected
-      ? '<button type="button" class="btn btn-soft btn-sm" data-action="openai-auth-method" data-method="api_key"' + (state.openAiSubscription.busy ? ' disabled' : '') + '>Use API key for chat</button>'
-      : "";
-    var head = '<div class="prov-head">' + providerCardIdentityHtml("openai", meta) +
-      '<div class="prov-status"><span class="badge badge-off"><span class="dot"></span>Needs attention</span></div></div>';
-    return '<article class="prov-row provider-card" data-provider-card="openai">' + head + '<div class="prov-body">' +
-      '<div class="provider-card-copy"><p><span class="openai-auth-title">API key</span> &middot; ' + esc(source) + '</p><p class="provider-card-muted">' + esc(guidance) + '</p></div>' +
-      (editor ? '<div class="provider-card-editor">' + editor + '</div>' : '') +
-      (state.openAiSubscription.error ? '<p class="field-error" role="alert">' + esc(state.openAiSubscription.error) + '</p>' : '') +
-      (state.openAiSubscription.notice ? '<p class="inline-status" role="status">' + esc(state.openAiSubscription.notice) + '</p>' : '') +
-      '<div class="provider-card-footer">' + providerActionsHtml("openai", summary, ui) + recoveryAction + '</div></div></article>';
+    if (ui.confirm) {
+      body = '<div class="action-well"><p class="danger-copy">Disconnect the ' + title + '?' +
+        (selected ? ' Agents using ' + meta.name + (key ? ' will switch back to the API key.' :
+          ' will stop replying until you reconnect or switch to an API key.') : '') + '</p>' +
+        subscriptionButton(id, "keep", "Keep", "soft", busy) + subscriptionButton(id, "confirm", "Disconnect", "danger", busy) + '</div>';
+    }
+    if (!body) {
+      var source = summary.status === "env" ? "Environment managed" : key ? "Saved in Chickpea" : "API key needed";
+      var keyActive = key && !selected && ui.status.state === "active";
+      var count = providerModelCount(id, summary);
+      var editor = keyUi.removeOpen ? removeConfirmHtml(id, summary) : keyUi.open ? pasteBodyHtml(id, keyUi, meta) : "";
+      var keyActions = summary.status === "stored" && !editor
+        ? '<button type="button" class="btn btn-soft btn-sm" data-action="prov-change-key" data-provider="' + id + '">Change key…</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm danger-text" data-action="prov-remove" data-provider="' + id + '">Remove key</button>'
+        : key || editor ? providerActionsHtml(id, summary, keyUi) :
+        '<button type="button" class="btn btn-soft btn-sm" data-action="prov-add-key" data-provider="' + id + '">Add API key</button>';
+      if (key || connected || rejected) {
+        body = '<div class="provider-step-list openai-auth-methods" aria-label="' + meta.name + ' chat method">' +
+          choice("key", "API key", source + (keyActive && connected ? " · active for all " + all + " models" : ""), keyActive, key) +
+          choice("select", title, connected ? (selected ? "Connected for " + models + "." : "Connected · not selected for chat") :
+            rejected ? "Sign-in needs attention." : "Connect an account to use its subscription for chat.", selected && connected, connected) + '</div>';
+        if (keyActive && connected) body += '<p class="hint">Switching to API key moves every ' + all + ' model back to the workspace API key immediately.</p>';
+      }
+      if (key || editor) {
+        body += '<div class="provider-card-copy"><p><strong>API key</strong> · ' + source + '</p>' +
+          (key && count != null ? '<p class="provider-card-muted">' + esc(count) + ' ' + meta.sub + ' available ' + (keyActive ? 'in every model picker.' : 'when selected.') + '</p>' : '') + '</div>' +
+          (editor ? '<div class="provider-card-editor">' + editor + '</div>' : '') +
+          (keyActions ? '<div class="provider-card-footer">' + keyActions + '</div>' : '');
+      }
+      body += connectionFeedbackHtml(id, ui);
+      if (signIn) {
+        body += '<div class="provider-card-copy"><strong>' + title + '</strong></div>' + signIn;
+      } else if (rejected) {
+        body += '<p class="field-error">Reconnect the ' + name + ' account before using the subscription for chat.</p>';
+      } else {
+        body += '<div class="provider-card-copy"><strong>' + title + '</strong><p>' +
+          (connected ? 'This workspace shares one connected ' + name + ' account for ' : 'Connect a ' + name + ' account to use its subscription for ') + models + '.</p>' +
+          '<p class="provider-card-muted">Usage shares the connected ' + name + ' account’s subscription limits.</p></div>';
+      }
+      var start = connected || rejected
+        ? (id === "openai" ? "Reauthenticate" : rejected ? "Paste a new token" : "Replace token")
+        : "Connect subscription";
+      var controls = !signIn && ui.offered ? subscriptionButton(id, "start", start, connected ? "soft" : "primary", busy) : "";
+      if (connected || rejected) controls += subscriptionButton(id, "disconnect", "Disconnect", "danger", busy);
+      if (controls) body += '<div class="provider-card-footer">' + controls + '</div>';
+      if (!key && !editor) body += '<div class="provider-card-footer">' + keyActions + '</div>';
+    }
+    return '<article class="prov-row provider-card" data-provider-card="' + id + '">' + head + '<div class="prov-body">' + body + '</div></article>';
   }
 
   function providerRowHtml(summary) {
     var id = summary.id;
     var meta = providerMeta(id);
     var ui = state.provUi[id] || {};
-    if (id === "openai" && summary.subscriptionAvailable === true) return openAiProviderRowHtml(summary, ui, meta);
-    if (id === "openai" && openAiNeedsApiKeyRecovery(summary)) return openAiApiKeyRecoveryRowHtml(summary, ui, meta);
+    var connection = state.providerConnections[id];
+    if (connection && !connection.keyOnly) return subscriptionProviderHtml(summary, ui, meta, connection);
     if (isFavoriteProvider(id)) return favoriteProviderRowHtml(summary, ui, meta);
     var body = "";
     if (ui.removeOpen) body = removeConfirmHtml(id, summary);
     else if (ui.open) body = pasteBodyHtml(id, ui, meta);
-    var head = '<div class="prov-head">' + providerCardIdentityHtml(id, meta) + providerCardStatusHtml(summary) + '</div>';
-    return '<article class="prov-row provider-card" data-provider-card="' + esc(id) + '">' + head + standardProviderCardBodyHtml(id, summary, ui, meta, body) + '</article>';
+    var blocked = connection && (connection.recoverKey || connection.choiceFailed) && (connection.savedKey || summary.status !== "missing");
+    var attention = connection && connection.readFailed && summary.status === "missing";
+    var badge = attention ? "Needs attention" : blocked ? "Not connected" : "";
+    var head = '<div class="prov-head">' + providerCardIdentityHtml(id, meta) +
+      (badge ? '<div class="prov-status"><span class="badge ' + (attention ? "badge-attention" : "badge-off") +
+        '"><span class="dot"></span>' + badge + '</span></div>' : providerCardStatusHtml(summary)) + '</div>';
+    var feedback = connectionFeedbackHtml(id, connection);
+    var content = standardProviderCardBodyHtml(id, summary, ui, meta, body, feedback);
+    if (blocked && !body) {
+      content = '<div class="prov-body"><div class="provider-card-copy">API key · ' +
+        (summary.status === "env" ? "Environment managed" : "Saved in Chickpea") + '</div>' +
+        feedback + (connection.error ? '<p class="field-error" role="alert">' + esc(connection.error) + '</p>' : '') +
+        '<div class="provider-card-footer">' + subscriptionButton(id, "key", "Use API key", "primary", connection.busy) +
+        providerActionsHtml(id, summary, ui) + '</div></div>';
+    }
+    return '<article class="prov-row provider-card" data-provider-card="' + esc(id) + '">' + head + content + '</article>';
   }
 
   function favoriteProviderRowHtml(summary, ui, meta) {
@@ -15919,12 +15954,12 @@
 
   function removeConfirmHtml(id, summary) {
     var meta = providerMeta(id);
-    if (id === "openai" && summary.activeAuthMethod === "subscription" && openAiSubscriptionConnected(summary)) {
+    if (selectedSubscription(id)) {
       var subscriptionEnvNote = SELF_HOSTED ? ' An <span class="mono" style="color:var(--text);">' + esc(meta.env) + '</span> in the environment, if set, still applies.' : '';
       var subscriptionRemoveError = provUiFor(id).removeError ? '<p class="field-error">' + esc(provUiFor(id).removeError) + '</p>' : "";
-      return '<div class="callout">' + icon("exclamation-triangle", "ic-l g") + '<span>Remove the stored OpenAI key? Chat continues using the selected ChatGPT subscription. Flare and Sunburst become unavailable until an API key is available; ChatGPT Image continues using the connected subscription.' + subscriptionEnvNote + '</span></div>' + subscriptionRemoveError +
-        '<div style="display:flex; gap:10px;"><button type="button" class="btn btn-soft btn-sm" data-action="prov-remove-cancel" data-provider="openai">Keep key</button>' +
-        '<button type="button" class="btn btn-danger btn-sm" data-action="prov-remove-confirm" data-provider="openai">Remove key</button></div>';
+      return '<div class="callout">' + icon("exclamation-triangle", "ic-l g") + '<span>Remove the stored ' + meta.name + ' key? Chat continues using the selected ' + subscriptionName(id) + ' subscription.' + subscriptionEnvNote + '</span></div>' + subscriptionRemoveError +
+        '<div class="prov-actions"><button type="button" class="btn btn-soft btn-sm" data-action="prov-remove-cancel" data-provider="' + id + '">Keep key</button>' +
+        '<button type="button" class="btn btn-danger btn-sm" data-action="prov-remove-confirm" data-provider="' + id + '">Remove key</button></div>';
     }
     var pinned = pinnedProfilesForProvider(id);
     var count = pinned.length;
@@ -15951,8 +15986,7 @@
         ', but each will fail at reply time until the credential returns or the Agent is re-pinned.');
     }
     if (id === "openai") {
-      impacts.push("Flare and Sunburst image models become unavailable until an OpenAI API key is available." +
-        (IS_CLOUDFLARE ? "" : " ChatGPT Image uses a connected ChatGPT subscription instead."));
+      impacts.push("Flare and Sunburst image models become unavailable until an OpenAI API key is available.");
     }
     if (state.workspaceCodingRole && modelBelongsToProvider(state.workspaceCodingRole.modelId, id)) {
       impacts.push('<b style="font-weight:500; color:var(--text);">Default coding model</b> uses an ' + esc(meta.name) +
@@ -16662,11 +16696,6 @@
       if (requestId !== state.providerSettingsRequestId || !settingsLoadIsCurrent(generation)) return;
       state.settings = body;
       state.settingsLoaded = true;
-      if (state.chatgptPlan.dialog && state.chatgptPlan.baseline == null) {
-        var planSummary = providerSummaryById("openai");
-        state.chatgptPlan.baseline = planSummary && planSummary.subscription ? planSummary.subscription.connectedAt || 0 : 0;
-      }
-      scheduleChatgptPlanPoll();
       // Load favorites + the live model lists for the curated providers so their
       // managers render metas and counts. OpenRouter's list is public (no key);
       // Workers AI needs the binding, present only on the Cloudflare target,
@@ -16677,6 +16706,7 @@
         loadFavorites("workers-ai");
         loadProviderModels("workers-ai");
       }
+      return loadProviderConnections();
     }).catch(function (error) {
       if (requestId !== state.providerSettingsRequestId || !settingsLoadIsCurrent(generation)) return;
       state.settingsError = error.message;
@@ -16861,6 +16891,7 @@
     state.imageModels = {
       loaded: true,
       error: !body,
+      keyModelNames: body && body.keyModelNames,
       models: (body && body.models) || [],
       providers: (body && body.providers) || []
     };
@@ -17313,7 +17344,7 @@
     // (state.modelPickerOpen).
     onOpen: function () {
       (state.models && state.models.providers ? state.models.providers : []).forEach(function (provider) {
-        if (!provider.configured) return;
+        if (!provider.configured || provider.source === "workspace_subscription") return;
         var adminId = pickerAdminIdFor(provider.id);
         if (adminId === "anthropic" || adminId === "openai") {
           if (state.providerModels[adminId] == null) loadProviderModels(adminId);
@@ -17431,7 +17462,7 @@
     ui.error = "";
     ui.raw = "";
     render();
-    postJson("/admin/api/providers/" + encodeURIComponent(id) + "/key", "POST", { key: key }).then(function () {
+    saveProviderKey(id, key).then(function (result) {
       ui.busy = false;
       ui.open = false;
       ui.key = "";
@@ -17441,8 +17472,9 @@
       // Refresh the provider list (status → Stored + count) and the picker's
       // suggestion source; the validate call primed the server model cache.
       return loadSettings().then(function () {
+        if (result === "choice_failed") savedKeyAfterConflict(id);
         refreshModels();
-        if (planReturn()) finishOwnKeySwitch();
+        if (result !== "choice_failed" && planReturn()) finishOwnKeySwitch();
         if (id === "openai") return refreshImageConfigurationAfterOpenAiConnection();
         render();
       });
@@ -17468,358 +17500,243 @@
     });
   }
 
-  function openChatgptPlanDialog() {
-    if (!INSTALLATION_OWNER) return;
-    var setup = state.chatgptPlan;
-    var summary = providerSummaryById("openai");
-    setup.dialog = true;
-    setup.dialogId += 1;
-    setup.completed = false;
-    setup.baseline = summary && summary.subscription ? summary.subscription.connectedAt || 0 : 0;
-    setup.deadline = Date.now() + 15 * 60 * 1000;
-    state.openAiSubscription.error = "";
-    render();
-    scheduleChatgptPlanPoll();
+  function subscriptionPath(id) {
+    return "/admin/api/providers/" + id + "/connection";
   }
 
-  function closeChatgptPlanDialog() {
-    var setup = state.chatgptPlan;
-    setup.dialog = false;
-    setup.dialogId += 1;
-    setup.epoch += 1;
-    if (setup.timer != null) window.clearTimeout(setup.timer);
-    setup.timer = null;
-    render();
-    focusAction("chatgpt-plan-open");
+  function providerConnectionUi(id, status) {
+    // Unknowns never remove key controls. Always show a connected or selected
+    // subscription with its controls. Only starting sign-in depends on the
+    // offer. Failed and unanswered reads mean unknown, never no.
+    status = status || {};
+    var offered = status.subscriptionAvailable === true && !providerSummaryById(id).platformFunded;
+    var unknown = typeof status.subscriptionAvailable !== "boolean";
+    var established = status.subscriptionConnected || status.method === "subscription" && !!status.revision;
+    var legacy = status.subscriptionConnected === false && status.pending === false && status.revision === null &&
+      (status.method === "subscription" || status.method === null);
+    var mismatched = status.method === "api_key" && !!status.revision && status.state !== "active";
+    var keyOnly = !offered && !established && !status.pending;
+    if (keyOnly && !unknown && !legacy && !mismatched) return null;
+    return { status: status, offered: offered, readFailed: unknown, keyOnly: keyOnly,
+      legacy: legacy, recoverKey: legacy || mismatched };
   }
 
-  function copyChatgptSetupRequest() {
-    var setup = state.chatgptPlan;
-    var dialogId = setup.dialogId;
-    Promise.resolve().then(function () {
-      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("Clipboard unavailable");
-      return navigator.clipboard.writeText(chatgptSetupRequest());
-    }).then(function () {
-      if (!setup.dialog || setup.dialogId !== dialogId) return;
-      setup.copied = true;
-      setup.copyNotice = "Copied. Paste this into your coding agent to continue.";
-      render();
-    }).catch(function () {
-      if (!setup.dialog || setup.dialogId !== dialogId) return;
-      setup.copyNotice = "Could not copy automatically. Select the setup request above and copy it, then paste it into your coding agent.";
-      render();
+  function chooseFallbackKey(id) {
+    return postJson(subscriptionPath(id), "PUT", { method: "api_key", expectedRevision: null });
+  }
+
+  function saveProviderKey(id, key) {
+    return postJson("/admin/api/providers/" + encodeURIComponent(id) + "/key", "POST", { key: key }).then(function () {
+      var ui = state.providerConnections[id];
+      if (!ui || !ui.legacy || ui.status.subscriptionAvailable !== false) return;
+      return chooseFallbackKey(id).then(function (status) {
+        state.providerConnections[id] = providerConnectionUi(id, status);
+      }, function () { return "choice_failed"; });
     });
   }
 
-  function chatgptPlanConnected() {
-    state.chatgptPlan.completed = true;
-    state.chatgptPlan.descriptor = null;
-    state.openAiSubscription.notice = "ChatGPT connected. Choose a model for your Agents or the Workspace default.";
-    providerSummaryById("openai").activeAuthMethod = "subscription";
-    invalidateOpenAiProviderModels();
-    refreshModels();
-    loadProviderModels("openai");
+  function savedKeyAfterConflict(id) {
+    var ui = state.providerConnections[id];
+    if (!ui || ui.status.method === "api_key" && ui.status.state === "active") return;
+    ui.savedKey = true;
+    ui.choiceFailed = true;
   }
 
-  function scheduleChatgptPlanPoll() {
-    var setup = state.chatgptPlan;
-    if (setup.timer != null) window.clearTimeout(setup.timer);
-    setup.timer = null;
-    var summary = providerSummaryById("openai");
-    if (!setup.dialog || setup.completed || !summary || summary.subscriptionProtocol !== "chatgpt-plan" || state.view !== "settings" || state.settingsSection !== "providers") return;
-    if (Date.now() >= setup.deadline) {
-      state.openAiSubscription.error = "Automatic checking paused. Choose Check status when you are ready to continue.";
-      render();
+  function loadProviderConnections() {
+    if (!WORKSPACE_ADMIN_UI) return Promise.resolve();
+    return Promise.all(["anthropic", "openai"].map(loadProviderConnection));
+  }
+
+  function loadProviderConnection(id) {
+    var previous = state.providerConnections[id];
+    function stale() {
+      return previous !== state.providerConnections[id] || previous && (previous.busy || previous.attempt || previous.paste || previous.confirm);
+    }
+    if (stale()) return Promise.resolve();
+    return api(subscriptionPath(id), { cache: "no-store" }).then(function (status) {
+      if (stale()) return;
+      state.providerConnections[id] = providerConnectionUi(id, status);
+      return status;
+    }).catch(function (error) {
+      if (stale()) return;
+      state.providerConnections[id] = error.status === 404 || error.status === 403 ? null :
+        providerConnectionUi(id, Object.assign({}, previous && previous.status, { subscriptionAvailable: null }));
+    });
+  }
+
+  function cancelDevice(attempt) {
+    return postJson(subscriptionPath("openai") + "/device/cancel", "POST", {
+      expectedRevision: attempt.revision, attemptId: attempt.attemptId
+    });
+  }
+
+  function leaveProviderForms() {
+    var setup = state.view === "onboarding" && state.onboarding && state.onboarding.stage === "choose_provider";
+    if (state.view === "settings" && state.settingsSection === "providers") return;
+    Object.keys(state.providerConnections).forEach(function (id) {
+      var ui = state.providerConnections[id];
+      if (!ui || setup && state.onboardingProviderSelected === id) return;
+      if (ui.attempt || ui.busy === "start") {
+        if (ui.timer) window.clearTimeout(ui.timer);
+        if (ui.attempt && ui.busy !== "complete" && ui.busy !== "cancel") cancelDevice(ui.attempt).catch(function () {});
+        state.providerConnections[id] = providerConnectionUi(id, ui.status);
+      } else {
+        ui.confirm = ui.paste = false;
+      }
+    });
+  }
+
+  function subscriptionError(error, id) {
+    if (error.status === 409) return "This connection changed. Refresh the page and try again.";
+    if (error.status === 403) return "Sign in as a workspace Owner or Admin and try again.";
+    if (error.status === 410) return "The sign-in code expired after 15 minutes. Start again for a new code.";
+    if (error.message === "authorization_failed") return "Sign-in was refused. Start again and approve the code on OpenAI.";
+    if (id === "anthropic" && (error.status === 400 || error.status === 413)) {
+      return "That value was not accepted. Run claude setup-token and paste the sign-in token it prints, not an API key.";
+    }
+    return "Could not update this connection. Check your connection and try again.";
+  }
+
+  function subscriptionAction(id, action) {
+    var ui = state.providerConnections[id];
+    if (!ui || ui.busy && !(action === "cancel" && ui.busy === "poll")) return;
+    var current = ui.status;
+    var attempt = ui.attempt;
+    var path = subscriptionPath(id);
+    var body = { expectedRevision: attempt ? attempt.revision : current.revision };
+    var method = "POST";
+    if (action === "copy") {
+      var text = attempt ? attempt.userCode : "claude setup-token";
+      Promise.resolve().then(function () { return navigator.clipboard.writeText(text); }).then(function () {
+        ui.copied = true;
+        ui.copyError = false;
+      }, function () { ui.copyError = true; }).then(render);
       return;
     }
-    var epoch = ++setup.epoch;
-    setup.timer = window.setTimeout(function () {
-      setup.timer = null;
-      if (setup.epoch !== epoch || !setup.dialog) return;
-      if (state.openAiSubscription.busy) { scheduleChatgptPlanPoll(); return; }
-      api("/admin/api/providers/openai/subscription", { cache: "no-store" }).then(function (body) {
-        if (setup.epoch !== epoch || !setup.dialog) return;
-        var previous = summary.subscription || {};
-        var statusChanged = JSON.stringify(previous) !== JSON.stringify(body.status);
-        applyOpenAiSubscriptionStatus(body.status);
-        if (body.status && body.status.state === "connected" && !body.status.pending && (body.status.connectedAt || 0) !== setup.baseline) chatgptPlanConnected();
-        if (previous.pending && body.status && !body.status.pending && !setup.completed) {
-          setup.descriptor = null;
-          setup.copied = false;
-          setup.copyNotice = "Sign-in ended. Copy the setup request to start again.";
-        }
-        if (statusChanged || setup.completed) render();
-        scheduleChatgptPlanPoll();
-      }).catch(function () {
-        if (setup.epoch !== epoch || !setup.dialog) return;
-        state.openAiSubscription.error = "Could not check sign-in. Choose Check status to try again.";
-        render();
-      });
-    }, 2000);
-  }
-
-  function chatgptPlanAction(action) {
-    var ui = state.openAiSubscription;
-    if (ui.busy || !INSTALLATION_OWNER) return;
-    state.chatgptPlan.epoch += 1;
-    ui.busy = action;
+    if (action === "refresh") {
+      loadProviderConnections().then(render);
+      return;
+    }
     ui.error = "";
-    ui.notice = "";
-    render();
-    postJson("/admin/api/providers/openai/chatgpt-plan/" + action, "POST", action === "prepare" ? state.chatgptPlan.descriptor : { challenge: (providerSummaryById("openai").subscription.pending || {}).challenge }).then(function (body) {
-      ui.busy = "";
-      if (action !== "prepare") state.chatgptPlan.descriptor = null;
-      applyOpenAiSubscriptionStatus(body.status);
-      if (action === "confirm") chatgptPlanConnected();
-      if (action === "cancel") {
-        state.chatgptPlan.copied = false;
-        state.chatgptPlan.copyNotice = "";
-        state.chatgptPlan.baseline = body.status.connectedAt || 0;
-      }
-      scheduleChatgptPlanPoll();
-      render();
-    }).catch(function () { ui.busy = ""; ui.error = "Could not finish ChatGPT setup. Try again, or cancel sign-in and ask your coding agent to restart setup."; render(); });
-  }
-
-  function openAiSummary() {
-    var summary = providerSummaryById("openai");
-    return summary && summary.subscriptionAvailable === true ? summary : null;
-  }
-
-  function applyOpenAiSubscriptionStatus(status) {
-    var summary = openAiSummary();
-    if (summary && status && status.state) summary.subscription = status;
-  }
-
-  function clearOpenAiSubscriptionTimer() {
-    var subscriptionUi = state.openAiSubscription;
-    if (subscriptionUi.timer != null && window.clearTimeout) window.clearTimeout(subscriptionUi.timer);
-    subscriptionUi.timer = null;
-  }
-
-  function stopOpenAiSubscriptionAttempt(sendCancel) {
-    var subscriptionUi = state.openAiSubscription;
-    var attempt = subscriptionUi.attempt;
-    subscriptionUi.requestId += 1;
-    clearOpenAiSubscriptionTimer();
-    subscriptionUi.attempt = null;
-    subscriptionUi.busy = "";
-    if (sendCancel && attempt && attempt.attemptCapability) {
-      postJson("/admin/api/providers/openai/subscription/cancel", "POST", {
-        attemptCapability: attempt.attemptCapability
-      }).catch(function () { /* Navigation still clears the browser capability. */ });
-    }
-  }
-
-  function openAiSubscriptionError(error, fallback) {
-    if (error && error.serverMessage) return error.serverMessage;
-    if (error && error.message === "openai_subscription_expired") return "The sign-in code expired. Start again for a new code.";
-    if (error && error.message === "openai_subscription_unavailable") return "ChatGPT subscription sign-in is unavailable on this installation.";
-    return fallback;
-  }
-
-  function scheduleOpenAiSubscriptionPoll() {
-    var subscriptionUi = state.openAiSubscription;
-    var attempt = subscriptionUi.attempt;
-    if (!attempt) return;
-    clearOpenAiSubscriptionTimer();
-    var now = Date.now();
-    if (attempt.expiresAt && now >= attempt.expiresAt) {
-      stopOpenAiSubscriptionAttempt(true);
-      subscriptionUi.error = "The sign-in code expired. Start again for a new code.";
+    if (action === "disconnect" || action === "keep") {
+      ui.confirm = action === "disconnect";
       render();
       return;
     }
-    var delay = Math.max(250, Number(attempt.nextPollAt || now + 1000) - now);
-    if (attempt.expiresAt) delay = Math.min(delay, Math.max(250, attempt.expiresAt - now));
-    subscriptionUi.timer = window.setTimeout(pollOpenAiSubscription, delay);
-  }
-
-  function startOpenAiSubscription() {
-    var summary = openAiSummary();
-    var subscriptionUi = state.openAiSubscription;
-    if (!summary || subscriptionUi.busy) return;
-    stopOpenAiSubscriptionAttempt(true);
-    var requestId = ++subscriptionUi.requestId;
-    subscriptionUi.busy = "start";
-    subscriptionUi.error = "";
-    subscriptionUi.notice = "";
-    render();
-    postJson("/admin/api/providers/openai/subscription/start", "POST", {}).then(function (body) {
-      if (requestId !== subscriptionUi.requestId || state.view !== "settings" || state.settingsSection !== "providers" || !openAiSummary()) {
-        if (body && body.attemptCapability) {
-          postJson("/admin/api/providers/openai/subscription/cancel", "POST", {
-            attemptCapability: body.attemptCapability
-          }).catch(function () { /* The abandoned server attempt still expires safely. */ });
+    if (action === "start") {
+      if (!ui.offered) return;
+      ui.copied = ui.copyError = false;
+      if (state.view === "onboarding") state.onboardingProviderKey = state.onboardingError = "";
+      if (id === "anthropic") {
+        ui.paste = true;
+        render();
+        var input = document.getElementById("claude-sign-in-token");
+        if (input && input.focus) input.focus();
+        return;
+      }
+      path += "/device/start";
+    } else if (action === "save") {
+      var field = document.getElementById("claude-sign-in-token");
+      if (!field) return;
+      body.token = field.value.trim();
+      field.value = "";
+      method = "PUT";
+      path += "/subscription";
+    } else if (action === "confirm") {
+      method = "DELETE";
+    } else if (action === "key" || action === "select") {
+      method = "PUT";
+      body.method = action === "key" ? "api_key" : "subscription";
+    } else if (action === "cancel" || action === "poll" || action === "complete") {
+      if (ui.timer) window.clearTimeout(ui.timer);
+      if (ui.paste) { ui.paste = false; render(); return; }
+      body.attemptId = (attempt || current).attemptId;
+      path += "/device/" + action;
+    } else return;
+    ui.busy = action;
+    if (action !== "poll") render();
+    function active() { return state.providerConnections[id] === ui && ui.busy === action; }
+    postJson(path, method, body).then(function (status) {
+      if (!active()) {
+        if (action === "start") cancelDevice(status).catch(function () {});
+        return;
+      }
+      if (action === "start" || action === "poll") {
+        if (action === "start") {
+          ui.attempt = status;
+          if (status.verificationUri !== "https://auth.openai.com/codex/device" || !status.userCode || !status.attemptId) {
+            throw new Error();
+          }
         }
-        return;
-      }
-      if (!body || body.state !== "authorizing" || !body.attemptCapability || !body.verificationUri || !body.userCode) {
-        throw new Error("invalid_subscription_start");
-      }
-      subscriptionUi.busy = "";
-      subscriptionUi.attempt = {
-        attemptCapability: body.attemptCapability,
-        verificationUri: body.verificationUri,
-        userCode: body.userCode,
-        expiresAt: Number(body.expiresAt || 0),
-        nextPollAt: Number(body.nextPollAt || Date.now() + 1000)
-      };
-      applyOpenAiSubscriptionStatus({ state: "authorizing", updatedAt: Date.now() });
-      render();
-      try { window.open(body.verificationUri, "_blank", "noopener,noreferrer"); } catch (_) { /* The visible link remains available. */ }
-      scheduleOpenAiSubscriptionPoll();
-    }).catch(function (error) {
-      if (requestId !== subscriptionUi.requestId) return;
-      subscriptionUi.busy = "";
-      subscriptionUi.error = openAiSubscriptionError(error, "Could not start ChatGPT subscription sign-in.");
-      render();
-    });
-  }
-
-  function pollOpenAiSubscription() {
-    var subscriptionUi = state.openAiSubscription;
-    var attempt = subscriptionUi.attempt;
-    subscriptionUi.timer = null;
-    if (!attempt || !openAiSummary()) return;
-    if (attempt.expiresAt && Date.now() >= attempt.expiresAt) {
-      stopOpenAiSubscriptionAttempt(true);
-      subscriptionUi.error = "The sign-in code expired. Start again for a new code.";
-      render();
-      return;
-    }
-    postJson("/admin/api/providers/openai/subscription/poll", "POST", {
-      attemptCapability: attempt.attemptCapability
-    }).then(function (body) {
-      if (subscriptionUi.attempt !== attempt) return;
-      if (body && body.state === "pending") {
-        attempt.expiresAt = Number(body.expiresAt || attempt.expiresAt || 0);
-        attempt.nextPollAt = Number(body.nextPollAt || Date.now() + 1000);
-        scheduleOpenAiSubscriptionPoll();
-        return;
-      }
-      if (body && body.state === "account_change_confirmation_required") {
-        applyOpenAiSubscriptionStatus(body);
-        clearOpenAiSubscriptionTimer();
-        subscriptionUi.busy = "";
+        if (status.ready) {
+          ui.busy = "";
+          subscriptionAction(id, "complete");
+          return;
+        }
+        var received = performance.now();
+        if (action === "start") ui.expiresAt = received + (status.expiresAt - status.serverNow);
+        var delay = Math.min(status.nextPollAt - status.serverNow, ui.expiresAt - received);
+        if (!Number.isFinite(delay)) throw new Error();
+        ui.busy = "";
+        ui.timer = window.setTimeout(function () {
+          if (state.providerConnections[id] !== ui || !ui.attempt) return;
+          if (performance.now() >= ui.expiresAt) {
+            cancelDevice(ui.attempt).catch(function () {});
+            ui.attempt = null;
+            ui.retrySignIn = true;
+            ui.error = subscriptionError({ status: 410 }, id);
+            render();
+          } else subscriptionAction(id, "poll");
+        }, Math.max(250, delay));
         render();
         return;
       }
-      if (body && body.state === "connected") {
-        applyOpenAiSubscriptionStatus(body);
-        stopOpenAiSubscriptionAttempt(false);
-        subscriptionUi.notice = "ChatGPT subscription connected.";
-        invalidateOpenAiProviderModels();
-        refreshModels();
-        render();
-        return refreshImageConfigurationAfterOpenAiConnection();
+      var next = providerConnectionUi(id, status);
+      var key = providerSummaryById(id).status;
+      if (action === "confirm" && next && next.legacy && (key === "stored" || key === "env")) {
+        // Disconnect clears the choice. Only a blocking old selector needs
+        // an explicit fallback, guarded against a concurrent choice.
+        return chooseFallbackKey(id).then(function (selected) {
+          if (active()) finish(providerConnectionUi(id, selected));
+        }, function (error) {
+          if (!active()) return;
+          finish(next);
+          return loadProviderConnection(id).then(function () {
+            var current = state.providerConnections[id];
+            if (current && current.recoverKey) current.error = subscriptionError(error, id);
+            render();
+          });
+        });
       }
-      throw new Error("invalid_subscription_poll");
+      finish(next);
+      function finish(connection) {
+        state.providerConnections[id] = connection;
+        state.modelReadiness = null;
+        delete state.providerModels[id];
+        if (action === "key" && state.view === "onboarding") {
+          var runtime = onboardingRuntimeProvider(id);
+          if (runtime) runtime.configured = true;
+        }
+        render();
+        if (action === "cancel") return;
+        refreshModels().then(render);
+        if (id === "openai") refreshImageConfigurationAfterOpenAiConnection();
+        if (state.view === "settings" && !state.workspaceDefaultBusy) {
+          workspaceDefaultControls.load(state.settingsLoadGeneration, true).then(render);
+        }
+      }
     }).catch(function (error) {
-      if (subscriptionUi.attempt !== attempt) return;
-      stopOpenAiSubscriptionAttempt(true);
-      subscriptionUi.error = openAiSubscriptionError(error, "Could not finish ChatGPT subscription sign-in. Start again.");
-      render();
-    });
-  }
-
-  function cancelOpenAiSubscription() {
-    var subscriptionUi = state.openAiSubscription;
-    var attempt = subscriptionUi.attempt;
-    if (!attempt || subscriptionUi.busy) {
-      subscriptionUi.error = "Start a fresh connection to continue.";
-      render();
-      return;
-    }
-    clearOpenAiSubscriptionTimer();
-    subscriptionUi.busy = "cancel";
-    postJson("/admin/api/providers/openai/subscription/cancel", "POST", {
-      attemptCapability: attempt.attemptCapability
-    }).then(function (body) {
-      if (subscriptionUi.attempt !== attempt) return;
-      stopOpenAiSubscriptionAttempt(false);
-      applyOpenAiSubscriptionStatus(body.status || body);
-      subscriptionUi.error = "";
-      subscriptionUi.notice = "ChatGPT subscription sign-in canceled.";
-      render();
-    }).catch(function (error) {
-      if (subscriptionUi.attempt !== attempt) return;
-      subscriptionUi.busy = "";
-      subscriptionUi.error = openAiSubscriptionError(error, "Could not cancel ChatGPT subscription sign-in.");
-      render();
-    });
-  }
-
-  function confirmOpenAiSubscriptionAccount() {
-    var subscriptionUi = state.openAiSubscription;
-    var attempt = subscriptionUi.attempt;
-    if (!attempt || subscriptionUi.busy) {
-      subscriptionUi.error = "Start a fresh connection before confirming the account change.";
-      render();
-      return;
-    }
-    subscriptionUi.busy = "confirm";
-    postJson("/admin/api/providers/openai/subscription/confirm-account", "POST", {
-      attemptCapability: attempt.attemptCapability
-    }).then(function (body) {
-      if (subscriptionUi.attempt !== attempt) return;
-      stopOpenAiSubscriptionAttempt(false);
-      applyOpenAiSubscriptionStatus(body.status || body);
-      subscriptionUi.notice = "ChatGPT account updated.";
-      invalidateOpenAiProviderModels();
-      refreshModels();
-      render();
-      return refreshImageConfigurationAfterOpenAiConnection();
-    }).catch(function (error) {
-      subscriptionUi.busy = "";
-      subscriptionUi.error = openAiSubscriptionError(error, "Could not confirm the ChatGPT account change.");
-      render();
-    });
-  }
-
-  function disconnectOpenAiSubscription() {
-    var subscriptionUi = state.openAiSubscription;
-    if (!openAiSummary() || subscriptionUi.busy) return;
-    stopOpenAiSubscriptionAttempt(true);
-    subscriptionUi.busy = "disconnect";
-    subscriptionUi.error = "";
-    render();
-    api("/admin/api/providers/openai/subscription", { method: "DELETE" }).then(function (body) {
-      subscriptionUi.busy = "";
-      applyOpenAiSubscriptionStatus(body.status || body);
-      subscriptionUi.notice = "ChatGPT subscription disconnected.";
-      invalidateOpenAiProviderModels();
-      refreshModels();
-      render();
-    }).catch(function (error) {
-      subscriptionUi.busy = "";
-      subscriptionUi.error = openAiSubscriptionError(error, "Could not disconnect the ChatGPT subscription.");
-      render();
-    });
-  }
-
-  function selectOpenAiAuthMethod(method) {
-    var summary = providerSummaryById("openai");
-    var subscriptionUi = state.openAiSubscription;
-    if (!summary || summary.id !== "openai" || subscriptionUi.busy || (method !== "api_key" && method !== "subscription")) return;
-    if (method === "subscription" && (summary.subscriptionAvailable !== true)) return;
-    var available = method === "api_key"
-      ? summary.status === "stored" || summary.status === "env"
-      : openAiSubscriptionConnected(summary);
-    if (!available || summary.activeAuthMethod === method) return;
-    subscriptionUi.busy = "select";
-    subscriptionUi.error = "";
-    render();
-    postJson("/admin/api/providers/openai/auth-method", "PUT", { method: method }).then(function (body) {
-      subscriptionUi.busy = "";
-      summary.activeAuthMethod = body.activeAuthMethod || method;
-      subscriptionUi.notice = method === "subscription" ? "ChatGPT subscription selected for chat." : "OpenAI API key selected for chat.";
-      invalidateOpenAiProviderModels();
-      refreshModels();
-      render();
-    }).catch(function (error) {
-      subscriptionUi.busy = "";
-      subscriptionUi.error = openAiSubscriptionError(error, "Could not change the OpenAI chat method.");
+      if (!active()) return;
+      if (ui.attempt && action !== "cancel" && error.status !== 410 && error.message !== "authorization_failed") {
+        cancelDevice(ui.attempt).catch(function () {});
+      }
+      ui.retrySignIn = ["start", "save", "poll", "complete"].includes(action) && error.status !== 409 && error.status !== 403;
+      ui.busy = "";
+      ui.paste = action === "save" && ui.retrySignIn;
+      ui.confirm = false;
+      ui.attempt = null;
+      if (error.status === 404) state.providerConnections[id] = null;
+      else ui.error = subscriptionError(error, id);
       render();
     });
   }
@@ -17925,6 +17842,7 @@
       // a pin the editor never showed.
       kind: agent.kind || "user",
       imageModel: agent.imageModel || "",
+      savedImageModel: agent.imageModel || "",
       imageModelPolicy: agent.imageModelPolicy ? JSON.parse(JSON.stringify(agent.imageModelPolicy)) : null,
       // Deep-copy each skill so the inline editor never mutates the shared
       // state.agents entry — a discard/reopen must show the persisted values.
@@ -18072,17 +17990,14 @@
   function modelWarning(model, answer) {
     var entry = modelProviderEntry(model);
     if (!entry) return "Free text accepted; provider not detected in this install.";
-    var subscription = entry.id === "openai" && entry.authMethods && entry.authMethods.activeMethod === "subscription";
-    if (subscription && (entry.suggestions || []).indexOf(model) < 0) {
-      return "This OpenAI model is not available through the selected ChatGPT subscription.";
+    if (entry.source === "workspace_subscription" && (!entry.configured || (entry.suggestions || []).indexOf(model) < 0)) {
+      return "Choose a model available through the connected subscription.";
     }
     if (answer.unavailable === "model_unsupported") return answer.message;
     if (answer.unavailable !== "credential_missing") return "";
     // Known provider, no key: the pin will save, but every reply fails with a
     // sanitized provider error — say so here instead of letting it surprise.
-    return subscription
-      ? "The selected ChatGPT subscription is not connected — OpenAI calls will fail until it is connected in Settings."
-      : "No key for this provider yet — replies with this model will fail until one is added in Settings.";
+    return "No key for this provider yet — replies with this model will fail until one is added in Settings.";
   }
 
   function slugId(name) {
@@ -18243,7 +18158,10 @@
     if (handleInput) draft.handle = handleInput.value.trim();
     if (descriptionInput) draft.description = descriptionInput.value.trim();
     if (modelInput) draft.model = modelInput.value.trim();
-    if (imageModelInput) draft.imageModel = imageModelInput.value.trim();
+    if (imageModelInput) {
+      var savedName = subscriptionPictureName(draft.savedImageModel);
+      if (!savedName || imageModelInput.value !== savedName) draft.imageModel = imageModelInput.value.trim();
+    }
     if (instructionsInput) draft.instructions = instructionsInput.value.trim();
     state.profileDraft = draft;
     return draft;
@@ -18361,6 +18279,7 @@
       if (previousStage !== body.stage && body.stage === "choose_provider") {
         state.onboardingProviderSelected = body.providerId || initialOnboardingProviderId();
         state.onboardingProviderKey = "";
+        if (!onboardingOnChickpeaModels()) loadProviderConnections().then(render);
       }
       if (previousStage !== body.stage && body.stage === "choose_model") {
         state.onboardingModelSelected = "";
@@ -18428,8 +18347,24 @@
     render();
     var validate = configured
       ? Promise.resolve(null)
-      : postJson("/admin/api/providers/" + encodeURIComponent(providerId) + "/key", "POST", { key: key });
-    validate.then(function () {
+      : saveProviderKey(providerId, key);
+    validate.then(function (result) {
+      if (result === "choice_failed") {
+        state.onboardingProviderKey = "";
+        return loadProviderConnection(providerId).then(function (status) {
+          if (status && status.method === "api_key" && status.state === "active") {
+            var provider = onboardingRuntimeProvider(providerId);
+            if (provider) provider.configured = true;
+          } else savedKeyAfterConflict(providerId);
+        });
+      }
+      var connection = state.providerConnections[providerId];
+      if (!configured && connection && (connection.recoverKey || connection.status.method === "subscription")) {
+        // Saving a key where a subscription is offered still leaves the choice to the person.
+        connection.savedKey = true;
+        state.onboardingProviderKey = "";
+        return;
+      }
       var runtime = onboardingRuntimeProvider(providerId);
       if (runtime) configured = runtime.configured = true;
       return postJson("/admin/api/onboarding/provider", "POST", {
@@ -18437,8 +18372,9 @@
         providerId: providerId
       });
     }).then(function (body) {
-      state.onboarding = body;
       state.onboardingBusy = false;
+      if (!body) { render(); return; }
+      state.onboarding = body;
       state.onboardingProviderKey = "";
       state.onboardingModelSelected = "";
       render();
@@ -18824,28 +18760,6 @@
     if (!target) return;
     var action = target.getAttribute("data-action");
 
-    if (state.chatgptPlan.dialog) {
-      if (action === "chatgpt-plan-close") closeChatgptPlanDialog();
-      if (action === "chatgpt-plan-copy") copyChatgptSetupRequest();
-      if (action === "chatgpt-plan-prepare") chatgptPlanAction("prepare");
-      if (action === "chatgpt-plan-confirm") chatgptPlanAction("confirm");
-      if (action === "chatgpt-plan-cancel") chatgptPlanAction("cancel");
-      if (action === "chatgpt-plan-check") {
-        state.chatgptPlan.deadline = Date.now() + 15 * 60 * 1000;
-        state.openAiSubscription.error = "";
-        scheduleChatgptPlanPoll();
-        render();
-      }
-      if (action === "chatgpt-plan-model") {
-        closeChatgptPlanDialog();
-        if (new URLSearchParams(location.search || "").get("return") === "onboarding") { location.assign("/admin/onboarding"); return; }
-        var modelPicker = document.getElementById("workspace-default-model");
-        if (modelPicker && modelPicker.scrollIntoView) modelPicker.scrollIntoView({ block: "center", behavior: "smooth" });
-        if (modelPicker && modelPicker.focus) modelPicker.focus();
-      }
-      return;
-    }
-
     if (state.installation.dialog) {
       if (action === "installation-dialog-close") closeInstallationDialog();
       if (action === "installation-copy-prompt") copyInstallationText(installationUpdatePrompt());
@@ -19183,6 +19097,7 @@
       state.onboardingModelSelected = "";
       state.onboardingError = "";
       state.onboarding.stage = "choose_provider";
+      loadProviderConnections().then(render);
       render();
     }
     if (action === "onboarding-model-continue") { selectOnboardingModel(); }
@@ -19742,15 +19657,9 @@
     if (action === "prov-remove") { openProviderRemove(target.getAttribute("data-provider")); }
     if (action === "prov-remove-cancel") { closeProviderRemove(target.getAttribute("data-provider")); }
     if (action === "prov-remove-confirm") { removeProviderKey(target.getAttribute("data-provider")); }
-    if (action === "chatgpt-plan-open") { openChatgptPlanDialog(); }
-    if (action === "chatgpt-plan-prepare") { chatgptPlanAction("prepare"); }
-    if (action === "chatgpt-plan-confirm") { chatgptPlanAction("confirm"); }
-    if (action === "chatgpt-plan-cancel") { chatgptPlanAction("cancel"); }
-    if (action === "openai-subscription-start") { startOpenAiSubscription(); }
-    if (action === "openai-subscription-cancel") { cancelOpenAiSubscription(); }
-    if (action === "openai-subscription-confirm") { confirmOpenAiSubscriptionAccount(); }
-    if (action === "openai-subscription-disconnect") { disconnectOpenAiSubscription(); }
-    if (action === "openai-auth-method") { selectOpenAiAuthMethod(target.getAttribute("data-method")); }
+    if (action && action.indexOf("subscription-") === 0) {
+      subscriptionAction(target.getAttribute("data-provider"), action.slice("subscription-".length));
+    }
     if (action === "fav-manager-toggle") {
       var favoriteProvider = target.getAttribute("data-provider");
       var favoriteUi = favUiFor(favoriteProvider);
@@ -20869,11 +20778,6 @@
         event.preventDefault();
         dismissSlackAppsConfirm();
       }
-      return;
-    }
-    if (state.chatgptPlan.dialog) {
-      if (trapModalTab(event, '[data-role="chatgpt-plan-dialog"]')) return;
-      if (event.key === "Escape" || event.key === "Esc") { event.preventDefault(); closeChatgptPlanDialog(); }
       return;
     }
     if (state.installation.dialog) {
@@ -23040,7 +22944,9 @@
       body.credentialConfigurationBinding = draft.credentialConfigurationBinding;
       body.model = draft.model || null;
       body.modelEffort = (draft.model && draft.modelEffort) || null;
-      if (draft.kind !== "system") body.imageModel = draft.imageModel || null;
+      // An unchanged pin is not a new choice. In particular a saved key
+      // model can be used, but not newly picked, on a subscription.
+      if (draft.kind !== "system" && draft.imageModel !== draft.savedImageModel) body.imageModel = draft.imageModel || null;
       body.expectedRevision = Number.isInteger(draft.revision) ? draft.revision : 1;
       if (draft.canChangeUnplacedDmAccess && draft.unplacedDmAccess !== draft.savedUnplacedDmAccess) body.unplacedDmAccess = draft.unplacedDmAccess;
       var resetMcp = (draft.removedConnections || []).map(function (entry) { return entry.id; });
@@ -23578,20 +23484,6 @@
     };
   }
 
-  if (canNavigate) {
-    var planParams = new URLSearchParams(location.search || "");
-    var planDescriptor = planParams.get("chatgpt_connect");
-    if (planDescriptor) {
-      try {
-        if (planDescriptor.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(planDescriptor)) throw new Error("Invalid helper request");
-        state.chatgptPlan.descriptor = JSON.parse(atob(planDescriptor.replace(/-/g, "+").replace(/_/g, "/")));
-        state.chatgptPlan.dialog = INSTALLATION_OWNER;
-        state.chatgptPlan.deadline = Date.now() + 15 * 60 * 1000;
-      } catch (_) { state.openAiSubscription.error = "This setup request is invalid. Ask your coding agent to restart ChatGPT setup."; }
-      planParams.delete("chatgpt_connect");
-      history.replaceState(null, "", location.pathname + (planParams.toString() ? "?" + planParams.toString() : ""));
-    }
-  }
   if (canNavigate && !SELF_HOSTED) {
     // The host returns here after an Owner approved Chickpea's new Slack
     // permissions. Show the notice once; a reload must not replay it.

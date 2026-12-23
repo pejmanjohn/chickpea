@@ -31,6 +31,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionContext, FlueExecutionInterceptor, FlueObservation, LlmTurnPurpose } from '@flue/runtime';
 
+import { hostedRefusal } from './hosted-refusal.ts';
 import { requireInstallationAdmitted } from './installation-admission.ts';
 import { deploymentServesManyInstallations, installationScopeOf } from './installation-scope.ts';
 import {
@@ -59,6 +60,7 @@ import {
   OPENAI_PLATFORM_COMPAT_PROVIDER_ID,
   isRevisionedAlias,
 } from '../model-catalog/provider-alias.ts';
+import { timeReplyFetch } from '../usage/response-metadata.ts';
 import { modelStepProbe, type ModelStepProbe } from '../observability/runtime-latency.ts';
 import { isRecord } from '../security/content-validation.ts';
 import {
@@ -134,6 +136,7 @@ export class ModelAccessError extends Error {
 }
 
 interface BoundAccess {
+  readonly route?: FrozenRoute | undefined;
   readonly grant: ModelAccessGrant;
   readonly access: ResolvedModelAccess;
 }
@@ -144,7 +147,15 @@ interface BoundAccess {
  * the proxy reads instead of any process-wide setting. A hosted cell names
  * its installation, whose admission each request the proxy sends asks again.
  */
+type ScheduledTurn = import('../routines/engine-turn.ts').ScheduledTurn;
+
 interface ModelAccessCell {
+  readonly sessionPrompt?: { operationId: string; conversationId: string };
+  readonly claude?: import('../agents/hosted-attempt.ts').HostedAttempt;
+  readonly frozenSelection: boolean;
+  readonly occurrence?: ScheduledTurn;
+  readonly earlyRequest?: { id?: string };
+  readonly engineModel?: string | undefined;
   readonly instanceId: string | undefined;
   readonly hosted: boolean;
   readonly installationId: string | undefined;
@@ -230,6 +241,20 @@ export type ModelRequestRecorder = (record: ModelRequestRecord, env: PlatformEnv
 const RECORD_BUDGET_MS = 2_000;
 
 const cells = new AsyncLocalStorage<ModelAccessCell>();
+// A prompt's async scope ends before the submission's. Never release its
+// binding to a sibling or a later prompt on the same minted attempt.
+const boundPrompts = new WeakSet<NonNullable<ModelAccessCell['claude']>>();
+export function engineCatalogAttempt(): { env: PlatformEnv | undefined; model: string | undefined } | undefined {
+  const cell = cells.getStore();
+  if (cell?.hosted) return { env: cell.env, model: currentHostedAttempt()?.live() ? cell.engineModel : undefined };
+}
+
+export function currentHostedAttempt() {
+  const cell = cells.getStore();
+  return cell?.purpose === 'reply' ? cell.claude : undefined;
+}
+
+export const scheduledEngineTurn = () => cells.getStore()?.occurrence;
 let resolver: ModelAccessResolver | undefined;
 let recorder: ModelRequestRecorder | undefined;
 
@@ -279,8 +304,57 @@ export function providerPrefix(model: string): string {
   return separator > 0 ? model.slice(0, separator) : model;
 }
 
+type FrozenRoute = import('./model-routing.ts').FrozenModelRoute;
+type FrozenToolSelections = import('./model-route-record.ts').FrozenToolSelections;
+
+/** Only this worker attempt may reuse the route checked while binding its grant. */
+export async function currentCodingRoute(instanceId: string, model: string) {
+  const cell = cells.getStore();
+  if (cell?.instanceId !== instanceId || !cell.frozenSelection) return;
+  const provider = providerPrefix(model);
+  if (provider !== 'anthropic' && provider !== 'openai') return;
+  const route = cell.bound.get(provider)?.route;
+  if (!route) throw (await import('./installation-model-access.ts')).providerSetupRequired(provider);
+  return route;
+}
+
+/** Every key-backed call crosses this gate, including custom host resolvers. */
+async function keyRoute(grant: ModelAccessGrant, env: PlatformEnv | undefined, frozen?: FrozenRoute | FrozenToolSelections) {
+  const { stateModelRoute, toolModelRoute, workspaceVendor, validateFrozenRoute } = await import('./model-routing.ts');
+  const { providerId } = grant;
+  if (!workspaceVendor(providerId)) return;
+  const installation = installationScopeOf(env);
+  if (installation && installation.installationId !== grant.installationId) {
+    throw new ModelAccessError('installation_mismatch', 'This grant belongs to another installation.');
+  }
+  // An admitted turn has already selected its route. A new independent
+  // request must establish its own selection before the resolver runs.
+  const route = !frozen ? await stateModelRoute(providerId + '/', env, undefined, grant.fundingSource)
+    : 'provider' in frozen ? frozen : await toolModelRoute(providerId, frozen, env, grant.fundingSource);
+  if (route?.harness === 'standard' && (route.payer === 'platform-credit') !== (grant.fundingSource === 'platform')) {
+    throw new ModelAccessError('funding_not_offered', 'This funding source is unavailable.');
+  }
+  if (!route || route.provider !== providerId || !validateFrozenRoute(route, env) || route.harness !== 'standard' ||
+      (route.connection && route.connection.ref !== grant.credentialRefId)) {
+    throw (await import('./installation-model-access.ts')).providerSetupRequired(providerId);
+  }
+  return route;
+}
+
+async function resolveAccess(grant: ModelAccessGrant, env: PlatformEnv | undefined, frozen?: FrozenRoute | FrozenToolSelections) {
+  const route = await keyRoute(grant, env, frozen);
+  const access = await requireResolver().resolve(grant, env);
+  return { grant, access, route };
+}
+
 /** What the trusted host knows about one attempt before its first model call. */
-export type AttemptModelAccess = { readonly runId?: string; readonly runKind?: RunKind } & (
+export type AttemptModelAccess = {
+  readonly toolSelections?: FrozenToolSelections;
+  readonly modelRoute?: FrozenRoute;
+  readonly runId?: string;
+  readonly runKind?: RunKind;
+} & (
+  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly occurrence?: ScheduledTurn; readonly earlyRequestId?: string; readonly agentId: string }
   /** The grant persisted with the attempt's run. */
   | { readonly env: PlatformEnv | undefined; readonly grant: ModelAccessGrant; readonly agentId?: string }
   /** The run's model brings its own deployment credential (standalone lanes only). */
@@ -296,14 +370,38 @@ export interface ModelAccessInterceptorOptions {
    * Standalone only: the one installation's current grants, for an agent
    * with no persisted run of its own. It is today's live key read.
    */
-  installationGrants(env: PlatformEnv | undefined, runId: string): Promise<readonly ModelAccessGrant[]>;
+  installationGrants(env: PlatformEnv | undefined, runId: string, selections?: FrozenToolSelections): Promise<readonly ModelAccessGrant[]>;
+}
+
+// Flue supplies submissionId on the outer operation only. Its root session
+// prompt and model operations share a separate operation and conversation.
+function hostedContextRefusal(
+  cell: ModelAccessCell, context: FlueExecutionContext,
+  operation: Extract<Parameters<FlueExecutionInterceptor>[0], { type: 'model' | 'agent' }>,
+) {
+  const attempt = cell.claude!;
+  if (context.instanceId !== attempt.instanceId) return 'instance';
+  if (context.submissionId !== undefined && context.submissionId !== attempt.submissionId) return 'submission';
+  if (context.agentName !== 'chickpea-slack-v2') return 'agent';
+  const prompt = cell.sessionPrompt;
+  if (operation.type === 'model' && !prompt) return 'no_prompt';
+  if (operation.type === 'agent' && (boundPrompts.has(attempt) || operation.operationKind !== 'prompt')) return 'submission';
+  if (context.harness !== 'default') return 'harness';
+  if (context.session !== 'default') return 'session';
+  if (context.taskId !== undefined) return 'task';
+  const operationId = operation.type === 'agent' ? operation.operationId : prompt?.operationId;
+  if (!context.operationId || context.operationId !== operationId) return 'operation';
+  if (!context.conversationId || (prompt && context.conversationId !== prompt.conversationId)) return 'conversation';
+}
+
+function modelScopeError() {
+  return new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
 }
 
 /**
- * Binds each top-level agent operation to its run's grant. Nested operations
- * of the same instance (prompt and skill, and joined submissions) run inside
- * its cell, so `operationKind` is not consulted. An agent operation of
- * another instance never inherits a cell, even one started from inside it.
+ * Binds each top-level agent operation to its run's grant. Ordinary nested
+ * operations share their instance's cell. A hosted subscription permits
+ * only the bound submission and its own root session prompt.
  */
 export function createModelAccessInterceptor(
   options: ModelAccessInterceptorOptions,
@@ -311,34 +409,77 @@ export function createModelAccessInterceptor(
   return async (operation, context, next) => {
     if (operation.type === 'model') {
       const cell = cells.getStore();
-      if (!cell || (cell.hosted && cell.bound.size === 0)) {
-        throw new ModelAccessError('scope_missing', 'No model access is in scope for this model call.');
+      const claude = cell?.claude;
+      if (claude) {
+        const reason = hostedContextRefusal(cell, context, operation);
+        if (reason) claude.report('model', reason);
+        if (reason || !await claude.refresh('model')) throw modelScopeError();
+        if (cell.compactionTurns.has(operation.turnId)) {
+          claude.report('model', 'compaction');
+          throw modelScopeError();
+        }
+      }
+      if (!cell || (cell.hosted && cell.bound.size === 0 && !currentHostedAttempt())) {
+        if (cell?.hosted || context.agentName === 'chickpea-slack-v2') {
+          try {
+            const { currentFlueObservationContext } = await import('../work/model-invocation.ts');
+            const env = cell?.env ?? (await import('../agents/turn-input.ts')).agentObjectEnv() as PlatformEnv;
+            if (cell?.hosted || deploymentServesManyInstallations(env)) {
+              hostedRefusal('model', cell ? 'no_attempt' : 'no_cell', currentFlueObservationContext()?.target?.turnJobId, env);
+            }
+          } catch { /* Preserve the original scope error. */ }
+        }
+        throw modelScopeError();
       }
       if (!cell.compactionTurns.delete(operation.turnId)) return next();
       return cells.run(Object.freeze({ ...cell, purpose: 'compaction' }), next);
     }
-    if (operation.type !== 'agent') return next();
     const active = cells.getStore();
+    if (operation.type === 'tool' && active?.claude &&
+        (operation.toolName.startsWith('workspace_') ||
+          ['generate_image', 'recover_image', 'browser_look'].includes(operation.toolName))) {
+      active.claude.report('tool', 'restricted_tool');
+      throw modelScopeError();
+    }
+    if (operation.type !== 'agent') return next();
+    if (active?.claude) {
+      const reason = hostedContextRefusal(active, context, operation);
+      if (reason) {
+        active.claude.report('agent', reason);
+        throw modelScopeError();
+      }
+      boundPrompts.add(active.claude);
+      const sessionPrompt = { operationId: operation.operationId, conversationId: context.conversationId! };
+      return cells.run({ ...active, sessionPrompt }, next);
+    }
     if (active && (context.instanceId === undefined || context.instanceId === active.instanceId)) return next();
     const attempt = await options.lookup(context);
     const hosted = deploymentServesManyInstallations(attempt.env);
     // A new, retried or resumed attempt, before anything is decrypted.
     const installationId = hosted ? installationScopeOf(attempt.env)?.installationId : undefined;
-    if (installationId) await requireInstallationAdmitted(installationId);
+    const claude = hosted && 'engineModel' in attempt
+      ? (await import('../agents/hosted-attempt.ts')).takeAttempt(attempt, context) : undefined;
+    if (installationId && !claude) await requireInstallationAdmitted(installationId);
     const runId = attempt.runId ?? context.submissionId ?? context.instanceId ?? 'attempt';
     let grants: readonly ModelAccessGrant[] = [];
     if ('grant' in attempt) {
       grants = [attempt.grant];
-    } else if (!('deploymentLane' in attempt) && !hosted) {
-      grants = await options.installationGrants(attempt.env, runId);
+    } else if (!('engineModel' in attempt) && !('deploymentLane' in attempt) && !hosted) {
+      grants = await options.installationGrants(attempt.env, runId, attempt.toolSelections);
     }
     const cell = await resolveCell(
       grants, attempt.env, hosted, context.instanceId, runId, attempt.agentId ?? null, 'reply', attempt.runKind,
+      'engineModel' in attempt ? attempt.engineModel : undefined,
+      'earlyRequestId' in attempt ? attempt.earlyRequestId : undefined,
+      attempt.modelRoute ?? attempt.toolSelections,
     );
+    if (claude && !await claude.refresh('bind')) throw providerNotOffered('claude-code');
     const chatFee = cell.fees?.postChatFee();
     try {
-      return await runInCell(cell, next);
+      if (claude) return await runInCell({ ...cell, claude }, next);
+      return await runInCell('occurrence' in attempt ? { ...cell, occurrence: attempt.occurrence } : cell, next);
     } finally {
+      claude?.close();
       await chatFee;
     }
   };
@@ -389,8 +530,17 @@ export function withModelRequestPurpose<T>(purpose: ModelRequestPurpose, fn: () 
   return cell ? cells.run(Object.freeze({ ...cell, purpose }), fn) : fn();
 }
 
+export function currentImageAttempt() {
+  const cell = cells.getStore();
+  if (cell?.instanceId && !cell.hosted) return { instanceId: cell.instanceId, attribution: cell.attribution };
+}
+
 export function currentModelAccessRunId(): string | undefined {
   return cells.getStore()?.attribution.runId;
+}
+
+export function currentModelRequestPurpose(): ModelRequestPurpose | undefined {
+  return cells.getStore()?.purpose;
 }
 
 /** A stateless call runs inside an explicit grant, resolved once. */
@@ -399,9 +549,10 @@ export async function withModelAccess<T>(
   env: PlatformEnv | undefined,
   purpose: ModelRequestPurpose,
   fn: () => Promise<T>,
+  frozen?: FrozenRoute,
 ): Promise<T> {
   const hosted = deploymentServesManyInstallations(env);
-  return runInCell(await resolveCell([grant], env, hosted, undefined, grant.runId, null, purpose), fn);
+  return runInCell(await resolveCell([grant], env, hosted, undefined, grant.runId, null, purpose, undefined, undefined, undefined, frozen), fn);
 }
 
 /**
@@ -424,6 +575,7 @@ export type ImageEndpointFetch = (
 ) => Promise<Response>;
 
 export interface ImageModelRequest {
+  readonly modelRoute?: FrozenRoute;
   readonly grant: ModelAccessGrant;
   readonly env: PlatformEnv | undefined;
   readonly model: string;
@@ -448,12 +600,13 @@ export async function sendImageRequest(
     if (!imagePrice(grant.providerId, model, Date.now())) throw unpricedModel();
     await admitPlatformRequest(cells.getStore(), platformGrant, { provider: grant.providerId, model });
   }
-  const access = await requireResolver().resolve(grant, env);
+  const { access, route } = await resolveAccess(grant, env, request.modelRoute);
   const endpoint = (access.baseUrl ?? request.defaultBaseUrl).replace(/\/+$/, '');
   if (!keySafeEndpoint(endpoint)) return { ok: false, reason: 'misconfigured', detail: 'invalid_base_url' };
   const fetchImpl = request.fetchImpl ?? fetch;
   let sent = false;
-  const result = await call((path, init) => {
+  const result = await call(async (path, init) => {
+    if (route) await keyRoute(grant, env, request.modelRoute);
     sent = true;
     return fetchImpl(`${endpoint}${path}`, {
       method: 'POST',
@@ -499,11 +652,14 @@ async function resolveCell(
   agentId: string | null,
   purpose: ModelRequestPurpose,
   runKind?: RunKind,
+  engineModel?: string,
+  earlyRequestId?: string,
+  frozen?: FrozenRoute | FrozenToolSelections,
 ): Promise<ModelAccessCell> {
   const bound = new Map<ModelAccessProviderId, BoundAccess>();
   for (const grant of grants) {
-    const access = await requireResolver().resolve(grant, env);
-    bound.set(grant.providerId, Object.freeze({ grant, access }));
+    const current = await resolveAccess(grant, env, frozen);
+    bound.set(grant.providerId, Object.freeze(current));
   }
   const installationId = hosted ? installationScopeOf(env)?.installationId : undefined;
   const attribution = Object.freeze({
@@ -516,7 +672,9 @@ async function resolveCell(
     ? new RunFees(runKind, { installationId, runId, agentId })
     : undefined;
   return Object.freeze({
-    instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
+    ...(earlyRequestId ? { earlyRequest: { id: earlyRequestId } } : {}),
+    frozenSelection: frozen !== undefined,
+    engineModel, instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
     records: new Set<Promise<void>>(), runAdmission: { by: 'none' as ModelAccessCell['runAdmission']['by'] },
   });
 }
@@ -706,8 +864,16 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
 ): ModelAccessRequest<TModel, TOptions> {
   const cell = cells.getStore();
   if (!cell) throw new ModelAccessError('scope_missing', `No model access is in scope for provider ${registeredId}.`);
+  if (cell.engineModel &&
+      (cell.engineModel !== `${registeredId}/${model.id}` || registeredId !== model.provider)) {
+    if (cell.claude) cell.claude.report('provider', 'model_mismatch');
+    throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
+  }
   const providerId = modelAccessProviderId(registeredId);
-  if (!providerId && cell.hosted) throw providerNotOffered(registeredId);
+  if (!providerId && cell.hosted && !(registeredId === 'claude-code' && currentHostedAttempt()?.live())) {
+    if (cell.claude && !currentHostedAttempt()) cell.claude.report('provider', 'compaction');
+    throw providerNotOffered(registeredId);
+  }
   const bound = providerId ? cell.bound.get(providerId) : undefined;
   if (providerId && !bound) {
     throw new ModelAccessError(
@@ -715,12 +881,16 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
       `No model access is in scope for provider ${providerId}.`,
     );
   }
+  // The first native request and orphan cleanup share the usage store's
+  // idempotency key. Later permits and compactions have independent rows.
+  const early = cell.purpose === 'reply' && cell.engineModel ? cell.earlyRequest : undefined;
   const request: SentRequest = {
-    requestId: crypto.randomUUID(),
+    requestId: early?.id ?? crypto.randomUUID(),
     route: registeredId,
     model: model.id,
     fundingSource: bound?.grant.fundingSource ?? 'customer',
   };
+  if (early) delete early.id;
   const sent = bound?.access.baseUrl ? { ...model, baseUrl: bound.access.baseUrl } : model;
   const platformGrant = bound?.grant.fundingSource === 'platform' ? bound.grant : undefined;
   const listPriced = platformGrant && listPricedProvider(platformGrant.providerId);
@@ -728,9 +898,10 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
   const reader = reporting && providerReportReader(reporting, options?.fetch);
   const probe = modelStepProbe();
   const firstText = providerId && FIRST_TEXT_EVENTS[providerId];
-  const sentFetch = probe && firstText
+  const observedFetch = probe && firstText
     ? firstTextFetch(reader?.fetch ?? options?.fetch, firstText, probe.upstreamFirstText)
     : reader?.fetch;
+  const sentFetch = cell.purpose === 'reply' ? timeReplyFetch(observedFetch ?? options?.fetch) : observedFetch;
   const onProviderStreamEvent = probe && providerId === 'anthropic'
     ? inputTransformationsObserver(options?.onProviderStreamEvent, probe.inputTransformations)
     : undefined;
@@ -750,7 +921,17 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
     ? readClearing(onProviderStreamEvent ?? options?.onProviderStreamEvent, probe)
     : onProviderStreamEvent;
   const send = (start: (model: TModel) => AssistantMessageEventStream) =>
-    sendRequest(cell, sent, request, platformGrant, reader, payloadHook, probe, start);
+    sendRequest(cell, sent, request, platformGrant, reader, payloadHook, probe, model => {
+      const clean = start(model);
+      if (cell.purpose !== 'reply' || cell.engineModel) return clean;
+      const target = createAssistantMessageEventStream();
+      const fail = (error: unknown) => failStream(target, model, error);
+      void import('../slack/answer-batch.ts').then(
+        ({ batchAnswer }) => batchAnswer(clean, target, fail, cell.env, options?.signal),
+        () => forwardStream(clean, target),
+      ).catch(fail);
+      return target;
+    });
   if (!bound) return { model, options, redact: (stream) => stream, send };
   const { access } = bound;
   return {
@@ -792,12 +973,14 @@ function sendRequest<TModel extends Model<Api>>(
     let source: AssistantMessageEventStream;
     try {
       await cell.fees?.beforeRequest();
-      if (installationId) await requireInstallationAdmitted(installationId);
-      source = start(platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model);
+      if (cell.claude) {
+        await cell.claude.admitted();
+        if (!await cell.claude.refresh('provider')) throw providerNotOffered('claude-code');
+      } else if (installationId) await requireInstallationAdmitted(installationId);
+      const ready = platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model;
+      source = start(ready);
     } catch (error) {
-      const failed = errorMessageFor(model, error instanceof Error ? error.message : String(error));
-      target.push({ type: 'error', reason: 'error', error: failed });
-      target.end(failed);
+      failStream(target, model, error);
       return;
     }
     await forwardStream(source, target, undefined, settle);
@@ -858,6 +1041,13 @@ function unpricedModel(): ModelAccessError {
   return new ModelAccessError('funding_not_offered', 'This model has no price in Chickpea credits (funding_not_offered).');
 }
 
+// Keep this evidence local to the exact Pi completion. Concurrent calls
+// share a turn, and an interrupted spend can have no ID and zero tokens.
+const unspent = new WeakSet<AssistantMessage>();
+export function markUnspentEngineRequest(final: AssistantMessage) {
+  unspent.add(final);
+}
+
 function settleRequest(
   cell: ModelAccessCell,
   request: SentRequest,
@@ -869,6 +1059,7 @@ function settleRequest(
   const listPriced = platformGrant && listPricedProvider(platformGrant.providerId);
   const mode = listPriced && LIST_PRICE_MODES[listPriced];
   return async (final) => {
+    if (cell.engineModel && unspent.has(final)) return;
     const release = probe?.holdForCharge();
     const sharedPrefix = payloadHook?.sharedPrefix();
     await heldForCharge(cell, settleRecord(cell.env, request, platformGrant, sharedPrefix ?? null, () => buildRecord(final)));
@@ -878,8 +1069,10 @@ function settleRequest(
   async function buildRecord(final: AssistantMessage): Promise<ModelRequestRecord> {
     const finishedAt = Date.now();
     const report = await reader?.report() ?? NO_PROVIDER_REPORT;
+    const requestId = cell.purpose === 'reply' && cell.occurrence?.takeRequestId();
     const record = modelRequestRecord({
-      ...request, attribution: cell.attribution, purpose: cell.purpose, message: final, ...report, finishedAt,
+      ...request, requestId: requestId || request.requestId, attribution: cell.attribution,
+      purpose: cell.purpose, message: final, ...report, finishedAt,
     });
     const offListPrice = mode &&
       (offList(record.providerServiceTier, mode.listPricedServiceTiers) ||
@@ -978,6 +1171,10 @@ function settleRecord(
   return { charged: Promise.race([charging, budget]), recorded: Promise.race([recording, budget]) };
 }
 
+export function recordOrphanRequest(env: PlatformEnv | undefined, record: ModelRequestRecord) {
+  return settleRecord(env, { ...record, route: record.provider }, undefined, null, () => record).recorded;
+}
+
 function logSettleFailure(step: 'record' | 'charge', request: SentRequest, error: unknown): void {
   console.warn(`[chickpea] model request ${step} failed`, {
     route: request.route,
@@ -994,6 +1191,12 @@ function errorKind(error: unknown): string {
     if (typeof name === 'string') return name;
   }
   return typeof error;
+}
+
+function failStream(target: AssistantMessageEventStream, model: Model<Api>, error: unknown) {
+  const failed = errorMessageFor(model, error instanceof Error ? error.message : String(error));
+  try { target.push({ type: 'error', reason: 'error', error: failed }); }
+  finally { target.end(failed); }
 }
 
 function errorMessageFor(model: Model<Api>, errorMessage: string): AssistantMessage {

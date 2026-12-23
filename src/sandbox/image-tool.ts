@@ -57,6 +57,8 @@ export const IMAGE_CALL_DEADLINE_MS = 180_000;
 export const SLACK_IMAGE_CALL_BUDGET_NAME = 'slackImageCallBudget';
 
 const DEFAULT_IMAGE_BASENAME = 'image';
+// Older checkpoints and retained images predate the client capability marker.
+const LEGACY_WORKSPACE_PICTURE_MODEL = 'openai/gpt-image-2';
 /** Detail codes are diagnosis tokens, not messages. */
 const MAX_IMAGE_DETAIL_CHARS = 64;
 const IMAGE_HANDLE = new RegExp(`^${THREAD_IMAGE_HANDLE_PREFIX}[1-9][0-9]{0,2}$`);
@@ -99,6 +101,8 @@ export type ImageClientResolution =
 export interface ImageArtifactToolOptions {
   outputStore?: ImageOutputStore;
   prepareOutput?: (...args: Parameters<typeof prepareImageOutput>) => PreparedImage | Promise<PreparedImage>;
+  /** The engine inspects the delivered picture on the result of this call. */
+  pictures?: boolean;
   inspectOutput?: (input: ImageInspectionInput) => Promise<ImageInspection>;
   /** From the frozen plan's capability: image input fields exist only here. */
   acceptsImageInput: boolean;
@@ -185,6 +189,7 @@ export type ImageArtifactResult =
       requestedBackground?: string;
       usage?: ImageCallUsage;
       files: ImageArtifactFile[];
+      picture?: string;
       unattached?: ImageArtifactUnattachedFile[];
     }
   | Extract<SlackArtifactStageOutcome, { attached: false; reason: 'missing-scope' | 'too-large' }>
@@ -227,6 +232,7 @@ type ImageGenerationStep =
   | {
       ok: true;
       pipelineVersion?: 1;
+      requirements?: OutputRequirements;
       byteLength: number;
       outputs?: ImageGeneratedOutput[];
       /** The upload cap the outputs were judged against; recorded so a replay reports the same limit. */
@@ -271,7 +277,43 @@ const IMAGE_EDIT_INPUT = v.object({
 
 type ImageToolData = v.InferOutput<typeof IMAGE_EDIT_INPUT>;
 
-function imageToolDescription(acceptsImageInput: boolean, maxOutputsPerCall: number, supportsOutputControls: boolean): string {
+// The plan describes the schema the Agent saw. Only the client that made
+// this particular request knows which controls went to the provider.
+interface OutputRequirements {
+  path?: 'subscription';
+  size: string;
+  background: ImageBackground;
+}
+
+function outputRequirements(data: ImageToolData, client: OpenAiImagesClient): OutputRequirements {
+  const automatic = client.profile.supportsOutputControls === false;
+  const background = data.background ?? 'auto';
+  return {
+    ...(automatic && { path: 'subscription' as const }),
+    size: automatic ? 'auto' : data.size ?? 'auto',
+    // Only a background the Agent asked for is a requirement. The companion's
+    // default of opaque is a transport choice, never a reason to refuse.
+    background,
+  };
+}
+
+function outputMismatch(size: unknown, background: unknown, image: ImageFacts) {
+  if (size && size !== 'auto' && size !== `${image.width}x${image.height}`) return 'size';
+  if (backgroundMismatch(background, image.transparent)) return 'background';
+}
+
+function logOutputRefusal(requirement: 'size' | 'background', path: 'key' | 'subscription',
+  size: unknown, background: unknown, image: ImageFacts) {
+  console.warn({
+    event: 'chickpea.image.output_requirements_not_met', requirement, path,
+    requestedSize: typeof size === 'string' && validImageSize(size) ? size : 'auto',
+    appliedSize: `${image.width}x${image.height}`,
+    requestedBackground: background === 'opaque' || background === 'transparent' ? background : 'auto',
+    transparent: image.transparent,
+  });
+}
+
+export function imageToolDescription(acceptsImageInput: boolean, maxOutputsPerCall: number, supportsOutputControls: boolean): string {
   return [
     'Generate an image and attach it to your final reply in the bound Slack destination.',
     supportsOutputControls
@@ -336,10 +378,11 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         referenceImages = inputs.images;
         const resolved = await options.resolveClient();
         if (!resolved.ok) return { ok: false, failure: { attached: false, reason: 'misconfigured' } };
+        const requirements = outputRequirements(data, resolved.client);
         const request = {
           prompt: data.prompt,
-          size: data.size ?? 'auto',
-          quality: data.quality ?? 'auto',
+          size: requirements.size,
+          quality: requirements.path === 'subscription' ? 'auto' as const : data.quality ?? 'auto',
           format,
           deadlineMs: IMAGE_CALL_DEADLINE_MS,
           count,
@@ -357,7 +400,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         for (const image of result.images) {
           const saved = await retain(image, {
             format: result.appliedFormat, model: result.appliedModel,
-            size: data.size ?? 'auto', background: format.background ?? 'auto',
+            ...requirements,
           });
           outputs.push({ byteLength: image.byteLength,
             ...(saved ? { savedImage: saved.id, expiresAt: saved.expiresAt } : {}) });
@@ -366,6 +409,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         return {
           ok: true,
           pipelineVersion: 1,
+          ...(requirements.path && { requirements }),
           byteLength: outputs[0]!.byteLength,
           outputs,
           maxBytes: transport.maxBytes,
@@ -384,9 +428,14 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         return imageToolOutput(generated.failure);
       }
 
+      // Pre-upgrade checkpoints identify the companion by its fixed applied model.
+      const original: OutputRequirements = generated.requirements ?? (generated.appliedModel === LEGACY_WORKSPACE_PICTURE_MODEL
+        ? { path: 'subscription', size: 'auto', background }
+        : { size: data.size ?? 'auto', background });
       const outputs = generated.outputs ?? [{ byteLength: generated.byteLength }];
       const filenames = imageFilenames(data.filename, generated.appliedFormat, outputs.length);
       const files: ImageArtifactFile[] = [];
+      let firstStaged: Uint8Array | undefined;
       const unattached: ImageArtifactUnattachedFile[] = [];
       let firstFailure: Extract<ImageArtifactResult, { attached: false }> | undefined;
       let correctionUsed = false;
@@ -412,20 +461,20 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         }
         const maxBytes = generated.maxBytes ?? (await options.resolveTransport()).maxBytes;
         let currentBytes = generatedImages?.[index];
-        const baseMetadata = { model: generated.appliedModel, size: data.size ?? 'auto', background };
-        const prepareOutput = async (name: string, source: () => Promise<Uint8Array | undefined>) => step.do(name, async () => {
+        let requirements = original;
+        const prepareOutput = async (name: string, controls: OutputRequirements, source: () => Promise<Uint8Array | undefined>) => step.do(name, async () => {
           const bytes = await source();
           if (!bytes) return { ok: false as const, detail: 'bytes_unavailable' };
           let image: PreparedImage;
-          try { image = await (options.prepareOutput ?? prepareImageOutput)(bytes, maxBytes, data.size !== undefined && data.size !== 'auto'); }
+          try { image = await (options.prepareOutput ?? prepareImageOutput)(bytes, maxBytes, controls.size !== 'auto'); }
           catch { return { ok: false as const, detail: 'invalid_image' }; }
           const { bytes: preparedBytes, ...facts } = image;
           currentBytes = preparedBytes;
-          const saved = await retain(preparedBytes, { ...baseMetadata, ...facts });
+          const saved = await retain(preparedBytes, { model: generated.appliedModel, ...controls, ...facts });
           return { ok: true as const, ...facts, byteLength: preparedBytes.length,
             savedImage: saved?.id, expiresAt: saved?.expiresAt };
         });
-        let prepared = await prepareOutput(`prepare:${index + 1}`, async () => currentBytes ?? await readRetained(output.savedImage));
+        let prepared = await prepareOutput(`prepare:${index + 1}`, original, async () => currentBytes ?? await readRetained(output.savedImage));
         const originalPrepared = prepared;
         let inspection: ImageInspection = { status: 'unavailable', observations: 'Visual inspection is unavailable.' };
         let originalInspection = inspection;
@@ -434,7 +483,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         let correctionSavedImage: string | undefined;
         if (prepared.ok) {
           const inspect = async (): Promise<ImageInspection> => {
-            if (!options.inspectOutput) return inspection;
+            if (options.pictures || !options.inspectOutput) return inspection;
             if (!referenceImages) {
               const resolved = await resolveImageInputs(options, data, signal);
               if ('failure' in resolved) return { status: 'unavailable', observations: 'The original references could not be retrieved for visual comparison.' };
@@ -451,7 +500,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
           // correction across the batch even if an earlier variation is cached.
           const decision = await step.do(`correction-choice:${index + 1}`, () => ({
             attempt: options.acceptsImageInput && !correctionUsed && (data.inputs?.length ?? 0) < MAX_IMAGE_TOOL_INPUTS &&
-              (inspection.verdict === 'needs_changes' || (prepared.ok && backgroundMismatch(background, prepared.transparent))) &&
+              (inspection.verdict === 'needs_changes' || (prepared.ok && backgroundMismatch(original.background, prepared.transparent))) &&
               options.reserveImageCall(`${toolCallId}:correction`, 1).ok,
           }));
           correctionAttempted = decision.attempt;
@@ -471,9 +520,10 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
                 if ('failure' in references) { options.reserveImageCall.release?.(`${toolCallId}:correction`); return { ok: false as const }; }
                 referenceImages = references.images;
               }
+              const controls = outputRequirements(data, client.client);
               const result = await client.client.edit({
-                prompt: `Preserve all correct regions. Fix only these problems: ${inspection.observations.slice(0, 1000)}. Required size: ${data.size ?? 'auto'}; background: ${background}. Original request: ${data.prompt}`.slice(0, MAX_IMAGE_PROMPT_CHARS),
-                size: data.size ?? 'auto', quality: data.quality ?? 'auto', count: 1,
+                prompt: `Preserve all correct regions. Fix only these problems: ${inspection.observations.slice(0, 1000)}. Required size: ${controls.size}; background: ${controls.background}. Original request: ${data.prompt}`.slice(0, MAX_IMAGE_PROMPT_CHARS),
+                size: controls.size, quality: controls.path === 'subscription' ? 'auto' : data.quality ?? 'auto', count: 1,
                 format: imageFormatPolicyForTransport(maxBytes, data.prompt, data.background),
                 inputs: [{ bytes, mimeType: `image/${originalBytes ? generated.appliedFormat : prepared.format}` }, ...referenceImages],
                 deadlineMs: IMAGE_CALL_DEADLINE_MS, ...(signal ? { signal } : {}),
@@ -482,16 +532,18 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
               // already have incurred spend. Only pre-provider failures release.
               if (!result.ok || !result.images[0]) return { ok: false as const };
               correctionBytes = result.images[0];
-              const saved = await retain(correctionBytes, { ...baseMetadata, format: result.appliedFormat });
-              return { ok: true as const, savedImage: saved?.id };
+              const saved = await retain(correctionBytes, { model: result.appliedModel, ...controls, format: result.appliedFormat });
+              return { ok: true as const, savedImage: saved?.id, controls };
             });
             if (correction.ok) {
               correctionSavedImage = correction.savedImage;
-              const correctedOutput = await prepareOutput(`prepare-correction:${index + 1}`, async () => correctionBytes ?? await readRetained(correction.savedImage));
+              const controls = correction.controls ?? original;
+              const correctedOutput = await prepareOutput(`prepare-correction:${index + 1}`, controls, async () => correctionBytes ?? await readRetained(correction.savedImage));
               // A failed or unavailable correction must not discard the valid
               // original, including a replay whose correction was not retained.
               if (correctedOutput.ok) {
                 prepared = correctedOutput;
+                requirements = controls;
                 corrected = true;
                 inspection = await step.do(`inspect-correction:${index + 1}`, inspect);
               }
@@ -502,11 +554,11 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
           if (!prepared.ok) return prepared;
           const bytes = currentBytes ?? await readRetained(prepared.savedImage);
           const { width, height, format, transparent, compressed, resized } = prepared;
-          const saved = bytes ? await retain(bytes, { ...baseMetadata, width, height, format, transparent, compressed, resized, inspection }) : undefined;
+          const saved = bytes ? await retain(bytes, { model: generated.appliedModel, ...requirements, width, height, format, transparent, compressed, resized, inspection }) : undefined;
+          const mismatch = outputMismatch(requirements.size, requirements.background, prepared);
+          if (mismatch) logOutputRefusal(mismatch, requirements.path ?? 'key', data.size, requirements.background, prepared);
           return { ...prepared, savedImage: saved?.id ?? prepared.savedImage, expiresAt: saved?.expiresAt ?? prepared.expiresAt,
-            inspection, corrected, correctionAttempted,
-            mismatch: Boolean((data.size && data.size !== 'auto' && data.size !== `${prepared.width}x${prepared.height}`) ||
-              backgroundMismatch(background, prepared.transparent)) };
+            inspection, corrected, correctionAttempted, mismatch: !!mismatch };
         });
         // Keep live bytes available even when retention failed. Recovery after
         // interruption can only promise bytes for a returned savedImage handle.
@@ -524,7 +576,10 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
           }
         }
         filename = imageFilename(filename.replace(/\.[^.]+$/, ''), finalized.format);
-        if (finalized.mismatch) {
+        // A checkpoint written before the fix can include a stale size refusal.
+        const refused = !generated.requirements && original.path === 'subscription'
+          ? backgroundMismatch(requirements.background, finalized.transparent) : finalized.mismatch;
+        if (refused) {
           const failure = { attached: false, reason: 'unavailable', source: 'staging', detail: 'output_requirements_not_met',
             savedImage: finalized.savedImage, expiresAt: finalized.expiresAt } as const;
           unattached.push({ filename, ...failure }); firstFailure ??= failure; continue;
@@ -549,8 +604,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
           // uploaded image and its original inspection, never corrected facts.
           if (!bytes && finalized.corrected && originalPrepared.ok && originalPrepared.savedImage &&
               originalPrepared.byteLength <= maxBytes &&
-              (!data.size || data.size === 'auto' || data.size === `${originalPrepared.width}x${originalPrepared.height}`) &&
-              !backgroundMismatch(background, originalPrepared.transparent)) {
+              !outputMismatch(original.size, original.background, originalPrepared)) {
             bytes = await readRetained(originalPrepared.savedImage);
             if (bytes) delivery = { ...finalized, ...originalPrepared, corrected: false, inspection: originalInspection,
               filename: imageFilename(filename.replace(/\.[^.]+$/, ''), originalPrepared.format) };
@@ -564,6 +618,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
             };
           }
           const outcome = await options.stageArtifact({ bytes, filename: delivery.filename, kind: 'image' });
+          if (options.pictures && outcome.attached && !files.length) firstStaged = bytes;
           return outcome.attached
             ? { ok: true, byteLength: outcome.byteLength, file: {
               filename: delivery.filename, byteLength: delivery.byteLength, format: delivery.format,
@@ -594,19 +649,26 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         }
       }
       if (files.length === 0) return imageToolOutput(firstFailure!);
-      return imageToolOutput({
+      const result: ImageArtifactResult = {
         attached: true,
         filename: files[0]!.filename,
         byteLength: files[0]!.byteLength,
         appliedModel: generated.appliedModel,
         appliedSize: files[0]?.width ? `${files[0].width}x${files[0].height}` : generated.appliedSize,
         appliedFormat: files[0]?.format ?? generated.appliedFormat,
-        requestedQuality: data.quality ?? 'auto',
+        requestedQuality: original.path === 'subscription' ? 'auto' : data.quality ?? 'auto',
         requestedBackground: background,
         ...(generated.usage ? { usage: generated.usage } : {}),
         files,
         ...(unattached.length > 0 ? { unattached } : {}),
-      });
+      };
+      if (options.pictures) {
+        // A result carries one picture. Match the first attached file named
+        // above, including on replay when staging returned only its receipt.
+        const { showGeneratedPicture } = await import('../agents/tool-picture.ts');
+        showGeneratedPicture(toolCallId, result, firstStaged ?? await readRetained(result.files[0]!.savedImage));
+      }
+      return imageToolOutput(result);
     },
   });
 }
@@ -677,7 +739,8 @@ async function resolveImageInputs(
 }
 
 /** Explicit upload recovery never resolves a provider or spends the image quota. */
-export function createRecoverImageTool(options: ImageArtifactToolOptions) {
+export function createRecoverImageTool(options: Pick<ImageArtifactToolOptions,
+  'outputStore' | 'inventory' | 'reuseImage' | 'createImageReader' | 'resolveTransport' | 'prepareOutput' | 'stageArtifact'>) {
   return defineTool({
     name: 'recover_image',
     description: 'Reattach an existing image without generating or paying for another image. For an image already visible in Slack, prefer its matching img:N handle: this shares the original Slack file exactly, without downloading and reuploading it for delivery. An optional filename is only the link label; the original download filename stays unchanged. Explain this distinction when a different filename was requested. Use a savedImage handle from generate_image for a failed upload; this retries an upload, whose downloaded bytes may be changed by Slack. Saved images expire after 24 hours and may be evicted earlier by the bounded cache; conversation images depend on Slack access. Never call generate_image just to retry delivery. Optional allowResize applies only to saved-image uploads and permits a smaller delivery when compression alone cannot fit; get this preference from the user request.',
@@ -727,8 +790,12 @@ export function createRecoverImageTool(options: ImageArtifactToolOptions) {
             : await (options.prepareOutput ?? prepareImageOutput)(saved.bytes, maxBytes, !data.allowResize);
         }
         catch { return { attached: false, reason: 'invalid_image', ...source }; }
-        if ((!data.allowResize && saved.metadata.size && saved.metadata.size !== 'auto' && saved.metadata.size !== `${image.width}x${image.height}`) ||
-            backgroundMismatch(saved.metadata.background, image.transparent)) {
+        const { path, model, size, background } = saved.metadata;
+        const subscription = path === 'subscription' || (path === undefined && model === LEGACY_WORKSPACE_PICTURE_MODEL);
+        const expected = background;
+        const mismatch = outputMismatch(data.allowResize || subscription ? 'auto' : size, expected, image);
+        if (mismatch) {
+          logOutputRefusal(mismatch, subscription ? 'subscription' : 'key', size, expected, image);
           return { attached: false, reason: 'output_requirements_not_met', ...source };
         }
         const filename = imageFilename(data.filename, image.format);

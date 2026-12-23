@@ -6,6 +6,9 @@ import { after, before, test } from 'node:test';
 
 import type { WebClient } from '@slack/web-api';
 
+import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
+import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 import { activityStatus } from '../src/activity/status.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import { RuntimeModelReadinessError } from '../src/config/runtime-model.ts';
@@ -37,6 +40,7 @@ let previousStatePath: string | undefined;
 
 const agent: ResolvedAssignment['agent'] = {
   id: 'agent_model_repair',
+  creatorMembershipId: 'member_creator',
   kind: 'user',
   revision: 1,
   name: 'Repair Analyst',
@@ -101,6 +105,10 @@ let turns = 0;
 async function message(
   assignment: ResolvedAssignment,
   options: {
+    actor?: string;
+    frozen?: 'ordinary' | 'engine';
+    retry?: boolean;
+    freezeError?: Error;
     owner?: SlackPresentationOwner;
     openRouterKey?: string;
     env?: Record<string, string | undefined>;
@@ -120,6 +128,7 @@ async function message(
     messageTs,
     threadTs: messageTs,
     userId: 'U_MODEL_REPAIR',
+    ...(options.actor ? { actorMembershipId: options.actor } : {}),
     text: 'reply with the word amber',
     source: 'dm_message',
     contextMode: 'dm_history',
@@ -212,6 +221,15 @@ async function message(
   if (options.openRouterKey) {
     await settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openrouter, options.openRouterKey);
   }
+  let keyReads = 0;
+  if (options.actor) {
+    await settings.setSetting(PROVIDER_KEY_SETTING_KEYS.anthropic, 'sk-ant-api03-offline-not-a-key');
+    const get = settings.getSetting.bind(settings);
+    settings.getSetting = key => {
+      if (key === PROVIDER_KEY_SETTING_KEYS.anthropic) keyReads++;
+      return get(key);
+    };
+  }
   const outcomes: Array<string | undefined> = [];
   let dispatched = 0;
   let presentation: ReturnType<SlackRunPresentationStoreLogic['get']>;
@@ -231,11 +249,19 @@ async function message(
         activity: thinking,
       }), true, 'the admitted status shows');
     }
-    await withEnv({ OPENAI_API_KEY: undefined, OPENROUTER_API_KEY: undefined, ...options.env }, () => runTurn(turn, assignment, undefined, {
+    const runtimePlan = options.frozen && compileRuntimePlanV2({
+      turn, assignment, instructions: 'Answer directly.', memoryEpoch: 1,
+      ...(options.frozen === 'engine' ? { runtimeModel: 'claude-code/claude-sonnet-4-6',
+        runtimeModelRoute: { source: 'native_engine' as const, engine: 'claude-code' as const } } : {}),
+    });
+    const attempt = (runAttempt: number, replayText?: string) => withEnv({ ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: undefined, OPENROUTER_API_KEY: undefined, ...options.env }, () => runTurn(turn, assignment, undefined, {
       client,
       runId,
       turnId: `turn_${runId}`,
-      runAttempt: 1,
+      runAttempt,
+      ...(replayText === undefined ? {} : { replayText }),
+      ...(runtimePlan ? { runtimePlanDecision: { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) } } : {}),
+      ...(options.freezeError ? { onRuntimePlan: () => { throw options.freezeError; } } : {}),
       ...(options.withoutPresentation ? {} : { presentationState }),
       publicUrl: 'https://chickpea.example',
       settingsStore: settings,
@@ -246,12 +272,17 @@ async function message(
         throw new Error('a model that needs repair must not dispatch');
       },
     }));
+    await attempt(1);
+    if (options.retry) {
+      await attempt(2);
+      await attempt(3, AGENT_FAILURE_TEXT);
+    }
   } finally {
     presentation = presentations.get(runId);
     settings.close();
     db.close();
   }
-  return { posts, outcomes, dispatched, statuses, presentation, configureLinks };
+  return { posts, outcomes, dispatched, statuses, presentation, configureLinks, keyReads };
 }
 
 /** The text of a post, or of a stream's first chunks. */
@@ -391,4 +422,44 @@ test('a hosted installation whose Workspace default is still a Workers AI model 
     presentation.cleanup.state === 'not_required' || presentation.cleanup.operation.certainty === 'acknowledged',
     'the status cleanup is acknowledged',
   );
+});
+
+
+test('after a rejected sign-in the same model repair rules apply as for a missing key', async t => {
+  const settings = new SqliteSettingsStore(statePath);
+  const key = 'provider.anthropic.connection';
+  t.after(async () => { await settings.deleteSetting(key); settings.close(); });
+  const inherited = inheriting('anthropic/claude-sonnet-4-6');
+  await settings.setSetting(key, JSON.stringify({
+    version: 2, vendor: 'anthropic', installationId: 'fixture', workspaceId: inherited.workspaceId,
+    revision: crypto.randomUUID(), method: 'subscription', retired: true,
+  }));
+  for (const pinned of [true, false]) {
+    const assignment: ResolvedAssignment = pinned
+      ? { ...inherited, modelAttribution: { source: 'pinned', providerId: 'anthropic' } } : inherited;
+    const result = await message(assignment, { actor: agent.creatorMembershipId! });
+    assert.deepEqual(result.posts.map(replyText), [pinned ? AGENT_FAILURE_TEXT : WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT]);
+    assert.equal(result.dispatched, 0);
+    assert.equal(result.keyReads, 0);
+  }
+});
+
+test('a missing subscription is terminal for both members and a retry or replay of its delivery never posts again', async t => {
+  const store = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
+  t.after(() => store.close());
+  const actor = agent.creatorMembershipId!;
+  const model = 'anthropic/claude-sonnet-4-6';
+  const freezeError = new Error('persist failed');
+  await assert.rejects(message(inheriting('local-stub/fixture'), { actor, freezeError }), error => error === freezeError);
+  await enroll(store, agent.id);
+  const assignment: ResolvedAssignment = { ...inheriting(model, await store.getAgent(agent.id)), modelAttribution: { source: 'pinned', providerId: 'anthropic' } };
+  for (const frozen of [undefined, 'ordinary', 'engine'] as const) {
+    const result = await message(assignment, { actor, retry: true, ...(frozen ? { frozen } : {}) });
+    assert.equal(result.dispatched, 0);
+    assert.equal(result.keyReads, 0);
+    assert.deepEqual(result.posts.map(replyText), [AGENT_FAILURE_TEXT]);
+    assert.equal(result.outcomes[0], 'failed');
+    const foreign = await message(assignment, { actor: 'someone_else', ...(frozen ? { frozen } : {}) });
+    assert.deepEqual([foreign.posts.map(replyText), foreign.dispatched, foreign.keyReads], [[AGENT_FAILURE_TEXT], 0, 0]);
+  }
 });

@@ -313,6 +313,7 @@ export function normalizeUsageQuery(input: UsageQuery): NormalizedUsageQuery {
     from,
     to,
     excludePrivateRoutines: input.excludePrivateRoutines === true,
+    providerView: input.providerView === 'vendor' ? 'vendor' : 'recorded',
     runHistory: input.runHistory === undefined ? null : normalizeRunHistoryScope(input.runHistory),
     filters,
     groupBy,

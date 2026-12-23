@@ -2,7 +2,10 @@ import type { ConversationStreamChunk } from '@flue/runtime';
 
 import type { ProgressiveStreamingMode } from '../memory/tool-policy.ts';
 import { FILE_DELIVERY_DATA_NAME } from './file-delivery-completion.ts';
-import type { HostReleaseLate } from './host-release-relay.ts';
+import { DEFAULT_ANSWER_RELEASE_CHARS, type AnswerReleaseSetting } from './answer-release-setting.ts';
+import { canonicalSlackReplyText, streamableSlackMarkdownPrefix, type SlackLiveAgentHandles } from './message-format.ts';
+import { HOST_RELEASE_INTENT_ID, progressiveStreamingModeForReason } from './run-presentations.ts';
+import type { HostReleaseLate, HostReleaseSink } from './host-release-relay.ts';
 import { SLACK_STREAM_ANSWER_TOOL_NAME } from './presentation-intent.ts';
 import type {
   SlackProgressiveIntent,
@@ -48,6 +51,7 @@ export interface ProgressiveRelaySummary {
  */
 export interface ProgressiveAppendControl {
   closing(): boolean;
+  discarded?(): boolean;
   closed: Promise<void>;
 }
 
@@ -57,7 +61,8 @@ export interface ProgressiveTextSink {
    * the wait join the append that follows it.
    */
   prepareAppend?(control: ProgressiveAppendControl): Promise<void>;
-  append(chunk: ProgressiveTextChunk, control: ProgressiveAppendControl): Promise<void>;
+  /** False when the sink skipped the write. */
+  append(chunk: ProgressiveTextChunk, control: ProgressiveAppendControl): Promise<boolean | void>;
   /** `error` is the failed append's error, for `sink_failed` only. */
   invalidate(reason: ProgressiveRelayInvalidationReason, error?: unknown): Promise<void>;
   /** See {@link SlackProgressiveReadRelay.streamedPrefixBound}. */
@@ -72,6 +77,7 @@ export interface ProgressiveTextSink {
 }
 
 export interface SlackProgressiveReadRelay {
+  awaitingAnswer?(): boolean | number;
   onEvent(chunk: ConversationStreamChunk): void;
   closeAndDrain(): Promise<ProgressiveRelaySummary>;
   invalidateAndDrain(
@@ -118,9 +124,11 @@ type RelayOperation =
 export class ProgressiveEffects {
   private readonly queue: RelayOperation[] = [];
   private closing = false;
+  private retired = false;
   private readonly closed = Promise.withResolvers<void>();
   private readonly appendControl: ProgressiveAppendControl = {
     closing: () => this.closing,
+    discarded: () => this.retired,
     closed: this.closed.promise,
   };
   private pumpPromise: Promise<void> | undefined;
@@ -161,6 +169,7 @@ export class ProgressiveEffects {
    * what did. An append already under way finishes first.
    */
   retire(late: HostReleaseLate): void {
+    this.retired = true;
     for (let index = this.queue.length - 1; index >= 0; index -= 1) {
       const operation = this.queue[index]!;
       if (operation.kind !== 'append') continue;
@@ -252,6 +261,7 @@ export class ProgressiveEffects {
         // Wait for the Slack pace first, then take every chunk that arrived
         // meanwhile: a slower cadence carries more text per append.
         if (this.sink.prepareAppend) await this.sink.prepareAppend(this.appendControl);
+        if (this.retired) continue;
         while (this.queue[0]?.kind === 'append') {
           const next = this.queue.shift() as Extract<RelayOperation, { kind: 'append' }>;
           operation.chunk = {
@@ -261,7 +271,7 @@ export class ProgressiveEffects {
           };
           operation.count += next.count;
         }
-        await this.sink.append(operation.chunk, this.appendControl);
+        if (await this.sink.append(operation.chunk, this.appendControl) === false) continue;
         this.acceptedChunks += operation.count;
         this.acceptedBytes += new TextEncoder().encode(operation.chunk.delta).byteLength;
       } catch (error) {
@@ -616,6 +626,11 @@ export class ReceiptScopedTextRelay implements SlackProgressiveReadRelay {
     if (hardInvalidate) this.effects.invalidate(invalidation);
   }
 
+  awaitingAnswer(): boolean {
+    return this.accepting && this.usesModelIntent && this.intentStatus === 'requested' &&
+      !this.awaitingReplayedDeclaration && !this.effects.hasText();
+  }
+
   streamedAnswer(): boolean {
     return this.intentStatus === 'requested' || this.effects.hasText();
   }
@@ -654,4 +669,34 @@ export function comparePosition(
 
 export function boundedIdentity(value: string): boolean {
   return value.length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+/** A durable request wins over a later change to the deployment setting. */
+export async function receiptRelay(
+  port: Omit<HostReleaseSink, 'modelIntent'> & {
+    submissionId: string;
+    transition(intent: ProgressiveIntentTransition): Promise<void>;
+  },
+  initial: SlackProgressiveIntent | undefined,
+  reason: Parameters<typeof progressiveStreamingModeForReason>[0],
+  release?: AnswerReleaseSetting,
+  handles?: SlackLiveAgentHandles,
+): Promise<SlackProgressiveReadRelay> {
+  const sink = {
+    ...port,
+    // Compare against the stream bound using the same live handles.
+    canonicalStreamText: (text: string) =>
+      streamableSlackMarkdownPrefix(text, handles) || canonicalSlackReplyText(text, 'markdown', handles),
+  };
+  if (!initial) return new ReceiptScopedTextRelay(sink);
+  const modelIntent = { initial, transition: port.transition };
+  if (initial.status === 'requested'
+    ? initial.toolCallId === HOST_RELEASE_INTENT_ID
+    : initial.status === 'unresolved' && release) {
+    const { HostReleaseRelay } = await import('./host-release-relay.ts');
+    return new HostReleaseRelay({
+      ...sink, modelIntent, initial, holdChars: release?.holdChars ?? DEFAULT_ANSWER_RELEASE_CHARS,
+    });
+  }
+  return new ReceiptScopedTextRelay({ ...sink, mode: progressiveStreamingModeForReason(reason), modelIntent });
 }

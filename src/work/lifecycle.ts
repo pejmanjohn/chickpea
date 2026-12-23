@@ -333,10 +333,10 @@ export class ShadowWorkLifecycle {
       () => this.options.store.recordRunResponse(response),
     );
     if (recorded === 'gap') return undefined;
-    const attemptId = opaqueId(
-      'delivery',
-      `${this.executionId}:${input.method}`,
-    );
+    // Reposting a saved answer reuses its execution, but starts a new delivery.
+    // A pending stream is reconciled above under its original delivery id.
+    const retry = this.options.resumedExecution ? `:${this.options.attemptNumber}` : '';
+    const attemptId = opaqueId('delivery', `${this.executionId}:${input.method}${retry}`);
     const delivery = {
       runId: this.options.runId,
       fencingToken: this.fencingToken,

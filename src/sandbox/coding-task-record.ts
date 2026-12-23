@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 
+import { nativeDriver } from './coding-worker-route.ts';
 import type { SandboxPolicyStorage } from './cloudflare-policy.ts';
 
 /**
@@ -35,7 +36,7 @@ const RECORD_FIELDS = {
   workspace: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
   /** That workspace's Sandbox Durable Object id, where egress records its pull request. */
   workspaceId: Id,
-  /** The coding worker's Flue instance id; a stop aborts it. */
+  /** The worker address, including the driver for native tasks. */
   instanceId: Id,
   /** When the dispatch was about to be sent (epoch ms). */
   pendingAt: Epoch,
@@ -52,7 +53,7 @@ export const CodingTaskRecordSchema = v.variant('state', [
     state: v.literal('accepted'),
     submissionId: Id,
     uid: Id,
-    /** Flue's ISO acceptance time; a later wait takes its remaining time from here. */
+    /** The worker's ISO acceptance time; a later wait takes its remaining time from here. */
     acceptedAt: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
   }),
 ]);
@@ -118,14 +119,40 @@ export async function putStoredCodingTask(
   if (!parsed) throw new TypeError('Coding task record is invalid.');
   const stored = parseStoredCodingTasks(await storage.get(CODING_TASKS_STORAGE_KEY));
   const current = stored.turns.find((turn) => turn.turnId === id);
-  const tasks = [...(current?.tasks ?? []).filter((task) => task.taskKey !== parsed.taskKey), parsed]
-    .slice(-MAX_CODING_TASKS_PER_TURN);
-  const turns = [
-    { turnId: id, updatedAt: now, tasks },
+  const previous = current?.tasks.find((task) => task.taskKey === parsed.taskKey);
+  if (!previous) {
+    const native = nativeDriver(parsed.instanceId) !== undefined;
+    // Stop may already have reconciled the pending record before the receipt arrived.
+    if (native && parsed.state === 'accepted') return;
+    if (stored.turns.some((turn) => turn.tasks.some((task) =>
+      task.workspaceId === parsed.workspaceId && (native || nativeDriver(task.instanceId) !== undefined)))) {
+      throw new Error('This workspace has an unsettled coding task.');
+    }
+  }
+  if (previous) {
+    if (previous.instanceId !== parsed.instanceId || previous.workspaceId !== parsed.workspaceId) {
+      throw new Error('Coding task already belongs to another worker.');
+    }
+    if (previous.state === 'accepted') {
+      if (parsed.state === 'accepted' && previous.submissionId !== parsed.submissionId) {
+        throw new Error('Coding task already has a different receipt.');
+      }
+      return;
+    }
+    if (parsed.state === 'dispatch_pending') return;
+  }
+  const allTasks = [...(current?.tasks ?? []).filter((task) => task.taskKey !== parsed.taskKey), parsed];
+  const kept = allTasks.slice(-MAX_CODING_TASKS_PER_TURN);
+  const allTurns = [
+    { turnId: id, updatedAt: now, tasks: kept },
     ...stored.turns.filter((turn) => turn.turnId !== id),
-  ]
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .slice(0, MAX_CODING_TASK_TURNS);
+  ].sort((left, right) => right.updatedAt - left.updatedAt);
+  const turns = allTurns.slice(0, MAX_CODING_TASK_TURNS);
+  // A lost native receipt could leave a live writer. Only settlement can release that reservation.
+  if (allTasks.slice(0, -MAX_CODING_TASKS_PER_TURN).some((task) => nativeDriver(task.instanceId) !== undefined) ||
+    allTurns.slice(MAX_CODING_TASK_TURNS).some((turn) => turn.tasks.some((task) => nativeDriver(task.instanceId) !== undefined))) {
+    throw new Error('Cannot evict an unsettled native coding task.');
+  }
   await storage.put<StoredCodingTasks>(CODING_TASKS_STORAGE_KEY, { schemaVersion: 1, turns });
 }
 

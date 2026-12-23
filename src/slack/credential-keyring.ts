@@ -19,9 +19,15 @@ import {
   encodeCredentialKey,
   type CredentialKeyring,
 } from './secret-envelope.ts';
+import { loadWorkerCredentialKeyring, requireEncodedKey, requireKeyId } from './worker-credential-keyring.ts';
 
-export const WORKER_CREDENTIAL_CURRENT_ID = 'CHICKPEA_CREDENTIAL_KEY_CURRENT_ID';
-export const WORKER_CREDENTIAL_KEY_PREFIX = 'CHICKPEA_CREDENTIAL_KEY_';
+export {
+  loadWorkerCredentialKeyring,
+  workerCredentialKeySlot,
+  WORKER_CREDENTIAL_CURRENT_ID,
+  WORKER_CREDENTIAL_KEY_PREFIX,
+} from './worker-credential-keyring.ts';
+
 const KEYRING_VERSION = 1;
 
 /**
@@ -129,7 +135,7 @@ export function stageNodeCredentialKeyRotation(
  * Remove a prior Node key after `rotateSlackCredentialEncryption` reports a
  * fenced zero count. That count covers only the Slack credential revisions;
  * the settings store's encrypted revisions (model provider keys, the
- * Composio project key, ChatGPT plan sessions, website logins, connection
+ * Composio project key, website logins, connection
  * secrets) are neither rewrapped nor counted, and must be re-encrypted under the current key
  * first (for model provider keys, `rewrapHostedModelCredentials` per
  * installation) or they become unreadable. The current key can never be
@@ -155,45 +161,10 @@ export function retireNodeCredentialKey(
   });
 }
 
-export function loadWorkerCredentialKeyring(env: PlatformEnv): CredentialKeyring {
-  const currentKeyId = typeof env[WORKER_CREDENTIAL_CURRENT_ID] === 'string'
-    ? String(env[WORKER_CREDENTIAL_CURRENT_ID]).trim()
-    : '';
-  if (!currentKeyId) {
-    throw new Error(
-      'Cloudflare Slack credential encryption is not provisioned; deploy with npm run deploy to mint the versioned Worker key slots.',
-    );
-  }
-  requireKeyId(currentKeyId);
-  const keys: Record<string, string> = {};
-  for (const [name, value] of Object.entries(env)) {
-    if (name === WORKER_CREDENTIAL_CURRENT_ID || !name.startsWith(WORKER_CREDENTIAL_KEY_PREFIX)) {
-      continue;
-    }
-    if (typeof value !== 'string' || !value.trim()) continue;
-    const keyId = name.slice(WORKER_CREDENTIAL_KEY_PREFIX.length).toLowerCase();
-    requireEncodedKey(value);
-    keys[keyId] = value;
-  }
-  // Key IDs are normalized to lower-case in Worker slot names. Reject a
-  // current ID that cannot select its exact versioned slot.
-  const normalizedCurrent = currentKeyId.toLowerCase();
-  if (!keys[normalizedCurrent]) {
-    throw new Error(
-      `Cloudflare Slack credential key slot ${workerCredentialKeySlot(currentKeyId)} is missing; restore it before serving traffic.`,
-    );
-  }
-  return { currentKeyId: normalizedCurrent, keys };
-}
-
 export function loadCredentialKeyring(env?: PlatformEnv): CredentialKeyring {
   return isCloudflareTarget()
     ? loadWorkerCredentialKeyring(env ?? {})
     : loadOrCreateNodeCredentialKeyring();
-}
-
-export function workerCredentialKeySlot(keyId: string): string {
-  return `${WORKER_CREDENTIAL_KEY_PREFIX}${requireKeyId(keyId).toUpperCase()}`;
 }
 
 function createNodeCredentialKeyring(keyringPath: string): void {
@@ -302,19 +273,6 @@ function parseKeyringFile(value: unknown, keyringPath: string): CredentialKeyrin
     throw new Error(`Node Slack credential keyring is missing its current key at ${keyringPath}.`);
   }
   return { currentKeyId, keys };
-}
-
-function requireEncodedKey(value: string): void {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) {
-    throw new Error('Slack credential encryption key material is invalid.');
-  }
-}
-
-function requireKeyId(value: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value)) {
-    throw new Error('Slack credential encryption key ID is invalid.');
-  }
-  return value;
 }
 
 function generateKeyId(): string {

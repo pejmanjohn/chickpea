@@ -100,6 +100,7 @@ function surfaceTurn(surface: 'channel' | 'dm', messageTs: string): NormalizedSl
 }
 
 function harness(turn: NormalizedSlackTurn, options: {
+  ownApp?: boolean;
   rejectCustom?: boolean;
   /** Per-workspace activity reservations, in order; reserved once they run out. */
   reservations?: Array<'reserved' | 'cooldown'>;
@@ -119,7 +120,7 @@ function harness(turn: NormalizedSlackTurn, options: {
     bindingId: `binding_${runId}`,
     workBindingGeneration: 1,
     runFencingToken: 0,
-    owner: { kind: 'selected_agent', persona: {
+    owner: options.ownApp ? { kind: 'agent_app', agentName: 'Native First' } : { kind: 'selected_agent', persona: {
       name: 'Native First',
       avatarUrl: 'https://chickpea.example/assets/agents/native/avatar/1',
       avatarRevision: 1,
@@ -298,7 +299,7 @@ test('a retry that stopped after the native start hands over before its custom w
   } finally { h.db.close(); }
 });
 
-test('a retry whose custom status is known visible keeps it, with no handover', async () => {
+test('a runner retry with no age requests an immediate validated refresh, with no handover', async t => {
   const turn = surfaceTurn('channel', '1790000007.000100');
   const h = harness(turn);
   try {
@@ -316,7 +317,15 @@ test('a retry whose custom status is known visible keeps it, with no handover', 
     assert.ok(write);
     await view.recordActivityReceipt(write.operationId, 'acknowledged');
     h.effects.length = 0;
-    await answer(turn, h);
+    const statusRegistry = new SlackStatusRegistry();
+    const registration = t.mock.method(statusRegistry, 'registerTurn');
+    await runTurn(turn, assignment, undefined, {
+      statusRegistry,
+      client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
+      presentationState: h.state, replayText: 'Release notes summarized.',
+      turnLatency: { lane: 'cloudflare', executor: 'runner' }, usageRecordingEnabled: false,
+    });
+    assert.equal(registration.mock.calls[0]!.arguments[2].refreshInitialStatus, true);
     assert.equal(h.effects.includes('session:processing'), false, 'no native write');
     assert.deepEqual(h.effects.slice(-2), ['session:active', 'custom:clear'], 'settled, then cleared');
     assert.equal(h.effects.filter((effect) => effect === 'session:active').length, 1,
@@ -584,9 +593,7 @@ test('KTD6: a run that ends while quiet stops its keepalive at the terminal', as
 });
 
 /**
- * The status the state store shows before a turn's hand-off
- * (showAdmissionStatus, called by TagStateStore.showStatusAtHandoff), on the
- * harness's row. Returns the time the hand-off carries.
+ * Show status before the hand-off.
  */
 async function showAtAdmission(h: ReturnType<typeof harness>): Promise<number> {
   const presentation = h.store.get(h.runId) as SlackRunPresentationV3;
@@ -595,7 +602,6 @@ async function showAtAdmission(h: ReturnType<typeof harness>): Promise<number> {
     agentId: assignment.agentId,
     state: h.state,
     client: async () => h.client,
-    commit: (shown) => h.store.putSnapshot(shown),
   });
   assert.ok(mark.shownAt !== undefined, 'the status showed before the hand-off');
   return mark.shownAt;
@@ -620,7 +626,7 @@ function visibleEnd(h: ReturnType<typeof harness>) {
 // the status admission showed) or writes the opening status again, on its
 // start or as an immediate refresh, and one that leaves it showing.
 test('a status the state store showed before the hand-off is kept: no native start, no second write, then settled and cleared', async () => {
-  const run = async (ts: string, shownFirst: boolean) => {
+  const run = async (ts: string, shownFirst: boolean, age = 0, restarted = false) => {
     const turn = surfaceTurn('dm', ts);
     const dmAssignment: ResolvedAssignment = { ...assignment, channelId: turn.channelId };
     const work = new SqliteWorkStore(':memory:');
@@ -629,7 +635,9 @@ test('a status the state store showed before the hand-off is kept: no native sta
     }));
     const h = harness(turn, { runId: admitted.run.id });
     try {
-      const shownAt = shownFirst ? await showAtAdmission(h) : undefined;
+      const shownAt = shownFirst ? await showAtAdmission(h) - age : undefined;
+      const operation = () => (h.store.get(h.runId) as SlackRunPresentationV3).currentActivity!.operation.operationId;
+      const opening = operation();
       if (shownFirst) {
         assert.deepEqual(h.effects, ['custom:Preparing your request…'],
           'admission shows the custom status itself, with no native processing to hide it');
@@ -642,13 +650,19 @@ test('a status the state store showed before the hand-off is kept: no native sta
         statusRegistry: new SlackStatusRegistry(),
         workStore: work,
         usageRecordingEnabled: false,
-        // The hand-off's mark, as the runner gives it to the first attempt.
+        runAttempt: 1,
+        // A restart loses the hand-off's timing mark but keeps the presentation.
         ...(shownAt === undefined
           ? {}
-          : { turnLatency: { lane: 'cloudflare' as const, executor: 'runner' as const, admissionStatusAt: shownAt } }),
+          : { turnLatency: { lane: 'cloudflare' as const, executor: 'runner' as const,
+              ...(restarted ? {} : { admissionStatusAt: shownAt }) } }),
         agentPrompt: async () => {
           // Long enough for a refresh made at the start to land.
           await new Promise((resolve) => setTimeout(resolve, 50));
+          if (age) {
+            assert.equal(operation(), opening, 'the refresh keeps the opening operation');
+            assert.deepEqual(h.effects, Array(2).fill('custom:Preparing your request…'));
+          }
           return {
             text: 'Done.', requestedModel: assignment.model ?? null, returnedModel: null,
             reportedUsage: null, usageCompleteness: 'not_reported',
@@ -660,60 +674,18 @@ test('a status the state store showed before the hand-off is kept: no native sta
   };
   const today = await run('1790000020.000100', false);
   const shown = await run('1790000021.000100', true);
+  const restarted = await run('1790000023.000100', true, 0, true);
+  assert.deepEqual(restarted.effects, shown.effects, 'a restart before attempt one keeps the fresh opening');
+  // Reattach 100 s into the turn. A fresh 90 s timer alone would leave a
+  // gap after 120 s. The same operation must refresh during the prompt.
+  const stale = await run('1790000022.000100', true, 100_000);
+  assert.deepEqual(stale.effects, ['custom:Preparing your request…', ...shown.effects]);
   assert.deepEqual(today.effects.slice(0, 3), ['session:processing', 'session:active', 'custom:Preparing your request…']);
   assert.deepEqual(shown.effects, [
     'custom:Preparing your request…', // admission's, before the hand-off
     ...today.effects.slice(3), // then what today follows the runner's own opening write with
   ]);
   assert.deepEqual(shown.end, today.end, 'it ends as a turn the runner opened itself');
-});
-
-// Defects caught: a write that misses the cap yet reaches the record (the
-// runner would then skip its opening writes, or find the activity mid-write
-// and show nothing), and a late landing that moves the record afterwards.
-test('a status write that misses the cap leaves the record as admitted, and the runner opens the turn as today', async () => {
-  const turn = surfaceTurn('channel', '1790000023.000100');
-  const h = harness(turn);
-  let land!: () => void;
-  const landing = new Promise<void>((resolve) => { land = resolve; });
-  const late: string[] = [];
-  const slow = {
-    apiCall: async (_method: string, input: Record<string, unknown>) => {
-      late.push(`session:${String(input.status)}`);
-      return { ok: true };
-    },
-    assistant: { threads: { setStatus: async (input: Record<string, unknown>) => {
-      await landing;
-      late.push(`custom:${String(input.status)}`);
-      return { ok: true };
-    } } },
-  } as unknown as WebClient;
-  try {
-    const admitted = h.store.get(h.runId) as SlackRunPresentationV3;
-    const mark = await showAdmissionStatus({
-      presentation: admitted,
-      agentId: assignment.agentId,
-      state: h.state,
-      client: async () => slow,
-      commit: (shown) => h.store.putSnapshot(shown),
-      capMs: 20,
-    });
-    assert.equal(mark.shownAt, undefined);
-    assert.ok(mark.waitedMs >= 19, JSON.stringify(mark));
-    land();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(late, ['custom:Preparing your request…'], 'the write landed after the cap');
-    assert.deepEqual(h.store.get(h.runId), admitted, 'and moved no record');
-    await answer(turn, h);
-    assert.deepEqual(h.effects, [
-      'session:processing',
-      'session:active',
-      'custom:Preparing your request…',
-      'final',
-      'session:active',
-      'custom:clear',
-    ], 'the runner opens the turn as it does with no write before the hand-off');
-  } finally { h.db.close(); }
 });
 
 // Defect caught: a status admission showed carries the session, so native
@@ -835,5 +807,164 @@ test('a stopped, reacted or folded turn after the state store showed its status 
     assert.deepEqual(writes(shown.effects), writes(today.effects).length > 0
       ? writes(today.effects)
       : ['custom:Preparing your request…'], `${name}: ${trace}`);
+  }
+});
+
+for (const mode of ['claimed', 'refused', 'agent_app'] as const) {
+  test(`runner falls back to native processing for ${mode} without replaying a claimed status`, async () => {
+    const turn = surfaceTurn('dm', '1790000090.000100');
+    const h = harness(turn, { ownApp: mode === 'agent_app' });
+    try {
+      if (mode === 'claimed') {
+        const view = new SlackAgentViewPresentation({
+          client: h.client, state: h.state, runId: h.runId, runFencingToken: 0,
+          footer: { agentName: 'Native First', agentId: assignment.agentId },
+        });
+        assert.ok(await view.beginActivity(activityStatus('preparing', 'Preparing', 'your request'), 'assistant_status'));
+      } else if (mode === 'refused') {
+        const transition = h.state.transitionRunPresentation;
+        h.state.transitionRunPresentation = input => {
+          if (input.mutation.kind === 'select_activity_projection') throw new Error('intent refused');
+          return transition(input);
+        };
+      }
+      await runTurn(turn, assignment, undefined, {
+        client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
+        presentationState: h.state, replayText: 'Done.',
+        turnLatency: { lane: 'cloudflare', executor: 'runner' }, usageRecordingEnabled: false,
+      });
+      assert.equal(h.effects[0], 'session:processing');
+      assert.equal(h.effects.filter(e => e === 'custom:Preparing your request…').length, mode === 'agent_app' ? 1 : 0);
+      assert.ok(h.effects.includes('final'));
+    } finally { h.db.close(); }
+  });
+}
+
+test('an answer ready before the admission status lands waits to publish, settle and clear', async t => {
+  const turn = surfaceTurn('dm', '1790000091.000100');
+  const dm = { ...assignment, channelId: turn.channelId };
+  const work = new SqliteWorkStore(':memory:');
+  const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
+    turn, assignment: dm, sourceVisibility: 'private', admittedAt: Date.now(),
+  }));
+  const h = harness(turn, { runId: admitted.run.id });
+  const landing = Promise.withResolvers<void>();
+  const issued = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  let openingSettled: Promise<void> | undefined;
+  try {
+    const send = h.client.assistant.threads.setStatus;
+    t.mock.method(h.client.assistant.threads, 'setStatus', async (input: Parameters<typeof send>[0]) => {
+      if (input.status) {
+        issued.resolve();
+        await landing.promise;
+      }
+      return send(input);
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const handoff = showAdmissionStatus({
+      presentation: h.store.get(h.runId) as SlackRunPresentationV3, agentId: dm.agentId,
+      state: h.state, client: async () => h.client, pending: write => { openingSettled = write; },
+    });
+    await issued.promise;
+    t.mock.timers.tick(1500);
+    await handoff;
+    t.mock.timers.reset();
+    assert.ok(openingSettled);
+    const running = runTurn(turn, dm, undefined, {
+      client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
+      presentationState: { ...h.state, openingSettled },
+      statusRegistry: new SlackStatusRegistry(), workStore: work, usageRecordingEnabled: false, runAttempt: 1,
+      turnLatency: { lane: 'cloudflare', executor: 'runner' },
+      agentPrompt: async () => {
+        ready.resolve();
+        return { text: 'Done.', requestedModel: dm.model ?? null, returnedModel: null,
+          reportedUsage: null, usageCompleteness: 'not_reported' };
+      },
+    });
+    await Promise.race([ready.promise, running.then(() => assert.fail('no dispatch'))]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.effects, [], 'model completed while Slack was stalled');
+    landing.resolve();
+    await running;
+    assert.deepEqual(h.effects, ['custom:Preparing your request…', 'final', 'session:active', 'custom:clear']);
+    assert.equal(visibleEnd(h).statusLeftShowing, false);
+  } finally {
+    landing.resolve();
+    h.db.close();
+    work.close();
+  }
+});
+
+test('a client resolved after the cap can no longer send or claim the opening', async t => {
+  const h = harness(surfaceTurn('dm', '1790000092.000100'));
+  const client = Promise.withResolvers<WebClient>();
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const presentation = h.store.get(h.runId) as SlackRunPresentationV3;
+    const handoff = showAdmissionStatus({
+      presentation, agentId: assignment.agentId, state: h.state, client: () => client.promise,
+    });
+    t.mock.timers.tick(1500);
+    assert.equal((await handoff).sentAt, undefined);
+    client.resolve(h.client);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.effects, []);
+    assert.deepEqual(h.store.get(h.runId), presentation);
+  } finally { h.db.close(); }
+});
+
+test('observed activity and the streaming relay both wait for the pending opening', async t => {
+  const turn = surfaceTurn('dm', '1790000093.000100');
+  const dm = { ...assignment, channelId: turn.channelId };
+  const work = new SqliteWorkStore(':memory:');
+  const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
+    turn, assignment: dm, sourceVisibility: 'private', admittedAt: Date.now(),
+  }));
+  const h = harness(turn, { runId: admitted.run.id });
+  const view = new SlackAgentViewPresentation({
+    client: h.client, state: h.state, runId: h.runId, runFencingToken: 0,
+    footer: { agentName: 'Native First', agentId: assignment.agentId },
+  });
+  const write = await view.beginActivity(activityStatus('preparing', 'Preparing', 'your request'), 'assistant_status');
+  assert.ok(write);
+  const updates = t.mock.method(SlackAgentViewPresentation.prototype, 'beginActivity');
+  const opening = Promise.withResolvers<void>();
+  const registry = new SlackStatusRegistry();
+  const registered = t.mock.method(registry, 'registerTurn');
+  const pending = Promise.withResolvers<void>();
+  const activity = activityStatus('reading', 'Reading', 'the thread');
+  const running = runTurn(turn, dm, undefined, {
+    client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
+    presentationState: { ...h.state, openingSettled: opening.promise },
+    statusRegistry: registry, workStore: work, usageRecordingEnabled: false, runAttempt: 1,
+    turnLatency: { lane: 'cloudflare', executor: 'runner' },
+    prepareProgressiveRelay: async () => { h.effects.push('relay'); return undefined; },
+    agentPrompt: async ({ prepareProgressiveRelay, runtimePlan }) => {
+      assert.ok(prepareProgressiveRelay && runtimePlan);
+      const status = registered.mock.calls[0]!.arguments[1].setStatus(activity);
+      const relay = prepareProgressiveRelay({ instanceId: deriveRuntimePlanInstanceId(runtimePlan),
+        receipt: { submissionId: 'submission', uid: 'uid', acceptedAt: new Date().toISOString() } });
+      pending.resolve();
+      await Promise.all([status, relay]);
+      return { text: 'Done.', requestedModel: dm.model ?? null, returnedModel: null,
+        reportedUsage: null, usageCompleteness: 'not_reported' };
+    },
+  });
+  try {
+    await Promise.race([pending.promise, running.then(() => assert.fail('no dispatch'))]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(updates.mock.callCount(), 0);
+    assert.equal(h.effects.length, 0);
+    await view.recordActivityReceipt(write.operationId, 'acknowledged');
+    opening.resolve();
+    await running;
+    assert.ok(h.effects.includes('relay'));
+    assert.ok(h.effects.includes('custom:' + activity.text));
+  } finally {
+    opening.resolve();
+    await running.catch(() => {});
+    h.db.close();
+    work.close();
   }
 });

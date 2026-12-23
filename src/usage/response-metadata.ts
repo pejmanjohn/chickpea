@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { toolBoundaries } from '../slack/tool-boundary.ts';
+import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 
 import {
   useResponseFinish,
@@ -29,11 +31,26 @@ export interface ChickpeaResponseMetadata {
 }
 
 interface ResponseMetadataState {
+  timing?: { agentEntry: number; modelRequestSent?: number; modelHeaders?: number };
   returnedModel?: ChickpeaResponseMetadata['returnedModel'];
   cacheWrite1h?: number;
 }
 
 const responseMetadataState = new AsyncLocalStorage<ResponseMetadataState>();
+
+// Bind the cell at request construction. Never attribute a retry's headers
+// to a failed first fetch, or a classifier or compaction to the reply.
+export function timeReplyFetch(base?: typeof fetch): typeof fetch | undefined {
+  const timing = responseMetadataState.getStore()?.timing;
+  if (!timing || timing.modelRequestSent !== undefined) return base;
+  return async (input, init) => {
+    if (timing.modelRequestSent !== undefined) return (base ?? globalThis.fetch)(input, init);
+    timing.modelRequestSent = Date.now();
+    const response = await (base ?? globalThis.fetch)(input, init);
+    timing.modelHeaders = Date.now();
+    return response;
+  };
+}
 
 /** Restore one metadata cell around the complete root-agent operation. */
 export const responseMetadataInterceptor: FlueExecutionInterceptor = async (
@@ -41,7 +58,8 @@ export const responseMetadataInterceptor: FlueExecutionInterceptor = async (
   _context,
   next,
 ) => operation.type === 'agent'
-  ? responseMetadataState.run({}, next)
+  ? responseMetadataState.run(_context.agentName === CHICKPEA_SLACK_AGENT_NAME
+    ? { timing: { agentEntry: Date.now() } } : {}, next)
   : next();
 
 /**
@@ -72,7 +90,9 @@ export function observeResponseMetadata(
 export function useChickpeaResponseMetadata(requestedModel: string): void {
   useResponseFinish(({ response }) => {
     const state = responseMetadataState.getStore();
+    const steering = toolBoundaries.getStore()?.steering;
     return {
+      ...(state?.timing ? { chickpeaTiming: steering ? { ...state.timing, steering } : state.timing } : {}),
       [CHICKPEA_RESPONSE_METADATA_KEY]: responseUsageMetadata(
         requestedModel,
         response.usage,

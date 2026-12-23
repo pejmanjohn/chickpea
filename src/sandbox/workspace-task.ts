@@ -3,9 +3,7 @@ import {
   AgentRunError,
   defineTool,
   SandboxDiedError,
-  type AgentReply,
   type ConversationStreamChunk,
-  type DispatchReceipt,
 } from '@flue/runtime';
 import * as v from 'valibot';
 
@@ -21,11 +19,10 @@ import {
   type WorkspaceMilestoneOutcome,
   type WorkspaceMilestoneRecord,
 } from '../slack/coding-worker-run.ts';
-import {
-  CHICKPEA_RESPONSE_METADATA_KEY,
-  parseChickpeaResponseMetadata,
-} from '../usage/response-metadata.ts';
+import type { CodingWorkerClient, CodingWorkerReceipt, CodingWorkerReply } from './coding-worker-client.ts';
+import { CodingWorkerFailedError } from './coding-worker-error.ts';
 import { workspaceTaskDispatchKey, type CodingTaskRecordV1 } from './coding-task-record.ts';
+import { nativeDriver, nativeInstanceId, type NativeWorkerRouting } from './coding-worker-route.ts';
 import type { CodingWorkerBinding } from './coding-worker-binding.ts';
 import {
   SandboxConnectionDroppedError,
@@ -120,34 +117,6 @@ export type WorkspaceTaskPause = {
 
 type WorkspaceTaskOutcome = WorkspaceTaskResult | WorkspaceTaskFailure | WorkspaceTaskPause;
 
-/** One worker instance, as the tool drives it. */
-export interface CodingWorkerHandle {
-  dispatch(request: {
-    message: string;
-    initialData: CodingWorkerBinding;
-    idempotencyKey: string;
-  }): Promise<DispatchReceipt>;
-  abort(): Promise<void>;
-}
-
-/**
- * How the tool reaches coding workers. Production dispatches with Flue's
- * `init()` and observes with the bounded reader: never Flue's long-poll
- * `read()`, which nests cross-object subrequests on Cloudflare until the
- * platform rejects them (see ../slack/bounded-agent-observation.ts).
- */
-export interface CodingWorkerClient {
-  handle(instanceId: string): CodingWorkerHandle;
-  observe(input: {
-    instanceId: string;
-    receipt: DispatchReceipt;
-    onEvent: (chunk: ConversationStreamChunk) => void;
-    signal: AbortSignal;
-  }): Promise<AgentReply>;
-  /** Whether the submission has settled, from one read that never waits. */
-  settled(input: { instanceId: string; submissionId: string }): Promise<boolean>;
-}
-
 /**
  * Where the tool keeps each coding job's durable active-task record
  * (./coding-task-record.ts), under the host turn its workspace is bound to.
@@ -208,6 +177,7 @@ export interface WorkspaceTaskToolOptions {
    */
   prepareWorker?: (instanceId: string, binding: CodingWorkerBinding, taskKey: string) => Promise<void>;
   client: CodingWorkerClient;
+  native?: NativeWorkerRouting;
   /** This response's bookkeeping; one object for the whole response. */
   responseState: () => WorkspaceTaskResponseState;
   /** Called once a worker accepted a task, with the model it runs on. */
@@ -371,15 +341,24 @@ export function createWorkspaceTaskTool(options: WorkspaceTaskToolOptions) {
         // later task in the same workspace finishes. Note it before this
         // task starts (recorded, so a retry compares against the same one)
         // and report the record only if this task made it.
-        const before = await step.do('pull-request-before', async () => {
+        const binding = options.binding(target.id);
+        const taskKey = workspaceTaskDispatchKey(toolCallId);
+        const start = await step.do('pull-request-before', async () => {
           const recorded = await options.recordedPullRequest?.(target).catch(() => undefined);
-          return { url: recorded?.url ?? null };
+          const url = recorded?.url ?? null;
+          if (!options.native) return { url };
+          const turn = await (await target.activatable()).getTurnId();
+          if (!turn || !options.taskRecords?.list) throw new Error('Native coding tasks require durable turn records.');
+          const records = await options.taskRecords.list(turn);
+          const existing = records.find((entry) => entry.taskKey === taskKey);
+          if (existing) return { url, instanceId: existing.instanceId };
+          const driver = options.native.select(binding);
+          const id = options.instanceId(binding);
+          return { url, instanceId: driver === undefined ? id : nativeInstanceId(driver, id, turn, taskKey) };
         });
 
-        const binding = options.binding(target.id);
-        const instanceId = options.instanceId(binding);
-        const handle = options.client.handle(instanceId);
-        const taskKey = workspaceTaskDispatchKey(toolCallId);
+        // Earlier durable steps only recorded the URL and always used Pi.
+        const instanceId = start.instanceId ?? options.instanceId(binding);
         const stopped = (): WorkspaceTaskFailure => {
           milestones.stop('stopped');
           return failure('stopped', STOPPED_MESSAGE);
@@ -402,40 +381,37 @@ export function createWorkspaceTaskTool(options: WorkspaceTaskToolOptions) {
           pendingAt: (options.now ?? Date.now)(),
           timeoutMs: taskTimeoutMs,
         };
-        if (options.prepareWorker) {
-          try {
-            await options.prepareWorker(instanceId, binding, taskKey);
-          } catch {
-            console.warn('[chickpea] coding worker could not be prepared');
-            milestones.stop('workspace_unavailable');
-            return failure('workspace_unavailable', WORKSPACE_UNAVAILABLE_MESSAGE);
-          }
-        }
         let hostTurnId: string | undefined;
-        if (options.taskRecords) {
-          try {
-            // The turn this workspace is bound to: the host turn.
-            hostTurnId = await (await target.activatable()).getTurnId();
+        let client: CodingWorkerClient;
+        try {
+          if (options.taskRecords) {
+            hostTurnId = await (await target.activatable()).getTurnId() ?? undefined;
             if (!hostTurnId) throw new Error('The workspace is bound to no turn.');
-            await options.taskRecords.put(hostTurnId, pending);
-          } catch {
-            console.warn('[chickpea] coding task record write failed');
-            milestones.stop('workspace_unavailable');
-            return failure('workspace_unavailable', WORKSPACE_UNAVAILABLE_MESSAGE);
           }
+          client = await authorizedWorker(options, pending, hostTurnId);
+          if (nativeDriver(instanceId) === undefined) await options.prepareWorker?.(instanceId, binding, taskKey);
+          if (hostTurnId) await options.taskRecords?.put(hostTurnId, pending);
+        } catch {
+          console.warn('[chickpea] coding worker could not be prepared');
+          milestones.stop('workspace_unavailable');
+          return failure('workspace_unavailable', WORKSPACE_UNAVAILABLE_MESSAGE);
         }
-
         // Stopped while the record was written: the stop, which aborts this
         // run before it reads the records, reconciles the pending one.
         if (signal?.aborted) return stopped();
 
         // A retried coordinator replays the recorded receipt; the idempotency
         // key also collapses a dispatch whose receipt was never recorded.
-        const receipt = await step.do('dispatch', async () => boundedReceipt(await handle.dispatch({
-          message: task,
-          initialData: binding,
-          idempotencyKey: taskKey,
-        })));
+        const receipt = await step.do('dispatch', async () => {
+          if (nativeDriver(instanceId) !== undefined) await authorizedWorker(options, pending, hostTurnId);
+          if (signal?.aborted) return null;
+          return boundedReceipt(await client.handle(instanceId).dispatch({
+            message: task,
+            initialData: binding,
+            idempotencyKey: taskKey,
+          }));
+        });
+        if (!receipt) return stopped();
         const accepted: AcceptedCodingTaskRecord = {
           ...pending,
           state: 'accepted',
@@ -456,7 +432,7 @@ export function createWorkspaceTaskTool(options: WorkspaceTaskToolOptions) {
           record: accepted,
           hostTurnId,
           milestones,
-          pullRequestBefore: before.url,
+          pullRequestBefore: start.url,
           observing: false,
           checkFailed: false,
         };
@@ -538,9 +514,9 @@ export function createWorkspaceTaskSteerTool(options: WorkspaceTaskToolOptions) 
       };
       if (signal?.aborted) return relayed('stopped', failure('stopped', STOPPED_MESSAGE));
       const binding = options.binding(record.workspaceId);
-      // Grants that changed since the task started address another worker.
-      if (options.instanceId(binding) !== record.instanceId) return relayed('not_sent', failure('not_sent', NOT_SENT_MESSAGE));
-      const settled = () => options.client.settled({ instanceId: record.instanceId, submissionId: record.submissionId });
+      const client = await authorizedWorker(options, record, task.hostTurnId).catch(() => undefined);
+      if (!client) return relayed('not_sent', failure('not_sent', NOT_SENT_MESSAGE));
+      const settled = () => client.settled({ instanceId: record.instanceId, submissionId: record.submissionId });
       try {
         if (await options.turnStopped?.()) return relayed('stopped', failure('stopped', STOPPED_MESSAGE));
         if (await settled()) return relayed('finished', failure('finished', FINISHED_MESSAGE));
@@ -548,13 +524,16 @@ export function createWorkspaceTaskSteerTool(options: WorkspaceTaskToolOptions) 
         return relayed('not_sent', failure('not_sent', NOT_SENT_MESSAGE));
       }
       if (signal?.aborted) return relayed('stopped', failure('stopped', STOPPED_MESSAGE));
-      const handle = options.client.handle(record.instanceId);
+      const handle = client.handle(record.instanceId);
+      if (nativeDriver(record.instanceId) !== undefined && !handle.steer) {
+        return relayed('not_sent', failure('not_sent', NOT_SENT_MESSAGE));
+      }
       // One key per relay call: a retried coordinator replays the receipt.
-      await step.do('guidance', async () => boundedReceipt(await handle.dispatch({
-        message: guidanceMessage(data.guidance),
-        initialData: binding,
-        idempotencyKey: `${record.taskKey}:guidance:${toolCallId}`,
-      })));
+      const key = `${record.taskKey}:guidance:${toolCallId}`;
+      const message = guidanceMessage(data.guidance);
+      await step.do('guidance', async () => boundedReceipt(handle.steer
+        ? await handle.steer(record.submissionId, key, message)
+        : await handle.dispatch({ message, initialData: binding, idempotencyKey: key })));
       if (await settled().catch(() => false)) {
         await handle.abort().catch(() => undefined);
         return relayed('finished', failure('finished', FINISHED_MESSAGE));
@@ -592,7 +571,7 @@ export function createWorkspaceTaskFinishCheck(options: WorkspaceTaskToolOptions
       return `A coding task this response started is still running (workspace ${names}), and nobody will read its answer once this reply posts. Call workspace_task_resume for it now, and answer once it returns.`;
     }
     for (const [workspaceId, task] of left) {
-      await options.client.handle(task.record.instanceId).abort().catch(() => undefined);
+      await abortWorker(options, task.record.instanceId);
       tasks.recordUsage(task, 'interrupted');
       task.milestones.write = options.onMilestone;
       tasks.close(workspaceId, task.milestones);
@@ -606,18 +585,15 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
   const now = options.now ?? Date.now;
   const checkMs = options.messageCheckMs ?? WORKSPACE_TASK_MESSAGE_CHECK_MS;
 
-  const recordUsage = (task: OpenWorkspaceTask, status: CodingWorkerUsageRecord['status'], reply?: AgentReply) => {
-    const metadata = reply
-      ? parseChickpeaResponseMetadata(reply.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY])
-      : undefined;
+  const recordUsage = (task: OpenWorkspaceTask, status: CodingWorkerUsageRecord['status'], reply?: CodingWorkerReply) => {
     try {
       options.onWorkerUsage?.({
         schemaVersion: 1,
         toolCallId: task.record.toolCallId,
         model: options.binding(task.record.workspaceId).codingModel.model,
         status,
-        ...(metadata ? { usage: metadata.usage } : {}),
-        ...(metadata?.returnedModel ? { returnedModel: metadata.returnedModel } : {}),
+        ...(reply?.usage ? { usage: reply.usage } : {}),
+        ...(reply?.returnedModel ? { returnedModel: reply.returnedModel } : {}),
         settledAt: now(),
       });
     } catch (error) {
@@ -691,8 +667,13 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
   ): Promise<WorkspaceTaskOutcome> => {
     const { record, milestones } = task;
     const state = options.responseState();
-    const handle = options.client.handle(record.instanceId);
-    const receipt: DispatchReceipt = { submissionId: record.submissionId, acceptedAt: record.acceptedAt, uid: record.uid };
+    const client = await authorizedWorker(options, record, task.hostTurnId).catch(() => undefined);
+    if (!client) {
+      if (nativeDriver(record.instanceId) !== undefined) await abortWorker(options, record.instanceId);
+      return failure('workspace_unavailable', WORKSPACE_UNAVAILABLE_MESSAGE);
+    }
+    const handle = client.handle(record.instanceId);
+    const receipt: CodingWorkerReceipt = { submissionId: record.submissionId, acceptedAt: record.acceptedAt, uid: record.uid };
     const acceptedAt = Date.parse(record.acceptedAt);
     const elapsed = Number.isFinite(acceptedAt) ? Math.max(0, now() - acceptedAt) : 0;
     const deadline = AbortSignal.timeout(Math.max(0, record.timeoutMs - elapsed));
@@ -736,12 +717,14 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
 
     task.observing = true;
     void watch();
-    let reply: AgentReply;
+    let reply: CodingWorkerReply;
     try {
-      reply = await options.client.observe({
+      reply = await client.observe({
         instanceId: record.instanceId,
         receipt,
-        onEvent: createProgressRelay(record.submissionId, options.publishProgress),
+        onProgress: (status) => options.publishProgress?.(
+          typeof status === 'string' ? workerToolStatus(status, {}) : status,
+        ),
         signal: observation,
       });
     } catch (error) {
@@ -766,7 +749,7 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
         milestones.stop('timeout');
         return failure('timeout', TIMEOUT_MESSAGE);
       }
-      if (error instanceof AgentRunError || error instanceof AgentInstanceNotFoundError) {
+      if (error instanceof CodingWorkerFailedError || error instanceof AgentRunError || error instanceof AgentInstanceNotFoundError) {
         await settleRecord();
         recordUsage(task, 'failed');
         milestones.stop('worker_failed');
@@ -781,6 +764,11 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
       waited.abort();
     }
 
+    if (nativeDriver(record.instanceId) !== undefined &&
+      (signal?.aborted || deadline.aborted || !(await authorizedWorker(options, record, task.hostTurnId).catch(() => false)))) {
+      recordUsage(task, 'interrupted');
+      return deadline.aborted ? failure('timeout', TIMEOUT_MESSAGE) : failure('stopped', STOPPED_MESSAGE);
+    }
     await settleRecord();
     recordUsage(task, 'completed', reply);
 
@@ -820,6 +808,32 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
   };
 
   return { wait, find, close, recordUsage };
+}
+
+async function abortWorker(options: WorkspaceTaskToolOptions, instanceId: string) {
+  const driver = nativeDriver(instanceId);
+  const client = driver === undefined ? options.client : options.native?.drivers.get(driver)?.client;
+  await client?.handle(instanceId).abort().catch(() => undefined);
+}
+
+async function authorizedWorker(
+  options: WorkspaceTaskToolOptions,
+  record: CodingTaskRecordV1,
+  hostTurnId: string | undefined,
+): Promise<CodingWorkerClient> {
+  const binding = options.binding(record.workspaceId);
+  const id = options.instanceId(binding);
+  const driver = nativeDriver(record.instanceId);
+  if (driver === undefined) {
+    if (id !== record.instanceId) throw new Error('Coding worker binding changed.');
+    return options.client;
+  }
+  const worker = options.native?.drivers.get(driver);
+  if (!hostTurnId || !worker || nativeInstanceId(driver, id, hostTurnId, record.taskKey) !== record.instanceId ||
+      await options.turnStopped?.() || !(await worker.authorize(binding, hostTurnId))) {
+    throw new Error('Native worker unavailable for this turn.');
+  }
+  return worker.client;
 }
 
 function isPause(outcome: WorkspaceTaskOutcome): outcome is WorkspaceTaskPause {
@@ -1010,7 +1024,7 @@ function failure(reason: WorkspaceTaskFailureReason, message: string): Workspace
   return { ok: false, reason, message };
 }
 
-function boundedReceipt(receipt: DispatchReceipt): DispatchReceipt {
+function boundedReceipt(receipt: CodingWorkerReceipt): CodingWorkerReceipt {
   return {
     submissionId: receipt.submissionId,
     acceptedAt: receipt.acceptedAt,

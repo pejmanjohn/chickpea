@@ -1457,13 +1457,19 @@ test('hook-mounted delivery tools bind the frozen artifact destination, not the 
   const source = await import('node:fs/promises').then(({ readFile }) =>
     readFile(new URL('../src/agents/slack-thread.ts', import.meta.url), 'utf8')
   );
-  const start = source.indexOf('function createRuntimePlanArtifactTools(');
-  assert.ok(start > 0);
-  const body = source.slice(start, source.indexOf('\n}\n', start));
-  assert.match(body, /channelId: plan\.artifactDestination\.channelId/);
-  assert.match(body, /channel: destination\.channelId/);
-  assert.match(body, /plan\.artifactDestination\.threadTs \? \{ threadTs: plan\.artifactDestination\.threadTs \} : \{\}/);
-  assert.doesNotMatch(body, /threadTs: plan\.conversation\.threadTs/);
+  const bodyOf = (name: string) => {
+    const start = source.indexOf(`function ${name}(`);
+    assert.ok(start > 0, name);
+    return source.slice(start, source.indexOf('\n}\n', start));
+  };
+  const destination = bodyOf('artifactDestination');
+  assert.match(destination, /channelId: plan\.artifactDestination\.channelId/);
+  assert.match(destination, /plan\.artifactDestination\.threadTs \? \{ threadTs: plan\.artifactDestination\.threadTs \} : \{\}/);
+  const delivery = bodyOf('createRuntimePlanArtifactTools');
+  assert.match(delivery, /const destination = artifactDestination\(plan\)/);
+  assert.match(delivery, /channel: destination\.channelId/);
+  assert.doesNotMatch(destination + delivery, /threadTs: plan\.conversation\.threadTs/);
+  assert.match(bodyOf('useChickpeaSlackRuntimeCapabilities'), /savedImage: async [^;]+artifactDestination\(plan\),\s*\)\.read\(handle\)/);
 });
 
 test('the image capability round-trips and only its shape rotates the harness', () => {

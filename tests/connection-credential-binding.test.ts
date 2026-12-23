@@ -1,3 +1,5 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
+import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -271,7 +273,8 @@ test('the update SQL CAS rejects an interposed same-revision replacement Agent',
       get: (sql, ...params) => rawDb.get(sql, ...params),
       all: (sql, ...params) => rawDb.all(sql, ...params),
       exec: (sql) => rawDb.exec(sql),
-      transaction: (fn) => rawDb.transaction(fn),
+      // Interpose despite the new transaction lock to exercise the SQL fence independently.
+      transaction: (fn) => fn(),
     };
     const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
     const original = store.createAgent({ ...replacementInput, name: 'SQL original' });
@@ -505,12 +508,13 @@ test('stale OAuth refresh failures cannot demote replacement credential generati
   }
 });
 
-test('a stored key marks only its own pending credential incarnation ready', () => {
+test('a stored key marks only its own pending credential incarnation ready', async () => {
   const db = openStateDb(':memory:');
   try {
     const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
     const created = store.createAgent({
       id: 'agent_key_ready_fence',
+      creatorMembershipId: 'owner',
       name: 'Key ready fence',
       instructions: 'Mark a connection ready only for the key that was stored.',
       enabled: true,
@@ -535,9 +539,11 @@ test('a stored key marks only its own pending credential incarnation ready', () 
     assert.deepEqual(store.getAgent(created.id), repointed);
 
     const current = boundApiCredentialRef(created.id, repointed.apiConnections[0]!);
+    await seedSubscription(db, 'anthropic');
     assert.equal(store.markApiCredentialReady(current), true);
     const ready = store.getAgent(created.id);
     assert.equal(ready.revision, repointed.revision + 1);
+    assert.ok(savedSubscription(store));
     assert.deepEqual(
       [ready.apiConnections[0]?.lifecycleStatus, ready.apiConnections[0]?.statusText, ready.apiConnections[0]?.readyRevision],
       ['ready', 'Connected', ready.revision],

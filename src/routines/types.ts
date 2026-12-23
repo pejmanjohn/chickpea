@@ -14,6 +14,8 @@ import type {
   RoutineSideEffectSummary,
 } from './recovery-types.ts';
 
+export const SCHEDULE_UNAVAILABLE = 'schedule_unavailable';
+
 export type RoutineState = 'pending_authority' | 'active' | 'paused' | 'disabled' | 'completed';
 type RoutineTriggerKind = 'schedule' | 'once';
 export type RoutineOutputPolicy = 'post' | 'post_on_change';
@@ -395,6 +397,7 @@ export interface CreateRoutineOccurrenceInput {
   scheduledFor: number;
   triggerSource: RoutineTriggerSource;
   requestedBy?: string | null;
+  requesterMembershipId?: string;
   queuedAt: number;
   deadlineAt: number;
   skipReason?: string | null;
@@ -404,6 +407,8 @@ export interface CreateRoutineOccurrenceInput {
 }
 
 export interface RoutineAdmissionAttempt {
+  /** Projected by listAdmissions so a marked run can never fall back to workspace credentials. */
+  engine?: 1;
   occurrenceId: string;
   attempt: number;
   attemptId: string;
@@ -822,7 +827,7 @@ export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore,
   listRoutines(workspaceId?: string, channelId?: string): Promise<RoutineDefinition[]>;
   listAdminRoutinePage(input: RoutineAdminPageInput): Promise<RoutineAdminPage>;
   listRevisions(routineId: string): Promise<RoutineRevision[]>;
-  control(input: ControlRoutineInput): Promise<RoutineDefinition>;
+  control(input: ControlRoutineInput, editor?: 'system'): Promise<RoutineDefinition>;
   createOccurrence(input: CreateRoutineOccurrenceInput): Promise<RoutineRun>;
   getRun(occurrenceId: string): Promise<RoutineRun | undefined>;
   listRuns(filter?: RoutineRunFilter): Promise<RoutineRun[]>;
@@ -872,6 +877,11 @@ export class RoutineStateError extends Error {
 }
 
 export type RoutineRpcRequest =
+  | { kind: 'engine_run_now'; v: 2; input: CreateRoutineOccurrenceInput }
+  | { kind: 'engine_prepare'; v: 2; input: PrepareRoutineAgentDispatchInput }
+  | { kind: 'drain_engine_stops'; v: 1 }
+  | import('./engine-report.ts').ReportRequest
+  | import('./engine-execution.ts').ExecutionLookup
   | { kind: 'reserve_schedule_action'; input: ReserveRoutineScheduleActionInput }
   | { kind: 'get_schedule_action'; actionId: string }
   | { kind: 'claim_schedule_action'; input: ClaimRoutineScheduleActionInput }
@@ -901,7 +911,7 @@ export type RoutineRpcRequest =
   | { kind: 'list_routines'; workspaceId?: string; channelId?: string }
   | { kind: 'list_admin_routine_page'; input: RoutineAdminPageInput }
   | { kind: 'list_revisions'; routineId: string }
-  | { kind: 'control'; input: ControlRoutineInput }
+  | { kind: 'control'; input: ControlRoutineInput; editor?: 'system' }
   | { kind: 'create_occurrence'; input: CreateRoutineOccurrenceInput }
   | { kind: 'get_run'; occurrenceId: string }
   | { kind: 'list_runs'; filter: RoutineRunFilter }
@@ -934,6 +944,11 @@ export type RoutineRpcRequest =
   | { kind: 'list_audit_events'; filter: AuditEventFilter };
 
 export type RoutineRpcResponse =
+  | { kind: 'engine_run_now'; v: 2; run: RoutineRun }
+  | { kind: 'engine_prepare'; v: 2; outcome: 'started' | 'superseded' }
+  | { kind: 'engine_stops'; v: 1 }
+  | import('./engine-report.ts').ReportReply
+  | import('./engine-execution.ts').ExecutionReply
   | { kind: 'schedule_action'; action: RoutineScheduleAction | null }
   | { kind: 'schedule_action_claim'; claim: ClaimRoutineScheduleActionResult }
   | { kind: 'schedule_actions'; actions: RoutineScheduleAction[] }

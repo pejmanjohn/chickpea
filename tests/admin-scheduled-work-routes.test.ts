@@ -1,3 +1,6 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
+import { ADMIN, AGENT, CREATOR, START } from './helpers/agent-recipe-setup.ts';
+import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +20,8 @@ import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
 import type { RoutineDefinitionContent } from '../src/routines/types.ts';
 import type { SlackTransport } from '../src/slack/transport/types.ts';
-import { SqliteWorkStore } from '../src/work/store.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { WorkStoreLogic, SqliteWorkStore } from '../src/work/store.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import type { SourceVisibility } from '../src/work/types.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
@@ -1380,3 +1384,84 @@ test('Agent schedule delete succeeds when the Worker clock reads ahead of the st
     settings.close();
   }
 });
+
+test('Agent Admin resumes a schedule with a workspace subscription', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  const paused = await f.routines.control({ ...f.actor, action: 'pause', routineId: routine.id,
+    expectedVersion: 1, idempotencyKey: 'control:pause' }, 'system');
+  await enroll(f.config, AGENT);
+  const app = createAdminRoutes({
+    store: f.config, routines: f.routines, work: promisify(new WorkStoreLogic(f.db), { close() {} }), ...testAdminAuthority(TOKEN),
+    routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }),
+  });
+  const response = await app.request(`http://localhost/admin/api/agents/${AGENT}/schedules/${routine.id}/control`, {
+    method: 'POST', headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json', 'idempotency-key': 'resume-test' }),
+    body: JSON.stringify({ action: 'resume', expectedVersion: paused.version }),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
+});
+
+test('the audit route resumes a schedule on a workspace subscription once', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  await enroll(f.config, AGENT);
+  const paused = await f.routines.control({ ...f.actor, action: 'pause', routineId: routine.id,
+    expectedVersion: routine.version, idempotencyKey: 'control:pause' }, 'system');
+  const writes = t.mock.method(f.routines, 'control');
+  const app = createAdminRoutes({
+    store: f.config, work: promisify(new WorkStoreLogic(f.db), { close() {} }), ...testAdminAuthority(TOKEN),
+    routines: f.routines,
+    routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }),
+  });
+  const response = await app.request(`http://localhost/admin/api/audit/scheduled_work/routines/${routine.id}/control`, {
+    method: 'POST', headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json', 'idempotency-key': 'audit-resume' }),
+    body: JSON.stringify({ action: 'resume', expectedVersion: paused.version }),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
+});
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  for (const page of ['agent', 'audit']) {
+    test(engine + ' Admin ' + page + ' schedule control lets another Admin resume without taking over', async t => {
+      t.mock.method(Date, 'now', () => START);
+      t.after(routeForEnrollment(AGENT, CREATOR, engine));
+      const f = await scheduleKit();
+      t.after(() => f.db.close());
+      const routine = await f.add();
+      await enroll(f.config, AGENT, engine === 'codex' ? 'openai/gpt-6.1-terra' : undefined, engine);
+      const path = page === 'agent' ? 'agents/' + AGENT + '/schedules' : 'audit/scheduled_work/routines';
+      const control = (membershipId: string, action: 'pause' | 'resume', expectedVersion: number) => {
+        const app = createAdminRoutes({
+          store: f.config, routines: f.routines, work: promisify(new WorkStoreLogic(f.db), { close() {} }),
+          ...testAdminAuthority(TOKEN, undefined, undefined, {
+            userId: 'user_' + membershipId, membershipId, organizationId: 'org_oss', role: 'owner',
+            authenticatorKind: 'test_slack_session', credentialId: 'session_' + membershipId,
+            correlationId: 'request_test', machine: false,
+          }),
+          routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }),
+        });
+        return app.request('http://localhost/admin/api/' + path + '/' + routine.id + '/control', {
+          method: 'POST', headers: testAdminHeaders(TOKEN, {
+            'content-type': 'application/json', 'idempotency-key': action + membershipId,
+          }),
+          body: JSON.stringify({ action, expectedVersion }),
+        });
+      };
+      const pause = await control(ADMIN, 'pause', routine.version);
+      assert.equal(pause.status, 200, await pause.clone().text());
+      const paused = (await f.routines.getRoutine(routine.id))!;
+      const writes = t.mock.method(f.routines, 'control');
+      const resumed = await control(ADMIN, 'resume', paused.version);
+      assert.equal(writes.mock.callCount(), 1);
+      assert.equal((await f.config.getAgentScheduleReference(routine.id))?.runsAsMembershipId, CREATOR);
+      assert.equal(resumed.status, 200, await resumed.clone().text());
+      assert.equal((await f.routines.getRoutine(routine.id))?.state, 'active');
+    });
+  }
+}

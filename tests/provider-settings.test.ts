@@ -30,6 +30,8 @@ import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import { FAKE_PROVIDER_KEYS, FakeProvidersBackend } from './helpers/fake-providers.ts';
+import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
+import { missingMethodError } from './helpers/mixed-build.ts';
 import { withEnv } from './helpers/env.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 
@@ -185,7 +187,7 @@ test('Workspace default reads expose live inheritance health and exclude drafts 
 
     const response = await app.request('/admin/api/workspace-model-default', { headers: auth() });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), {
+    const expected = {
       workspaceDefault: {
         workspaceId: 'T_TEST',
         modelId: 'openai/gpt-5.6-sol',
@@ -199,7 +201,41 @@ test('Workspace default reads expose live inheritance health and exclude drafts 
         inheritingAgentCount: 2,
         health: { status: 'ready', providerId: 'openai' },
       },
-    });
+    };
+    assert.deepEqual(await response.json(), expected);
+
+    const calls: string[] = [];
+    const owner = {
+      async configModelConnection() {
+        calls.push('configModelConnection');
+        throw missingMethodError('configModelConnection');
+      },
+      async settingGetMany(keys: string[]) {
+        calls.push('settingGetMany');
+        assert.deepEqual(keys, ['provider.openai.connection', 'provider.openai.authMethod']);
+        return { ok: true, value: (await settings.getSettings(keys)).map(value => value ?? null) };
+      },
+    };
+    const mixed = await withCloudflareUserAgent(async () => app.request('/admin/api/workspace-model-default',
+      { headers: auth() }, { TAG_STATE: { getByName: () => owner } }));
+    assert.equal(mixed.status, 200);
+    assert.deepEqual(await mixed.json(), expected);
+    assert.deepEqual(calls, ['configModelConnection', 'settingGetMany']);
+
+    // A current owner that rejects for another reason is not an older owner:
+    // the saved settings are never read in its place.
+    calls.length = 0;
+    const failing = {
+      ...owner,
+      async configModelConnection() {
+        calls.push('configModelConnection');
+        throw new Error('The store rejected the call.');
+      },
+    };
+    const rejected = await withCloudflareUserAgent(async () => app.request('/admin/api/workspace-model-default',
+      { headers: auth() }, { TAG_STATE: { getByName: () => failing } }));
+    assert.equal(rejected.status, 500);
+    assert.deepEqual(calls, ['configModelConnection']);
 
     await settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, FAKE_PROVIDER_KEYS.openai);
     const removal = await app.request('/admin/api/providers/openai/key', {

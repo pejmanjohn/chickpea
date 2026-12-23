@@ -9,6 +9,7 @@ import { isWebConversationId, withoutWebConversationLinks } from '../../slack/we
 import type { SlackChannel } from '../../slack/transport/types.ts';
 import { UI_SURFACE_TTL_MS, type UiSurfaceRecord } from '../../slack/ui/surface.ts';
 import type { UsageOperation, UsageOperationDetail, UsageRunHistoryScope } from '../../usage/types.ts';
+import { customerUsageModel } from '../../usage/customer-model.ts';
 import { usageChannelKey } from '../../usage/rollups.ts';
 import { formatUsageDollars, type UsageMicros } from '../../usage/usage-display.ts';
 import type { RoutineDefinition } from '../../routines/types.ts';
@@ -620,7 +621,7 @@ export async function getAgentRun(deps: FiveZeroDeps, input: GetInput): Promise<
     stepsOf(found.history.sources, run),
   ]);
   const adminUrl = web ? found.webChatUrl(run.agentId) : undefined;
-  const model = modelOf(detail);
+  const model = customerUsageModel(detail);
   const startedBy: RunStartedBy = press?.startedBy ?? { kind: seen.where.kind === 'schedule' ? 'schedule' : 'message' };
   const output: GetOutput = {
     runId: input.runId ?? await found.sealer.seal('run', JSON.stringify({ operationId: run.operationId })),
@@ -968,14 +969,6 @@ function outcomeOf(run: UsageOperation, now = Date.now()): Outcome {
 
 function secondsOf(run: UsageOperation): { seconds?: number } {
   return run.finishedAt === null ? {} : { seconds: Math.max(0, Math.round((run.finishedAt - run.startedAt) / 1_000)) };
-}
-
-function modelOf({ operation, measurements }: UsageOperationDetail): string | undefined {
-  const last = measurements.at(-1);
-  const pair = (provider: string | null | undefined, model: string | null | undefined) =>
-    provider && model ? `${provider}/${model}` : undefined;
-  return pair(last?.returnedProvider, last?.returnedModel) ?? pair(last?.requestedProvider, last?.requestedModel) ??
-    pair(operation.requestedProvider, operation.requestedModel);
 }
 
 /**

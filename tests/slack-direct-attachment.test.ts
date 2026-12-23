@@ -216,3 +216,50 @@ test('a .zip or .skill that is not a zip, or that Slack serves as a page, is ref
     ...base, fetch: archive('skills.zip', 'application/zip', 'text/html').fetcher, accept: SKILL_ACCEPT,
   }), /invalid_slack_file_type/);
 });
+
+test('a thumbnail read tries Slack sizes in descending order with the original bot and file checks', async () => {
+  const prefix = 'https://files.slack.com/files-tmb/TPARENT-F123-abc/';
+  const jpeg = Uint8Array.of(255, 216, 255, 6);
+  const fetched: string[] = [];
+  const file = {
+    id: base.fileId, name: 'slide.png', mimetype: 'image/png', size: 500,
+    url_private: prefix + 'original', thumb_360: prefix + '360', thumb_480: prefix + '480',
+    thumb_720: prefix + '720', thumb_800: prefix + '800', thumb_960: prefix + '960', thumb_1024: prefix + '1024',
+  };
+  const fetcher: typeof fetch = async (url, options) => {
+    if (String(url).endsWith('files.info')) return Response.json({ ok: true, file });
+    fetched.push(String(url));
+    assert.equal(options?.redirect, 'manual');
+    assert.equal(new Headers(options?.headers).get('authorization'), 'Bearer test-token');
+    switch (String(url)) {
+      case file.thumb_1024: return new Response(new Uint8Array(101));
+      case file.thumb_960: return new Response(null, { status: 302 });
+      case file.thumb_800: return new Response('not a picture', { headers: { 'content-type': 'image/png' } });
+      default: return new Response(jpeg, { headers: { 'content-type': 'image/jpeg' } });
+    }
+  };
+  await assert.rejects(readDirectSlackAttachment({ ...base, fetch: fetcher }), /attachment_byte_limit_exceeded/);
+  assert.deepEqual(fetched, []);
+  const read = await readDirectSlackAttachment({ ...base, fetch: fetcher, accept: ['image_thumbnail'] });
+  assert.deepEqual(fetched, [file.thumb_1024, file.thumb_960, file.thumb_800, file.thumb_720]);
+  assert.deepEqual(read, { fileId: base.fileId, filename: file.name, representation: 'image_thumbnail',
+    contentType: 'image/jpeg', bytes: jpeg });
+});
+
+test('thumbnail requests skip missing, foreign and unusable URLs and never fetch the original', async () => {
+  const file = {
+    mimetype: 'image/png', name: 'photo.png', size: 500,
+    thumb_1024: 'https://example.net/files-tmb/TTEAM-F123/foo.png',
+    thumb_480: 'https://files.slack.com/files-tmb/TTEAM-FOTHER/foo.png',
+  };
+  for (const changes of [{}, { id: 'FOTHER' }, { is_external: true }, { mimetype: 'application/pdf' }]) {
+    const f = fixture({ ...file, ...changes });
+    await assert.rejects(readDirectSlackAttachment({ ...base, fetch: f.fetcher, accept: ['image_thumbnail'] }));
+    assert.equal(f.calls(), 1);
+  }
+  const f = fixture({ ...file, thumb_360: 'https://files.slack.com/files-tmb/TTEAM-F123/small.gif' },
+    new Response('GIF89a', { headers: { 'content-type': 'application/octet-stream' } }));
+  const read = await readDirectSlackAttachment({ ...base, fetch: f.fetcher, accept: ['image_thumbnail'] });
+  assert.equal(read.contentType, 'image/gif');
+  assert.equal(f.calls(), 2);
+});

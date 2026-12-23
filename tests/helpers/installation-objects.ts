@@ -33,7 +33,7 @@ import type { TestRunLifecycle } from '../../src/state/test-run-lifecycle.ts';
  * hosted-object-storage-workerd.test.ts.
  */
 export class FakeObjectStorage {
-  readonly database = new DatabaseSync(':memory:');
+  readonly sql;
   readonly kv = new Map<string, unknown>();
   alarm: number | null = null;
   deleteAllCalls = 0;
@@ -63,8 +63,9 @@ export class FakeObjectStorage {
   private readonly unnamedId = randomBytes(32).toString('hex');
 
   /** `name`: the name the object is addressed by, which a session woken by name reads as `ctx.id.name`. */
-  constructor(public name?: string) {
+  constructor(public name?: string, readonly database = new DatabaseSync(':memory:')) {
     this.database.exec('PRAGMA foreign_keys = ON;');
+    this.sql = FakeObjectStorage.sqlite(database);
   }
 
   /**
@@ -75,7 +76,7 @@ export class FakeObjectStorage {
     return this.name === undefined ? this.unnamedId : createHash('sha256').update(`object\n${this.name}`).digest('hex');
   }
 
-  readonly sql = ((database: DatabaseSync) => ({
+  private static sqlite = (database: DatabaseSync) => ({
     /** As `SqlStorage.databaseSize`: every page of the database. */
     get databaseSize(): number {
       const { page_count: pages } = database.prepare('PRAGMA page_count').get() as { page_count: number };
@@ -83,7 +84,7 @@ export class FakeObjectStorage {
       return pages * size;
     },
     exec: (query: string, ...bindings: unknown[]) => {
-      const statement = this.database.prepare(query);
+      const statement = database.prepare(query);
       const values = bindings as SQLInputValue[];
       const columnNames = statement.columns().map((column) => column.name);
       const rows = columnNames.length > 0
@@ -101,7 +102,7 @@ export class FakeObjectStorage {
         rowsWritten: 0,
       };
     },
-  }))(this.database);
+  });
 
   transactionSync<T>(fn: () => T): T {
     const savepoint = `chickpea_tx_${this.depth}`;
@@ -279,12 +280,12 @@ export interface HostedInstallation {
 export function hostedInstallation(
   installationId: string,
   bindings: Record<string, unknown> = {},
+  storage = new FakeObjectStorage(),
 ): HostedInstallation {
   const env = scopeInstallationEnv(
     { CHICKPEA_TENANCY: 'installation', ...bindings } as PlatformEnv,
     { installationId },
   );
-  const storage = new FakeObjectStorage();
   const db = new DoSqlStateDb(storage.asDurableObjectStorage());
   const stores = buildTagStateStores(db, env, { gatewayLeaseOwner: `test-${installationId}` });
   const organizationId = `org_${installationId}`;

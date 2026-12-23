@@ -1,6 +1,10 @@
-import { init, useAgentFinish, useDelivery, type AgentInstanceHandle } from '@flue/runtime';
+import { turnSelections } from './turn-selections.ts';
+import { providerSetupRequired } from '../config/installation-model-access.ts';
+import { init, useAgentFinish, useDelivery, type AgentInstanceHandle, type AgentReply } from '@flue/runtime';
 
-import { currentModelAccessRunId } from '../config/model-access.ts';
+import type { CodingWorkerClient, CodingWorkerReply } from '../sandbox/coding-worker-client.ts';
+import { CHICKPEA_RESPONSE_METADATA_KEY, parseChickpeaResponseMetadata } from '../usage/response-metadata.ts';
+import { currentModelAccessRunId, providerPrefix } from '../config/model-access.ts';
 import { currentRequestEnvelopeText } from '../memory/tool-policy.ts';
 import {
   agentObjectBindingName,
@@ -19,17 +23,17 @@ import { reconnectingSandboxStub } from '../sandbox/reconnect.ts';
 import { recordWorkspaceObject, sandboxStub } from '../sandbox/sandbox-object.ts';
 import { currentWorkspaceRegistry, type WorkspaceTurnRegistry } from '../sandbox/workspace-registry.ts';
 import { defaultWorkspaceId } from '../sandbox/workspace-session.ts';
-import { WORKSPACE_DELEGATION_GUIDANCE } from '../sandbox/workspace-skill.ts';
+import { WORKSPACE_DELEGATION_GUIDANCE, type ScheduledWorkspace } from '../sandbox/workspace-skill.ts';
 import type { WorkspaceRoster } from '../sandbox/workspace-limits.ts';
 import { createWorkspaceTools } from '../sandbox/workspace-tools.ts';
 import {
+  createProgressRelay,
   createWorkspaceTaskFinishCheck,
   createWorkspaceTaskResumeTool,
   createWorkspaceTaskSteerTool,
   createWorkspaceTaskTool,
   emptyWorkspaceTaskResponseState,
   type CodingTaskRecordStore,
-  type CodingWorkerClient,
   type WorkspaceTaskResponseState,
   type WorkspaceTaskToolOptions,
 } from '../sandbox/workspace-task.ts';
@@ -40,8 +44,9 @@ import type {
   CodingWorkerUsageRecord,
   WorkspaceMilestoneRecord,
 } from '../slack/coding-worker-run.ts';
-import { runtimePlanRepositoryAccess, runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from './runtime-plan.ts';
+import { runtimePlanCodingTasks, runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from './runtime-plan.ts';
 
+export { runtimePlanCodingTasks };
 export { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 
 /** The coordinator's standing instruction on delegating; the tool description carries the brief. */
@@ -71,10 +76,15 @@ interface RuntimePlanWorkspaceTaskToolInput {
  */
 export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskToolInput & {
   roster: WorkspaceRoster;
+  scheduledWorkspace?: ScheduledWorkspace;
   taskRunning: (workspaceId: string) => boolean;
 }) {
-  const workspaceTools = createWorkspaceTools({ resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning });
-  if (!runtimePlanCodingTasks(input.plan)) return workspaceTools;
+  const tasks = runtimePlanCodingTasks(input.plan);
+  const workspaceTools = createWorkspaceTools({
+    ...(input.scheduledWorkspace ? { scheduledWorkspace: input.scheduledWorkspace } : {}),
+    resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning, directOnly: !tasks,
+  });
+  if (!tasks) return workspaceTools;
   const options = runtimePlanWorkspaceTaskOptions(input);
   return [
     ...workspaceTools,
@@ -82,15 +92,6 @@ export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskTool
     createWorkspaceTaskResumeTool(options),
     createWorkspaceTaskSteerTool(options),
   ];
-}
-
-/**
- * Whether a run may hand work to a coding worker: its tools, their
- * instruction and the check that waits on them. A test run may not, since a
- * worker pushes, and it reads code only (runtimePlanRepositoryAccess).
- */
-export function runtimePlanCodingTasks(plan: Pick<RuntimePlanV2, 'conversation'>): boolean {
-  return runtimePlanRepositoryAccess(plan) === 'write';
 }
 
 /** The would-stop check for coding tasks a coordinator running `plan` left running. */
@@ -134,12 +135,16 @@ const WORKSPACE_TASK_RUNNING_SIGNAL_TAG = 'workspace_task_running';
 function runtimePlanWorkspaceTaskOptions(input: RuntimePlanWorkspaceTaskToolInput): WorkspaceTaskToolOptions {
   return {
     resolve: input.resolve,
-    binding: (workspaceId) => codingWorkerBindingForPlan(input.plan, workspaceId),
+    binding: (workspaceId) => {
+      const coding = input.plan.codingWorkspace?.codingModel;
+      if (coding?.modelUnavailable) throw providerSetupRequired(coding.attribution.providerId);
+      return codingWorkerBindingForPlan(input.plan, workspaceId);
+    },
     instanceId: codingWorkerInstanceId,
     prepareWorker: async (instanceId, binding, taskKey) => {
       const runId = currentModelAccessRunId();
       if (!runId) throw new Error('No run is in scope to delegate a coding task from.');
-      await prepareCodingWorker(instanceId, binding, { taskKey, runId });
+      await prepareCodingWorker(instanceId, binding, { taskKey, runId, plan: input.plan });
     },
     client: cloudflareCodingWorkerClient(),
     responseState: () => responseState(currentWorkspaceRegistry()),
@@ -181,7 +186,7 @@ function threadCodingTaskRecords(conversationKey: () => string): CodingTaskRecor
 export async function prepareCodingWorker(
   instanceId: string,
   binding: CodingWorkerBinding,
-  delegation: { taskKey: string; runId: string },
+  delegation: { taskKey: string; runId: string; plan?: RuntimePlanV2 },
   dependencies: {
     env?: () => Promise<Record<string, unknown>>;
     record?: typeof recordWorkspaceObject;
@@ -195,12 +200,18 @@ export async function prepareCodingWorker(
     await (dependencies.record ?? recordWorkspaceObject)(env, { kind: 'coding_worker', name: instanceId });
     await (dependencies.stage ?? stageCodingWorkerBinding)(env, bindingName, instanceId, binding);
   }
+  const selections = delegation.plan && turnSelections(delegation.plan);
   await (dependencies.stageRun ?? stageCodingWorkerRun)(
     env,
     bindingName,
     instanceId,
     await codingWorkerSubmissionId(instanceId, delegation.taskKey),
-    { runId: delegation.runId, agentId: binding.agentId },
+    {
+      runId: delegation.runId, agentId: binding.agentId,
+      ...(selections ? {
+        tools: { version: 1, provider: providerPrefix(binding.codingModel.model), selections },
+      } : {}),
+    },
   );
 }
 
@@ -247,13 +258,15 @@ function cloudflareCodingWorkerClient(): CodingWorkerClient {
         abort: async () => (await get()).abort(),
       };
     },
-    observe: async ({ instanceId, receipt, onEvent, signal }) => {
+    observe: async ({ instanceId, receipt, onProgress, signal }) => {
+      const onEvent = createProgressRelay(receipt.submissionId, onProgress);
       const { getCloudflareContext } = await import('@flue/runtime/cloudflare');
       const reader = createCloudflareBoundedAgentReplyReader(
         getCloudflareContext().env as Record<string, unknown>,
         CHICKPEA_CODING_WORKER_AGENT_NAME,
       );
-      return reader({ handle: await workerHandle(instanceId), instanceId, receipt, onEvent, signal });
+      const reply = await reader({ handle: await workerHandle(instanceId), instanceId, receipt, onEvent, signal });
+      return flueCodingWorkerReply(reply);
     },
     settled: async ({ instanceId, submissionId }) => {
       const { getCloudflareContext } = await import('@flue/runtime/cloudflare');
@@ -263,5 +276,14 @@ function cloudflareCodingWorkerClient(): CodingWorkerClient {
         submissionId,
       });
     },
+  };
+}
+
+export function flueCodingWorkerReply(reply: AgentReply): CodingWorkerReply {
+  const metadata = parseChickpeaResponseMetadata(reply.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY]);
+  return {
+    text: reply.text,
+    ...(metadata ? { usage: metadata.usage } : {}),
+    ...(metadata?.returnedModel ? { returnedModel: metadata.returnedModel } : {}),
   };
 }

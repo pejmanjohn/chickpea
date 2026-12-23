@@ -1,4 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { workspaceEnv } from './fixtures/workspace-subscription.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
+import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { test } from 'node:test';
 import { processGatewaySlackEnvelope } from '../src/channels/slack.ts';
 import {
@@ -26,21 +33,57 @@ const OWNER = {
 };
 const MODEL = 'openai/gpt-5.6-sol';
 
-test('a key removed and saved again serves the next turn of an older thread; the turn in flight keeps refusing', async () => {
+const profiles = [
+  ['openai', MODEL, 'standalone'],
+  ...(['anthropic', 'openrouter'] as const).flatMap(provider =>
+    (['standalone', 'customer', 'platform'] as const).map(funding =>
+      [provider, provider === 'anthropic' ? 'anthropic/claude-sonnet-5-5' : 'openrouter/moonshotai/kimi-k3', funding] as const)),
+] as const;
+
+for (const [provider, model, funding] of profiles) test(provider === 'openai'
+  ? 'a key removed and saved again serves the next turn of an older thread; the turn in flight keeps refusing'
+  : provider + ' ' + funding + ' starts credential attribution beside the routed Slack reads', async t => {
+  const env = funding === 'standalone' ? undefined : scopeInstallationEnv({
+    ...workspaceEnv, CHICKPEA_TENANCY: 'installation',
+  }, { installationId: 'inst_admission' });
+  const fundingCalls: string[] = [];
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
+    funding: async id => { fundingCalls.push(id); return funding === 'platform' ? 'platform' : 'customer'; },
+    admit: async () => 'admitted', charge: async () => {},
+  });
+  t.after(() => resetPlatformFundingForTests());
+  const dir = mkdtempSync(join(tmpdir(), 'thread-credential-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbKeys = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
-  const envKeys = [...dbKeys, 'OPENAI_API_KEY'] as const;
+  const envKeys = [...dbKeys, 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY'] as const;
   const previousEnv = envKeys.map((key) => process.env[key]);
-  for (const key of dbKeys) process.env[key] = ':memory:';
+  for (const key of dbKeys) process.env[key] = join(dir, 'state.db');
   // The key saved in Admin, not a deployment key, is the credential.
-  delete process.env.OPENAI_API_KEY;
+  for (const key of envKeys.slice(dbKeys.length)) delete process.env[key];
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   closeNodeStateStores();
-  const stores = resolveStores();
+  const calls: string[] = [];
+  const stores = new Proxy(resolveStores(), {
+    get(target, property, receiver) {
+      const store = Reflect.get(target, property, receiver);
+      if (!store || typeof store !== 'object') return store;
+      return new Proxy(store, {
+        get(object, key) {
+          const fn = Reflect.get(object, key);
+          if (typeof fn !== 'function') return fn;
+          return (...args: unknown[]) => {
+            calls.push(String(property) + '.' + String(key));
+            return fn.apply(object, args);
+          };
+        },
+      });
+    },
+  });
   try {
     const owner = await createSlackOwner(stores.identity, { teamId: 'T1', userId: 'U1' });
     await stores.config.createAgent({
       id: 'agent_support', name: 'support', instructions: '', enabled: true, lifecycle: 'active',
-      model: MODEL,
+      model,
       creatorMembershipId: owner.membership.id, editPolicy: 'creator_and_admins',
       skills: [], mcpServers: [], apiConnections: [], repositories: [],
       slackPresence: {
@@ -61,8 +104,6 @@ test('a key removed and saved again serves the next turn of an older thread; the
       createdByMembershipId: owner.membership.id, channelLabel: 'support',
       channelIsPrivate: false,
     }, 0);
-    await saveProviderApiKey('openai', 'stored-openai-key', undefined, stores.settings, stores.usage);
-
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };
     const channel = {
       id: 'C1', name: 'support', is_channel: true, is_private: false, is_member: true, is_archived: false,
@@ -82,6 +123,7 @@ test('a key removed and saved again serves the next turn of an older thread; the
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true, value: { userAgent: 'Cloudflare-Workers' },
     });
+    if (funding !== 'platform') await saveProviderApiKey(provider, 'stored-openai-key', env, stores.settings, stores.usage);
     const jobs: TurnJob[] = [];
     const mention = (ts: string, threadTs?: string) => processGatewaySlackEnvelope({
       workspaceId: 'T1', eventId: `Ev${ts}`, eventTime: Number(ts.split('.')[0]),
@@ -90,12 +132,29 @@ test('a key removed and saved again serves the next turn of an older thread; the
         ...(threadTs ? { thread_ts: threadTs } : {}),
         text: '<!subteam^SSUPPORT|@support> Hello there.',
       },
-    }, undefined, gateway, {
+    }, env, gateway, {
       stores,
       enqueueTurn: async (job) => { jobs.push(job); return { ok: true, value: null }; },
     });
 
+    calls.length = 0;
     assert.equal(await mention('3000.000100'), 'accepted');
+    const attribution = funding === 'standalone'
+      ? ['settings.getSetting', 'slackState.isActiveWork', 'settings.getSetting', 'management.getActiveChangeSetProposal',
+        'settings.getSettings', 'identity.getAuthControl', 'snapshots.replace', 'usage.putCredential']
+      : ['slackState.isActiveWork', 'settings.getSetting', ...(funding === 'customer'
+        ? ['settings.readModelCredential', 'management.getActiveChangeSetProposal', 'usage.putCredential']
+        : ['usage.putCredential', 'management.getActiveChangeSetProposal']), 'snapshots.replace'];
+    assert.deepEqual(calls, [
+      'config.getWorkspaceInstallation', 'identity.provisionSlackMember', 'config.listAgents',
+      'config.listAgentChannelGrants', 'config.getAgentThreadRoute', 'config.putAgentThreadRoute', 'snapshots.get',
+      'config.getWorkspaceModelDefault', 'settings.getSetting', 'settings.getSetting', 'config.getModelConnections',
+      ...attribution, 'slackState.admitCanonical', 'config.putSlackPublicContext',
+    ]);
+    assert.deepEqual(fundingCalls, env ? ['inst_admission'] : []);
+    assert.equal(jobs[0]?.assignment.modelRoute?.payer, funding === 'platform' ? 'platform-credit' : 'workspace-key');
+    assert.equal(jobs[0]?.assignment.modelCredential?.providerId, provider);
+    if (provider !== 'openai') return;
     const inFlight = jobs[0]?.assignment.modelCredential;
     assert.ok(inFlight);
     // An older thread's snapshot still carries its first turn's credential.

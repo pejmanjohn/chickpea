@@ -41,6 +41,9 @@ export const RETRY_SAFE_SANDBOX_METHODS: ReadonlySet<string> = new Set([
   // A coding task record is written whole under its key, and dropped by it.
   'putCodingTask',
   'settleCodingTask',
+  // Every link command converges when repeated: a start keeps its grant, a
+  // permit counts once, and the daemon's worker ignores what it already took.
+  'engineLink',
 ]);
 
 /** Pauses before each retry; its length bounds the retries. */

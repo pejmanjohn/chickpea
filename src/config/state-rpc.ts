@@ -1,3 +1,6 @@
+import type { ConnectionRequest, ConnectionResult } from './workspace-connection.ts';
+import type { ModelConnection, Vendor } from './model-routing.ts';
+import type { EngineAuthorityReply, EngineAuthorityRequest, OccurrenceAuthority } from './engine-authority.ts';
 import type {
   PracticeRunListing,
   PracticeRunsQuery,
@@ -363,6 +366,7 @@ export interface TagStateRpc {
   configListUserAgents(): Promise<StateRpcResult<CustomAgentConfig[]>>;
   /** Added after configListAgents: a store on older code lacks it (CfConfigStore.listAgentAppBots). */
   configListAgentAppBots(): Promise<StateRpcResult<AgentAppBot[]>>;
+  configModelConnection(vendor: Vendor): Promise<StateRpcResult<ModelConnection>>;
   configGetAgent(agentId: string): Promise<StateRpcResult<CustomAgentConfig>>;
   configGetAgentFirstAsk(agentId: string): Promise<StateRpcResult<string | null>>;
   configMaterializeChickpeaAgent(): Promise<StateRpcResult<CustomAgentConfig>>;
@@ -649,6 +653,13 @@ export interface TagStateRpc {
     id: string,
     settlement: FlueSettlementCheckpointV1,
   ): Promise<StateRpcResult<FlueSettlementCheckpointV1>>;
+  engineStart(request: import('./engine-authority.ts').EngineStart, scoped?: true): Promise<StateRpcResult<Awaited<ReturnType<typeof import('./engine-source.ts').authorizeEarlySource>>>>;
+  engineScope(engine: import('../sandbox/native/engine-spec.ts').EngineId): Promise<StateRpcResult<{ installation: string; connection: string } | null>>;
+  engineRenew(id: string): Promise<StateRpcResult<boolean>>;
+  engineRejected(engine: import('../sandbox/native/engine-spec.ts').EngineId, id: string, proof?: string): Promise<StateRpcResult<boolean>>;
+  pictureAuthority(request: import('./engine-authority.ts').PictureAuthority):
+    Promise<StateRpcResult<import('../sandbox/native/engine-source-contract.ts').PictureSource | null>>;
+  engineAuthority(request: EngineAuthorityRequest | OccurrenceAuthority, scoped?: true): Promise<StateRpcResult<EngineAuthorityReply>>;
   slackFlueObservationMatch(
     instanceId: string,
     submissionId?: string,
@@ -738,6 +749,7 @@ export interface TagStateRpc {
     key: string,
     values: readonly string[],
   ): Promise<StateRpcResult<string[]>>;
+  workspaceConnection(request: ConnectionRequest): Promise<StateRpcResult<ConnectionResult>>;
   encryptedCredentialGet(
     key: string,
   ): Promise<StateRpcResult<EncryptedCredentialRevision | null>>;
@@ -768,8 +780,8 @@ export interface TagStateRpc {
     expectedCredentialIncarnation: string,
   ): Promise<StateRpcResult<boolean>>;
   // -- routines + scheduled-work audit ------------------------------------
-  routinesExecute(request: RoutineRpcRequest): Promise<StateRpcResult<RoutineRpcResponse>>;
-  routinesDayPost(request: RoutineDayPostRpcRequest): Promise<StateRpcResult<RoutineDayPostRpcResponse>>;
+  routinesExecute(request: RoutineRpcRequest, engineSchedules?: 1): Promise<StateRpcResult<RoutineRpcResponse>>;
+  routinesDayPost(request: RoutineDayPostRpcRequest, engineSchedules?: 1): Promise<StateRpcResult<RoutineDayPostRpcResponse>>;
   /**
    * Agent recipes: Create's replay record and the setup that waits on an
    * Agent (configRecipe), and the fenced start of its schedules
@@ -778,7 +790,7 @@ export interface TagStateRpc {
    */
   configRecipe(request: ConfigRecipeRpcRequest): Promise<StateRpcResult<ConfigRecipeRpcResponse>>;
   routinesRecipe(request: RecipeRoutineRpcRequest): Promise<StateRpcResult<RecipeRoutineRpcResponse>>;
-  routinesRecovery(request: RoutineRecoveryRpcRequest): Promise<StateRpcResult<RoutineRecoveryRpcResponse>>;
+  routinesRecovery(request: RoutineRecoveryRpcRequest, engineSchedules?: 1): Promise<StateRpcResult<RoutineRecoveryRpcResponse>>;
   // -- usage observability ------------------------------------------------
   usageExecute(request: UsageRpcRequest): Promise<StateRpcResult<UsageRpcResponse>>;
   // -- canonical Work ledger ----------------------------------------------

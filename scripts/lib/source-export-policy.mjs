@@ -10,6 +10,7 @@ import { extname, join, posix } from 'node:path';
 import { NODE_BASELINE, NODE_ENGINE } from './node-version.mjs';
 import { validateReleaseManifest } from './release-manifest.mjs';
 import { additiveMigrationFindings, isMigrationSource } from './additive-migrations.mjs';
+import { engineDaemonFindings } from './engine-daemon-bundle.mjs';
 import { lockfileIntegrityReport } from './lockfile-integrity.mjs';
 import { QA_LANES } from './qa-lanes.mjs';
 
@@ -878,6 +879,11 @@ export function packageMetadataFindings(root) {
   const packageJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const cliPackage = JSON.parse(readFileSync(join(root, 'packages/cli/package.json'), 'utf8'));
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  // The native renderer and Flue must project identical tool schemas.
+  const converter = 'node_modules/@valibot/to-json-schema';
+  if (!lock.packages[converter] || Object.keys(lock.packages).some(key => key.endsWith('/' + converter))) {
+    findings.push('Flue and the native renderer require one root copy of @valibot/to-json-schema');
+  }
   if (readFileSync(join(root, '.nvmrc'), 'utf8').trim() !== NODE_BASELINE
     || [packageJson, cliPackage, lock.packages[''], lock.packages['packages/cli']].some((pkg) => pkg?.engines?.node !== NODE_ENGINE)) {
     findings.push('Node baseline and root/CLI engine ranges must match the verifying runtime policy');
@@ -1158,6 +1164,7 @@ export function inspectSource({ root, revision = 'HEAD', workingTree = false, ke
       .map((name) => `${name}: package-lock entry has no integrity hash`));
     check('package metadata', () => packageMetadataFindings(state.treeRoot));
     check('sandbox base image', () => sandboxDockerfileFindings(state.contents));
+    check('native engine image', () => engineDaemonFindings(state.treeRoot, root));
     check('authentication export contract', () => authExportContractFindings(state.treeRoot));
     check('npm pack manifest', () => packManifestFindings(state.treeRoot, state.entries));
     return finish(state, checks, keepScratch);

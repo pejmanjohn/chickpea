@@ -1,12 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 import {
   deploymentServesManyInstallations,
   InstallationContextError,
   requireInstallationScope,
 } from './installation-scope.ts';
+import { workspaceStateKey } from './workspace-credential-keys.ts';
 import { providerPrefix } from './model-access.ts';
-import { modelCredentialSettingKeys } from './model-credential-settings.ts';
+import { modelCredentialRevision, modelCredentialSettingKeys } from './model-credential-settings.ts';
 import { installationFunding, platformCredentialRefId, platformFundsProvider } from './platform-funding.ts';
 import {
   isProviderKeyId,
@@ -20,6 +21,7 @@ import {
   type ModelCredentialRecord,
   type ModelCredentialStore,
   type SettingsStore,
+  type SettingsStoreLogic,
 } from './settings-store.ts';
 import { getSettingsStore, getUsageStore, type PlatformEnv } from './state-backend.ts';
 import type { ModelCredentialAttribution } from './types.ts';
@@ -124,6 +126,8 @@ export interface HostedModelCredentialRead {
 }
 
 interface ResolveCredentialOptions {
+  modelRoute?: import('./model-route-record.ts').FrozenModelRoute | undefined;
+  selectedRef?: string | undefined;
   processEnv?: NodeJS.ProcessEnv;
   now?: () => number;
   /** False when only the attribution is needed, not a usage-registry row. */
@@ -138,6 +142,9 @@ export async function resolveModelCredentialAttribution(
   options: ResolveCredentialOptions = {},
 ): Promise<ModelCredentialAttribution | null> {
   const providerId = providerPrefix(modelSpecifier);
+  const route = options.modelRoute;
+  if (route && (route.provider !== providerId || route.harness !== 'standard')) return null;
+  const selectedRef = route?.connection?.ref ?? options.selectedRef;
   const processEnv = options.processEnv ?? process.env;
   const now = options.now ?? Date.now;
   const settings = settingsStore ?? getSettingsStore(platformEnv);
@@ -150,7 +157,8 @@ export async function resolveModelCredentialAttribution(
 
   if (isProviderKeyId(providerId)) {
     const id = providerId;
-    if (!hosted && trimmedNonEmpty(processEnv[ENV_KEY_NAMES[id]])) {
+    if (!hosted && (!selectedRef || selectedRef === environmentCredentialRefId(id)) &&
+        trimmedNonEmpty(processEnv[ENV_KEY_NAMES[id]])) {
       const prefix = ENV_PREFIXES[id];
       return registerCredential({
         credentialRefId: environmentCredentialRefId(id),
@@ -167,7 +175,7 @@ export async function resolveModelCredentialAttribution(
       });
     }
     if (hosted) {
-      if (await installationFunding(platformEnv) === 'platform') {
+      if (route ? route.payer === 'platform-credit' : await installationFunding(platformEnv) === 'platform') {
         return platformFundsProvider(id) ? registerCredential(platformRegistration(id)) : null;
       }
       // Only a key saved encrypted and readable with the deployment keyring counts; nothing is decrypted.
@@ -247,12 +255,14 @@ export async function revalidateModelCredentialAttribution(
   platformEnv?: PlatformEnv,
   settingsStore?: SettingsStore,
   usageStore?: UsageStore,
+  selectedRef?: string,
 ): Promise<void> {
   const current = await resolveModelCredentialAttribution(
     modelSpecifier,
     platformEnv,
     settingsStore,
     usageStore,
+    { selectedRef },
   );
   if (
     !current ||
@@ -628,12 +638,23 @@ export async function storedCredentialMetadata(
 export async function readStoredModelCredentials(
   ids: readonly ProviderKeyId[],
   settings: SettingsStore,
+  selections?: Map<'anthropic' | 'openai', import('./model-routing.ts').ModelConnection>,
 ): Promise<Map<ProviderKeyId, { apiKey: string; metadata: StoredCredentialMetadata }>> {
   const keysPerProvider = (id: ProviderKeyId) => {
     const keys = modelCredentialSettingKeys(id);
     return [keys.apiKey, keys.credentialRefId, keys.version, keys.active, keys.activeFrom];
   };
-  const values = await settings.getSettings(ids.flatMap(keysPerProvider));
+  const vendors = ['anthropic', 'openai'] as const;
+  const keys = ids.flatMap(keysPerProvider);
+  if (selections) for (const vendor of vendors) keys.push('provider.' + vendor + '.connection', 'provider.' + vendor + '.authMethod');
+  const values = await settings.getSettings(keys);
+  if (selections) {
+    const { modelSelection } = await import('./workspace-connection-record.ts');
+    vendors.forEach((vendor, i) => {
+      const offset = ids.length * 5 + i * 2;
+      selections.set(vendor, modelSelection(vendor, values[offset], values[offset + 1]));
+    });
+  }
   const credentials = new Map<ProviderKeyId, { apiKey: string; metadata: StoredCredentialMetadata }>();
   ids.forEach((id, index) => {
     const [apiKey, ref, versionRaw, activeRaw, activeFromRaw] = values.slice(index * 5, index * 5 + 5);
@@ -644,6 +665,55 @@ export async function readStoredModelCredentials(
     }
   });
   return credentials;
+}
+
+// Synchronous, inside the connection owner's comparison transaction. Never
+// create metadata on a compatibility read or expose the key to the caller.
+export function workspaceKeyEvidence(settings: SettingsStoreLogic, env: PlatformEnv,
+  { vendor, installationId, workspaceId }: { vendor: ProviderKeyId; installationId: string; workspaceId: string },
+  selectedSource?: 'stored' | 'env') {
+  const keys = modelCredentialSettingKeys(vendor);
+  const hosted = requireInstallationScope(env);
+  if (hosted && hosted.installationId !== installationId) return;
+  const variable = (name: string) => {
+    const value = env[name] ?? process.env[name];
+    return typeof value === 'string' ? value.trim() : '';
+  };
+  const fingerprint = (...data: unknown[]) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  const endpointPolicyId = fingerprint(vendor, hosted ? '' : variable(ENV_PREFIXES[vendor] + '_BASE_URL'));
+  const environment = selectedSource !== 'stored' && !hosted && variable(ENV_KEY_NAMES[vendor]);
+  if (selectedSource === 'env' && !environment) return;
+  const source = environment ? 'env' as const : 'stored' as const;
+  let ref: string;
+  let version: string;
+  let material: string | null = null;
+  if (environment) {
+    ref = environmentCredentialRefId(vendor);
+    version = variable(ENV_PREFIXES[vendor] + '_CREDENTIAL_EPOCH');
+    material = environment;
+  } else {
+    const [reference, epoch, active, from] = settings.getSettings([keys.credentialRefId, keys.version, keys.active, keys.activeFrom]);
+    const legacy = [reference, epoch, active, from].every(value => value === undefined);
+    if (!legacy && (!reference || !/^[\w-]{1,128}$/.test(reference) || positiveEpoch(epoch) === null ||
+        nonNegativeInteger(from) === null || active !== 'true')) return;
+    ref = reference ?? 'legacy_' + vendor;
+    version = epoch ?? 'legacy';
+    if (hosted) {
+      const row = settings.getEncryptedCredentialRevision(keys.envelope);
+      if (legacy || !row || row.revision !== modelCredentialRevision(Number(version)) || row.contextId !== ref ||
+          row.envelope.version !== 1 || row.envelope.algorithm !== 'AES-GCM-256' ||
+          !/^[\w-]{1,64}$/.test(row.envelope.keyId) || !/^[\w-]{16}$/.test(row.envelope.nonce) || !/^[\w-]{24,32768}$/.test(row.envelope.ciphertext) ||
+          !Object.hasOwn(loadCredentialKeyring(env).keys, row.envelope.keyId)) return;
+    } else {
+      material = settings.getSetting(keys.apiKey)?.trim() ?? null;
+      if (!material) return;
+    }
+  }
+  // Detect changes even on legacy installations without a rotation epoch.
+  // State-only evidence. Never expose this revision through the Admin API.
+  const revision = createHmac('sha256', workspaceStateKey(loadCredentialKeyring(env), 'key-revision', env))
+    .update(JSON.stringify([installationId, workspaceId, vendor, ref, version, material])).digest('hex');
+  return { source, ref, revision, endpointPolicyId };
 }
 
 /** The reference a deployment environment key is attributed under. */

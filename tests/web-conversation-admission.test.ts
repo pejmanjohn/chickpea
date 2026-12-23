@@ -15,6 +15,7 @@ import type { UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import { promisify } from '../src/state/async-facade.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { WebChatStoreLogic } from '../src/web-chat/store.ts';
+import { withWorld } from './helpers/web-chat-world.ts';
 import { type AdmissionFixture, dmTurn, withAdmissionFixture } from './helpers/admission-fixture.ts';
 
 /** The live web conversation each test runs in; the binding answers only a live generation. */
@@ -214,6 +215,21 @@ test('a thread in a web conversation is not handed to a created Agent', async ()
     assert.equal((await handoff('D1')).assignment.agentId, 'agent_support', 'a Slack DM thread is handed over as before');
   });
 });
+
+for (const [engine, model] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['codex', 'openai/gpt-6.1-terra']] as const) {
+  test(engine + ' admits a linked web sender independently of who created the Agent', async t => {
+    await withWorld(async world => {
+      const { enroll, workspaceEnv } = await import('./fixtures/engine-binding.ts');
+      await enroll(world.stores.config, 'agent_support', model, engine);
+      const get = t.mock.fn(() => { throw new Error('Unexpected prediction'); });
+      const platformEnv = { ...workspaceEnv, ENGINE: { idFromName: String, get },
+        CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine }]) };
+      assert.equal((await world.send('member', 'Hello there.', { platformEnv })).outcome, 'accepted');
+      assert.equal(world.count('turn_jobs'), 1);
+      assert.equal(get.mock.callCount(), 0);
+    });
+  });
+}
 
 test('a setup wake, an ask, and a takeover in a web conversation reach only the conversation\'s Agent', async () => {
   await withWebConversation(async (fixture) => {

@@ -8,17 +8,13 @@ export type SlackCredentialPurpose =
   | 'gateway_deployment_key'
   | 'gateway_delivery_key'
   | 'managed_connector_project_key'
-  | 'chatgpt_plan'
+  | 'chatgpt_plan' // Historical RPC value. No current connection writes or opens it.
   | 'website_login'
   | 'agent_slack_app'
   | 'slack_configuration_token'
   | 'connection_secret';
 
-/**
- * The purpose of an installation's model provider key. It is not a Slack
- * purpose: its envelope context and associated data are its own, so neither
- * kind of envelope can be opened as the other.
- */
+/** Model keys use separate associated data from Slack and engine subscriptions. */
 export type ModelCredentialPurpose = 'model_provider_key';
 
 export interface CredentialKeyring {
@@ -33,7 +29,7 @@ export interface SlackSecretEnvelopeContext {
   identityClass: SlackCredentialIdentityClass;
   appId: string;
   teamId: string | null;
-  purpose: SlackCredentialPurpose;
+  purpose: SlackCredentialPurpose | 'engine_subscription' | 'workspace_subscription';
   revision: string;
 }
 

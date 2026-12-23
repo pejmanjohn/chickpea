@@ -34,6 +34,7 @@ import {
   createManagementAdapterFixture,
   type ManagementAdapterFixture,
 } from './helpers/management-adapter-fixture.ts';
+import { usageVendors } from './helpers/usage-vendors.ts';
 import { slackMember } from './helpers/slack-members.ts';
 
 const AGENT = 'agent_research';
@@ -229,6 +230,8 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
     kind?: 'interactive_turn' | 'routine_run';
     recordedPublic?: boolean;
     status?: 'completed' | 'failed' | 'interrupted';
+    provider?: string;
+    model?: string;
     ask?: string;
     reply?: string;
     askAuthor?: string;
@@ -244,6 +247,8 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
     sequence += 1;
     const startedAt = input.startedAt ?? Date.now() - 10 * MINUTE - sequence * 1_000;
     const messageTs = input.messageTs ?? `${Math.floor(startedAt / 1_000)}.${String(sequence).padStart(6, '0')}`;
+    const provider = input.provider ?? 'anthropic';
+    const model = input.model ?? 'claude-test';
     const routine = input.kind === 'routine_run';
     const operationId = input.operationId ?? (routine ? `routine_run_${suffix}_${sequence}` : `msg:${input.channelId}:${messageTs}:ask-${sequence}`);
     const runId = `run_${suffix}_${sequence}`;
@@ -266,8 +271,8 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
         : { slackMessageTs: input.threadTs ?? messageTs, slackThreadTs: input.threadTs ?? messageTs }),
       requesterMembershipId: membership,
       executionPrincipalId: AGENT,
-      requestedProvider: 'anthropic',
-      requestedModel: 'claude-test',
+      requestedProvider: provider,
+      requestedModel: model,
       credentialRefId: null,
       credentialVersion: null,
     });
@@ -278,11 +283,11 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
       status: input.status ?? 'completed',
       finishedAt: startedAt + 4_000,
       observedAt: startedAt + 4_000,
-      providerRoute: 'anthropic',
-      requestedProvider: 'anthropic',
-      requestedModel: 'claude-test',
-      returnedProvider: 'anthropic',
-      returnedModel: 'claude-test',
+      providerRoute: provider,
+      requestedProvider: provider,
+      requestedModel: model,
+      returnedProvider: input.status === 'interrupted' ? null : provider,
+      returnedModel: input.status === 'interrupted' ? null : model,
       credentialRefId: null,
       credentialVersion: null,
       usageCompleteness: 'complete',
@@ -1241,6 +1246,30 @@ async function budgetPost(w: World, options: { startedAt?: number; ledger?: bool
 }
 
 type Detail = Record<string, any>;
+
+test('get_agent_run identifies the same vendor model for ordinary, stopped and scheduled runs', async (t) => {
+  const w = await linkWorld(t, 'run-model');
+  for (const { engine, vendor, model } of usageVendors) {
+    for (const kind of ['ordinary', 'stopped', 'scheduled']) {
+      const scheduled = kind === 'scheduled';
+      const row = await w.run({
+        conversation: 'named_channel', channelId: ADS, requester: 'owner', recordedPublic: true,
+        kind: scheduled ? 'routine_run' : 'interactive_turn', status: kind === 'stopped' ? 'interrupted' : 'completed',
+        provider: kind === 'ordinary' ? vendor : engine, model,
+      });
+      if (scheduled) {
+        w.share.posts.set(row.routineRunId, { channelId: ADS, messageTs: row.messageTs });
+        await w.surface({
+          turnJobId: `occurrence:${row.routineRunId}`, channelId: ADS,
+          threadTs: row.messageTs, messageTs: row.messageTs, spec: BUDGET_CARDS,
+        });
+      }
+      const result = await w.call('get_agent_run', { slackUrl: permalink(ADS, row.messageTs) });
+      assert.equal(structured(result).model, `${vendor}/${model}`);
+      assert.doesNotMatch(JSON.stringify(result), /claude-code|codex/i);
+    }
+  }
+});
 
 test('from a card message\'s link, get_agent_run finds the schedule run that posted it and lists each card\'s press and outcome', async (t) => {
   const w = await linkWorld(t, 'cards-by-link');

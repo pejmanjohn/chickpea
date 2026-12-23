@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  createAssistantMessageEventStream,
+  type StreamFunction,
   fauxAssistantMessage,
   fauxProvider,
   fauxText,
@@ -25,6 +27,7 @@ import {
   SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT,
   SLACK_STREAM_ANSWER_TOOL_NAME,
 } from '../src/slack/presentation-intent.ts';
+import { forwardFirstWord } from '../src/slack/first-word.ts';
 import { ReceiptScopedTextRelay } from '../src/slack/progressive-relay.ts';
 
 const MODEL = 'faux/characterization';
@@ -496,3 +499,60 @@ test(
     }
   },
 );
+
+test('Flue commits a split first word before a held tail and replays the same bytes', { timeout: 10_000 }, async () => {
+  const faux = fauxProvider({ models: [{ id: 'characterization' }] });
+  const resume = Promise.withResolvers<void>();
+  const early = Promise.withResolvers<string>();
+  const answer = 'Morning light.';
+  const stream: StreamFunction = () => {
+    const source = createAssistantMessageEventStream();
+    const target = createAssistantMessageEventStream();
+    void forwardFirstWord(source, target);
+    void (async () => {
+      let text = '';
+      const partial = () => fauxAssistantMessage(text);
+      source.push({ type: 'start', partial: partial() });
+      source.push({ type: 'text_start', contentIndex: 0, partial: partial() });
+      for (const delta of ['Mor', 'ning', ' ', 'light.']) {
+        if (delta === 'light.') await resume.promise;
+        text += delta;
+        source.push({ type: 'text_delta', contentIndex: 0, delta, partial: partial() });
+      }
+      source.push({ type: 'text_end', contentIndex: 0, content: text, partial: partial() });
+      source.push({ type: 'done', reason: 'stop', message: partial() });
+      source.end();
+    })();
+    return target;
+  };
+  const provider = new Proxy(faux.provider, {
+    get(target, key) {
+      if (key === 'stream' || key === 'streamSimple') return stream;
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const flue = await start({ agents: [{ agent: ProgressiveProbe, name: 'progressive-characterization' }], providers: [provider] });
+  try {
+    const handle = init(ProgressiveProbe, { id: 'first-word' });
+    const receipt = await handle.dispatch('Show a word.');
+    const reading = handle.read(receipt, { onEvent(chunk) {
+      if (chunk.type === 'message-delta' && chunk.kind === 'text') early.resolve(chunk.delta);
+    } });
+    const timer = setTimeout(resume.resolve, 2000);
+    try {
+      assert.equal(await Promise.race([early.promise, resume.promise]), 'Morning ');
+    } finally {
+      clearTimeout(timer);
+      resume.resolve();
+    }
+    assert.equal((await reading).text, answer);
+    const replay = await capture(handle, receipt);
+    assert.equal(replay.reply.text, answer);
+    assert.equal(textEventsFor(replay.events, messageIdsFor(replay.events, receipt.submissionId)[0]!)
+      .map(({ chunk }) => chunk.delta).join(''), answer);
+  } finally {
+    resume.resolve();
+    await flue.stop();
+  }
+});

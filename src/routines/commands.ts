@@ -9,16 +9,14 @@ import { resolveEffectiveConnectionAccounts } from '../connections/runtime.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { agentSlackAddress } from '../slack/agent-app-bots.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
-import {
-  stripResolvedSlackCommandAddress,
-  type SlackCommandAddress,
-} from '../slack/command-address.ts';
+import type { SlackCommandAddress } from '../slack/command-address.ts';
 import type { SlackInstallationExecutionContext } from '../slack/installation-execution.ts';
 import {
   createRoutineId,
   hashRoutineValue,
   routineDestinationBindingDigest,
 } from './ids.ts';
+import { parseRoutineCommand, type RoutineCommand } from './command-routing.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import {
   renderRoutineDeletionConfirmation,
@@ -59,17 +57,7 @@ import {
   type RoutineStore,
 } from './types.ts';
 
-type RoutineCommand =
-  | { kind: 'list'; channelMention?: string }
-  | { kind: 'help' }
-  | { kind: 'show'; routineId: string }
-  | { kind: 'confirm'; token: string }
-  | { kind: 'cancel'; token: string }
-  | { kind: 'control'; action: 'pause' | 'resume' | 'disable'; routineId: string }
-  | { kind: 'run'; routineId: string }
-  | { kind: 'clone'; routineId: string }
-  | { kind: 'delete'; routineId: string }
-  | { kind: 'invalid' };
+export { parseRoutineCommand, shouldHandleRoutineCommandTurn } from './command-routing.ts';
 
 interface RoutineCommandExecutionContext {
   turn: NormalizedSlackTurn;
@@ -86,44 +74,6 @@ interface RoutineCommandExecutionContext {
   bindAuthority: typeof bindRoutineAgentAuthority;
   checkAuthority: typeof checkRoutineAgentAuthority;
   resolveAuthority: typeof resolveRoutineAgentAuthority;
-}
-
-const OPAQUE = '[A-Za-z0-9_-]{1,200}';
-const TOKEN = '[A-Za-z0-9._-]{4,512}';
-
-export function parseRoutineCommand(
-  rawText: string,
-  address: SlackCommandAddress = {},
-): RoutineCommand | undefined {
-  const text = stripResolvedSlackCommandAddress(rawText, address).trim();
-  if (/^!routines?\s*$/i.test(text)) return { kind: 'list' };
-  if (/^!routines?\s+help\s*$/i.test(text)) return { kind: 'help' };
-  let match = text.match(/^!routines?\s+(<#[^>]+>)\s*$/i);
-  if (match) return { kind: 'list', channelMention: match[1]! };
-  match = text.match(new RegExp(`^!routines?\\s+show\\s+(${OPAQUE})\\s*$`, 'i'));
-  if (match) return { kind: 'show', routineId: match[1]! };
-  match = text.match(new RegExp(`^!routines?\\s+(confirm|cancel)\\s+(${TOKEN})\\s*$`, 'i'));
-  if (match) return { kind: match[1]!.toLowerCase() as 'confirm' | 'cancel', token: match[2]! };
-  match = text.match(new RegExp(`^!routines?\\s+(pause|resume|disable)\\s+(${OPAQUE})\\s*$`, 'i'));
-  if (match) {
-    return {
-      kind: 'control',
-      action: match[1]!.toLowerCase() as 'pause' | 'resume' | 'disable',
-      routineId: match[2]!,
-    };
-  }
-  match = text.match(new RegExp(`^!routines?\\s+(run|clone|delete)\\s+(${OPAQUE})\\s*$`, 'i'));
-  if (match) return { kind: match[1]!.toLowerCase() as 'run' | 'clone' | 'delete', routineId: match[2]! };
-  if (/^!routines?\b/i.test(text)) return { kind: 'invalid' };
-  return undefined;
-}
-
-/** The complete deterministic routing boundary: an admitted Channel turn plus an exact command. */
-export function shouldHandleRoutineCommandTurn(
-  turn: NormalizedSlackTurn,
-  address: SlackCommandAddress = {},
-): boolean {
-  return isRoutineSlackTurn(turn) && Boolean(parseRoutineCommand(turn.text, address));
 }
 
 type RoutineResponseVisibility = 'channel' | 'requester';
@@ -370,6 +320,7 @@ async function executeRoutineCommand(
         authority.reference.agentId !== assignment.agentId) return notFoundText();
     await executeSlackScheduleCommand({
       kind: 'run',
+      actorMembershipId: turn.actorMembershipId!,
       actionKey: turn.eventId,
       itemId: `run:${routine.id}`,
       actorUserId: turn.userId,
@@ -386,6 +337,8 @@ async function executeRoutineCommand(
     return `▶️ **Routine queued**\n**Name:** ${routine.name}`;
   }
   if (command.kind === 'clone') {
+    const sourceReference = await config.getAgentScheduleReference(routine.id);
+    if (!sourceReference) throw new RoutineStateError('routine_access_denied', 'The source schedule account requirements are unavailable.');
     requireRoutineScheduling(capability);
     if (routine.triggerKind === 'once') {
       throw new RoutineStateError(
@@ -393,8 +346,6 @@ async function executeRoutineCommand(
         'Create a new one-time job with a future time instead of cloning this one.',
       );
     }
-    const sourceReference = await config.getAgentScheduleReference(routine.id);
-    if (!sourceReference) throw new RoutineStateError('routine_access_denied', 'The source schedule account requirements are unavailable.');
     const projection = normalizeRoutineSchedule(routine.scheduleInput, routine.timezone, now());
     const owningAssignment = routine.destination.kind === 'direct_thread'
       ? (await resolveAuthority(routine, env)).assignment

@@ -17,8 +17,9 @@
  * scripts/lane-browser.mjs), release manifest and version agreement, additive-only
  * migrations against the commit the candidate builds on, lockfile
  * integrity hashes, package metadata, the coding-sandbox base image pinned by
- * digest at the SDK's version, the authentication export contract, and the npm
- * pack manifest.
+ * digest at the SDK's version, the pinned engine image and a fresh
+ * bundle of src/sandbox/native/daemon.ts, the authentication export contract,
+ * and the npm pack manifest.
  * Exit 1 on any finding, 2 on a usage or structural error.
  */
 import path from 'node:path';
@@ -60,7 +61,7 @@ export function formatHygieneReport(result, { workingTree, revision }) {
 
 export function main(argv) {
   if (argv.includes('--help')) {
-    console.log('Usage: npm run verify:hygiene -- [--revision REV] [--working-tree] [--json]\nFast source hygiene for one commit (default HEAD) or the index plus working tree. No install, build, or network.');
+    console.log('Usage: npm run verify:hygiene -- [--revision REV] [--working-tree] [--json]\nFast source hygiene for one commit (default HEAD) or the index plus working tree. No install or network.');
     return 0;
   }
   let options;

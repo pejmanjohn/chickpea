@@ -6,6 +6,8 @@ import { after, before, test } from 'node:test';
 
 import type { WebClient } from '@slack/web-api';
 
+import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
@@ -45,11 +47,14 @@ const stateDirectory = mkdtempSync(join(tmpdir(), 'chickpea-folded-'));
 const statePath = join(stateDirectory, 'state.sqlite');
 let previousStatePath: string | undefined;
 
+let cleanRing: () => void;
 before(async () => {
+  cleanRing = (await import('./fixtures/engine-binding.ts')).fixtureKeyring();
   previousStatePath = process.env.SLACK_STATE_DB_PATH;
   process.env.SLACK_STATE_DB_PATH = statePath;
   const config = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
-  await config.createAgent(assignment.agent);
+  await (await import('./fixtures/engine-binding.ts')).workspaceIdentity(config, assignment.workspaceId);
+  await config.createAgent({ ...assignment.agent, creatorMembershipId: 'mem_requester' });
   const installation = await config.ensureWorkspaceInstallation({
     workspaceId: assignment.workspaceId,
     transportMode: 'direct',
@@ -62,6 +67,7 @@ before(async () => {
 });
 
 after(() => {
+  cleanRing();
   if (previousStatePath === undefined) delete process.env.SLACK_STATE_DB_PATH;
   else process.env.SLACK_STATE_DB_PATH = previousStatePath;
   rmSync(stateDirectory, { recursive: true, force: true });
@@ -277,6 +283,57 @@ function frozenPlan(personal: boolean): NonNullable<RunTurnOptions['runtimePlanD
   return { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) };
 }
 
+/** A frozen plan for the head whose Agent runs its Anthropic model in a native engine. */
+const route = { agentId: assignment.agentId, engine: 'claude-code', ownerMembershipId: 'mem_requester' } as const;
+const engineLane = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: route.engine }]) };
+async function fundTurn(enabled: boolean) {
+  const config = (await import('../src/config/state-backend.ts')).getConfigStore();
+  if (enabled) return (await import('./fixtures/engine-binding.ts')).enroll(config, route.agentId);
+  await (await import('./helpers/funded-schedule.ts')).clearFunding(config, route.agentId);
+}
+const ownerTurn = () => ({ ...threadTurn(), actorMembershipId: route.ownerMembershipId });
+
+async function nativePlan(): Promise<NonNullable<RunTurnOptions['runtimePlanDecision']>> {
+  const agent = await (await import('../src/config/state-backend.ts')).getConfigStore().getAgent(route.agentId);
+  const model = 'anthropic/claude-sonnet-4-6';
+  const runtimePlan = compileRuntimePlanV2({
+    turn: ownerTurn(), assignment: await (await import('../src/config/model-routing.ts')).routeAssignment({ ...assignment, agent, model }, (await import('../src/config/state-backend.ts')).getConfigStore()), instructions: 'Answer directly.', memoryEpoch: 1,
+    ...engineRuntimeModel(route, model),
+  });
+  return { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) };
+}
+
+// Defect caught: a native engine, whose CLI starts each turn with no
+// transcript, being sent only the rows after the thread's previous turn; or a
+// Pi turn losing its watermark.
+test('a native engine turn reads the whole bounded thread every turn; a Pi turn continues its transcript', async () => {
+  for (const [label, continues] of [['Pi', true], ['native', false]] as const) {
+    const turn = continues ? threadTurn() : ownerTurn();
+    const h = await harness(turn);
+    if (!continues) await fundTurn(true);
+    useOfflineEngineLaneForTests(continues ? undefined : engineLane);
+    try {
+      const continuationReads: unknown[][] = [];
+      const [prompt] = await promptOf(h, {
+        runtimePlanDecision: continues ? frozenPlan(false) : await nativePlan(),
+        // The thread's previous turn answered the root.
+        getThreadContinuation: async (...args) => {
+          continuationReads.push(args);
+          return { messageTs: ROOT_TS, slackUserId: 'U_LEAD' };
+        },
+      }, turn);
+      assert.equal(continuationReads.length, continues ? 1 : 0, `${label}: continuation read`);
+      assert.equal(occurrences(prompt!, 'Launch is Thursday.'), continues ? 0 : 1, `${label}: the row before the previous turn`);
+      assert.equal(occurrences(prompt!, 'Posted after the request.'), 0, label);
+      assert.equal(occurrences(prompt!, 'Draft the launch email.'), 1, label);
+    } finally {
+      useOfflineEngineLaneForTests(undefined);
+      if (!continues) await fundTurn(false);
+      h.close();
+    }
+  }
+});
+
 test('a teammate\'s follow-up joins the request when the run uses only the Agent\'s shared connections', async () => {
   const h = await harness(threadTurn());
   try {
@@ -481,6 +538,48 @@ test('a replay never claims follow-ups', async () => {
     await promptOf(h, { claimFold: folding(claims), replayText: 'Recorded answer.' });
     assert.deepEqual(claims, []);
   } finally {
+    h.close();
+  }
+});
+
+test('a verified teammate joins a subscription prompt and receives a read receipt', async () => {
+  const h = await harness(ownerTurn());
+  await fundTurn(true);
+  useOfflineEngineLaneForTests(engineLane);
+  try {
+    const endings: unknown[] = [];
+    const prompts = await promptOf(h, {
+      runtimePlanDecision: await nativePlan(),
+      claimFold: folding([], TEAMMATE_FOLLOW_UPS),
+      onDelivered: outcome => { endings.push(outcome); },
+    }, ownerTurn());
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0]!, /U_LEAD: Actually, address it to the beta list/);
+    assert.ok(h.reads.length);
+  } finally {
+    useOfflineEngineLaneForTests(undefined);
+    await fundTurn(false);
+    h.close();
+  }
+});
+
+test('a foreign frozen actor cannot even request a start claim', async () => {
+  const h = await harness(ownerTurn());
+  await fundTurn(true);
+  useOfflineEngineLaneForTests(engineLane);
+  try {
+    const decision = await nativePlan();
+    const claims: TurnFoldRequest[] = [];
+    const endings: unknown[] = [];
+    assert.deepEqual(await promptOf(h, {
+      runtimePlanDecision: { ...decision, runtimePlan: { ...decision.runtimePlan, actorMembershipId: 'other' } },
+      claimFold: folding(claims), onDelivered: outcome => { endings.push(outcome); },
+    }, ownerTurn()), []);
+    assert.deepEqual(claims, []);
+    assert.deepEqual(endings, ['no_op']);
+  } finally {
+    useOfflineEngineLaneForTests(undefined);
+    await fundTurn(false);
     h.close();
   }
 });

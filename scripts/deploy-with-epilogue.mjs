@@ -30,9 +30,11 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { hasScheduledComposition } from './worker-artifact.mjs';
+import { parseRouteOverlay } from '../src/config/model-route-record.ts';
+import { assertEngineInputs, validateNativeEngineOverlay } from './lib/native-engine-profile.mjs';
+import { exportsNativeEngine, hasScheduledComposition } from './worker-artifact.mjs';
 import { builtWorkerConfigPath } from './lib/built-worker-config.mjs';
-import { mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
+import { transportKey, mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
 import { isCobaltGrid, isQaLane } from './lib/qa-lanes.mjs';
 import { describeLaneSecrets, ensureLaneSeedToken, LANE_SEED_TOKEN_BINDING, resolveLaneSecrets } from './lib/lane-secrets.mjs';
 import { wranglerInspector, deploymentFingerprint } from './lib/inspect-deployment.mjs';
@@ -85,6 +87,11 @@ const runnerRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 // use the current runner's reviewed deployment tooling, including recovery.
 const wranglerBin = path.join(runnerRoot, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 const cliArgs = process.argv.slice(2);
+if (cliArgs[0] === 'native-engine') {
+  const { runCompanionCli } = await import('./native-engine-deploy.mjs');
+  await runCompanionCli(['deploy', ...cliArgs.slice(1)]);
+  process.exit(process.exitCode ?? 0);
+}
 // `--worktree <path>` deploys another checkout's candidate through that
 // checkout's own reviewed wrapper, from that checkout, so a verifier that
 // batches repairs in a sibling worktree runs one plain command instead of
@@ -176,6 +183,60 @@ const requestedDeploymentTarget = process.env.CHICKPEA_DEPLOY_TARGET?.trim();
 const installationLane = process.env.CHICKPEA_INSTALLATION_LANE?.trim();
 let installationApi;
 try {
+  assertEngineInputs(process.env);
+  const routes = cliVariable('CHICKPEA_MODEL_ROUTES') ?? process.env.CHICKPEA_MODEL_ROUTES;
+  if (routes !== undefined) parseRouteOverlay(routes);
+  const engineEnabled = process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on';
+  if (engineEnabled && (!isQaLane(requestedDeploymentTarget) || releaseTagOption || upgradeContextPath
+    || deployArgs.includes('--dry-run') || process.env.CI || process.env.WORKERS_CI)) {
+    throw new Error('Native engines require a claimed standalone QA deployment.');
+  }
+  let releaseMode;
+  let releaseChars = false;
+  // Consume the lane's --var here so Wrangler cannot override the reviewed overlay after the build.
+  for (let i = 0; i < deployArgs.length; i++) {
+    const arg = deployArgs[i];
+    if (arg === '--secrets-file' || arg.startsWith('--secrets-file=')) throw new Error('Use CHICKPEA_DEPLOY_SECRETS_FILE.');
+    if (arg === '--var' || arg.startsWith('--var=')) {
+      const value = arg === '--var' ? deployArgs[i + 1] : arg.slice(6);
+      if (/^CHICKPEA_NATIVE_ENGINES[:=]/.test(value)) {
+        if (!engineEnabled || process.env.CHICKPEA_NATIVE_ENGINES !== undefined) {
+          throw new Error('Supply one route list with CHICKPEA_DEPLOY_NATIVE_ENGINE=on.');
+        }
+        process.env.CHICKPEA_NATIVE_ENGINES = value.slice('CHICKPEA_NATIVE_ENGINES:'.length);
+        deployArgs.splice(i--, arg === '--var' ? 2 : 1);
+        continue;
+      }
+      if (/^(?:CHICKPEA_(?:CLAUDE|CODEX)_OPERATOR_PAYS_IF_UNCONNECTED|NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
+        throw new Error('Engine bindings cannot be supplied as Worker variables.');
+      }
+      if (engineEnabled && value?.startsWith('CHICKPEA_SLACK_ANSWER_RELEASE:')) {
+        const mode = value.slice('CHICKPEA_SLACK_ANSWER_RELEASE:'.length);
+        if (mode !== 'host' && mode !== 'declared') {
+          throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE must be host or declared.');
+        }
+        if (releaseMode && releaseMode !== mode) throw new Error('Conflicting CHICKPEA_SLACK_ANSWER_RELEASE values.');
+        releaseMode = mode;
+        if (arg === '--var') i++;
+        continue;
+      }
+      if (engineEnabled && value?.startsWith('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS:')) {
+        const chars = value.slice('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS:'.length);
+        if (!/^[0-9]+$/.test(chars) || Number(chars) < 100 || Number(chars) > 4000) {
+          throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS must be an integer from 100 to 4000.');
+        }
+        releaseChars = true;
+        if (arg === '--var') i++;
+        continue;
+      }
+    }
+    if (engineEnabled && (arg !== '--profile' || !/^[a-zA-Z0-9_-]+$/.test(deployArgs[++i] ?? ''))) {
+      throw new Error('Only the route list and --profile are supported for native engine deployments.');
+    }
+  }
+  if (releaseChars && releaseMode === 'declared') {
+    throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS cannot be used with CHICKPEA_SLACK_ANSWER_RELEASE:declared.');
+  }
   if (installationLane) {
     if (!explicitProductionTarget || requestedDeploymentTarget) throw new Error('A borrowed installation uses the ordinary explicitly selected Worker in its isolated installation checkout.');
     installationApi = await import('./lib/environment-installation.mjs');
@@ -580,6 +641,9 @@ function validateArtifactIdentity(artifact, { requireDatabaseId = false } = {}) 
   }
   const failures = [];
   const targetTuple = readCloudflareDeploymentTargetTuple(config);
+  if (config.vars?.CHICKPEA_MODEL_ROUTES !== undefined) parseRouteOverlay(config.vars.CHICKPEA_MODEL_ROUTES);
+  validateNativeEngineOverlay(config, targetTuple, process.env, initialEnvironmentPreflight);
+  if (exportsNativeEngine(artifact.entry)) throw new Error('NativeEngine must be exported only by the companion.');
   const expectedName = expectedWorkerName(targetTuple);
   if (typeof config.name !== 'string' || !config.name.trim()) {
     failures.push('a generated Worker name');
@@ -1077,7 +1141,7 @@ async function prepareDeploymentAuthority(artifact, secretNames, preservedSetupA
     [SETUP_CAPABILITY_ISSUED_AT_BINDING]: String(setup.issuedAt),
   };
   writeFileSync(artifact.configPath, `${JSON.stringify(artifact.config, null, 2)}\n`);
-  return { generatedSecrets, setup };
+  return { generatedSecrets, setup, existingSlots: secretNames };
 }
 
 async function bindDeploymentActivation(artifact) {
@@ -1297,6 +1361,13 @@ if (!deployArgs.includes('--dry-run')) {
       verifyRemoteAuthSchema(builtArtifact);
     }
     remoteWorker = inspectRemoteWorker(builtArtifact);
+    if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
+      for (const key of ['NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH']) {
+        if (remoteWorker.names.has(key)) {
+          throw new Error(key + ' is still on main. Run native-engine-deploy.mjs remove-main-secret --secret ' + key + ' first.');
+        }
+      }
+    }
     if (installationLane && remoteWorker.exists) {
       throw new Error('The reserved fresh-install Worker already exists. Preserve it for recovery; a fresh install must not overwrite existing Worker state.');
     }
@@ -1478,10 +1549,14 @@ try {
   // same atomic secrets file, so one deploy yields one live version and the
   // receipt keeps matching the Worker. Names are logged; values never are.
   const operatorSecrets = process.env[OPERATOR_SECRETS_ENV]
-    ? readOperatorSecretsFile(process.env[OPERATOR_SECRETS_ENV])
+    ? readOperatorSecretsFile(process.env[OPERATOR_SECRETS_ENV], selectedEnvironmentTarget && process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on'
+      ? { engine: true } : {})
     : undefined;
+  if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
+    if (!operatorSecrets?.[transportKey]) throw new Error('A dedicated engine transport key is required.');
+  }
   if (operatorSecrets) {
-    console.log(`Deploying with operator secrets: ${Object.keys(operatorSecrets).join(', ')}`);
+    console.log(`Deploying with operator secrets: ${Object.keys(operatorSecrets).filter(name => !name.startsWith(CREDENTIAL_KEY_PREFIX)).join(', ')}`);
   }
   // A claimed lane also carries the standing provider keys from the
   // operator's lane secrets file, so a rebuilt lane regains them. An explicit
@@ -1617,6 +1692,17 @@ if (selectedEnvironmentTarget) {
   }
 }
 
+if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
+  try {
+    validateArtifactIdentity(requireBuiltArtifact(), { requireDatabaseId: true });
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+
+// Wrangler prints plain binding values and secret names. Suppress output for private transport uploads.
+const privateTransportUpload = process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on';
 const child = spawn(
   process.execPath,
   [
@@ -1625,7 +1711,7 @@ const child = spawn(
     ...deployArgs,
     ...(preparedSecrets ? ['--secrets-file', preparedSecrets.file] : []),
   ],
-  { cwd: projectRoot, stdio: ['inherit', 'pipe', 'inherit'] },
+  { cwd: projectRoot, stdio: ['inherit', 'pipe', privateTransportUpload ? 'ignore' : 'inherit'] },
 );
 activeChild = child;
 laneWindow?.watch(child);
@@ -1635,7 +1721,7 @@ let deployedVersionId = '';
 let workerUploaded = false;
 let tail = '';
 child.stdout.on('data', (chunk) => {
-  process.stdout.write(chunk);
+  if (!privateTransportUpload) process.stdout.write(chunk);
   // Line-oriented scan without unbounded buffering: keep only a joining tail
   // in case the URL straddles a chunk boundary.
   const text = tail + chunk.toString('utf8');
@@ -1817,6 +1903,9 @@ function sandboxRecovery() {
 child.on('close', async (code) => {
   cleanupSecrets();
   if (code !== 0) {
+    if (privateTransportUpload) console.error('Wrangler deploy failed with exit status ' + (code ?? 1) +
+      (workerUploaded || deployedVersionId ? '. Main upload observed. Check serving authority before recovery.' :
+        '. Main upload could not be confirmed.'));
     // Wrangler activates the uploaded version before it creates the Container
     // application, so a failure after `Uploaded <worker>` is a live partial
     // deploy. Earlier failures (resource provisioning such as the checkpoint

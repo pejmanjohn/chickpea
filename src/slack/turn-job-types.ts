@@ -37,6 +37,12 @@ interface LegacyFlueDispatchEnvelopeV1 extends FlueDispatchEnvelopeBase {
 /** Current Flue 2 admission input with requester facts bound to the signal. */
 interface FlueDispatchEnvelopeV2 extends FlueDispatchEnvelopeBase {
   schemaVersion: 2;
+  /** Only the winning prepare returns this proof. Never persisted or replayed. */
+  freshInstance?: true;
+  /** State clock and capability, only on the winning native prepare. */
+  engineBounds?: { attachBy: number; expiresAt: number };
+  fileRepairRequested?: boolean;
+  workspaceChangeToolsKept?: boolean;
   message: {
     kind: 'signal';
     type: 'slack.message';
@@ -102,6 +108,8 @@ export interface FlueDispatchReceiptV1 {
 export type FlueSettlementCheckpointV1 =
   | {
       outcome: 'completed';
+      fileRepairRequested?: boolean;
+      workspaceChangeToolsKept?: boolean;
       settledAt: number;
       result: {
         text: string;
@@ -455,6 +463,8 @@ export interface TurnMidRunReceipt {
 
 /** The only long-lived app-owned binding to a Flue conversation incarnation. */
 export interface SlackAgentBinding {
+  fileRepairRequested?: boolean;
+  workspaceChangeToolsKept?: boolean;
   continuityKey: string;
   instanceId: string;
   uid: string;

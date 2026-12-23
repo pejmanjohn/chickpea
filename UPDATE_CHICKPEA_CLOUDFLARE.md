@@ -392,11 +392,12 @@ Its Node requirement is in step 2. Before you deploy it:
   `npm run deploy:sandbox`, as described below, so its container moves to the
   patched image.
 
-v0.1.33 adds an optional ChatGPT plan connection for Cloudflare. Updating keeps
-the current chat provider and API key. If you connect a ChatGPT plan and later
-roll back to v0.1.32, switch chat back to an API key and disconnect the plan
-first: that older release cannot use or manage the plan connection. An OpenAI
-API key is still required for image generation.
+Updating keeps existing API keys. Earlier ChatGPT sign-ins cannot be used
+for new requests. In Admin, open **Model providers**. If the earlier sign-in
+blocks a saved OpenAI key, choose **Use API key** on the OpenAI card.
+If there is no key, add one. To use a subscription where offered, connect it
+in Admin. An Agent pinned to the retired ChatGPT Image model needs
+a new image model selected explicitly.
 
 For the core Cloudflare deployment, run the release's guarded command from the
 updated checkout:
@@ -449,12 +450,9 @@ path. Tell the user which version is installed, whether deployment and Admin
 checks passed, and where the local source lives. They can test Slack themselves
 when convenient.
 
-## Optional: connect a ChatGPT plan
+## Optional model subscriptions
 
-An ordinary update preserves the existing provider and account connection.
-Only when the user asks to connect ChatGPT, follow this installation's
-`/connect-chatgpt.md` guide from their local coding agent. Admin **Settings →
-Models & providers → Connect ChatGPT** also provides a copyable setup request
-for an existing installation. Handle the local setup, let the user sign in,
-confirm the account in Admin, and help them choose an available model. Keep
-any OpenAI API key for image generation. This connection requires no deployment.
+Only when the user asks, open **Settings → Model providers**. Where offered,
+choose **Connect subscription** for OpenAI or Anthropic and let the user
+complete the sign-in steps. Keep credentials out of chat. Confirm the selected
+method and help them choose an available model. See [Authentication](docs/authentication.md).

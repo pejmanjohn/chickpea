@@ -427,7 +427,7 @@ async function seedConfig(store, runtimeContract) {
         status: 'active',
         createdByMembershipId: 'membership_visual_owner',
         channelLabel: channel.label,
-      });
+      }, undefined, 'system');
     }
   }
   const installation = await store.ensureWorkspaceInstallation({
@@ -484,7 +484,7 @@ async function seedConnections(store, ownerMembershipId) {
       ownerKind: 'team', lifecycle: 'needs_attention', accountName: 'team@acme.test',
     }),
   ];
-  for (const connection of accounts) await store.putConnectionAccount(connection);
+  for (const connection of accounts) await store.putConnectionAccount(connection, undefined, 'system');
   for (const [agentId, connection] of [
     ['agent_research', accounts[0]],
     ['agent_research', accounts[1]],
@@ -496,7 +496,7 @@ async function seedConnections(store, ownerMembershipId) {
       providerId: connection.providerId,
       allowedCapabilities: connection.policy.allowedCapabilities,
       enabled: true,
-    });
+    }, 'system');
   }
 }
 
@@ -584,14 +584,14 @@ async function seedRecipeSetup(store, ownerMembershipId) {
       secretRefId: `secret_visual_recipe_hubspot_${agentId}`,
       lifecycle: 'ready',
     };
-    await store.putConnectionAccount(hubspot);
+    await store.putConnectionAccount(hubspot, undefined, 'system');
     await store.putAgentConnectionBinding({
       agentId,
       connectionAccountId: hubspot.id,
       providerId: hubspot.providerId,
       allowedCapabilities: hubspot.policy.allowedCapabilities,
       enabled: true,
-    });
+    }, 'system');
   }
   await store.putAgentChannelGrant({
     workspaceId: WORKSPACE_ID,
@@ -601,7 +601,7 @@ async function seedRecipeSetup(store, ownerMembershipId) {
     createdByMembershipId: ownerMembershipId,
     channelLabel: 'product-feedback',
     channelIsPrivate: false,
-  });
+  }, undefined, 'system');
 }
 
 const VISUAL_NOTION_PAGES = Object.freeze([
@@ -658,8 +658,8 @@ async function seedNotionSignIns(store, ownerMembership, { MANAGED_CONNECTOR_CAT
       ...(notionPages ? { resourceConstraints: { notionPages } } : {}),
     });
     const [[signerId], [joinerId, joinerPages]] = agents;
-    const signer = await store.putConnectionAccount(account(signerId), 0);
-    await store.putAgentConnectionBinding(binding(signerId));
+    const signer = await store.putConnectionAccount(account(signerId), 0, 'system');
+    await store.putAgentConnectionBinding(binding(signerId), 'system');
     const { kind: _kind, allowedCapabilities: _capabilities, ...shared } = policy;
     await store.applySignInGroup({
       adapterId: 'composio',
@@ -667,7 +667,7 @@ async function seedNotionSignIns(store, ownerMembership, { MANAGED_CONNECTOR_CAT
       members: [{ connectionAccountId: signer.id, expectedRevision: signer.revision }],
       shared,
       join: { account: account(joinerId), binding: binding(joinerId, joinerPages) },
-    });
+    }, 'system');
   };
   const agent = (id, name) => store.createAgent({
     id, name, instructions: 'Research questions in Notion.', enabled: true,
@@ -716,7 +716,7 @@ async function seedMemory(memory) {
       'Separate verified fact, inference, and unresolved questions.',
       'Check focused tests, rollout risk, owner, and rollback before launch.',
     ].join('\n'),
-  });
+  }, 'system');
 }
 
 async function seedSchedules(store, routines, ownerMembershipId, RoutineService) {
@@ -768,7 +768,7 @@ async function seedSchedules(store, routines, ownerMembershipId, RoutineService)
       projectedDailyStarts: 1,
       reservations: [{ windowStart: item.nextRunAt, count: 1 }],
       sourceVisibility: 'public',
-    }, `visual-schedule:${item.id}`);
+    }, `visual-schedule:${item.id}`, 'system');
     if (item.pause) {
       routine = await service.control({
         routineId: routine.id,
@@ -778,7 +778,7 @@ async function seedSchedules(store, routines, ownerMembershipId, RoutineService)
         actorClass: 'operator',
         reasonCode: 'admin_control',
         idempotencyKey: `visual-schedule-pause:${item.id}`,
-      });
+      }, 'system');
     }
     await store.putAgentScheduleReference({
       scheduleId: routine.id,
@@ -790,7 +790,7 @@ async function seedSchedules(store, routines, ownerMembershipId, RoutineService)
       authorityReceiptId: `receipt_${item.id}`,
       requiredConnectionAccountIds: [],
       state: item.referenceState,
-    });
+    }, undefined, 'system');
   }
 }
 

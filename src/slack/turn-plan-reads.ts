@@ -1,14 +1,19 @@
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import type { StateRpcResult, TagStateRpc } from '../config/state-rpc.ts';
+import type { TurnTimeline } from '../observability/turn-timeline.ts';
 import { TURN_ENVELOPE_SETTING_KEYS } from '../agents/turn-envelope.ts';
 import { WEBSITE_LOGINS_SETTING, websiteLoginStateKey } from '../browser/logins.ts';
 import { BROWSER_SETTING_KEYS } from '../browser/settings.ts';
 import { GITHUB_SETTING_KEYS } from '../config/github-app.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { readSelectionBatch } from '../config/model-selection-rpc.ts';
 import { providerPrefix } from '../config/model-access.ts';
 import { isProviderKeyId, PROVIDER_KEY_IDS } from '../config/provider-key-ids.ts';
 import { PROVIDER_KEY_SETTING_KEYS } from '../config/provider-keys.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
-import { TurnReads } from '../config/turn-read-batch.ts';
+import { TURN_READS_MAX_AGE_MS, TurnReads } from '../config/turn-read-batch.ts';
 import type { StateRead } from '../config/turn-reads.ts';
 import { timedStateRpc } from '../observability/runtime-latency.ts';
 import { opaqueId } from '../work/admission.ts';
@@ -62,6 +67,7 @@ export function turnPlanReads(
     reads.push({ method: 'configListAgentChannelGrants', args: [turn.workspaceId, turn.channelId] });
   }
   if (turn.actorMembershipId) {
+    const continuityKey = opaqueId('agent', slackAgentContinuityKey(turn, assignment));
     reads.push(
       { method: 'configListConnectionAccounts', args: [turn.workspaceId] },
       { method: 'configListAgentConnectionBindings', args: [agentId] },
@@ -69,7 +75,7 @@ export function turnPlanReads(
         method: 'threadRunnerTurn',
         args: [{
           kind: 'getBoundRuntimePlan',
-          continuityKey: opaqueId('agent', slackAgentContinuityKey(turn, assignment)),
+          continuityKey,
           beforeMessageTs: turnRequestTs(turn),
           actorMembershipId: turn.actorMembershipId,
           agentId,
@@ -84,7 +90,83 @@ export function turnPlanReads(
   if (hosted) {
     for (const id of PROVIDER_KEY_IDS) reads.push({ method: 'modelCredentialRead', args: [id] });
   }
+  for (const vendor of ['anthropic', 'openai']) reads.push({ method: 'configModelConnection', args: [vendor] });
   return reads;
+}
+
+export { carriedActor } from './actor-name.ts';
+
+type Answer = StateRpcResult<unknown> | null;
+export interface TurnReadBundle {
+  version: 1;
+  jobId: string;
+  at: number;
+  answers: Answer[];
+}
+
+const MAX_BYTES = 128 * 1024;
+function bounded(bundle: TurnReadBundle): boolean {
+  return Buffer.byteLength(JSON.stringify(bundle)) <= MAX_BYTES;
+}
+
+/** Local methods only. Never put this payload (which can include credentials) in runner_jobs. */
+export async function bundleTurnReads(
+  store: Pick<TagStateRpc, 'stateReadBatch'>,
+  env: PlatformEnv,
+  job: PendingTurnJob,
+  bindingId?: string,
+  times?: import('../observability/handoff-timing.ts').AdmissionTimes,
+): Promise<TurnReadBundle | undefined> {
+  if (job.assignment.modelRoute?.payer === 'workspace-subscription' || job.attempts !== 0 || job.stop || job.fold || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return;
+  const at = Date.now();
+  const answers = await store.stateReadBatch(turnPlanReads(job, env, bindingId));
+  const bundle = { version: 1 as const, jobId: job.id, at, answers };
+  const fits = bounded(bundle);
+  if (times) times.bundleOversize = !fits;
+  return fits ? bundle : undefined;
+}
+
+// Some lists have no aggregate revision. Bind every value (including its
+// stored revisions) to the exact query. Never log these private digests.
+function versions(reads: StateRead[], answers: Answer[]): string[] {
+  return answers.map((answer, i) => {
+    if (!answer?.ok) return '';
+    // JSON loses ArrayBuffer contents. Inspect the original before toJSON, too.
+    let binary = false;
+    const json = JSON.stringify([reads[i], answer], function (key, value) {
+      const original = this[key];
+      if (original instanceof ArrayBuffer || ArrayBuffer.isView(original) ||
+          (typeof SharedArrayBuffer !== 'undefined' && original instanceof SharedArrayBuffer)) binary = true;
+      return value;
+    });
+    return binary ? '' : createHash('sha256').update(json).digest('hex');
+  });
+}
+
+function queries(job: PendingTurnJob, env: PlatformEnv, bindingId?: string): StateRead[] {
+  return turnPlanReads(job, env, bindingId);
+}
+
+export async function beginReadVersions(
+  store: Pick<TagStateRpc, 'stateReadBatch'>,
+  env: PlatformEnv,
+  job: PendingTurnJob,
+  bindingId?: string,
+): Promise<string[] | undefined> {
+  const fresh = await bundleTurnReads(store, env, job, bindingId);
+  return fresh && versions(queries(job, env, bindingId), fresh.answers);
+}
+
+function validated(
+  job: PendingTurnJob, reads: StateRead[], bundle?: TurnReadBundle, current?: string[],
+): Answer[] | undefined {
+  const now = Date.now();
+  if (!bundle || !current?.length || bundle.version !== 1 || bundle.jobId !== job.id ||
+      job.attempts !== 0 || job.stop || job.fold || !Number.isFinite(bundle.at) ||
+      bundle.at > now || now - bundle.at > TURN_READS_MAX_AGE_MS ||
+      !Array.isArray(bundle.answers) || bundle.answers.length !== current.length || !bounded(bundle)) return;
+  const prior = versions(reads, bundle.answers);
+  return reads.map((_, i) => current[i] && current[i] === prior[i] ? bundle.answers[i]! : null);
 }
 
 /**
@@ -99,14 +181,37 @@ export function turnPlanReads(
  *   state store applies with its own stores: a write this turn's proxies
  *   never see, before the Add key card reads the Agent and its connections.
  */
-export function prefetchTurnReads(env: PlatformEnv, job: PendingTurnJob, bindingId?: string): TurnReads | undefined {
-  if (job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
+export function prefetchTurnReads(
+  env: PlatformEnv,
+  job: PendingTurnJob,
+  bindingId?: string,
+  timeline?: TurnTimeline,
+  bundle?: TurnReadBundle,
+  current?: string[],
+): TurnReads | undefined {
+  if (job.assignment.modelRoute?.payer === 'workspace-subscription' || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
+  const reads = queries(job, env, bindingId);
+  let held: Answer[] | undefined;
+  try {
+    held = validated(job, reads, bundle, current);
+  } catch {
+    // An unserializable hand-off is a cache miss.
+  }
   const answered = Promise.resolve().then(async () => {
-    const reads = turnPlanReads(job, env, bindingId);
-    const answers = await timedStateRpc('stateReadBatch', tagStateStub(env).stateReadBatch(reads));
-    return Array.isArray(answers)
-      ? reads.map((read, index) => [read, answers[index] ?? null] as const)
-      : undefined;
+    if (timeline) {
+      timeline.bundleVersions = !!current?.length;
+      timeline.bundleValidated = !!held;
+      if (held) timeline.bundleHits = held.filter(Boolean).length;
+    }
+    const missing = reads.filter((_, i) => !held?.[i]);
+    if (held && !missing.length) {
+      return reads.map((read, index) => [read, held[index] ?? null] as const);
+    }
+    const fresh = await timedStateRpc('stateReadBatch', readSelectionBatch(tagStateStub(env), missing));
+    if (!Array.isArray(fresh)) return;
+    let next = 0;
+    return reads.map((read, i) => [read, held?.[i] ?? fresh[next++] ?? null] as const);
   }).catch(() => undefined);
-  return new TurnReads(answered);
+  void answered.then(() => timeline?.mark('stateReadBatch'));
+  return new TurnReads(answered, Date.now, held ? bundle?.at : undefined);
 }

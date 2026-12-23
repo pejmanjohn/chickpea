@@ -61,9 +61,9 @@ export interface SandboxEgressStub {
   recordPullRequestProgress(pullRequest: TurnPullRequestProgress, capturedTurnId: string): Promise<boolean>;
 }
 
-interface SandboxEgressNamespace {
+interface SandboxEgressNamespace<Stub> {
   idFromString(id: string): unknown;
-  get(id: unknown): SandboxEgressStub;
+  get(id: unknown): Stub;
 }
 
 export const SANDBOX_BLOCKED_STATUS = 520;
@@ -223,6 +223,7 @@ async function egressScope(
   const platformEnv = sandboxPlatformEnv(rawEnv);
   const stub = platformEnv.SANDBOX.get(platformEnv.SANDBOX.idFromString(ctx.containerId));
   const context = await stub.egressContext();
+  if (context.engine) throw new Error('An engine host reaches no registry and no GitHub.');
   if (deploymentTenancy(platformEnv) === 'standalone') {
     if (context.installationId !== undefined) throw new Error('A standalone Sandbox names no installation.');
     return { env: platformEnv, stub, context };
@@ -238,11 +239,14 @@ async function egressScope(
   };
 }
 
-function sandboxPlatformEnv(value: unknown): PlatformEnv & { SANDBOX: SandboxEgressNamespace } {
+/** `Stub` names the Sandbox methods the caller uses; the binding's class is this deployment's own. */
+export function sandboxPlatformEnv<Stub = SandboxEgressStub>(
+  value: unknown,
+): PlatformEnv & { SANDBOX: SandboxEgressNamespace<Stub> } {
   if (typeof value !== 'object' || value === null) {
     throw new Error('Sandbox Worker environment is unavailable');
   }
-  const workerEnv = value as Partial<PlatformEnv & { SANDBOX: SandboxEgressNamespace }>;
+  const workerEnv = value as Partial<PlatformEnv & { SANDBOX: SandboxEgressNamespace<Stub> }>;
   if (
     !workerEnv.SANDBOX ||
     typeof workerEnv.SANDBOX.idFromString !== 'function' ||
@@ -250,7 +254,7 @@ function sandboxPlatformEnv(value: unknown): PlatformEnv & { SANDBOX: SandboxEgr
   ) {
     throw new Error('SANDBOX Durable Object binding is unavailable');
   }
-  return workerEnv as PlatformEnv & { SANDBOX: SandboxEgressNamespace };
+  return workerEnv as PlatformEnv & { SANDBOX: SandboxEgressNamespace<Stub> };
 }
 
 async function recordPullRequestProgress(

@@ -476,6 +476,26 @@ test('a delivery takes its row after Slack\'s echo and edit event both arrived f
       previous_message: agentPostEcho('C1', '1005.000100', 'Here is the corrected summary'),
     } as never);
     assert.deepEqual((await rows()).map((row) => row.messageTs), ['1007.000100']);
+    await recordDeliveredSlackAgentMessage(store, turn(), assignment, { messageTs: '1005.000100', text: 'Late receipt' });
+    assert.deepEqual((await rows()).map((row) => row.messageTs), ['1007.000100']);
+    assert.deepEqual(await store.listRecentSlackPublicContext({
+      workspaceId: 'T1', channelId: 'C1', agentId: assignment.agentId, beforeMessageTs: '1010.000000', limit: 5,
+    }), []);
+  });
+});
+
+test('replaying a root after Slack replaced it with a placeholder cannot restore the original', async () => {
+  await withStore(async (store) => {
+    const root = { workspaceId: 'T1', channelId: 'C1', rootTs: ROOT, messageTs: ROOT, role: 'human' as const, text: 'Original' };
+    await store.putSlackPublicContext(root);
+    await store.putSlackPublicContext({ ...root, messageTs: '1005.000100', text: 'Still visible' });
+    await reconcileSlackPublicContextMutation(store, 'T1', {
+      type: 'message', subtype: 'message_changed', channel: 'C1', ts: '1009.000000',
+      message: { type: 'message', channel: 'C1', subtype: 'tombstone', ts: ROOT, text: 'This message was deleted.' },
+    });
+    await store.putSlackPublicContext(root);
+    assert.deepEqual((await store.listSlackPublicContext('T1', 'C1', ROOT)).map((row) => row.text),
+      ['This message was deleted.', 'Still visible']);
   });
 });
 

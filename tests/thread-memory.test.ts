@@ -181,6 +181,22 @@ test('real Flue turns: a thread whose transcript never read the memory, and a la
   assert.ok(systemOf(requests[2]!).includes('## Entry 39'), 'a large change rides in the instructions');
 });
 
+test('native prompt placement survives real compaction and a replacement above the ordinary repeat limit', async () => {
+  const memory = block('Invoices are due Fridays.');
+  const turns = [memory, memory, memory, LARGE].map((body, index): Turn => {
+    const placement = promptMemory({ block: body, memoryEpoch: index === 3 ? 2 : 1, previous: undefined });
+    assert.equal(placement.placement, 'prompt');
+    return { memory: body, prompt: 'first', padding: [16_000, 8_000, 0, 0][index]!, answer: index === 1 ? 400 : 0 };
+  });
+  const { order, requests } = await runThread(turns);
+  assert.ok(order.indexOf('summary') > order.indexOf('turn 2') && order.indexOf('summary') < order.indexOf('turn 3'));
+  assert.equal(requests.length, 4);
+  for (const [i, request] of requests.entries()) {
+    assert.doesNotMatch(systemOf(request), /Invoices are due|Entry 39/);
+    assert.match(JSON.stringify(request.messages.at(-1)), i === 3 ? /Entry 39/ : /Invoices are due/);
+  }
+});
+
 let mcp: StubMcpServer;
 before(async () => {
   await preloadAllConnectorDetails();

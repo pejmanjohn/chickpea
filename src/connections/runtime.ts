@@ -14,7 +14,7 @@ import type {
   McpConnectionConfig,
 } from '../config/types.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
-import type { IdentityStore } from '../identity/types.ts';
+import type { IdentityResolution, IdentityStore, Membership, MembershipAccessOverlay, Organization } from '../identity/types.ts';
 import type {
   ConnectionSelection,
   ConnectionRequestResolution,
@@ -569,27 +569,42 @@ export async function isActiveConnectionActor(input: {
     input.identity.getMembership(input.actorMembershipId),
     input.identity.getMembershipAccessOverlay(input.actorMembershipId),
   ]);
+  const active = activeConnectionMembership(input.workspaceId, organization, membership, overlay);
+  if (!active) return false;
+  const user = await input.identity.getUser(active.userId);
+  if (!user || user.slackTeamId !== input.workspaceId) return false;
+  const resolution = await input.identity.resolveSlackIdentity(
+    input.workspaceId,
+    user.slackUserId,
+    active.organizationId,
+  );
+  return connectionActorMatches(input.actorMembershipId, active, resolution);
+}
+
+export function activeConnectionMembership(
+  workspaceId: string, organization: Organization | undefined, membership: Membership | undefined,
+  overlay: MembershipAccessOverlay | undefined,
+) {
   if (
-    !organization || organization.slackTeamId !== input.workspaceId ||
+    !organization || organization.slackTeamId !== workspaceId ||
     !membership || membership.organizationId !== organization.id ||
     membership.status !== 'active' ||
     (overlay && (
       overlay.organizationId !== organization.id || overlay.accessStatus !== 'active'
     ))
-  ) return false;
+  ) return undefined;
 
-  const user = await input.identity.getUser(membership.userId);
-  if (!user || user.slackTeamId !== input.workspaceId) return false;
-  const resolution = await input.identity.resolveSlackIdentity(
-    input.workspaceId,
-    user.slackUserId,
-    organization.id,
-  );
+  return membership;
+}
+
+export function connectionActorMatches(
+  actorMembershipId: string, membership: Membership, resolution: IdentityResolution | undefined,
+) {
   return Boolean(
     resolution &&
     resolution.user.id === membership.userId &&
-    resolution.membership.id === input.actorMembershipId &&
-    resolution.binding.membershipId === input.actorMembershipId,
+    resolution.membership.id === actorMembershipId &&
+    resolution.binding.membershipId === actorMembershipId,
   );
 }
 

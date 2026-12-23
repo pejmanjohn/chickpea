@@ -235,6 +235,105 @@ test('three variations allow one inspected correction within the four-image budg
   } finally { settings.close(); }
 });
 
+test('a key size mismatch still refuses without correction and logs once across replay', async t => {
+  const { options, state, settings } = await setup(await fixture());
+  t.after(() => settings.close());
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const tool = createImageArtifactTool(options);
+  const data = { prompt: 'Private fixture prompt', size: '1536x1024', quality: 'high' };
+  const recorded = steps();
+  const result = await invoke(tool, data, recorded);
+  assert.equal(result.output.detail, 'output_requirements_not_met');
+  assert.deepEqual(await invoke(tool, data, recorded), result);
+  assert.equal(state.edits, 0);
+  assert.equal(state.stages.length, 0);
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments), [[{
+    event: 'chickpea.image.output_requirements_not_met', requirement: 'size', path: 'key',
+    requestedSize: '1536x1024', appliedSize: '1024x1024', requestedBackground: 'auto', transparent: false,
+  }]]);
+  const recovery = await invoke(createRecoverImageTool(options), { image: result.output.savedImage });
+  assert.equal(recovery.output.reason, 'output_requirements_not_met');
+  assert.equal(state.stages.length, 0);
+});
+
+test('subscription replays and recovery ignore stale dimensions even when a corrected copy was lost', async t => {
+  const bytes = await fixture();
+  const { options, state, settings } = await setup(bytes, () => ({
+    status: 'checked', verdict: 'needs_changes', observations: 'Correct the headline.',
+  }));
+  t.after(() => settings.close());
+  const resolved = await options.resolveClient();
+  assert.ok(resolved.ok);
+  const client = { ...resolved.client, profile: { ...resolved.client.profile, supportsOutputControls: false } };
+  options.resolveClient = async () => ({ ok: true, client });
+  const store = options.outputStore!;
+  let saves = 0;
+  options.outputStore = { ...store, async save(image, metadata) {
+    assert.equal(metadata.size, 'auto');
+    if (++saves >= 3) throw new Error('cache unavailable after original');
+    return store.save(image, metadata);
+  } };
+  const recorded = steps();
+  const data = { prompt: 'A poster', size: '1536x1024', quality: 'high' };
+  const tool = createImageArtifactTool(options);
+  await assert.rejects(invoke(tool, data, {
+    records: recorded.records,
+    async do<T>(name: string, fn: () => T | Promise<T>) {
+      const result = await recorded.do(name, fn);
+      if (name === 'finalize:1') throw new Error('crash before upload');
+      return result;
+    },
+  }), /crash before upload/);
+  options.resolveClient = async () => assert.fail('unexpected replay request');
+  const result = await invoke(tool, data, recorded);
+  assert.equal(result.output.appliedSize, '1024x1024');
+  assert.equal(result.output.files[0].corrected, false);
+  assert.equal(state.edits, 1);
+  assert.equal(state.generations, 1);
+  const recovery = await invoke(createRecoverImageTool(options), { image: result.output.files[0].savedImage });
+  assert.equal(recovery.output.attached, true);
+  assert.deepEqual(state.stages, [bytes, bytes]);
+});
+
+test('a subscription picture with transparency and no stated background attaches without a correction', async t => {
+  const bytes = await fixture('png', true);
+  const { options, state, settings } = await setup(bytes);
+  t.after(() => settings.close());
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const resolved = await options.resolveClient();
+  assert.ok(resolved.ok);
+  const client = { ...resolved.client, profile: { ...resolved.client.profile, supportsOutputControls: false } };
+  options.resolveClient = async () => ({ ok: true, client });
+  const result = await invoke(createImageArtifactTool(options), { prompt: 'A badge' }, steps());
+  assert.equal(result.output.detail, undefined);
+  assert.equal(result.output.files.length, 1);
+  assert.equal(state.edits, 0);
+  assert.equal(state.stages.length, 1);
+  assert.equal(warnings.mock.callCount(), 0);
+});
+
+test('a pre-upgrade subscription checkpoint and saved image with a stale size can still attach', async t => {
+  const bytes = await fixture();
+  const { options, state, settings } = await setup(bytes);
+  t.after(() => settings.close());
+  const model = 'openai/gpt-image-2';
+  const data = { prompt: 'A poster', size: '1536x1024' };
+  const saved = await options.outputStore!.save(bytes, { model, size: data.size, background: 'auto', format: 'png' });
+  const recorded = steps();
+  const output = { byteLength: bytes.length, savedImage: saved.id };
+  recorded.records.set('generate', { ok: true, pipelineVersion: 1, outputs: [output], byteLength: bytes.length,
+    maxBytes: 700 * 1024, appliedModel: model, appliedSize: '1024x1024', appliedFormat: 'png' });
+  const prepared = { ...output, ok: true, width: 1024, height: 1024, transparent: false, format: 'png' };
+  recorded.records.set('prepare:1', prepared);
+  recorded.records.set('finalize:1', { ...prepared, corrected: false, correctionAttempted: false, mismatch: true });
+  const result = await invoke(createImageArtifactTool(options), data, recorded);
+  assert.equal(result.output.appliedSize, '1024x1024');
+  const recovery = await invoke(createRecoverImageTool(options), { image: saved.id });
+  assert.equal(recovery.output.attached, true);
+  assert.equal(state.generations, 0);
+  assert.deepEqual(state.stages, [bytes, bytes]);
+});
+
 test('unmet explicit transparency is not delivered or reported as completed', async () => {
   const { options, state, settings } = await setup(await fixture('png', false));
   try {
@@ -481,5 +580,61 @@ test('the global cache evicts oldest bytes across scopes and keeps constraints s
     const transparent = await a.save(new Uint8Array([1]), { background: 'transparent' });
     assert.notEqual(plain.id, transparent.id);
     assert.equal((await a.read(plain.id))?.metadata.background, 'opaque');
+  } finally { settings.close(); }
+});
+
+test('Claude sees the final staged variation once, including replay, without repeating a correction', async () => {
+  const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
+  const original = await fixture();
+  const final = await fixture('webp', true);
+  const { options, state, settings } = await setup(original, () => assert.fail('unexpected vision call'));
+  try {
+    options.pictures = true;
+    // Only the first variation needs the existing deterministic background correction.
+    let prepared = 0;
+    options.prepareOutput = () => {
+      const corrected = ++prepared === 2;
+      return { bytes: corrected ? final : original, format: corrected ? 'webp' : 'png',
+        width: 1024, height: 1024, transparent: corrected, compressed: false, resized: false };
+    };
+    const data = { prompt: 'Make a cutout', background: 'transparent', count: 2 };
+    const tool = createImageArtifactTool(options);
+    const checkpoint = steps();
+    const run = () => invoke(tool, data, checkpoint);
+    const received: string[] = [];
+    const receiver = {
+      maxBytes: final.length,
+      attach(id: string, image: { mediaType: string; bytes: string }, receipt: unknown) {
+        assert.equal(id, 'call_test');
+        assert.equal(image.mediaType, 'image/webp');
+        assert.match(JSON.stringify(receipt), /"corrected":true/);
+        received.push(image.bytes);
+        return 'attached' as const;
+      },
+    };
+    await withEngineTurn({
+      pictureReceiver: receiver, harness: { async step() { throw new Error('unexpected model request'); } },
+      takeReport: () => undefined, async close() {},
+    }, async () => {
+      const first = await run();
+      assert.equal(first.output.files[0].corrected, true);
+      assert.equal(first.output.unattached.length, 1);
+      assert.match(first.output.picture, /WEBP.*attached/);
+      assert.deepEqual((await run()).output, first.output);
+      assert.deepEqual(state.stages, [final]);
+      assert.equal(state.edits, 1);
+      assert.equal(state.generations, 1);
+      const encoded = Buffer.from(final).toString('base64');
+      assert.equal(received.length, 2);
+      assert.ok(received.every(bytes => bytes === encoded));
+      assert.ok(!JSON.stringify([first, ...checkpoint.records]).includes(encoded));
+      receiver.maxBytes--;
+      assert.equal((await run()).output.picture,
+        'This picture is too large to view. Please send a smaller copy or a screenshot of the part that matters.');
+      await options.outputStore!.remove(first.output.files[0].savedImage);
+      assert.equal((await run()).output.picture, 'I can’t view pictures right now. Please try again later.');
+      assert.equal(received.length, 2);
+      assert.deepEqual([state.stages.length, state.generations, state.edits], [1, 1, 1]);
+    });
   } finally { settings.close(); }
 });

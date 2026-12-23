@@ -111,6 +111,8 @@ export function decideEdit(versions: readonly MessageVersionRow[], edit: SlackMe
   if (!foldableTurn(base.turn) || !foldableTurn({ ...base.turn, text: edit.text })) return refuse('not_foldable');
   const newest = versions.reduce((latest, row) =>
     compareSlackTs(turnRequestTs(row.turn), turnRequestTs(latest.turn)) > 0 ? row : latest);
+  if (edit.userId !== newest.turn.userId || edit.workspaceId !== newest.turn.workspaceId ||
+      newest.turn.actorMembershipId !== base.turn.actorMembershipId) return refuse('not_author');
   if (compareSlackTs(edit.editedTs, turnRequestTs(newest.turn)) <= 0) return refuse('stale');
   if (edit.text === newest.turn.text) return refuse('unchanged');
   const id = editTurnJobId(edit.channelId, edit.messageTs, edit.editedTs);

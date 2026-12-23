@@ -37,6 +37,8 @@ import {
   type PendingTurnJob,
   type RunnerTurnJobView,
 } from './turn-jobs.ts';
+import type { PlatformEnv } from '../config/state-backend.ts';
+import { releaseAdmission } from './engine-admission.ts';
 import { holdWebCleanup, holdWebTurn } from './thread-runner-web-turns.ts';
 
 /**
@@ -106,14 +108,18 @@ export interface ThreadRunnerTurnRows {
    */
   servingVersion?(): Promise<string | undefined>;
   /** `view` plus what the turn reads before its first Slack status, in one round trip. */
-  begin(id: string): Promise<RunnerTurnBegin>;
+  begin(id: string, checkReads?: boolean): Promise<RunnerTurnBegin>;
   markDelivered(id: string): Promise<unknown>;
   markError(id: string): Promise<void>;
 }
 
 export interface ThreadRunnerLoopDeps {
+  env?: PlatformEnv;
+  engineBackground?(task: Promise<void>): void;
   jobs: ThreadRunnerJobStore;
   turns: ThreadRunnerTurnRows;
+  hasReadBundle?(id: string): boolean;
+  onBegin?(id: string, start: RunnerTurnBegin): void;
   /** `executeTurnJob` with this runner's ports. */
   execute(
     job: PendingTurnJob,
@@ -435,7 +441,10 @@ async function runOne(
   // turn starts while a stop's abort request is out: it would stop whatever
   // the thread's coordinator instance runs when it lands (see RunnerStops).
   const [start] = await Promise.all([
-    deps.turns.begin(local.id),
+    deps.turns.begin(local.id, deps.hasReadBundle?.(local.id)).then(value => {
+      deps.onBegin?.(local.id, value);
+      return value;
+    }),
     deps.armBackstop(now() + THREAD_RUNNER_BACKSTOP_MS),
     deps.stops?.abortsSettled(),
   ]);
@@ -444,7 +453,11 @@ async function runOne(
     settleFromView(deps, local.id, view, now);
     return true;
   }
+  const discard = () => {
+    if (deps.env?.ENGINE) deps.engineBackground?.(releaseAdmission(deps.env, view.job!).catch(() => undefined));
+  };
   if (view.executor !== 'runner') {
+    discard();
     deps.jobs.settle(local.id, 'released', now());
     return true;
   }
@@ -452,6 +465,7 @@ async function runOne(
   // runs: it waits, holding its thread, for that run's ending to settle it
   // (the row then reads settled) or release it.
   if (turnJobGate(view.job) === 'hold') {
+    discard();
     deps.jobs.settle(local.id, 'admitted', now(), now() + TURN_STOP_HOLD_RETRY_MS);
     return false;
   }
@@ -504,6 +518,8 @@ async function runOne(
     }, local.threadKey, start);
   } finally {
     clearInterval(heartbeat);
+    // A yield only pauses observation. Flue can still claim the spare.
+    if (!turnControl.signal.aborted || retry) discard();
     await deps.afterJob?.(view.job).catch(() => undefined);
     // What a stop of this job still owes moves on now that it has returned.
     deps.stops?.heartbeat(local.id);
@@ -754,6 +770,7 @@ export function runnerTurnJobsPort<
       }
       return finish;
     },
+    waitingIds: id => jobs.waitingIds(id),
     markDelivered: (id) => settle(id, 'done'),
     markError: async (id) => { await settle(id, 'error'); },
   };

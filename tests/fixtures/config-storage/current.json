@@ -1,5 +1,5 @@
 {
-  "scenario": "09fddef39e5293617f0a4c922d210fae750701c9ab339f347dde0ccbf8553387",
+  "scenario": "9548eae51194314aa5aa7277215a59a4a4fbb3648f10183244b44fe513bd72c7",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -11,28 +11,29 @@
       "2026-08-24-chickpea-cutover-v1"
     ],
     "tables": {
-      "app_settings": 1,
-      "config_agent_archive_snapshots": 1,
+      "app_settings": 4,
+      "config_agent_archive_snapshots": 3,
       "config_agent_channel_grants": 1,
       "config_agent_connection_bindings": 2,
       "config_agent_deletion_receipts": 1,
       "config_agent_model_roles": 1,
       "config_agent_recipe_creates": 1,
-      "config_agent_schedule_references": 1,
+      "config_agent_schedule_references": 6,
       "config_agent_thread_routes": 1,
-      "config_agents": 4,
+      "config_agents": 7,
       "config_channels": 1,
       "config_chickpea_cutovers": 1,
       "config_connection_accounts": 1,
       "config_meta": 1,
       "config_slack_public_context": 2,
+      "config_slack_public_context_deletions": 1,
       "config_workspace_installations": 1,
       "config_workspace_model_defaults": 1,
       "config_workspace_model_roles": 1
     },
     "columns": {
       "config_agent_archive_snapshots.channel_grants_json": 1,
-      "config_agent_archive_snapshots.paused_schedule_ids_json": 1,
+      "config_agent_archive_snapshots.paused_schedule_ids_json": 4,
       "config_agent_connection_bindings.allowed_capabilities_json": 1,
       "config_agent_connection_bindings.resource_constraints_json": 3,
       "config_agent_connection_bindings.resource_labels_json": 1,
@@ -41,7 +42,7 @@
       "config_agent_thread_routes.handoff_context_json": 1,
       "config_agents.api_connections_json": 1,
       "config_agents.mcp_servers_json": 1,
-      "config_agents.pending_setup_json": 1,
+      "config_agents.pending_setup_json": 3,
       "config_agents.repositories_json": 1,
       "config_agents.skills_json": 1,
       "config_agents.slack_presence_json": 5,
@@ -55,12 +56,19 @@
     "settings": {
       "browser.*": 2,
       "connector.*": 3,
+      "engine_subscription_state.*": 5,
       "mcp.*": 4,
+      "provider.anthropic.connection": 4,
+      "provider.openai.connection": 3,
       "slack.agent_apps.v1": 1,
       "slack.gateway.binding.v1": 1,
       "slack.gateway.claim.v1": 1,
       "slack.gateway.deploymentIdentity.v1": 1,
       "website_login_state.*": 1
+    },
+    "credentialPurposes": {
+      "engine_subscription": 8,
+      "workspace_subscription": 3
     }
   },
   "view": {
@@ -1401,6 +1409,28 @@
           }
         }
       },
+      "config_slack_public_context_deletions": {
+        "columns": {
+          "workspace_id": "TEXT|1|null|1",
+          "channel_id": "TEXT|1|null|2",
+          "root_ts": "TEXT|1|null|3",
+          "message_ts": "TEXT|1|null|4",
+          "updated_at": "INTEGER|1|null|0"
+        },
+        "indexes": {
+          "sqlite_autoindex_config_slack_public_context_deletions_1": "1|pk|0|workspace_id,channel_id,root_ts,message_ts"
+        },
+        "sql": "CREATE TABLE config_slack_public_context_deletions ( workspace_id TEXT NOT NULL, channel_id TEXT NOT NULL, root_ts TEXT NOT NULL, message_ts TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts) )",
+        "rows": {
+          "[\"\\\"T0SCENARIO\\\"\",\"\\\"C0SCENARIO1\\\"\",\"\\\"1792080000.000100\\\"\",\"\\\"1792080000.000900\\\"\"]": {
+            "workspace_id": "\"T0SCENARIO\"",
+            "channel_id": "\"C0SCENARIO1\"",
+            "root_ts": "\"1792080000.000100\"",
+            "message_ts": "\"1792080000.000900\"",
+            "updated_at": "1792083600000"
+          }
+        }
+      },
       "app_settings": {
         "columns": {
           "key": "TEXT|0|null|1",
@@ -1435,10 +1465,19 @@
         "\"connector.connection_scenario_shipping.account.oauth.client\"": "{\"clientInformation\":{\"client_id\":\"shipping-m2m\",\"client_secret\":\"synthetic-shipping-secret\",\"token_endpoint_auth_method\":\"client_secret_post\"},\"kind\":\"registered\",\"tokenEndpointHost\":\"auth.shipping-id.example.net\"}",
         "\"connector.connection_scenario_shipping.account.oauth.tokens\"": "{\"accessToken\":\"synthetic-shipping-access\",\"clientBinding\":\"pEagJdruqOaeRb_wPIJn0AkHQb33oDEiCdCgnRF92ao\",\"clientKind\":\"registered\",\"expiresIn\":86400,\"grant\":\"client_credentials\",\"oauthAttemptId\":\"4d9f3a2b-0c5e-4f8a-9b7d-2e3f4a5b6c7d\",\"obtainedAt\":1792083000000,\"provider\":\"custom\",\"tokenEndpoint\":\"https://auth.shipping-id.example.net/oauth/token\",\"tokenType\":\"Bearer\"}"
       },
+      "engine_subscription_state.*": {
+        "\"engine_subscription_state.codex.membership_scenario_owner\"": "{\"active\":{\"expiresAt\":1792170000000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"lastAttempt\":1792083600000,\"operation\":{\"deadline\":1792083645000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"id\":\"6098f317-f2d2-4abb-9964-19b471ea391d\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\"},\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\"},\"pending\":{\"attempt\":\"f917196b-beac-48d8-a984-b959813c8668\",\"baseG\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"deadline\":1792084500000,\"interval\":5000,\"nextPollAt\":1792083605000},\"version\":1}"
+      },
       "mcp.*": {
         "\"mcp.agent_scenario_researcher.credential.connection_<generated>.bearer\"": "{\"synthetic\":\"mcp.agent_scenario_researcher.credential.connection_<generated>.bearer\"}",
         "\"mcp.agent_scenario_researcher.credential.connection_<generated>.oauth.tokens\"": "{\"synthetic\":\"mcp.agent_scenario_researcher.credential.connection_<generated>.oauth.tokens\"}",
         "\"mcp.connection_scenario_docs.account.oauth.tokens\"": "{\"synthetic\":\"mcp.connection_scenario_docs.account.oauth.tokens\"}"
+      },
+      "provider.anthropic.connection": {
+        "\"provider.anthropic.connection\"": "{\"installationId\":\"synthetic_installation\",\"method\":\"subscription\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\",\"subscription\":{\"accessProof\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":null,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"revision\":\"6098f317-f2d2-4abb-9964-19b471ea391d\"},\"vendor\":\"anthropic\",\"version\":2,\"workspaceId\":\"synthetic_workspace\"}"
+      },
+      "provider.openai.connection": {
+        "\"provider.openai.connection\"": "{\"installationId\":\"synthetic_installation\",\"method\":\"subscription\",\"revision\":\"ebf8d654-d49f-4116-b289-036cc2f1ff25\",\"subscription\":{\"accessProof\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"expiresAt\":1792170000000,\"generation\":\"73398570-352a-42e5-bbf6-9d155254b28e\",\"lastAttempt\":1792083600000,\"refreshProof\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"revision\":\"6098f317-f2d2-4abb-9964-19b471ea391d\"},\"vendor\":\"openai\",\"version\":2,\"workspaceId\":\"synthetic_workspace\"}"
       },
       "slack.agent_apps.v1": {
         "\"slack.agent_apps.v1\"": "{\"changedAt\":1792083600000,\"changedBy\":\"U0SCENARIOOWN\",\"mode\":\"own_app\"}"

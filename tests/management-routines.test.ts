@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -271,6 +272,7 @@ test('a Slack schedule save the alarm retries is recorded as a Slack save, and i
   // A store error, not a refusal: the action stays pending for the alarm's retry.
   let failures = 1;
   const service = {
+    preflightScheduleAction: f.service.preflightScheduleAction.bind(f.service),
     applyWorkspaceChanges: async (input: Parameters<WorkspaceManagementService['applyWorkspaceChanges']>[0]) => {
       if (failures > 0) {
         failures -= 1;
@@ -1139,4 +1141,70 @@ test('a DM proposal names the destination or refuses before approval', async () 
       f.close();
     }
   }
+});
+
+test('creator and teammate saves bind schedules without changing the subscription', async t => {
+  const { enroll } = await import('./fixtures/engine-binding.ts');
+  for (const creator of [true, false]) {
+    const f = await saveSurfaceFixture(() => NOW);
+    t.after(() => f.close());
+    if (!creator) await f.config.updateAgent(SURFACE_AGENT, { creatorMembershipId: 'another_creator' }, undefined);
+    await enroll(f.config, SURFACE_AGENT);
+    const result = await f.service.applyWorkspaceChanges({
+      context: { ...f.actor, origin: { kind: 'admin', sessionId: 'editor' } },
+      idempotencyKey: 'subscription-schedule', operations: [f.operation('Post the summary.')],
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal((await f.routines.listRoutines()).length, 1);
+    assert.equal((await f.config.listAgentScheduleReferences(SURFACE_AGENT)).length, 1);
+    assert.ok(savedSubscription(f.config));
+  }
+});
+
+test('a Slack schedule retry with a subscription applies once', async t => {
+  const { enroll } = await import('./fixtures/engine-binding.ts');
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  await enroll(f.config, SURFACE_AGENT);
+  const actions = t.mock.method(f.routines, 'reserveScheduleAction');
+  const receipts = t.mock.method(f.management, 'putOutbox');
+  for (let retry = 0; retry < 2; retry++) {
+    const result = await invokeSlackScheduleAction({
+      signal: f.signal, operation: f.operation('Post the summary.'),
+      context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
+      dependencies: { management: f.management, routines: f.routines, service: f.service, now: () => NOW },
+    });
+    assert.equal(result.outcome, 'applied');
+  }
+  assert.ok(actions.mock.callCount());
+  assert.equal(receipts.mock.callCount(), 0);
+  assert.equal((await f.routines.listRoutines()).length, 1);
+});
+
+test('a Slack schedule request outside the Agent’s Channels cannot distinguish funding choices', async t => {
+  const { enroll } = await import('./fixtures/engine-binding.ts');
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  const channelId = 'C_OTHER';
+  const signal = { ...f.signal, channelId };
+  const invoke = () => invokeSlackScheduleAction({
+    signal, operation: { ...f.operation('Post the summary.'), channelId },
+    context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(signal) },
+    dependencies: { management: f.management, routines: f.routines, service: f.service, now: () => NOW },
+  });
+  const before = await invoke();
+  assert.equal(before.outcome, 'failed');
+  await enroll(f.config, SURFACE_AGENT);
+  assert.deepEqual(await invoke(), before);
+});
+
+test('a Slack save applies under ordinary schedule permissions', async t => {
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  const result = await invokeSlackScheduleAction({
+    signal: f.signal, operation: f.operation('Post the summary.'),
+    context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
+    dependencies: { management: f.management, routines: f.routines, service: f.service, now: () => NOW },
+  });
+  assert.equal(result.outcome, 'applied');
 });

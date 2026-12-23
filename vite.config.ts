@@ -1,6 +1,7 @@
 import { assertNodeVersion } from './scripts/lib/node-version.mjs';
 import { cloudflare, type WorkerConfig } from '@cloudflare/vite-plugin';
 import { flue, flueWorkerConfig } from '@flue/vite';
+import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defineConfig, type UserConfig } from 'vite';
@@ -91,7 +92,14 @@ export function chickpeaWorkerViteConfig(command: 'build' | 'serve', host?: Chic
         } : {}),
         config(config) {
           configureFlueWorker(config);
-          applyCloudflareDeploymentProfile(config);
+          let nativeEngineClaim;
+          if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
+            if (host || command !== 'build') throw new Error('Native engines require a standalone QA build.');
+            // The registry and its QA-only dependencies are absent from release installs.
+            const registry = createRequire(import.meta.url)(path.join(projectRoot, 'scripts/lib/environment-registry.mjs'));
+            nativeEngineClaim = registry.assertLiveEnvironmentClaim(process.env.CHICKPEA_DEPLOY_TARGET, { worktreePath: path.resolve(projectRoot) });
+          }
+          applyCloudflareDeploymentProfile(config, process.env, { nativeEngineClaim });
           const identity = readBuildIdentity(projectRoot);
           config.vars = {
             ...(config.vars ?? {}),

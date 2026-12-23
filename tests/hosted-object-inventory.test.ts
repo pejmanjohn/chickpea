@@ -487,6 +487,7 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
   'agents/turn-input.ts': {
     covered: "slack_agent, recorded when the turn freezes its plan, or by admission just before its wake (admissionAgentInstance)",
     sites: [
+      "return await binding.get(binding.idFromName(instanceId)).chickpeaWake(Date.now(), turnJobId, undefined, true) === 'history';",
       'await binding.get(binding.idFromName(instanceId)).chickpeaWake(sentAt, turnJobId);',
       'const stub = binding.get(binding.idFromName(input.instanceId));',
     ],
@@ -498,6 +499,10 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
   'slack/flue-dispatch.ts': {
     covered: 'slack_agent of a dispatched envelope (Flue init)',
     sites: ['return init(agent, { id: target.instanceId, ...(target.uid === undefined ? {} : { uid: target.uid }) });'],
+  },
+  'routines/engine-dispatch.ts': {
+    covered: 'routine_agent, recorded with the winning envelope before the capability probe',
+    sites: ['const stub = binding.get(binding.idFromName(instanceId));'],
   },
   'routines/execution.ts': {
     covered: 'routine_agent, recorded with the attempt envelope (Flue init)',
@@ -535,6 +540,48 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
   'sandbox/egress-outbound.ts': {
     covered: "sandbox: the container's own, already recorded when its workspace was opened",
     sites: ['const stub = platformEnv.SANDBOX.get(platformEnv.SANDBOX.idFromString(ctx.containerId));'],
+  },
+  'images/workspace-picture.ts': {
+    covered: 'standalone only, a permit issued by the state owner names one temporary companion object',
+    sites: ['const peer = env.ENGINE.get(env.ENGINE.idFromName(pictureAddress(source))) as Partial<PictureRpc>;'],
+  },
+  'sandbox/native/engine-connection.ts': {
+    covered: 'external engine namespace, scoped to the routed installation',
+    sites: ['const stub = env.ENGINE.get(env.ENGINE.idFromName(id));'],
+  },
+  'config/hosted-refusal.ts': {
+    covered: "external engine namespace, the routed installation's turn object ID is hashed for a log reference; no stub is opened and nothing is called",
+    sites: ['return opaqueTurnRef(String(engine.idFromName(engineSandboxId(turnJobId, id))));'],
+  },
+  'sandbox/native/engine-store.ts': {
+    covered: 'external engine namespace, compare the local object ID with its scoped name and the canonical installation owner',
+    sites: [
+      'if (id.name !== undefined && (!named || namespace.idFromName(id.name).toString() !== id.toString())) throw wrong();',
+      'if (owner && namespace.idFromName(engineOwnerId(installationId, installationId)).toString() !== id.toString()) throw wrong();',
+    ],
+  },
+  'sandbox/native/engine-worker.ts': {
+    covered: 'external engine namespace, installation-qualified turn and owner, compare the link host to this object ID, standalone slots only',
+    sites: [
+      'const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;',
+      'owner: name => env.ENGINE_OWNER.getByName(name),',
+      'storage: ctx.storage, here, configured, eligible, engine: name => env.ENGINE.getByName(name),',
+      'owner: name => env.ENGINE_OWNER.getByName(name),',
+      "if (!host || this.env.ENGINE.idFromName(host).toString() !== this.ctx.id.toString()) { if (call.op === 'render') pageRefused('route');",
+    ],
+  },
+  'sandbox/native/engine-owner.ts': {
+    covered: 'external engine namespace, all spare and vacancy calls are standalone only',
+    sites: [
+      "const checks = targets.map(name => this.env.ENGINE.getByName(name).spare(vacant));",
+      'const result = await this.env.ENGINE.getByName(slotName(ticket)).spare(action);',
+      "if (this.env.ENGINE_OWNER.idFromName(owner).toString() !== this.ctx.id.toString()) throw new Error('Wrong owner.');",
+      "this.env.ENGINE.getByName(slotName(candidate)).spare({ op: 'probe', ticket: candidate }), 2000,",
+    ],
+  },
+  'sandbox/native/engine-outbound.ts': {
+    covered: "external engine namespace, intercepted container ID and installation from Worker props",
+    sites: ['const id = env.ENGINE.idFromString(containerId);'],
   },
   'sandbox/hosted-limits.ts': {
     covered: "sandbox: a lease's key is the Sandbox's own ID, which it wrote into its installation's store",
@@ -609,8 +656,11 @@ test('every Durable Object addressing site in Core is covered by the inventory o
  */
 const FLUE_INSTANCE_NAMING_SITES: Record<string, { covered: string; sites: readonly string[] }> = {
   'slack/turn-jobs.ts': {
-    covered: 'recorded in the transaction that freezes the plan',
-    sites: ['freezeRuntimePlan: deriveRuntimePlanInstanceId(plan)'],
+    covered: 'recorded at plan freeze. Dispatch only compares the admitted address with that recorded instance.',
+    sites: [
+      'freezeRuntimePlan: deriveRuntimePlanInstanceId(plan)',
+      'prepareFlueDispatch: deriveSlackTurnInstanceId(turn, owner, plan.installation)',
+    ],
   },
   'slack/run-turn.ts': {
     covered: 'standalone only: a hosted turn without the recording store is refused before this',
@@ -623,9 +673,17 @@ const FLUE_INSTANCE_NAMING_SITES: Record<string, { covered: string; sites: reado
     covered: 'recorded in the inventory on the next line, before the wake addresses it',
     sites: ['admissionAgentInstance: deriveSlackTurnInstanceId(job.turn, job.assignment, facts.installation)'],
   },
+  'sandbox/native/engine-prediction.ts': {
+    covered: 'matches a standalone admission for release; addresses only the engine by turn job ID, never Flue',
+    sites: ['releasePrediction: deriveSlackTurnInstanceId(job.turn, job.assignment, installationOwnershipOf(env))'],
+  },
   'agents/model-access-lookup.ts': {
     covered: "compares a test run's recorded plan with the attempt's own instance; names nothing",
     sites: ['testRunPlan: deriveRuntimePlanInstanceId(plan)'],
+  },
+  'agents/native-practice.ts': {
+    covered: 'checks the instance recorded by practice admission against the dispatched plan before native execution',
+    sites: ['runNativePracticeTurn: deriveRuntimePlanInstanceId(plan)'],
   },
   'state/test-run-lifecycle.ts': {
     covered: 'recorded in the run row in the admission transaction, before the dispatch addresses it',

@@ -10,6 +10,7 @@ import {
 } from '../src/admin/usage-report.ts';
 import type { BilledUsageRow, BillingSummary } from '../src/config/platform-billing.ts';
 import type { UsageActivityAttribution } from '../src/usage/types.ts';
+import { usageVendors } from './helpers/usage-vendors.ts';
 import { NO_PLAN, OWN_KEY_NO_PLAN, PERIOD, TEAM_PLAN, usd } from './helpers/billing-summaries.ts';
 
 /** Oct 20, 12:00 UTC: day 14 of the Team plan's period, Oct 7 17:00 to Nov 7 17:00. */
@@ -355,4 +356,22 @@ test('a test run counts toward the Agent it tested, and under "Practice runs" by
   assert.deepEqual(rows(shown.people), [['membership_maya', 'Maya Chen', '$1', 80], ['test_runs', 'Practice runs', '$0.25', 20]]);
   assert.deepEqual(shown.agents?.map((agent) => [agent.key, agent.amount.text, agent.topPerson]),
     [['agent_a', '$1', 'Maya Chen'], ['agent_b', '$0.25', 'Practice runs']]);
+});
+
+test('hosted charges combine by vendor and model and leave genuine model names intact', () => {
+  for (const { engine, vendor, model } of usageVendors) {
+    const day = '2026-10-10';
+    const shown = report({
+      attributions: [
+        activity('one', 'agent_a', day, { model: `${vendor}/${model}` }),
+        activity('two', 'agent_a', day, { model: `${engine}/${model}`, operationKind: 'routine_run' }),
+      ],
+      billed: { current: [billedRow('sub_one', day, 1), billedRow('sub_two', day, 2)], prior: [] },
+    });
+    assert.deepEqual(rows(shown.models), [[`${vendor}/${model}`, model, '$3', 100]]);
+    assert.doesNotMatch(JSON.stringify(shown), /claude-code|codex/i);
+  }
+  const spark = 'openai/gpt-5.3-codex-spark';
+  const shown = report({ billed: null, attributions: [activity('spark', 'agent_a', '2026-10-10', { model: spark })] });
+  assert.deepEqual(rows(shown.models), [[spark, 'gpt-5.3-codex-spark', '1', 100]]);
 });

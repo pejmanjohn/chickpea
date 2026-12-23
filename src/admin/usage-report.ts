@@ -16,6 +16,7 @@ import {
 } from '../config/platform-billing.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { activeModelCatalogSnapshot } from '../model-catalog/index.ts';
+import { customerModel, customerUsageModel } from '../usage/customer-model.ts';
 import { UsageStateError } from '../usage/store-error.ts';
 import { USAGE_RAW_RETENTION_DAYS } from '../usage/retention.ts';
 import type { UsageActivityAttribution, UsageOperationDetail, UsageStore } from '../usage/types.ts';
@@ -445,7 +446,7 @@ function attributed(attribution: UsageActivityAttribution | undefined): Pick<Cha
     person: attribution.operationKind === 'routine_run' ? ROUTINES
       : attribution.operationKind === 'test_turn' ? TEST_RUNS
       : attribution.requesterMembershipId,
-    model: attribution.model,
+    model: customerModel(attribution.model),
     matched: true,
   };
 }
@@ -487,7 +488,7 @@ export function activityExtras(
   }
   return items.map((item) => {
     const { operation, measurements } = item;
-    const model = detailModel(operation, measurements.at(-1));
+    const model = customerUsageModel(item);
     const runIds = new Set(measurements.flatMap((measurement) => measurement.billingRunId ? [measurement.billingRunId] : []));
     const rows = [...runIds].flatMap((runId) => byRun.get(runId) ?? []);
     return {
@@ -504,19 +505,6 @@ export function activityExtras(
       },
     };
   });
-}
-
-/** As the store attributes one: its last measurement's returned model, else that one's requested model, else the operation's. */
-function detailModel(
-  operation: UsageOperationDetail['operation'],
-  last: UsageOperationDetail['measurements'][number] | undefined,
-): string | null {
-  return pair(last?.returnedProvider, last?.returnedModel) ?? pair(last?.requestedProvider, last?.requestedModel) ??
-    pair(operation.requestedProvider, operation.requestedModel);
-}
-
-function pair(provider: string | null | undefined, model: string | null | undefined): string | null {
-  return provider && model ? `${provider}/${model}` : null;
 }
 
 /** The strip's facts, from the summary as the Plan page reads it. */

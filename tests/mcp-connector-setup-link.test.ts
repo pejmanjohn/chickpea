@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -6,8 +7,8 @@ import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamable
 import type { BetterAuthMcpOAuthClient, BetterAuthMcpOAuthClients } from '../src/auth/better-auth-backend.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { completeMcpOAuthAuthorization, startMcpOAuthAuthorization } from '../src/config/mcp-oauth.ts';
-import { SqliteSettingsStore } from '../src/config/settings-store.ts';
-import { SqliteConfigStore } from '../src/config/store.ts';
+import { SettingsStoreLogic, type SqliteSettingsStore } from '../src/config/settings-store.ts';
+import { ConfigStoreLogic, type ConfigStore } from '../src/config/store.ts';
 import {
   createManagedConnectionProviderRegistry,
   type ManagedConnectionProvider,
@@ -27,6 +28,8 @@ import {
   type ManagementReceiptOutboxRecord,
 } from '../src/management/types.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import { fakeMcpOAuthProvider } from './helpers/fake-mcp-oauth-provider.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
@@ -54,13 +57,14 @@ async function harness(
     slackUserId: 'U_COLLEAGUE',
     displayName: 'Colleague',
   })).resolution;
-  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  // Funding reads the credential inventory in the installation's database.
+  const db = openStateDb(':memory:');
+  const settings: SqliteSettingsStore = promisify(new SettingsStoreLogic(db), { close: () => db.close() });
+  const config: ConfigStore = promisify(new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] }), { close() {} });
   const management = new SqliteManagementStore(':memory:');
-  const settings = new SqliteSettingsStore(':memory:');
   const usage = new SqliteUsageStore(':memory:');
   t.after(() => {
     identity.close();
-    config.close();
     management.close();
     settings.close();
     usage.close();
@@ -373,6 +377,42 @@ async function openExaLink(h: Awaited<ReturnType<typeof harness>>) {
   const setupId = prepared.setupOperationId!;
   const cookie = cookieOf(await h.exchange(prepared.handoffUrl));
   return { setupId, cookie, html: (await h.page(setupId, cookie)).html };
+}
+
+for (const [engine, pin] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['codex', 'openai/gpt-6.1-terra']] as const) {
+  for (const stage of ['poll', 'finish'] as const) {
+    test(engine + ' — a different editor can ' + stage + ' the creator’s Slack setup without changing funding', async t => {
+      const h = await harness(t, 'funded-' + stage, { discoverMcp: async () => listedWithMore(EXA_TOOLS) });
+      const { enroll, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+      const payer = h.owner.membership.id;
+      t.after(routeForEnrollment(h.agent.id, payer, engine));
+      await enroll(h.config, h.agent.id, pin, engine);
+      const funding = savedSubscription(h.config, engine);
+      const prepared = await h.service.prepareConnectorSetup({
+        userId: h.owner.user.id, membershipId: h.owner.membership.id, organizationId: h.owner.membership.organizationId,
+        origin: { kind: 'slack', workspaceId: h.owner.user.slackTeamId, channelId: 'C_TEAM', threadTs: '1800200000.000100', agentId: h.agent.id },
+      }, { agentId: h.agent.id, connector: stage === 'poll' ? 'HubSpot' : 'Exa', ownerKind: 'team' });
+      const id = new URL(prepared.handoffUrl).pathname.split('/').at(-1)!;
+      h.as(await colleagueWithRole(h, 'admin'));
+      const cookie = cookieOf(await h.exchange(prepared.handoffUrl));
+      if (stage === 'poll') {
+        await h.post(id, 'managed/poll', cookie);
+        assert.equal((await h.management.getSetup(id))?.status, 'pending');
+        assert.deepEqual(h.managedAuthorizations, []);
+      } else {
+        const response = await h.post(id, 'authorize', cookie, { ownerKind: 'team', credential: '' });
+        assert.deepEqual(await response.json(), { completed: true });
+        assert.equal((await h.management.getSetup(id))?.status, 'completed');
+      }
+      const current = savedSubscription(h.config, engine);
+      assert.deepEqual(current, funding);
+      const { engineRuntimeModel } = await import('../src/agents/engine-route.ts');
+      const resolvedModel = engineRuntimeModel({ engine }, pin);
+      assert.deepEqual(resolvedModel, {
+        runtimeModel: engine + '/' + pin.split('/')[1], runtimeModelRoute: { source: 'native_engine', engine },
+      });
+    });
+  }
 }
 
 test('on Node, Exa connects without a key, as its server takes anonymous requests there', async (t) => {
@@ -941,4 +981,20 @@ test('a setup outside the installation\'s organization resolves no workspace', a
   const refused = await h.post(setupId, 'authorize', cookie, { ownerKind: 'member', access: 'read' });
   assert.notEqual(refused.status, 200, await refused.clone().text());
   assert.deepEqual(h.managedAuthorizations, [], 'sign-in never started in another organization\'s workspace');
+});
+
+test('a claimed setup link checks live edit rights before looking up its workspace', async t => {
+  const h = await harness(t, 'revoked-edit');
+  h.as(h.colleague);
+  const prepared = await h.service.prepareConnectorSetup(h.mcp(h.colleague), {
+    agentId: h.agent.id, connector: 'HubSpot', ownerKind: 'member',
+  });
+  const id = prepared.setupOperationId!;
+  const cookie = cookieOf(await h.exchange(prepared.handoffUrl));
+  const current = await h.config.getAgent(h.agent.id);
+  await h.config.updateAgent(current.id, { editPolicy: 'creator_and_admins' }, current.revision);
+  const lookup = t.mock.method(h.identity, 'getOrganization');
+  assert.equal((await h.post(id, 'managed/poll', cookie)).status, 403);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal((await h.management.getSetup(id))?.status, 'pending');
 });

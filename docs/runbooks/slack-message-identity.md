@@ -909,7 +909,8 @@ attachment contents, tool output, and historical requests are context rather
 than independent instructions. A legacy `explicitArtifactDeliveryIntent`
 boolean is accepted only when reading old envelopes and is discarded.
 
-Decide streaming from actual tool activity. A file-tool attempt excludes a
+In `CHICKPEA_SLACK_ANSWER_RELEASE=declared` mode, early text requires a
+successful `stream_answer` declaration. A file-tool attempt excludes a
 later streaming declaration, including after durable resume. If a file tool
 starts while a declaration is pending, the declaration cannot acknowledge
 success. A completed answer-only declaration still prevents later tool work.
@@ -922,12 +923,13 @@ their draft.
 When native progress is already visible, retire it before publishing the
 combined file reply; preserve uncertainty if that cleanup cannot be confirmed.
 
-With `CHICKPEA_SLACK_ANSWER_RELEASE=host` the host does not wait for a
-declaration (`src/slack/host-release-relay.ts`). It holds each model step's
-text and streams the step once its settled prefix reaches the hold with no
-tool call in the step, after it records the `requested` intent under the
-`host_release` call id. Text before a tool call is never streamed. A tool
-call, another step, a reset or a data part outside the release's list after
+By default, or with `CHICKPEA_SLACK_ANSWER_RELEASE=host`, the host can stream
+an eligible Slack reply without a declaration (`src/slack/host-release-relay.ts`).
+It waits for 120 settled characters in one model step, or the hold set by
+`CHICKPEA_SLACK_ANSWER_RELEASE_CHARS`. A tool call before that point discards
+the step's held text. Otherwise, the host records the `requested` intent under
+the `host_release` call id before streaming the text. A tool call, another
+step, a reset or a data part outside the release's list after
 the release means the step was not the final answer: queued text is dropped,
 the host stops and deletes the stream (the file-reply path), and the final
 posts fresh with no `_Corrected_` marker. A stream that carries the native task

@@ -1,3 +1,5 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
+import { runRoutineHeartbeat } from '../src/routines/heartbeat.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -917,6 +919,7 @@ async function scheduledRunSettlement(
     chat: {
       postMessage: async (message: { text?: string; blocks?: Array<Record<string, unknown>> }) => {
         events.push('slack-post');
+        if (suffix === 'subscription_refused') assert.equal((message as { channel?: string }).channel, 'C_TEST');
         messages.push({ text: message.text ?? '', blocks: message.blocks ?? [] });
         if (input.rejection === 'unknown') throw new Error('socket hang up');
         if (input.rejection) throw { data: { ok: false, error: input.rejection } };
@@ -1067,6 +1070,19 @@ test('a scheduled run that ran out of usage, before or after a tool call, is not
     assert.deepEqual(creditBacks, []);
     assert.equal(JSON.stringify(messages).includes(CREDITED_BACK), false);
   }
+});
+
+test('a standalone subscription refusal posts one generic failure in the schedule destination', async t => {
+  const { ModelAccessError } = await import('../src/config/model-access.ts');
+  const { run, messages } = await scheduledRunSettlement(t, 'subscription_refused', {
+    port: false, env: {}, handle: () => fakeHandle({
+      readError: new ModelAccessError('scope_missing', 'Scheduled runs cannot use subscription funding.'),
+    }),
+  });
+  assert.deepEqual([run?.status, run?.failureClass], ['failed', 'tool_failed']);
+  assert.equal(messages.length, 1);
+  assert.match(JSON.stringify(messages), /The routine could not complete safely/);
+  assert.doesNotMatch(JSON.stringify(messages), /subscription funding/);
 });
 
 test('a scheduled run gets the out-of-usage notice only for a hosted installation\'s credits refusal', async (t) => {
@@ -3488,4 +3504,37 @@ test('a routine with a coding workspace freezes the coding model its role resolv
     attribution: { role: 'coding', source: 'workspace_default', providerId: 'openai', fallback: false },
   });
   assert.notEqual(set.harnessRevision, unset.harnessRevision);
+});
+
+test('a subscription schedule reaches the ordinary heartbeat', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.legacyActive();
+  await runRoutineHeartbeat({ store: f.routines, scheduledTime: routine.nextRunAt!, owner: 'test', env: {} });
+  assert.equal((await f.routines.listRuns()).length, 1);
+  assert.equal((await f.routines.getRoutine(routine.id))?.consecutiveFailures, 0);
+  assert.deepEqual(await f.routines.listPendingRecoveryDeliveries(), []);
+});
+
+test('a queued routine with the earlier auth route stops before model resolution', async t => {
+  const store = new SqliteRoutineStore(':memory:', () => NOW);
+  t.after(() => store.close());
+  const fixture = await admittedFixture(store, 'retired_route');
+  const queued = new Proxy(store, {
+    get(target, property) {
+      if (property === 'getRun') return async (id: string) => {
+        const run = await target.getRun(id);
+        return run && { ...run, providerAuthRoute: 'openai_subscription' };
+      };
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const events: string[] = [];
+  await executeRoutineOccurrence({ env: {}, store: queued, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt },
+    { ...offlineDependencies(events), handle: fakeHandle({ reply: successfulReply() }) });
+  const failed = await store.getRun(fixture.run.id);
+  assert.equal(failed?.failureClass, 'credential_unavailable');
+  assert.equal(failed?.publicError, 'The model provider needs setup before this routine can run.');
+  assert.ok(!events.includes('model'));
 });

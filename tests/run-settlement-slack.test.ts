@@ -174,6 +174,7 @@ async function settledTurn(
     legacy?: boolean;
     /** Chickpea pays the run's provider; otherwise the workspace's own key does. */
     platformFunded?: boolean;
+    retiredRoute?: boolean;
     extra?: Partial<RunTurnOptions>;
   } = {},
 ) {
@@ -236,7 +237,9 @@ async function settledTurn(
   const installation = installationOwnershipOf(env);
   const runtimePlan = compileRuntimePlanV2({
     ...(installation ? { installation } : {}),
-    turn, assignment, instructions: 'Answer directly.', memoryEpoch: 1,
+    turn, assignment: options.retiredRoute ? { ...assignment, model: 'openai/gpt-5.4' } : assignment,
+    ...(options.retiredRoute && { runtimeModel: 'chatgpt-plan/gpt-5.4', runtimeModelRoute: { source: 'chatgpt_plan' as const } }),
+    instructions: 'Answer directly.', memoryEpoch: 1,
   });
   const receipt = () => ({ submissionId: `sub_${name}`, acceptedAt: new Date().toISOString(), uid: `uid_${name}` });
   // runTurn reads only the dispatch's checkpoints; the prompt fake writes them as the real dispatch does.
@@ -606,4 +609,11 @@ test('a hosted deployment with no port asks nothing, says nothing of usage, and 
   assert.equal(JSON.stringify([failed, answered]).includes(CREDITED_BACK), false);
   const logged = warn.mock.calls.map(({ arguments: [line] }) => String(line));
   assert.equal(logged.some((line) => line.includes('platform_funding')), false, logged.join('\n'));
+});
+
+test('a held plan with a retired route fails before dispatch', async t => {
+  await turnState(t);
+  const calls = await settledTurn(t, undefined, 'retired', { kind: 'answer' }, { retiredRoute: true });
+  assert.equal(calls.prompted, false);
+  assert.ok(visibleTexts(calls).some(text => text.includes('agent run failed before completion')));
 });

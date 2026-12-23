@@ -24,7 +24,6 @@ import {
   normalizeRoutineSchedule,
   parseRoutineSchedule,
 } from './schedule.ts';
-import { RoutineService } from './service.ts';
 import { normalizeAuthorityText } from './provenance.ts';
 import {
   RoutineStateError,
@@ -91,6 +90,7 @@ export type SlackScheduleCommand =
     }
   | {
       kind: 'run';
+      actorMembershipId?: string;
       actionKey: string;
       itemId: string;
       actorUserId: string;
@@ -143,6 +143,7 @@ export async function executeSlackScheduleCommand(
   dependencies: SlackScheduleCommandDependencies,
 ): Promise<SlackScheduleCommandResult> {
   const now = dependencies.now ?? Date.now;
+  const { RoutineService } = await import('./service.ts');
   const service = new RoutineService(dependencies.routines, {
     routineId: () => deterministicRoutineId(command.actionKey, command.itemId),
   });
@@ -185,7 +186,7 @@ export async function executeSlackScheduleCommand(
           identity: dependencies.identity,
           ...(dependencies.settings ? { settings: dependencies.settings } : {}),
         }));
-      await resolveAuthority(routine, dependencies.env);
+      const authority = await resolveAuthority(routine, dependencies.env);
       const at = now();
       const run = await dependencies.routines.createOccurrence({
         runId: (dependencies.createRunId ?? createRoutineRunId)(),
@@ -195,6 +196,7 @@ export async function executeSlackScheduleCommand(
         scheduledFor: at,
         triggerSource: 'run_now',
         requestedBy: command.actorUserId,
+        ...(authority.engine && command.actorMembershipId ? { requesterMembershipId: command.actorMembershipId } : {}),
         queuedAt: at,
         deadlineAt: at + ROUTINE_LIMITS.occurrenceDeadlineMs,
       });

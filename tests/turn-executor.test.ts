@@ -965,3 +965,17 @@ test("the installation is resolved for the turn's Agent and the speaker its admi
     ['T1', { agentId: 'analyst' }],
   ], 'a row stored before its speaker resolves by its Agent alone');
 });
+
+test('a queued teammate reaches the ordinary turn executor', async () => {
+  const actors: unknown[] = [];
+  const h = fakePorts(async options => {
+    actors.push('run');
+    await options.onDelivered?.('completed' as never);
+  });
+  const job = pendingJob({ attempts: 1 });
+  job.turn.actorMembershipId = 'other';
+  job.assignment.model = 'anthropic/claude-sonnet-4-6';
+  assert.equal(await executeTurnJob(job, h.ports, h.options), true);
+  assert.deepEqual(actors, ['run']);
+  assert.deepEqual(h.retries, []);
+});

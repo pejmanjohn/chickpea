@@ -188,6 +188,7 @@ async function withProviders(run: () => Promise<void>): Promise<void> {
       OPENAI_API_KEY: undefined,
       OPENROUTER_API_KEY: undefined,
       ANTHROPIC_API_URL: 'https://anthropic.fake',
+      OPENAI_API_URL: 'https://openai.fake/v1',
       CHICKPEA_CREDENTIAL_KEYRING_PATH: join(dir, 'deployment-keyring.json'),
     }, run);
   } finally {
@@ -952,4 +953,23 @@ test('Admin\'s shell gives Owners and Admins the welcome\'s first name and promp
   assert.equal(await firstRun(principalFor('member')), undefined, 'Members have no welcome');
   const slack = await json(signup.admin(owner)('/admin/api/slack-connection'));
   assert.equal(slack.appId, APP);
+});
+
+test('a saved OpenAI key with a blocked selector cannot complete onboarding', async t => {
+  await withProviders(async () => {
+    const signup = await signUp(t);
+    await signup.claim();
+    const admin = signup.admin(await signup.ownerPrincipal());
+    const saved = await admin('/admin/api/providers/openai/key', {
+      method: 'POST', body: JSON.stringify({ apiKey: FAKE_PROVIDER_KEYS.openai }),
+    });
+    assert.equal(saved.status, 200);
+    await signup.settings.setSetting('provider.openai.authMethod', 'subscription');
+    const { revision } = await json<{ revision: string }>(admin('/admin/api/onboarding'));
+    const refused = await admin('/admin/api/onboarding/provider', {
+      method: 'POST', body: JSON.stringify({ expectedRevision: revision, providerId: 'openai' }),
+    });
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { error: 'onboarding_provider_not_configured' });
+  });
 });

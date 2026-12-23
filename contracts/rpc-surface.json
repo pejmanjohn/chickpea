@@ -26,10 +26,6 @@
       "to": "dab8c49b7c46",
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
     },
-    "type ThreadRunnerTurnOps": {
-      "to": "17a33c89bd21",
-      "reason": "ThreadRunnerTurnOps is a type-level table of threadRunnerTurn's kinds; no object returns it. Two wire changes. The new kind webConversationLevel, which nothing sends in this release: a base store refuses it as an unknown operation (ok: false), which installationWebConversationLevel reads as level 0. And begin's optional webConversationLevel, which this build's runner sends: a base store ignores it and hands the turn over as before, and this build's store reads a base runner's missing level as 0. Safe from this release."
-    },
     "type UserGroupPresence": {
       "to": "a53c088fb1d3",
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
@@ -128,6 +124,11 @@
             {
               "name": "agentId",
               "type": "string"
+            },
+            {
+              "name": "tools",
+              "optional": true,
+              "type": "#CodingWorkerToolsV1"
             }
           ],
           "returns": "void"
@@ -212,6 +213,10 @@
             }
           ],
           "returns": "#ObjectRestoreApplied"
+        },
+        "chickpeaRoutineEngine": {
+          "params": [],
+          "returns": "1"
         },
         "fetch": {
           "params": [
@@ -395,9 +400,68 @@
               "name": "sentAt",
               "optional": true,
               "type": "unknown"
+            },
+            {
+              "name": "shadow",
+              "optional": true,
+              "type": {
+                "object": {
+                  "digests?": {
+                    "object": {
+                      "instructions": "string",
+                      "order": "string",
+                      "roster": "string",
+                      "schemas": "string",
+                      "signals": "string",
+                      "tools": "string",
+                      "user": "string"
+                    }
+                  },
+                  "lastInputAt": "number",
+                  "reason": {
+                    "union": [
+                      "\"api_connection\"",
+                      "\"attachment\"",
+                      "\"board\"",
+                      "\"browser\"",
+                      "\"file_repair\"",
+                      "\"load_failed\"",
+                      "\"managed_connector\"",
+                      "\"personal_connection\"",
+                      "\"remote_mcp\"",
+                      "\"render_failed\"",
+                      "\"static\"",
+                      "\"static_if_same_build\"",
+                      "\"thread_change_tools\"",
+                      "\"thread_files\"",
+                      "\"thread_history\"",
+                      "\"thread_memory\"",
+                      "\"unbound_instance\"",
+                      "\"unsupported_delivery\"",
+                      "\"unverified_version\""
+                    ]
+                  },
+                  "renderMs": "number"
+                }
+              }
+            },
+            {
+              "name": "candidate",
+              "optional": true,
+              "type": "#StageCandidate"
+            },
+            {
+              "name": "implicitKeys",
+              "optional": true,
+              "type": "true"
             }
           ],
-          "returns": "void"
+          "returns": {
+            "union": [
+              "string",
+              "void"
+            ]
+          }
         },
         "chickpeaWake": {
           "params": [
@@ -410,9 +474,26 @@
               "name": "turnJobId",
               "optional": true,
               "type": "unknown"
+            },
+            {
+              "name": "workspace",
+              "optional": true,
+              "type": "\"direct\""
+            },
+            {
+              "name": "history",
+              "optional": true,
+              "type": "true"
             }
           ],
-          "returns": "void"
+          "returns": {
+            "union": [
+              "\"direct\"",
+              "\"history\"",
+              "true",
+              "void"
+            ]
+          }
         },
         "fetch": {
           "params": [
@@ -504,6 +585,10 @@
             }
           ],
           "returns": "#ObjectRestoreApplied"
+        },
+        "chickpeaRoutineEngine": {
+          "params": [],
+          "returns": "1"
         },
         "fetch": {
           "params": [
@@ -1980,6 +2065,21 @@
             ]
           }
         },
+        "configModelConnection": {
+          "params": [
+            {
+              "name": "vendor",
+              "type": "#Vendor"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#ModelConnection"
+            ]
+          },
+          "fallback": true
+        },
         "configPreflightChickpeaCutover": {
           "params": [
             {
@@ -2567,6 +2667,194 @@
             ]
           }
         },
+        "engineAuthority": {
+          "params": [
+            {
+              "name": "request",
+              "type": {
+                "union": [
+                  "#EngineAuthorityRequest",
+                  "#OccurrenceAuthority"
+                ]
+              }
+            },
+            {
+              "name": "scoped",
+              "optional": true,
+              "type": "true"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#EngineAuthorityReply"
+            ]
+          }
+        },
+        "engineRejected": {
+          "params": [
+            {
+              "name": "engine",
+              "type": {
+                "union": [
+                  "\"claude-code\"",
+                  "\"codex\""
+                ]
+              }
+            },
+            {
+              "name": "id",
+              "type": "string"
+            },
+            {
+              "name": "proof",
+              "optional": true,
+              "type": "string"
+            }
+          ],
+          "returns": {
+            "union": [
+              {
+                "object": {
+                  "error": "#StateRpcError",
+                  "ok": "false"
+                }
+              },
+              {
+                "object": {
+                  "ok": "true",
+                  "value": "boolean"
+                }
+              }
+            ]
+          }
+        },
+        "engineRenew": {
+          "params": [
+            {
+              "name": "id",
+              "type": "string"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "boolean"
+            ]
+          }
+        },
+        "engineScope": {
+          "params": [
+            {
+              "name": "engine",
+              "type": {
+                "union": [
+                  "\"claude-code\"",
+                  "\"codex\""
+                ]
+              }
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              {
+                "union": [
+                  "null",
+                  {
+                    "object": {
+                      "connection": "string",
+                      "installation": "string"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "engineStart": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#EngineStart"
+            },
+            {
+              "name": "_scoped",
+              "optional": true,
+              "type": "true"
+            }
+          ],
+          "returns": {
+            "union": [
+              {
+                "object": {
+                  "error": "#StateRpcError",
+                  "ok": "false"
+                }
+              },
+              {
+                "object": {
+                  "ok": "true",
+                  "value": {
+                    "union": [
+                      "#EarlyReference",
+                      "null",
+                      {
+                        "object": {
+                          "defer": "true",
+                          "early?": "undefined",
+                          "source?": "undefined"
+                        }
+                      },
+                      {
+                        "object": {
+                          "defer?": "undefined",
+                          "early": "#EarlyReference",
+                          "source": {
+                            "object": {
+                              "accessEnvelope": {
+                                "object": {
+                                  "algorithm": "\"AES-GCM-256\"",
+                                  "ciphertext": "string",
+                                  "keyId": "\"transport_v1\"",
+                                  "nonce": "string",
+                                  "version": "1"
+                                }
+                              },
+                              "authorizedAt": "number",
+                              "bindingDigest": "string",
+                              "expiresAt": {
+                                "union": [
+                                  "null",
+                                  "number"
+                                ]
+                              },
+                              "generation": "string",
+                              "installationId": "string",
+                              "proof": "string",
+                              "provider": {
+                                "union": [
+                                  "\"anthropic\"",
+                                  "\"openai\""
+                                ]
+                              },
+                              "ref": "string",
+                              "revision": "string",
+                              "selectionRevision": "string",
+                              "source": "\"workspace-subscription\"",
+                              "version": "1",
+                              "workspaceId": "string"
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
         "enqueueTurn": {
           "params": [
             {
@@ -2734,6 +3022,62 @@
             ]
           }
         },
+        "pictureAuthority": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#PictureAuthority"
+            }
+          ],
+          "returns": {
+            "union": [
+              {
+                "object": {
+                  "error": "#StateRpcError",
+                  "ok": "false"
+                }
+              },
+              {
+                "object": {
+                  "ok": "true",
+                  "value": {
+                    "union": [
+                      "null",
+                      {
+                        "object": {
+                          "accessEnvelope": {
+                            "object": {
+                              "algorithm": "\"AES-GCM-256\"",
+                              "ciphertext": "string",
+                              "keyId": "\"transport_v1\"",
+                              "nonce": "string",
+                              "version": "1"
+                            }
+                          },
+                          "authorizedAt": "number",
+                          "bindingDigest": "string",
+                          "expiresAt": "number",
+                          "generation": "string",
+                          "installationId": "string",
+                          "permit": "string",
+                          "proof": "string",
+                          "provider": "\"openai\"",
+                          "ref": "string",
+                          "requestDigest": "string",
+                          "revision": "string",
+                          "selectionRevision": "string",
+                          "source": "\"workspace-picture-v1\"",
+                          "version": "1",
+                          "workspaceId": "string"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
         "receiveGatewayHttp": {
           "params": [
             {
@@ -2791,6 +3135,11 @@
             {
               "name": "request",
               "type": "#RoutineDayPostRpcRequest"
+            },
+            {
+              "name": "engineSchedules",
+              "optional": true,
+              "type": "1"
             }
           ],
           "returns": {
@@ -2805,6 +3154,11 @@
             {
               "name": "request",
               "type": "#RoutineRpcRequest"
+            },
+            {
+              "name": "engineSchedules",
+              "optional": true,
+              "type": "1"
             }
           ],
           "returns": {
@@ -2833,6 +3187,11 @@
             {
               "name": "request",
               "type": "#RoutineRecoveryRpcRequest"
+            },
+            {
+              "name": "engineSchedules",
+              "optional": true,
+              "type": "1"
             }
           ],
           "returns": {
@@ -4180,6 +4539,30 @@
             ]
           }
         },
+        "workspaceConnection": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#ConnectionRequest"
+            }
+          ],
+          "returns": {
+            "union": [
+              {
+                "object": {
+                  "error": "#StateRpcError",
+                  "ok": "false"
+                }
+              },
+              {
+                "object": {
+                  "ok": "true",
+                  "value": "#ConnectionResult"
+                }
+              }
+            ]
+          }
+        },
         "workspaceManagementInvoke": {
           "params": [
             {
@@ -4315,6 +4698,28 @@
         "\"writing\""
       ]
     },
+    "Actor": {
+      "object": {
+        "installationId": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "membershipId": "string",
+        "organizationId": "string",
+        "session": "string",
+        "userId": "string"
+      }
+    },
+    "ActorName": {
+      "object": {
+        "at": "number",
+        "name": "string",
+        "userId": "string",
+        "workspaceId": "string"
+      }
+    },
     "ActorTrustTier": {
       "union": [
         "\"member\"",
@@ -4331,6 +4736,8 @@
     },
     "AdmissionStatusMark": {
       "object": {
+        "ackAt?": "number",
+        "sentAt?": "number",
         "shownAt?": "number",
         "waitedMs": "number"
       }
@@ -4647,6 +5054,46 @@
         "model": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#RuntimePlanModelCredentialV3",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
         "ownerIncarnation?": "number",
         "personalReconnects?": {
           "array": "#RuntimePlanTeamReconnectV1"
@@ -4659,6 +5106,17 @@
           "union": [
             "#FrozenHostedCatalogModelRoute",
             "#FrozenOpenRouterLiveModelRoute",
+            {
+              "object": {
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
+                "source": "\"native_engine\""
+              }
+            },
             {
               "object": {
                 "source": "\"chatgpt_plan\""
@@ -4690,6 +5148,7 @@
         "teamReconnects?": {
           "array": "#RuntimePlanTeamReconnectV1"
         },
+        "toolSelections?": "#FrozenToolSelections",
         "usesPersonalAccess?": "boolean",
         "webSearch?": "true",
         "websiteLogins?": {
@@ -5512,6 +5971,47 @@
         "model": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
+        "modelUnavailable?": "true",
         "ownerIncarnation?": "number",
         "providerId": "string",
         "repositories": {
@@ -5566,6 +6066,47 @@
         "model": "string",
         "modelAttribution": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
+        "modelUnavailable?": "true",
         "ownerIncarnation?": "number",
         "providerId": "string",
         "repositories": {
@@ -5643,6 +6184,23 @@
         "threadTs": "string",
         "workspaceId": "string"
       }
+    },
+    "Answer": {
+      "union": [
+        "null",
+        {
+          "object": {
+            "error": "#StateRpcError",
+            "ok": "false"
+          }
+        },
+        {
+          "object": {
+            "ok": "true",
+            "value": "unknown"
+          }
+        }
+      ]
     },
     "AnswerBoardTaskInput": {
       "object": {
@@ -7394,11 +7952,29 @@
             "#FrozenOpenRouterLiveModelRoute",
             {
               "object": {
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
+                "source": "\"native_engine\""
+              }
+            },
+            {
+              "object": {
                 "source": "\"chatgpt_plan\""
               }
             }
           ]
         }
+      }
+    },
+    "CodingWorkerToolsV1": {
+      "object": {
+        "provider": "string",
+        "selections": "#FrozenToolSelections",
+        "version": "1"
       }
     },
     "CompiledModelProfileId": {
@@ -7844,6 +8420,91 @@
         "providerId": "string"
       }
     },
+    "ConnectionAction": {
+      "union": [
+        {
+          "object": {
+            "actor": "#Actor",
+            "attemptId": "string",
+            "expectedRevision": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": {
+              "union": [
+                "\"cancel\"",
+                "\"complete\"",
+                "\"poll\""
+              ]
+            },
+            "vendor": "#Vendor"
+          }
+        },
+        {
+          "object": {
+            "actor": "#Actor",
+            "envelope": "#SlackSecretEnvelope",
+            "expectedRevision": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": "\"connect\"",
+            "revision": "string",
+            "scope": "#ConnectionScope",
+            "vendor": "#Vendor"
+          }
+        },
+        {
+          "object": {
+            "actor": "#Actor",
+            "expectedRevision": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": "\"select\"",
+            "method": {
+              "union": [
+                "\"api_key\"",
+                "\"subscription\""
+              ]
+            },
+            "vendor": "#Vendor"
+          }
+        },
+        {
+          "object": {
+            "actor": "#Actor",
+            "expectedRevision": {
+              "union": [
+                "null",
+                "string"
+              ]
+            },
+            "kind": {
+              "union": [
+                "\"disconnect\"",
+                "\"prepare\"",
+                "\"start\""
+              ]
+            },
+            "vendor": "#Vendor"
+          }
+        },
+        {
+          "object": {
+            "actor": "#Actor",
+            "kind": "\"status\"",
+            "vendor": "#Vendor"
+          }
+        }
+      ]
+    },
     "ConnectionAttention": {
       "object": {
         "at": "number",
@@ -7882,6 +8543,72 @@
           "array": "string"
         },
         "queryParam?": "string"
+      }
+    },
+    "ConnectionRequest": {
+      "object": {
+        "action": "#ConnectionAction",
+        "authenticatedAt": "number",
+        "proof": "string"
+      }
+    },
+    "ConnectionResult": {
+      "union": [
+        {
+          "object": {
+            "error": "#Failure"
+          }
+        },
+        {
+          "object": {
+            "scope": "#ConnectionScope"
+          }
+        },
+        {
+          "object": {
+            "status": {
+              "object": {
+                "attemptId?": "string",
+                "expiresAt?": "number",
+                "method": {
+                  "union": [
+                    "\"api_key\"",
+                    "\"subscription\"",
+                    "null"
+                  ]
+                },
+                "nextPollAt?": "number",
+                "pending": "boolean",
+                "ready?": "boolean",
+                "revision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "state": {
+                  "union": [
+                    "\"active\"",
+                    "\"disconnected\"",
+                    "\"needs_reconnect\"",
+                    "\"retired\"",
+                    "\"unavailable\""
+                  ]
+                },
+                "subscriptionConnected": "boolean",
+                "userCode?": "string",
+                "verificationUri?": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ConnectionScope": {
+      "object": {
+        "installationId": "string",
+        "vendor": "#Vendor",
+        "workspaceId": "string"
       }
     },
     "ConnectorQuotaReservation": {
@@ -8357,6 +9084,7 @@
             "string"
           ]
         },
+        "requesterMembershipId?": "string",
         "routineId": "string",
         "routineVersion": "number",
         "runId": "string",
@@ -8740,6 +9468,26 @@
         }
       ]
     },
+    "EarlyReference": {
+      "object": {
+        "attachBy": "number",
+        "digests": {
+          "object": {
+            "instructions": "string",
+            "order": "string",
+            "roster": "string",
+            "schemas": "string",
+            "signals": "string",
+            "tools": "string",
+            "user": "string"
+          }
+        },
+        "executionId": "string",
+        "expiresAt": "number",
+        "lastInputAt": "number",
+        "permit": "1"
+      }
+    },
     "EffectiveConfigRevision": {
       "object": {
         "canonicalJson": "string",
@@ -8782,6 +9530,169 @@
         "envelope": "#SlackSecretEnvelope",
         "key": "string",
         "revision": "string"
+      }
+    },
+    "EngineAuthorityReply": {
+      "union": [
+        "\"agent_changed\"",
+        "\"allowed\"",
+        "\"member_inactive\"",
+        "\"not_owner\"",
+        "\"not_staged\"",
+        "\"route_changed\"",
+        "\"stopped\"",
+        "\"turn_ended\"",
+        {
+          "object": {
+            "decision": "#ScopedEngineDecision",
+            "kind": "\"hosted\"",
+            "nonce": "string",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
+            "decision": "#EngineDecision",
+            "kind": "\"occurrence\"",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
+            "dispatchStartedAt": "number",
+            "kind": "\"checked\"",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"workspace\"",
+            "source": {
+              "object": {
+                "accessEnvelope": {
+                  "object": {
+                    "algorithm": "\"AES-GCM-256\"",
+                    "ciphertext": "string",
+                    "keyId": "\"transport_v1\"",
+                    "nonce": "string",
+                    "version": "1"
+                  }
+                },
+                "authorizedAt": "number",
+                "bindingDigest": "string",
+                "expiresAt": {
+                  "union": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "generation": "string",
+                "installationId": "string",
+                "proof": "string",
+                "provider": {
+                  "union": [
+                    "\"anthropic\"",
+                    "\"openai\""
+                  ]
+                },
+                "ref": "string",
+                "revision": "string",
+                "selectionRevision": "string",
+                "source": "\"workspace-subscription\"",
+                "version": "1",
+                "workspaceId": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "EngineAuthorityRequest": {
+      "object": {
+        "actorMembershipId?": "string",
+        "agentId": "string",
+        "claimBy?": "number",
+        "early?": "#EarlyReference",
+        "hosted?": {
+          "object": {
+            "harnessRevision": "string",
+            "nonce?": "string",
+            "phase": {
+              "union": [
+                "\"check\"",
+                "\"permit\""
+              ]
+            },
+            "v": "1"
+          }
+        },
+        "instanceId": "string",
+        "kind?": "\"slack_turn\"",
+        "submissionId": "string",
+        "turnJobId": "string",
+        "workspaceId": "string"
+      }
+    },
+    "EngineDecision": {
+      "union": [
+        "\"agent_changed\"",
+        "\"allowed\"",
+        "\"member_inactive\"",
+        "\"not_owner\"",
+        "\"not_staged\"",
+        "\"route_changed\"",
+        "\"stopped\"",
+        "\"turn_ended\"",
+        {
+          "object": {
+            "kind": "\"workspace\"",
+            "source": {
+              "object": {
+                "accessEnvelope": {
+                  "object": {
+                    "algorithm": "\"AES-GCM-256\"",
+                    "ciphertext": "string",
+                    "keyId": "\"transport_v1\"",
+                    "nonce": "string",
+                    "version": "1"
+                  }
+                },
+                "authorizedAt": "number",
+                "bindingDigest": "string",
+                "expiresAt": {
+                  "union": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "generation": "string",
+                "installationId": "string",
+                "proof": "string",
+                "provider": {
+                  "union": [
+                    "\"anthropic\"",
+                    "\"openai\""
+                  ]
+                },
+                "ref": "string",
+                "revision": "string",
+                "selectionRevision": "string",
+                "source": "\"workspace-subscription\"",
+                "version": "1",
+                "workspaceId": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "EngineStart": {
+      "object": {
+        "early": "#EarlyReference",
+        "instanceId": "string",
+        "ordinary?": "true",
+        "submissionId": "string",
+        "turnJobId": "string"
       }
     },
     "EnsureAuthControlInput": {
@@ -8844,6 +9755,47 @@
         "tokenDigest": "string"
       }
     },
+    "ExecutionLookup": {
+      "object": {
+        "instanceId": "string",
+        "kind": "\"engine_execution\"",
+        "submissionId": "string",
+        "v": "1",
+        "withInput?": "true"
+      }
+    },
+    "ExecutionReply": {
+      "object": {
+        "envelope?": "#RoutineAgentDispatchEnvelopeV2",
+        "execution": {
+          "union": [
+            "null",
+            {
+              "object": {
+                "agentId": "string",
+                "attemptId": "string",
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
+                "expiresAt": "number",
+                "firstJobId": "string",
+                "instanceId": "string",
+                "model": "string",
+                "occurrenceId": "string",
+                "runsAsMembershipId": "string",
+                "submissionId": "string"
+              }
+            }
+          ]
+        },
+        "kind": "\"engine_execution\"",
+        "pending?": "true",
+        "v": "1"
+      }
+    },
     "FailBoardAskPostInput": {
       "object": {
         "at": "number",
@@ -8871,6 +9823,15 @@
         "expectedRotationEpoch": "number",
         "setupId": "string"
       }
+    },
+    "Failure": {
+      "union": [
+        "\"authorization_expired\"",
+        "\"authorization_failed\"",
+        "\"conflict\"",
+        "\"forbidden\"",
+        "\"unavailable\""
+      ]
     },
     "FinalizeRunDeliveryInput": {
       "object": {
@@ -8931,6 +9892,14 @@
     "FlueDispatchEnvelopeV2": {
       "object": {
         "agentName": "\"chickpea-slack-v2\"",
+        "engineBounds?": {
+          "object": {
+            "attachBy": "number",
+            "expiresAt": "number"
+          }
+        },
+        "fileRepairRequested?": "boolean",
+        "freshInstance?": "true",
         "idempotencyKey": "string",
         "initialData?": "#AdmittedRuntimePlanData",
         "instanceId": "string",
@@ -8989,7 +9958,8 @@
             "null",
             "string"
           ]
-        }
+        },
+        "workspaceChangeToolsKept?": "boolean"
       }
     },
     "FlueDispatchReceiptV1": {
@@ -9071,6 +10041,7 @@
         },
         {
           "object": {
+            "fileRepairRequested?": "boolean",
             "outcome": "\"completed\"",
             "result": {
               "object": {
@@ -9360,7 +10331,8 @@
                 }
               }
             },
-            "settledAt": "number"
+            "settledAt": "number",
+            "workspaceChangeToolsKept?": "boolean"
           }
         }
       ]
@@ -9530,6 +10502,53 @@
       "object": {
         "instanceId": "string",
         "runtimePlan": "#RuntimePlanV2"
+      }
+    },
+    "FrozenToolSelections": {
+      "object": {
+        "anthropic": {
+          "union": [
+            "\"implicit\"",
+            "null",
+            {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            }
+          ]
+        },
+        "openai": {
+          "union": [
+            "\"implicit\"",
+            "null",
+            {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            }
+          ]
+        },
+        "version": "1"
       }
     },
     "GatewayAdmissionResult": {
@@ -14454,6 +15473,67 @@
         "\"openai_subscription\""
       ]
     },
+    "ModelConnection": {
+      "object": {
+        "accessRevision": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "endpointPolicyId": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "expiresAt?": "number",
+        "generation": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "installationId": "string",
+        "method": {
+          "union": [
+            "\"api_key\"",
+            "\"subscription\"",
+            "null"
+          ]
+        },
+        "ref": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "revision": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "source?": {
+          "union": [
+            "\"env\"",
+            "\"stored\""
+          ]
+        },
+        "state": {
+          "union": [
+            "\"active\"",
+            "\"disconnected\"",
+            "\"needs_reconnect\"",
+            "\"retired\"",
+            "\"unavailable\""
+          ]
+        },
+        "usable": "boolean",
+        "vendor": "#Vendor",
+        "workspaceId": "string"
+      }
+    },
     "ModelCredentialAttribution": {
       "object": {
         "credentialRefId": "string",
@@ -14893,6 +15973,17 @@
         "installationId": "string"
       }
     },
+    "OccurrenceAuthority": {
+      "object": {
+        "attemptId": "string",
+        "claimBy?": "number",
+        "instanceId": "string",
+        "kind": "\"occurrence\"",
+        "occurrenceId": "string",
+        "submissionId": "string",
+        "v": "1"
+      }
+    },
     "OfferActionSpec": {
       "object": {
         "label": "string",
@@ -15069,6 +16160,7 @@
         },
         "dispatchReceipt?": "#FlueDispatchReceiptV1",
         "dispatchStartedAt?": "number",
+        "earlyEngine?": "#StoredStart",
         "enqueuedAt?": "number",
         "evtKey": "string",
         "executionAuthority": "#RunExecutionAuthority",
@@ -15126,6 +16218,7 @@
             },
             {
               "object": {
+                "fileRepairRequested?": "boolean",
                 "outcome": "\"completed\"",
                 "result": {
                   "object": {
@@ -15415,7 +16508,8 @@
                     }
                   }
                 },
-                "settledAt": "number"
+                "settledAt": "number",
+                "workspaceChangeToolsKept?": "boolean"
               }
             }
           ]
@@ -15480,6 +16574,25 @@
         "tokenHash": "string",
         "updatedAt": "number",
         "userId": "string"
+      }
+    },
+    "PictureAuthority": {
+      "object": {
+        "requestDigest": "string",
+        "selectionRevision": "string",
+        "subject": {
+          "union": [
+            "#EngineAuthorityRequest",
+            {
+              "object": {
+                "instanceId": "string",
+                "kind": "\"schedule\"",
+                "submissionId": "string"
+              }
+            }
+          ]
+        },
+        "v": "1"
       }
     },
     "PracticeFix": {
@@ -16772,6 +17885,35 @@
         "revision": "string"
       }
     },
+    "ReportReply": {
+      "object": {
+        "kind": "\"engine_report\"",
+        "status": {
+          "union": [
+            "\"plan_limit\"",
+            "\"ready\"",
+            "\"unavailable\""
+          ]
+        },
+        "v": "1"
+      }
+    },
+    "ReportRequest": {
+      "object": {
+        "action": {
+          "union": [
+            "\"plan_limit\"",
+            "\"ready\"",
+            "\"recover\""
+          ]
+        },
+        "attemptId": "string",
+        "kind": "\"engine_report\"",
+        "occurrenceId": "string",
+        "submissionId": "string",
+        "v": "1"
+      }
+    },
     "RepositoryGrant": {
       "object": {
         "accountLogin": "string",
@@ -16933,6 +18075,47 @@
         "model?": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
+        "modelUnavailable?": "true",
         "ownerIncarnation?": "number",
         "runtimeContract?": {
           "union": [
@@ -17061,6 +18244,7 @@
       "object": {
         "attempt": "number",
         "attemptId": "string",
+        "engine?": "1",
         "flueAgentReceipt": {
           "union": [
             "#RoutineAgentReceiptV1",
@@ -18197,6 +19381,8 @@
     },
     "RoutineRpcRequest": {
       "union": [
+        "#ReportRequest",
+        "#ExecutionLookup",
         {
           "object": {
             "actionId": "string",
@@ -18221,6 +19407,13 @@
         },
         {
           "object": {
+            "editor?": "\"system\"",
+            "input": "#ControlRoutineInput",
+            "kind": "\"control\""
+          }
+        },
+        {
+          "object": {
             "filter": "#RoutineRunFilter",
             "kind": "\"list_runs\""
           }
@@ -18229,6 +19422,32 @@
           "object": {
             "filter": "#AuditEventFilter",
             "kind": "\"list_audit_events\""
+          }
+        },
+        {
+          "object": {
+            "input": "#CreateRoutineOccurrenceInput",
+            "kind": "\"create_occurrence\""
+          }
+        },
+        {
+          "object": {
+            "input": "#CreateRoutineOccurrenceInput",
+            "kind": "\"engine_run_now\"",
+            "v": "2"
+          }
+        },
+        {
+          "object": {
+            "input": "#PrepareRoutineAgentDispatchInput",
+            "kind": "\"engine_prepare\"",
+            "v": "2"
+          }
+        },
+        {
+          "object": {
+            "input": "#PrepareRoutineAgentDispatchInput",
+            "kind": "\"prepare_agent_dispatch\""
           }
         },
         {
@@ -18299,18 +19518,6 @@
         },
         {
           "object": {
-            "input": "#ControlRoutineInput",
-            "kind": "\"control\""
-          }
-        },
-        {
-          "object": {
-            "input": "#CreateRoutineOccurrenceInput",
-            "kind": "\"create_occurrence\""
-          }
-        },
-        {
-          "object": {
             "input": "#ClaimDueRoutinesInput",
             "kind": "\"claim_due_schedules\""
           }
@@ -18331,12 +19538,6 @@
           "object": {
             "input": "#BeginRoutineOccurrenceInput",
             "kind": "\"begin_occurrence\""
-          }
-        },
-        {
-          "object": {
-            "input": "#PrepareRoutineAgentDispatchInput",
-            "kind": "\"prepare_agent_dispatch\""
           }
         },
         {
@@ -18424,6 +19625,12 @@
         },
         {
           "object": {
+            "kind": "\"drain_engine_stops\"",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
             "kind": "\"get_confirmation\"",
             "tokenHash": "string"
           }
@@ -18497,6 +19704,8 @@
     },
     "RoutineRpcResponse": {
       "union": [
+        "#ReportReply",
+        "#ExecutionReply",
         {
           "object": {
             "action": {
@@ -18648,6 +19857,31 @@
                 "\"superseded\""
               ]
             }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"engine_prepare\"",
+            "outcome": {
+              "union": [
+                "\"started\"",
+                "\"superseded\""
+              ]
+            },
+            "v": "2"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"engine_run_now\"",
+            "run": "#RoutineRun",
+            "v": "2"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"engine_stops\"",
+            "v": "1"
           }
         },
         {
@@ -19809,6 +21043,26 @@
             "number"
           ]
         },
+        "nativeTurns?": "true",
+        "opening?": {
+          "ref": "lib:ReadableStream",
+          "args": [
+            {
+              "ref": "lib:Uint8Array",
+              "args": [
+                {
+                  "union": [
+                    "lib:ArrayBuffer",
+                    "lib:SharedArrayBuffer"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "readVersions?": {
+          "array": "string"
+        },
         "servingVersion?": "string",
         "settings": {
           "object": {},
@@ -19953,11 +21207,23 @@
         },
         "model": "string",
         "modelCredential?": "#RuntimePlanModelCredentialV3",
+        "modelUnavailable?": "true",
         "runtimeModel": "string",
         "runtimeModelRoute?": {
           "union": [
             "#FrozenHostedCatalogModelRoute",
             "#FrozenOpenRouterLiveModelRoute",
+            {
+              "object": {
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
+                "source": "\"native_engine\""
+              }
+            },
             {
               "object": {
                 "source": "\"chatgpt_plan\""
@@ -20208,6 +21474,46 @@
         "model": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#RuntimePlanModelCredentialV3",
+        "modelRoute?": {
+          "object": {
+            "connection?": {
+              "object": {
+                "endpointPolicyId": "string",
+                "generation": "string",
+                "installationId": "string",
+                "ref": "string",
+                "selectionRevision": {
+                  "union": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "workspaceId": "string"
+              }
+            },
+            "harness": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\"",
+                "\"standard\""
+              ]
+            },
+            "incarnation?": "string",
+            "modelsPolicyId": "string",
+            "payer": {
+              "union": [
+                "\"deployment-binding\"",
+                "\"platform-credit\"",
+                "\"workspace-key\"",
+                "\"workspace-subscription\""
+              ]
+            },
+            "provider": "string",
+            "sendPolicyId": "string",
+            "tableRevision": "string",
+            "version": "1"
+          }
+        },
         "ownerIncarnation?": "number",
         "personalReconnects?": {
           "array": "#RuntimePlanTeamReconnectV1"
@@ -20220,6 +21526,17 @@
           "union": [
             "#FrozenHostedCatalogModelRoute",
             "#FrozenOpenRouterLiveModelRoute",
+            {
+              "object": {
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
+                "source": "\"native_engine\""
+              }
+            },
             {
               "object": {
                 "source": "\"chatgpt_plan\""
@@ -20247,6 +21564,7 @@
         "teamReconnects?": {
           "array": "#RuntimePlanTeamReconnectV1"
         },
+        "toolSelections?": "#FrozenToolSelections",
         "usesPersonalAccess?": "boolean",
         "webSearch?": "true",
         "websiteLogins?": {
@@ -20334,6 +21652,7 @@
     },
     "SandboxEgressContext": {
       "object": {
+        "engine?": "true",
         "installationId?": "string",
         "policy": "#SandboxEgressPolicy",
         "turnId?": "string"
@@ -20475,6 +21794,66 @@
         "threadTs": "string",
         "workspaceId": "string"
       }
+    },
+    "ScopedEngineDecision": {
+      "union": [
+        "\"agent_changed\"",
+        "\"allowed\"",
+        "\"member_inactive\"",
+        "\"not_owner\"",
+        "\"not_staged\"",
+        "\"route_changed\"",
+        "\"stopped\"",
+        "\"turn_ended\"",
+        {
+          "object": {
+            "dispatchStartedAt": "number",
+            "kind": "\"checked\"",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"workspace\"",
+            "source": {
+              "object": {
+                "accessEnvelope": {
+                  "object": {
+                    "algorithm": "\"AES-GCM-256\"",
+                    "ciphertext": "string",
+                    "keyId": "\"transport_v1\"",
+                    "nonce": "string",
+                    "version": "1"
+                  }
+                },
+                "authorizedAt": "number",
+                "bindingDigest": "string",
+                "expiresAt": {
+                  "union": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "generation": "string",
+                "installationId": "string",
+                "proof": "string",
+                "provider": {
+                  "union": [
+                    "\"anthropic\"",
+                    "\"openai\""
+                  ]
+                },
+                "ref": "string",
+                "revision": "string",
+                "selectionRevision": "string",
+                "source": "\"workspace-subscription\"",
+                "version": "1",
+                "workspaceId": "string"
+              }
+            }
+          }
+        }
+      ]
     },
     "SemanticActivityPhase": {
       "union": [
@@ -20786,9 +22165,11 @@
     "SlackAgentBinding": {
       "object": {
         "continuityKey": "string",
+        "fileRepairRequested?": "boolean",
         "instanceId": "string",
         "uid": "string",
-        "updatedAt": "number"
+        "updatedAt": "number",
+        "workspaceChangeToolsKept?": "boolean"
       }
     },
     "SlackAgentBindingExpectation": {
@@ -21475,9 +22856,9 @@
     },
     "SlackManagementIdentity": {
       "union": [
+        "#PracticeSlackManagementSignal",
         "#SlackManagementSignal",
-        "#ScheduledSlackManagementSignal",
-        "#PracticeSlackManagementSignal"
+        "#ScheduledSlackManagementSignal"
       ]
     },
     "SlackManagementSignal": {
@@ -23709,6 +25090,7 @@
     },
     "SlackTurnInputV1": {
       "object": {
+        "early?": "#EarlyReference",
         "instanceId": "string",
         "memoryBlock?": "string",
         "observation?": "#FlueTurnObservationV1",
@@ -23718,6 +25100,46 @@
             "1",
             "2"
           ]
+        },
+        "shadow?": {
+          "object": {
+            "digests?": {
+              "object": {
+                "instructions": "string",
+                "order": "string",
+                "roster": "string",
+                "schemas": "string",
+                "signals": "string",
+                "tools": "string",
+                "user": "string"
+              }
+            },
+            "lastInputAt": "number",
+            "reason": {
+              "union": [
+                "\"api_connection\"",
+                "\"attachment\"",
+                "\"board\"",
+                "\"browser\"",
+                "\"file_repair\"",
+                "\"load_failed\"",
+                "\"managed_connector\"",
+                "\"personal_connection\"",
+                "\"remote_mcp\"",
+                "\"render_failed\"",
+                "\"static\"",
+                "\"static_if_same_build\"",
+                "\"thread_change_tools\"",
+                "\"thread_files\"",
+                "\"thread_history\"",
+                "\"thread_memory\"",
+                "\"unbound_instance\"",
+                "\"unsupported_delivery\"",
+                "\"unverified_version\""
+              ]
+            },
+            "renderMs": "number"
+          }
         },
         "submissionId?": "string",
         "turnEnvelope?": "#TurnEnvelopeV1",
@@ -23904,8 +25326,8 @@
       "object": {
         "args": {
           "union": [
-            "#PreviewWorkspaceRecipeInput",
             "#ManagementRoutineInspectionInput",
+            "#PreviewWorkspaceRecipeInput",
             {
               "object": {
                 "action": "#ManageAgentSkillAction",
@@ -24080,6 +25502,12 @@
         "\"public\"",
         "\"unknown\""
       ]
+    },
+    "StageCandidate": {
+      "object": {
+        "build": "string",
+        "early": "#EarlyReference"
+      }
     },
     "StageSlackCredentialRevisionInput": {
       "object": {
@@ -24378,6 +25806,17 @@
         },
         "requestId": "string",
         "runId": "string"
+      }
+    },
+    "StoredStart": {
+      "object": {
+        "early": "#EarlyReference",
+        "generation": "string",
+        "instanceId": "string",
+        "ordinary?": "true",
+        "submissionId": "string",
+        "turnJobId": "string",
+        "version": "2"
       }
     },
     "TestRunQuery": {
@@ -24852,6 +26291,7 @@
     },
     "ThreadRunnerJobPayload": {
       "object": {
+        "actor?": "#ActorName",
         "admissionStatus?": "#AdmissionStatusMark",
         "agentWake?": "#AdmissionAgentWake",
         "gatewayIdentity?": "#CarriedGatewayIdentity",
@@ -24861,7 +26301,8 @@
             "#SlackRunPresentationV2",
             "#SlackRunPresentationV3"
           ]
-        }
+        },
+        "reads?": "#TurnReadBundle"
       }
     },
     "ThreadRunnerStatus": {
@@ -24927,7 +26368,10 @@
           "tuple": [
             {
               "object": {
+                "checkReads?": "boolean",
                 "id": "string",
+                "nativeTurns?": "true",
+                "openingFence?": "true",
                 "webConversationLevel?": "number"
               }
             },
@@ -25519,6 +26963,16 @@
         "number": "number",
         "repository": "string",
         "url": "string"
+      }
+    },
+    "TurnReadBundle": {
+      "object": {
+        "answers": {
+          "array": "#Answer"
+        },
+        "at": "number",
+        "jobId": "string",
+        "version": "1"
       }
     },
     "TurnReadReceipt": {
@@ -26646,6 +28100,7 @@
           ]
         },
         "limit?": "number",
+        "providerView?": "\"vendor\"",
         "runHistory?": "#UsageRunHistoryScope",
         "to": "number"
       }
@@ -27256,6 +28711,12 @@
         "requestedHandle": "string",
         "userGroupId?": "string"
       }
+    },
+    "Vendor": {
+      "union": [
+        "\"anthropic\"",
+        "\"openai\""
+      ]
     },
     "WebBrowserReply": {
       "object": {

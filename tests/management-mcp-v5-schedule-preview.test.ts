@@ -1,3 +1,4 @@
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -15,6 +16,8 @@ import {
   previewSchedule,
   type SchedulePreviewSeams,
 } from '../src/management/mcp-v5/schedule-preview.ts';
+import { releasedPlan } from './helpers/mixed-build.ts';
+import { practicePlanDigest } from '../src/management/mcp-v5/test-runs.ts';
 import { previewScheduleOutput } from '../src/management/mcp-v5/schedule-preview-schemas.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import { playbookSection } from '../src/management/playbook/index.ts';
@@ -116,14 +119,16 @@ function fakeSlack(members: () => readonly string[], channel: { shared?: boolean
   return { client, calls, posts };
 }
 
-async function harness(t: TestContext, suffix: string) {
+async function harness(t: TestContext, suffix: string, env?: import('../src/config/state-backend.ts').PlatformEnv) {
   const installation = hostedInstallation(`inst_preview_${suffix}`);
   const instances = new FakeTestRunInstances();
   const clock = new TestClock(EVENING);
   const settings = new SqliteSettingsStore(':memory:', () => NOW);
   const memory = new SqliteMemoryStateStore(':memory:', () => NOW);
   let routines: RoutineStore | undefined;
+  const lifecycle = testRunLifecycle(installation, instances, clock, { platformEnv: undefined });
   const f = await authorityFixture(suffix, {
+    ...(env ? { env } : {}),
     settings,
     memory,
     modelReadiness: async () => async () => undefined,
@@ -135,7 +140,7 @@ async function harness(t: TestContext, suffix: string) {
       [MEMBER_SLACK_USER]: [CHANNEL],
     }),
     // The fixture's service compiles plans for an unscoped instance, as a single installation's store would run them.
-    testRuns: testRunLifecycle(installation, instances, clock, { platformEnv: undefined }),
+    testRuns: lifecycle,
     directScheduleThreads: { open: async ({ slackUserId }) => `D_${slackUserId}`, start: async () => '1800000000.000100', withdraw: async () => {} },
     runHistory: async () => liveRunHistorySources({
       env: undefined,
@@ -182,11 +187,13 @@ async function harness(t: TestContext, suffix: string) {
   let runs = 0;
   return {
     f,
+    seams,
     slack,
     members,
     channel,
     memory,
     instances,
+    lifecycle,
     clock,
     /** The Owner previewing, as the MCP tool calls it, with this test's Slack and stores. */
     preview: async (scheduleId: string, idempotencyKey?: string): Promise<Output> =>
@@ -312,6 +319,20 @@ function errorOf(result: ToolResult, code: string): Record<string, unknown> {
 }
 
 // Defect caught: a preview that posts, writes a run, a delivery, a change key or memory, or runs anything but the schedule's own task.
+test('a schedule preview sends the released owner one readable plan and its digest', async t => {
+  const h = await harness(t, 'released_preview');
+  const routine = await h.schedule();
+
+  const start = t.mock.method(h.lifecycle, 'start');
+  h.settles({ outcome: 'succeeded', message: POST });
+  assert.equal((await h.preview(routine.id)).status, 'done');
+  assert.equal(start.mock.callCount(), 1);
+  const [{ initialData, run }] = start.mock.calls[0]!.arguments;
+  releasedPlan(initialData.runtimePlan);
+  assert.equal(run.planDigest, practicePlanDigest(parseTestTurnInitialData(initialData).runtimePlan));
+  assert.equal(h.instances.dispatched.length, 1);
+});
+
 test('a Channel schedule\'s preview returns the post its run would make, and posts and writes nothing', async (t) => {
   const h = await harness(t, 'preview-post');
   const routine = await h.schedule();
@@ -691,4 +712,56 @@ test('a preview with ask_user returns the question as a component under the post
   const posted = await h.preview(routine.id, 'key_components_posts');
   assert.deepEqual(posted.components, [question, { ...question, post: 2 }]);
   assert.deepEqual(posted.posts?.map(({ text }) => text), [POST, 'Second finding.']);
+});
+
+for (const [engine, model] of [['claude-code', 'anthropic/claude-sonnet-4-6'], ['codex', 'openai/gpt-6.1-terra']] as const) {
+  test(engine + ' preview preserves Runs as and replay, but refuses a new subscription run', async t => {
+    const h = await harness(t, 'preview-block');
+    const routine = await h.schedule();
+    h.settles({ outcome: 'succeeded', message: POST });
+    const previous = await h.preview(routine.id, 'same_key');
+    const request = { scheduleId: routine.id, idempotencyKey: 'same_key' };
+    const before = errorOf(await h.member('preview_schedule', request), 'not_allowed');
+    const { routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+    t.after(routeForEnrollment(AGENT, h.f.member.membership.id, engine));
+    await enroll(h.f.config, AGENT, model, engine);
+    const reads = h.slack.calls.length;
+    assert.deepEqual(await h.preview(routine.id, 'same_key'), previous);
+    assert.deepEqual(errorOf(await h.member('preview_schedule', request), 'not_allowed'), before);
+    assert.equal(h.slack.calls.length, reads);
+    await assert.rejects(h.preview(routine.id, 'new_key'), (e: any) => e.error?.code === 'model_unavailable');
+    assert.equal(h.instances.dispatched.length, 1);
+  });
+}
+
+test('an enrolled hosted preview cannot dispatch even with a prefilled Claude route', async t => {
+  const { hostedClaude, transportEnv } = await import('./fixtures/hosted-claude.ts');
+  const { unusedEngineBinding, frozenSubscription } = await import('./fixtures/engine-binding.ts');
+  const { configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests } =
+    await import('../src/config/installation-admission.ts');
+  const { configurePlatformFunding, resetPlatformFundingForTests } = await import('../src/config/platform-funding.ts');
+  const { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } = await import('./helpers/platform-funding.ts');
+  const { warmHostedClaude } = await import('../src/config/hosted-engine.ts');
+  const env = { ...transportEnv('fixture_preview'), ENGINE: unusedEngineBinding };
+  const h = await harness(t, 'prefilled', env);
+  const routine = await h.schedule();
+  const f = await hostedClaude(t, env, h.f.workspaceId);
+  configureWorkspaceSubscriptionEnrollment(async () => true);
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+    admit: async () => assert.fail(), charge: async () => assert.fail() });
+  t.after(() => { resetInstallationAdmissionForTests(); resetPlatformFundingForTests(); });
+  assert.ok(await warmHostedClaude(f.env));
+  const resolve = h.seams.access!.authority!;
+  let prepared = false;
+  h.seams.access!.authority = async (row, current) => {
+    const access = await resolve(row, current);
+    access.assignment.model = 'anthropic/claude-sonnet-4-6';
+    access.assignment.modelRoute = { ...frozenSubscription(h.f.workspaceId, 'claude-code'), connection: f.binding };
+    prepared = true;
+    return access;
+  };
+  await assert.rejects(h.preview(routine.id), (e: any) => e.error?.code === 'model_unavailable' &&
+    e.error.message === "Research can't run right now. This deployment cannot resolve its model.");
+  assert.ok(prepared);
+  assert.equal(h.instances.dispatched.length, 0);
 });

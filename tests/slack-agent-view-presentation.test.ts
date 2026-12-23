@@ -20,6 +20,7 @@ import { WebClientPresenter } from '../src/slack/web-client-presenter.ts';
 import { slackClientMessageId } from '../src/slack/transport/message-id.ts';
 import type { SlackArtifactReceipt } from '../src/slack/artifact-receipts.ts';
 import type { SlackReadGate } from '../src/slack/read-budget.ts';
+import { AnswerMarks } from '../src/slack/answer-marks.ts';
 import type { HostReleaseRecord } from '../src/slack/host-release-relay.ts';
 
 const HARNESS_START_MS = 1_785_700_100_000;
@@ -43,6 +44,7 @@ function harness(input: {
   appendStreamError?: unknown;
   /** Runs while chat.startStream is in flight, e.g. a concurrent row writer. */
   duringStartStream?: () => void;
+  duringStopStream?: () => void;
   /** Grants this many progressive appends, then reports an exhausted budget. */
   appendReservations?: number;
   deleteError?: unknown;
@@ -50,6 +52,8 @@ function harness(input: {
   sessionError?: unknown;
   onNativeStarted?: () => Promise<void>;
   onStreamStarted?: () => void;
+  cancelled?: () => boolean;
+  attemptSignal?: AbortSignal;
   onAnswerTextStreamed?: () => void;
   onTaskCardStreamed?: () => void;
   readGate?: SlackReadGate;
@@ -144,6 +148,7 @@ function harness(input: {
       },
       async stopStream(value: Record<string, unknown>) {
         calls.push({ method: 'chat.stopStream', input: value });
+        input.duringStopStream?.();
         if (input.stopStreamError) throw input.stopStreamError;
         return { ok: true };
       },
@@ -204,7 +209,9 @@ function harness(input: {
     }),
     ...(input.sharedSlackReads ? { sharedSlackReads: input.sharedSlackReads } : {}),
   };
+  const marks = new AnswerMarks(input.answerRelease?.holdChars, () => clock);
   const presentation = new SlackAgentViewPresentation({
+    ...(input.answerRelease ? { answerMarks: marks } : {}),
     client,
     state,
     runId,
@@ -216,6 +223,8 @@ function harness(input: {
     onFinalized: (record) => { finalizationRecords.push(structuredClone(record)); },
     ...(input.onNativeStarted ? { onNativeStarted: input.onNativeStarted } : {}),
     ...(input.onStreamStarted ? { onStreamStarted: input.onStreamStarted } : {}),
+    ...(input.attemptSignal ? { attemptSignal: input.attemptSignal } : {}),
+    ...(input.cancelled ? { cancelled: input.cancelled } : {}),
     ...(input.onAnswerTextStreamed ? { onAnswerTextStreamed: input.onAnswerTextStreamed } : {}),
     ...(input.onTaskCardStreamed ? { onTaskCardStreamed: input.onTaskCardStreamed } : {}),
     ...(input.readGate ? { readGate: input.readGate } : {}),
@@ -231,6 +240,7 @@ function harness(input: {
     finalizationRecords,
     presentation,
     presentationState: state,
+    marks: () => marks.fields(at => at),
     advanceClock(milliseconds: number) { clock += milliseconds; },
     setThreadReplies(messages: Array<Record<string, unknown>>, complete = true) {
       threadReplies = structuredClone(messages);
@@ -3040,6 +3050,7 @@ test('a turn failure after final-answer text corrects the streamed message in pl
     await events.beforeDeclaration();
     await events.declaration();
     events.text('A partial final answer', 10);
+    await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'the partial actually reached Slack');
     await relay.invalidateAndDrain('run_failed');
 
     await h.presentation.finalize(
@@ -3326,6 +3337,49 @@ test('a concurrent row write while Slack opens a stream never loses its coordina
   } finally {
     h.db.close();
   }
+});
+
+test('an activity receipt while Slack seals a failure does not cause a second delivery', async () => {
+  const h = harness({
+    schemaVersion: 3,
+    duringStopStream: () => applyPresentationMutation(h, {
+      kind: 'record_activity_receipt', operationId: `activity_${h.runId}_1`, certainty: 'acknowledged',
+    }),
+  });
+  try {
+    applyPresentationMutation(h, { kind: 'select_activity_projection', surface: 'assistant_status' });
+    const events: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 2; i++) {
+      const result = await h.presentation.finalize('The work failed.', 'plain_text', 'error', observer(events));
+      assert.ok(result.handled);
+      assert.equal(result.messageTs, '1785700100.000201');
+    }
+    assert.deepEqual(h.calls.map(({ method }) => method), ['chat.startStream', 'chat.stopStream']);
+    assert.deepEqual(events.filter(({ phase }) => phase === 'after').map(({ outcome }) => outcome), ['delivered']);
+    const saved = h.store.get(h.runId);
+    assert.ok(saved?.schemaVersion === 3 && saved.terminalDelivery.state === 'intended');
+    assert.equal(saved.terminalDelivery.operation.certainty, 'acknowledged');
+    assert.equal(saved.currentActivity?.operation.certainty, 'acknowledged');
+  } finally { h.db.close(); }
+});
+
+test('a terminal abandoned while Slack seals the stream cannot be acknowledged by a stale writer', async () => {
+  const h = harness({
+    schemaVersion: 3,
+    duringStopStream() {
+      const saved = h.store.get(h.runId);
+      assert.ok(saved?.schemaVersion === 3 && saved.terminalDelivery.state === 'intended');
+      applyPresentationMutation(h, {
+        kind: 'abandon_terminal_delivery', operationId: saved.terminalDelivery.operation.operationId,
+      });
+    },
+  });
+  try {
+    await assert.rejects(h.presentation.finalize('Answer', 'markdown', 'complete', observer([])), /writer is stale/);
+    const saved = h.store.get(h.runId);
+    assert.ok(saved?.schemaVersion === 3 && saved.terminalDelivery.state === 'abandoned');
+    assert.equal(saved.stream.state, 'finalizing');
+  } finally { h.db.close(); }
 });
 
 for (const stuck of ['starting', 'unknown'] as const) {
@@ -3707,6 +3761,8 @@ test('a host-released answer streams while the model writes and closes as the re
     assert.deepEqual((stops[0]!.input.blocks as Array<{ type: string }>).map(({ type }) => type), ['context']);
     await h.presentation.markCanonicalFinalized();
     assert.equal(h.finalizationRecords[0]?.policyOutcome, 'host_released_progressive');
+    assert.ok(h.marks().admissionToAnswerAckMs);
+    assert.equal(h.marks().shownAnswerRetired, false);
     assert.deepEqual(records, [{ outcome: 'released' }]);
   } finally {
     h.db.close();
@@ -3757,6 +3813,159 @@ for (const [kind, channelId] of [['DM', 'D_HOST_RELEASE'], ['Channel thread', 'C
     }
   });
 }
+
+for (const scenario of ['ack', 'Stop', 'attempt loss', 'pending plan', 'unknown', 'unsaved ack'] as const) {
+  test(`a late tool during a host append: ${scenario}`, async () => {
+    const response = Promise.withResolvers<void>();
+    const records: HostReleaseRecord[] = [];
+    const abort = new AbortController();
+    let stopped = false;
+    let card = false;
+    const h = harness({
+      schemaVersion: 3, answerRelease: HOST_RELEASE, cancelled: () => stopped, attemptSignal: abort.signal,
+      ...(scenario === 'pending plan' ? { tasks: ['Read the rota', 'Check the handover'] } : {}),
+      onTaskCardStreamed: () => { card = true; },
+      onHostRelease: record => records.push(record),
+    });
+    const append = h.client.chat.appendStream;
+    h.client.chat.appendStream = async input => {
+      const result = await append(input);
+      await response.promise;
+      return result;
+    };
+    try {
+      const reader = await hostReleaseRead(h);
+      reader.step();
+      reader.text(HOST_ANSWER.slice(0, 480));
+      await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'start accepted');
+      reader.text(HOST_ANSWER.slice(480));
+      await until(() => h.calls.some(call => call.method === 'chat.appendStream'), 'append sent');
+      const { messageTs, pendingAppend } = h.store.get(h.runId)!.stream;
+      assert.ok(messageTs && pendingAppend);
+      reader.tool('web_search');
+      const drain = reader.relay.closeAndDrain();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(h.calls.map(c => c.method), ['chat.startStream', 'chat.appendStream']);
+      if (scenario === 'Stop') stopped = true;
+      if (scenario === 'attempt loss') abort.abort();
+      if (scenario === 'unsaved ack') {
+        const transition = h.presentationState.transitionRunPresentation;
+        h.presentationState.transitionRunPresentation = async input => {
+          if (input.mutation.kind === 'append_acknowledged') throw new Error('journal unavailable');
+          return transition(input);
+        };
+      }
+      if (scenario === 'unknown') response.reject(new Error('connection lost'));
+      else response.resolve();
+      await drain;
+
+      const methods = () => h.calls.slice(2).map(c => c.method);
+      if (scenario === 'attempt loss' || scenario === 'Stop') {
+        assert.deepEqual(methods(), [], 'retirement must leave the stream open');
+        const stream = h.store.get(h.runId)!.stream;
+        assert.equal(stream.state, 'streaming');
+        assert.equal(stream.acknowledgedByteLength, pendingAppend.to);
+        assert.equal(h.marks().shownAnswerRetired, false);
+        if (scenario === 'attempt loss') return;
+        await h.presentation.finalize('Stopped.', 'markdown', 'complete', observer([]), undefined, [], { stopped: true });
+        assert.deepEqual(methods(), ['chat.stopStream']);
+        assert.match(markdownSent(h), /Stopped\.$/);
+        const row = h.store.get(h.runId);
+        assert.ok(row?.schemaVersion === 3 && row.terminalDelivery.state === 'intended');
+        assert.equal(row.terminalDelivery.reason, 'stopped');
+        assert.equal(h.marks().shownAnswerRetired, false);
+      } else {
+        const presenter = freshFinalPresenter(h);
+        // Change only the suffix Slack acknowledged but the journal missed.
+        const final = scenario === 'unsaved ack'
+          ? HOST_ANSWER.slice(0, pendingAppend.from) + 'Changed.'
+          : 'The handover is at noon.';
+        await presenter.deliverFinal(final, 'markdown');
+        await presenter.deliverFinal(final, 'markdown');
+        assert.deepEqual(methods(), scenario === 'ack' ? ['chat.stopStream', 'chat.delete', 'chat.postMessage']
+          : ['chat.stopStream', 'chat.update']);
+        assert.equal(h.calls[2]!.input.ts, messageTs);
+        assert.equal(h.calls[3]!.input.ts, messageTs);
+        assert.ok(JSON.stringify(h.calls.at(-1)!.input).includes(final));
+        assert.equal(JSON.stringify(h.calls).includes('_Corrected_'), scenario === 'pending plan');
+        if (scenario === 'pending plan') {
+          assert.equal(card, false);
+          assert.equal(records.at(-1)?.outcome, 'corrected');
+        }
+        assert.equal(h.marks().shownAnswerRetired, true);
+      }
+      assert.equal(h.calls.flatMap(c => (c.input.blocks ?? []) as { type: string }[])
+        .filter(b => b.type === 'context').length, 1);
+      assert.equal(h.store.get(h.runId)?.stream.pendingAppend, undefined);
+    } finally {
+      response.resolve();
+      h.db.close();
+    }
+  });
+}
+
+test('a failed correction does not count as a retirement until Slack accepts the update', async () => {
+  const controls: NonNullable<Parameters<typeof harness>[0]> = {
+    schemaVersion: 3, answerRelease: HOST_RELEASE, tasks: ['Check the rota', 'Report back'],
+    updateError: new Error('lost update'),
+  };
+  const h = harness(controls);
+  try {
+    const read = await hostReleaseRead(h);
+    read.step();
+    read.text(HOST_ANSWER);
+    await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'start accepted');
+    read.tool('web_search');
+    await read.relay.closeAndDrain();
+    const finish = () => h.presentation.finalize('New answer.', 'markdown', 'complete', observer([]));
+    await assert.rejects(finish(), /lost update/);
+    assert.equal(h.marks().shownAnswerRetired, false);
+    controls.updateError = undefined;
+    await finish();
+    assert.equal(h.marks().shownAnswerRetired, true);
+    assert.equal(h.calls.filter(c => c.method === 'chat.postMessage').length, 0);
+  } finally { h.db.close(); }
+});
+
+for (const changed of [false, true]) {
+  test('an orphaned append recovers on its coordinate, acknowledged prefix changed: ' + changed, async () => {
+    const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE });
+    try {
+      const read = await hostReleaseRead(h);
+      read.step();
+      read.text(HOST_ANSWER);
+      await read.relay.suspendAndDrain();
+      const { messageTs, acknowledgedByteLength: from } = h.store.get(h.runId)!.stream;
+      assert.ok(messageTs && from > 0);
+      applyPresentationMutation(h, { kind: 'append_intent', position: { batch: 500, index: 0 },
+        from, to: from + 1, hash: 'a'.repeat(64) });
+      const marks = new AnswerMarks();
+      const resumed = new SlackAgentViewPresentation({
+        state: h.presentationState, runId: h.runId, runFencingToken: 0, client: h.client, answerMarks: marks,
+        now: () => HARNESS_START_MS, footer: { agentName: 'Chickpea', agentId: 'agent_default' },
+      });
+      await resumed.finalize(changed ? 'Different answer.' : HOST_ANSWER, 'markdown', 'complete', observer([]));
+      assert.deepEqual(h.calls.slice(-2).map(c => [c.method, c.input.ts]),
+        [['chat.stopStream', messageTs], ['chat.update', messageTs]]);
+      assert.equal(marks.fields(at => at).shownAnswerRetired, changed);
+    } finally { h.db.close(); }
+  });
+}
+
+test('a tool in the release batch drops unshown text without counting a retirement', async () => {
+  const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE });
+  try {
+    const read = await hostReleaseRead(h);
+    read.step();
+    read.text(HOST_ANSWER);
+    read.tool('web_search');
+    await read.relay.closeAndDrain();
+    assert.equal(h.marks().admissionToAnswerAckMs, undefined);
+    assert.deepEqual(h.calls, []);
+    await freshFinalPresenter(h).deliverFinal('Finished.', 'markdown');
+    assert.equal(h.marks().shownAnswerRetired, false);
+  } finally { h.db.close(); }
+});
 
 // Defect caught: a retirement Slack refused logged as a deletion, with a
 // visible time that ends while Slack still shows the text.
@@ -3821,6 +4030,7 @@ test('a tool call after host-released text on a task-card stream keeps the card 
     assert.equal(h.calls.some((call) => call.method === 'chat.delete'), false);
     assert.ok(JSON.stringify(h.calls).includes('_Corrected_'), 'today\'s correction path');
     assert.deepEqual(records, [{ outcome: 'released' }, { outcome: 'corrected', late: 'tool' }]);
+    assert.equal(h.marks().shownAnswerRetired, true);
   } finally {
     h.db.close();
   }
@@ -3903,4 +4113,98 @@ test('the durable intent, not the setting, decides which relay a resumed read ge
   } finally {
     resumed.db.close();
   }
+});
+
+for (const boundary of ['stream_start_intent', 'append_intent']) {
+  test('Stop after the ' + boundary + ' write prevents any further Slack bytes', async () => {
+    let stopped = false;
+    const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE, cancelled: () => stopped });
+    try {
+      const read = await hostReleaseRead(h);
+      const transition = h.presentationState.transitionRunPresentation;
+      h.presentationState.transitionRunPresentation = async input => {
+        const row = await transition(input);
+        if (input.mutation.kind === boundary && (boundary === 'stream_start_intent' ||
+            (input.mutation.kind === 'append_intent' && input.mutation.from > 0))) stopped = true;
+        return row;
+      };
+      read.step();
+      read.text(HOST_ANSWER.slice(0, 500));
+      if (boundary === 'append_intent') {
+        await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'first ack');
+        read.text(HOST_ANSWER.slice(500));
+        await until(() => stopped, 'append intent');
+      }
+      await read.relay.closeAndDrain();
+      assert.ok(stopped);
+      assert.equal(h.calls.filter(call => call.method === 'chat.startStream').length, boundary === 'append_intent' ? 1 : 0);
+      assert.equal(h.calls.filter(call => call.method === 'chat.appendStream').length, 0);
+      assert.equal(h.store.get(h.runId)?.stream.pendingAppend, undefined);
+    } finally { h.db.close(); }
+  });
+}
+
+const journal = ['progressive_intent_candidate', 'progressive_intent_requested', 'stream_start_intent',
+  'chat.startStream', 'stream_started', 'append_intent', 'append_acknowledged', 'append_intent', 'chat.appendStream', 'append_acknowledged'];
+for (const [cut, boundary] of journal.entries()) {
+  test('a lost response at journal boundary ' + cut + ' (' + boundary + ') cannot send ahead or replay', async () => {
+    const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE });
+    try {
+      const read = await hostReleaseRead(h);
+      const seen: string[] = [];
+      const hit = (name: string) => {
+        if (!journal.includes(name)) return;
+        seen.push(name);
+        if (seen.length === cut + 1) throw new Error('lost response');
+      };
+      const transition = h.presentationState.transitionRunPresentation;
+      h.presentationState.transitionRunPresentation = async input => {
+        const row = await transition(input);
+        hit(input.mutation.kind);
+        return row;
+      };
+      for (const method of ['startStream', 'appendStream'] as const) {
+        const chat = h.client.chat as unknown as Record<string, (input: unknown) => Promise<unknown>>;
+        const call = chat[method]!;
+        chat[method] = async input => {
+          const result = await call(input);
+          hit('chat.' + method);
+          return result;
+        };
+      }
+      read.step();
+      read.text(HOST_ANSWER.slice(0, 500));
+      if (cut > 6) {
+        await until(() => seen.length >= 7, 'start acknowledged');
+        read.text(HOST_ANSWER.slice(500));
+        await until(() => seen.length >= cut + 1, 'append reached');
+      }
+      await read.relay.closeAndDrain();
+      assert.deepEqual(seen, journal.slice(0, cut + 1));
+      assert.equal(h.calls.filter(c => c.method === 'chat.startStream').length, cut < 3 ? 0 : 1);
+      assert.equal(h.calls.filter(c => c.method === 'chat.appendStream').length, cut < 8 ? 0 : 1);
+    } finally { h.db.close(); }
+  });
+}
+
+test('a host attempt lost during start leaves recovery in charge and accepts no text', async () => {
+  const abort = new AbortController();
+  const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE, attemptSignal: abort.signal });
+  try {
+    const read = await hostReleaseRead(h);
+    const transition = h.presentationState.transitionRunPresentation;
+    h.presentationState.transitionRunPresentation = async input => {
+      const row = await transition(input);
+      if (input.mutation.kind === 'stream_start_intent') abort.abort();
+      return row;
+    };
+    read.step();
+    read.text(HOST_ANSWER);
+    const summary = await read.relay.closeAndDrain();
+    assert.equal(abort.signal.aborted, true);
+    assert.equal(h.store.get(h.runId)?.stream.state, 'starting');
+    assert.equal(h.calls.some(call => call.method === 'chat.startStream'), false);
+    assert.equal(summary.acceptedBytes, 0);
+    assert.equal(summary.acceptedChunks, 0);
+  } finally { h.db.close(); }
 });

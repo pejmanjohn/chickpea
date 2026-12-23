@@ -1,9 +1,8 @@
 import { GEMINI_MODELS } from './gemini-models.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 
-// Deployment lanes usable in this install (Workers AI REST, the local stub,
-// the subscription transport): the shared runtime bootstrap records each one
-// here. Key-backed providers are an installation's own, so whether one is
+// The shared runtime bootstrap records the deployment lanes available in
+// this install (Workers AI REST and the local stub). Key-backed providers are an installation's own, so whether one is
 // configured is read per installation (`listInstallationModelProviders`).
 const appRegistered = new Set<string>();
 const INTERNAL_PROVIDER_IDS = new Set(['openai-subscription']);
@@ -89,6 +88,10 @@ const CF_BINDING_PROVIDER: ProviderCatalogEntry = {
   envVars: [],
   suggestions: ['cloudflare/@cf/zai-org/glm-4.7-flash'],
 };
+
+export function builtinModelSuggestions(id: string): readonly string[] {
+  return BUILTIN_ENV_PROVIDERS.find(provider => provider.id === id)?.suggestions ?? [];
+}
 
 export function knownProviderIds(env: NodeJS.ProcessEnv = process.env): Set<string> {
   return new Set(

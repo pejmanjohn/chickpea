@@ -16,6 +16,7 @@ const HOSTED = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { inst
 
 // Every standalone-only surface, by the method that reaches its handler.
 const GUARDED: Array<[string, string]> = [
+  ['GET', '/admin/api/agents/agent_demo/funding'], ['PUT', '/admin/api/agents/agent_demo/funding'],
   ['GET', '/admin/setup'], ['POST', '/admin/setup'], ['GET', '/admin/setup/client.js'],
   ['GET', '/admin/setup/gateway-continue.js'], ['GET', '/admin/setup/manual'], ['POST', '/admin/setup/manual'],
   ['GET', '/admin/recovery'], ['POST', '/admin/recovery'],
@@ -27,7 +28,7 @@ const GUARDED: Array<[string, string]> = [
   ['POST', '/internal/deployment/ready'], ['POST', '/internal/deployment/recover-delivery'],
   ['GET', '/internal/environment/authority'], ['GET', '/internal/environment/models'], ['POST', '/internal/environment/seed'],
   ['GET', '/admin/api/chickpea-cutover/preflight'], ['POST', '/admin/api/chickpea-cutover/activate'],
-  ['POST', '/auth/chatgpt-plan/handoff'], ['DELETE', '/admin/api/slack-connection'],
+  ['DELETE', '/admin/api/slack-connection'],
 ];
 
 /** Stores that fail any read, so a response proves where the request stopped. */
@@ -72,6 +73,8 @@ test('on standalone the same surfaces reach their handlers exactly as before', a
     const routes = adminWith({ identity, store, settings });
     // What a fresh standalone Admin answers today, guard or not.
     const expected: Record<string, [number, string]> = {
+      'GET /admin/api/agents/agent_demo/funding': [503, '{"error":"authentication_unavailable"}'],
+      'PUT /admin/api/agents/agent_demo/funding': [503, '{"error":"authentication_unavailable"}'],
       'GET /admin/setup/client.js': [200, '(function () {'],
       'GET /admin/setup/gateway-continue.js': [200, '(function () {'],
       'GET /auth/slack/continue.js': [200, '(function () {'],

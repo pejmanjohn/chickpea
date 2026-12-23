@@ -49,6 +49,7 @@ export interface EffectiveSlackConfig {
   provider: string;
   instructions: string;
   modelCredential?: ModelCredentialAttribution;
+  modelRoute?: import('./model-routing.ts').FrozenModelRoute;
   modelAttribution: NonNullable<ResolvedAssignment['modelAttribution']>;
 }
 
@@ -97,6 +98,7 @@ export function effectiveSlackConfigFromAssignment(
     agent: assignment.agent,
     model,
     ...(assignment.effort ? { effort: assignment.effort } : {}),
+    ...(assignment.modelRoute ? { modelRoute: assignment.modelRoute } : {}),
     provider: assignment.modelAttribution.providerId,
     modelAttribution: assignment.modelAttribution,
     instructions,
@@ -114,6 +116,7 @@ export function resolvedAssignmentFromEffectiveConfig(
     ...(config.channelLabel ? { channelLabel: config.channelLabel } : {}),
     ...(config.ownerIncarnation ? { ownerIncarnation: config.ownerIncarnation } : {}),
     agent: config.agent,
+    ...(config.modelRoute ? { modelRoute: config.modelRoute } : {}),
     model: config.model,
     ...(config.effort ? { effort: config.effort } : {}),
     modelAttribution: config.modelAttribution,

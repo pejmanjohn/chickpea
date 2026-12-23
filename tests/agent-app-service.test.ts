@@ -1,3 +1,4 @@
+import { savedSubscription } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
@@ -779,4 +780,15 @@ test('refusals at the other steps log too, each with the app it concerns', async
   ]);
   const app = await appOf(icon);
   assert.equal(app?.state === 'awaiting_consent' && app.icon, 'not_set', 'a refused icon does not stop the app');
+});
+
+
+test('starting an app preserves the subscription without an installer membership lookup', async t => {
+  for (const creatorMembershipId of [OWNER, 'other_creator']) {
+    const f = await fixture(t);
+    await f.config.updateAgent('agent_support', { creatorMembershipId });
+    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, 'agent_support');
+    assert.equal((await f.service.start('agent_support', OWNER)).kind, 'started');
+    assert.ok(savedSubscription(f.config));
+  }
 });

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   admitSetupWake,
@@ -46,6 +49,7 @@ import {
 } from '../src/slack/message-format.ts';
 import { renderSlackReplyPart } from '../src/slack/reply-continuations.ts';
 import { channelThreadMessage } from './helpers/slack-fixtures.ts';
+import { unusedEngineBinding, workspaceEnv } from './fixtures/engine-binding.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
 const allowUserAgent = async () => ({
@@ -393,11 +397,13 @@ interface GatewayLane {
  */
 async function withGatewayLane(
   scenario: (lane: GatewayLane) => Promise<void>,
-  options: { grantLegal?: boolean } = {},
+  options: { grantLegal?: boolean; engineFinance?: boolean; financeCreator?: string } = {},
 ): Promise<void> {
   const envKeys = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
   const previousEnv = envKeys.map((key) => process.env[key]);
   for (const key of envKeys) process.env[key] = ':memory:';
+  const dir = mkdtempSync(join(tmpdir(), 'agent-asks-'));
+  process.env.SLACK_STATE_DB_PATH = join(dir, 'state.db');
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   closeNodeStateStores();
   const stores = resolveStores();
@@ -409,7 +415,10 @@ async function withGatewayLane(
       ['agent_finance', 'Finance', 'finance'],
       ['agent_legal', 'Legal', 'legal'],
     ] as const) {
-      agents.push(await stores.config.createAgent(agentInput(id, name, handle, owner.membership.id)));
+      agents.push(await stores.config.createAgent({
+        ...agentInput(id, name, handle, handle === 'finance' ? options.financeCreator ?? owner.membership.id : owner.membership.id),
+        ...(options.engineFinance && handle === 'finance' ? { model: 'anthropic/claude-sonnet-4-6' } : {}),
+      }));
     }
     await stores.config.ensureWorkspaceInstallation({
       workspaceId: 'T1', transportMode: 'gateway', appId: 'A1', botUserId: 'UBOT',
@@ -455,6 +464,7 @@ async function withGatewayLane(
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true, value: { userAgent: 'Cloudflare-Workers' },
     });
+    if (options.engineFinance) await (await import('./fixtures/engine-binding.ts')).enroll(stores.config, 'agent_finance');
     const jobs: TurnJob[] = [];
     const enqueueTurn = async (job: TurnJob) => {
       if (!jobs.some(({ id }) => id === job.id)) jobs.push(job);
@@ -465,6 +475,7 @@ async function withGatewayLane(
     if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
     else Reflect.deleteProperty(globalThis, 'navigator');
     closeNodeStateStores();
+    rmSync(dir, { recursive: true, force: true });
     envKeys.forEach((key, index) => {
       if (previousEnv[index] === undefined) delete process.env[key];
       else process.env[key] = previousEnv[index];
@@ -1352,4 +1363,129 @@ test('a wake\'s note reads as Chickpea\'s, not the person\'s', () => {
   });
   assert.match(prompt, /Current request, a note from Chickpea that <@U1> finished a setup you asked for \(not their words/);
   assert.equal(personRequestText(wakeTurn), wakeTurn.text);
+});
+
+const financeEnv = {
+  ...workspaceEnv,
+  ENGINE: unusedEngineBinding,
+  CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
+};
+
+test('co-addressing checks the engine independently, including when it is mentioned first', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, posts, enqueueTurn }) => {
+    const env = financeEnv;
+    for (const [index, mentions] of [
+      '<!subteam^SFINANCE|@finance> <!subteam^SSUPPORT|@support>',
+      '<!subteam^SSUPPORT|@support> <!subteam^SFINANCE|@finance>',
+    ].entries()) {
+      await processGatewaySlackEnvelope({
+        workspaceId: 'T1', eventId: `Ev90${index}`, eventTime: 9000,
+        event: {
+          type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', ts: `9000.00010${index}`,
+          text: `${mentions} check the refund`,
+        },
+      }, env, gateway, { stores, enqueueTurn });
+    }
+    assert.deepEqual(jobs.map(job => job.assignment.agentId), ['agent_finance', 'agent_support', 'agent_support', 'agent_finance']);
+    assert.deepEqual(jobs.filter(job => job.assignment.agentId === 'agent_finance').map(job => job.assignment.modelRoute?.payer),
+      ['workspace-subscription', 'workspace-subscription']);
+    assert.deepEqual(posts, []);
+  }, { engineFinance: true, financeCreator: 'someone_else' });
+});
+
+test('the subscription guest hands its answer back to the ordinary owner through the collector', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, enqueueTurn }) => {
+    const env = financeEnv;
+    const provided = { stores, gatewayClient: gateway, enqueueTurn };
+    await processGatewaySlackEnvelope({
+      workspaceId: 'T1', eventId: 'Ev9150', eventTime: 9150,
+      event: { type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', ts: '9150.000100',
+        text: '<!subteam^SSUPPORT|@support> check a refund' },
+    }, env, gateway, { stores, enqueueTurn });
+    await processSlackAgentAsks({
+      turn: jobs[0]!.turn, fromAgentId: 'agent_support', fromThreadOwner: true,
+      deliveries: [{ messageTs: '9150.000200', text: '@finance was the refund paid?' }],
+    }, env, provided);
+    const guest = jobs[1]!;
+    assert.equal(guest.assignment.agentId, 'agent_finance');
+    assert.equal(guest.assignment.modelRoute?.payer, 'workspace-subscription');
+    const collector = createAgentAskCollector({
+      turn: guest.turn, assignment: guest.assignment,
+      dispatch: async request => { await processSlackAgentAsks(request, env, provided); },
+    });
+    collector.note({ messageTs: '9150.000300', text: 'Yes.' });
+    await collector.flush('succeeded');
+    assert.equal(jobs[2]?.assignment.agentId, 'agent_support');
+    assert.equal(jobs[2]?.turn.agentAsk?.handedBack, true);
+  }, { engineFinance: true });
+});
+
+test('an ordinary guest can hand a reply back under workspace selection', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, posts, enqueueTurn }) => {
+    const env = financeEnv;
+    await processGatewaySlackEnvelope({
+      workspaceId: 'T1', eventId: 'Ev9100', eventTime: 9100,
+      event: {
+        type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', ts: '9100.000100',
+        text: '<!subteam^SFINANCE|@finance> check a refund',
+      },
+    }, env, gateway, { stores, enqueueTurn });
+    const provided = { stores, gatewayClient: gateway, enqueueTurn };
+    await processSlackAgentAsks({
+      turn: jobs[0]!.turn, fromAgentId: 'agent_finance', fromThreadOwner: true,
+      deliveries: [{ messageTs: '9100.000200', text: '@support was the refund requested?' }],
+    }, env, provided);
+    const answer = (messageTs: string) => processSlackAgentAsks({
+      turn: jobs[1]!.turn, fromAgentId: 'agent_support', deliveries: [],
+      answer: { messageTs, text: 'Yes.' },
+    }, env, provided);
+    await answer('9100.000300');
+    assert.equal(jobs[2]?.turn.agentAsk?.handedBack, true);
+    assert.deepEqual(posts, []);
+  }, { engineFinance: true });
+});
+
+test('a teammate mention transfers thread ownership to an accessible Agent', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, posts, enqueueTurn }) => {
+    const env = financeEnv;
+    const root = '9200.000100';
+    for (const [index, text] of [
+      '<!subteam^SSUPPORT|@support> check a refund',
+      '<!subteam^SFINANCE|@finance> instead',
+    ].entries()) {
+      await processGatewaySlackEnvelope({
+        workspaceId: 'T1', eventId: 'Ev92' + index, eventTime: 9200,
+        event: { type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1',
+          ts: index ? '9200.000200' : root, ...(index ? { thread_ts: root } : {}), text },
+      }, env, gateway, { stores, enqueueTurn });
+    }
+    assert.equal((await stores.config.getAgentThreadRoute('T1', 'C1', root))?.agentId, 'agent_finance');
+    assert.deepEqual(jobs.map(j => j.assignment.agentId), ['agent_support', 'agent_finance']);
+    assert.deepEqual(posts, []);
+  }, { engineFinance: true, financeCreator: 'other' });
+});
+
+test('a folded teammate does not block a separately admitted guest Agent', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, posts, enqueueTurn }) => {
+    const env = financeEnv;
+    const state = stores.slackState;
+    await processGatewaySlackEnvelope({
+      workspaceId: 'T1', eventId: 'Ev9300', eventTime: 9300,
+      event: { type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1',
+        ts: '9300.000100', text: '<!subteam^SSUPPORT|@support> check a refund' },
+    }, env, gateway, { stores, enqueueTurn });
+    const root = jobs[0]!;
+    await state.enqueueTurn!(root);
+    const id = 'msg:C1:9300.000200';
+    await state.enqueueTurn!({ ...root, id, msgKey: id, evtKey: 'evt:other',
+      turn: { ...root.turn, messageTs: '9300.000200', text: 'and mine', userId: 'U2', actorMembershipId: 'other' },
+    });
+    assert.equal((await state.foldTurn!({ phase: 'start', headId: root.id })).messages.length, 1);
+    await processSlackAgentAsks({
+      turn: root.turn, fromAgentId: 'agent_support', fromThreadOwner: true,
+      deliveries: [{ messageTs: '9300.000300', text: '@finance check the refunds' }],
+    }, env, { stores, gatewayClient: gateway, enqueueTurn });
+    assert.deepEqual(jobs.map(j => j.assignment.agentId), ['agent_support', 'agent_finance']);
+    assert.deepEqual(posts, []);
+  }, { engineFinance: true });
 });

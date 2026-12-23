@@ -222,7 +222,7 @@ export function useManagedConnectionTools(
 // them only from this list. It names no labels: a label can carry the
 // provider ID, which never enters the plan, so the model reads each resource
 // to tell several apart.
-function managedResourceHandleInstruction(
+export function managedResourceHandleInstruction(
   connections: readonly ManagedToolConnection[],
   details: ReadonlyMap<string, Loaded<ConnectorDetail>>,
 ): string | undefined {

@@ -122,6 +122,7 @@ function deferred<T>() {
 }
 
 function harness(input: {
+  localOnly?: boolean;
   clef: Parameters<typeof fakeClefEnv>[0] | 'absent';
   clefDelayMs?: number;
   manage?: NonNullable<Parameters<typeof fakeClefEnv>[1]>['manage'];
@@ -138,6 +139,7 @@ function harness(input: {
     : fakeClefEnv(input.clef, { delayMs: input.clefDelayMs ?? 0, ...(input.manage === undefined ? {} : { manage: input.manage }) });
   const options: GuaranteedInteractionJudgmentOptions = {
     env: fake?.env,
+    localOnly: input.localOnly ?? false,
     record: input.record ?? (async (intent) => {
       timeline.push(`record:${intent.disposition}`);
       recorded.push(intent);
@@ -165,6 +167,16 @@ function harness(input: {
     classifyCalls: () => classifyCalls,
   };
 }
+
+test('local-only judgment waits for Clef and keeps its management decision with no classifier or meter', async () => {
+  for (const [clef, expected] of [['react_only', 'react_only'], ['work', 'work'], ['uncertain', 'reply'], ['error', 'reply']] as const) {
+    const h = harness({ clef, manage: 0.95, clefDelayMs: 5, localOnly: true });
+    assert.equal((await h.judgment.basis).disposition, expected);
+    assert.equal(await h.judgment.managementLikely, true);
+    assert.equal((await h.judgment.settled).model, undefined);
+    assert.deepEqual([h.clefCalls(), h.managementCalls(), h.classifyCalls(), h.metered.length], [1, 1, 0, 0]);
+  }
+});
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 

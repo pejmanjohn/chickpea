@@ -81,7 +81,8 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
       'conversation; a change made in a chat stays the Agent\'s, as for a DM.',
     tables: [
       'app_encrypted_credential_revisions', 'config_agent_archive_snapshots', 'config_agent_channel_grants',
-      'config_agent_connection_bindings', 'config_agent_deletion_receipts', 'config_agent_model_roles', 'config_agents',
+      'config_agent_connection_bindings', 'config_agent_deletion_receipts',
+      'config_agent_model_roles', 'config_agents',
       'config_channels', 'config_chickpea_cutovers', 'config_connection_accounts', 'config_meta',
       'config_workspace_installations', 'config_workspace_model_defaults', 'config_workspace_model_roles',
       'effective_config_revisions', 'installation_binding',
@@ -470,6 +471,11 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
   stores.config.putSlackPublicContext({
     ...conversation, rootTs: threadTs, messageTs: threadTs, role: 'human', text: 'Plan my week', authorId: 'U_PERSON',
   });
+  const removed = '1793440000.000800';
+  stores.config.putSlackPublicContext({
+    ...conversation, rootTs: threadTs, messageTs: removed, role: 'human', text: 'Withdrawn',
+  });
+  assert.ok(stores.config.deleteSlackPublicContextMessage(conversation.workspaceId, conversation.channelId, threadTs, removed));
   stores.config.putAgentThreadRoute({
     ...conversation, threadTs, agentId: AGENT_ID, agentGeneration: agent.configurationGeneration ?? agent.revision,
   });
@@ -536,6 +542,10 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
     ...snapshotKeys.map((key) => ({ table: 'agent_snapshots', where: 'thread_key = ?', params: [key] })),
     {
       table: 'config_slack_public_context', where: 'workspace_id = ? AND channel_id = ? AND root_ts = ?',
+      params: [conversation.workspaceId, conversation.channelId, threadTs],
+    },
+    {
+      table: 'config_slack_public_context_deletions', where: 'workspace_id = ? AND channel_id = ? AND root_ts = ?',
       params: [conversation.workspaceId, conversation.channelId, threadTs],
     },
     {

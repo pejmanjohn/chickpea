@@ -24,7 +24,7 @@ import {
   runWithAttachmentModelContext,
 } from './attachment-model-context.ts';
 import { safeFilename } from './message-text.ts';
-import { type FileHandle, parseThreadFileIds, READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
+import { canViewSlackPictures, hostedNative, type FileHandle, parseThreadFileIds, READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
 import type { GatewayAttachmentClient } from './gateway/client.ts';
 import { createSlackAttachmentClient } from './attachment-client.ts';
 
@@ -55,7 +55,7 @@ const CARRIED_SLACK_TURN_ATTRIBUTE_KEYS = [
   'workspaceChangeTools',
 ] as const;
 
-const MAX_ATTACHMENT_SIGNAL_CHARS = 12_000;
+export const MAX_ATTACHMENT_SIGNAL_CHARS = 12_000;
 const MAX_ATTACHMENT_COUNT = 9_999_999;
 const BEGIN_ATTACHMENT_EVIDENCE = '===== BEGIN UNTRUSTED DERIVED ATTACHMENT EVIDENCE =====';
 const END_ATTACHMENT_EVIDENCE = '===== END UNTRUSTED DERIVED ATTACHMENT EVIDENCE =====';
@@ -95,6 +95,7 @@ interface SlackAttachmentPromptOptions {
 }
 
 interface SlackAttachmentAnalysisInput {
+  plan?: RuntimePlanV2;
   intake: Exclude<SlackAttachmentIntake, { kind: 'none' }>;
   threadFileIds?: readonly string[];
   gateway: GatewayAttachmentClient;
@@ -196,6 +197,21 @@ export async function createSlackAttachmentAnalysis(
       totalBytes: 0,
       totalCharacters: 0,
     };
+  }
+
+  if (hostedNative(input.plan)) {
+    // No side prompt or visual payload. Keep the same text and archive
+    // handles the normal Slack file reader can open in the main turn.
+    const readable: NormalizedSlackAttachment[] = [];
+    const failures = [...normalized.failures];
+    for (const file of normalized.attachments) {
+      if (file.kind === 'image') failures.push(unsupportedImageFailure(file));
+      else if (file.kind === 'pdf' && file.pdfCompleteness === 'native_required') failures.push(nativePdfFailure(file));
+      else readable.push(file);
+    }
+    const result = resultFromNormalization({ ...normalized, attachments: readable, failures });
+    for (const entry of result.manifest) if (entry.code === 'analyzed') entry.code = 'available';
+    return result;
   }
 
   if (normalized.attachments.length === 0) {
@@ -305,6 +321,10 @@ export function slackAttachmentTurnContext(
   return { attributes, ...(envelope ? { currentRequestEnvelope: envelope } : {}) };
 }
 
+const attachmentSignal = {
+  kind: 'signal', type: 'slack.attachment_context', tagName: 'slack_attachment_context',
+} as const;
+
 /** Build the single bounded, privacy-safe signal the main Agent will read. */
 export function formatSlackAttachmentSignal(
   result: SlackAttachmentAnalysisResult,
@@ -354,9 +374,7 @@ export function formatSlackAttachmentSignal(
     ? 'complete'
     : result.successCount === 0 ? 'failed' : 'partial';
   return {
-    kind: 'signal',
-    type: 'slack.attachment_context',
-    tagName: 'slack_attachment_context',
+    ...attachmentSignal,
     attributes: {
       ...turn.attributes,
       attachmentStatus,
@@ -378,6 +396,32 @@ export function useSlackAttachmentContext(
   const delivery = useDelivery();
   const intake = parseSlackAttachmentIntake(delivery, plan);
   if (intake.kind === 'none' && !isSlackAttachmentContextDelivery(delivery, plan)) return;
+
+  if (canViewSlackPictures(plan)) {
+    if (intake.kind === 'ready') {
+      const turn = slackAttachmentTurnContext(delivery);
+      useAgentStart(async ({ append, signal }) => {
+        const { uploadListing } = await import('./upload-listing.ts');
+        const threadFileIds = parseThreadFileIds(turn.attributes.threadFileIds) ?? [];
+        const listing = { ...attachmentSignal, ...uploadListing(plan, turn, threadFileIds, intake.fileIds) };
+        const { stageUploads } = await import('./engine-uploads.ts');
+        stageUploads(delivery, listing, plan, threadFileIds, intake.fileIds, signal,
+          async () => createGateway(await resolvePlatformEnv()));
+        append(listing);
+      });
+      return;
+    }
+    if (intake.kind === 'none' && delivery.kind === 'signal' && delivery.attributes?.attachmentStatus === 'available') return;
+    if (intake.kind === 'rejected') {
+      const turn = slackAttachmentTurnContext(delivery);
+      useAgentStart(({ append }) => {
+        const rejection = formatSlackAttachmentSignal(intakeFailureResult(intake.status, intake.count), turn);
+        const { workspaceId, channelId, threadTs } = plan.conversation;
+        append({ ...rejection, attributes: { ...rejection.attributes, workspaceId, channelId, threadTs } });
+      });
+      return;
+    }
+  }
 
   useInstruction([
     'The current Slack request has one slack_attachment_context signal with a deterministic file manifest and, when analysis succeeded, bounded model-generated observations.',
@@ -406,7 +450,7 @@ export function useSlackAttachmentContext(
     let result: SlackAttachmentAnalysisResult;
     try {
       result = await createSlackAttachmentAnalysis({
-        intake,
+        plan, intake,
         ...(threadFileIds ? { threadFileIds } : {}),
         gateway: createGateway(env),
         ...(model ? { model } : {}),
@@ -631,6 +675,10 @@ function sanitizeAttachmentObservations(
       safe = replaceLiteral(safe, attachment.text, '[whole-document reproduction omitted]');
     }
   }
+  return sanitizeAttachmentData(safe);
+}
+
+export function sanitizeAttachmentData(safe: string): string {
   return safe
     .replace(/={3,}\s*(?:BEGIN|END)[^=\n]*={3,}/gi, '[delimiter-like text omitted]')
     .replace(/https:\/\/(?:[^\s/]+\.)?slack\.com\/\S+/gi, '[private Slack URL omitted]')

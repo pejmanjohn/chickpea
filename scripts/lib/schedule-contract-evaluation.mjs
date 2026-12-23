@@ -49,7 +49,9 @@ export async function evaluateScheduleArguments(entry, args) {
     stage = 'pre_admission';
     const typedResult = await scheduleActionRpcResult(() => invokeSlackScheduleAction({ signal,
       context: { organizationId: 'org_synthetic', userId: 'user_synthetic', membershipId: 'member_synthetic', origin: { kind: 'slack', ...signal } }, operation,
-      dependencies: { now: () => frozenNow, service: forbidden,
+      // The preflight authorizes against live state, which this evaluation never has. It grades what comes before reservation.
+      dependencies: { now: () => frozenNow,
+        service: new Proxy({ preflightScheduleAction: async () => {} }, { get(target, key) { return key in target ? target[key] : forbidden[key]; } }),
         routines: new Proxy({ getRoutine: async () => undefined, listRoutines: async () => [] }, { get(target, key) { return key in target ? target[key] : forbidden[key]; } }),
         management: new Proxy({ reserveRequest: async (input) => { admitted = input.operations[0]; throw stop; } }, { get(target, key) { return key in target ? target[key] : forbidden[key]; } }),
       },

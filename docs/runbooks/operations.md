@@ -443,28 +443,35 @@ store logs `slack_store_admission` for each delivery it admits, with
 
 ### Stream answers by host release
 
-An Agent's answer streams into Slack today only when the model calls
-`stream_answer` before it, and models rarely do. With the deployment variable
-`CHICKPEA_SLACK_ANSWER_RELEASE` set to `host`, the host streams a model step's
-text itself once the step holds `CHICKPEA_SLACK_ANSWER_RELEASE_CHARS` settled
-characters (400 when unset) and has made no tool call. A shorter answer posts
-whole, as before.
+By default, Chickpea starts streaming an eligible Slack reply once the
+current model step has written 120 settled characters without calling a tool.
+Only complete lines and finished words that are safe to show count toward the
+hold. A shorter answer posts whole. After a tool finishes, a new step can
+qualify on its own.
+
+Leave `CHICKPEA_SLACK_ANSWER_RELEASE` unset or set it to `host` for this
+behavior. To stream only after the model successfully calls `stream_answer`,
+use the declaration mode.
 
 ```sh
-npm run deploy -- --var CHICKPEA_SLACK_ANSWER_RELEASE:host
+npm run deploy -- --var CHICKPEA_SLACK_ANSWER_RELEASE:declared
 ```
 
-Unset, or any other value, keeps the model's declaration as the only way an
-answer streams. That is the default. A hold that is not a whole number from
-100 to 4000 also turns host release off; the deploy does not refuse it. Each
-isolate that reads such a hold logs one warning, `answer_release_hold_refused`
-with `component: "slack"` and `reason` (`not_whole_number` or
-`out_of_range`), and never the value. After you set a hold, check that
-`answer_release` shows it in `holdChars`.
-`SLACK_TAG_PROGRESSIVE_STREAMING=false` turns all streaming off either way.
-Upgrades keep both variables.
+To change the hold, set `CHICKPEA_SLACK_ANSWER_RELEASE_CHARS` to a whole
+number from 100 to 4000. An unset or empty hold uses 120. A guarded deploy
+with a native engine binding accepts only the literal modes `host` and
+`declared`. It accepts a hold of 100 to 4000 with `host` or with no mode
+specified and refuses a hold with `declared`.
 
-Before you turn it on, know these points:
+At runtime, any unrecognized mode requires a declaration. An invalid hold
+in host mode also turns host release off. Each isolate that reads such a
+hold logs one warning, `answer_release_hold_refused`, with `component: "slack"`
+and `reason` (`not_whole_number` or `out_of_range`). The warning omits the
+value. Check `answer_release.holdChars` to confirm an active host hold.
+`SLACK_TAG_PROGRESSIVE_STREAMING=false` turns progressive streaming off in
+both modes. Upgrades keep both variables.
+
+Keep these points in mind when choosing a hold.
 
 - **Text can appear and then disappear.** A model may write past the hold and
   then call a tool. The host then stops and deletes the streamed message, the
@@ -478,8 +485,8 @@ Before you turn it on, know these points:
 - **A message sent during the answer waits.** Once the final step passes the
   hold, a message the person sends meanwhile gets its own turn instead of
   joining this reply.
-- **The hold is a measured choice.** A lower hold streams sooner and deletes
-  more often. Read `answer_release` before you change it: `hostRelease` says
+- **The hold is a measured choice.** A lower hold can show text sooner and
+  increase the chance of a deletion. In `answer_release`, `hostRelease` says
   what the release did, and `preToolTextN` how often a model writes N
   characters before a tool call. See
   [runtime observability](runtime-observability.md).
@@ -520,7 +527,7 @@ Before you turn it on, know these points:
 
 - **Only an Agent's requests to the Anthropic API change.** Own-key and
   credits requests both do. Requests to OpenAI, OpenRouter, Gemini or a
-  ChatGPT plan do not, and neither do compaction summaries or one-off
+  workspace subscription do not, and neither do compaction summaries or one-off
   requests such as an attachment read.
 - **An Agent forgets old tool data.** In a thread past the trigger, the Agent
   no longer sees the bodies of tool results older than its last 8 tool uses.

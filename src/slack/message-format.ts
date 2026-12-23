@@ -921,6 +921,9 @@ function contentBlockFor(rendered: RenderedSlackMessage): SlackMessageBlock {
   return { type: 'markdown', text };
 }
 
+/** Names used to register the native engine providers. */
+export const NATIVE_ENGINE_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' } as const;
+
 /**
  * The footer's model label. A turn in which a coding worker ran names the
  * model that did the code work too, as attribution: "<agent> · coding: <coding>".

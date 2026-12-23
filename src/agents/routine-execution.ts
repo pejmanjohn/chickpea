@@ -27,6 +27,7 @@ import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationPartSchema } 
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME, SlackDisplayComponentsSchema } from '../slack/ui/display-tools.ts';
 import { SLACK_SCHEDULED_SURFACE_DATA_NAME, SlackScheduledSurfaceSchema } from '../slack/ui/interactive-tools.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
+import { scheduledEngineTurn } from '../config/model-access.ts';
 import { useRoutineResult } from './routine-result.ts';
 import { useChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { requestTokens } from '../web/page.ts';
@@ -45,6 +46,8 @@ import {
 export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const data = parseRoutineExecutionInitialData(useInitialData());
   const delivery = useDelivery();
+  const turn = scheduledEngineTurn();
+  turn?.verify(data, delivery);
   const artifactPlan = routineArtifactPlan(data.runtimePlan, delivery);
   // Acts as the runs-as member in the saved destination, never as a live
   // message. A legacy routine, an occurrence admitted before the host sent
@@ -62,6 +65,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     ...(principal
       ? {
           schedule: principal,
+          ...(turn ? { useSavedImage: turn.useSavedImage } : {}),
           slackCapabilities: {
             slackListToolNames: slackRunListToolNames(principal.origin),
             workspaceManagementMounted: slackRunAdmits('managementReads', principal.origin),
@@ -85,6 +89,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     sandboxConversationKey: runtimePlanSandboxConversationKey(data.runtimePlan, id),
     // Nobody follows up in a scheduled run's workspace, so it never stays warm.
     releaseCodingWorkspace: true,
+    ...(turn ? { scheduledWorkspace: turn.workspace } : {}),
     ...(data.connectorUsageCorrelation
       ? { connectorUsageCorrelation: data.connectorUsageCorrelation }
       : {}),
@@ -93,7 +98,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     useInstruction('This old queued occurrence has no verified file destination. Return its result as text; file delivery requires a newly scheduled occurrence.');
   }
   useChickpeaResponseMetadata(data.requestedModel);
-  useRoutineResult();
+  useRoutineResult(turn?.finish);
   return data.runtimePlan.instructions;
 }
 

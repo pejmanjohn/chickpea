@@ -25,6 +25,7 @@ interface InvocationState {
 }
 
 interface ActiveFlueObservationContext {
+  live?: Promise<FlueObservationTarget | undefined>;
   instanceId: string;
   submissionId: string;
   target?: FlueObservationTarget;
@@ -45,6 +46,7 @@ export function currentFlueObservationContext(): ActiveFlueObservationContext | 
     ? {
         instanceId: active.instanceId,
         submissionId: active.submissionId,
+        ...(active.live ? { live: active.live } : {}),
         ...(active.target ? { target: active.target } : {}),
       }
     : undefined;

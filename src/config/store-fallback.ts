@@ -16,16 +16,15 @@ export type StoreFallbackReason = 'method_missing' | 'disconnected' | 'rejected'
 export async function withStoreFallback<T>(
   method: string,
   call: () => Promise<T>,
-  fallback: (reason: StoreFallbackReason) => Promise<T>,
+  fallback: (reason: StoreFallbackReason, error: unknown) => Promise<T>,
 ): Promise<T> {
-  let reason: StoreFallbackReason;
   try {
     return await call();
   } catch (error) {
-    reason = storeFallbackReason(error);
+    const reason = storeFallbackReason(error);
+    emitRuntimeLatency('state_rpc_fallback', { method, reason });
+    return fallback(reason, error);
   }
-  emitRuntimeLatency('state_rpc_fallback', { method, reason });
-  return fallback(reason);
 }
 
 function storeFallbackReason(error: unknown): StoreFallbackReason {

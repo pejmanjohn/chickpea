@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import { modelAccessRequest, withDeploymentLane } from '../src/config/model-access.ts';
 
 import type {
   FlueEventContext,
@@ -12,7 +14,7 @@ import type {
 import { CHICKPEA_SLACK_AGENT_NAME, CHICKPEA_TEST_TURN_AGENT_NAME } from '../src/agents/names.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import {
-  bindFileDeliveryCheck,
+  bindFileDeliveryCheck, canBatchAnswer,
   observePresentationToolPolicy,
   presentationToolPolicyInterceptor,
   SlackAnswerOnlyToolDeniedError,
@@ -549,3 +551,118 @@ test('a held browser step that staged its screenshot keeps the reply terminal', 
     });
   }
 });
+
+test('batching requires a frozen offer and either host mode or a successful declaration', async () => {
+  assert.equal(canBatchAnswer(true), false);
+  await withSubmission(async () => {
+    observeTurn([{ role: 'user', content: currentPrompt(false) }]);
+    assert.equal(canBatchAnswer(true), false);
+    observeTurn([{ role: 'user', content: currentPrompt() }]);
+    assert.equal(canBatchAnswer(true), true);
+    assert.equal(canBatchAnswer(false), false);
+    await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'stream', async () => 'noted');
+    assert.equal(canBatchAnswer(false), true);
+    bindFileDeliveryCheck(() => true);
+    assert.equal(canBatchAnswer(true), false);
+  });
+});
+
+test('ordinary model access batches only offered host or declared Slack reply steps', async () => {
+  const model = fauxProvider().getModel();
+  for (const mode of ['host', 'declared', 'disabled', 'unoffered']) {
+    await withSubmission(async () => {
+      observeTurn([{ role: 'user', content: currentPrompt(mode !== 'unoffered') }]);
+      if (mode === 'declared') await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'declare', async () => 'ok');
+      const env = { CHICKPEA_SLACK_ANSWER_RELEASE: mode === 'host' || mode === 'unoffered' ? 'host' : 'declared' };
+      await withDeploymentLane(env, 'first-word', 'reply', async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = modelAccessRequest(model.provider, model, {}).send(() => source);
+        const partial = fauxAssistantMessage('Morning light.');
+        for (const delta of ['Mor', 'ning ', 'light.']) source.push({ type: 'text_delta', contentIndex: 0, partial, delta });
+        source.push({ type: 'done', reason: 'stop', message: partial });
+        source.end();
+        const parts: string[] = [];
+        for await (const event of stream) if (event.type === 'text_delta') parts.push(event.delta);
+        assert.deepEqual(parts, mode === 'host' || mode === 'declared' ? ['Morning ', 'light.'] : ['Mor', 'ning ', 'light.'], mode);
+      });
+    });
+  }
+});
+
+for (const fault of ['pending', 'attempted', 'repairing', 'formatter'] as const) {
+  for (const started of [false, true]) {
+    test(`a throwing ${fault} ${started ? 'after' : 'before'} the first push settles the provider stream`,
+      { timeout: 3000 }, async t => {
+        const model = fauxProvider().getModel();
+        await withSubmission(async () => {
+          observeTurn([{ role: 'user', content: currentPrompt() }]);
+          await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'declare', async () => 'ok');
+          let failures = 0;
+          const fail = () => { failures++; throw new Error('batch fault'); };
+          const pass = () => false;
+          bindFileDeliveryCheck(fault === 'pending' ? fail : pass, fault === 'attempted' ? fail : pass,
+            fault === 'repairing' ? fail : pass);
+          if (fault === 'formatter') {
+            // Throw inside the formatter's first normalization, only for this fixture.
+            const replace = String.prototype.replace;
+            t.mock.method(String.prototype, 'replace', function (this: string, ...args: Parameters<typeof replace>) {
+              if (String(this) === 'Batchfixture ') fail();
+              return replace.apply(this, args);
+            });
+          }
+          await withDeploymentLane({}, 'first-word', 'reply', async () => {
+            const source = createAssistantMessageEventStream();
+            const stream = modelAccessRequest(model.provider, model, {}).send(() => source);
+            const partial = fauxAssistantMessage('Batchfixture tail');
+            const events = [
+              ...(started ? [{ type: 'start' as const, partial }] : []),
+              ...['Batch', 'fixture ', 'tail'].map(delta => ({ type: 'text_delta' as const, contentIndex: 0, delta, partial })),
+              { type: 'done' as const, reason: 'stop' as const, message: partial },
+            ];
+            for (const event of events) source.push(event);
+            source.end();
+            const seen = [];
+            for await (const event of stream) seen.push(event);
+            assert.equal(failures, 1);
+            const final = await stream.result();
+            if (started) {
+              assert.deepEqual(seen, [events[0], { type: 'error', reason: 'error', error: final }]);
+              assert.equal(final.stopReason, 'error');
+              assert.equal(final.errorMessage, 'batch fault');
+              assert.equal(final.model, model.id);
+            } else {
+              assert.deepEqual(seen, events);
+              assert.deepEqual(final, partial);
+            }
+          });
+        });
+      });
+  }
+}
+
+for (const reason of ['aborted', 'error'] as const) {
+  test('a declared step preserves the original held events when ' + reason, async () => {
+    const model = fauxProvider().getModel();
+    await withSubmission(async () => {
+      observeTurn([{ role: 'user', content: currentPrompt() }]);
+      await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'declare', async () => 'ok');
+      await withDeploymentLane({ CHICKPEA_SLACK_ANSWER_RELEASE: 'declared' }, 'first-word', 'reply', async () => {
+        const source = createAssistantMessageEventStream();
+        const abort = new AbortController();
+        const stream = modelAccessRequest(model.provider, model, { signal: abort.signal }).send(() => source);
+        const partial = fauxAssistantMessage('fragment');
+        const events = ['frag', 'ment'].map(delta => ({ type: 'text_delta' as const, contentIndex: 0, delta, partial }));
+        for (const event of events) source.push(event);
+        await new Promise(resolve => setImmediate(resolve));
+        if (reason === 'aborted') abort.abort();
+        const terminal = { type: 'error' as const, reason, error: { ...partial, stopReason: reason } };
+        source.push(terminal);
+        source.end();
+        const seen = [];
+        for await (const event of stream) seen.push(event);
+        assert.deepEqual(seen, [...events, terminal]);
+        assert.deepEqual(await stream.result(), terminal.error);
+      });
+    });
+  });
+}

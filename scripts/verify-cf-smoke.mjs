@@ -1434,29 +1434,15 @@ async function main() {
       'providers GET lists the three reviewed Gemini models after the key check',
       JSON.stringify(providerSummaries.google),
     );
+    const connection = await adminFetch(baseUrl, '/admin/api/providers/openai/connection');
     check(
-      providerSummaries.openai?.subscriptionAvailable === true && providerSummaries.openai?.subscriptionProtocol === 'chatgpt-plan',
-      'workerd advertises the official ChatGPT plan connection',
+      connection.status === 200 && connection.body?.method === 'api_key',
+      'workerd keeps the API key selected before a workspace subscription is connected',
     );
-    for (const action of ['start', 'poll', 'confirm-account']) {
-      const rejected = await adminFetch(baseUrl, `/admin/api/providers/openai/subscription/${action}`, {
-        method: 'POST',
-        body: JSON.stringify(action === 'start' ? {} : { attemptCapability: 'synthetic-workerd-attempt-capability' }),
-      });
-      check(
-        rejected.status === 409 && rejected.body?.error === 'unsupported_runtime',
-        `workerd rejects subscription ${action}`,
-        `HTTP ${rejected.status} ${rejected.body?.error ?? ''}`,
-      );
+    for (const [method, path] of [['POST', 'subscription/start'], ['PUT', 'auth-method'], ['POST', 'chatgpt-plan/prepare']]) {
+      const response = await adminFetch(baseUrl, '/admin/api/providers/openai/' + path, { method, body: '{}' });
+      check(response.status === 404, 'workerd omits retired ' + path);
     }
-    const subscriptionSelection = await adminFetch(baseUrl, '/admin/api/providers/openai/auth-method', {
-      method: 'PUT',
-      body: JSON.stringify({ method: 'subscription' }),
-    });
-    check(
-      subscriptionSelection.status === 409 && subscriptionSelection.body?.error === 'openai_subscription_missing',
-      'workerd requires a connected ChatGPT account before subscription selection',
-    );
     const imageModels = await adminFetch(baseUrl, '/admin/api/image-models');
     const imageModelIds = (imageModels.body?.models ?? []).map((model) => model.id);
     check(
@@ -1482,7 +1468,7 @@ async function main() {
       subscriptionImageSelection.status === 400 &&
         subscriptionImageSelection.body?.error === 'invalid_request' &&
         subscriptionImageSelection.body?.message ===
-          'openai/chatgpt-image is not available on this installation.',
+          'openai/chatgpt-image is not an image model.',
       'workerd rejects ChatGPT Image selection even with an OpenAI API key configured',
       `HTTP ${subscriptionImageSelection.status} ${subscriptionImageSelection.body?.error ?? ''}`,
     );
@@ -1757,7 +1743,7 @@ async function main() {
       `HTTP ${onboardingBeforeTry.status} stage=${String(onboardingBeforeTry.body?.stage)}`,
     );
     const onboardingWorkspaceDefault = await adminFetch(baseUrl, '/admin/api/workspace-model-default');
-    const onboardingTry = await adminFetch(baseUrl, '/admin/api/onboarding/try', {
+    const onboardingConnect = await adminFetch(baseUrl, '/admin/api/onboarding/try', {
       method: 'POST',
       body: JSON.stringify({
         expectedRevision: onboardingBeforeTry.body?.revision,
@@ -1766,11 +1752,23 @@ async function main() {
       }),
     });
     check(
+      onboardingConnect.status === 200 &&
+        onboardingConnect.body?.stage === 'connect_agent' &&
+        onboardingConnect.body?.agentId === 'agent_chickpea' &&
+        onboardingConnect.body?.slackAppId === APP_ID,
+      'model selection activates Chickpea and advances onboarding to Connect agent',
+      `HTTP ${onboardingConnect.status} stage=${String(onboardingConnect.body?.stage)}`,
+    );
+    const onboardingTry = await adminFetch(baseUrl, '/admin/api/onboarding/connect-agent', {
+      method: 'POST',
+      body: JSON.stringify({ expectedRevision: onboardingConnect.body?.revision, skipped: true }),
+    });
+    check(
       onboardingTry.status === 200 &&
         onboardingTry.body?.stage === 'try' &&
         onboardingTry.body?.agentId === 'agent_chickpea' &&
         onboardingTry.body?.slackAppId === APP_ID,
-      'model selection activates Chickpea and advances onboarding to its Slack DM',
+      'skipping Connect agent advances onboarding to the Chickpea Slack DM',
       `HTTP ${onboardingTry.status} stage=${String(onboardingTry.body?.stage)}`,
     );
     const onboardingDmAdmission = await postSignedEvent(eventsUrl, onboardingDmEvent());

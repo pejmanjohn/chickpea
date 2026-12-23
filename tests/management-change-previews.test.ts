@@ -422,8 +422,8 @@ test('a provider key removal names the Workspace image and coding models that us
         'The default coding model uses OpenAI, so coding workspaces use each Agent’s own model until a key is available.',
     ));
 
-    // ChatGPT Image runs on the connected subscription, so removing the key leaves it working.
-    await f.config.putWorkspaceModelRole({ workspaceId, role: 'image', modelId: 'openai/chatgpt-image' }, 1);
+    // GPT Image 2 runs on the connected subscription, so removing the key leaves it working.
+    await f.config.putWorkspaceModelRole({ workspaceId, role: 'image', modelId: 'openai/gpt-image-2' }, 1);
     await f.config.putWorkspaceModelRole({ workspaceId, role: 'coding', modelId: 'anthropic/claude-opus-5' }, 1);
     const unaffected = await preview(f, mcpContext(f), 'remove-openai-subscription-image', [{
       itemId: 'remove-key',

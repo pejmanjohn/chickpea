@@ -113,3 +113,49 @@ test(`a personal website login v${release.release} stored keeps its owner on dis
   assert.deepEqual(views.map(({ loginId, ownerKind }) => [loginId, ownerKind]), logins.map(({ id }) => [id, 'team']));
   assert.equal(views.some((view) => 'ownerMembershipId' in view), false);
 });
+
+test('a member connection beside the previous release fixture leaves its readback unchanged', async () => {
+  const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
+  const { encryptSlackSecretEnvelope } = await import('../src/slack/secret-envelope.ts');
+  // This frozen v1 envelope case guards encrypted purposes outside the fixture scanner.
+  const db = releaseDatabase();
+  try {
+    const { settings } = kit(db);
+    const stateKey = 'engine_subscription_state.codex.member_test';
+    assert.equal(settings.getSetting(stateKey), undefined);
+    assert.equal(contract.settings['engine_subscription_state.*'], 5);
+    const keyring = generateCredentialKeyring();
+    // Freeze v1 independently of the writer. No envelope or key goes into the fixtures.
+    const contextId = '73398570-352a-42e5-bbf6-9d155254b28e';
+    const revision = crypto.randomUUID();
+    const envelope = await encryptSlackSecretEnvelope(keyring, {
+      purpose: 'engine_subscription', deploymentId: contextId, identityClass: 'workspace_installation',
+      identityId: 'install_test', appId: 'claude-code', teamId: 'member_test', revision,
+    }, { token: 'fabricated' });
+    const key = 'engine_subscription.claude-code.member_test';
+    assert.ok(settings.replaceEncryptedCredentialRevision({ key, expectedRevision: null, revision, contextId, envelope }));
+    const expiresAt = '1900000000000';
+    const active = { generation: contextId, revision, expiresAt: Number(expiresAt) };
+    const record = JSON.stringify({ version: 1, active });
+    settings.setSetting(stateKey, record);
+    for (const appId of ['codex', 'codex-refresh']) {
+      const credential = 'engine_subscription.' + appId + '.member_test';
+      assert.equal(settings.getEncryptedCredentialRevision(credential), undefined);
+      const sealed = await encryptSlackSecretEnvelope(keyring, {
+        purpose: 'engine_subscription', deploymentId: contextId, identityClass: 'workspace_installation',
+        identityId: 'install_test', appId, teamId: 'member_test', revision,
+      }, { [appId === 'codex' ? 'accessToken' : 'refreshToken']: 'fabricated', accountId: 'example', expiresAt });
+      assert.ok(settings.replaceEncryptedCredentialRevision({
+        key: credential, expectedRevision: null, revision, contextId, envelope: sealed,
+      }));
+    }
+    const readback = maskedJson(await atScenarioClock(() => readConfigStorageScenario(kit, db)));
+    assert.deepEqual(readbackLosses(release.readback, readback), []);
+    assert.equal(settings.getSetting(stateKey), record);
+    assert.equal(settings.getSetting(key), undefined);
+    assert.equal(settings.getEncryptedCredentialRevision(key)?.revision, revision);
+    assert.equal(contract.credentialPurposes.engine_subscription, 8);
+  } finally {
+    db.close();
+  }
+});

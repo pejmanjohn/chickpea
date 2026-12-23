@@ -13,7 +13,6 @@ import { resolveModel } from '@flue/runtime/internal';
 import { getApiProvider } from '@earendil-works/pi-ai/compat';
 
 import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
-import { resolveOpenAiAuthMethod, saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { activateModelCatalog } from '../src/model-catalog/catalog.ts';
 import { parseModelCatalogBytes } from '../src/model-catalog/schema.ts';
@@ -34,8 +33,8 @@ if (args.has('--help')) {
   console.log('Offline fixture check: npm run verify:slack-streaming-policy');
   console.log(
     'Live evaluation: npm run verify:slack-streaming-policy:live -- --live ' +
-      '--lane <subscription|openai-api-key|anthropic-api-key> --model <id> ' +
-      '[--trials <1-10>] [--state-db <path>] [--catalog-file <path>]',
+      '--lane <openai-api-key|anthropic-api-key> --model <id> ' +
+      '[--trials <1-10>] [--catalog-file <path>]',
   );
   console.log('Live mode consumes quota, never calls Slack, and never prints model output.');
   process.exit(0);
@@ -58,8 +57,8 @@ if (args.has('--validate-fixtures')) {
 assert.equal(args.has('--live'), true, 'refusing model traffic without the explicit --live flag');
 const lane = String(args.get('--lane') ?? '');
 assert.ok(
-  lane === 'subscription' || lane === 'openai-api-key' || lane === 'anthropic-api-key',
-  '--lane must be subscription, openai-api-key, or anthropic-api-key',
+  lane === 'openai-api-key' || lane === 'anthropic-api-key',
+  '--lane must be openai-api-key or anthropic-api-key. Check subscriptions in a connected workspace with a Slack turn.',
 );
 const modelId = String(args.get('--model') ?? '');
 assert.match(modelId, /^[a-z0-9][a-z0-9._-]{0,127}$/, '--model must be a safe model id');
@@ -71,15 +70,12 @@ assert.ok(
 
 const provider = lane === 'anthropic-api-key' ? 'anthropic' : 'openai';
 const canonicalModel = `${provider}/${modelId}`;
-const expectedHost = lane === 'subscription' ? 'chatgpt.com' : `api.${provider}.com`;
+const expectedHost = `api.${provider}.com`;
 const catalogFile = args.get('--catalog-file');
 const hostedCatalog = typeof catalogFile === 'string'
   ? await readHostedCatalog(catalogFile)
   : undefined;
-const statePath = lane === 'subscription' ? String(args.get('--state-db') ?? '') : ':memory:';
-if (lane === 'subscription') {
-  assert.ok(statePath, '--state-db is required for a subscription evaluation');
-} else {
+{
   const keyName = provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY';
   assert.ok(process.env[keyName], `${keyName} is required`);
   if (provider === 'openai') {
@@ -96,21 +92,14 @@ globalThis.fetch = async (input, init) => {
     typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
   );
   destinations.push(url.hostname);
-  if (url.hostname !== expectedHost &&
-      !(lane === 'subscription' && url.hostname === 'auth.openai.com')) {
+  if (url.hostname !== expectedHost) {
     throw new Error(`Slack streaming policy evaluation blocked unexpected host ${url.hostname}.`);
   }
   return nativeFetch(input, init);
 };
 
-const settings = new SqliteSettingsStore(statePath);
-const priorOpenAiMethod = provider === 'openai'
-  ? await resolveOpenAiAuthMethod(settings)
-  : undefined;
+const settings = new SqliteSettingsStore(':memory:');
 try {
-  if (provider === 'openai') {
-    await saveOpenAiAuthMethod(settings, lane === 'subscription' ? 'subscription' : 'api_key');
-  }
   const route = await resolveRuntimeModel('slack_streaming_policy_evaluation', canonicalModel, {
     settings,
     ...(hostedCatalog
@@ -129,9 +118,7 @@ try {
   const api = getApiProvider(model.api);
   assert.ok(api, `API handler ${model.api} must be registered`);
   const options = {
-    apiKey: lane === 'subscription'
-      ? 'chickpea-boundary-managed'
-      : process.env[provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'],
+    apiKey: process.env[provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'],
     maxTokens: 2_000,
   };
   const trials = [];
@@ -163,12 +150,7 @@ try {
   }
   const report = evaluateSlackStreamingPolicy(trials);
   assert.ok(destinations.includes(expectedHost), `model traffic must reach ${expectedHost}`);
-  assert.equal(
-    destinations.every((host) =>
-      host === expectedHost || (lane === 'subscription' && host === 'auth.openai.com')
-    ),
-    true,
-  );
+  assert.ok(destinations.every(host => host === expectedHost));
   console.log(JSON.stringify({
     ok: report.pass,
     lane,
@@ -180,7 +162,6 @@ try {
   if (!report.pass) process.exitCode = 1;
 } finally {
   globalThis.fetch = nativeFetch;
-  if (priorOpenAiMethod) await saveOpenAiAuthMethod(settings, priorOpenAiMethod);
   settings.close();
 }
 

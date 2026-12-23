@@ -28,6 +28,7 @@ import { SqliteWorkStore } from '../src/work/store.ts';
 import type { BindingId, RunId, WorkId, WorkStore } from '../src/work/types.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 import { TEAM_PLAN, usd } from './helpers/billing-summaries.ts';
+import { usageVendors } from './helpers/usage-vendors.ts';
 import { withDirectSlackInstall } from './helpers/direct-slack-install.ts';
 
 test('committed deployment internalizes Usage defaults and keeps independent kill switches', async () => {
@@ -840,10 +841,13 @@ const REPORT_PEOPLE = {
 async function hostedUsageAdmin(
   t: TestContext,
   usageRead?: PlatformBillingPort['usage'],
-  options: { publicRun?: boolean; principal?: AuthPrincipal } = {},
+  options: { publicRun?: boolean; principal?: AuthPrincipal; ownKey?: boolean } = {},
 ) {
   const now = Date.now();
-  const summary: BillingSummary = { ...TEAM_PLAN, period: { start: new Date(now - 3 * DAY_MS), end: new Date(now + 27 * DAY_MS) } };
+  const summary: BillingSummary = {
+    ...TEAM_PLAN, funding: options.ownKey ? 'own_key' : TEAM_PLAN.funding,
+    period: { start: new Date(now - 3 * DAY_MS), end: new Date(now + 27 * DAY_MS) },
+  };
   const reads: Array<{ installationId: string; from: number; to: number }> = [];
   configurePlatformBilling({
     summary: async () => summary,
@@ -888,7 +892,7 @@ async function hostedUsageAdmin(
   });
   const get = async (path: string, env: Record<string, unknown> = REPORT_HOSTED) =>
     app.request(path, { headers: testAdminHeaders(REPORT_TOKEN) }, env);
-  return { get, reads, summary, startedAt, yesterday: new Date(startedAt).toISOString().slice(0, 10) };
+  return { get, usage, reads, summary, startedAt, yesterday: new Date(startedAt).toISOString().slice(0, 10) };
 }
 
 const billedRows = (day: string): BilledUsageRow[] => [
@@ -1071,3 +1075,78 @@ test('a web chat run reads as Web chat everywhere in Usage, links the chat only 
     usage.close();
   }
 });
+
+for (const { engine, vendor, model, name } of usageVendors) {
+  test(`Usage groups, filters and names every ${vendor} activity by vendor and catalog model`, async (t) => {
+    const { get, usage, startedAt } = await hostedUsageAdmin(t, undefined, { ownKey: true });
+    const from = startedAt + 60_000;
+    const to = from + 10_000;
+    for (const id of ['ordinary', 'scheduled', 'stopped', 'pending', 'prior']) {
+      const provider = id === 'ordinary' ? vendor : engine;
+      const start = id === 'prior' ? from - 5_000 : from;
+      await usage.admitOperation(slackUsageRow({
+        operationId: id, startedAt: start, agentId: 'agent_report', installationId: REPORT_INSTALLATION,
+        requestedProvider: id === 'prior' ? null : provider, requestedModel: model,
+        ...(id === 'scheduled' ? { operationKind: 'routine_run', routineRunId: id, runId: 'run_scheduled' } : {}),
+        ...(id === 'stopped' ? { conversationKind: 'direct_message', channelId: 'Dweb_abcdefghijklmnop' } : {}),
+      }));
+      if (id === 'pending') continue;
+      const stopped = id === 'stopped' || id === 'prior';
+      await usage.recordTerminal({
+        operationId: id, executionId: `exec_${id}`, status: stopped ? 'interrupted' : 'completed',
+        finishedAt: start + 100, observedAt: start + 100, providerRoute: id === 'prior' ? null : provider, requestedProvider: provider,
+        requestedModel: model, returnedProvider: stopped ? null : provider, returnedModel: stopped ? null : model,
+        credentialRefId: null, credentialVersion: null, usageCompleteness: 'complete', inputTokens: 10,
+        outputTokens: 5, totalTokens: 15, usageUnknownReason: null,
+        estimateCompleteness: 'not_priced', estimateAmountMicros: null, estimateCurrency: null,
+        priceVersionId: null, priceUnknownReason: 'price_unknown',
+      });
+    }
+    const read = async (path: string) => {
+      const response = await get(`/admin/api/usage/${path}`);
+      const text = await response.text();
+      assert.equal(response.status, 200, text);
+      assert.doesNotMatch(text, /claude-code|codex/i, path);
+      return JSON.parse(text);
+    };
+    const range = `from=${from}&to=${to}`;
+    const summary = await read(`summary?${range}&groupBy=provider`);
+    assert.equal(summary.groups.length, 1);
+    assert.deepEqual(summary.groups[0], { ...summary.totals, key: vendor, label: vendor });
+    assert.equal(summary.totals.operationCount, 4);
+    assert.equal(summary.totals.totalTokens, 45);
+    const overview = await read(`overview?${range}&groupBy=provider&provider=${vendor}`);
+    assert.deepEqual(overview.current, summary);
+    assert.deepEqual(overview.previous.groups, [{ ...overview.previous.totals, key: vendor, label: vendor }]);
+    assert.equal(overview.previous.totals.operationCount, 1);
+    const models = await read(`summary?${range}&groupBy=model&provider=${vendor}`);
+    assert.deepEqual(models.groups, [{ ...summary.totals, key: model, label: model }]);
+
+    const { items } = await read(`operations?${range}&provider=${vendor}`);
+    assert.deepEqual(items.map((item: { operation: { operationId: string } }) => item.operation.operationId).sort(),
+      ['ordinary', 'pending', 'scheduled', 'stopped']);
+    for (const item of items) {
+      const { hosted, ...detail } = item;
+      const id = detail.operation.operationId;
+      assert.deepEqual(await read(`operations/${id}`), detail);
+      assert.equal(detail.projection, id === 'scheduled' ? 'public' : 'redacted');
+      assert.equal(detail.operation.requestedProvider, vendor);
+      assert.equal(hosted.modelName, name);
+      if (id === 'stopped') assert.equal(detail.operation.webChat, true);
+      for (const measurement of detail.measurements) {
+        assert.equal(measurement.requestedProvider, vendor);
+        assert.equal(measurement.providerRoute, vendor);
+        assert.equal(measurement.returnedProvider, id === 'stopped' ? null : vendor);
+        assert.equal(measurement.estimateAmountMicros, null);
+      }
+    }
+    const report = await read(`report?${range}`) as UsageReport;
+    assert.deepEqual(report.providers, [vendor]);
+    assert.deepEqual(report.models.map((row) => [row.key, row.name]), [[`${vendor}/${model}`, name]]);
+    assert.equal(report.agents?.find((row) => row.key === 'agent_report')?.mainModel, name);
+
+    const raw = await usage.summarize({ from, to, groupBy: 'provider', filters: { provider: [engine] } });
+    assert.deepEqual(raw.groups.map((row) => [row.key, row.operationCount]), [[engine, 3]]);
+    assert.equal((await usage.getOperation('scheduled'))?.measurements[0]?.returnedProvider, engine);
+  });
+}

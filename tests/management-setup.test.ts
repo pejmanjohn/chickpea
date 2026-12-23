@@ -13,6 +13,12 @@ import {
   connectionAccountSecretSettingKey,
   saveConnectionAccountSecret,
 } from '../src/config/connector-secrets.ts';
+import { loadOrCreateNodeCredentialKeyring } from '../src/slack/credential-keyring.ts';
+import { createAdminRoutes } from '../src/admin/routes.ts';
+import { useOfflineEngineLaneForTests } from '../src/config/model-routing.ts';
+import { unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { testAdminAuthority } from './helpers/admin-auth.ts';
+import { withEnv } from './helpers/env.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import { connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
 import { GOOGLE_WORKSPACE_SCOPE_OPTIONS, googleWorkspaceApiPolicy } from '../src/config/api-oauth-policy.ts';
@@ -796,13 +802,18 @@ test('management provider impact includes the Workspace default and inheriting A
   }
 });
 
-test('a provider key is validated in the browser lane and never enters MCP state or receipts', async () => {
+for (const scenario of ['first key', 'blocked', 'offered', 'member'] as const) test(scenario === 'first key'
+  ? 'first-key setup is the one storage exception to main: no redundant api_key selector'
+  : 'browser provider setup keeps the old selector and secrets out of MCP state and receipts: ' + scenario, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-setup-provider-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'state.sqlite');
   let sequence = 0;
-  const identity = new SqliteIdentityStore(':memory:', { now: () => START });
+  const identity = new SqliteIdentityStore(path, { now: () => START });
   const owner = await createSlackOwner(identity, { now: START, suffix: 'provider-add' });
-  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  const config = new SqliteConfigStore(path, agentRoutineDeletion, { agents: [] });
   const management = new SqliteManagementStore(':memory:');
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = new SqliteSettingsStore(path);
   const usage = new SqliteUsageStore(':memory:');
   try {
     await config.ensureWorkspaceInstallation({
@@ -836,7 +847,33 @@ test('a provider key is validated in the browser lane and never enters MCP state
     requireMutationResult(result);
     assert.equal(result.outcomes[0]?.disposition, 'setup_required');
     const setupId = result.outcomes[0]!.setupOperationId!;
+    const selector = 'provider.openai.authMethod';
+    if (scenario !== 'first key') await settings.setSetting(selector, 'subscription');
+    const ring = loadOrCreateNodeCredentialKeyring({ path: join(directory, 'keyring.json') });
+    await identity.ensureSlackCredentialControl({ currentKeyId: ring.currentKeyId });
+    const seen: string[] = [];
+    const principal = browserPrincipal(owner);
+    const platformEnv = scenario === 'offered'
+      ? { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'codex' }]) } : undefined;
+    if (platformEnv) t.after(useOfflineEngineLaneForTests(platformEnv));
+    const admin = createAdminRoutes({
+      settings,
+      identity: testAdminAuthority('fixture', undefined, identity, principal).identity,
+      authService: { async authenticateRequest(request) {
+        assert.equal(request.headers.get('origin'), 'http://localhost');
+        assert.equal(request.headers.get('cookie'), cookie);
+        assert.equal((await resolveProviderApiKey('openai', undefined, settings)).source, 'stored');
+        if (request.method === 'PUT') {
+          assert.deepEqual(await request.clone().json(), { method: 'api_key', expectedRevision: null });
+        }
+        seen.push(request.method);
+        // Lose permission between the status read and the actual choice.
+        return scenario === 'member' && request.method === 'PUT' ? { ...principal, role: 'member' } : principal;
+      } },
+    });
     const app = createManagementSetupRoutes({
+      admin,
+      ...(platformEnv && { platformEnv }),
       management,
       config,
       settings,
@@ -858,25 +895,33 @@ test('a provider key is validated in the browser lane and never enters MCP state
       body: JSON.stringify({ capability: 'p'.repeat(43) }),
     });
     const cookie = exchange.headers.get('set-cookie')!;
-    const completed = await app.request(`http://localhost/setup/${setupId}/complete`, {
+    const completed = await withEnv({
+      SLACK_STATE_DB_PATH: path, CHICKPEA_CREDENTIAL_KEYRING_PATH: join(directory, 'keyring.json'), OPENAI_API_KEY: undefined,
+    }, () => app.request(`http://localhost/setup/${setupId}/complete`, {
       method: 'POST',
       headers: {
         origin: 'http://localhost', cookie,
         'content-type': 'application/x-www-form-urlencoded',
       },
       body: new URLSearchParams({ apiKey: 'sk-browser-only' }).toString(),
-    });
-    assert.equal(completed.status, 303);
+    }));
     assert.equal((await resolveProviderApiKey('openai', undefined, settings)).apiKey, 'sk-browser-only');
+    assert.equal(await settings.getSetting(selector), scenario === 'first key' ? undefined : 'subscription');
+    assert.deepEqual(seen, scenario === 'first key' ? [] : scenario === 'offered' ? ['GET'] : ['GET', 'PUT']);
+    const choice = await settings.getSetting('provider.openai.connection');
+    if (scenario === 'blocked') assert.equal(JSON.parse(choice!).method, 'api_key');
+    else assert.equal(choice, undefined);
+    assert.equal(completed.status, scenario === 'member' ? 422 : 303);
     const imageRole = await config.getWorkspaceModelRole(owner.user.slackTeamId, 'image');
     assert.equal(imageRole?.modelId, OPENAI_API_IMAGE_DEFAULT_MODEL_ID);
     assert.equal(imageRole?.revision, 1);
     assert.equal(imageRole?.lastChangedByMembershipId, owner.membership.id);
     const setup = await management.getSetup(setupId);
-    assert.equal(setup?.status, 'completed');
+    assert.equal(setup?.status, scenario === 'member' ? 'failed' : 'completed');
     assert.doesNotMatch(JSON.stringify(setup), /sk-browser-only/);
     assert.doesNotMatch(JSON.stringify(await management.getRequest(result.operationId)), /sk-browser-only/);
-    assert.doesNotMatch(JSON.stringify(setup?.receipt), /sk-browser-only/);
+    if (scenario === 'member') assert.equal(setup?.receipt, undefined);
+    else assert.doesNotMatch(JSON.stringify(setup?.receipt), /sk-browser-only/);
   } finally {
     identity.close();
     config.close();

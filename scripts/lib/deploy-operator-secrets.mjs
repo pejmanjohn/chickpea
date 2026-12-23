@@ -24,7 +24,20 @@ const MAX_SECRETS = 32;
 const MAX_VALUE_LENGTH = 4096;
 const RESERVED_PREFIXES = ['CHICKPEA_'];
 
-export function readOperatorSecretsFile(filePath) {
+export const ringPrefix = 'CHICKPEA_CREDENTIAL_KEY_';
+export const transportKey = 'CHICKPEA_ENGINE_TRANSPORT_KEY';
+export const retiredEngineInputs = [
+  'CHICKPEA_CLAUDE_OPERATOR_PAYS_IF_UNCONNECTED', 'CHICKPEA_CODEX_OPERATOR_PAYS_IF_UNCONNECTED',
+  'CHICKPEA_ENGINE_MEMBER_KEY_ID', 'NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH',
+];
+
+export function engineTransport(env) {
+  const secrets = readOperatorSecretsFile(env[OPERATOR_SECRETS_ENV], { engine: true });
+  if (!secrets[transportKey]) throw new Error('Supply a dedicated transport key in ' + OPERATOR_SECRETS_ENV + '.');
+  return secrets[transportKey];
+}
+
+export function readOperatorSecretsFile(filePath, { engine } = {}) {
   if (typeof filePath !== 'string' || filePath.length === 0) {
     throw new Error(`${OPERATOR_SECRETS_ENV} must be an absolute path to an owner-only JSON file.`);
   }
@@ -41,8 +54,15 @@ export function readOperatorSecretsFile(filePath) {
   if (entries.length > MAX_SECRETS) throw new Error(`${OPERATOR_SECRETS_ENV} names too many secrets.`);
   const secrets = {};
   for (const [name, value] of entries) {
+    if (engine && name === transportKey) {
+      if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value) ||
+          Buffer.from(value, 'base64url').toString('base64url') !== value) throw new Error('Invalid engine transport key.');
+      secrets[name] = value;
+      continue;
+    }
+    if (name.startsWith(ringPrefix)) throw new Error('Worker credential slots are managed by the deployment wrapper.');
     if (!NAME.test(name)) throw new Error(`${OPERATOR_SECRETS_ENV}: "${name}" is not a valid secret name.`);
-    if (RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+    if (name === 'NATIVE_ENGINE_CLAUDE_TOKEN' || name === 'NATIVE_ENGINE_CODEX_AUTH' || name === 'ENGINE' || RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) {
       throw new Error(`${OPERATOR_SECRETS_ENV}: "${name}" is managed by the deployment wrapper and cannot be supplied here.`);
     }
     if (typeof value !== 'string' || value.trim().length === 0 || value.length > MAX_VALUE_LENGTH) {

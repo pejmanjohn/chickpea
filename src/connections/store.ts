@@ -2898,7 +2898,7 @@ async function resumeDependentSchedules(
       state,
     }, schedule.revision);
     indexConnectionSchedule(index, updated, schedule);
-    if (schedule.state !== 'active' && state === 'active') changed += 1;
+    if (schedule.state !== 'active' && updated.state === 'active') changed += 1;
   }
   return changed;
 }

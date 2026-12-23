@@ -1,6 +1,9 @@
+import { seedSubscription } from './fixtures/workspace-subscription.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
+import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import type { EffectiveConnectionAccount } from '../src/connections/types.ts';
@@ -1873,5 +1876,30 @@ test('rows written before the fold column existed decode with no fold record', (
     assert.equal(reopened.runnerView('old').job!.fold, undefined, 'a record this release cannot read is none');
   } finally {
     db.close();
+  }
+});
+
+test('a teammate contributes information only when a subscription turn uses personal access', async () => {
+  const s = store();
+  const model = 'anthropic/claude-sonnet-4-6';
+  const route = { agentId: 'agent_fold', engine: 'claude-code', ownerMembershipId: 'mem_person' } as const;
+  const { ConfigStoreLogic } = await import('../src/config/store.ts');
+  const config = new ConfigStoreLogic(s.db, (await import('../src/routines/store.ts')).agentRoutineDeletion, { agents: [] });
+  config.createAgent({ ...job('head', '101').assignment.agent, creatorMembershipId: route.ownerMembershipId });
+  useOfflineEngineLaneForTests({ ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: route.engine }]) });
+  await seedSubscription(s.db, 'anthropic');
+  try {
+    const head = job('head', '101', { actorMembershipId: 'mem_person' }, { model });
+    const teammate = job('teammate', '102', { userId: 'U_TEAMMATE', actorMembershipId: 'mem_other' }, { model });
+    enqueueAll(s, [head, teammate]);
+    s.turns.freezeRuntimePlan(head.id, compileRuntimePlanV2({
+      turn: head.turn, assignment: head.assignment, instructions: 'Help.', memoryEpoch: 1,
+      effectiveConnections: [PERSONAL_CONNECTION], ...engineRuntimeModel(route, model),
+    }));
+    const claim = s.turns.fold({ phase: 'start', headId: head.id });
+    assert.deepEqual(claim.messages.map(m => [m.turnJobId, m.informationOnly]), [[teammate.id, true]]);
+  } finally {
+    useOfflineEngineLaneForTests(undefined);
+    s.db.close();
   }
 });

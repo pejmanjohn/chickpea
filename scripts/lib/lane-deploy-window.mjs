@@ -10,7 +10,7 @@ import {
   readEnvironmentRegistry,
   reclaimEnvironment,
 } from './environment-registry.mjs';
-import { LANE_STEPS, assertNotHeldElsewhere, leaseCall, leaseSql, parseLeaseRows, resolveLaneAuthority } from './lane-lease.mjs';
+import { LANE_STEPS, assertNotHeldElsewhere, leaseCall, leaseSql, parseLeaseRows, readLease, resolveLaneAuthority } from './lane-lease.mjs';
 import { heldLane } from './lane-renewal.mjs';
 
 export { describeLeaseFailure } from './lane-renewal.mjs';
@@ -120,6 +120,14 @@ export function requireLaneLease({ target, worktreePath, openCoordinator, regist
   return true;
 }
 
+export function laneHoldUntil({ target, worktreePath, openCoordinator, registryRoot }) {
+  const held = leaseFor(target, worktreePath, openCoordinator, registryRoot);
+  if (!held) return Infinity;
+  const row = readLease(held.coordinator.execute, target);
+  if (row?.nonce !== held.lease.nonce) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target, reason: 'taken' });
+  return Math.floor(row.expiresAt * 1000);
+}
+
 export function deployIntentSummary(preflight) {
   const { deploymentMetadata: metadata, registration, localContract, setupFlow } = preflight;
   return {
@@ -137,7 +145,7 @@ export function deployIntentSummary(preflight) {
 }
 
 export function openLaneDeployWindow({
-  target, worktreePath, intent, steps = LANE_STEPS, openCoordinator, registryRoot, onEnd,
+  target, worktreePath, intent, preserveIntent = false, steps = LANE_STEPS, openCoordinator, registryRoot, onEnd,
   wallNow = Date.now, monotonicNow = () => performance.now(), tickMs,
 }) {
   const held = leaseFor(target, worktreePath, openCoordinator, registryRoot);
@@ -145,7 +153,7 @@ export function openLaneDeployWindow({
   const { coordinator, lease } = held;
   assertLive(leaseCall(coordinator.execute, 'renew', lease), target);
   const sentAt = { wall: wallNow(), monotonic: monotonicNow() };
-  const [rows] = coordinator.execute([leaseSql.checkpoint({ ...lease, steps, intent })]);
+  const [rows] = coordinator.execute([leaseSql.checkpoint({ ...lease, steps, intent, preserveIntent })]);
   if (!parseLeaseRows(rows)) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target, reason: 'taken' });
   const grantedSeconds = rows[0].window_seconds;
   if (!Number.isFinite(grantedSeconds) || grantedSeconds <= 0) throw new EnvironmentRegistryError('INVALID_LANE_ROW');
@@ -155,7 +163,7 @@ export function openLaneDeployWindow({
     ...window,
     commit(receipt) {
       if (window.ended()) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target, reason: 'the deploy window ended' });
-      if (!leaseCall(coordinator.execute, 'commit', { ...lease, receipt }).ok) {
+      if (!leaseCall(coordinator.execute, 'commit', { ...lease, receipt, preserveIntent }).ok) {
         throw new EnvironmentRegistryError('LEASE_LOST', { lane: target });
       }
       settled = true;

@@ -1,3 +1,6 @@
+import { installLegacyAgentFunding } from './helpers/legacy-agent-funding.ts';
+import { AGENT, recipeAgent } from './helpers/agent-recipe-setup.ts';
+import { unusedEngineBinding } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -855,4 +858,21 @@ test('a schedule preview takes a press as a next turn, though it takes no follow
   assert.equal(pressed.kind, 'admitted');
   assert.equal(pressed.kind === 'admitted' && pressed.row.practiceId, 'pv_preview_press');
   assert.match(pressed.kind === 'admitted' ? pressed.row.question! : '', /^Pressed "Approve" on the card "Spring sale"/);
+});
+
+test('an inert historical row cannot prevent preview admission, replay or model access', async () => {
+  const installation = hostedInstallation('inst_preview_funding', { ENGINE: unusedEngineBinding });
+  const { testRuns, config } = installation.stores;
+  config.createAgent(recipeAgent());
+  const request = { ...admission(installation, { agentId: AGENT }), newPracticeId: 'pv_first' };
+  assert.equal(testRuns.admit(request, NOON).kind, 'admitted');
+  const choice = { engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-6' };
+  installLegacyAgentFunding(config.db);
+  config.db.run(`INSERT INTO config_agent_funding
+    (agent_id, credential_incarnation, engine_id, model_pin, owner_membership_id, agent_revision, created_at, updated_at)
+    SELECT id, credential_incarnation, ?, ?, creator_membership_id, revision, ?, ? FROM config_agents WHERE id = ?`,
+    choice.engine, choice.modelPin, NOON, NOON, AGENT);
+  assert.ok(testRuns.bindModelAccess(request.instanceId, 'submission')?.runtimePlan);
+  assert.ok(testRuns.replay(request, NOON));
+  assert.equal(testRuns.admit(request, NOON).kind, 'replayed');
 });

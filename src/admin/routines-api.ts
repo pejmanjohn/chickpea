@@ -23,10 +23,12 @@ import {
 import { nodeRoutineSchedulerAvailable } from '../routines/runtime-state.ts';
 import {
   RoutineStateError,
+  SCHEDULE_UNAVAILABLE,
   type RoutineDefinition,
   type RoutineRun,
   type RoutineStore,
 } from '../routines/types.ts';
+import { customerModel } from '../usage/customer-model.ts';
 import type { UsageStore } from '../usage/types.ts';
 import type { WorkStore } from '../work/types.ts';
 import {
@@ -37,6 +39,7 @@ import {
 
 interface RoutineAdminApiOptions {
   store: (c: Context) => RoutineStore;
+  config?: (c: Context) => import('../config/store.ts').ConfigStore;
   id?: () => string;
   capability?: (c: Context) => RoutineCapability;
   usage?: (c: Context) => UsageStore;
@@ -323,7 +326,7 @@ function readableRoutineDetail(
     authorityMode: routine.authorityMode,
     projectedDailyStarts: routine.projectedDailyStarts,
     pausedAt: routine.pausedAt,
-    pausedReason: routine.pausedReason,
+    pausedReason: routine.pausedReason === SCHEDULE_UNAVAILABLE ? null : routine.pausedReason,
     disabledAt: routine.disabledAt,
     disabledReason: routine.disabledReason,
     deletedAt: routine.deletedAt,
@@ -341,7 +344,7 @@ function redactedRoutineDetail(
     authorityMode: routine.authorityMode,
     projectedDailyStarts: routine.projectedDailyStarts,
     pausedAt: routine.pausedAt,
-    pausedReason: routine.pausedReason,
+    pausedReason: routine.pausedReason === SCHEDULE_UNAVAILABLE ? null : routine.pausedReason,
     disabledAt: routine.disabledAt,
     disabledReason: routine.disabledReason,
     deletedAt: routine.deletedAt,
@@ -404,7 +407,7 @@ async function runDetail(
     finishedAt: run.finishedAt,
     resolvedAccessHash: run.resolvedAccessHash,
     resolvedAgentId: run.resolvedAgentId,
-    model: run.model,
+    model: customerModel(run.model),
     inputTokens: run.inputTokens,
     outputTokens: run.outputTokens,
     cacheReadTokens: run.cacheReadTokens,
@@ -470,7 +473,6 @@ function safeRoutineUsage(
       routineId: operation.routineId,
       routineLabel: publicLabels ? operation.routineLabel : null,
       routineRunId: operation.routineRunId,
-      requestedProvider: operation.requestedProvider,
       requestedModel: operation.requestedModel,
       coverage: operation.coverage,
       telemetrySchemaVersion: operation.telemetrySchemaVersion,
@@ -483,10 +485,7 @@ function safeRoutineUsage(
       operationId: measurement.operationId,
       operationStatus: measurement.operationStatus,
       observedAt: measurement.observedAt,
-      providerRoute: measurement.providerRoute,
-      requestedProvider: measurement.requestedProvider,
       requestedModel: measurement.requestedModel,
-      returnedProvider: measurement.returnedProvider,
       returnedModel: measurement.returnedModel,
       usageCompleteness: measurement.usageCompleteness,
       inputTokens: measurement.inputTokens,

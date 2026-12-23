@@ -11,7 +11,7 @@ import type { SlackCredentialControl, SlackCredentialRevision } from '../identit
 import { installationObjectName } from '../config/installation-scope.ts';
 import { RUN_REVIEW_PSEUDONYM_SETTING } from '../review/capture.ts';
 import { runReviewConfigured } from '../review/port.ts';
-import type { AdmissionStatusMark } from './admission-activity.ts';
+import type { AdmissionStatusMark } from './admission-mark.ts';
 import type { AdmissionAgentWake } from './admission-agent-wake.ts';
 import { SLACK_SETTING_KEYS } from './credentials.ts';
 import { GATEWAY_DEPLOYMENT_IDENTITY_SETTING } from './gateway/identity.ts';
@@ -52,6 +52,9 @@ export interface ThreadRunnerTurnOps {
    * one round trip.
    */
   begin: [{
+    openingFence?: true;
+    nativeTurns?: true;
+    checkReads?: boolean;
     id: string;
     /**
      * The runner's web conversation level (runnerBeginView). None reads as 0,
@@ -101,6 +104,11 @@ export interface ThreadRunnerTurnOps {
 }
 
 export interface RunnerTurnBegin {
+  /** Closes when the admission Slack call finishes. Never persisted. */
+  opening?: ReadableStream<Uint8Array>;
+  /** Accepts native plans, funded batches and settlement tool state. */
+  nativeTurns?: true;
+  readVersions?: string[];
   view: RunnerTurnJobView;
   /** The pending turn's workspace installation, when there is one. */
   installation?: WorkspaceInstallation;
@@ -147,32 +155,18 @@ export type ThreadRunnerTurnResult<K extends ThreadRunnerTurnKind> = ThreadRunne
 
 /** What the state store hands a thread runner with each turn it dispatches. */
 export interface ThreadRunnerJobPayload {
+  actor?: import('./actor-name.ts').ActorName;
+  reads?: import('./turn-plan-reads.ts').TurnReadBundle;
   /**
    * The turn's presentation as the state store held it at hand-off. The
    * runner keeps the authoritative copy from then on.
    */
   presentation?: SlackRunPresentation;
-  /**
-   * The gateway bot identity the state store verified within the window
-   * (installation-execution.ts), taken into the runner's cache instead of an
-   * `auth.test` of its own. Absent from an older state store, or when the
-   * state store holds no fresh verification: the runner verifies as before.
-   * Never stored: `admit` keeps no payload.
-   */
+  /** Fresh gateway verification. Older stores omit it. The runner drops the payload before storage. */
   gatewayIdentity?: CarriedGatewayIdentity;
-  /**
-   * The wake the state store sent the turn's Agent object as it handed the
-   * turn over (admission-agent-wake.ts). Kept in memory for the turn's first
-   * attempt, whose freeze then sends no second wake to that object. Absent
-   * from an older state store: the freeze wakes it as before. Never stored.
-   */
+  /** First attempt only. Without this wake the runner wakes the Agent at freeze. */
   agentWake?: AdmissionAgentWake;
-  /**
-   * The status write the state store made before the hand-off
-   * (admission-activity.ts), for the first attempt's `turn_latency` only:
-   * whether the status showed is the presentation's to say. Absent from an
-   * older state store, or when it made none. Never stored.
-   */
+  /** First-attempt timing only. The presentation records whether the status showed. */
   admissionStatus?: AdmissionStatusMark;
 }
 

@@ -11,10 +11,8 @@ import {
   revisionedAlias,
 } from '../src/model-catalog/provider-alias.ts';
 import { parseModelCatalogBytes } from '../src/model-catalog/schema.ts';
-import {
-  isOpenAiSubscriptionProviderId,
-  openAiSubscriptionModelSpecifier,
-} from '../src/openai-subscription/provider.ts';
+import { retiredProvider } from '../src/config/retired-model.ts';
+import { registerFrozenRuntimeModelRoute, RuntimeModelReadinessError } from '../src/config/runtime-model.ts';
 import {
   ANTHROPIC_COMPAT_PROVIDER_ID,
   OPENAI_PLATFORM_COMPAT_PROVIDER_ID,
@@ -91,12 +89,12 @@ test('the recognizer accepts only its own family and never a bundled id', () => 
   assert.equal(isRevisionedAlias('openaiPlatform', 'chickpea-openai-platform-r7-abcdef01234'), false);
   assert.equal(isRevisionedAlias('openaiPlatform', 'chickpea-openai-platform-r7-ABCDEF012345'), false);
 
-  assert.equal(isOpenAiSubscriptionProviderId('chickpea-openai-subscription-r7-abcdef012345'), true);
-  assert.equal(isOpenAiSubscriptionProviderId('openai-subscription'), true);
-  assert.equal(isOpenAiSubscriptionProviderId('chickpea-openai-platform-r7-abcdef012345'), false);
+  assert.equal(retiredProvider('chickpea-openai-subscription-r7-abcdef012345'), true);
+  assert.equal(retiredProvider('openai-subscription'), true);
+  assert.equal(retiredProvider('chickpea-openai-platform-r7-abcdef012345'), false);
 });
 
-test('hosted subscription routing and registration agree on one alias id', () => {
+test('a hosted subscription alias is readable but cannot be registered', () => {
   resetModelCatalogActivationForTests();
   const canonical = 'openai/gpt-subscription-alias-pin';
   const activation = activateModelCatalog(hosted(30, [{
@@ -111,12 +109,12 @@ test('hosted subscription routing and registration agree on one alias id', () =>
     route.modelSpecifier,
     'chickpea-openai-subscription-r30-aaaaaaaaaaaa/gpt-subscription-alias-pin',
   );
+  assert.throws(() => registerFrozenRuntimeModelRoute(canonical, route.modelSpecifier, {
+    source: 'hosted_catalog', revision: 30, sha256: SHA, lane: 'openai_subscription',
+    profile: 'openai-codex-responses-standard@1',
+  }), RuntimeModelReadinessError);
   assert.equal(
-    openAiSubscriptionModelSpecifier('gpt-subscription-alias-pin', route),
-    'chickpea-openai-subscription-r30-aaaaaaaaaaaa/gpt-subscription-alias-pin',
-  );
-  assert.equal(
-    isOpenAiSubscriptionProviderId('chickpea-openai-subscription-r30-aaaaaaaaaaaa'),
+    retiredProvider('chickpea-openai-subscription-r30-aaaaaaaaaaaa'),
     true,
   );
   resetModelCatalogActivationForTests();

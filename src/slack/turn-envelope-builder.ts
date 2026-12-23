@@ -1,3 +1,4 @@
+import { turnSelections } from '../agents/turn-selections.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import {
   sealTurnEnvelope,
@@ -16,7 +17,7 @@ export interface BuildTurnEnvelopeInput {
   plan: RuntimePlanV2;
   /** The host's own stores: on Cloudflare these are local to the state object. */
   settings: SettingsStore;
-  config: Pick<ConfigStore, 'getAgent' | 'getAgentModelRole' | 'getWorkspaceModelRole'>;
+  config: Pick<ConfigStore, 'getAgent' | 'getAgentModelRole' | 'getWorkspaceModelRole'> & Partial<Pick<ConfigStore, 'getModelConnection'>>;
   env?: PlatformEnv | undefined;
   now?: () => number;
 }
@@ -68,10 +69,12 @@ async function resolveImageModelId(
 ): Promise<string | null> {
   try {
     const resolution = await resolveAgentModelRoleFromStore({
+      frozenImageKey: !!turnSelections(input.plan)?.openai,
       role: 'image',
       workspaceId: input.plan.conversation.workspaceId,
       agent: { id: agent.id, kind: agent.kind },
       reader: {
+        ...(input.config.getModelConnection && { getModelConnection: input.config.getModelConnection.bind(input.config) }),
         getWorkspaceModelRole: (workspaceId, role) =>
           input.config.getWorkspaceModelRole(workspaceId, role),
         getAgentModelRole: (agentId, role) => input.config.getAgentModelRole(agentId, role),

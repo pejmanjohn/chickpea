@@ -1,5 +1,4 @@
 import { registerModelCompatibilityApis } from './model-compat/provider.ts';
-import { registerOpenAiSubscriptionApi } from './openai-subscription/provider.ts';
 import {
   registerBuiltinPiProvider,
   setLocalStubPiProvider,
@@ -15,7 +14,6 @@ import {
 import { getUsageStore } from './config/state-backend.ts';
 import { PROVIDER_KEY_IDS } from './config/provider-key-ids.ts';
 import { recordRegisteredProvider } from './config/providers.ts';
-import { openAiSubscriptionAvailable } from './openai-subscription/availability.ts';
 import { WORKERS_AI_CONTEXT_WINDOW_FLOOR, WORKERS_AI_REASONING_MAX_TOKENS } from './config/workers-ai-models.ts';
 
 export { WORKERS_AI_CONTEXT_WINDOW_FLOOR };
@@ -60,7 +58,6 @@ export function bootstrapRuntimeProviders(): void {
   recordRegisteredProvider('cloudflare-workers-ai');
 
   registerModelCompatibilityApis();
-  if (openAiSubscriptionAvailable()) registerOpenAiSubscriptionApi();
 
   for (const id of PROVIDER_KEY_IDS) registerBuiltinPiProvider(id);
 

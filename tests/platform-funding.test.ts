@@ -27,6 +27,7 @@ import {
 import {
   frozenModelAccessGrant,
   installationModelAccessGrant,
+  withStatelessModelAccess,
   RuntimeModelReadinessError,
 } from '../src/config/installation-model-access.ts';
 import { installationOwnershipOf, scopeInstallationEnv } from '../src/config/installation-scope.ts';
@@ -70,7 +71,7 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
-import { ANTHROPIC_COMPAT_PROVIDER_ID } from '../src/model-catalog/provider-alias.ts';
+import { ANTHROPIC_COMPAT_PROVIDER_ID, revisionedAlias } from '../src/model-catalog/provider-alias.ts';
 import {
   AgentPromptFailure,
   agentFailureText,
@@ -88,6 +89,7 @@ import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { withEnv } from './helpers/env.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
+
 
 const NOW = Date.UTC(2026, 9, 7, 12);
 const RESUMES_AT = Date.UTC(2026, 9, 8);
@@ -483,7 +485,7 @@ test('a refusal answered while an earlier admission is in flight is not overwrit
 });
 
 test('a daily limit is refused before any provider call with its own reason, scope and time, and is not reused', async (t) => {
-  const { env, recorded } = hostedProxy(t);
+  const { env, recorded } = hostedProxy(t, 'inst_daily');
   let answer: PlatformFundingAdmission = DAILY_LIMIT;
   const calls = fakePort({ admit: async () => answer });
   const { model, sentModels } = scriptedProvider(ANTHROPIC_COMPAT_PROVIDER_ID, SONNET, 'anthropic-messages', [completes()]);
@@ -504,7 +506,7 @@ test('a daily limit is refused before any provider call with its own reason, sco
 });
 
 test('a malformed daily limit fails closed as unavailable', async (t) => {
-  const { env } = hostedProxy(t);
+  const { env } = hostedProxy(t, 'inst_daily');
   let answer: unknown;
   fakePort({ admit: async () => answer as PlatformFundingAdmission });
   const { model, sentModels } = scriptedProvider(ANTHROPIC_COMPAT_PROVIDER_ID, SONNET, 'anthropic-messages', [completes()]);
@@ -615,7 +617,7 @@ test('a cause\'s text is read back only whole, and only with a port', () => {
 });
 
 test('a top-up in flight is asked again each second, and refused as out of usage after 10 seconds', async (t) => {
-  const { env } = hostedProxy(t);
+  const { env } = hostedProxy(t, 'inst_topup');
   let now = NOW;
   resetPlatformFundingForTests({ now: () => now, sleep: async (ms) => { now += ms; } });
   let answers: PlatformFundingAdmission[] = ['pending', 'pending', 'admitted'];
@@ -1522,5 +1524,59 @@ test('outage regression: a day past every price\'s review date, credits still se
       assert.equal(metadata.status, 200);
       assert.equal(((await metadata.json()) as { catalogs: unknown[] }).catalogs.length, RELEASE_PRICE_CATALOGS.length);
     });
+  });
+});
+
+test('standard Slack attempts make no state-owner calls at start or between tool results', async t => {
+  const { env: hosted } = hostedProxy(t);
+  const calls = fakePort();
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => settings.close());
+  const { routeFor } = await import('../src/config/model-routing.ts');
+  const { withCloudflareUserAgent } = await import('./helpers/cloudflare-target.ts');
+  await withCloudflareUserAgent(async () => {
+    for (const [provider, id, api] of [['anthropic', SONNET, 'anthropic-messages'],
+      ['openrouter', KIMI, 'openai-completions']] as const) {
+      for (const funding of ['standalone', 'customer', 'platform'] as const) {
+        for (const tools of [0, 2]) {
+          const log: string[] = [];
+          const env = { ...(funding === 'standalone' ? {} : hosted), TAG_STATE: {
+            getByName() { return new Proxy({}, { get(_, method) {
+              return () => { log.push(String(method)); throw new Error('unexpected state read'); };
+            } }); },
+          } } as unknown as PlatformEnv;
+          const { model, sentModels } = scriptedProvider(provider, id, api, Array.from({ length: tools + 1 }, () => completes()));
+          const access = grant(funding === 'standalone' ? 'installation_oss' : 'inst_credits',
+            funding === 'platform' ? 'platform' : 'customer', provider);
+          const modelRoute = routeFor(provider, funding === 'platform' ? 'platform-credit' : 'workspace-key');
+          assert.ok(modelRoute);
+          const run = createModelAccessInterceptor({
+            lookup: async () => ({ env, grant: access, modelRoute, agentId: 'agent_reply' }),
+            installationGrants: async () => [],
+          });
+          await run({ type: 'agent', operationId: 'op', operationKind: 'prompt' },
+            { instanceId: 'reply', submissionId: 'sub_reply', agentName: 'chickpea-slack-v2' }, async () => {
+              assert.deepEqual(log, []);
+              for (let i = 0; i <= tools; ++i) {
+                await modelCall(model);
+                assert.deepEqual(log, [], provider + '/' + funding + '/step ' + i);
+              }
+            });
+          assert.equal(sentModels.length, tools + 1, provider + '/' + funding);
+          if (funding === 'platform' || funding === 'standalone') {
+            const names: string[] = [provider];
+            if (provider === 'anthropic') names.push(revisionedAlias('anthropic', 5, 'a'.repeat(64)).providerId);
+            for (const name of names) {
+              await withEnv({ ANTHROPIC_API_KEY: funding === 'standalone' ? 'fixture' : undefined,
+                OPENROUTER_API_KEY: funding === 'standalone' ? 'fixture' : undefined }, () =>
+                withStatelessModelAccess(name + '/' + id, {
+                  env, settings, modelRoute, purpose: 'intent', runId: 'judge',
+                }, async () => { assert.deepEqual(log, [], name + '/' + funding); }));
+            }
+          }
+          assert.deepEqual(calls.funding, []);
+        }
+      }
+    }
   });
 });

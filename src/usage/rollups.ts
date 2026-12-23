@@ -1,5 +1,6 @@
 import { isWebConversationId, webConversationIdSql } from '../slack/web-conversation-id.ts';
 import type { SqlParam } from '../state/state-db.ts';
+import { engineVendors } from './customer-model.ts';
 import type {
   NormalizedUsageQuery,
   UsageGroupBy,
@@ -20,13 +21,26 @@ export function usageChannelKey(channelId: string, direct: boolean): string {
   return isWebConversationId(channelId) ? 'web_chat' : direct ? 'direct_message' : channelId;
 }
 
+// Match the activity row's fallbacks, even without a returned model or route.
+const ACTIVITY_PROVIDER = 'COALESCE(m.returned_provider, m.provider_route, m.requested_provider, o.requested_provider)';
+// Only static spec identifiers enter the CASE. Apply it before DISTINCT counts,
+// ordering and the group limit, using the same key for the filter.
+const PROVIDER_COLUMNS = {
+  recorded: 'COALESCE(m.returned_provider, m.provider_route, o.requested_provider)',
+  vendor: `CASE ${ACTIVITY_PROVIDER} ${Array.from(engineVendors,
+    ([engine, vendor]) => `WHEN '${engine}' THEN '${vendor}'`).join(' ')} ELSE ${ACTIVITY_PROVIDER} END`,
+};
+
+function providerKey(view: NormalizedUsageQuery['providerView']): string {
+  return `COALESCE(${PROVIDER_COLUMNS[view]}, 'unknown')`;
+}
+
 const FILTER_COLUMNS = {
   workspace: 'o.workspace_id',
   agent: "COALESCE(o.profile_id, 'unknown')",
   channel: CHANNEL_GROUP,
   workKind: 'o.operation_kind',
   routine: "COALESCE(o.routine_id, 'not_routine')",
-  provider: "COALESCE(m.returned_provider, m.provider_route, o.requested_provider, 'unknown')",
   credential: "COALESCE(m.credential_ref_id, o.credential_ref_id, 'unknown')",
   model: "COALESCE(m.returned_model, m.requested_model, o.requested_model, 'unknown')",
   status: 'o.status',
@@ -51,8 +65,9 @@ export function usageWhere(query: NormalizedUsageQuery, includeCursor = false): 
       : `NOT ${visible} AND NOT (o.operation_kind = 'routine_run' AND o.conversation_kind = 'direct_message')`);
     params.push(membershipId, ...channelIds ? [JSON.stringify(channelIds)] : []);
   }
-  for (const [key, column] of Object.entries(FILTER_COLUMNS)) {
-    const values = query.filters[key as keyof typeof FILTER_COLUMNS];
+  const columns = { ...FILTER_COLUMNS, provider: providerKey(query.providerView) };
+  for (const [key, column] of Object.entries(columns)) {
+    const values = query.filters[key as keyof typeof columns];
     if (!values || values.length === 0) continue;
     clauses.push(`${column} IN (${values.map(() => '?').join(', ')})`);
     params.push(...values);
@@ -71,7 +86,7 @@ export function usageWhere(query: NormalizedUsageQuery, includeCursor = false): 
  * labels), so the label is aggregated over the group instead of splitting it.
  * A stored label that only repeats the id is a fallback and yields to a name.
  */
-export function usageGroupExpressions(groupBy: UsageGroupBy): {
+export function usageGroupExpressions(groupBy: UsageGroupBy, providerView: NormalizedUsageQuery['providerView']): {
   key: string;
   label: string;
 } {
@@ -95,8 +110,8 @@ export function usageGroupExpressions(groupBy: UsageGroupBy): {
       };
     case 'provider':
       return {
-        key: "COALESCE(m.returned_provider, m.provider_route, o.requested_provider, 'unknown')",
-        label: "MAX(COALESCE(m.returned_provider, m.provider_route, o.requested_provider, 'Unknown provider'))",
+        key: providerKey(providerView),
+        label: `MAX(COALESCE(${PROVIDER_COLUMNS[providerView]}, 'Unknown provider'))`,
       };
     case 'credential':
       return {

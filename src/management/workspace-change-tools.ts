@@ -1,4 +1,4 @@
-import { useAgentFinish, usePersistentState } from '@flue/runtime';
+import { useAgentFinish, usePersistentState, useResponseFinish } from '@flue/runtime';
 
 import { AGENT_AUTHORING_SKILL_NAME } from './agent-authoring/index.ts';
 import type { WorkspaceManagementToolName } from './tool-adapter.ts';
@@ -61,10 +61,16 @@ export function noteAgentAuthoringActivation(event: {
  */
 export function useWorkspaceChangeToolsMounted(instanceId: string, signaled = false): boolean {
   const [kept, keep] = usePersistentState<boolean>(WORKSPACE_CHANGE_TOOLS_STATE_NAME, false);
+  // Metadata depends on Flue re-rendering at would-stop, including after
+  // the last activation. Keep at least one finish hook on every render
+  // (currently file delivery). A hint alone never commits.
+  let committed = kept;
+  useResponseFinish(() => ({ workspaceChangeToolsKept: committed }));
   if (kept) return true;
   if (!activatedInstances.has(instanceId)) return signaled;
   useAgentFinish(() => {
     keep(true);
+    committed = true;
     activatedInstances.delete(instanceId);
   });
   return true;

@@ -220,7 +220,11 @@ export class TestRunStoreLogic {
    * The plan's funding limits the run as it limits a direct message, at its
    * first model request. The caller arms the alarm before it dispatches.
    */
-  admit(request: TestRunAdmissionRequest, at: number): TestRunAdmission {
+  admit(
+    request: TestRunAdmissionRequest,
+    at: number,
+    beforeAdmit?: (captured: readonly UiSurfaceRecord[]) => undefined,
+  ): TestRunAdmission {
     return this.db.transaction((): TestRunAdmission => {
       let { idempotencyKey } = request;
       if (this.row('actor_membership_id = ? AND idempotency_key = ?', request.actorMembershipId, idempotencyKey)) {
@@ -253,6 +257,8 @@ export class TestRunStoreLogic {
         conversation = { ...conversation, captured: request.pressed.captured };
         question = request.pressed.question;
       }
+      // Only a new turn needs an executor. Check it against the state this transaction will carry.
+      beforeAdmit?.(conversation.captured);
       try {
         this.db.run(
           `INSERT INTO management_test_runs (test_run_id, run_token, organization_id, actor_membership_id, agent_id,

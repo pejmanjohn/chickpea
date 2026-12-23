@@ -45,3 +45,20 @@ export function hasScheduledComposition(source) {
   };
   return visit(file);
 }
+
+export function exportsNativeEngine(source) {
+  if (!source.includes('NativeEngine') && !/export\s*\*/.test(source)) return false;
+  const file = ts.createSourceFile('worker.js', source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+  return file.statements.some(node => {
+    if (ts.isExportDeclaration(node)) {
+      // A star re-export can expose a class absent from the entry's own source.
+      if (!node.exportClause) return true;
+      if (ts.isNamespaceExport(node.exportClause)) return node.exportClause.name.text === 'NativeEngine';
+      return ts.isNamedExports(node.exportClause)
+        && node.exportClause.elements.some(element => element.name.text === 'NativeEngine');
+    }
+    return node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
+      && (node.name?.text === 'NativeEngine' || (ts.isVariableStatement(node)
+        && node.declarationList.declarations.some(declaration => declaration.name.text === 'NativeEngine')));
+  });
+}

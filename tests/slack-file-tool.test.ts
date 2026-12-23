@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { readableFileKind } from '../src/files/magic.ts';
 import { createSlackAttachmentAnalysis, formatSlackAttachmentSignal } from '../src/slack/attachment-context.ts';
-import { normalizeSlackAttachments } from '../src/slack/attachment-normalization.ts';
+import { MAX_SLACK_ATTACHMENT_BYTES, normalizeSlackAttachments } from '../src/slack/attachment-normalization.ts';
 import { createReadSlackFileTool, FILE_PAGE_CHARACTERS, type ReadSlackFileResult } from '../src/slack/slack-file-tool.ts';
 import type { GatewayAttachmentClient, GatewayAttachmentRead } from '../src/slack/gateway/client.ts';
 import type { GatewayAttachmentRepresentation } from '../src/slack/gateway/protocol.ts';
@@ -272,4 +272,247 @@ test('only an over-long text file\'s failure names a handle: broken text and unr
     { code: 'unsupported_file_type', handle: undefined },
     { code: 'attachment_character_limit_exceeded', handle: undefined },
   ]);
+});
+
+test('a visual read returns only a short receipt, uses magic and keeps no image in the file cache', async () => {
+  const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
+  const { MAX_ENGINE_IMAGE_BYTES } = await import('../src/sandbox/native/practice-worker.ts');
+  assert.equal(MAX_ENGINE_IMAGE_BYTES, MAX_SLACK_ATTACHMENT_BYTES);
+  const fileId = 'F0PICTURE';
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const maximum = Buffer.alloc(MAX_ENGINE_IMAGE_BYTES);
+  png.copy(maximum);
+  const received: string[] = [];
+  const reads: string[] = [];
+  let bytes = maximum;
+  let thumbnail: Buffer | undefined;
+  let refused: string | undefined;
+  const tool = createReadSlackFileTool({
+    instanceId: 'visual', turnKey: 'one', fileIds: fileHandleIds([fileId], []), pictures: true,
+    client: async () => ({
+      async readAttachment(id, limit, _signal, accept) {
+        const small = accept?.[0] === 'image_thumbnail';
+        reads.push(small ? 'thumbnail' : 'original');
+        if (refused) throw failure(refused);
+        const source = small ? thumbnail : bytes;
+        if (!source) throw failure('gateway_attachment_unsupported');
+        if (source.length > limit) throw failure('attachment_byte_limit_exceeded');
+        return { fileId: id, filename: 'photo.png', contentType: 'image/png',
+          representation: small ? 'image_thumbnail' : 'image_original', bytes: source };
+      },
+    }),
+  });
+  const view = () => tool.run({ data: { file: 'file:1', view: true }, toolCallId: 'call',
+    log: { info() {}, warn() {}, error() {} } });
+  await withEngineTurn({
+    pictureReceiver: {
+      maxBytes: MAX_ENGINE_IMAGE_BYTES,
+      attach(id, image) {
+        received.push(id + ' ' + image.mediaType + ' ' + image.bytes);
+        return 'attached';
+      },
+    },
+    harness: { async step() { throw new Error('unexpected model request'); } },
+    takeReport: () => undefined, async close() {},
+  }, async () => {
+    for (const [type, source] of [
+      ['png', maximum], ['jpeg', Buffer.from('ffd8ff00', 'hex')], ['gif', Buffer.from('GIF89a')],
+      ['webp', Buffer.from('RIFF1234WEBP')],
+    ] as const) {
+      bytes = source;
+      assert.equal(await view(), 'Picture 1 (' + type.toUpperCase() + ') is attached to this result.');
+      assert.ok(received.pop() === 'call image/' + type + ' ' + source.toString('base64'));
+    }
+    assert.deepEqual(reads.splice(0), Array(4).fill('original'));
+    bytes = Buffer.alloc(MAX_ENGINE_IMAGE_BYTES + 1);
+    png.copy(bytes);
+    thumbnail = Buffer.from('GIF87a');
+    assert.match(String(await view()), /GIF.*attached/);
+    assert.deepEqual(reads.splice(0), ['original', 'thumbnail']);
+    assert.equal(received.pop(), 'call image/gif ' + thumbnail.toString('base64'));
+    for (thumbnail of [undefined, Buffer.from('bad'), maximum.subarray(0, 3), bytes]) {
+      assert.match(String(await view()), /too large.*smaller.*screenshot/);
+    }
+    bytes = Buffer.from('not really a picture');
+    assert.equal(JSON.parse(String(await view())).kind, 'image');
+    refused = 'unsupported_file_type';
+    assert.match(String(await view()), /PNG, JPEG, WebP or GIF/);
+    assert.deepEqual(received, []);
+  });
+});
+
+test('a saved variation needs no Slack download and sends only a receipt through the reader', async () => {
+  const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
+  const file = 'saved:11111111-1111-1111-1111-111111111111';
+  const secret = 'private-output-marker';
+  let reads = 0;
+  let source = Buffer.from('GIF89a' + secret);
+  const tool = createReadSlackFileTool({
+    instanceId: 'outputs', turnKey: 'one', fileIds: fileHandleIds([], []), pictures: true,
+    client: async () => assert.fail('not a Slack file'),
+    savedImage: async id => {
+      reads++;
+      assert.equal(id, file);
+      if (!source.length) throw new Error(secret);
+      return { bytes: source, metadata: {}, expiresAt: 1 };
+    },
+  });
+  const call = (view: boolean) => tool.run({ data: { file, view }, toolCallId: 'view',
+    log: { info() {}, warn() {}, error() {} } });
+  const unavailable = 'I can’t view pictures right now. Please try again later.';
+  assert.equal(await call(true), unavailable);
+  const images: string[] = [];
+  await withEngineTurn({
+    pictureReceiver: {
+      maxBytes: source.length,
+      attach(id, image) {
+        assert.equal(id, 'view');
+        images.push(image.bytes);
+        if (images.length === 3) throw new Error(secret + image.bytes);
+        return images.length === 1 ? 'attached' : 'full';
+      },
+    },
+    harness: { async step() { throw new Error('unexpected model request'); } },
+    takeReport: () => undefined, async close() {},
+  }, async () => {
+    assert.equal(await call(false), 'Pass view: true to see this picture.');
+    assert.equal(reads, 0);
+    assert.equal(await call(true), 'Picture 1 (GIF) is attached to this result.');
+    assert.ok(images[0] === source.toString('base64'));
+    assert.equal(await call(true), 'I’ve viewed as many pictures as fit in one reply. Please ask about the rest in a new message.');
+    assert.equal(await call(true), unavailable);
+    source = Buffer.concat([source, Buffer.of(0)]);
+    assert.equal(await call(true), 'This picture is too large to view. Please send a smaller copy or a screenshot of the part that matters.');
+    source = Buffer.from(secret);
+    assert.equal(await call(true), 'I can’t view this picture format. Please send a PNG, JPEG, WebP or GIF.');
+    source = Buffer.alloc(0);
+    assert.equal(await call(true), unavailable);
+    assert.equal(images.length, 3);
+    assert.equal(reads, 6);
+  });
+});
+
+async function pageReader(
+  files: Record<string, GatewayAttachmentRead | Error>, check: (read: (data: {
+    file: string; page?: number; offset?: number; view?: boolean; path?: string;
+  }) => Promise<string>, pages: number[], receipts: unknown[], downloads: ReadCall[], tool: ReturnType<typeof fileTool>) => Promise<void>,
+  capability: 'page' | 'text' | 'full' = 'page',
+) {
+  const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
+  const { MemoryImage } = await import('image-in-browser/lib/src/image/image.js');
+  const { JpegEncoder } = await import('image-in-browser/lib/src/formats/jpeg-encoder.js');
+  const jpeg = new JpegEncoder(75).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
+  const receipts: unknown[] = [], pages: number[] = [], downloads: ReadCall[] = [];
+  const tool = createReadSlackFileTool({
+    instanceId: 'pages-' + ++instance, turnKey: 'one', pictures: true,
+    fileIds: fileHandleIds(Object.keys(files).slice(0, 1), Object.keys(files).slice(1)), client: async () => reader(files, downloads),
+  });
+  await withEngineTurn({
+    pictureReceiver: {
+      maxBytes: MAX_SLACK_ATTACHMENT_BYTES,
+      ...(capability === 'text' ? {} : {
+        async renderPage(id: string, bytes: Uint8Array, page: number, count: number) {
+          assert.equal(id, 'read-' + callId);
+          assert.equal(count, 2);
+          assert.equal(Buffer.from(bytes.subarray(0, 5)).toString(), '%PDF-');
+          pages.push(page);
+          return jpeg;
+        },
+      }),
+      attach(id, image, receipt) {
+        assert.equal(id, 'read-' + callId);
+        assert.deepEqual(image, { mediaType: 'image/jpeg', bytes: Buffer.from(jpeg).toString('base64') });
+        if (capability === 'full') return 'full';
+        receipts.push(receipt);
+        return 'attached';
+      },
+    },
+    harness: { async step() { throw new Error('unexpected inference'); } },
+    takeReport: () => undefined, async close() {},
+  }, async () => check(async data => String(await tool.run({ data, toolCallId: 'read-' + ++callId,
+    log: { info() {}, warn() {}, error() {} } })), pages, receipts, downloads, tool));
+}
+
+test('physical pages are opt-in, separate from offset, and can show a diagram on an earlier mixed PDF', async () => {
+  const { is } = await import('valibot');
+  const files = { F0FIRST001: pdfRead('F0FIRST001', 'map.pdf', ['caption', '']), F0NEXT0001: textRead('F0NEXT0001', 'later.txt', 'later') };
+  await pageReader(files, async (read, pages, receipts, downloads, tool) => {
+    const file = 'file:1';
+    const ordinary = fileTool(Object.keys(files), reader(files));
+    assert.ok(is(tool.input!, { file, page: 1 }));
+    assert.ok(!is(ordinary.input!, { file, page: 1 }));
+    assert.ok(!is(ordinary.input!, { file, view: true }));
+    for (const page of [0, -1, 1.5, '1']) assert.ok(!is(tool.input!, { file, page }));
+    assert.match(tool.description, /physical page/i);
+    assert.match(await read({ file, page: 1, offset: 0 }), /offset/);
+    assert.match(await read({ file, page: 1, view: true }), /view/);
+    assert.equal(downloads.length, 0);
+    assert.match(await read({ file, page: 3 }), /1.*2/);
+    const text = JSON.parse(await read({ file, offset: 1 }));
+    assert.match(text.text, /^-- Page 1 of 2.*caption/s);
+    assert.match(text.note, /page.*2/i);
+    for (const page of [2, 1]) {
+      const output = await read({ file, page });
+      assert.match(output, new RegExp('map.pdf.*page ' + page + ' of 2.*JPEG', 'i'));
+      assert.equal(output, receipts.at(-1));
+      assert.doesNotMatch(output, /caption|base64|F0FIRST001/);
+    }
+    assert.deepEqual(pages, [2, 1]);
+  });
+});
+
+test('Slack Office copies, pending conversion, limits, wrong magic and picture capacity share the reader', async t => {
+  const files = {
+    F0SLIDE001: { ...pdfRead('F0SLIDE001', 'board.pptx', ['', '']), representation: 'slack_pdf_conversion' as const },
+    F0WAIT0001: failure('conversion_pending'),
+    F0BAD00001: { ...pdfRead('F0BAD00001', 'bad.pdf', ['']), bytes: encode('fake') },
+    F0HUGE0001: { ...pdfRead('F0HUGE0001', 'huge.pdf', ['']), bytes: new Uint8Array(MAX_SLACK_ATTACHMENT_BYTES + 1) },
+    F0LONG0001: pdfRead('F0LONG0001', 'long.pdf', Array(101).fill('')),
+    F0MIME0001: { ...pdfRead('F0MIME0001', 'fake.pdf', ['', '']), contentType: 'text/plain' },
+  };
+  await pageReader(files, async (read, pages) => {
+    const view = (i: number) => read({ file: 'file:' + i, page: 1 });
+    assert.match(await view(1), /board.pptx.*page 1 of 2.*JPEG/i);
+    assert.match(await view(2), /still preparing/);
+    assert.match(await view(3), /damaged/);
+    assert.match(await view(4), /too large to view/);
+    assert.match(await view(5), /100 pages/);
+    assert.match(await view(6), /damaged/);
+    for (let n = 6; n < 20; n++) await read({ file: 'file:1' });
+    assert.match(await view(1), /20 file reads/);
+    assert.deepEqual(pages, [1]);
+  });
+  await pageReader(files, async read => {
+    assert.match(await read({ file: 'file:1', page: 2 }), /as many pictures as fit/);
+  }, 'full');
+  const logs = t.mock.method(console, 'info', () => {});
+  await pageReader(files, async read => {
+    const text = JSON.parse(await read({ file: 'file:1', page: 2 }));
+    assert.match(text.note, /no text layer/);
+    assert.match(text.text, /Page 2 of 2/);
+  }, 'text');
+  assert.deepEqual(logs.mock.calls.map(({ arguments: [line] }) => line),
+    [{ event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason: 'capability' }]);
+});
+
+test('a page inside a zip needs the exact PDF member and respects the inflation limit', async () => {
+  const path = 'reports/April.pdf';
+  const bytes = buildZip([
+    { path, content: makeTextPdf(['', 'second']) },
+    { path: 'notes.txt', content: 'no picture' },
+    { path: 'large.pdf', content: 'short', declaredSize: MAX_SLACK_ATTACHMENT_BYTES + 1 },
+    { path: 'x'.repeat(270) + '.pdf', content: makeTextPdf(['', '']) },
+  ]);
+  await pageReader({ F0ZIP00001: { fileId: 'F0ZIP00001', filename: 'reports.zip', representation: 'zip_original',
+    contentType: 'application/zip', bytes } }, async (read, pages, receipts) => {
+    const view = (path: string) => read({ file: 'file:1', path, page: 2 });
+    assert.match(await view('April.pdf'), /exact path/);
+    assert.match(await view('x'.repeat(255) + '…'), /exact path/);
+    assert.match(await view('large.pdf'), /over the .*limit/);
+    assert.match(await view('notes.txt'), /only for a PDF/);
+    const output = await view(path);
+    assert.match(output, /reports.zip.*reports-April.pdf.*page 2 of 2.*JPEG/i);
+    assert.deepEqual(receipts, [output]);
+    assert.deepEqual(pages, [2]);
+  });
 });

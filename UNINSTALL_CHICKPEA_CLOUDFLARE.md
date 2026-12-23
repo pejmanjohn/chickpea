@@ -117,7 +117,7 @@ none; `@Chickpea` itself is the Slack app, not an Agent.
 
 Check whether this coding agent has an MCP server, usually named `chickpea`,
 that points to this deployment's `/mcp` address. Note the services the
-installation was connected to: model-provider API keys, a ChatGPT plan, a
+installation was connected to: model-provider API keys, a Claude or ChatGPT subscription, a
 Browserbase key, a GitHub App for repositories, and Agent connections. Deleting
 the installation deletes Chickpea's stored copies of those credentials. It does
 not delete the user's accounts or revoke their keys.
@@ -338,7 +338,7 @@ Revoking them is the user's choice. Offer the ones that apply, and act only on
 request, signed in as the user:
 
 - The model provider's API key, from that provider's API key page.
-- The ChatGPT plan connection, from the user's ChatGPT account settings.
+- Claude and ChatGPT authorizations, from the user's provider account settings.
 - The Browserbase API key, from the Browserbase dashboard.
 - A GitHub App created for repositories: uninstall it from the account or
   organization and delete it under **Developer settings → GitHub Apps**.

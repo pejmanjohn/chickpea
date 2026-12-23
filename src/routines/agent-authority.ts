@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { getConfigStore, getIdentityStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
 import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
-import type { ConfigStore } from '../config/store.ts';
+import { type ConfigStore } from '../config/store.ts';
 import type {
   AgentChannelGrant,
   AgentScheduleReference,
@@ -38,6 +38,7 @@ export class RoutineAuthorityError extends Error {
 }
 
 export interface ResolvedRoutineAuthority {
+  engine?: { resolvedModel: ReturnType<typeof import('../agents/engine-route.ts').engineRuntimeModel> };
   reference: AgentScheduleReference;
   agent: CustomAgentConfig;
   /** The Agent's Channel grants in the schedule's workspace, which decide who may DM it. */
@@ -360,7 +361,7 @@ export async function reassignDirectRoutineAgent(input: {
 export async function resolveRoutineAgentAuthority(
   routine: RoutineDefinition,
   env: PlatformEnv | undefined,
-  dependencies: { config?: ConfigStore; identity?: IdentityStore; settings?: SettingsStore } = {},
+  dependencies: { config?: ConfigStore; identity?: IdentityStore; settings?: SettingsStore; initialData?: unknown } = {},
 ): Promise<ResolvedRoutineAuthority> {
   const config = dependencies.config ?? getConfigStore(env);
   const identity = dependencies.identity ?? getIdentityStore(env);
@@ -422,13 +423,25 @@ export async function resolveRoutineAgentAuthority(
   if (reference.requiredConnectionAccountIds.some((id) => !available.has(id))) {
     throw new RoutineAuthorityError('connection_unavailable', 'A required connection is no longer available to the Runs as member.');
   }
-  const assignment = await resolveModelPolicyForAssignment({
-    workspaceId: reference.workspaceId,
-    channelId: reference.channelId,
-    agentId: agent.id,
-    agent,
-  }, config, settings, process.env, undefined, env);
-  return { reference, agent, agentGrants, assignment, actorSlackUserId, actorRole, actorUserId,
+  const base = { workspaceId: reference.workspaceId, channelId: reference.channelId, agentId: agent.id, agent };
+  const frozen = dependencies.initialData as import('../agents/routine-execution-data.ts').RoutineExecutionInitialData | undefined;
+  let selection: Pick<ResolvedRoutineAuthority, 'assignment' | 'engine'>;
+  if (frozen?.runtimePlan?.modelRoute || frozen?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') {
+    selection = { assignment: (await import('./engine-dispatch.ts')).frozenAssignment(base, frozen) };
+  } else {
+    const policy = await resolveModelPolicyForAssignment(base, config, settings, process.env, undefined, env);
+    const { routeAssignment } = await import('../config/model-routing.ts');
+    const assignment = await routeAssignment(policy, config, env);
+    const route = assignment.modelRoute;
+    if (assignment.modelUnavailable || !route) {
+      throw (await import('../config/installation-model-access.ts')).providerSetupRequired(policy.model.split('/')[0]!, true);
+    }
+    selection = { assignment: { ...assignment, model: policy.model },
+      ...(route.harness === 'standard' ? {} : { engine: {
+        resolvedModel: (await import('../agents/engine-route.ts')).engineRuntimeModel({ engine: route.harness }, policy.model),
+      } }) };
+  }
+  return { reference, agent, agentGrants, ...selection, actorSlackUserId, actorRole, actorUserId,
     effectiveConnections: effectiveConnections.filter(({ account }) => reference.requiredConnectionAccountIds.includes(account.id)) };
 
 }

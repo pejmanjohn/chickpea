@@ -10,7 +10,6 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
-import { commitOpenAiSubscriptionCredentials } from '../src/openai-subscription/credentials.ts';
 import { FAKE_PROVIDER_KEYS } from './helpers/fake-providers.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 import { withEnv } from './helpers/env.ts';
@@ -42,6 +41,7 @@ function harness(principal?: AuthPrincipal) {
     usage,
     ...testAdminAuthority(ADMIN_TOKEN, undefined, undefined, principal),
     knownProviders: new Set(['openai', 'local-stub']),
+    modelCatalogFetch: async () => new Response(null, { status: 503 }),
   }));
   return {
     app,
@@ -83,17 +83,9 @@ async function connectOpenAi(fixture: ReturnType<typeof harness>) {
   invalidateProviderKeyCache();
 }
 
-async function connectOpenAiSubscription(fixture: ReturnType<typeof harness>) {
-  await commitOpenAiSubscriptionCredentials({
-    accessToken: 'image-subscription-access',
-    refreshToken: 'image-subscription-refresh',
-    idToken: undefined,
-    expiresAt: Date.now() + 3_600_000,
-    accountId: 'image-subscription-account',
-  }, {
-    settings: fixture.settings,
-    randomBytes: (length) => new Uint8Array(length).fill(7),
-  });
+async function seedRetiredRows(fixture: ReturnType<typeof harness>) {
+  await fixture.settings.setSetting('openai.subscription.status', JSON.stringify({ state: 'connected', version: 1, updatedAt: 1, connectedAt: 1 }));
+  await fixture.settings.setSetting('openai.subscription.tokens', 'inert');
 }
 
 test('the image role rejects a chat model and accepts a catalog model once OpenAI is connected', async () => {
@@ -200,37 +192,54 @@ test('the image model list is empty until its provider has a credential', async 
   }
 });
 
-test('the image catalog exposes ChatGPT Image only for a connected Node subscription', async () => {
+test('a blocked OpenAI selector keeps its key out of discovery and leaves other providers visible', async () => {
+  const fixture = harness();
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; throw new Error('unexpected model discovery'); };
+  try {
+    await fixture.settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, FAKE_PROVIDER_KEYS.openai);
+    for (const selector of ['subscription', 'invalid']) {
+      await fixture.settings.setSetting('provider.openai.authMethod', selector);
+      const result = await fixture.app.request('/admin/api/providers/openai/models', { headers: auth() });
+      assert.equal(result.status, 200);
+      assert.deepEqual((await result.json() as { models: unknown[] }).models, []);
+      const picker = await fixture.app.request('/admin/api/models', { headers: auth() });
+      assert.equal(picker.status, 200);
+      const { providers } = await picker.json() as { providers: Array<{ id: string; configured: boolean }> };
+      assert.equal(providers.find(p => p.id === 'openai')?.configured, false);
+      assert.ok(providers.some(p => p.id !== 'openai'));
+    }
+    assert.equal(requests, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    fixture.close();
+  }
+});
+
+test('retired sign-in routes are absent and dormant rows cannot enable an image pin', async () => {
   const fixture = harness();
   try {
     await installWorkspace(fixture);
-    await connectOpenAiSubscription(fixture);
-
+    await seedRetiredRows(fixture);
+    for (const [method, suffix] of [
+      ['GET', 'subscription'], ['DELETE', 'subscription'], ['PUT', 'auth-method'],
+      ...['start', 'poll', 'cancel', 'confirm-account'].map(action => ['POST', 'subscription/' + action]),
+      ...['prepare', 'confirm', 'cancel'].map(action => ['POST', 'chatgpt-plan/' + action]),
+    ] as const) {
+      const result = await fixture.app.request('/admin/api/providers/openai/' + suffix, {
+        method: method!, headers: auth(), ...(method === 'GET' ? {} : { body: '{}' }),
+      });
+      assert.equal(result.status, 404, method + ' ' + suffix);
+    }
+    assert.equal((await fixture.app.request('/auth/chatgpt-plan/handoff', { method: 'POST' })).status, 404);
     const listed = await fixture.app.request('/admin/api/image-models', { headers: auth() });
-    assert.equal(listed.status, 200);
-    assert.deepEqual(await listed.json(), {
-      models: [{
-        id: CHATGPT_IMAGE,
-        name: 'ChatGPT Image',
-        providerId: 'openai',
-        acceptsImageInput: false,
-        authMethod: 'subscription',
-        maxOutputs: 1,
-        supportsOutputControls: false,
-        lowerCost: false,
-      }],
-      providers: [{ id: 'openai', configured: true }],
-    });
-
+    assert.deepEqual(await listed.json(), { models: [], providers: [{ id: 'openai', configured: false }] });
     const saved = await fixture.app.request('/admin/api/workspace-model-roles/image', {
-      method: 'PUT',
-      headers: auth(),
-      body: JSON.stringify({ modelId: CHATGPT_IMAGE, expectedRevision: 0 }),
+      method: 'PUT', headers: auth(), body: JSON.stringify({ modelId: CHATGPT_IMAGE, expectedRevision: 0 }),
     });
-    assert.equal(saved.status, 200);
-    const body = await saved.json() as { workspaceModelRole: { modelId: string } };
-    assert.equal(body.workspaceModelRole.modelId, CHATGPT_IMAGE);
-    assert.equal(await fixture.settings.getSetting('provider.openai.authMethod'), undefined);
+    assert.equal(saved.status, 400);
+    assert.equal(await fixture.settings.getSetting('openai.subscription.tokens'), 'inert');
   } finally {
     fixture.close();
   }
@@ -242,7 +251,7 @@ test('Cloudflare never lists or accepts ChatGPT Image even when a subscription r
   try {
     await installWorkspace(fixture);
     await connectOpenAi(fixture);
-    await connectOpenAiSubscription(fixture);
+    await seedRetiredRows(fixture);
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
       value: { userAgent: 'Cloudflare-Workers' },
@@ -259,7 +268,7 @@ test('Cloudflare never lists or accepts ChatGPT Image even when a subscription r
       body: JSON.stringify({ modelId: CHATGPT_IMAGE, expectedRevision: 0 }),
     });
     assert.equal(rejected.status, 400);
-    assert.match((await rejected.json() as { message: string }).message, /not available on this installation/);
+    assert.match((await rejected.json() as { message: string }).message, /not an image model/);
   } finally {
     if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor);
     else delete (globalThis as { navigator?: Navigator }).navigator;

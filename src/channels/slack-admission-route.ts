@@ -340,7 +340,10 @@ export async function resolveAdmissionAssignment(input: {
           ? { chickpeaBotIsIn: () => chickpeaBotIsMember({ botUserId: installation.botUserId!, transport: execution.installationBot! }, turn.channelId) }
           : {}),
       });
-      if (routed.kind === 'ignore') return;
+      if (routed.kind === 'ignore') {
+        if (ask?.kind === 'takeover') ask.outcome = 'silent';
+        return;
+      }
       if (routed.kind !== 'routed' && ui) return;
       // Only a Channel can have an Agent added to it.
       if (routed.kind === 'not_in_channel' && surface === 'channel') {
@@ -453,15 +456,28 @@ export async function resolveAdmissionAssignment(input: {
       const snapshotKey = guestAgent ? slackGuestThreadKey(threadKey, guestAgent.id) : threadKey;
       const existingSnapshot = stores.snapshots.get(snapshotKey);
       void existingSnapshot.catch(() => undefined);
-      const policyAssignment = await resolveModelPolicyForAssignment(
-        routedAssignment, store, stores.settings, process.env, installation, platformEnv,
-      );
-      const admittedCredential = {
-        model: policyAssignment.model,
-        credential: resolveModelCredentialAttribution(
-          policyAssignment.model, platformEnv, stores.settings, stores.usage,
-        ),
-      };
+      const { routeAssignment, workspaceVendor, selectionFailure } = await import('../config/model-routing.ts');
+      // Both possible selections travel in the one read formerly used for funding.
+      // A missing answer defers only a turn that needs that provider.
+      const [policyAssignment, selections] = await Promise.all([
+        resolveModelPolicyForAssignment(routedAssignment, store, stores.settings, process.env, installation, platformEnv),
+        store.getModelConnections?.(platformEnv).catch(() => undefined),
+      ]);
+      const selection = (vendor: import('../config/model-routing.ts').Vendor) => selections?.[vendor];
+      const reader = { getModelConnection: async (vendor: import('../config/model-routing.ts').Vendor) => {
+        const view = selection(vendor);
+        if (!view) throw await selectionFailure(vendor);
+        return view;
+      } };
+      function attribution(model: string) {
+        const provider = model.split('/')[0]!;
+        const view = workspaceVendor(provider) ? selection(provider) : undefined;
+        if (workspaceVendor(provider) && (view?.method !== 'api_key' || !view.usable)) return Promise.resolve(null);
+        return resolveModelCredentialAttribution(model, platformEnv, stores.settings, stores.usage,
+          { selectedRef: view?.ref ?? undefined });
+      }
+      const admittedCredential = { model: policyAssignment.model, credential: attribution(policyAssignment.model) };
+      void admittedCredential.credential.catch(() => undefined);
       const proposalMembershipId = !ui && !ask && turn.source !== 'reaction_added'
         ? agentRoutingActor.principal?.membershipId
         : undefined;
@@ -483,7 +499,7 @@ export async function resolveAdmissionAssignment(input: {
           ? { publicUrl: resolveSlackPublicUrl(platformEnv, stores.settings, stores.identity) }
           : {}),
       };
-      for (const read of [admittedCredential.credential, ...Object.values(routedReads)]) {
+      for (const read of Object.values(routedReads)) {
         void read.catch(() => undefined);
       }
       if (channelFacts) {
@@ -506,7 +522,7 @@ export async function resolveAdmissionAssignment(input: {
       } else {
         agentSourceVisibility = 'private';
       }
-      const frozenAssignment = await withAdmittedModelCredential(await getOrReplaceSnapshotForRoute(
+      const snapshot = await getOrReplaceSnapshotForRoute(
         stores.snapshots,
         snapshotKey,
         guestAgent
@@ -519,7 +535,10 @@ export async function resolveAdmissionAssignment(input: {
         () => effectiveSlackConfigFromAssignment(policyAssignment),
         Date.now,
         existingSnapshot,
-      ), platformEnv, stores, admittedCredential);
+      );
+      const current = await withAdmittedModelCredential(snapshot, platformEnv, stores,
+        snapshot.model === admittedCredential.model ? admittedCredential : { model: snapshot.model, credential: attribution(snapshot.model) });
+      const frozenAssignment = await routeAssignment(current, reader, platformEnv, turn);
       assignment = {
         ...frozenAssignment,
         ...(routedAssignment.runtimeContract
@@ -620,7 +639,7 @@ export async function mayUseRunningSlackAgent(input: {
  * turn takes the credential current when it is admitted, and its TurnJob keeps
  * that one for retries. An older snapshot's first-turn credential is dropped.
  */
-export async function withAdmittedModelCredential<T extends Pick<ResolvedAssignment, 'modelCredential'> & { model: string }>(
+export async function withAdmittedModelCredential<T extends Pick<ResolvedAssignment, 'modelCredential' | 'modelRoute'> & { model: string }>(
   config: T,
   platformEnv: PlatformEnv | undefined,
   stores: Pick<AppStores, 'settings' | 'usage'>,
@@ -629,7 +648,7 @@ export async function withAdmittedModelCredential<T extends Pick<ResolvedAssignm
   const { modelCredential: _snapshotCredential, ...current } = config;
   const modelCredential = await (admitted?.model === config.model
     ? admitted.credential
-    : resolveModelCredentialAttribution(config.model, platformEnv, stores.settings, stores.usage));
+    : resolveModelCredentialAttribution(config.model, platformEnv, stores.settings, stores.usage, { modelRoute: config.modelRoute }));
   return modelCredential ? { ...current, modelCredential } : current;
 }
 

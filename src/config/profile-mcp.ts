@@ -213,6 +213,11 @@ export function resolveRuntimePlanMcpConnections(
   accountContext?: { workspaceId: string; actorMembershipId: string },
   options: {
     readsOnly?: boolean;
+    /** sendToServer supplies the bearer. Private reads never follow redirects or trigger a 401 health check. */
+    privateRead?: {
+      authorize(): Promise<void>;
+      screen(sent: SentCredential): Promise<void>;
+    };
     /** Tests only. */
     createGuardedFetch?: typeof createMcpGuardedFetch;
     /** Tests only: each listing record, once it has started. */
@@ -225,7 +230,9 @@ export function resolveRuntimePlanMcpConnections(
     onCredentialRejected?: (connectionAccountId: string, env: PlatformEnv | undefined) => Promise<string | undefined>;
   } = {},
 ): McpConnectionDefinition[] {
-  const onCredentialRejected = options.onCredentialRejected ?? (accountContext
+  const { privateRead } = options;
+  if (privateRead && (!accountContext || !options.readsOnly)) throw new Error('Private reads need a read-only account.');
+  const onCredentialRejected = privateRead ? undefined : options.onCredentialRejected ?? (accountContext
     ? async (connectionAccountId: string, env: PlatformEnv | undefined) =>
       (await import('../connections/connection-health.ts')).noteForRejectedCredential(
         { ...accountContext, agentId: profileId, connectionAccountId }, env,
@@ -285,6 +292,9 @@ export function resolveRuntimePlanMcpConnections(
         server = profile.mcpServers.find((candidate) => candidate.id === declaration.id);
       }
       if (!server || !runtimeMcpDeclarationStillAllowed(server, effectiveDeclaration) ||
+          (privateRead && (server.keySending || server.credentialHeaderName || server.credentialValuePrefix ||
+            server.credentialOptional || server.headerNames.length || server.authMode === 'oauth' ||
+            server.transport !== 'streamable-http' || server.presetId)) ||
           (options.readsOnly && !effectiveDeclaration.allowedTools.every((tool) => mcpToolDeclaredRead(server, tool)))) {
         throw new McpConnectionChangedError('MCP connection policy changed; a new agent instance is required.');
       }
@@ -297,7 +307,11 @@ export function resolveRuntimePlanMcpConnections(
     };
     const guardedFetch = (options.createGuardedFetch ?? createMcpGuardedFetch)({
       allowedOrigin: new URL(validated.url).origin,
-      authorizeRequest: async () => { await requireCurrentServer(); },
+      ...(privateRead ? { maxRedirects: 0 } : {}),
+      authorizeRequest: async () => {
+        await requireCurrentServer();
+        if (privateRead) await privateRead.authorize();
+      },
     });
     // A conversation's own listing is recorded for an account-backed server outside review mode, never in a test
     // run. It is fenced on the account as the listing's first request read it, and nothing waits for it.
@@ -357,7 +371,15 @@ export function resolveRuntimePlanMcpConnections(
               boundMcpCredentialRef(profileId, server), declaration.headerNames, env,
             );
       const headers = new Headers(request.headers);
-      const keyHeaders = buildMcpRequestHeaders(declaration.authMode, { headers: customHeaders });
+      const keyHeaders = buildMcpRequestHeaders(declaration.authMode,
+        privateRead && accountSecrets ? accountSecrets : { headers: customHeaders });
+      if (privateRead) {
+        headers.delete('authorization');
+        if (declaration.authMode === 'bearer') {
+          if (!keyHeaders.Authorization) throw new Error('Missing practice credential.');
+          await privateRead.screen({ headers: keyHeaders });
+        }
+      }
       for (const [name, value] of Object.entries(keyHeaders)) {
         headers.set(name, value);
       }
@@ -481,7 +503,7 @@ export function resolveRuntimePlanMcpConnections(
       optional: declaration.optional,
       timeoutMs: 30_000,
       fetch: toolsList.guardGets(fetchWithLiveHeaders),
-      ...(declaration.authMode === 'none'
+      ...(privateRead || declaration.authMode === 'none'
         ? {}
         : {
             auth: async () => {

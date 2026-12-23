@@ -86,7 +86,7 @@ export type TestRunInstanceSettlement =
     }
   | {
       kind: 'failed';
-      failure: Extract<TestRunFailure, 'deadline' | 'out_of_usage' | 'daily_limit' | 'failed'>;
+      failure: Extract<TestRunFailure, 'deadline' | 'cancelled' | 'out_of_usage' | 'daily_limit' | 'failed'>;
       funding?: PlatformFundingRefusal;
       creditBack: CreditBackReason | null;
     };
@@ -95,7 +95,7 @@ export type TestRunInstanceSettlement =
 export interface TestRunInstancePort {
   dispatch(instanceId: string, dispatch: TestRunDispatch): Promise<{ submissionId: string }>;
   /** Aborts the instance's running and queued submissions. Not found counts as done. */
-  abort(instanceId: string): Promise<void>;
+  abort(instanceId: string, mode?: TestRunStepMode): Promise<void>;
   /** `plan`: the run's plan while the row still holds it, to name the services a reply read. */
   /** `carried`: the conversation's components at admission, which the turn carries on unless it wrote its own copy. */
   settlement(instanceId: string, submissionId: string, plan: unknown, carried?: readonly UiSurfaceRecord[]): Promise<TestRunInstanceSettlement>;
@@ -105,6 +105,11 @@ export interface TestRunInstancePort {
 }
 
 export type TestRunStepMode = 'due' | 'cancel';
+
+interface TestRunSelection {
+  select(plan: RuntimePlanV2): undefined;
+  checkTurn?(initialData: unknown): undefined;
+}
 
 export interface TestRunPassResult {
   /** Runs whose instance this pass erased. */
@@ -159,7 +164,7 @@ export class TestRunLifecycle {
    * `admitted` for the 30-second rule; one that landed binds its submission
    * at its first model request anyway.
    */
-  async start(request: TestRunStartRequest): Promise<TestRunStartResult> {
+  async start(request: TestRunStartRequest, selection?: TestRunSelection): Promise<TestRunStartResult> {
     const { testRuns } = this.deps.stores();
     const { run } = request;
     const plan = parseRuntimePlanV2(request.initialData.runtimePlan);
@@ -174,6 +179,12 @@ export class TestRunLifecycle {
       throw new Error('A test run must run its own test run plan.');
     }
     const at = this.now();
+    if (selection) {
+      // A replay needs neither a new executor nor another press on the same card.
+      const replay = testRuns.replay(run, at);
+      if (replay) return { kind: 'replayed', run: this.view(await this.settled(replay)) };
+      selection.select(plan);
+    }
     let pressed: TestRunAdmissionRequest['pressed'];
     if (run.press) {
       if (run.practiceId === null) return { kind: 'press_refused', reason: 'A press continues a practice conversation: send its practiceId.' };
@@ -186,7 +197,10 @@ export class TestRunLifecycle {
     }
     // Only the lifecycle's own settlement reaches the store: a `pressed` sent with the request is dropped.
     const { press: _press, pressed: _pressed, ...asked } = run;
-    const admission = testRuns.admit({ ...asked, ...(pressed ? { pressed } : {}), instanceId, planJson: JSON.stringify(request.initialData.runtimePlan) }, at);
+    const { quotesEarlierTurns: _sent, captured: _captured, ...data } = request.initialData;
+    const admission = testRuns.admit({
+      ...asked, ...(pressed ? { pressed } : {}), instanceId, planJson: JSON.stringify(request.initialData.runtimePlan),
+    }, at, (captured) => selection?.checkTurn?.(captured.length ? { ...data, captured } : data));
     switch (admission.kind) {
       case 'in_progress':
       case 'ended':
@@ -206,7 +220,6 @@ export class TestRunLifecycle {
     // Before any wait, so the run is still admitted: the result says how many turns its Agent never saw.
     const dropped = admission.expired + admission.earlier.length - quoted;
     if (dropped > 0) testRuns.recordDroppedTurns(row.testRunId, dropped);
-    const { quotesEarlierTurns: _sent, captured: _captured, ...data } = request.initialData;
     const initialData = {
       ...data,
       ...(quoted > 0 ? { quotesEarlierTurns: true as const } : {}),
@@ -331,7 +344,7 @@ export class TestRunLifecycle {
         if (mode === 'cancel') await this.force(row, 'cancelled', now);
         else if (age >= TEST_RUN_DISPATCH_GRACE_MS) await this.force(row, 'not_dispatched', now);
       } else {
-        if (mode === 'cancel' || age >= TEST_RUN_ABORT_AFTER_MS) await this.abortOnce(row);
+        if (mode === 'cancel' || age >= TEST_RUN_ABORT_AFTER_MS) await this.abortOnce(row, mode);
         probe = await this.probe(row);
         if (probe.kind !== 'unsettled') await this.settleFromInstance(row, probe, now, mode);
         else if (mode === 'cancel') await this.force(row, 'cancelled', now);
@@ -382,10 +395,10 @@ export class TestRunLifecycle {
   }
 
   /** True once the instance answered an abort sent after the run's current submission was known. */
-  private async abortOnce(row: TestRunRow): Promise<boolean> {
+  private async abortOnce(row: TestRunRow, mode: TestRunStepMode = 'due'): Promise<boolean> {
     if (this.aborted.get(row.testRunId) === row.submissionId) return true;
     try {
-      await bounded((await this.deps.port()).abort(row.instanceId));
+      await bounded((await this.deps.port()).abort(row.instanceId, mode));
       this.aborted.set(row.testRunId, row.submissionId);
       return true;
     } catch (error) {
