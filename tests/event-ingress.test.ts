@@ -95,7 +95,7 @@ test('a request with no signature at all costs the store nothing', async () => {
 });
 
 test('a signed event the trigger does not want is answered 200 and not kept', async (t) => {
-  const { store, logic, post, kept } = await address(t, { filter: { types: ['issues.opened'], conditions: [{ path: 'issue.number', op: 'is', value: 7 }] } });
+  const { store, logic, post, kept } = await address(t, { filter: { types: ['issues.opened'], conditions: [{ path: 'issue.number', op: 'is', value: '7' }] } });
   const closed = OPENED.replace('opened', 'closed');
   assert.deepEqual(await post(closed), [200, { status: 'filtered' }]);
   const other = OPENED.replace('7', '8');

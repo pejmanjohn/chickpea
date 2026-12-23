@@ -197,12 +197,15 @@ test('a filter takes the types and values its owner chose, and nothing else', ()
   assert.deepEqual([['pull_request.opened'], ['pull_request.*'], ['issues.*', 'pull_request.opened']].map((types) => takes({ types })), [true, true, true]);
   assert.deepEqual([['pull_request'], ['pull_request.closed'], ['pull.*']].map((types) => takes({ types })), [false, false, false]);
   const when = (path: string, op: string, value?: unknown) => takes({ conditions: [{ path, op, ...(value === undefined ? {} : { value }) } as never] });
-  assert.deepEqual([when('pull_request.draft', 'is', false), when('number', 'is', 7), when('number', 'is', '7')], [true, true, false]);
+  assert.deepEqual([when('pull_request.draft', 'is', 'false'), when('number', 'is', '7'), when('number', 'is_not', '7'), when('number', 'is', '70')], [true, true, false, false],
+    'a value is compared as text');
+  assert.equal(when('pull_request.body', 'is', 'null'), false, 'nothing is not the word for it');
+  assert.throws(() => when('number', 'is', 7), 'so it is saved as text');
   assert.deepEqual([when('pull_request.labels.name', 'is', 'bug'), when('pull_request.labels.name', 'is_not', 'bug'), when('pull_request.labels.name', 'is_not', 'docs')], [true, false, true]);
-  assert.deepEqual([when('pull_request.head.ref', 'contains', 'login'), when('number', 'contains', '7')], [true, false]);
+  assert.deepEqual([when('pull_request.head.ref', 'contains', 'login'), when('pull_request.head.ref', 'contains', 'logout'), when('pull_request.head', 'contains', 'object')], [true, false, false]);
   assert.deepEqual([when('pull_request.head', 'exists'), when('pull_request.body', 'exists'), when('pull_request.gone', 'exists')], [true, false, false]);
   assert.ok(when('pull_request.gone', 'is_not', 'x'), 'what is missing is not the value');
-  assert.equal(takes({ conditions: [{ path: 'number', op: 'is', value: 7 }, { path: 'action', op: 'is', value: 'closed' }] }), false, 'all must hold');
+  assert.equal(takes({ conditions: [{ path: 'number', op: 'is', value: '7' }, { path: 'action', op: 'is', value: 'closed' }] }), false, 'all must hold');
 });
 
 test('a condition looks at every value, however many or however nested, and quickly', () => {

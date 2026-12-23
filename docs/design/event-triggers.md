@@ -257,7 +257,9 @@ they leave triggers out.
 
 A filter has event types, exact or ending in `.*`, and at most five field
 conditions that must all hold: `is`, `is_not`, `contains` or `exists` on a
-dotted path. There are no expressions to evaluate.
+dotted path. A value is compared as text, because whoever writes the condition
+cannot see whether the sender's `7` is a number. There are no expressions to
+evaluate.
 
 ## Slices
 
