@@ -182,9 +182,10 @@ export class TestRunLifecycle {
       throw new Error('A test run must run its own test run plan.');
     }
     const at = this.now();
-    // Asking for another preview gives up the last, which the person can no longer see.
-    if (isEventPreview(run.newPracticeId)) {
-      for (const { testRunId } of testRuns.otherEventPreviews(run)) await this.step(testRunId, 'cancel');
+    // Asking for another preview gives up the last, which the person can no longer see. A request that a run
+    // already answers asks for no other, so a late retry of an old one gives up nothing.
+    if (isEventPreview(run.newPracticeId) && !testRuns.kept(run, at)) {
+      for (const { testRunId } of testRuns.liveEventPreviews(run)) await this.step(testRunId, 'cancel');
     }
     if (selection) {
       // A replay needs neither a new executor nor another press on the same card.
@@ -561,14 +562,14 @@ function testRunView(row: TestRunRow): TestRunView {
  */
 function eraseForced(row: TestRunRow, now: number): boolean {
   const neverRan = row.submissionId === null || row.failure === 'not_dispatched';
-  return now - row.createdAt >= (neverRan ? TEST_RUN_UNBOUND_ERASE_MS : TEST_RUN_FORCED_ERASE_MS);
+  return now - row.createdAt >= (neverRan ? TEST_RUN_UNBOUND_ERASE_MS : runLimits(row).erase);
 }
 
-/** When the store stops a run, and when it gives up on one that does not stop. */
-function runLimits({ practiceId }: TestRunRow): { abort: number; deadline: number } {
-  return isEventPreview(practiceId)
-    ? { abort: EVENT_PREVIEW_ABORT_AFTER_MS, deadline: EVENT_PREVIEW_ABORT_AFTER_MS + (TEST_RUN_DEADLINE_MS - TEST_RUN_ABORT_AFTER_MS) }
-    : { abort: TEST_RUN_ABORT_AFTER_MS, deadline: TEST_RUN_DEADLINE_MS };
+/** When the store stops a run, when it gives up on one that does not stop, and when it erases that one all the same. */
+function runLimits({ practiceId }: TestRunRow): { abort: number; deadline: number; erase: number } {
+  // A trigger's preview holds an event, so its object goes as much sooner as it is stopped sooner.
+  const sooner = isEventPreview(practiceId) ? TEST_RUN_ABORT_AFTER_MS - EVENT_PREVIEW_ABORT_AFTER_MS : 0;
+  return { abort: TEST_RUN_ABORT_AFTER_MS - sooner, deadline: TEST_RUN_DEADLINE_MS - sooner, erase: TEST_RUN_FORCED_ERASE_MS - sooner };
 }
 
 function planOf(row: TestRunRow): unknown {

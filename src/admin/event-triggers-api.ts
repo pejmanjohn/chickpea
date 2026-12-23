@@ -142,12 +142,16 @@ const REFUSALS: Readonly<Record<string, string>> = {
   routine_version_conflict: 'This trigger changed since you opened it. Reload and try again.',
   routine_credential_rejected: 'Take the key or password out of the task, and choose a connection instead.',
   routine_content_too_large: 'The name or the task is too long.',
+  routine_invalid_control_character: 'The name or the task has a character that can\'t be shown. Type it again.',
   routine_active_limit: 'This installation has as many active triggers as it can hold. Pause one first.',
   routine_channel_limit: 'This Channel has as many active triggers as it can hold. Pause one first.',
   routine_invalid_timezone: 'Your browser\'s time zone isn\'t one Chickpea knows.',
   routines_unavailable_on_target: 'This installation can\'t run triggers.',
   model_unavailable: 'This Agent\'s model isn\'t ready, so it can\'t run now. Check it under Model.',
   preview_running: 'A preview is already running. Wait for it to finish.',
+  not_found: 'This trigger is gone, or you can no longer change it.',
+  invalid_request: 'Something in the form isn\'t valid. Check it, and try again.',
+  routine_invalid_definition: 'Something in the form isn\'t valid. Check it, and try again.',
 };
 
 /** Why a preview could not run as the person asking, in the words that a save would use. */
@@ -197,7 +201,10 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
 function refusalOf(error: unknown): Refusal | undefined {
   if (error instanceof Refusal) return error;
   if (error instanceof RoutineAuthorityError) return new Refusal(409, error.reason);
-  if (error instanceof RoutineRuntimeError) return new Refusal(409, RUN_REFUSALS[error.failureClass] ?? 'slack_unavailable');
+  if (error instanceof RoutineRuntimeError) {
+    const code = RUN_REFUSALS[error.failureClass];
+    return code ? new Refusal(409, code) : new Refusal(503, 'slack_unavailable');
+  }
   if (error instanceof RuntimeModelReadinessError || error instanceof ModelResolutionError) return new Refusal(409, 'model_unavailable');
   if (!(error instanceof RoutineStateError)) return undefined;
   if (error.code === 'routine_not_found') return new Refusal(404, 'not_found');
@@ -274,11 +281,15 @@ async function preview(c: Context, request: Request): Promise<Response> {
   if (!request.available || !testRuns) throw new Refusal(409, 'triggers_unavailable');
   const { idempotencyKey, body } = await mutation(c, previewSchema, MAX_CHECK_BYTES);
   if (!isActiveUserAgent(agent)) throw new Refusal(409, 'agent_unavailable');
-  const { sender, filter, groupBy, eventName, event, triggerId, channelId, name, task, timezone, connectionAccountIds } = body;
+  const { sender, filter, groupBy, eventName, event, triggerId, channelId, name, task, connectionAccountIds } = body;
+  let { timezone } = body;
   if (triggerId !== null) {
     const saved = await findTrigger(request, triggerId);
-    if (saved.routine.channelId !== channelId) throw new Refusal(400, 'invalid_request');
     await requireOwner(request, saved);
+    // An edit changes neither of these, nor the time zone its runs tell the time in.
+    const source = await request.routines.getEventSource(triggerId);
+    if (saved.routine.channelId !== channelId || source?.scheme !== sender) throw new Refusal(400, 'invalid_request');
+    ({ timezone } = saved.routine);
   } else await joinedChannel(request, who.slackTeamId, channelId);
   const { answer, read } = checkSample({ sender, filter, groupBy, eventName, event });
   if (!answer.starts || !read) return c.json({ check: answer });
