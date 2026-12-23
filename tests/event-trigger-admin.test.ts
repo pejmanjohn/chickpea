@@ -663,13 +663,16 @@ test('a preview answers what the real run would do with the Agent\'s result', as
     clock.advance(1000);
     return answer;
   };
-  const base = { parts: [], checked: [], limited: [] };
+  const base = { parts: [], checked: [], unchecked: [], limited: [] };
   assert.deepEqual(await previewOf({ routineResult: { outcome: 'succeeded', message: 'It **broke**.', moreMessages: ['Ask Sam.'] }, components: [{ kind: 'table' }] } as never, 'one'),
     { ...base, state: 'posts', posts: ['It **broke**.', 'Ask Sam.'], parts: ['table'] });
   assert.deepEqual(await previewOf({ routineResult: { outcome: 'no_op', message: 'quiet' }, components: [{ kind: 'table' }] } as never, 'two'),
     { ...base, state: 'nothing', posts: [] }, 'what a silent run made is not posted either');
-  assert.deepEqual((await previewOf({ routineResult: { outcome: 'succeeded', message: 'Filed.' },
-    steps: [{ kind: 'tool', service: 'Gmail', tool: 'gmail_send_message', outcome: 'ok', checked: true }] } as never, 'three')).checked, ['Gmail']);
+  const filed = await previewOf({ routineResult: { outcome: 'succeeded', message: 'Filed.' }, steps: [
+    { kind: 'tool', service: 'Gmail', tool: 'gmail_send_message', outcome: 'ok', checked: true },
+    { kind: 'tool', service: 'Linear', tool: 'linear_create_issue', outcome: 'failed', checked: true },
+    { kind: 'tool', service: 'Tracker', tool: 'connection_request', outcome: 'refused' }] } as never, 'three');
+  assert.deepEqual([filed.checked, filed.unchecked], [['Gmail'], ['Linear']], 'a check that failed is no change it would have made');
   assert.match((await previewOf({ routineResult: { outcome: 'succeeded', message: '' } } as never, 'four')).message, /can't be posted/);
   assert.match((await previewOf({}, 'five')).message, /didn't finish with a result/);
   assert.match((await previewOf({ kind: 'failed', failure: 'out_of_usage', funding: { kind: 'credits_exhausted' }, creditBack: null } as never, 'six')).message, /usage/);
@@ -689,10 +692,16 @@ test('a preview is refused wherever saving the form or running it would be, befo
   const { id } = await made();
   assert.deepEqual(await refused('admin', { triggerId: id }), [403, 'not_the_owner'], 'a saved trigger runs as somebody else');
   assert.deepEqual(await refused('maker', { triggerId: id, channelId: 'C_CLOSED' }), [400, 'invalid_request'], 'and posts where it was saved to');
+  assert.deepEqual(await refused('maker', { triggerId: id, sender: 'stripe', event: '{"id":"evt_1","type":"charge.failed"}', filter: { types: [], conditions: [] } }),
+    [400, 'invalid_request'], 'and takes events from the sender it was saved with');
   assert.deepEqual(await refused('maker', { triggerId: 'trigger_of_nobody' }), [404, 'not_found']);
   slack.down = true;
   assert.deepEqual(await refused('maker', {}), [503, 'slack_unavailable']);
   slack.down = false;
+  for (const body of [{ task: 'Bell \u0007' }, { channelId: 'C_ARCHIVED' }, { triggerId: 'trigger_of_nobody' }, { name: '' }]) {
+    const [, answer] = await preview('maker', body);
+    assert.match(answer.message, /^[A-Z].*[.]$/, `${answer.error} says what to do`);
+  }
   await config.updateAgent(AGENT, { enabled: false } as never, (await config.getAgent(AGENT)).revision);
   assert.deepEqual(await refused('maker', {}), [409, 'agent_unavailable']);
   assert.deepEqual(instances.dispatched, []);
@@ -811,4 +820,42 @@ test('an event is kept though the note that its sender got through is not', asyn
   const response = await createEventIngressRoutes({ routines: () => failing, settings: () => settings, identity: () => ({ getAuthControl: async () => undefined }) })
     .request(new URL(trigger.address).pathname, { method: 'POST', body, headers: { 'x-github-event': 'issues', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } });
   assert.deepEqual([response.status, await response.json()], [200, { status: 'queued' }]);
+
+test('only asking for something new gives up a preview: a late retry and an answer moments old do not', async (t) => {
+  const { preview, read, instances, settles, config } = await previewing(t);
+  const running = async (token: string) => (await read('maker', token))[1].preview.state === 'running';
+  const [, first] = await preview('maker', { task: 'One.' }, 'key-one');
+  const [, second] = await preview('maker', { task: 'Two.' }, 'key-two');
+  const [, late] = await preview('maker', { task: 'One.' }, 'key-one');
+  assert.deepEqual([late.preview.token, late.preview.state], [first.preview.token, 'failed'], 'the retry is told how its own ended');
+  assert.ok(await running(second.preview.token), 'and the one that took its place goes on');
+  settles({ routineResult: { outcome: 'succeeded', message: 'Two.' } } as never);
+  assert.equal((await read('maker', second.preview.token))[1].preview.state, 'posts');
+  instances.settleEvery = undefined;
+  const [, third] = await preview('maker', { task: 'Three.' });
+  assert.equal((await preview('maker', { task: 'Two.' }))[1].preview.token, second.preview.token, 'answered moments ago');
+  assert.ok(await running(third.preview.token));
+  await config.updateAgent(AGENT, { instructions: 'Triage in French.' } as never, (await config.getAgent(AGENT)).revision);
+  const [, edited] = await preview('maker', { task: 'Three.' });
+  assert.notEqual(edited.preview.token, third.preview.token, 'the Agent as it is now has not been asked');
+  assert.ok(await running(edited.preview.token));
+  assert.equal(await running(third.preview.token), false);
+});
+
+test('a preview that will not stop is ended with its real run\'s time, and its object is erased soon after', async (t) => {
+  const { preview, read, instances, clock, testRuns } = await previewing(t);
+  const [, { preview: stuck }] = await preview('maker');
+  clock.advance(ROUTINE_LIMITS.occurrenceDeadlineMs + 25_000);
+  assert.match((await read('maker', stuck.token))[1].preview.message, /took too long/);
+  assert.equal(instances.erased.size, 0, 'an object that still works is not erased under it');
+  clock.advance(8 * 60_000);
+  await testRuns.pass();
+  assert.equal(instances.erased.size, 1, 'but never kept past the half hour');
+});
+
+test('a saved trigger is previewed in the time zone its runs tell the time in', async (t) => {
+  const { preview, made, instances } = await previewing(t);
+  const { id } = await made();
+  assert.equal((await preview('maker', { triggerId: id, timezone: 'Pacific/Auckland' }))[0], 200);
+  assert.equal(parseTestTurnInitialData(instances.dispatched[0]!.initialData).requester.timezone, 'Europe/Paris');
 });

@@ -76,6 +76,8 @@ export type EventPreviewAnswer =
     parts: string[];
     /** The services where it checked a change and did not make it. */
     checked: string[];
+    /** The services where a change it wanted did not pass its check. */
+    unchecked: string[];
     /** The connections that a preview may use less of than the real run. */
     limited: string[];
   };
@@ -163,7 +165,9 @@ export function eventPreviewAnswer(view: TestRunView): EventPreviewAnswer {
     return { state: 'failed', message: view.failure === 'deadline' ? 'The Agent took too long and was stopped. A real run would be stopped too.'
       : view.failure === 'cancelled' ? 'This preview was stopped.' : 'The preview didn\'t finish. Try again.' };
   }
-  if (!result.routineResult) return { state: 'failed', message: 'The Agent didn\'t finish with a result, so a real run would post nothing.' };
+  if (!result.routineResult) return { state: 'failed', message: 'The Agent didn\'t finish with a result, so a real run would fail.' };
+  const changes = (counts: (outcome: string) => boolean) =>
+    [...new Set((result.steps ?? []).flatMap(({ checked, service, outcome }) => checked && service && counts(outcome) ? [service] : []))];
   try {
     const { status, message, moreMessages = [] } = normalizeRoutineModelResult(result.routineResult, { baselineChangeKeyHash: null }, { outputPolicy: 'post' });
     const posts = status === 'no_op' ? [] : [message, ...moreMessages];
@@ -172,7 +176,8 @@ export function eventPreviewAnswer(view: TestRunView): EventPreviewAnswer {
       posts,
       // Only a post carries them: a run that posts nothing leaves them out.
       parts: posts.length > 0 ? [...new Set((result.components ?? []).map(({ kind }) => kind))] : [],
-      checked: [...new Set((result.steps ?? []).flatMap(({ checked, service }) => checked && service ? [service] : []))],
+      checked: changes((outcome) => outcome === 'ok'),
+      unchecked: changes((outcome) => outcome !== 'ok'),
       limited: (result.leftOut ?? []).map(({ service }) => service),
     };
   } catch (error) {
