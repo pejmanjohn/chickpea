@@ -23,8 +23,9 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { AgentScheduleReference, CustomAgentConfig } from '../config/types.ts';
 import { resolveEffectiveConnectionAccounts } from '../connections/runtime.ts';
-import { eventFilterSchema, eventPathSchema } from '../events/filter.ts';
-import { EVENT_SCHEMES, type EventScheme, usableSecret } from '../events/schemes.ts';
+import { correlationHash, eventFilterSchema, eventPathSchema, explainEventFilter } from '../events/filter.ts';
+import { MAX_EVENT_REQUEST_BYTES } from '../events/ingress-routes.ts';
+import { EVENT_SCHEMES, type EventScheme, namesEventsInHeader, readSampleEvent, usableSecret } from '../events/schemes.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import {
   bindRoutineAgentAuthority,
@@ -42,7 +43,7 @@ import { type RoutineConfirmationDraft, type RoutineDefinition, RoutineStateErro
 import type { SlackChannel, SlackTransport } from '../slack/transport/types.ts';
 import { readIdempotencyKey, readJson, safeMutationRequest } from './api-support.ts';
 
-export type EventTriggerRoute = 'list' | 'create' | 'edit' | 'control' | 'secret';
+export type EventTriggerRoute = 'list' | 'create' | 'check' | 'edit' | 'control' | 'secret';
 
 export interface EventTriggerRouteHost {
   principal: AuthPrincipal | undefined;
@@ -98,6 +99,13 @@ const createSchema = v.strictObject({
 const editSchema = v.strictObject({ ...editable, expectedVersion: savedVersion });
 const controlSchema = v.strictObject({ action: v.picklist(['pause', 'resume', 'delete']), expectedVersion: savedVersion });
 const secretSchema = v.strictObject({ secret: v.optional(secret), expectedSecretVersion: v.nullable(id) });
+/** A filter as it stands in the form, saved or not, and an event to hold against it. */
+const checkSchema = v.strictObject({
+  sender: v.picklist(EVENT_SCHEMES), filter: editable.filter, groupBy: editable.groupBy,
+  eventName: v.pipe(v.string(), v.trim(), v.maxLength(100)), event: v.string(),
+});
+/** An event as text inside JSON, where a quote or a line break takes two bytes. */
+const MAX_CHECK_BYTES = 2 * MAX_EVENT_REQUEST_BYTES + MAX_REQUEST_BYTES;
 
 /** What a refusal says to the person who asked. */
 const REFUSALS: Readonly<Record<string, string>> = {
@@ -108,6 +116,9 @@ const REFUSALS: Readonly<Record<string, string>> = {
   destination_unavailable: 'Add this Agent to the Channel first.',
   connection_unavailable: 'A chosen connection isn\'t ready. Reconnect it, or choose another.',
   secret_not_usable: 'That isn\'t a signing secret this sender uses. Copy it again from the sender.',
+  sample_name_missing: 'Say what the event is called.',
+  sample_not_json: 'That isn\'t JSON. Paste the whole body of the event.',
+  sample_too_large: 'That event is over 256 KB, so Chickpea would refuse it.',
   secret_changed: 'The secret was replaced since you opened this. If you don\'t have the new one, make another.',
   not_the_owner: 'Only the person this trigger runs as can change it.',
   trigger_needs_attention: 'Fix what this trigger needs before resuming it.',
@@ -140,6 +151,7 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
     switch (route) {
       case 'list': return c.json({ available, triggers: await list(request), connections: await usableConnections(request) });
       case 'create': return await create(c, request);
+      case 'check': return await check(c);
       case 'edit': return await edit(c, request, await find(c, request));
       case 'control': return await control(c, request, await find(c, request));
       case 'secret': return await replaceSecret(c, request, await find(c, request));
@@ -201,6 +213,23 @@ async function create(c: Context, request: Request): Promise<Response> {
     return false;
   });
   return c.json({ trigger: await view(request, trigger, channel), ...(kept ? { secret: issued } : {}) }, 201);
+}
+
+/** What the endpoint would make of an event. It keeps nothing and starts nothing. */
+async function check(c: Context): Promise<Response> {
+  const { sender, filter, groupBy, eventName, event } = await readBody(c, checkSchema, MAX_CHECK_BYTES);
+  if (new TextEncoder().encode(event).byteLength > MAX_EVENT_REQUEST_BYTES) throw new Refusal(400, 'sample_too_large');
+  if (namesEventsInHeader(sender) && !eventName) throw new Refusal(400, 'sample_name_missing');
+  const read = readSampleEvent(sender, eventName, event);
+  if (read.kind === 'unreadable') throw new Refusal(400, 'sample_not_json');
+  if (read.kind === 'ping') return c.json({ starts: false, ping: true });
+  const told = explainEventFilter(filter, read.type, read.payload);
+  return c.json({
+    starts: told.type && told.conditions.every(({ holds }) => holds),
+    type: { name: read.type, wanted: told.type },
+    conditions: told.conditions,
+    grouped: groupBy ? correlationHash(groupBy, read.payload) !== undefined : null,
+  });
 }
 
 async function edit(c: Context, request: Request, trigger: Trigger): Promise<Response> {
@@ -270,8 +299,8 @@ async function mutation<S extends v.GenericSchema>(c: Context, schema: S): Promi
   return { idempotencyKey: hashRoutineValue(`${given}\0${JSON.stringify(body)}`), body };
 }
 
-async function readBody<S extends v.GenericSchema>(c: Context, schema: S): Promise<v.InferOutput<S>> {
-  const parsed = v.safeParse(schema, await readJson(c, MAX_REQUEST_BYTES));
+async function readBody<S extends v.GenericSchema>(c: Context, schema: S, maxBytes = MAX_REQUEST_BYTES): Promise<v.InferOutput<S>> {
+  const parsed = v.safeParse(schema, await readJson(c, maxBytes));
   if (!parsed.success) throw new Refusal(400, 'invalid_request');
   return parsed.output;
 }

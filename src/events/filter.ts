@@ -30,17 +30,32 @@ export type EventFilter = v.InferOutput<typeof eventFilterSchema>;
 export const eventPathSchema = path;
 
 export function matchesEventFilter(filter: EventFilter, type: string, payload: unknown): boolean {
-  const typed = filter.types.length === 0 || filter.types.some((wanted) =>
+  return takesType(filter, type) && filter.conditions.every((rule) => holds(rule, payload));
+}
+
+/** What each part of a filter makes of an event, for whoever wrote it. The event is taken when all of it is true. */
+export function explainEventFilter(filter: EventFilter, type: string, payload: unknown):
+{ type: boolean; conditions: { holds: boolean; missing: boolean }[] } {
+  return {
+    type: takesType(filter, type),
+    conditions: filter.conditions.map((rule) => ({
+      holds: holds(rule, payload), missing: !some(valuesAt(payload, rule.path), () => true) })),
+  };
+}
+
+function takesType({ types }: EventFilter, type: string): boolean {
+  return types.length === 0 || types.some((wanted) =>
     wanted.endsWith('.*') ? type.startsWith(wanted.slice(0, -1)) : type === wanted);
-  return typed && filter.conditions.every((rule) => {
-    const values = valuesAt(payload, rule.path);
-    switch (rule.op) {
-      case 'is': return some(values, (value) => textOf(value) === rule.value);
-      case 'is_not': return !some(values, (value) => textOf(value) === rule.value);
-      case 'contains': return some(values, (value) => textOf(value)?.includes(rule.value) === true);
-      case 'exists': return some(values, (value) => value !== null);
-    }
-  });
+}
+
+function holds(rule: EventFilter['conditions'][number], payload: unknown): boolean {
+  const values = valuesAt(payload, rule.path);
+  switch (rule.op) {
+    case 'is': return some(values, (value) => textOf(value) === rule.value);
+    case 'is_not': return !some(values, (value) => textOf(value) === rule.value);
+    case 'contains': return some(values, (value) => textOf(value)?.includes(rule.value) === true);
+    case 'exists': return some(values, (value) => value !== null);
+  }
 }
 
 /** Hashed, because the key is the sender's text. Undefined when the event has none, so it is handled alone. */

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import * as v from 'valibot';
 
 import { correlationHash, eventFilterSchema, matchesEventFilter, type EventFilter } from '../src/events/filter.ts';
-import { LINEAR_TIME_TOLERANCE_MS, readSignedEvent, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
+import { LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, readSampleEvent, readSignedEvent, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
 
 const NOW = Date.UTC(2026, 10, 30, 8, 0);
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -68,6 +68,18 @@ for (const [scheme, { type, body, sign }] of Object.entries(SENT) as Array<[keyo
     }
   });
 }
+
+test('a sample is read as the request its sender signs', () => {
+  for (const [scheme, { body, sign }] of Object.entries(SENT) as Array<[keyof typeof SENT, (typeof SENT)['github']]>) {
+    const signed = read(scheme, SECRET, sign(body), body);
+    assert.ok(signed.kind === 'event', scheme);
+    const name = { github: 'issues', sentry: 'issue' }[scheme as string];
+    assert.equal(namesEventsInHeader(scheme), name !== undefined, scheme);
+    assert.deepEqual(readSampleEvent(scheme, name, body), { kind: 'event', type: signed.event.type, payload: signed.event.payload }, scheme);
+  }
+  assert.equal(readSampleEvent('github', 'ping', '{"zen":"Design for failure.","hook_id":1}').kind, 'ping');
+  for (const text of ['', 'not json', 'null']) assert.equal(readSampleEvent('stripe', undefined, text).kind, 'unreadable', text);
+});
 
 test('a signature that is nearly right is refused, whether cut, extended or one bit off', () => {
   const { body, sign } = SENT.github;

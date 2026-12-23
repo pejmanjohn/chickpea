@@ -10643,6 +10643,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   };
   app.get('/admin/api/agents/:id/triggers', eventTriggerRoute('list'));
   app.post('/admin/api/agents/:id/triggers', eventTriggerRoute('create'));
+  app.post('/admin/api/agents/:id/triggers/check', eventTriggerRoute('check'));
   app.put('/admin/api/agents/:id/triggers/:triggerId', eventTriggerRoute('edit'));
   app.post('/admin/api/agents/:id/triggers/:triggerId/control', eventTriggerRoute('control'));
   app.post('/admin/api/agents/:id/triggers/:triggerId/secret', eventTriggerRoute('secret'));
