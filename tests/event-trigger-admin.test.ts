@@ -504,7 +504,7 @@ test('a trigger that waits for a connection is not resumed, and an edit without 
 
 test('a host that serves many installations makes no trigger until it serves their addresses, and then gives out one that works', async (t) => {
   const { config, routines, settings, identity, transport, endpoint } = await admin(t);
-  t.after(() => configureHostedEventIngress(false));
+  t.after(() => configureHostedEventIngress(undefined));
   const app = new Hono();
   const hostOf = (c: Context): Parameters<typeof handleEventTriggerRoute>[1] => ({
     principal: { membershipId: 'membership_maker', role: 'member' } as AuthPrincipal, env: c.env as never, config, routines, settings,
@@ -513,7 +513,7 @@ test('a host that serves many installations makes no trigger until it serves the
     person: async () => ({ slackTeamId: 'T_TEST', slackUserId: 'U_MAKER' }), transport: async () => transport, origin: async () => 'http://localhost',
   });
   app.all('/:id', (c) => handleEventTriggerRoute(c, hostOf(c), c.req.method === 'GET' ? 'list' : 'create'));
-  const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_mine' });
+  const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', HOST_MARK: 'given-out' }, { installationId: 'inst_mine' });
   const headers = { origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'one' };
   assert.equal((await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer).available, false);
   const refused = await app.request(`http://localhost/${AGENT}`, { method: 'POST', headers, body: JSON.stringify(FORM) }, env);
@@ -521,19 +521,20 @@ test('a host that serves many installations makes no trigger until it serves the
   const unproven = await app.request(`http://localhost/${AGENT}`, { method: 'POST', headers: { ...headers, origin: 'https://evil.test' }, body: JSON.stringify(FORM) }, env);
   assert.deepEqual([unproven.status, await unproven.json()], [403, { error: 'cross_origin_denied' }]);
 
-  configureHostedEventIngress(true);
+  configureHostedEventIngress((given, { installationId, triggerId }) => `/webhooks/i/${installationId}/${triggerId}/${String(given?.HOST_MARK)}`);
   assert.equal((await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer).available, true);
   const made = await app.request(`http://localhost/${AGENT}`, { method: 'POST', headers, body: JSON.stringify(FORM) }, env);
   const { trigger, secret } = await made.json() as Answer;
   assert.equal(made.status, 201);
-  assert.equal(trigger.address, `http://localhost/webhooks/i/inst_mine/${trigger.id}`);
+  const path = `/webhooks/i/inst_mine/${trigger.id}`;
+  assert.equal(trigger.address, `http://localhost${path}/given-out`, 'the host writes it, with what tells it from one that somebody made up');
   const body = JSON.stringify({ action: 'opened', issue: { number: 7 } });
   const sent = { method: 'POST', body, headers: { 'x-github-event': 'issues', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } };
   const answers = [env, scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_other' })].map(async (scoped) =>
-    (await endpoint.request(new URL(trigger.address).pathname, sent, scoped)).status);
+    (await endpoint.request(path, sent, scoped)).status);
   assert.deepEqual(await Promise.all(answers), [200, 404]);
 
-  configureHostedEventIngress(false);
+  configureHostedEventIngress(undefined);
   const left = await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer;
   assert.deepEqual([left.available, left.triggers[0].address, left.triggers[0].actions],
     [false, null, { edit: true, replaceSecret: false, pause: true, resume: false, delete: true }], 'an address that nothing serves is not given out');
