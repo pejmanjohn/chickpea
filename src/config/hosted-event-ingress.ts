@@ -10,7 +10,8 @@ import type { PlatformEnv } from './state-backend.ts';
  * The host writes the address that Admin gives out, as a path on its own
  * origin. It can put something of its own there, and so tell an address it
  * gave out from one that somebody made up before it looks anything up. Core
- * never sees that part.
+ * never sees that part. Admin asks for every trigger it lists, and as it hands
+ * out a new secret, so this must not throw for an installation the host serves.
  *
  * The host installs this once, at module scope, from the module that serves
  * them, which its entry must import statically. A module loaded with its first

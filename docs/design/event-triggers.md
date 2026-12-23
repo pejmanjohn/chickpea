@@ -311,10 +311,12 @@ The host does what Core cannot do for one installation alone:
   body then say nothing about which installations exist. The time an answer
   takes still can, and the ID is already public in every Agent's avatar address;
 - write the address that Admin gives out, with a mark that only the host can
-  make. It then knows its own addresses from made-up ones before it looks
-  anything up. It takes the mark off before it hands Core the request;
+  make, from both of the address's IDs. It then knows its own addresses from
+  made-up ones before it looks anything up. It takes the mark off before it
+  hands Core the request;
 - limit requests for `/webhooks/i/*`, by address, and those without a right mark
-  by installation too. Requests for made-up addresses must not use up what a
+  by installation too. An address is its two IDs as Core decodes them, whatever
+  its mark or its spelling, or one address would have many limits. Requests for made-up addresses must not use up what a
   real trigger's events need, because GitHub does not send again after a `429`.
   An address whose mark is no longer right still works, within that second
   limit: a sender keeps the address it was given for years. Senders
