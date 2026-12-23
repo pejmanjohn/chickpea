@@ -166,6 +166,7 @@ person and refuses its words in a URL the model writes.
 | --- | --- |
 | Waiting or dropped events | Deleted when dropped, or after 24 hours |
 | A run's events, and the prompt in its envelope | Deleted 24 hours after the run has ended and its post is settled |
+| A preview's event, prompt and answer | Deleted an hour after it ends, or when the person leaves the page |
 | The work ledger | Never written. It records that the input was an event. |
 | Copies kept to improve Chickpea | None. An event run is not copied. |
 | Rows that prevent duplicates | Kept seven days, without a body |
@@ -341,6 +342,51 @@ The last real event is not offered. One that the filter leaves out is never
 stored, so it could not explain why nothing happened, and a stored one is cut to
 size after the filter has read all of it.
 
+### Seeing what it would post
+
+The form can also run the Agent on the event and show the post, with nothing
+posted. This is a practice run, as the preview of a schedule is, and not a real
+run with its delivery cut off. A practice run's plan is what keeps every write
+out: an MCP tool runs only if it is known to read, an API connection takes only
+`GET` and `HEAD`, and a managed connector's write runs only as a check that
+changes nothing. A real run refuses such a plan, and would need a saved trigger, a
+row in the inbox and one of the events' few starts.
+
+A preview is worth something only while it matches the real run. So these are one
+piece of code for both, and a test holds one event through each:
+
+- how a request is read, and how its event is cut and redacted;
+- the prompt and the plan's instructions;
+- what the plan may contain, and what the post can carry;
+- what decides whether the result is posted.
+
+Two things differ. The Agent's base prompt is a practice run's, as it is for a
+schedule's preview. And a preview shows one post at the top level, though a real
+run of a grouped trigger may reply in a thread.
+
+**Who.** It takes the form as it stands, saved or not, and runs as the person
+asking. The server checks all that saving it would check, and the Agent, the
+Channel, the member and the connections as a real run does. A saved trigger is
+previewed only by the member it runs as: with anyone else's connections the answer
+would be another one.
+
+**What it costs.** It is billed as any practice run is, and not as a scheduled
+one: model use, and the task fee once the Agent uses its tools. The form says so
+where a plan is sold. A workspace that is out of usage is told so.
+
+**Limits.** One event preview at a time for each member, checked where the run is
+admitted, and it is stopped after five minutes. It uses neither the events' budget
+nor the schedules', so no preview holds up a run.
+
+**What is kept.** The cut and redacted event is in the run's prompt, like a real
+one. The run, its prompt and its answer are erased an hour after it ends, or as
+soon as the person leaves the Agent's page. A preview is listed under a fixed name
+that says nothing of the event.
+
+Practice runs need a state store that erases each run, which only a deployment
+serving many installations has. A standalone one offers no preview and says nothing
+of it.
+
 ## Slices
 
 | Slice | Contents | Class |
@@ -353,7 +399,7 @@ size after the filter has read all of it.
 | E6 | Hold a sample event against a trigger's filter before saving it. | T2 |
 | E7 | MCP Events (SEP-3415), feeding the same inbox. | T3 |
 | E8 | The hosted path, with the Cloud change. | T3 |
-| E9 | See what the Agent would post for a sample, without posting it. | T2 |
+| E9 | See what the Agent would post for a sample, without posting it. | T3 |
 | E10 | Set a trigger up by asking in Slack. | T3 |
 
 E9 follows E8, because it is a practice run. Those need a deployment that serves
