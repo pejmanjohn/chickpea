@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 
 import { handleEventTriggerRoute } from '../src/admin/event-triggers-api.ts';
 import { createAdminRoutes } from '../src/admin/routes.ts';
@@ -506,12 +506,13 @@ test('a host that serves many installations makes no trigger until it serves the
   const { config, routines, settings, identity, transport, endpoint } = await admin(t);
   t.after(() => configureHostedEventIngress(false));
   const app = new Hono();
-  app.all('/:id', (c) => handleEventTriggerRoute(c, {
+  const hostOf = (c: Context): Parameters<typeof handleEventTriggerRoute>[1] => ({
     principal: { membershipId: 'membership_maker', role: 'member' } as AuthPrincipal, env: c.env as never, config, routines, settings,
     capability: { target: 'cloudflare', available: true, enabled: true, reason: 'enabled' },
     identity: { ...identity, getOrganization: async () => ({ id: 'org_oss', slackTeamId: 'T_TEST' }) } as unknown as IdentityStore,
     person: async () => ({ slackTeamId: 'T_TEST', slackUserId: 'U_MAKER' }), transport: async () => transport, origin: async () => 'http://localhost',
-  }, c.req.method === 'GET' ? 'list' : 'create'));
+  });
+  app.all('/:id', (c) => handleEventTriggerRoute(c, hostOf(c), c.req.method === 'GET' ? 'list' : 'create'));
   const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_mine' });
   const headers = { origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'one' };
   assert.equal((await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer).available, false);
@@ -536,6 +537,11 @@ test('a host that serves many installations makes no trigger until it serves the
   const left = await (await app.request(`http://localhost/${AGENT}`, {}, env)).json() as Answer;
   assert.deepEqual([left.available, left.triggers[0].address, left.triggers[0].actions],
     [false, null, { edit: true, replaceSecret: false, pause: true, resume: false, delete: true }], 'an address that nothing serves is not given out');
+  const [gone] = left.triggers;
+  const secretApp = new Hono();
+  secretApp.post('/:id/:triggerId', (c) => handleEventTriggerRoute(c, hostOf(c), 'secret'));
+  const replaced = await secretApp.request(`http://localhost/${AGENT}/${gone.id}`, { method: 'POST', headers, body: JSON.stringify({ expectedSecretVersion: gone.secretVersion }) }, env);
+  assert.deepEqual([replaced.status, (await replaced.json() as Answer).error], [409, 'triggers_unavailable'], 'and neither is a new secret for it');
 });
 
 test('no count of schedules includes a trigger', async (t) => {
