@@ -177,23 +177,32 @@ environment scoped by the host. A source ID is 128 random bits.
 4. Check the timestamp, within five minutes, where the scheme signs one, and
    the HMAC over the raw bytes. An unknown source and either failure get one
    identical `401`.
-5. A paused trigger answers `202` and stores nothing, so the sender does not
+5. The sender's own test of the address, such as GitHub's `ping`, answers
+   `200` and starts nothing.
+6. A paused trigger answers `200` and stores nothing, so the sender does not
    switch the endpoint off.
-6. An event the filter leaves out answers `202` and stores nothing.
-7. A duplicate answers `202`. A full inbox answers `429` with `Retry-After`.
-   Otherwise the event is stored and the answer is `202`.
+7. An event the filter leaves out answers `200` and stores nothing.
+8. A duplicate answers `200`. A full inbox answers `429` with `Retry-After`.
+   Otherwise the event is stored and the answer is `200`.
+
+The answer is `200` and not `202`, because Linear counts any other status as a
+failure and may switch the webhook off. Sentry waits one second for it.
 
 Each scheme is one row of a table: the headers, what is signed, the encoding,
 and where the event's ID and type are. An event is a duplicate by its ID only
 when the scheme signs that ID. Otherwise its key is the hash of the signed
 body, because anyone who holds one signed request could change the header. Such
-a request can be replayed after the seven days that its key is kept.
+a request can be replayed after the seven days that its key is kept. Zendesk's
+key is the hash of the signed time and the body, since an admin writes the body
+and two updates can send the same one.
 
 | Scheme | Secret comes from |
 | --- | --- |
-| Standard Webhooks, GitHub, generic HMAC | Chickpea, shown once |
+| Standard Webhooks, GitHub | Chickpea, shown once |
 | Stripe, Sentry, Linear, Zendesk | The provider, pasted in Admin |
 
+A custom sender uses Standard Webhooks, which signs an ID and a time. A bare
+HMAC over the body has neither, so two equal events would look like one.
 HubSpot signs the full URL and sends events in batches, so it comes later.
 
 Secrets are kept by `ConnectionSecretSettingsStore`. It encrypts only the keys
