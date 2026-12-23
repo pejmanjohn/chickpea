@@ -18,8 +18,13 @@ export interface RoutineEventSource {
 
 export type RoutineEventSourceInput = Omit<RoutineEventSource, 'routineId'>;
 
-/** A source as the store reads it back. Null until its sender's secret is kept. */
-export type KeptEventSource = RoutineEventSource & { secretRevision: string | null };
+/** A source as the store reads it back. */
+export type KeptEventSource = RoutineEventSource & {
+  /** Null until its sender's secret is kept. */
+  secretRevision: string | null;
+  /** Its sender has signed a request with this secret, so both ends are set up. Missing from an older store. */
+  heard?: boolean;
+};
 
 export interface SaveEventSecretInput {
   routineId: string;
@@ -63,6 +68,8 @@ export interface RoutineEventStore {
   getEventSource(routineId: string): Promise<KeptEventSource | undefined>;
   /** False, and nothing changed, when the secret is no longer the one it replaces. Refused for a trigger that is gone. */
   saveEventSecret(input: SaveEventSecretInput): Promise<boolean>;
+  /** A request signed with the secret of this revision came. */
+  noteEventSourceHeard(routineId: string, secretRevision: string): Promise<void>;
   /** One transaction: the trigger is active, the event is new, and there is room. */
   enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome>;
   /**
@@ -78,6 +85,7 @@ export type RoutineEventRpcRequest =
   | { kind: 'save_event_trigger'; input: SaveRoutineInput; source: RoutineEventSourceInput }
   | { kind: 'get_event_source'; routineId: string }
   | { kind: 'save_event_secret'; input: SaveEventSecretInput }
+  | { kind: 'note_event_source_heard'; routineId: string; secretRevision: string }
   | { kind: 'enqueue_event'; input: EnqueueRoutineEventInput }
   | { kind: 'claim_due_events'; now: number }
   | { kind: 'get_occurrence_events'; occurrenceId: string };
@@ -86,6 +94,7 @@ export type RoutineEventRpcResponse =
   | { kind: 'saved_event_trigger'; routine: RoutineDefinition }
   | { kind: 'event_source'; source: KeptEventSource | null }
   | { kind: 'saved_event_secret'; saved: boolean }
+  | { kind: 'noted_event_source_heard' }
   | { kind: 'enqueued'; outcome: EnqueueEventOutcome }
   | { kind: 'claimed_events'; claim: EventClaim }
   | { kind: 'occurrence_events'; events: RoutineEventContent[] };

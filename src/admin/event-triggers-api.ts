@@ -48,7 +48,9 @@ import type { SlackChannel, SlackTransport } from '../slack/transport/types.ts';
 import { readIdempotencyKey, readJson, safeMutationRequest } from './api-support.ts';
 import type { EventPreviewSeams } from './event-preview.ts';
 
-export type EventTriggerRoute = 'list' | 'create' | 'check' | 'preview' | 'previewed' | 'edit' | 'control' | 'secret';
+export type EventTriggerRoute = 'list' | 'create' | 'check' | 'preview' | 'previewed' | 'connected' | 'edit' | 'control' | 'secret';
+
+const READS: ReadonlySet<EventTriggerRoute> = new Set(['list', 'previewed', 'connected']);
 
 export interface EventTriggerRouteHost {
   principal: AuthPrincipal | undefined;
@@ -163,7 +165,7 @@ class Refusal extends Error {
 }
 
 export async function handleEventTriggerRoute(c: Context, host: EventTriggerRouteHost, route: EventTriggerRoute): Promise<Response> {
-  if (route !== 'list' && route !== 'previewed' && !safeMutationRequest(c)) return c.json({ error: 'cross_origin_denied' }, 403);
+  if (!READS.has(route) && !safeMutationRequest(c)) return c.json({ error: 'cross_origin_denied' }, 403);
   try {
     const { principal } = host;
     if (!principal) throw new AuthorizationError('principal_required');
@@ -180,6 +182,12 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
       case 'check': return c.json(checkSample(await readBody(c, checkSchema, MAX_CHECK_BYTES)).answer);
       case 'preview': return await preview(c, request);
       case 'previewed': return await previewed(c, request);
+      case 'connected': {
+        // Asked every few seconds by whoever is setting it up, so it asks Slack nothing.
+        const { routine, reference } = await find(c, request);
+        if (reference.runsAsMembershipId !== principal.membershipId) throw new Refusal(403, 'not_the_owner');
+        return c.json({ connected: (await request.routines.getEventSource(routine.id))?.heard === true });
+      }
       case 'edit': return await edit(c, request, await find(c, request));
       case 'control': return await control(c, request, await find(c, request));
       case 'secret': return await replaceSecret(c, request, await find(c, request));
@@ -513,6 +521,8 @@ async function contents(request: Request, routine: RoutineDefinition, reference:
     groupBy: source.correlationPath ?? null,
     connectionAccountIds: reference.requiredConnectionAccountIds,
     secretVersion: source.secretRevision,
+    /** Its sender has got through with the secret it has now. */
+    connected: source.heard === true,
     // One that nothing serves is not given out, even for a trigger made while a host served it.
     address: request.available ? `${await request.origin()}${addressPath(request.env, routine.id)}` : null,
   };

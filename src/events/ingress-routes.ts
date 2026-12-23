@@ -19,7 +19,7 @@ import { EVENT_INGRESS_PATHS } from './route-paths.ts';
 import { readSignedEvent } from './schemes.ts';
 
 export interface EventIngressDependencies {
-  routines?: (env: PlatformEnv | undefined) => Pick<RoutineStore, 'getEventSource' | 'enqueueEvent'>;
+  routines?: (env: PlatformEnv | undefined) => Pick<RoutineStore, 'getEventSource' | 'enqueueEvent' | 'noteEventSourceHeard'>;
   settings?: (env: PlatformEnv | undefined) => Pick<SettingsStore, 'getSetting'>;
   identity?: (env: PlatformEnv | undefined) => Pick<IdentityStore, 'getAuthControl'>;
   now?: () => number;
@@ -56,6 +56,8 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
     if (result.kind === 'refused') return eventRefused();
     // Signed from here on, so the answers may help whoever reads the sender's delivery log.
     if (result.kind === 'unreadable') return c.json({ error: 'not_json' }, 400);
+    // Admin tells whoever set it up that the sender got through. Once for each secret, and never worth losing an event for.
+    if (!source.heard && source.secretRevision) await store.noteEventSourceHeard(triggerId, source.secretRevision).catch(() => undefined);
     if (result.kind === 'ping') return c.json({ status: 'ready' });
     const { type, dedupeKey, payload } = result.event;
     if (!matchesEventFilter(source.filter, type, payload)) return c.json({ status: 'filtered' });

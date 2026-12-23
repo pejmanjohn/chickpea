@@ -265,6 +265,12 @@ Slack is asked about the Channel on every request. When it does not answer, the
 trigger is shown without its contents. Making or editing one needs the member to
 be in the Channel, a public one too, because its runs need that.
 
+Both ends are set up once the sender signs a request with the secret that the
+trigger has now: its own test, an event, or one that the filter leaves out. The
+store keeps which secret that was, written once for each, so a new secret makes the
+trigger wait for its sender again. Whoever set it up sees it happen. GitHub sends its
+test at once. A sender that sends none is seen with its first event.
+
 A trigger and its source are saved in one transaction, then it is bound to its
 Agent, and its secret is saved last. A trigger that is not bound as it is saved
 starts nothing, and its events wait.
