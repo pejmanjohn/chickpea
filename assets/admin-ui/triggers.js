@@ -1,18 +1,20 @@
 // The Triggers tab of an Agent's page in Admin: the work it starts when another
-// app sends an event. Admin (admin.js) draws the tab's panel with html() and
-// passes it the clicks and edits inside the tab. See docs/design/event-triggers.md.
+// app sends an event. Admin (admin.js) draws the tab's panel with html() and the
+// dialog over it with dialog(), and passes on the clicks and edits inside both. See docs/design/event-triggers.md.
 (function (root) {
   "use strict";
 
   // What can happen in each app, said the way a person would say it. A trigger keeps only `types`, `conditions` and
   // `groupBy`, so one made anywhere else is still read, and one that nothing here says is shown by its event names.
-  //   says, name, one, many: in the sentence, in the list, and for one or more of them.
+  //   says, gives: what happens, and what the Agent then does with the task that comes with it.
+  //   name, one, many: in the list of triggers, and for one or more of them.
   //   repeats: several can come about one thing, `about`, which `groupBy` keeps in one Slack thread.
   //   tick: what its owner chooses in the app, which sends nothing else. `steps` say where, in each app's own words.
   //   They are written into the page as they are, so what they are given is escaped before.
   //   fields: what "only some" can be told by. sample: made up, in the shape that the app documents.
   // `issued` senders sign with a secret that Chickpea makes. The others show their own once they have the address.
   // Those with a `nameHeader` say there what an event is called, and do not sign it.
+  // `page` is where an app's webhooks are kept. GitHub has one for each repository, so it is made from its name.
   var ISSUE = { number: 1347, title: "Login button does nothing on Safari", state: "open", body: "I press Log in and the page stays as it is.",
     html_url: "https://github.com/octo-org/shop/issues/1347", user: { login: "octocat" }, labels: [{ name: "bug" }] };
   var PULL = { number: 42, title: "Fix the login button on Safari", state: "open", draft: false, merged: false, body: "Fixes #1347.",
@@ -33,28 +35,28 @@
       label: "GitHub", issued: true, nameHeader: "X-GitHub-Event", types: "issues.opened, pull_request.*",
       docs: "https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks", sent: "GitHub keeps the ones it sent under Recent Deliveries.",
       steps: function (tick, names) {
-        return [["In your repository or organization, open <b>Settings</b>, then <b>Webhooks</b>, and press <b>Add webhook</b>."], ["Paste this as the <b>Payload URL</b>.", "address"],
+        return [["Open the webhook page of your repository or organization. It's under <b>Settings</b>, <b>Webhooks</b>, <b>Add webhook</b>.", "repository"], ["Paste this as the <b>Payload URL</b>.", "address"],
           ["Paste this secret, and set the content type to <b>application/json</b>.", "secret"],
           ["Choose " + (tick ? "<b>Let me select individual events</b>, tick <b>" + tick + "</b>" : names ? "<b>Let me select individual events</b>, tick those for " + names : "which events to send") + ", and press <b>Add webhook</b>."]];
       },
       happens: [
-        { id: "issue_opened", says: "a new issue is opened", name: "New issues", one: "issue", many: "issues", tick: "Issues", types: ["issues.opened"], groupBy: "issue.number",
+        { id: "issue_opened", says: "a new issue is opened", gives: "says what it's about and how urgent it looks", name: "New issues", one: "issue", many: "issues", tick: "Issues", types: ["issues.opened"], groupBy: "issue.number",
           fields: [["the label", "issue.labels.name"], ["the title", "issue.title"], ["the repository", "repository.name"], ["the author", "issue.user.login"]],
           task: "Say what the issue is about and how urgent it looks. Stay quiet if it's a duplicate.",
           sample: { title: "#1347 Login button does nothing on Safari", name: "issues", event: github({ action: "opened", issue: ISSUE }) } },
-        { id: "commented", repeats: true, about: "conversation", says: "someone comments on an issue or pull request", name: "New comments", one: "comment", many: "comments", tick: "Issue comments", types: ["issue_comment.created"], groupBy: "issue.number",
+        { id: "commented", repeats: true, about: "conversation", says: "someone comments on an issue or pull request", gives: "tells you if the comment changes anything", name: "New comments", one: "comment", many: "comments", tick: "Issue comments", types: ["issue_comment.created"], groupBy: "issue.number",
           fields: [["the comment", "comment.body"], ["the author", "comment.user.login"], ["the repository", "repository.name"]],
           task: "Tell us if the comment changes anything. Stay quiet if it doesn't.",
           sample: { title: "\u201cIt happens on the iPad too.\u201d on #1347", name: "issue_comment", event: github({ action: "created", issue: ISSUE,
             comment: { id: 1, body: "It happens on the iPad too.", html_url: ISSUE.html_url + "#issuecomment-1", user: { login: "octocat" } } }) } },
-        { id: "pull_opened", says: "a pull request is opened", name: "New pull requests", one: "pull request", many: "pull requests", tick: "Pull requests", types: ["pull_request.opened"], groupBy: "pull_request.number",
+        { id: "pull_opened", says: "a pull request is opened", gives: "sums it up and says what to review", name: "New pull requests", one: "pull request", many: "pull requests", tick: "Pull requests", types: ["pull_request.opened"], groupBy: "pull_request.number",
           fields: PULL_FIELDS, task: "Sum up what it changes and what a reviewer should look at.",
           sample: { title: "#42 Fix the login button on Safari", name: "pull_request", event: github({ action: "opened", number: 42, pull_request: PULL }) } },
-        { id: "pull_merged", says: "a pull request is merged", name: "Merged pull requests", one: "pull request", many: "pull requests", tick: "Pull requests", types: ["pull_request.closed"],
+        { id: "pull_merged", says: "a pull request is merged", gives: "writes one line that support can pass on", name: "Merged pull requests", one: "pull request", many: "pull requests", tick: "Pull requests", types: ["pull_request.closed"],
           conditions: [{ path: "pull_request.merged", op: "is", value: "true" }], groupBy: "pull_request.number",
           fields: PULL_FIELDS, task: "Write one line that support can pass on to customers.",
           sample: { title: "#42 Fix the login button on Safari", name: "pull_request", event: github({ action: "closed", number: 42, pull_request: Object.assign({}, PULL, { state: "closed", merged: true }) }) } },
-        { id: "workflow_failed", repeats: true, says: "a workflow fails", name: "Failed workflows", one: "workflow", many: "workflows", tick: "Workflow runs", types: ["workflow_run.completed"],
+        { id: "workflow_failed", repeats: true, says: "a workflow fails", gives: "says what failed and on which branch", name: "Failed workflows", one: "workflow", many: "workflows", tick: "Workflow runs", types: ["workflow_run.completed"],
           conditions: [{ path: "workflow_run.conclusion", op: "is", value: "failure" }], groupBy: "workflow_run.id",
           fields: [["the workflow", "workflow_run.name"], ["the branch", "workflow_run.head_branch"], ["the repository", "repository.name"]],
           task: "Say what failed and on which branch.",
@@ -64,7 +66,7 @@
     },
     stripe: {
       label: "Stripe", types: "charge.dispute.created, invoice.*",
-      docs: "https://docs.stripe.com/webhooks", sent: "Stripe keeps the ones it sent under Event deliveries.",
+      docs: "https://docs.stripe.com/webhooks", page: "https://dashboard.stripe.com/webhooks", sent: "Stripe keeps the ones it sent under Event deliveries.",
       // A thin event has none of the details that a trigger filters by and the Agent reads.
       steps: function (tick, names) {
         return [["In Stripe's <b>Webhooks</b> tab, press <b>Create an event destination</b>, and choose <b>Your account</b>."],
@@ -72,15 +74,15 @@
           ["Continue, choose <b>Webhook endpoint</b>, paste this as the <b>Endpoint URL</b>, and create it.", "address"], ["Press <b>Reveal secret</b>, and bring the secret back here.", "secret"]];
       },
       happens: [
-        { id: "disputed", says: "a payment is disputed", name: "Disputed payments", one: "dispute", many: "disputes", tick: "charge.dispute.created", types: ["charge.dispute.created"], groupBy: "data.object.id",
+        { id: "disputed", says: "a payment is disputed", gives: "says how much, why, and what to send", name: "Disputed payments", one: "dispute", many: "disputes", tick: "charge.dispute.created", types: ["charge.dispute.created"], groupBy: "data.object.id",
           fields: [["the reason", "data.object.reason"], ["the currency", "data.object.currency"]],
           task: "Say how much it's for, why it's disputed and what we need to send.",
           sample: { title: "$42.00, marked as fraudulent", event: stripe("charge.dispute.created", { id: "du_sample", object: "dispute", amount: 4200, currency: "usd", charge: "ch_sample", reason: "fraudulent", status: "needs_response" }) } },
-        { id: "invoice_failed", repeats: true, says: "an invoice payment fails", name: "Failed invoice payments", one: "invoice", many: "invoices", tick: "invoice.payment_failed", types: ["invoice.payment_failed"], groupBy: "data.object.id",
+        { id: "invoice_failed", repeats: true, says: "an invoice payment fails", gives: "says who it is and whether anyone needs to act", name: "Failed invoice payments", one: "invoice", many: "invoices", tick: "invoice.payment_failed", types: ["invoice.payment_failed"], groupBy: "data.object.id",
           fields: [["the customer's email", "data.object.customer_email"], ["the currency", "data.object.currency"]],
           task: "Say who it is and whether anyone needs to act.",
           sample: { title: "$42.00 for sam@example.com, first try", event: stripe("invoice.payment_failed", { id: "in_sample", object: "invoice", customer: "cus_sample", customer_email: "sam@example.com", amount_due: 4200, currency: "usd", attempt_count: 1, status: "open" }) } },
-        { id: "subscribed", says: "a subscription is created", name: "New subscriptions", one: "subscription", many: "subscriptions", tick: "customer.subscription.created", types: ["customer.subscription.created"], groupBy: "data.object.id",
+        { id: "subscribed", says: "a subscription is created", gives: "says what they subscribed to", name: "New subscriptions", one: "subscription", many: "subscriptions", tick: "customer.subscription.created", types: ["customer.subscription.created"], groupBy: "data.object.id",
           fields: [["the currency", "data.object.currency"], ["the status", "data.object.status"]],
           task: "Say what they subscribed to, in one line.",
           sample: { title: "$25.00 a month", event: stripe("customer.subscription.created", { id: "sub_sample", object: "subscription", customer: "cus_sample", currency: "usd", status: "active",
@@ -89,18 +91,18 @@
     },
     sentry: {
       label: "Sentry", nameHeader: "Sentry-Hook-Resource", types: "issue.created, event_alert.*",
-      docs: "https://docs.sentry.io/integrations/integration-platform/webhooks/", sent: "",
+      docs: "https://docs.sentry.io/integrations/integration-platform/webhooks/", page: "https://sentry.io/orgredirect/organizations/:orgslug/settings/developer-settings/", sent: "",
       steps: function (tick, names, after) {
         return [["In <b>Organization Settings</b>, open <b>Integrations</b>, then <b>Custom Integrations</b>, and create an internal one."],
           ["Paste this as its webhook URL.", "address"], [tick || "Choose which webhooks it sends" + (names ? ", for " + names : "") + ", and save it."], ["Bring its client secret back here.", "secret"]].concat(after ? [[after]] : []);
       },
       happens: [
-        { id: "error_new", says: "a new issue appears", name: "New issues", one: "issue", many: "issues", tick: "Under webhooks, tick <b>issue</b>, and save it.", types: ["issue.created"], groupBy: "data.issue.id",
+        { id: "error_new", says: "a new issue appears", gives: "explains it in plain words and says who it affects", name: "New issues", one: "issue", many: "issues", tick: "Under webhooks, tick <b>issue</b>, and save it.", types: ["issue.created"], groupBy: "data.issue.id",
           fields: [["the level", "data.issue.level"], ["the project", "data.issue.project.slug"], ["the title", "data.issue.title"]],
           task: "Explain the issue in plain words and say who it affects.",
           sample: { title: "TypeError: cart is undefined", name: "issue", event: sentry("created", { issue: { id: "1234567890", shortId: "SHOP-1F", title: "TypeError: cart is undefined", culprit: "checkout/total",
             level: "error", status: "unresolved", platform: "javascript", project: { name: "shop", slug: "shop" }, web_url: "https://example-org.sentry.io/issues/1234567890/" } }) } },
-        { id: "alert", repeats: true, about: "issue", says: "an issue alert goes off", name: "Issue alerts", one: "alert", many: "alerts", tick: "Turn on <b>Alert Action</b>, and save it.", after: "In your alert, add the action that sends a notification through this integration.", types: ["event_alert.triggered"], groupBy: "data.event.issue_id",
+        { id: "alert", repeats: true, about: "issue", says: "an issue alert goes off", gives: "says whether anyone should look now", name: "Issue alerts", one: "alert", many: "alerts", tick: "Turn on <b>Alert Action</b>, and save it.", after: "In your alert, add the action that sends a notification through this integration.", types: ["event_alert.triggered"], groupBy: "data.event.issue_id",
           fields: [["the rule", "data.triggered_rule"], ["the level", "data.event.level"]],
           task: "Say what the alert is about and whether anyone should look now.",
           sample: { title: "Checkout errors", name: "event_alert", event: sentry("triggered", { triggered_rule: "Checkout errors", event: { event_id: "e4874d664c3540c1a32eab185f12c5ab", issue_id: "1234567890",
@@ -109,19 +111,19 @@
     },
     linear: {
       label: "Linear", types: "Issue.create, Comment.*",
-      docs: "https://linear.app/developers/webhooks", sent: "",
+      docs: "https://linear.app/developers/webhooks", page: "https://linear.app/settings/api", sent: "",
       steps: function (tick, names) {
         return [["In Linear's <b>Settings</b>, open <b>API</b>, and press <b>New webhook</b>. Only a workspace admin can."], ["Paste this address.", "address"],
           ["Under data changes, choose " + (tick ? "<b>" + tick + "</b>" : names ? "those for " + names : "what to send") + "."], ["Save it, open it again, and bring its signing secret back here.", "secret"]];
       },
       happens: [
-        { id: "issue_created", says: "an issue is created", name: "New issues", one: "issue", many: "issues", tick: "Issues", types: ["Issue.create"], groupBy: "data.id",
+        { id: "issue_created", says: "an issue is created", gives: "says what it's about and which team should take it", name: "New issues", one: "issue", many: "issues", tick: "Issues", types: ["Issue.create"], groupBy: "data.id",
           fields: [["the label", "data.labels.name"], ["the priority", "data.priorityLabel"], ["the team", "data.team.name"], ["the state", "data.state.name"]],
           task: "Say what it's about and which team should take it.",
           sample: { title: "SHOP-12 Login button does nothing on Safari", event: linear("Issue", "https://linear.app/example/issue/SHOP-12", { id: "issue-sample", identifier: "SHOP-12", number: 12,
             title: "Login button does nothing on Safari", description: "I press Log in and the page stays as it is.", priority: 2, priorityLabel: "High", state: { name: "Triage", type: "triage" },
             team: { key: "SHOP", name: "Shop" }, labels: [{ name: "Bug" }] }) } },
-        { id: "commented", repeats: true, about: "issue", says: "someone comments on an issue", name: "New comments", one: "comment", many: "comments", tick: "Issue comments", types: ["Comment.create"], groupBy: "data.issueId",
+        { id: "commented", repeats: true, about: "issue", says: "someone comments on an issue", gives: "tells you if the comment changes anything", name: "New comments", one: "comment", many: "comments", tick: "Issue comments", types: ["Comment.create"], groupBy: "data.issueId",
           fields: [["the comment", "data.body"]],
           task: "Tell us if the comment changes anything. Stay quiet if it doesn't.",
           sample: { title: "\u201cIt happens on the iPad too.\u201d on SHOP-12", event: linear("Comment", "https://linear.app/example/issue/SHOP-12#comment-sample", { id: "comment-sample", body: "It happens on the iPad too.", issueId: "issue-sample", userId: "user-sample" }) } }
@@ -137,13 +139,13 @@
           ["Open the webhook, and bring its signing secret back here.", "secret"]];
       },
       happens: [
-        { id: "ticket_created", says: "a ticket is created", name: "New tickets", one: "ticket", many: "tickets", tick: "a ticket being created", types: ["zen:event-type:ticket.created"], groupBy: "detail.id",
+        { id: "ticket_created", says: "a ticket is created", gives: "sums it up and suggests a first reply", name: "New tickets", one: "ticket", many: "tickets", tick: "a ticket being created", types: ["zen:event-type:ticket.created"], groupBy: "detail.id",
           fields: [["the priority", "detail.priority"], ["the tag", "detail.tags"], ["the subject", "detail.subject"], ["the status", "detail.status"]],
           task: "Sum up the ticket and suggest a first reply.",
           sample: { title: "\u201cI was charged twice\u201d", event: { id: "event-sample", type: "zen:event-type:ticket.created", subject: "zen:ticket:5158", time: "2026-01-08T10:12:07Z", account_id: 1, zendesk_event_version: "2022-11-06",
             detail: { id: "5158", subject: "I was charged twice", description: "My card shows two payments for one order.", status: "OPEN", priority: "HIGH", type: "PROBLEM",
               requester_id: "1001", is_public: true, tags: ["billing"], via: { channel: "email" } }, event: { meta: { sequence: { id: "sequence-sample", position: 1 } } } } } },
-        { id: "ticket_commented", repeats: true, about: "ticket", says: "a comment is added to a ticket", name: "New ticket comments", one: "comment", many: "comments", tick: "a comment being added to a ticket", types: ["zen:event-type:ticket.comment_added"], groupBy: "detail.id",
+        { id: "ticket_commented", repeats: true, about: "ticket", says: "a comment is added to a ticket", gives: "tells you if it needs an answer today", name: "New ticket comments", one: "comment", many: "comments", tick: "a comment being added to a ticket", types: ["zen:event-type:ticket.comment_added"], groupBy: "detail.id",
           fields: [["the comment", "event.comment.body"], ["public", "event.comment.is_public"], ["the priority", "detail.priority"], ["the tag", "detail.tags"]],
           task: "Tell us if the comment needs an answer today. Stay quiet if it doesn't.",
           sample: { title: "\u201cAny news on my refund?\u201d on #5158", event: { id: "event-sample", type: "zen:event-type:ticket.comment_added", subject: "zen:ticket:5158", time: "2026-01-08T11:02:41Z", account_id: 1, zendesk_event_version: "2022-11-06",
@@ -157,7 +159,7 @@
       steps: function (tick, names) {
         return [["Open the webhook settings of your app. It has to sign its requests the Standard Webhooks way."], ["Paste this address.", "address"], ["Paste this secret.", "secret"]].concat(names ? [["Have it send " + names + "."]] : []);
       },
-      happens: [], other: "a certain event arrives",
+      happens: [],
       sample: { title: "order_1001, 42.00 from Sam", event: { type: "order.created", timestamp: "2026-01-08T10:12:07Z", data: { id: "order_1001", total: 42, currency: "usd", customer: "Sam" } } }
     }
   };
@@ -166,8 +168,8 @@
     var sender = SENDERS[key];
     var common = { one: "event", many: "events", tick: "", types: [], groupBy: "", fields: [], task: "Say what happened, in one line.", sample: sender.sample || sender.happens[0].sample };
     sender.happens = sender.happens.concat([
-      Object.assign({ id: "any", says: "something happens", name: "Every event" }, common),
-      Object.assign({ id: "other", says: sender.other || "something else happens", name: "" }, common)
+      Object.assign({ id: "any", says: "anything happens", name: "Every event" }, common),
+      Object.assign({ id: "other", says: "one of your events arrives", name: "" }, common)
     ]);
     sender.happens.forEach(function (happening) { happening.conditions = happening.conditions || []; });
   });
@@ -182,6 +184,8 @@
   var WATCHES = 200;
   // A preview is stopped after 15 minutes. One that gets no answer this many times in a row is given up.
   var LOST_ANSWERS = 10;
+
+  var UNFINISHED = "Finish this trigger or close it first. Closing it throws away what you wrote.";
 
   function same(one, other) { return JSON.stringify(one) === JSON.stringify(other); }
 
@@ -212,6 +216,7 @@
       if (error && (error.status === 403 || error.status === 404) && !error.serverMessage) return "This trigger is gone, or you can no longer change it.";
       return error && error.serverMessage || otherwise;
     }
+    function appName(sender) { return sender === "standard_webhooks" ? "your app" : SENDERS[sender].label; }
     function agentName() { return host.agent().name || "the Agent"; }
     function capital(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
     function andList(names) { return names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1]; }
@@ -308,17 +313,53 @@
       }), form.groupBy, form.connections.slice().sort()]);
     }
 
+    // `step` is the page of the dialog: "app", "event" or "task". One that is edited starts at its task.
+    // `picked` is false until the person chooses what happens, and `naming` is true while they write events by name.
     function openForm(trigger) {
       var channels = host.channels();
-      var first = SENDERS.github.happens[0];
       Object.assign(state, { error: "", notice: "", confirm: "", setup: null });
-      state.form = Object.assign({ id: "", sender: "github", channelId: channels.length === 1 ? channels[0].id : "", channelName: "", error: "", newer: null, attempt: null, own: null, asked: "", tried: null, kept: {} },
-        trigger ? Object.assign({ id: trigger.id, sender: trigger.sender, channelId: trigger.channel.id, channelName: trigger.channel.name }, draft(trigger))
-          : { version: 0, name: "", task: "", event: first.id, types: "", conditions: [], groupBy: first.groupBy, connections: [] });
-      var event = happening(state.form);
-      Object.assign(state.form, { toolsOpen: state.form.connections.length > 0, threadsOpen: Boolean(event.repeats) || state.form.groupBy !== event.groupBy, opened: typed(state.form) });
+      state.form = Object.assign({ id: "", sender: "github", channelId: channels.length === 1 ? channels[0].id : "", channelName: "", error: "", newer: null, attempt: null, own: null, asked: "", tried: null, kept: {}, more: false },
+        trigger ? Object.assign({ id: trigger.id, sender: trigger.sender, channelId: trigger.channel.id, channelName: trigger.channel.name, step: "task", picked: true }, draft(trigger))
+          : { version: 0, name: "", task: "", event: SENDERS.github.happens[0].id, types: "", conditions: [], groupBy: "", connections: [], step: "app", picked: false });
+      Object.assign(state.form, { naming: Boolean(trigger) && !happening(state.form).gives, suggested: trigger ? happening(state.form).task : "", more: Boolean(trigger) && used(state.form) });
+      state.form.opened = typed(state.form);
       host.render();
-      host.focus(trigger ? "trigger-name" : "trigger-event");
+      host.focus("trigger-page");
+    }
+
+    function turn(form, step) {
+      Object.assign(form, { step: step, error: "" });
+      host.render();
+      host.focus("trigger-page");
+    }
+
+    function goBack(form) { turn(form, form.step === "task" ? "event" : form.id ? "task" : "app"); }
+
+    // Nothing is lost with a new trigger until something is written in it, so what is only chosen is no reason to ask.
+    function chosen(form, change) {
+      var untouched = typed(form) === form.opened;
+      if (form.picked) form.kept[form.sender + " " + form.event] = { conditions: form.conditions, groupBy: form.groupBy };
+      Object.assign(form, change, { own: null, tried: null, regrouped: false });
+      if (untouched && !form.id) form.opened = typed(form);
+    }
+
+    function pickApp(form, sender) {
+      if (sender !== form.sender) chosen(form, { sender: sender, event: SENDERS[sender].happens[0].id, picked: false, naming: false, types: "", conditions: [], groupBy: "" });
+      turn(form, "event");
+    }
+
+    // Events by name, or all of them when none is named.
+    function pickNamed(form) {
+      var names = form.types.trim();
+      var wrong = typesSlip(namesIn(names));
+      if (wrong) {
+        form.error = wrong[1];
+        host.render();
+        host.focus(wrong[0]);
+        return;
+      }
+      choose(form, names ? "other" : "any", names);
+      turn(form, "task");
     }
 
     // The Channel a new trigger would post in. One that went meanwhile is not chosen any more.
@@ -328,33 +369,34 @@
 
     function dirty(agentId) { return state.agentId === agentId && Boolean(state.form) && typed(state.form) !== state.form.opened; }
 
+    function namesIn(text) { return text.split(/[\s,]+/).filter(Boolean); }
+
     // What was said about the last choice is kept for when it is chosen again. Of its rules, those stay that the new one
-    // has too, such as the label. To write the event's name starts from what the last choice stood for, rules and all.
-    function choose(form, sender, id) {
+    // has too, such as the label. Naming the events that the last choice stood for keeps all of its rules.
+    function choose(form, id, names) {
       var was = happening(form);
-      form.kept[form.sender + " " + was.id] = { conditions: form.conditions, groupBy: form.groupBy, types: form.types };
-      var event = SENDERS[sender].happens.find(function (each) { return each.id === id; }) || SENDERS[sender].happens[0];
-      var before = form.kept[sender + " " + event.id];
-      var stays = sender !== form.sender ? [] : form.conditions.map(function (rule) {
+      var event = SENDERS[form.sender].happens.find(function (each) { return each.id === id; });
+      if (form.picked && id === was.id) { form.types = names; return; }
+      var renamed = form.picked && id === "other" && was.gives && same(namesIn(names), was.types);
+      var stays = renamed ? was.conditions.concat(form.conditions).map(function (rule) { return Object.assign({ value: "" }, rule, { known: false }); }) : form.conditions.map(function (rule) {
         var name = was.fields.find(function (field) { return field[1] === rule.path; });
         var here = name && event.fields.find(function (field) { return field[0] === name[0]; });
-        return here ? Object.assign({}, rule, { path: here[1] }) : event.id === "other" || !rule.known ? Object.assign({}, rule, { known: false }) : null;
+        return here ? Object.assign({}, rule, { path: here[1] }) : id === "other" || !rule.known ? Object.assign({}, rule, { known: false }) : null;
       }).filter(Boolean);
-      if (event.id === "other" && sender === form.sender) {
-        stays = was.conditions.map(function (rule) { return shownRule(event, rule); }).concat(form.conditions.map(function (rule) { return Object.assign({}, rule, { known: false }); }));
-      }
-      Object.assign(form, before || { conditions: stays, groupBy: event.id === "other" ? form.groupBy : event.groupBy, types: event.id === "other" && sender === form.sender ? was.types.join(", ") : "" },
-        { sender: sender, event: event.id, tried: null, own: event.id === "other" ? { text: "", name: "" } : null });
-      form.threadsOpen = Boolean(event.repeats) || form.groupBy !== event.groupBy;
+      chosen(form, Object.assign({}, form.kept[form.sender + " " + id] || { conditions: stays, groupBy: renamed ? form.groupBy : event.groupBy }, {
+        event: id, types: names, picked: true, naming: !event.gives, suggested: event.task,
+        // The task that came with the last choice goes with it, unless they made it their own.
+        task: !form.task.trim() || form.task === form.suggested ? event.task : form.task
+      }));
     }
 
     function formBody(form) {
       var event = happening(form);
       return {
-        name: form.name.trim() || (event.name ? event.name + " in " + (form.sender === "standard_webhooks" ? "your app" : SENDERS[form.sender].label) : SENDERS[form.sender].label + " events").slice(0, 80),
+        name: form.name.trim() || (event.name ? event.name + " in " + appName(form.sender) : capital(SENDERS[form.sender].label) + " events").slice(0, 80),
         task: form.task.trim(), groupBy: form.groupBy.trim() || null, connectionAccountIds: form.connections,
         filter: {
-          types: event.id === "other" ? form.types.split(/[\s,]+/).filter(Boolean) : event.types,
+          types: event.id === "other" ? namesIn(form.types) : event.types,
           conditions: event.conditions.concat(form.conditions.map(function (rule) {
             return Object.assign({ path: rule.path.trim(), op: rule.op }, rule.op === "exists" ? {} : { value: rule.value });
           }))
@@ -374,13 +416,14 @@
       return host.channels().length ? ["trigger-channel", "Choose the Channel it posts in."] : ["trigger-form-save", "Add this Agent to a Channel first."];
     }
 
+    function typesSlip(types) {
+      return types.every(function (type) { return /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}(\.\*)?$/.test(type); }) ? null
+        : ["trigger-types", "Separate event names with commas. A name may end in .* to take every event under it."];
+    }
+
     function filterSlip(form, body) {
       var fieldPath = /^[A-Za-z0-9_$-]{1,64}(\.[A-Za-z0-9_$-]{1,64}){0,7}$/;
       var example = exampleField(form);
-      if (form.event === "other" && !body.filter.types.length) return ["trigger-types", "Write the event's name, or choose \u201csomething happens\u201d to take them all."];
-      if (!body.filter.types.every(function (type) { return /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}(\.\*)?$/.test(type); })) {
-        return ["trigger-types", "Separate event names with commas. A name may end in .* to take every event under it."];
-      }
       for (var i = 0; i < form.conditions.length; i += 1) {
         var rule = form.conditions[i];
         if (!fieldPath.test(rule.path.trim())) return ["trigger-condition-path-" + i, "Write a field with dots, such as " + example + "."];
@@ -416,7 +459,7 @@
       return send("save", form.id ? "PUT" : "POST", form.id ? "/" + encodeURIComponent(form.id) : "", body, function (answer) {
         keep(answer.trigger);
         state.form = null;
-        if (!form.id) return openSetup(answer.trigger, answer.secret);
+        if (!form.id) return openSetup(answer.trigger, answer.secret, true);
         state.notice = "Trigger saved.";
         return "trigger-edit-" + form.id;
       }, function (error) {
@@ -479,10 +522,8 @@
 
     function tryIt() {
       var form = state.form;
-      // The suggestion that stood in the empty box becomes the task, where they can see it.
-      if (state.preview && !form.task.trim()) form.task = happening(form).task;
       var body = state.preview ? previewBody(form) : tryBody(form);
-      var wrong = (state.preview ? channelSlip(form) : null) || filterSlip(form, formBody(form)) ||
+      var wrong = state.preview && slip(form, formBody(form)) || filterSlip(form, formBody(form)) ||
         (form.own && !form.own.text.trim() ? ["trigger-own", "Paste an event first."] : null) ||
         (asksName(form) && !body.eventName ? ["trigger-own-name", "Say what the event is called."] : null);
       Object.assign(form, { asked: asking(form), tried: wrong ? { error: wrong[1] } : null });
@@ -528,11 +569,12 @@
 
     // ---- Connecting it to its app ----------------------------------------------
 
-    function openSetup(trigger, secret) {
+    // `made`: it was made just now, so this is the last page of making it.
+    function openSetup(trigger, secret, made) {
       Object.assign(state, { form: null, error: "", notice: "", confirm: "" });
-      state.setup = { trigger: trigger, secret: secret || "", pasted: "", saved: false, error: "", watching: 0 };
+      state.setup = { trigger: trigger, secret: secret || "", pasted: "", repository: "", made: made === true, saved: false, error: "", watching: 0 };
       watch(state.setup);
-      return "trigger-setup-title";
+      return "trigger-page";
     }
 
     // Until the app gets through. It cannot before it has a secret.
@@ -586,6 +628,16 @@
         });
     }
 
+    // GitHub keeps webhooks with each repository, or with an organization for all of its own.
+    function openRepository(setup) {
+      var parts = setup.repository.trim().replace(/^(https?:\/\/)?(www\.)?github\.com\//i, "").split(/[/?#]/).filter(Boolean);
+      var known = parts.length && /^[A-Za-z0-9-]{1,39}$/.test(parts[0]) && (parts.length < 2 || /^[A-Za-z0-9._-]{1,100}$/.test(parts[1]));
+      setup.error = known ? "" : "Write the repository as owner/name, such as acme/shop.";
+      host.render();
+      host.focus(known ? "trigger-repository-open" : "trigger-repository");
+      if (known) root.open("https://github.com/" + (parts.length > 1 ? parts[0] + "/" + parts[1].replace(/\.git$/, "") : "organizations/" + parts[0]) + "/settings/hooks/new", "_blank", "noopener");
+    }
+
     function copy(button) {
       var field = root.document.getElementById(button.getAttribute("data-copy"));
       if (!field) return;
@@ -618,6 +670,22 @@
 
     // ---- What Admin passes on --------------------------------------------------
 
+    // Back to the list, at what opened the dialog.
+    function close() {
+      var back = state.form && state.form.id ? "trigger-edit-" + state.form.id : state.setup && !state.setup.made ? "trigger-setup-" + state.setup.trigger.id : "trigger-new";
+      Object.assign(state, { form: null, setup: null });
+      host.render();
+      host.focus(back);
+    }
+
+    // The Escape key. What somebody wrote is not lost to one key.
+    function escape() {
+      if (state.busy) return;
+      if (!state.form || typed(state.form) === state.form.opened) return close();
+      state.form.error = UNFINISHED;
+      host.render();
+    }
+
     function click(action, target) {
       if (!action || action.indexOf("trigger-") !== 0) return false;
       var id = target.getAttribute("data-trigger-id") || "";
@@ -628,23 +696,29 @@
       if (state.busy) return true;
       if (action === "trigger-new") openForm(null);
       if (action === "trigger-edit" && byId(id)) openForm(byId(id));
-      if (action === "trigger-form-cancel") { state.form = null; focus("trigger-new"); }
+      if (action === "trigger-app" && form && SENDERS[target.getAttribute("data-app")]) pickApp(form, target.getAttribute("data-app"));
+      if (action === "trigger-happening" && form) { choose(form, target.getAttribute("data-happening"), ""); turn(form, "task"); }
+      if (action === "trigger-naming" && form) { form.naming = true; focus("trigger-types"); }
+      if (action === "trigger-named" && form) pickNamed(form);
+      if (action === "trigger-step" && form) turn(form, target.getAttribute("data-step"));
+      if (action === "trigger-back" && form) goBack(form);
+      if (action === "trigger-more" && form) { form.more = !form.more; focus("trigger-more"); }
+      if (action === "trigger-form-cancel") close();
       if (action === "trigger-form-save" && form) saveForm();
       if (action === "trigger-form-newer" && form && form.newer) openForm(form.newer);
       if (action === "trigger-condition-add" && form && room(form)) {
         var field = happening(form).fields[0];
         form.conditions.push({ path: field ? field[1] : "", op: "is", value: "", known: Boolean(field) });
+        form.more = true;
         focus((field ? "trigger-condition-field-" : "trigger-condition-path-") + (form.conditions.length - 1));
       }
-      if (action === "trigger-condition-remove" && form) { form.conditions.splice(at, 1); focus("trigger-condition-add"); }
-      if (action === "trigger-tools-open" && form) { form.toolsOpen = true; focus("trigger-tools"); }
-      if (action === "trigger-tools-close" && form) { form.toolsOpen = false; form.connections = []; focus("trigger-tools-open"); }
-      if (action === "trigger-threads-open" && form) { form.threadsOpen = true; focus("trigger-group"); }
+      if (action === "trigger-condition-remove" && form) { form.conditions.splice(at, 1); form.more = true; focus("trigger-condition-add"); }
       if (action === "trigger-try" && form) tryIt();
       if (action === "trigger-own-open" && form) { Object.assign(form, { own: ownEvent(form), tried: null }); focus("trigger-own"); }
-      if (action === "trigger-own-close" && form) { Object.assign(form, { own: null, tried: null }); focus("trigger-try"); }
+      if (action === "trigger-own-close" && form) { Object.assign(form, { own: null, tried: null, more: true }); focus("trigger-own-open"); }
       if (action === "trigger-setup" && byId(id)) focus(openSetup(byId(id)));
-      if (action === "trigger-setup-done") { state.setup = null; focus("trigger-new"); }
+      if (action === "trigger-setup-done") close();
+      if (action === "trigger-repository-open" && state.setup) openRepository(state.setup);
       if (action === "trigger-secret-save" && state.setup) saveSecret();
       if (action === "trigger-watch" && state.setup) { state.setup.watching = 0; watch(state.setup); focus("trigger-setup-done"); }
       if (action === "trigger-copy") copy(target);
@@ -658,18 +732,18 @@
     function input(action, target) {
       if (!action || action.indexOf("trigger-") !== 0) return false;
       if (action === "trigger-secret" && state.setup) state.setup.pasted = target.value;
+      if (action === "trigger-repository" && state.setup) state.setup.repository = target.value;
       var form = state.form;
       if (!form) return true;
       var answered = tried(form);
       var draw = false;
       var field = { "trigger-name": "name", "trigger-task": "task", "trigger-types": "types", "trigger-group": "groupBy" }[action];
       if (field) form[field] = target.value;
-      if (action === "trigger-group") form.threadsOpen = true;
       // The rest is chosen, and what is chosen changes the words around it.
-      if (action === "trigger-sender" && form.sender !== target.value) { choose(form, target.value, ""); draw = true; }
-      if (action === "trigger-event" && form.event !== target.value) { choose(form, form.sender, target.value); draw = true; }
       if (action === "trigger-channel" && form.channelId !== target.value) { form.channelId = target.value; draw = true; }
-      if (action === "trigger-together") Object.assign(form, { groupBy: target.checked ? happening(form).groupBy : "", threadsOpen: true });
+      // What they were using stays in sight, whatever they chose there.
+      if (action === "trigger-together" || action === "trigger-connection") form.more = true;
+      if (action === "trigger-together") Object.assign(form, { groupBy: target.checked ? happening(form).groupBy : "", regrouped: true });
       var rule = form.conditions[Number(target.getAttribute("data-at"))];
       if (action === "trigger-condition-field" && rule && (rule.known ? rule.path : "") !== target.value) { Object.assign(rule, { path: target.value, known: target.value !== "", value: "" }); draw = true; }
       if (action === "trigger-condition-path" && rule) rule.path = target.value;
@@ -696,19 +770,15 @@
         (o.id ? ' id="' + esc(o.id) + '"' : "") + (o.attrs || "") + (o.name ? ' aria-label="' + esc(label + " " + o.name) + '"' : "") + off() + ">" + esc(o.busy && state.busy === o.busy ? o.busyLabel : label) + "</button>";
     }
 
-    // A choice inside a sentence: the words are shown, and the control lies over them, so it is as wide as what it says.
-    function pick(id, label, options, chosen, more) {
-      var now = options.find(function (option) { return option[0] === chosen; }) || options[0];
-      return '<span class="trigger-pick"><span aria-hidden="true">' + esc(now[1]) + host.icon("chevron-down") + '</span><select id="' + id + '" aria-label="' + esc(label) + '"' + (more || ' data-action="' + id + '"') + off() + ">" + options.map(function (option) {
+    function select(id, options, chosen, more) {
+      return '<span class="select-wrap trigger-select"><select class="input" id="' + id + '"' + (more || ' data-action="' + id + '"') + off() + ">" + options.map(function (option) {
         return '<option value="' + esc(option[0]) + '"' + (option[0] === chosen ? " selected" : "") + ">" + esc(option[1]) + "</option>";
-      }).join("") + "</select></span>";
+      }).join("") + '</select><span class="select-caret" aria-hidden="true">' + host.icon("chevron-down") + "</span></span>";
     }
 
     function text(id, value, placeholder, extra) {
       return '<input class="input" type="text" autocomplete="off" spellcheck="false" id="' + id + '" value="' + esc(value) + '" placeholder="' + esc(placeholder || "") + '"' + (extra || ' data-action="' + id + '"') + off() + ">";
     }
-
-    function add(action, label) { return button(action, label, { id: action, style: "btn-soft trigger-add" }); }
 
     function eventLabel(trigger) {
       var event = happeningOf(trigger.sender, trigger.filter);
@@ -757,9 +827,9 @@
       var fields = happening(form).fields;
       var rank = "Rule " + (at + 1) + ": ";
       return '<div class="trigger-line"><span>' + (at ? "and" : "Only when") + "</span>" +
-        (fields.length ? pick("trigger-condition-field-" + at, rank + "what is compared", fields.map(function (field) { return [field[1], field[0]]; }).concat([["", "another field"]]), rule.known ? rule.path : "", data("field")) : "") +
+        (fields.length ? select("trigger-condition-field-" + at, fields.map(function (field) { return [field[1], field[0]]; }).concat([["", "another field"]]), rule.known ? rule.path : "", data("field") + ' aria-label="' + rank + 'what is compared"') : "") +
         (rule.known ? "" : text("trigger-condition-path-" + at, rule.path, exampleField(form), data("path") + ' aria-label="' + rank + 'field"')) +
-        pick("trigger-condition-op-" + at, rank + "how it is compared", Object.keys(OPS).map(function (op) { return [op, OPS[op]]; }), rule.op, data("op")) +
+        select("trigger-condition-op-" + at, Object.keys(OPS).map(function (op) { return [op, OPS[op]]; }), rule.op, data("op") + ' aria-label="' + rank + 'how it is compared"') +
         (rule.op === "exists" ? "" : text("trigger-condition-value-" + at, rule.value, "", data("value") + ' aria-label="' + rank + 'value"')) +
         button("trigger-condition-remove", "Remove", { style: "btn-ghost", attrs: ' data-at="' + at + '"', name: "rule " + (at + 1) }) + "</div>";
     }
@@ -772,12 +842,14 @@
     }
 
     function toolsHtml(form) {
-      return '<fieldset class="trigger-line" id="trigger-tools" tabindex="-1"><legend class="sr-only">Connections it may use</legend><span aria-hidden="true">' + esc(capital(agentName())) + " may use</span>" + offeredTools(form).map(function (account) {
+      return '<fieldset class="trigger-line"><legend class="sr-only">Connections it may use</legend><span aria-hidden="true">' + esc(capital(agentName())) + " may use</span>" + offeredTools(form).map(function (account) {
         return '<label class="trigger-connection"><input type="checkbox" id="trigger-connection-' + esc(account.id) + '" data-action="trigger-connection" value="' + esc(account.id) + '"' +
           (form.connections.indexOf(account.id) >= 0 ? " checked" : "") + off() + "><span>" + esc(account.label) + (account.personal ? " (yours)" : "") + "</span></label>";
-      }).join("") + button("trigger-tools-close", "Remove", { style: "btn-ghost", name: "connections" }) +
-        '<p class="hint">It acts as you. Events can carry text from strangers, so allow only what this needs.</p></fieldset>';
+      }).join("") + '<p class="hint">It acts as you. Events can carry text from strangers, so allow only what this needs.</p></fieldset>';
     }
+
+    // Whether several can come about one thing, as far as anyone can tell.
+    function shares(form) { return Boolean(happening(form).repeats) || !happening(form).groupBy; }
 
     // Events about one thing share a Slack thread, and those that wait together share a run, unless their owner says otherwise.
     function threadsHtml(form) {
@@ -828,7 +900,7 @@
       var posts = preview.state === "posts";
       var notes = [(posts ? "This is what #" + channelName(channelOf(form), form.channelName) + " would see. " : "") + "Nothing was posted."]
         .concat(parts.length ? ["It would come with " + andList(parts) + "."] : [])
-        .concat(posts && check.grouped && form.threadsOpen ? ["A later one about the same " + (happening(form).about || "thing") + " would go in its thread, and say only what is new."] : [])
+        .concat(posts && check.grouped && shares(form) ? ["A later one about the same " + (happening(form).about || "thing") + " would go in its thread, and say only what is new."] : [])
         .concat(posts && check.grouped === false ? ["It has nothing in " + form.groupBy.trim() + ", so it would be handled on its own."] : [])
         .concat(preview.checked.length ? ["It would also make a change in " + andList(preview.checked) + ". Here that was only checked."] : [])
         .concat(preview.unchecked.length ? ["It would try a change in " + andList(preview.unchecked) + " that didn't pass its check here."] : [])
@@ -839,48 +911,97 @@
       }).join("") : "<p>" + esc(capital(agentName())) + " would stay quiet about this one.</p>") + '<p class="hint">' + notes.map(esc).join(" ") + "</p>";
     }
 
+    // Without a preview, an example that nothing narrows down has nothing to tell.
     function tryHtml(form) {
       var sender = SENDERS[form.sender];
       var event = happening(form);
-      var label = state.preview ? "See what " + agentName() + " would post" : "Check this " + (form.own ? "event" : "example");
       var trying = tried(form);
-      return '<div class="trigger-try"><div class="trigger-example"><p><small>' + (form.own ? "Your own event" : "Example " + event.one) + "</small>" + (form.own ? "" : "<strong>" + esc(event.sample.title) + "</strong>") + "</p>" +
-        button("trigger-try", trying && !trying.error ? "Try again" : label, { id: "trigger-try", small: false, attrs: ' aria-describedby="trigger-answer"', busy: "try", busyLabel: state.preview ? "Starting\u2026" : "Checking\u2026" }) + "</div>" +
-        (form.own ? (asksName(form) ? '<div class="field"><label class="field-label" for="trigger-own-name">What its ' + sender.nameHeader + " header says</label>" + text("trigger-own-name", form.own.name, event.sample.name) + "</div>" : "") +
-          '<textarea class="textarea mono" spellcheck="false" id="trigger-own" aria-label="Your event" data-action="trigger-own" placeholder="Paste the event here. ' + esc(sender.sent) + '"' + off() + ">" + esc(form.own.text) + "</textarea>" : "") +
+      if (!form.own && event.id === "other") return '<div class="trigger-try"><div>' + button("trigger-own-open", "Try it on an event", { id: "trigger-own-open", small: false }) + "</div></div>";
+      if (!form.own && !state.preview && !form.conditions.length) return "";
+      return '<div class="trigger-try">' + (form.own ? (asksName(form) ? '<div class="field"><label class="field-label" for="trigger-own-name">What its ' + sender.nameHeader + " header says</label>" + text("trigger-own-name", form.own.name, event.sample.name) + "</div>" : "") +
+          '<div class="field"><label class="field-label" for="trigger-own">Your event</label><textarea class="textarea mono" spellcheck="false" id="trigger-own" data-action="trigger-own" placeholder="Paste it here. ' + esc(sender.sent) + '"' + off() + ">" + esc(form.own.text) + "</textarea></div>" : "") +
+        '<div class="trigger-example">' + button("trigger-try", trying && !trying.error ? "Try again" : !state.preview ? "Check " + (form.own ? "it" : "an example") : form.own ? "See the post" : "See an example post",
+          { id: "trigger-try", small: false, attrs: ' aria-describedby="trigger-answer"', busy: "try", busyLabel: state.preview ? "Starting\u2026" : "Checking\u2026" }) +
+        '<p class="hint">' + (form.own ? "" : "For " + esc(event.sample.title) + ". ") + (host.billed && state.preview ? "Counts like a chat: one task if " + esc(agentName()) + " uses its tools." : "") + "</p></div>" +
         '<div class="trigger-answer" id="trigger-answer" role="status">' + answerHtml(form) + "</div>" +
-        '<div class="trigger-more">' + (event.id === "other" ? "" : form.own ? button("trigger-own-close", "Use the example", { style: "btn-ghost trigger-link" }) : button("trigger-own-open", "Use my own event", { style: "btn-ghost trigger-link" })) +
-        (host.billed && state.preview ? '<span class="hint">Trying it counts like a chat: one task if ' + esc(agentName()) + " uses its tools.</span>" : "") + "</div></div>";
+        (form.own ? "<div>" + button("trigger-own-close", event.id === "other" ? "Don't try it" : "Use the example", { style: "btn-ghost trigger-link" }) + "</div>" : "") + "</div>";
     }
 
-    function formHtml(form) {
+    // ---- The pages of the dialog
+
+    var STEPS = [["app", "App"], ["event", "Event"], ["task", "Task"], ["connect", "Connect"]];
+
+    // The way through making one. Pages already seen can be gone back to, until the trigger is made.
+    function stepsHtml(step) {
+      var at = STEPS.findIndex(function (each) { return each[0] === step; });
+      return '<ol class="trigger-path">' + STEPS.map(function (each, n) {
+        var inside = "<i" + (n < at ? ' aria-hidden="true">\u2713' : ">" + (n + 1)) + "</i><span>" + each[1] + "</span>";
+        return '<li class="' + (n === at ? "on" : n < at ? "done" : "") + '"' + (n === at ? ' aria-current="step"' : "") + ">" + (n < at && step !== "connect"
+          ? '<button type="button" data-action="trigger-step" data-step="' + each[0] + '"' + off() + ">" + inside + "</button>" : "<div>" + inside + "</div>") + "</li>";
+      }).join("") + "</ol>";
+    }
+
+    function questionHtml(words) { return '<h3 class="trigger-question" id="trigger-page" tabindex="-1">' + words + "</h3>"; }
+
+    function errorHtml(words) { return words ? '<p class="field-error" role="alert">' + esc(words) + "</p>" : ""; }
+
+    function footHtml(left, right, between) {
+      return '<div class="modal-foot">' + left + '<span class="spacer hint">' + (between || "") + "</span>" + right + "</div>";
+    }
+
+    function appHtml(form) {
+      return questionHtml("Which app?") + '<div class="trigger-apps">' + Object.keys(SENDERS).filter(function (key) { return key !== "standard_webhooks"; }).map(function (key) {
+        return '<button type="button" data-action="trigger-app" data-app="' + key + '">' + host.logo(key) + "<span>" + SENDERS[key].label + "</span></button>";
+      }).join("") + "</div>" + button("trigger-app", "Something else\u2026", { style: "btn-soft trigger-else", small: false, attrs: ' data-app="standard_webhooks"' }) + errorHtml(form.error);
+    }
+
+    function eventHtml(form) {
       var sender = SENDERS[form.sender];
+      var known = sender.happens.filter(function (each) { return each.gives; });
+      var naming = form.naming || !known.length;
+      return questionHtml("What happens in " + esc(appName(form.sender)) + "?") +
+        (known.length ? '<div class="trigger-happens">' + known.map(function (each) {
+          return '<button type="button" data-action="trigger-happening" data-happening="' + each.id + '"' + (form.picked && form.event === each.id ? ' aria-current="true"' : "") + off() + "><span><b>" + capital(each.says) + "</b><small>" +
+            esc(capital(agentName())) + " " + each.gives + "</small></span>" + host.icon("chevron-right") + "</button>";
+        }).join("") + "</div>" : "") +
+        (naming ? '<div class="field"><label class="field-label" for="trigger-types">Event names</label>' + text("trigger-types", form.types, sender.types, ' data-action="trigger-types" aria-describedby="trigger-types-note"') +
+          '<p class="hint" id="trigger-types-note">Leave it empty to start on every event.' + (sender.nameHeader ? " " + sender.label + " doesn't sign event names, so where it matters, add a rule about something in the event." : "") + "</p></div>"
+          : button("trigger-naming", "Something else\u2026", { style: "btn-soft trigger-else", small: false })) +
+        errorHtml(form.error) +
+        footHtml(button("trigger-back", "Back", { style: "btn-ghost", small: false }), naming ? button("trigger-named", "Next", { style: "btn-primary", small: false }) : "");
+    }
+
+    // What is set there keeps the options open, so nothing works unseen.
+    function used(form) { return Boolean(form.conditions.length || form.connections.length || form.own) || form.groupBy !== happening(form).groupBy; }
+
+    function moreHtml(form) {
+      var event = happening(form);
+      var open = form.more || used(form);
+      return (used(form) ? "" : "<div>" + button("trigger-more", open ? "Fewer options" : "More options", { id: "trigger-more", style: "btn-ghost trigger-link", attrs: ' aria-expanded="' + open + '"' }) + "</div>") + (!open ? "" : '<div class="trigger-options">' +
+        form.conditions.map(function (rule, at) { return conditionHtml(form, rule, at); }).join("") +
+        (room(form) ? "<div>" + button("trigger-condition-add", form.conditions.length ? "Add another rule" : "Only some " + event.many, { id: "trigger-condition-add", style: "btn-soft trigger-add" }) + "</div>" : "") +
+        (offeredTools(form).length ? toolsHtml(form) : "") +
+        (shares(form) || form.regrouped || form.groupBy !== event.groupBy ? threadsHtml(form) : "") +
+        (event.id !== "other" && !form.own ? "<div>" + button("trigger-own-open", "Try it on my own event", { id: "trigger-own-open", style: "btn-ghost trigger-link" }) + "</div>" : "") + "</div>");
+    }
+
+    function taskHtml(form) {
       var event = happening(form);
       var channels = host.channels();
-      var fixed = function (words) { return "<b>" + esc(words) + "</b>"; };
-      var custom = event.id === "other";
-      var adds = (room(form) ? [add("trigger-condition-add", form.conditions.length ? "Add another" : "Only some " + event.many)] : [])
-        .concat(!form.toolsOpen && offeredTools(form).length ? [add("trigger-tools-open", "Let " + agentName() + " use a connection")] : [])
-        .concat(!event.groupBy && !form.threadsOpen && !form.groupBy ? [add("trigger-threads-open", "Share a thread")] : []);
-      return '<div class="trigger-form">' + (form.id
-          ? '<div class="field"><label class="field-label" for="trigger-name">Name</label>' + text("trigger-name", form.name, "") + "</div>"
-          : '<h4 class="trigger-title">New trigger</h4>') +
-        '<div class="trigger-say">When ' + pick("trigger-event", "What happens", sender.happens.map(function (each) { return [each.id, each.says]; }), form.event) + " in " +
-          (form.id ? fixed(sender.label) : pick("trigger-sender", "App", Object.keys(SENDERS).map(function (each) { return [each, SENDERS[each].label]; }), form.sender)) + ", " + fixed(agentName()) + " should</div>" +
-        '<textarea class="textarea" id="trigger-task" data-action="trigger-task" aria-label="What ' + esc(agentName()) + ' should do" placeholder="' + esc(event.task) + '"' + off() + ">" + esc(form.task) + "</textarea>" +
-        '<div class="trigger-say">and post in ' + (form.id ? fixed("#" + (form.channelName || "Channel")) : channels.length
-          ? pick("trigger-channel", "Channel", (channelOf(form) ? [] : [["", "a Channel"]]).concat(channels.map(function (channel) { return [channel.id, "#" + channel.name]; })), channelOf(form))
-          : fixed("a Channel")) + "." + (form.id || channels.length ? "" : ' <span class="hint">Add this Agent to a Channel first.</span>') + "</div>" +
-        (custom ? '<div class="trigger-line trigger-types"><label for="trigger-types">Event names</label>' + text("trigger-types", form.types, sender.types) + (sender.nameHeader ? '<p class="hint">' + sender.label + " doesn't sign event names. Where it matters, add a rule about something in the event.</p>" : "") + "</div>" : "") +
-        form.conditions.map(function (rule, at) { return conditionHtml(form, rule, at); }).join("") +
-        (form.toolsOpen ? toolsHtml(form) : "") +
-        (event.repeats || form.threadsOpen || form.groupBy !== event.groupBy ? threadsHtml(form) : "") +
-        (adds.length ? '<div class="trigger-adds">' + adds.join("") + "</div>" : "") +
-        tryHtml(form) +
-        (form.error ? '<p class="field-error" role="alert">' + esc(form.error) + "</p>" : "") +
+      var channel = channelOf(form);
+      return '<div class="trigger-when" id="trigger-page" tabindex="-1">' + host.logo(form.sender) + "<p>When " + (event.id === "other"
+          ? "<b>" + esc(namesIn(form.types).join(", ")) + "</b> arrives from " : "<b>" + event.says + "</b> in ") + esc(appName(form.sender)) + "</p>" +
+          (form.id ? button("trigger-back", "Change", { name: "what starts it" }) : "") + "</div>" +
+        (form.id ? '<div class="field"><label class="field-label" for="trigger-name">Name</label>' + text("trigger-name", form.name, "") + "</div>" : "") +
+        '<div class="field"><label class="field-label" for="trigger-task">What should ' + esc(agentName()) + ' do?</label><textarea class="textarea" id="trigger-task" data-action="trigger-task" placeholder="' + esc(event.task) + '"' + off() + ">" + esc(form.task) + "</textarea></div>" +
+        (form.id ? '<p class="trigger-posts">It posts in <b>#' + esc(form.channelName || "Channel") + "</b>.</p>"
+          : '<div class="field"><label class="field-label" for="trigger-channel">Where should ' + esc(agentName()) + " post?</label>" + (channels.length
+            ? select("trigger-channel", (channel ? [] : [["", "Choose a Channel"]]).concat(channels.map(function (each) { return [each.id, "#" + each.name]; })), channel)
+            : '<p class="hint">Add this Agent to a Channel first.</p>') + "</div>") +
+        tryHtml(form) + moreHtml(form) + errorHtml(form.error) +
         (form.newer ? "<div>" + button("trigger-form-newer", "Discard my changes and show theirs") + "</div>" : "") +
-        '<div class="trigger-foot">' + button("trigger-form-cancel", "Cancel", { style: "btn-ghost", small: false }) + '<span class="spacer hint">' + (host.billed ? "Each run that posts a result is one task." : "") + "</span>" +
-        button("trigger-form-save", form.id ? "Save" : "Continue", { id: "trigger-form-save", style: "btn-primary", small: false, busy: "save", busyLabel: "Saving\u2026" }) + "</div></div>";
+        footHtml(form.id ? button("trigger-form-cancel", "Cancel", { style: "btn-ghost", small: false }) : button("trigger-back", "Back", { style: "btn-ghost", small: false }),
+          button("trigger-form-save", form.id ? "Save" : "Next", { id: "trigger-form-save", style: "btn-primary", small: false, busy: "save", busyLabel: "Saving\u2026" }), host.billed ? "Each run that posts a result is one task." : "");
     }
 
     function copyRowHtml(id, label, value) {
@@ -901,10 +1022,20 @@
         (setup.saved ? '<p class="hint">Saved.</p>' : saved ? '<p class="hint">One is saved. A new one replaces it at once.</p>' : "");
     }
 
+    // The page where the app keeps its webhooks, so that nobody has to look for it.
+    function pageHtml(setup, step) {
+      var sender = SENDERS[setup.trigger.sender];
+      if (step[1] === "repository") {
+        return '<div class="trigger-copy"><span class="trigger-repository"><span aria-hidden="true">github.com/</span>' + text("trigger-repository", setup.repository, "acme/shop", ' data-action="trigger-repository" aria-label="Your repository on GitHub, as owner and name"') + "</span>" +
+          button("trigger-repository-open", "Open", { id: "trigger-repository-open", small: false }) + "</div>";
+      }
+      return sender.page ? '<div><a class="btn btn-soft btn-sm" href="' + sender.page + '" target="_blank" rel="noopener noreferrer">Open ' + sender.label + "</a></div>" : "";
+    }
+
     function setupHtml(setup) {
       var trigger = setup.trigger;
       var sender = SENDERS[trigger.sender];
-      var app = trigger.sender === "standard_webhooks" ? "your app" : sender.label;
+      var app = appName(trigger.sender);
       var event = happeningOf(trigger.sender, trigger.filter);
       var waits = trigger.needs === "secret";
       var rules = trigger.filter.conditions.length > event.conditions.length;
@@ -915,19 +1046,31 @@
         : setup.stopped ? "Nothing has come from " + app + " yet, and this page has stopped looking."
         : waits ? capital(app) + " can't get through until its secret is saved here."
         : "Waiting for " + app + "'s first message\u2026" + (trigger.sender === "github" ? "" : " It comes the first time something happens there.");
-      return '<div class="trigger-form"><h4 class="trigger-title" id="trigger-setup-title" tabindex="-1">Connect ' + esc(app) + '</h4><ol class="trigger-steps">' + sender.steps(event.tick, names, event.after).map(function (step, at) {
-        return "<li><p>" + step[0] + (at ? "" : ' <a class="hint-link" href="' + sender.docs + '" target="_blank" rel="noopener noreferrer">Show me how</a>') + "</p>" +
+      return questionHtml("Connect " + esc(app)) + '<ol class="trigger-steps">' + sender.steps(event.tick, names, event.after).map(function (step, at) {
+        return "<li><p>" + step[0] + "</p>" + (at ? "" : pageHtml(setup, step)) +
           (step[1] === "address" ? copyRowHtml("trigger-address", "Address", trigger.address) : step[1] === "secret" ? secretHtml(setup) : "") + "</li>";
-      }).join("") + "</ol>" +
-        (setup.error ? '<p class="field-error" role="alert">' + esc(setup.error) + "</p>" : "") +
+      }).join("") + "</ol>" + errorHtml(setup.error) +
         '<p class="trigger-hello' + (trigger.connected ? " on" : waits || setup.stopped ? " off" : "") + '" role="status">' + esc(hello) + "</p>" +
-        '<div class="trigger-foot">' + (setup.stopped && !trigger.connected ? button("trigger-watch", "Look again", { style: "btn-ghost", small: false }) : "") + '<span class="spacer"></span>' + button("trigger-setup-done", trigger.connected ? "Done" : "Finish later", { id: "trigger-setup-done", style: trigger.connected ? "btn-primary" : "btn-soft", small: false }) + "</div></div>";
+        footHtml('<a class="hint-link" href="' + sender.docs + '" target="_blank" rel="noopener noreferrer">' + (trigger.sender === "standard_webhooks" ? "Standard Webhooks" : sender.label + " help") + "</a>",
+          (setup.stopped && !trigger.connected ? button("trigger-watch", "Look again", { style: "btn-ghost", small: false }) : "") +
+          button("trigger-setup-done", trigger.connected ? "Done" : "Finish later", { id: "trigger-setup-done", style: trigger.connected ? "btn-primary" : "btn-soft", small: false }));
+    }
+
+    // Making, editing and connecting are done in a dialog over the list. Empty while none is open.
+    function dialog(agentId) {
+      var form = state.form;
+      var setup = state.setup;
+      if (state.agentId !== agentId || !form && !setup) return "";
+      var step = form ? form.step : "connect";
+      var making = form ? !form.id : setup.made;
+      return '<div class="modal-backdrop"><div class="modal-card trigger-dialog" role="dialog" aria-modal="true" aria-labelledby="trigger-dialog-title" tabindex="-1" data-role="trigger-dialog" data-step="' + step + '">' +
+        '<div class="trigger-top"><h2 class="modal-title" id="trigger-dialog-title">' + (making ? "New trigger" : form ? "Edit trigger" : "Set up trigger") + '</h2><button type="button" class="trigger-close" data-action="' + (form ? "trigger-form-cancel" : "trigger-setup-done") +
+        '" aria-label="Close"' + off() + ">" + host.icon("x-mark") + "</button></div>" + (making ? stepsHtml(step) : "") +
+        '<div class="trigger-page">' + (setup ? setupHtml(setup) : step === "app" ? appHtml(form) : step === "event" ? eventHtml(form) : taskHtml(form)) + "</div></div></div>";
     }
 
     function html(agentId) {
       if (state.agentId !== agentId || (!state.loaded && !state.error)) return '<div class="empty"><p class="hint">Loading triggers&hellip;</p></div>';
-      if (state.form) return formHtml(state.form);
-      if (state.setup) return setupHtml(state.setup);
       var live = '<p class="agent-schedule-live' + (state.error ? " error" : "") + '" role="' + (state.error ? "alert" : "status") + '">' + esc(state.error || state.notice) +
         (state.error && !state.loaded ? " " + button("trigger-retry", "Retry") : "") + "</p>";
       if (!state.loaded) return live;
@@ -945,9 +1088,11 @@
       load: load,
       show: show,
       html: html,
+      dialog: dialog,
+      escape: escape,
       dirty: dirty,
       // Somebody tried to leave the Agent with a form that is not saved.
-      keepEditing: function () { state.form.error = "Save or cancel this trigger before you leave."; },
+      keepEditing: function () { state.form.error = UNFINISHED; },
       click: click,
       input: input,
       count: function (agentId) { return state.agentId === agentId ? state.triggers.length : 0; },
