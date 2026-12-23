@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
+import { hostedSignUpOnboardingSteps } from '../src/admin/onboarding-steps.ts';
+import { configureWorkspaceSubscriptionEnrollment } from '../src/config/installation-admission.ts';
+import { unusedEngineBinding, workspaceEnv } from './fixtures/engine-binding.ts';
+import { seedHostedClaude } from './fixtures/hosted-claude.ts';
+import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import { markSlackInstallationEnded } from '../src/channels/slack.ts';
 import { NodeBetterAuthBackend } from '../src/auth/better-auth-node.ts';
@@ -20,7 +25,7 @@ import {
   selectOnboardingProvider,
   startOnboardingTry,
 } from '../src/config/onboarding-state.ts';
-import { configurePlatformBilling, type BillingFunding } from '../src/config/platform-billing.ts';
+import { BillingRefusal, configurePlatformBilling, platformBilling, type BillingFunding } from '../src/config/platform-billing.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
 import { invalidateProviderKeyCache } from '../src/config/provider-keys.ts';
 import { invalidateProviderModelCache } from '../src/config/provider-models.ts';
@@ -971,5 +976,92 @@ test('a saved OpenAI key with a blocked selector cannot complete onboarding', as
     });
     assert.equal(refused.status, 409);
     assert.deepEqual(await refused.json(), { error: 'onboarding_provider_not_configured' });
+  });
+});
+
+for (const offered of [false, true, 'unanswered'] as const) {
+  test(`hosted model offer: ${offered}`, async t => {
+    hostPorts(t);
+    const calls: string[] = [];
+    configurePlatformBilling({
+      ...platformBilling()!,
+      async summary() { calls.push('summary'); throw new Error(); },
+      async platformModelsOffered(id) {
+        calls.push(id);
+        if (offered === 'unanswered') throw new Error();
+        return offered;
+      },
+    });
+    const signup = await signUp(t);
+    await signup.claim();
+    const admin = signup.admin(await signup.ownerPrincipal());
+    const page = await adminPageEntry(admin('/admin/onboarding'));
+    const expected = offered === true ? ['slack', 'agent', 'try'] : ['slack', 'provider', 'model', 'agent', 'try'];
+    assert.deepEqual(page.onboarding?.steps.map(step => step.id), expected);
+    assert.deepEqual((await hostedSignUpOnboardingSteps(offered === true)).map(step => step.id), expected);
+    assert.match(page.html.split('<script')[0]!, offered === true ? /data-scene="setting-up"/ : /data-scene="own-model"/);
+    await admin('/admin/plan');
+    await signup.admin(principalFor('admin'))('/admin/onboarding');
+    assert.deepEqual(calls, [INSTALLATION]);
+  });
+}
+
+test('refused platform onboarding answers 409 without starting a teammate', async t => {
+  hostPorts(t);
+  configurePlatformBilling({
+    ...platformBilling()!,
+    async chooseFunding() { throw new BillingRefusal('platform_models_unavailable'); },
+  });
+  const signup = await signUp(t);
+  await signup.claim();
+  const before = await signup.journey();
+  const response = await startOnPlatform(signup.admin(await signup.ownerPrincipal()));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: 'platform_models_unavailable' });
+  assert.deepEqual(await signup.journey(), before);
+});
+
+test('a hosted Claude subscription alone reaches the first teammate and opens Admin', async t => {
+  const host = hostPorts(t);
+  configureWorkspaceSubscriptionEnrollment(async (id, vendor) => id === INSTALLATION && vendor === 'anthropic');
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  const state = { getByName: () => ({
+    configModelConnection: async (id: 'anthropic' | 'openai') => ({ ok: true, value: await stores.config.getModelConnection(id, env) }),
+  }) };
+  const signup = await signUp(t, { ...workspaceEnv, ENGINE: unusedEngineBinding, TAG_STATE: state });
+  await signup.claim();
+  const { db, env, stores } = signup.tenant;
+  await seedHostedClaude({ db, env, settings: stores.settings, identity: stores.identity });
+  const work = { listRuns: async () => ({ items: [], nextCursor: null }) } as unknown as WorkStore;
+  const admin = signup.admin(await signup.ownerPrincipal(), { work });
+  const post = async (step: string, body: object) => {
+    const result = await admin('/admin/api/onboarding/' + step, {
+      method: 'POST', body: JSON.stringify({ expectedRevision: (await signup.journey())!.revision, ...body }),
+    });
+    assert.equal(result.status, 200, await result.clone().text());
+    return await result.json() as { stage: string; models: string[]; agentId: string };
+  };
+  await withCloudflareUserAgent(async () => {
+    const provider = await post('provider', { providerId: 'anthropic' });
+    assert.equal(provider.stage, 'choose_model');
+    assert.ok(provider.models.length);
+    assert.equal((await admin('/admin')).status, 302, 'a connected subscription alone does not end setup');
+    const started = await post('try', { modelId: provider.models[0],
+      expectedDefaultRevision: (await signup.config.getWorkspaceModelDefault(TEAM))!.revision });
+    assert.equal(started.agentId, 'agent_chickpea');
+    assert.equal((await post('connect-agent', { skipped: true })).stage, 'try');
+    assert.equal((await admin('/admin')).status, 200);
+    assert.equal((await post('complete', {})).stage, 'complete');
+    assert.deepEqual(host.chosen, []);
+
+    host.funding = 'platform';
+    configurePlatformBilling({
+      ...platformBilling()!,
+      summary: async () => ({ ...NO_PLAN, funding: host.funding, offers: { ...NO_PLAN.offers, ownKeyPlanRequired: false } }),
+    });
+    configureWorkspaceSubscriptionEnrollment(async () => false);
+    const switched = await admin('/admin/api/billing/funding', { method: 'POST', body: JSON.stringify({ funding: 'own_key' }) });
+    assert.equal(switched.status, 200, 'a workspace switches first, even with nothing connected, and connects its own AI next');
+    assert.deepEqual(host.chosen, ['own_key']);
   });
 });

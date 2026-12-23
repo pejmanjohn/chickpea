@@ -27,8 +27,7 @@
   // installations is run by its host, so that guidance and those steps are
   // left out there, without replacement copy.
   var SELF_HOSTED = CONFIG.selfHosted !== false;
-  // The host sells Chickpea's models: Admin has the Plan page, and
-  // onboarding offers them.
+  // The host offers the Plan page.
   var BILLING_OFFERED = CONFIG.billingOffered === true;
   // The host keeps review copies of Agent conversations while "Help improve
   // Chickpea" is on; it alone offers the setting and keeps its state.
@@ -2611,7 +2610,7 @@
   // ---- Usage where the host bills --------------------------------------------
   // With a billing port, the page reports what the Plan page counts, from
   // /admin/api/usage/report. The report's measure decides what its amounts
-  // are: billed usage, activity counts, or an own key's provider estimate.
+  // are: billed usage, tasks, activity counts, or an own key's provider estimate.
 
   var BILLED_USAGE_PERIODS = [["this_billing_period", "This billing period"], ["last_billing_period", "Last billing period"], ["last_7_days", "Last 7 days"], ["last_30_days", "Last 30 days"], ["last_90_days", "Last 90 days"], ["custom", "Custom"]];
   // Chart series in order, then the row gathering the rest. Checked for
@@ -2829,6 +2828,25 @@
       },
       note: false
     },
+    tasks: {
+      hint: "See which tasks your Agents ran and who asked for them.",
+      empty: "No tasks yet this period.",
+      chartTitle: function () { return "Tasks by day"; },
+      tiles: function (report) {
+        return billedUsageCardHtml("Tasks since " + esc(report.range.since), report.total.text, billedUsageChangeText(report.change), true) +
+          billedUsageCardHtml("Per day", report.perDay.text, "", false);
+      },
+      agentsHint: "Select an Agent to see only its tasks.",
+      agentColumns: [BILLED_USAGE_AGENT_COLUMN, billedUsageAmountColumn("Tasks"), BILLED_USAGE_SHARE_COLUMN, BILLED_USAGE_PERSON_COLUMN, BILLED_USAGE_MODEL_COLUMN],
+      listAmount: function (row) { return esc(row.amount.text); },
+      activityHead: "Tasks",
+      activityAmount: function (detail) {
+        var billed = detail.hosted && detail.hosted.billed;
+        if (!billed) return "";
+        return billed.task && !billed.creditedBack ? "1" : "0";
+      },
+      note: false
+    },
     estimate: {
       hint: "How much your Agents used, who used them, and on which models. Tasks are the usage your Plan page counts.",
       empty: "No usage yet in this period.",
@@ -2892,7 +2910,10 @@
   function billedUsageStripHtml(report) {
     var action = '<button type="button" class="btn btn-ghost btn-sm" data-action="open-billing">Plan</button>';
     var copy = "<strong>Your plan&rsquo;s usage and what&rsquo;s left are on the Plan page.</strong>";
-    if (report.measure === "estimate") {
+    if (report.measure === "tasks" || (report.measure === "activity" && report.funding === "own_key")) {
+      copy = report.plan && report.plan.left ? "<strong>" + esc(report.plan.left) + " tasks left.</strong>" : "";
+      if (report.tasks && report.measure === "activity") copy += " " + esc(report.tasks.used) + " tasks used this month.";
+    } else if (report.measure === "estimate") {
       var provider = billedUsageProviderName(report);
       copy = "<strong>Your provider bills model tokens directly.</strong> Set a spending limit with " + (provider || "each provider") + ". Chickpea estimates that spend at list prices.";
       action = '<button type="button" class="btn btn-ghost btn-sm" data-action="usage-open-settings">Model settings</button>';
@@ -2937,7 +2958,7 @@
     var days = chart.days;
     var count = days.length;
     if (!count) return '';
-    var money = report.measure !== "activity";
+    var money = report.measure === "usage" || report.measure === "estimate";
     var unit = money ? 1000000 : 1;
     var elapsed = Math.max(0, Math.min(count, chart.elapsed));
     var series = chart.series.map(function (row, index) {
@@ -3240,8 +3261,8 @@
   function openOwnKeySwitch() {
     var billing = state.billing;
     if (billing.funding !== "platform") return;
-    if (billing.ownKey.planReady && billing.ownKey.key.ready) {
-      state.billingSelection.own_key = billing.plan.key;
+    if (billing.ownKey.planReady && (billing.ownKey.key.ready || billing.offers.ownKeyPlanRequired === false)) {
+      if (billing.plan) state.billingSelection.own_key = billing.plan.key;
       state.billingFundingConfirm = true;
       state.billingError = null;
       render();
@@ -3283,6 +3304,7 @@
     if (purchase.kind === "extra_usage") return 'Added ' + esc(purchase.usage) + ' of usage.';
     var plan = billing.plan;
     if (!plan) return 'Payment received.';
+    if (billing.taskPlan) return 'You&rsquo;re on ' + esc(plan.name) + '.';
     if (billing.heldForOwnKey) return 'You&rsquo;re on the ' + esc(plan.price) + ' plan. ' + billingHeldSentence(billing, 'its');
     var next = ownKeyStep ? ' To pay with your own key, ' + (billing.ownKey.key.ready ? 'switch to your own key.' : 'add your key, then switch.') : '';
     if (purchase.newPeriod) {
@@ -3297,7 +3319,7 @@
     if (!banner) return '';
     var action = banner.ownKeyStep && state.billing ? billingOwnKeyNextHtml(state.billing) : '';
     return '<p class="plan-banner' + (banner.wait ? ' is-wait' : '') + '" role="status"><span class="plan-banner-mark" aria-hidden="true">' + (banner.wait ? '&hellip;' : '&#10003;') + '</span>' +
-      '<span>' + (banner.wait ? 'Payment received. Adding your usage&hellip;' : banner.text) + '</span>' +
+      '<span>' + (banner.wait ? (state.billing.taskPlan ? 'Payment received. Adding your tasks&hellip;' : 'Payment received. Adding your usage&hellip;') : banner.text) + '</span>' +
       (action ? '<span class="plan-banner-action">' + action + '</span>' : '') + '</p>';
   }
 
@@ -3401,6 +3423,7 @@
     var body = { key: preview.key };
     if (preview.kind === "upgrade" && preview.topUpRaise) body.consentVersion = AUTO_TOP_UP_CONSENT_VERSION;
     purchaseOnCard("/admin/api/billing/plan-change", body, "plan_change", "plan:" + confirm.card, function () {
+      if (state.billing.taskPlan) return preview.kind === "upgrade" ? { text: 'Your plan has changed.' } : null;
       return preview.kind === "upgrade"
         ? { text: 'You&rsquo;re on the ' + esc(preview.price) + ' plan.' + (preview.added !== "$0" ? ' ' + esc(preview.added) + ' of usage was added for the rest of this month.' : '') }
         : null;
@@ -3460,6 +3483,9 @@
   }
 
   var BILLING_REFUSALS = {
+    platform_models_unavailable: function () {
+      return "Chickpea’s models are unavailable for this workspace.";
+    },
     plan_required: function () {
       return "Choose a plan first. Extra usage is available while your workspace has a plan. Choose a plan, then add extra usage.";
     },
@@ -3488,6 +3514,7 @@
   function switchFunding() {
     if (state.billingBusy) return;
     var next = state.billing.funding === "platform" ? "own_key" : "platform";
+    var connectNext = next === "own_key" && !state.billing.ownKey.key.ready;
     state.billingBusy = "funding";
     state.billingError = null;
     render();
@@ -3496,16 +3523,18 @@
       state.billingFundingConfirm = false;
       state.billingSelection = {};
       state.billingBanner = null;
+      if (connectNext) openSettings("providers");
     }).catch(function (error) {
-      state.billingError = { at: "switch", text: billingFailureText(error, next === "platform" ? "Could not switch to models included. Try again." : "Could not switch to your own key. Try again.") };
+      var failure = next === "platform" ? "Could not switch to models included. Try again."
+        : state.billing.offers.ownKeyPlanRequired === false ? "Could not switch to your own AI. Try again." : "Could not switch to your own key. Try again.";
+      state.billingError = { at: "switch", text: billingFailureText(error, failure) };
     }).then(function () {
       state.billingBusy = "";
       render();
     });
   }
 
-  // The Plan page sends an Owner who needs a key to Model providers with
-  // ?return=plan, so the key they save there can finish the switch.
+  // Model providers can finish a switch started from Plan.
   function planReturn() {
     return BILLING_OFFERED && INSTALLATION_OWNER && typeof location !== "undefined" &&
       new URLSearchParams(location.search || "").get("return") === "plan";
@@ -3550,6 +3579,7 @@
 
   function billingRailMeta(billing) {
     if (!billing) return "";
+    if (billing.taskPlan) return "Your own AI";
     if (billing.funding === "own_key") return "Own API key";
     return billing.trial && !billing.plan ? "Free trial" : "Models included";
   }
@@ -3578,6 +3608,7 @@
 
   function billingLede(billing) {
     var plan = billing.plan;
+    if (billing.taskPlan) return 'Your workspace uses your own AI.';
     if (billing.funding === "own_key") {
       return plan ? 'Your workspace is on the ' + esc(plan.price) + ' plan with its own API key.' : 'Your workspace pays for models with its own API key, and has no plan yet.';
     }
@@ -3753,11 +3784,12 @@
   function billingOwnKeyNextHtml(billing) {
     var own = billing.ownKey;
     if (!billing.manage || billing.funding !== "platform" || !own.planReady) return '';
-    if (!own.key.ready) {
+    if (!own.key.ready && billing.offers.ownKeyPlanRequired !== false) {
       return '<a class="btn btn-primary btn-sm" href="' + MODEL_PROVIDERS_PATH + '?return=plan">' +
         (own.key.provider ? 'Add your ' + esc(providerMeta(own.key.provider).name) + ' key' : 'Add your API key') + '</a>';
     }
-    return '<button type="button" class="btn btn-primary btn-sm" data-action="billing-own-key-switch"' + (state.billingBusy ? ' disabled' : '') + '>Switch to your own key</button>';
+    return '<button type="button" class="btn btn-primary btn-sm" data-action="billing-own-key-switch"' + (state.billingBusy ? ' disabled' : '') + '>' +
+      (billing.offers.ownKeyPlanRequired === false ? 'Switch to your own AI' : 'Switch to your own key') + '</button>';
   }
 
   function billingHeldWhole(billing) {
@@ -3783,13 +3815,31 @@
   function billingHeroHtml(billing) {
     var balance = billing.balance;
     var own = billing.funding === "own_key";
+    if (billing.taskPlan && (billing.starter || billing.plan)) {
+      var tasks = billing.meter;
+      var end = billing.starter ? 'Resets ' + esc(tasks.resets) + ' UTC' : billingPeriodEndText(billing);
+      var title = billing.starter ? 'Starter' : esc(billing.plan.name);
+      var price = billing.starter ? 'Free during early access' : esc(billing.plan.price) + ' a month';
+      var paused = balance.exhausted ? billingAlertHtml('Tasks are paused. Your teammates can still chat.') : '';
+      var bar = tasks ? billingMeterHtml("Plan tasks", tasks.percent, tasks.onPacePercent, balance.exhausted,
+        '<b>' + esc(tasks.tasksUsed) + '</b> of ' + esc(tasks.tasksIncluded) + ' tasks used', end) : '';
+      var carried = billing.rollover ? '<p class="plan-extra-note">' + esc(billing.rollover.remaining) +
+        ' tasks carried over until ' + esc(billing.rollover.until) + '.</p>' : '';
+      carried += billing.earlierTasks.map(function (earlier) {
+        return '<p class="plan-extra-note">Includes ' + esc(earlier.tasks) + ' tasks from ' +
+          (earlier.from === "trial" ? 'your trial' : 'what you bought earlier') + ', until ' + esc(earlier.until) + '.</p>';
+      }).join("");
+      return '<section class="plan-hero' + (balance.exhausted ? ' is-out' : '') + '" aria-label="Your plan">' +
+        '<span class="section-eyebrow">' + title + '</span><p class="plan-hero-big"><b>' + esc(balance.tasksLeft) + '</b> tasks left</p>' +
+        billingSubHtml([price, tasks ? '' : end]) + bar + paused + carried + '</section>';
+    }
     if (!billing.plan && own) {
       var minimum = billing.ownKeyWithoutPlan;
       var choose = billing.manage
         ? '<div class="plan-hero-actions">' + billingButtonHtml("billing-choose-plan", "Choose the " + esc(minimum.minimumPrice) + " plan", billing.ownKey.minimumPlan.key, "plan:hero", "btn-primary", ' data-at="hero"') + '</div>'
         : '';
       return '<section class="plan-hero is-muted" aria-label="Your plan"><span class="section-eyebrow">No plan</span><p class="plan-hero-headline">Tasks are paused</p>' +
-        '<p class="plan-hero-text">Your Agents can still chat. With your own API key, plans start at ' + esc(minimum.minimumPrice) + ' a month' +
+        '<p class="plan-hero-text">' + (billing.taskPlan ? 'Your teammates can still chat. Plans start at ' : 'Your Agents can still chat. With your own API key, plans start at ') + esc(minimum.minimumPrice) + ' a month' +
         (minimum.minimumTasks ? ', which covers ' + esc(minimum.minimumTasks) + ' tasks' : '') + '.</p>' +
         choose + billingErrorHtml("plan:hero") + billingChipsHtml(billing) + '</section>';
     }
@@ -4051,9 +4101,12 @@
   };
 
   // "$100 a month · 400 tasks", or the price alone when a task draws nothing.
-  function billingPlanTasks(plan, card) {
+  function billingPlanTasks(plan, card, taskPlan) {
     var tasks = card === "own_key" ? plan.tasks.ownKey : plan.tasks.platform;
-    return esc(plan.price) + ' a month' + (tasks ? ' &middot; ' + esc(tasks) + ' tasks' : '');
+    var price = esc(plan.price);
+    if (!taskPlan) price += ' a month';
+    else if (!plan.name.includes(plan.price)) price = esc(plan.name) + ' &middot; ' + price;
+    return price + (tasks ? ' &middot; ' + esc(tasks) + ' tasks' : '');
   }
 
   function planCardPlans(billing, card) {
@@ -4087,6 +4140,8 @@
       return { kind: "checkout", key: selected.key, price: selected.price, change: !!billing.plan };
     }
     if (card === "platform") return { kind: "switch", to: "platform" };
+    // Signing in to a subscription needs the workspace on its own AI, so the switch comes before the connection.
+    if (billing.offers.ownKeyPlanRequired === false) return { kind: "switch", to: "own_key" };
     if (selected.key !== current) return { kind: "checkout", key: selected.key, price: selected.price, change: false };
     if (!billing.ownKey.key.ready) return { kind: "add_key", provider: billing.ownKey.key.provider };
     return { kind: "switch", to: "own_key" };
@@ -4101,18 +4156,21 @@
   function planCardConfirmHtml(billing, to) {
     var busy = state.billingBusy === "funding";
     var question;
+    var ownAI = billing.taskPlan || billing.offers.ownKeyPlanRequired === false;
     if (to === "platform") {
-      question = 'Switch to models included? Replies will stop using your key and draw on your plan&rsquo;s usage.';
+      question = ownAI ? 'Switch to models included? Replies will use Chickpea&rsquo;s models and draw on your plan&rsquo;s usage.' : 'Switch to models included? Replies will stop using your key and draw on your plan&rsquo;s usage.';
     } else {
       var stranded = billing.ownKey.key.ready ? billing.ownKey.key.agentsWithoutKey : [];
-      question = 'Switch to your own key? Your provider bills you for tokens directly, and your plan pays for tasks.' +
-        (stranded.length === 1 ? ' This Agent will stop replying until a key is added for its model&rsquo;s provider: ' + esc(stranded[0]) + '.'
-          : stranded.length ? ' These Agents will stop replying until a key is added for their model&rsquo;s provider: ' + stranded.map(esc).join(", ") + '.' : '');
+      question = (ownAI ? 'Switch to your own AI? ' + (billing.ownKey.key.ready ? 'Replies will use your subscription or API key.'
+        : 'Teammates on your default model can&rsquo;t reply until you connect a subscription or API key, which is the next step.') :
+        'Switch to your own key? Your provider bills you for tokens directly, and your plan pays for tasks.') +
+        (!stranded.length ? '' : (stranded.length === 1 ? ' This Agent will stop replying until ' : ' These Agents will stop replying until ') +
+          (ownAI ? 'you connect ' : 'a key is added for ') + (stranded.length === 1 ? 'its' : 'their') + ' model&rsquo;s provider: ' + stranded.map(esc).join(", ") + '.');
     }
     return '<div class="plan-confirm" role="group" aria-label="Confirm the switch"><p>' + question + '</p><div class="plan-confirm-actions">' +
       '<button type="button" class="btn btn-soft" data-action="billing-funding-cancel"' + (busy ? ' disabled' : '') + '>Cancel</button>' +
       '<button type="button" class="btn btn-primary" data-action="billing-funding-confirm"' + (busy ? ' disabled' : '') + '>' +
-      (busy ? 'Switching&hellip;' : to === "platform" ? 'Switch to models included' : 'Switch to your own key') + '</button></div></div>';
+      (busy ? 'Switching&hellip;' : to === "platform" ? 'Switch to models included' : ownAI ? 'Switch to your own AI' : 'Switch to your own key') + '</button></div></div>';
   }
 
   function planChangeConfirmHtml(preview) {
@@ -4120,15 +4178,16 @@
     var actions = '<div class="plan-confirm-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="billing-plan-change-cancel"' + (busy ? ' disabled' : '') + '>Cancel</button>' +
       '<button type="button" class="btn btn-primary btn-sm" data-action="billing-plan-change-confirm"' + (busy ? ' disabled' : '') + '>' +
       (state.billingBusy === "plan_change" ? 'Changing&hellip;' : 'Move to the ' + esc(preview.price) + ' plan') + '</button></div>';
+    var tasks = state.billing.taskPlan;
     if (preview.kind === "downgrade") {
       return '<div class="plan-confirm" role="group" aria-label="Confirm the plan change"><p><b>Move to the ' + esc(preview.price) + ' plan on ' + esc(preview.at) + '?</b> ' +
-        'You keep this month&rsquo;s usage until then.</p>' + actions + '</div>';
+        (tasks ? 'You keep this month&rsquo;s tasks until then.' : 'You keep this month&rsquo;s usage until then.') + '</p>' + actions + '</div>';
     }
     var payment = preview.payment ? esc(preview.payment.label) : 'your card';
     var raise = preview.topUpRaise;
     return '<div class="plan-confirm" role="group" aria-label="Confirm the plan change"><p><b>Move to the ' + esc(preview.price) + ' plan?</b></p>' +
-      '<p>Today you pay ' + esc(preview.today) + ' for the rest of this month, and ' + esc(preview.added) + ' of usage is added right away.</p>' +
-      (preview.from ? '<p>From ' + esc(preview.from) + ', it&rsquo;s ' + esc(preview.price) + ' a month with ' + esc(preview.included) + ' of usage.</p>' : '') +
+      '<p>Today you pay ' + esc(preview.today) + ' for the rest of this month, and ' + esc(preview.added) + (tasks ? ' tasks are added right away.' : ' of usage is added right away.') + '</p>' +
+      (preview.from ? '<p>From ' + esc(preview.from) + ', it&rsquo;s ' + esc(preview.price) + ' a month with ' + esc(preview.included) + (tasks ? ' tasks.' : ' of usage.') + '</p>' : '') +
       (raise ? '<p>' + (raise.limitRises ? 'Auto top-up&rsquo;s limit becomes ' + esc(raise.limit) + ' a month, the same as your new plan.'
         : 'Auto top-up adds ' + esc(raise.pack) + ' each time on your new plan.') +
         ' You allow Chickpea to charge ' + payment + ' up to ' + esc(raise.limit) + ' a month, plus tax, for extra usage.</p>' : '') +
@@ -4153,10 +4212,11 @@
     }
     if (state.billingFundingConfirm) return planCardConfirmHtml(billing, step.to);
     return '<button type="button" class="btn btn-soft plan-card-action" data-action="billing-switch-funding"' + (state.billingBusy ? ' disabled' : '') + '>' +
-      (step.to === "platform" ? 'Switch to models included' : 'Switch to your own key') + '</button>';
+      (step.to === "platform" ? 'Switch to models included' : billing.offers.ownKeyPlanRequired === false ? 'Switch to your own AI' : 'Switch to your own key') + '</button>';
   }
 
   function planCardNote(billing, card, selected) {
+    if (billing.taskPlan) return 'Chats don&rsquo;t count as tasks.';
     if (card === "own_key") return 'Your provider bills tokens, so the whole plan goes to tasks, ' + esc(billing.taskFee) + ' each.';
     if (billing.funding === "own_key") return 'Replies stop using your key, and model tokens draw on your plan&rsquo;s usage at list price.';
     var bonus = billing.offers.bonusPercent;
@@ -4171,6 +4231,10 @@
 
   function planCardChecksHtml(billing, card) {
     var offers = billing.offers;
+    if (billing.taskPlan && card === "own_key") {
+      return planChecksHtml(['Every feature and connector', offers.rolloverMonths > 0 ? 'Unused paid tasks roll over for ' + billingMonths(offers.rolloverMonths) : '']) +
+        '<p class="plan-keyline"><a class="hint-link" href="' + MODEL_PROVIDERS_PATH + '">Manage your AI</a></p>';
+    }
     var rollover = offers.rolloverMonths > 0 ? 'Unused usage rolls over for ' + billingMonths(offers.rolloverMonths) : '';
     if (card === "platform") {
       return planChecksHtml(['Model tokens at list price, no markup', offers.bonusPercent > 0 ? offers.bonusPercent + '% bonus usage every month' : '', rollover, 'Every feature and connector']);
@@ -4209,32 +4273,41 @@
   }
 
   function planCardHtml(billing, card) {
-    var meta = PLAN_CARDS[card];
+    var switching = card !== billing.funding && (billing.taskPlan || billing.offers.ownKeyPlanRequired === false);
+    var single = billing.offers.platformModelsOffered === false;
+    var meta = card === "own_key" && (switching || billing.taskPlan)
+      ? { name: "Your own AI", pitch: "Use your subscription or API key.", levelLabel: "Plan size with your own AI" }
+      : PLAN_CARDS[card];
     var selected = planCardSelection(billing, card);
     var step = planCardStep(billing, card, selected);
-    var tag = planCardTag(billing, card);
+    var tag = billing.taskPlan && (!billing.plan || billing.plan.key !== selected.key) ? "" : planCardTag(billing, card);
     var options = planCardPlans(billing, card).map(function (plan) {
-      return '<option value="' + esc(plan.key) + '"' + (plan.key === selected.key ? ' selected' : '') + '>' + billingPlanTasks(plan, card) + '</option>';
+      return '<option value="' + esc(plan.key) + '"' + (plan.key === selected.key ? ' selected' : '') + '>' + billingPlanTasks(plan, card, billing.taskPlan && card === "own_key") + '</option>';
     }).join("");
-    var details = card === "platform" || (billing.funding === "own_key" && billing.plan)
+    var details = switching ? '' : card === "platform" || billing.taskPlan || (billing.funding === "own_key" && billing.plan)
       ? planCardChecksHtml(billing, card)
       : planCardChecklistHtml(billing, selected);
     return '<article class="plan-card' + (tag ? ' is-marked' : '') + '" aria-labelledby="plan-card-' + card + '">' +
-      (tag ? '<p class="plan-card-tag">' + tag + '</p>' : '') +
+      (tag ? '<p class="plan-card-tag">' + tag + '</p>' : '') + (single ? '<div>' : '') +
       '<h3 class="plan-card-name" id="plan-card-' + card + '">' + meta.name + '</h3><p class="plan-card-pitch">' + meta.pitch + '</p>' +
-      '<p class="plan-card-price"><b>' + esc(selected.price) + '</b> / month</p>' +
+      (switching ? '' : '<p class="plan-card-price"><b>' + esc(selected.price) + '</b> / month</p>' +
       '<select class="plan-card-level" data-action="billing-plan-level" data-card="' + card + '" aria-label="' + meta.levelLabel + '"' + (state.billingBusy ? ' disabled' : '') + '>' + options + '</select>' +
-      '<p class="plan-card-note">' + planCardNote(billing, card, selected) + '</p>' +
+      '<p class="plan-card-note">' + planCardNote(billing, card, selected) + '</p>') +
       planCardActionHtml(billing, card, step) + planCardDisclosureHtml(billing, selected, step) + billingErrorHtml("plan:" + card) + (step.kind === "switch" ? billingErrorHtml("switch") : '') +
-      details + '</article>';
+      (single ? '</div><div class="plan-card-details">' + details + '</div>' : details) + '</article>';
   }
 
   function billingPlansHtml(billing) {
     var head = billing.plan
       ? ['Your plan', 'Change your plan&rsquo;s size, or how your workspace pays for models.']
       : ['Choose a plan', 'Both include every feature and connector. Pay for models with us, or bring your own key.'];
-    return '<div class="plan-section-head"><div><h2 class="section-title" id="plan-cards-heading">' + head[0] + '</h2><p class="hint">' + head[1] + '</p></div></div>' +
-      '<section class="plan-band" aria-labelledby="plan-cards-heading"><div class="plan-cards">' + planCardHtml(billing, "platform") + planCardHtml(billing, "own_key") + '</div>' +
+    var platform = billing.offers.platformModelsOffered !== false;
+    if (billing.taskPlan || !platform || billing.offers.ownKeyPlanRequired === false) {
+      head = [billing.plan ? 'Your plan' : 'Choose a plan', ''];
+    }
+    return '<div class="plan-section-head"><div><h2 class="section-title" id="plan-cards-heading">' + head[0] + '</h2>' +
+      (head[1] ? '<p class="hint">' + head[1] + '</p>' : '') + '</div></div>' +
+      '<section class="plan-band" aria-labelledby="plan-cards-heading"><div class="plan-cards">' + (platform ? planCardHtml(billing, "platform") : '') + planCardHtml(billing, "own_key") + '</div>' +
       '<p class="plan-band-fine">Prices in US dollars. Tax added where required. <a href="' + PRICING_QUESTIONS_URL + '" target="_blank" rel="noopener">Pricing questions</a></p></section>';
   }
 
@@ -4275,10 +4348,10 @@
         return '<li class="plan-use-row">' + billingUseAvatarHtml(row, byPerson) + '<span class="plan-use-name">' + esc(row.name || "Other") + '</span>' +
           '<span class="plan-use-track" aria-hidden="true"><span style="width: ' + row.bar + '%"></span></span><span class="plan-use-amount">' + esc(row.used) + '</span></li>';
       }).join("") + '</ul>' + more
-      : '<p class="plan-use-empty">' + (period ? 'No usage yet this period.' : 'No usage yet.') + '</p>';
+      : '<p class="plan-use-empty">' + (billing.taskPlan ? 'No tasks yet this period.' : period ? 'No usage yet this period.' : 'No usage yet.') + '</p>';
     return '<section class="plan-section" aria-labelledby="plan-use-heading"><div class="plan-section-head"><div><h2 class="section-title" id="plan-use-heading">' +
-      (period ? 'Usage this period' : 'Usage') + '</h2>' + (period ? '<p class="hint">Since ' + esc(period.start) + '.</p>' : '') + '</div>' + toggle + '</div>' + body +
-      (USAGE_ADMIN_UI ? '<button type="button" class="btn btn-ghost btn-sm plan-use-more" data-action="open-usage">See all usage</button>' : '') + '</section>';
+      (billing.taskPlan ? 'Tasks' : period ? 'Usage this period' : 'Usage') + '</h2>' + (period ? '<p class="hint">Since ' + esc(period.start) + '.</p>' : '') + '</div>' + toggle + '</div>' + body +
+      (USAGE_ADMIN_UI ? '<button type="button" class="btn btn-ghost btn-sm plan-use-more" data-action="open-usage">' + (billing.taskPlan ? 'See all tasks' : 'See all usage') + '</button>' : '') + '</section>';
   }
 
   // ---- Plan: how usage works ----
@@ -4289,6 +4362,7 @@
 
   function billingHowHtml(billing) {
     var offers = billing.offers;
+    if (billing.taskPlan || offers.platformModelsOffered === false) return '';
     var yours = function (card) { return billing.funding === card ? ' <span class="plan-yours">Yours</span>' : ''; };
     var fee = esc(billing.taskFee);
     var extraFee = billingExtraUsageFee(billing);
@@ -4302,9 +4376,9 @@
     var example = function (ask, counts) { return '<li><span>&ldquo;' + ask + '&rdquo;</span><b>' + counts + '</b></li>'; };
     return '<section class="plan-section plan-how" aria-labelledby="plan-how-heading"><div class="plan-section-head"><div><h2 class="section-title" id="plan-how-heading">How usage works</h2>' +
       '<p class="hint">One plan covers your whole workspace. No seats.</p></div></div>' +
-      '<div class="plan-compare"><table><thead><tr><td></td><th scope="col">Models included' + yours("platform") + '</th><th scope="col">Your own API key' + yours("own_key") + '</th></tr></thead><tbody>' +
+      '<div class="plan-compare"><table><thead><tr><td></td><th scope="col">Models included' + yours("platform") + '</th><th scope="col">' + (offers.ownKeyPlanRequired === false ? 'Your own AI' : 'Your own API key') + yours("own_key") + '</th></tr></thead><tbody>' +
       row('Chat reply', chatFree ? 'Model tokens at list price' : 'Model tokens + <b>' + esc(offers.chatReplyFee) + '</b>', chatFree ? '<b>Included</b>' : '<b>' + esc(offers.chatReplyFee) + '</b>') +
-      row('Task', 'Model tokens + <b>' + fee + '</b>', '<b>' + fee + '</b>') +
+      row('Task', 'Model tokens + <b>' + fee + '</b>', offers.ownKeyPlanRequired === false ? '1 task' : '<b>' + fee + '</b>') +
       row('Who bills tokens', 'Chickpea, on your plan', 'Your provider, directly') +
       row('Plan sizes', billingPlanRange(offers.plans), billingPlanRange(planCardPlans(billing, "own_key"))) +
       '</tbody></table></div>' +
@@ -4324,6 +4398,7 @@
       return head + '<div class="empty"><p class="hint">Loading your plan&hellip;</p></div>';
     }
     var status = billingErrorHtml("load") + billingHeroHtml(billing) + billingTopUpHtml(billing);
+    if (!billing.manage && billing.taskPlan) return head + status;
     if (!billing.manage) return head + status + '<p class="plan-member-note"><span class="plan-chip-dot" aria-hidden="true"></span>An Owner can change the plan, add usage, or switch how your workspace pays for models.</p>';
     return billingBannerHtml() + head + status + billingPlansHtml(billing) + billingUseHtml(billing) + billingHowHtml(billing);
   }
@@ -4407,7 +4482,7 @@
   }
 
   function onboardingOnChickpeaModels() {
-    return BILLING_OFFERED && INSTALLATION_OWNER;
+    return BILLING_OFFERED && INSTALLATION_OWNER && !ONBOARDING_PAGE.steps.some(function (step) { return step.id === "provider"; });
   }
 
   function onboardingPlatformSetupHtml() {
@@ -15075,12 +15150,13 @@
     var head = '<div style="display:flex; flex-direction:column; gap:6px;">' +
       '<h1 class="page-title">Settings</h1>' +
       '<p class="hint">Configure GitHub and model providers.</p></div>';
-    var planReturnCallout = planReturn()
-      ? '<div class="callout"><span>' + (state.planReturnSwitchFailed
+    var planReturnCallout = "";
+    if (planReturn()) {
+      var message = state.planReturnSwitchFailed
         ? 'Your key is saved, but the switch to your own key did not finish. Go back to Plan to try again.'
-        : 'Save a key for your default model&rsquo;s provider to switch to your own key.') +
-        '</span><a class="btn btn-primary btn-sm" href="/admin/plan">Back to Plan</a></div>'
-      : "";
+        : 'Save a key for your default model&rsquo;s provider to switch to your own key.';
+      planReturnCallout = '<div class="callout"><span>' + message + '</span><a class="btn btn-primary btn-sm" href="/admin/plan">Back to Plan</a></div>';
+    }
     var workspaceDefaultSection = workspaceDefaultSectionHtml();
     var providerSection;
     if (state.settingsError) {
@@ -18577,6 +18653,12 @@
       render();
     }).catch(function (error) {
       state.onboardingBusy = false;
+      if (error.status === 409 && error.message === "platform_models_unavailable" && ONBOARDING_PAGE.providerSteps) {
+        ONBOARDING_PAGE.steps = ONBOARDING_PAGE.providerSteps;
+        loadProviderConnections().then(render);
+        render();
+        return;
+      }
       state.onboardingError = "Chickpea could not finish setting up. Try again.";
       state.onboardingPlatformErrorCode = error && error.payload && typeof error.payload.error === "string" ? error.payload.error : "";
       render();

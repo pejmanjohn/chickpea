@@ -63,6 +63,7 @@ const OUT_OF_USAGE_CAUSES = {
   top_up_unconfirmed: [],
   /** A workspace on its own key used this month's tasks. */
   own_key_tasks_used: [],
+  early_access_used: ['plansFromCents'],
   /** A workspace on its own key has no plan, which tasks need. */
   own_key_no_plan: ['plansFromCents'],
 } as const satisfies Record<string, readonly OutOfUsageAmount[]>;

@@ -650,3 +650,31 @@ test('a daily-limit notice reaches no one without an active Owner, or on standal
   assert.equal(await deliverDailyLimitNotice(undefined, NOTICE, standalone.dependencies), 'no_owner');
   assert.deepEqual(standalone.reads, []);
 });
+
+test('Owners of a workspace on its own AI hear how many tasks are used, when they reset, and that chats go on', async () => {
+  const free = (used: number) => ({ used, included: 200, free: true });
+  const RESET = '<!date^1794009600^{date_short_pretty} at {time}|Nov 7, 2026 at 00:00 UTC>';
+  const at = async (patch: Partial<UsageAlert> & Pick<UsageAlert, 'threshold'>) => {
+    const { text, blocks } = await sent(alert(patch));
+    const buttons = blocks.flatMap((block) => (block.elements as { text: { text: string }; url: string }[] | undefined) ?? []);
+    return { text, buttons: buttons.map((button) => [button.text.text, button.url]) };
+  };
+  assert.deepEqual(await at({ threshold: 75, ownKeyTasks: free(150) }), {
+    text: `You've used 150 of this month's 200 free tasks. They reset ${RESET}.`, buttons: [],
+  });
+  assert.deepEqual(await at({ threshold: 90, ownKeyTasks: free(181), runOutAt: RUN_OUT }), {
+    text: `You've used 181 of this month's 200 free tasks, ${RUNS_OUT} They reset ${RESET}. ` +
+      'If they run out, tasks pause until then and your Agents can still chat.',
+    buttons: [['Choose a plan', PLAN_PAGE]],
+  });
+  assert.deepEqual(await at({ threshold: 100, ownKeyTasks: free(200) }), {
+    text: "You've used all 200 of this month's free tasks. Your Agents can still chat. " +
+      `Tasks start again ${RESET}, or as soon as you choose a plan.`,
+    buttons: [['Choose a plan', PLAN_PAGE]],
+  });
+  assert.deepEqual(await at({ threshold: 100, ownKeyTasks: { used: 1_000, included: 1_000, free: false } }), {
+    text: "You've used all 1,000 of this month's tasks. Your Agents can still chat. " +
+      `Tasks start again ${NOV_7}, or as soon as you upgrade.`,
+    buttons: [['Upgrade plan', `${PLAN_PAGE}?step=upgrade`]],
+  });
+});

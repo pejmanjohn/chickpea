@@ -1,11 +1,11 @@
 /**
- * Platform billing: what an installation that uses Chickpea's models sees
- * and buys in Admin. The host keeps the plan and its usage and talks to
+ * Platform billing: what a hosted installation sees and buys in Admin.
+ * The host keeps the plan and its usage and talks to
  * Stripe; Core only shows its answers and opens the URLs it returns.
  *
  * The host installs one port at module scope. With no port, as on
  * standalone, Admin has no Plan page and onboarding offers only the
- * installation's own key.
+ * installation's own providers.
  */
 
 import type { UsageMicros } from '../usage/usage-display.ts';
@@ -19,6 +19,7 @@ export type BillingFunding = 'platform' | 'own_key';
 export interface PlanOffer {
   readonly key: string;
   readonly name: string;
+  readonly ownKeyName?: string;
   /** The monthly price, in US cents. */
   readonly priceCents: number;
   /** Usage each billing period: the price with its bonus. */
@@ -177,6 +178,11 @@ export interface BillingSummary {
     readonly includedMicros: UsageMicros;
     readonly onPacePercent: number | null;
   } | null;
+  readonly earlyAccess?: {
+    readonly usedMicros: UsageMicros;
+    readonly includedMicros: UsageMicros;
+    readonly resetsAt: Date;
+  } | null;
   readonly rollover: { readonly remainingMicros: UsageMicros; readonly expiresAt: Date } | null;
   /**
    * Remaining extra usage; frozen while `plan` is null, with the soonest
@@ -219,6 +225,17 @@ export interface BillingSummary {
     readonly plans: readonly PlanOffer[];
     readonly extraUsage: readonly ExtraUsageOffer[];
     readonly ownKeyMinimumPlanKey: string;
+    /**
+     * This and the members below that name an own key, `PlanOffer.ownKeyName`
+     * and `earlyAccess` go together: any one makes Admin count a workspace on
+     * its own AI in tasks and hide extra usage and auto top-up. So a host
+     * sends them only while it charges neither there. Whatever usage such a
+     * workspace has left, trial usage included, pays for its tasks.
+     */
+    readonly platformModelsOffered?: boolean;
+    readonly ownKeyPlanRequired?: boolean;
+    /** Applies to all tasks on the workspace's own AI. Defaults to taskFeeMicros. */
+    readonly ownKeyTaskFeeMicros?: UsageMicros;
     /** The flat usage a task draws on top of its model tokens, unless extra usage pays it. */
     readonly taskFeeMicros: UsageMicros;
     /** The flat usage a task paid from extra usage draws. Absent where the host charges `taskFeeMicros` either way. */
@@ -248,6 +265,7 @@ export interface BillingRedirect {
 export type BillingRefusalReason =
   | 'plan_required'
   | 'own_key_plan_required'
+  | 'platform_models_unavailable'
   /** Auto top-up, or a purchase on the saved card, needs a card or Link. */
   | 'card_required'
   /** The plan's last invoice is unpaid, so the host takes no new charge. */
@@ -289,6 +307,8 @@ export interface BilledUsage {
 }
 
 export interface PlatformBillingPort {
+  /** Onboarding eligibility without a billing summary. Absent means offered. */
+  platformModelsOffered?(installationId: string): Promise<boolean>;
   summary(installationId: string): Promise<BillingSummary>;
   /**
    * Stripe Checkout for a plan or extra usage. `returnPath` is the Admin path,
@@ -304,8 +324,8 @@ export interface PlatformBillingPort {
   /**
    * An Owner's choice, in onboarding or later on the Plan page. Choosing the
    * same funding again changes nothing. Throws `BillingRefusal`
-   * (`own_key_plan_required`) for an own key below the lowest plan for it;
-   * any other throw is an outage.
+   * (`own_key_plan_required`) where a plan is required, or
+   * (`platform_models_unavailable`) where Chickpea’s models are unavailable.
    */
   chooseFunding(installationId: string, funding: BillingFunding): Promise<void>;
   /**

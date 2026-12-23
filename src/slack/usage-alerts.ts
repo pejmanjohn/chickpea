@@ -35,6 +35,13 @@ export interface UsageAlert {
     readonly remainingMicros: UsageMicros;
     readonly tasks?: ({ readonly funding: BillingFunding } & TaskRates & TaskFees) | null;
   } | null;
+  /**
+   * Set for a workspace on its own AI, whose plan counts tasks. The alert then
+   * names no dollars, and ignores `autoTopUp` and `extraUsage`. `free` for the
+   * early access tasks of a workspace with no plan. At 100 the host sends it
+   * only once tasks have paused.
+   */
+  readonly ownKeyTasks?: { readonly used: number; readonly included: number; readonly free: boolean };
 }
 
 /** The first time in a day an installation's platform-funded usage is paused by a daily limit. */
@@ -193,7 +200,28 @@ const ALERT_COPY: Record<UsageAlert['threshold'], (alert: UsageAlert) => Message
 };
 
 export function usageAlertMessage(alert: UsageAlert): UsageAlertMessage {
-  return ownerMessage(ALERT_COPY[alert.threshold](alert), alert.planPageUrl);
+  const copy = alert.ownKeyTasks ? taskAlertCopy(alert, alert.ownKeyTasks) : ALERT_COPY[alert.threshold](alert);
+  return ownerMessage(copy, alert.planPageUrl);
+}
+
+/** Free tasks reset at the start of a UTC month, an evening before in much of the world, so their reset names its hour. */
+function taskAlertCopy(alert: UsageAlert, tasks: NonNullable<UsageAlert['ownKeyTasks']>): MessageCopy {
+  const count = (value: number) => value.toLocaleString('en-US');
+  const resets = tasks.free ? slackDateTime(alert.periodEnd.getTime()) : slackDate(alert.periodEnd.getTime());
+  const buttons: Button[] = [tasks.free ? 'choose_plan' : 'upgrade_plan'];
+  if (alert.threshold === 100) {
+    return {
+      text: `You've used all ${count(tasks.included)} of this month's ${tasks.free ? 'free ' : ''}tasks. Your Agents can still chat. ` +
+        `Tasks start again ${resets}, or as soon as you ${tasks.free ? 'choose a plan' : 'upgrade'}.`,
+      buttons,
+      primary: true,
+    };
+  }
+  const pace = alert.runOutAt ? `, on pace to run out around ${slackDate(alert.runOutAt.getTime())}` : '';
+  const used = `You've used ${count(tasks.used)} of this month's ${count(tasks.included)} ${tasks.free ? 'free ' : ''}tasks${pace}. ` +
+    `They reset ${resets}.`;
+  return alert.threshold === 75 ? { text: used, buttons: [] }
+    : { text: `${used} If they run out, tasks pause until then and your Agents can still chat.`, buttons };
 }
 
 /** The limit's day can end in the reader's afternoon, so the copy never says "today". */

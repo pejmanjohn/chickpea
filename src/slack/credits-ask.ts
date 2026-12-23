@@ -21,7 +21,7 @@ export const OUT_OF_USAGE_TEXT =
   "This workspace is out of usage for now, so I can't start this one. Once an Owner adds more, send it again.";
 
 /** Refusals whose public reply already names their cause, so its button may carry it. */
-export const PUBLIC_CAUSES: ReadonlySet<OutOfUsageCauseKind> = new Set(['trial_used', 'trial_ended', 'own_key_tasks_used', 'own_key_no_plan']);
+export const PUBLIC_CAUSES: ReadonlySet<OutOfUsageCauseKind> = new Set(['trial_used', 'trial_ended', 'early_access_used', 'own_key_tasks_used', 'own_key_no_plan']);
 
 /**
  * The thread reply to a refused request: the same words for every role.
@@ -43,9 +43,12 @@ export function fundingRefusalText(refusal: PlatformFundingRefusal): string {
       return "This workspace's free trial usage is used up, so I can't start this one. Once an Owner chooses a plan, send it again.";
     case 'trial_ended':
       return "This workspace's free trial has ended, so I can't start this one. Once an Owner chooses a plan, send it again.";
+    case 'early_access_used':
+      return "This workspace has used this month's free tasks, so I can't do this one. I can still chat. " +
+        'Once an Owner chooses a plan, send it again.';
     case 'own_key_tasks_used':
       return "This workspace has used this month's tasks, so I can't do this one. I can still chat. " +
-        'Once an Owner adds more, send it again.';
+        'Once an Owner upgrades the plan, send it again.';
     case 'own_key_no_plan':
       return "This workspace needs a plan for tasks, so I can't do this one. I can still chat. " +
         'Once an Owner chooses a plan, send it again.';

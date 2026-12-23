@@ -84,7 +84,7 @@ export function adminUiConfig(input: {
    * secret bindings.
    */
   selfHosted?: boolean;
-  /** True where the host sells Chickpea's models: Admin has the Plan page and onboarding offers them. */
+  /** True where the host offers the Plan page. */
   billingOffered?: boolean;
   /** Where the host offers "Help improve Chickpea": its privacy policy section. */
   helpImprovePrivacyUrl?: string | undefined;
@@ -159,6 +159,7 @@ export interface AdminFirstRun {
 }
 
 export interface AdminOnboardingPage {
+  platformModelsOffered?: boolean;
   initial: Readonly<Record<string, unknown>> | null;
 }
 
@@ -192,10 +193,13 @@ export function renderAdminPage(
   // Tests and fixtures render without a build; the authenticated route passes
   // the content hash so browsers never pair a new shell with a cached script.
   const assetVersion = options.assetVersion ?? 'dev';
-  const onChickpeaModels = options.billingOffered === true && options.installationOwner === true;
+  const onChickpeaModels = options.billingOffered === true && options.installationOwner === true &&
+    options.onboarding?.platformModelsOffered !== false;
   const onboarding = options.onboarding && {
     initial: options.onboarding.initial,
     steps: onboardingSteps({ selfHosted, onChickpeaModels }),
+    ...(onChickpeaModels
+      ? { providerSteps: onboardingSteps({ selfHosted, onChickpeaModels: false }) } : {}),
     scenes: onboardingScenesHtml(),
   };
   const onboardingProgress = onboarding && onboardingOrientationHtml(

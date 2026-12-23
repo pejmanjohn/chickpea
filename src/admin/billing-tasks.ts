@@ -2,7 +2,7 @@ import type { BillingFunding, BillingSummary } from '../config/platform-billing.
 import { formatFee, type UsageMicros } from '../usage/usage-display.ts';
 
 /** What a task draws: its fee, and with models included, a typical task's tokens. */
-export type TaskRates = Pick<BillingSummary['offers'], 'taskFeeMicros' | 'typicalTaskMicros'>;
+export type TaskRates = Pick<BillingSummary['offers'], 'taskFeeMicros' | 'ownKeyTaskFeeMicros' | 'typicalTaskMicros'>;
 
 /** The task fee plan usage pays, and extra usage's where the host prices it apart. */
 export type TaskFees = Pick<BillingSummary['offers'], 'taskFeeMicros' | 'extraUsageTaskFeeMicros'>;
@@ -24,6 +24,12 @@ export function planTaskSaving(fees: TaskFees): { plan: string; extra: string } 
   const plan = taskFee(fees, 'plan');
   const extra = taskFee(fees, 'extra');
   return plan < extra ? { plan: formatFee(plan), extra: formatFee(extra) } : null;
+}
+
+export function ownAiTasks({ funding, offers, earlyAccess }: BillingSummary): boolean {
+  return funding === 'own_key' && (!!earlyAccess || offers.ownKeyTaskFeeMicros !== undefined ||
+    offers.ownKeyPlanRequired === false || offers.platformModelsOffered === false ||
+    offers.plans.some(plan => plan.ownKeyName !== undefined));
 }
 
 const MICROS_PER_CENT = 10_000;
@@ -50,7 +56,9 @@ function roughly(tasks: number): number {
  * Null when a task draws nothing, so there is no count to give.
  */
 export function formatTasks(usage: UsageMicros, funding: BillingFunding, rates: TaskRates): string | null {
-  const perTask = cents(rates.taskFeeMicros) + (funding === 'own_key' ? 0 : cents(rates.typicalTaskMicros));
+  const perTask = funding === 'own_key'
+    ? cents(rates.ownKeyTaskFeeMicros ?? rates.taskFeeMicros)
+    : cents(rates.taskFeeMicros) + cents(rates.typicalTaskMicros);
   if (perTask <= 0) return null;
   const tasks = Math.max(0, cents(usage)) / perTask;
   if (funding === 'own_key') return TASKS.format(Math.floor(tasks));

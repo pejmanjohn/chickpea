@@ -45,9 +45,9 @@ export function onboardingStepIndex(steps: readonly OnboardingStep[], stage: unk
 }
 
 /** The bar the host's sign-in and Add to Slack pages draw, before Admin opens. */
-export async function hostedSignUpOnboardingSteps(): Promise<OnboardingStep[]> {
+export async function hostedSignUpOnboardingSteps(platformModelsOffered = platformBilling() !== undefined): Promise<OnboardingStep[]> {
   return onboardingSteps({
     selfHosted: false,
-    onChickpeaModels: platformBilling() !== undefined,
+    onChickpeaModels: platformModelsOffered,
   });
 }
