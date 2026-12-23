@@ -15,8 +15,10 @@ import { addColumnIfMissing, installLedgerLinks } from '../state/schema-links.ts
 import { schemaInstallRequired, type SqlParam, type StateDb } from '../state/state-db.ts';
 import type { InstallationObjectRecorder } from '../state/object-inventory.ts';
 import {
+  dailyLimitNoticeId,
   hashRoutineValue,
   isOpaqueRoutineId,
+  noticeRunId,
   recipeRoutineActivationDigest,
   recipeRoutineId,
   routineAuditId,
@@ -34,6 +36,7 @@ import type {
   ReleaseRecipeRoutinesInput,
   SaveRecipeRoutineInactiveInput,
 } from './recipe-types.ts';
+import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent } from './event-types.ts';
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
@@ -376,7 +379,7 @@ function scheduleUnavailable(): never {
 }
 
 export function requireOrdinaryRun(db: StateDb, id: string) {
-  if (db.get('SELECT 1 FROM routine_runs WHERE id = ? AND engine_run_json IS NOT NULL', id)) scheduleUnavailable();
+  if (db.get('SELECT 1 FROM routine_runs WHERE id = ? AND engine_run_json IS NOT NULL', noticeRunId(id))) scheduleUnavailable();
 }
 
 /** Target-neutral routine state logic used by Node SQLite and TagStateStore. */
@@ -1547,6 +1550,8 @@ export class RoutineStoreLogic {
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
       const target = targetState(input.action);
       const at = this.now();
+      // On resume too: whatever paused it, what arrived before then is not run after.
+      if (routine.triggerKind === 'event') dropWaitingEvents(this.db, routine.id);
       if (input.action !== 'resume') {
         // A manual run can start on a paused schedule. Resume cannot undo this run's Stop.
         stopped = this.db.run(
@@ -1683,7 +1688,8 @@ export class RoutineStoreLogic {
     });
   }
 
-  private insertOccurrence(input: CreateRoutineOccurrenceInput, engine: EngineRun | null): RoutineRun {
+  /** Inside the caller's transaction. */
+  insertOccurrence(input: CreateRoutineOccurrenceInput, engine: EngineRun | null): RoutineRun {
       const replay = this.runByIdempotencyKey(input.idempotencyKey);
       if (replay) {
         if (engine && input.triggerSource === 'run_now' &&
@@ -2300,8 +2306,11 @@ export class RoutineStoreLogic {
         return 'superseded';
       }
       const routine = this.getRoutineOrTrigger(run.routineId);
-      if (input.envelope.schemaVersion !== 2 && run.triggerSource === 'event') {
-        throw routineError('routine_admission_conflict', 'An event run needs its narrowed envelope.');
+      // A build that does not read events cannot say how many its prompt holds.
+      if (run.triggerSource === 'event' && (input.envelope.schemaVersion !== 2 ||
+          (input.envelope.initialData as RoutineExecutionInitialData).events !== Number(this.db.get(
+            'SELECT COUNT(*) AS count FROM routine_events WHERE occurrence_id = ?', run.id)?.count))) {
+        throw routineError('routine_admission_conflict', 'An event run needs its events in its narrowed envelope.');
       }
       if (input.envelope.schemaVersion === 2 && (!routine ||
           input.envelope.message.attributes.routineId !== run.routineId ||
@@ -2662,7 +2671,8 @@ export class RoutineStoreLogic {
     return this.db.all(
       `SELECT * FROM routine_recovery_deliveries
        WHERE status = 'pending' AND claimed_at = 0
-         ${engines ? '' : 'AND NOT EXISTS (SELECT 1 FROM routine_runs WHERE id = occurrence_id AND engine_run_json IS NOT NULL)'}
+         ${engines ? '' : `AND NOT EXISTS (SELECT 1 FROM routine_runs WHERE engine_run_json IS NOT NULL
+           AND occurrence_id IN (id, '${dailyLimitNoticeId('')}' || id))`}
        ORDER BY updated_at ASC, occurrence_id ASC LIMIT ?`,
       limit,
     ).map((row) => rowToRecoveryDelivery(row as unknown as RecoveryDeliveryRow));
@@ -3110,6 +3120,21 @@ export class RoutineStoreLogic {
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS routine_run_admissions_attempt_id_unique ON routine_run_admissions (attempt_id)',
     );
+    // The event inbox (event-store.ts). `body` goes long before its row, which keeps a repeated delivery out.
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS routine_events (
+        id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, dedupe_key TEXT NOT NULL,
+        event_type TEXT NOT NULL, received_at INTEGER NOT NULL, status TEXT NOT NULL,
+        occurrence_id TEXT, body TEXT, correlation_hash TEXT
+      )`,
+    );
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS routine_events_dedupe ON routine_events (routine_id, dedupe_key)');
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS routine_events_pending ON routine_events (routine_id, received_at) WHERE status = 'pending'",
+    );
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS routine_events_occurrence ON routine_events (occurrence_id) WHERE occurrence_id IS NOT NULL',
+    );
   }
 
   private ensureScheduleActionColumns(): void {
@@ -3481,6 +3506,19 @@ export class RoutineStoreLogic {
 
   async activateRecipeRoutine(input: RecipeRoutineStep): Promise<RecipeRoutineActivation> {
     return (await import('./recipe-store.ts')).activateRecipeRoutine(this, input);
+  }
+
+  // The event inbox, loaded on first use as the recipe methods are.
+  async enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome> {
+    return (await import('./event-store.ts')).enqueueEvent(this, input);
+  }
+
+  async claimDueEvents(now: number): Promise<EventClaim> {
+    return (await import('./event-store.ts')).claimDueEvents(this, now);
+  }
+
+  async occurrenceEvents(occurrenceId: string): Promise<RoutineEventContent[]> {
+    return (await import('./event-store.ts')).occurrenceEvents(this, occurrenceId);
   }
 
   async releaseRecipeRoutines(input: ReleaseRecipeRoutinesInput): Promise<RecipeRoutineRelease> {
@@ -4485,7 +4523,7 @@ function validRoutineAgentEnvelope(
     ['schedule', 'once', 'run_now', 'event'].includes(attributes.triggerSource) &&
     // Only a run frozen as an event run is narrowed to what one may use.
     (attributes.triggerSource === 'event') ===
-      ((envelope.initialData as RoutineExecutionInitialData | null)?.event === true) &&
+      ((envelope.initialData as RoutineExecutionInitialData | null)?.events !== undefined) &&
     /^\d{1,16}$/.test(attributes.scheduledFor) &&
     Object.values(attributes).every((value) =>
       typeof value === 'string' && value.length <= ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH);
@@ -5125,7 +5163,12 @@ function isConstraintViolation(error: unknown): boolean {
   return error instanceof Error && /constraint|unique/i.test(error.message);
 }
 
-function isOccurrenceCapacityError(error: unknown): boolean {
+/** Drops a trigger's waiting events with all that their sender wrote. */
+export function dropWaitingEvents(db: StateDb, routineId: string): void {
+  db.run("UPDATE routine_events SET status = 'dropped', body = NULL, event_type = '' WHERE routine_id = ? AND status = 'pending'", routineId);
+}
+
+export function isOccurrenceCapacityError(error: unknown): boolean {
   return error instanceof RoutineStateError && (
     error.code === 'routine_concurrent_capacity' ||
     error.code === 'routine_total_start_limit' ||

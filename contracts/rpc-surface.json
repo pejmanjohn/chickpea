@@ -3149,6 +3149,21 @@
             ]
           }
         },
+        "routinesEvents": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#RoutineEventRpcRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#RoutineEventRpcResponse"
+            ]
+          },
+          "fallback": true
+        },
         "routinesExecute": {
           "params": [
             {
@@ -9695,6 +9710,24 @@
         "turnJobId": "string"
       }
     },
+    "EnqueueEventOutcome": {
+      "union": [
+        "\"duplicate\"",
+        "\"full\"",
+        "\"inactive\"",
+        "\"queued\""
+      ]
+    },
+    "EnqueueRoutineEventInput": {
+      "object": {
+        "body": "string",
+        "correlationHash?": "string",
+        "dedupeKey": "string",
+        "eventType": "string",
+        "receivedAt": "number",
+        "routineId": "string"
+      }
+    },
     "EnsureAuthControlInput": {
       "object": {
         "authMode?": {
@@ -9745,6 +9778,14 @@
         "teamId?": "string",
         "transportMode": "#SlackTransportMode",
         "workspaceId": "string"
+      }
+    },
+    "EventClaim": {
+      "object": {
+        "active": "number",
+        "started": {
+          "array": "#RoutineRun"
+        }
       }
     },
     "ExchangeManagementSetupInput": {
@@ -18847,6 +18888,59 @@
         "scannedCount": "number"
       }
     },
+    "RoutineEventContent": {
+      "object": {
+        "body": "string",
+        "eventType": "string",
+        "receivedAt": "number"
+      }
+    },
+    "RoutineEventRpcRequest": {
+      "union": [
+        {
+          "object": {
+            "input": "#EnqueueRoutineEventInput",
+            "kind": "\"enqueue_event\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"claim_due_events\"",
+            "now": "number"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"get_occurrence_events\"",
+            "occurrenceId": "string"
+          }
+        }
+      ]
+    },
+    "RoutineEventRpcResponse": {
+      "union": [
+        {
+          "object": {
+            "claim": "#EventClaim",
+            "kind": "\"claimed_events\""
+          }
+        },
+        {
+          "object": {
+            "events": {
+              "array": "#RoutineEventContent"
+            },
+            "kind": "\"occurrence_events\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"enqueued\"",
+            "outcome": "#EnqueueEventOutcome"
+          }
+        }
+      ]
+    },
     "RoutineFailureClass": {
       "union": [
         "\"access_denied\"",
@@ -18991,6 +19085,7 @@
             "\"consecutive_failures\"",
             "\"delivery_unknown\"",
             "\"direct_thread_unavailable\"",
+            "\"event_daily_limit\"",
             "\"unknown_external_outcome\""
           ]
         },

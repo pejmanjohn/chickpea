@@ -105,6 +105,7 @@ import {
   serializeRoutineSpeaker,
 } from './schedule-signal.ts';
 import { EVENT_RUN_LEDGER_INPUT, eventRunParts } from './event-run.ts';
+import type { RoutineEventContent } from './event-types.ts';
 import type { RoutinePrincipalAttributes } from './principal-attributes.ts';
 import {
   parseSlackArtifactReceipts,
@@ -242,6 +243,13 @@ export async function executeRoutineOccurrence(
     await skipRun(input.store, current.id, now(), SOURCE_MISMATCH_SKIP);
     return 'completed';
   }
+  // A dispatched run has them in its envelope.
+  const events = current.triggerSource === 'event' && !current.flueAgentEnvelope
+    ? await input.store.occurrenceEvents(current.id) : [];
+  if (current.triggerSource === 'event' && !current.flueAgentEnvelope && !events.length) {
+    await skipRun(input.store, current.id, now(), EVENT_GONE_SKIP);
+    return 'completed';
+  }
   // A suspended or ended installation starts nothing and is delivered
   // nothing: the occurrence is skipped, with no notice, no pause and no
   // failure counted, and never replayed on resume. One never prepared is
@@ -266,7 +274,7 @@ export async function executeRoutineOccurrence(
   }
   try {
     return await executeObservedOccurrence(input, dependencies, {
-      current, routine, admission, refused, observation, now, recovery,
+      current, routine, admission, refused, observation, now, recovery, events,
     });
   } finally {
     await observation.release();
@@ -284,9 +292,10 @@ async function executeObservedOccurrence(
     observation: RoutineObservation;
     now: () => number;
     recovery: typeof import('./recovery.ts');
+    events: readonly RoutineEventContent[];
   },
 ): Promise<RoutineExecutionOutcome> {
-  const { current, routine, admission, refused, observation, now, recovery } = context;
+  const { current, routine, admission, refused, observation, now, recovery, events } = context;
   let prepared: PreparedExecution;
   let access: RoutineRuntimeAccess | undefined;
   const resolveAccess = dependencies.resolveAccess ?? resolveRoutineRuntimeAccess;
@@ -295,7 +304,7 @@ async function executeObservedOccurrence(
     await (dependencies.loadCatalog ?? loadModelCatalog)(settingsStore, input.env).catch(() => undefined);
     access = await resolveAccess(current, routine, input.env);
     prepared = await prepareExecution(
-      { ...input, run: current, routine, admission, access, settingsStore },
+      { ...input, run: current, routine, admission, access, settingsStore, events },
       dependencies,
     );
   } catch (error) {
@@ -591,6 +600,7 @@ async function prepareExecution(
     attempt: number;
     access: RoutineRuntimeAccess;
     settingsStore: SettingsStore;
+    events: readonly RoutineEventContent[];
   },
   dependencies: RoutineExecutionDependencies,
 ): Promise<PreparedExecution> {
@@ -662,6 +672,7 @@ async function prepareExecution(
     access.client,
     undefined,
     dayPost,
+    input.events,
   );
   // Quarantined memory could never deliver.
   if (prompt?.quarantined) {
@@ -710,6 +721,7 @@ async function prepareExecution(
       prompt: prompt!,
       attemptId,
       parts,
+      events: input.events.length,
       ...(access.actorMembershipId
         ? { principal: await (await import('./principal-attributes.ts'))
             .routinePrincipalAttributes(input.store, input.run, input.routine, access, prompt!, startedAt) }
@@ -874,6 +886,7 @@ function createEnvelope(input: {
   prompt: PreparedRoutinePrompt;
   attemptId: string;
   parts: AgentRunPlanParts;
+  events: number;
   principal?: RoutinePrincipalAttributes;
 }): RoutineAgentDispatchEnvelopeV2 {
   const runtimePlan = compileAgentRunPlan(input.parts, {
@@ -896,7 +909,7 @@ function createEnvelope(input: {
   const initialData: RoutineExecutionInitialData = {
     runtimePlan,
     requestedModel: input.access.config.model,
-    ...(input.run.triggerSource === 'event' ? { event: true as const } : {}),
+    ...(input.run.triggerSource === 'event' ? { events: input.events } : {}),
     connectorUsageCorrelation: {
       operationId: input.run.id,
       ...(input.run.canonicalRunId ? { runId: input.run.canonicalRunId } : {}),
@@ -1503,6 +1516,13 @@ export const REFUSED_SKIP: SkipReason = {
   failureClass: 'policy_denied',
   publicError: 'The workspace was not admitted to run this occurrence.',
   skipReason: 'installation_not_admitted',
+};
+
+/** An event run with no event left to read. Its trigger did nothing wrong. */
+const EVENT_GONE_SKIP: SkipReason = {
+  failureClass: 'internal_error',
+  publicError: 'The event this run was started for is no longer kept.',
+  skipReason: 'event_not_kept',
 };
 
 /** A run whose source is not its routine's kind. No current store makes one. */

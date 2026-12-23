@@ -6,6 +6,7 @@ import type { AuditEvent, AuditEventFilter } from '../audit/types.ts';
 import type { ProviderAuthRoute } from '../config/runtime-model.ts';
 import type { SourceVisibility } from '../work/types.ts';
 import type { RoutineDayPostStore, RoutineDeliveryClaim, RoutineReportDay } from './day-post-types.ts';
+import type { RoutineEventStore } from './event-types.ts';
 import type { RoutineRecipeStore } from './recipe-types.ts';
 import type {
   RoutineNoticeDeliveryStatus,
@@ -271,7 +272,8 @@ export interface RoutineRecoveryDelivery {
     | 'direct_thread_unavailable'
     | 'consecutive_failures'
     | 'unknown_external_outcome'
-    | 'delivery_unknown';
+    | 'delivery_unknown'
+    | 'event_daily_limit';
   updatedAt: number;
 }
 
@@ -799,7 +801,7 @@ export interface MarkRoutineScheduleActionReceiptQueuedInput {
   at: number;
 }
 
-export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore, RoutineRecipeStore {
+export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore, RoutineRecipeStore, RoutineEventStore {
   reserveScheduleAction(input: ReserveRoutineScheduleActionInput): Promise<RoutineScheduleAction>;
   getScheduleAction(actionId: string): Promise<RoutineScheduleAction | undefined>;
   claimScheduleAction(input: ClaimRoutineScheduleActionInput): Promise<ClaimRoutineScheduleActionResult>;

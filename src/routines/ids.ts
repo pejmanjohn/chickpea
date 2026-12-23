@@ -54,6 +54,22 @@ export function runNowOccurrenceKey(routineId: string, nonce: string): string {
   return hashRoutineValue(`routine-run-now\0${routineId}\0${nonce}`);
 }
 
+const DAILY_LIMIT_NOTICE = 'daily_limit_';
+
+/**
+ * The daily-limit notice reserved with a run's start. It is about its
+ * trigger's day, so it never shares the run's own notice record: either could
+ * then hide the other.
+ */
+export function dailyLimitNoticeId(runId: string): string {
+  return `${DAILY_LIMIT_NOTICE}${runId}`;
+}
+
+/** The run a pause notice's record names, whichever kind it is. */
+export function noticeRunId(noticeId: string): string {
+  return noticeId.startsWith(DAILY_LIMIT_NOTICE) ? noticeId.slice(DAILY_LIMIT_NOTICE.length) : noticeId;
+}
+
 export function routineAuditId(idempotencyKey: string): string {
   return `audit_${hashRoutineValue(idempotencyKey).slice(0, 32)}`;
 }

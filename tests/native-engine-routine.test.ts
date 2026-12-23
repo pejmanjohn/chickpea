@@ -305,6 +305,8 @@ for (const scenario of cases) {
     } else if (event) {
       occurrenceId = (await store.createOccurrence({ runId: 'run_event', idempotencyKey: 'run:event', routineId,
         routineVersion: routine.version, scheduledFor: at, triggerSource: 'event', queuedAt: at, deadlineAt: at + 900_000 })).id;
+      await store.enqueueEvent({ routineId, dedupeKey: 'delivery-1', eventType: 'issues.opened', receivedAt: at, body: '{"title":"It broke"}' });
+      lane.db.run("UPDATE routine_events SET status = 'started', occurrence_id = ?", occurrenceId);
     } else occurrenceId = await due(at);
     const { attempt } = await store.startAdmissionAttempt({
       occurrenceId, owner: 'heartbeat', invokeStartedAt: at, leaseUntil: at + 30_000,

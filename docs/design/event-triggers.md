@@ -60,7 +60,7 @@ frozen when the run is dispatched, decides all of it:
 interface RoutineExecutionInitialData {
   runtimePlan: RuntimePlanV2;
   requestedModel: string;
-  event?: true;               // present exactly when trigger_source is 'event'
+  events?: number;            // present exactly when trigger_source is 'event'
   connectorUsageCorrelation?: { operationId: string; runId?: string };
 }
 ```
@@ -71,10 +71,10 @@ interface RoutineExecutionInitialData {
   delivery check that Slack access has not changed.
 - **Render.** Artifact tools are off. The Slack principal still exists, because
   the engine checks who a run acts as, but it mounts no tool family.
-- **Dispatch.** The store refuses an envelope whose `event` does not match its
-  run's trigger source.
+- **Dispatch.** The store refuses an envelope whose `events` is not the number
+  of events bound to its run, or that has one on any other run.
 
-The creation data is a strict object. A release that does not know `event`
+The creation data is a strict object. A release that does not know `events`
 refuses the run instead of giving it a schedule's tools, so a mixed deployment
 fails closed. The data is stored with the run, so a reattached or repaired run
 cannot gain a tool.
@@ -127,7 +127,7 @@ tools refuse a trigger.
 | --- | --- |
 | Event runs at once, whole deployment | 2, beside the schedules' 4 |
 | Event starts in 15 minutes, whole deployment | 4, beside the schedules' 8 |
-| Event starts per trigger per day | 50, then the trigger pauses with one notice |
+| Event starts per trigger per day | 50, then its events wait, with one notice a day |
 | Events waiting per trigger | 50, then `429` |
 
 The two budgets are counted separately, in the claim, in the insert, over 15
@@ -226,5 +226,5 @@ anyone sees. The strict creation data covers a deployment that skips a release.
 | Failure | What stops it |
 | --- | --- |
 | Signed text that a stranger wrote, such as an issue title, instructs the Agent | The payload is never the task. Rule 2 keeps the owner's Slack, memory, code and logins out of the run, so there is little to leak. Delivery goes to the saved channel only. What remains is what the trigger's own connections can read and write, and the owner picks them. |
-| A burst starves schedules, drains a shared subscription or floods a channel | Separate budgets, schedules first, one run per correlation key, and a daily limit that pauses the trigger. |
+| A burst starves schedules, drains a shared subscription or floods a channel | Separate budgets, schedules first, one run per correlation key, and a daily limit after which events wait. |
 | The public endpoint is used to probe, replay or load a tenant's store | Size and shape are checked before any read, both failures look the same, IDs are 128 random bits, and a replay meets the unique index. |

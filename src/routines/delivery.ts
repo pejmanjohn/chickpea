@@ -52,6 +52,7 @@ import { isDisplaySurface } from '../slack/ui/surface.ts';
 import { definiteContentRejection } from '../slack/agent-view-presentation.ts';
 import type { RoutinePostComponents } from './post-components.ts';
 import type { RoutinePostPlace, RoutineReadBack } from './day-post.ts';
+import { noticeRunId } from './ids.ts';
 import type { RoutineNoticeKind } from './recovery-types.ts';
 
 const ROUTINE_SLACK_TIMEOUT_MS = 10_000;
@@ -105,13 +106,14 @@ export async function drainRoutinePauseNotices(
   const { sweepRunNotice } = await import('./recovery-window.ts');
   let settled = 0;
   for (const notice of pending) {
-    const run = await input.store.getRun(notice.occurrenceId);
+    const run = await input.store.getRun(noticeRunId(notice.occurrenceId));
     const routine = run ? await input.store.getRoutineOrTrigger(run.routineId) : undefined;
     if (!run || !routine || !eligibleRecoveryNotice(routine, notice)) {
       if (await settleRecoveryNoticeWithoutPosting(input.store, notice.occurrenceId, now())) settled += 1;
       continue;
     }
-    const swept = await sweepRunNotice(input.store, run, now());
+    // Only a run's own record is settled by the run's own notice.
+    const swept = notice.occurrenceId !== run.id ? 'post' : await sweepRunNotice(input.store, run, now());
     if (swept !== 'post') {
       if (swept) settled += 1;
       continue;
@@ -127,6 +129,7 @@ export async function drainRoutinePauseNotices(
         run,
         routine,
         access,
+        noticeId: notice.occurrenceId,
       }, access.client);
       if (outcome !== 'superseded') {
         settled += 1;
@@ -839,6 +842,8 @@ export async function deliverRoutineRecoveryNotice(
     run: RoutineRun;
     routine: RoutineDefinition;
     access: RoutineRuntimeAccess;
+    /** The pending record this posts for. The run's own, unless named. */
+    noticeId?: string;
     now?: () => number;
   },
   client: WebClient = input.access.client ?? createRoutineSlackClient(requiredRoutineBotToken(input.access)),
@@ -848,12 +853,13 @@ export async function deliverRoutineRecoveryNotice(
     return 'superseded';
   }
   const now = input.now ?? Date.now;
+  const noticeId = input.noticeId ?? input.run.id;
   const claimed = await input.store.claimRecoveryDelivery({
-    occurrenceId: input.run.id,
+    occurrenceId: noticeId,
     at: now(),
   });
   if (claimed !== 'claimed') return 'superseded';
-  const recovery = await input.store.getRecoveryDelivery(input.run.id);
+  const recovery = await input.store.getRecoveryDelivery(noticeId);
   if (!recovery) return 'superseded';
 
   if (destination.kind === 'direct_thread') {
@@ -862,7 +868,7 @@ export async function deliverRoutineRecoveryNotice(
       openResponse = await client.conversations.open({ users: input.access.actorSlackUserId! });
     } catch (error) {
       const outcome = slackPlatformErrorCode(error) ? 'definitive_failure' : 'unknown';
-      await recordRecoveryOutcome(input.store, input.run.id, outcome, now());
+      await recordRecoveryOutcome(input.store, noticeId, outcome, now());
       return outcome;
     }
     const opened = openResponse.channel && typeof openResponse.channel === 'object'
@@ -870,7 +876,7 @@ export async function deliverRoutineRecoveryNotice(
       : undefined;
     if (!openResponse.ok || !opened || opened.id !== destination.conversationId ||
         opened.is_mpim === true || opened.is_im !== true) {
-      await recordRecoveryOutcome(input.store, input.run.id, 'definitive_failure', now());
+      await recordRecoveryOutcome(input.store, noticeId, 'definitive_failure', now());
       return 'definitive_failure';
     }
   }
@@ -882,24 +888,26 @@ export async function deliverRoutineRecoveryNotice(
   try {
     response = await client.chat.postMessage({
       channel: channelId,
-      text: routinePauseNotice(recovery.failureClass, destination.kind),
+      text: input.routine.triggerKind === 'event'
+        ? (await import('./notice-copy.ts')).eventPauseNotice(recovery.failureClass, input.routine.name)
+        : routinePauseNotice(recovery.failureClass, destination.kind),
       ...(input.access.speaker?.kind === 'own_bot' ? {} : { username: 'Chickpea' }),
       unfurl_links: false,
       unfurl_media: false,
     });
   } catch (error) {
     const outcome = slackPlatformErrorCode(error) ? 'definitive_failure' : 'unknown';
-    await recordRecoveryOutcome(input.store, input.run.id, outcome, now());
+    await recordRecoveryOutcome(input.store, noticeId, outcome, now());
     return outcome;
   }
   const deliveredChannelId = typeof response.channel === 'string' ? response.channel : undefined;
   const messageTs = typeof response.ts === 'string' ? response.ts : undefined;
   if (response.ok && deliveredChannelId === channelId && messageTs) {
-    await recordRecoveryOutcome(input.store, input.run.id, 'accepted', now(), messageTs);
+    await recordRecoveryOutcome(input.store, noticeId, 'accepted', now(), messageTs);
     return 'accepted';
   }
   const outcome = slackPlatformErrorCode(response) ? 'definitive_failure' : 'unknown';
-  await recordRecoveryOutcome(input.store, input.run.id, outcome, now());
+  await recordRecoveryOutcome(input.store, noticeId, outcome, now());
   return outcome;
 }
 

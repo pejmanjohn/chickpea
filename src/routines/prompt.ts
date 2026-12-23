@@ -15,6 +15,7 @@ import {
   assembleSlackPrompt,
   hydrateSlackContextViaWebClient,
 } from '../slack/web-client-context.ts';
+import type { RoutineEventContent } from './event-types.ts';
 import { hashRoutineValue } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import { RoutineRuntimeError, type RoutineRuntimeAccess } from './runtime.ts';
@@ -112,11 +113,15 @@ export async function prepareRoutinePrompt(
   dependencies: RoutinePromptDependencies = {},
   /** See prepareRoutineDayPost. */
   dayPost: { instruction?: string; contextClient?: WebClient } = {},
+  /** What an event run was started for. */
+  events: readonly RoutineEventContent[] = [],
 ): Promise<PreparedRoutinePrompt> {
   const turn = routineTurn(run, routine, access);
   if (run.triggerSource === 'event') {
+    const { eventPromptBlock } = await import('./event-payload.ts');
     return {
-      prompt: [...eventExecutionInstructions(), '', assembleSlackPrompt(turn, NO_SLACK_CONTEXT)].join('\n'),
+      // The saved task comes last, as the current request, so nothing the event says follows it.
+      prompt: [...eventExecutionInstructions(), '', eventPromptBlock(events), '', assembleSlackPrompt(turn, NO_SLACK_CONTEXT)].join('\n'),
       turn,
       memoryEpoch: 1,
       confirmMemory: async () => {},

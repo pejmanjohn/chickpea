@@ -358,6 +358,7 @@ import type {
   ReleaseRecipeRoutinesInput,
   SaveRecipeRoutineInactiveInput,
 } from '../routines/recipe-types.ts';
+import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, RoutineEventContent, RoutineEventRpcRequest, RoutineEventRpcResponse } from '../routines/event-types.ts';
 import type { AgentPendingSetupRead, AgentPendingSetupWrite, StoredAgentPendingSetup } from './agent-pending-setup.ts';
 import type {
   AgentRecipeCreateKey,
@@ -468,7 +469,7 @@ const REPLAY_SAFE_STATE_METHODS = new Set([
 /** Kinds sent through a store's `*Execute` RPC. */
 const EXECUTE_STATE_METHODS = new Set([
   'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'routinesDayPost', 'routinesRecovery', 'usageExecute',
-  'configRecipe', 'routinesRecipe',
+  'configRecipe', 'routinesRecipe', 'routinesEvents',
   'workExecute', 'uiSurfaceExecute', 'boardExecute',
 ]);
 const READ_EXECUTE_KIND = /^(get|list|find|count|has|latest|next)_/;
@@ -3358,6 +3359,30 @@ export class CfRoutineStore implements RoutineStore {
   }
   private async dayPost(request: RoutineDayPostRpcRequest): Promise<RoutineDayPostRpcResponse> {
     return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request, 1), request.kind);
+  }
+
+  // The event inbox. During a deploy an older store has none, so a claim finds nothing.
+  private async events<K extends RoutineEventRpcResponse['kind']>(
+    request: RoutineEventRpcRequest, kind: K, older?: Extract<RoutineEventRpcResponse, { kind: K }>,
+  ): Promise<Extract<RoutineEventRpcResponse, { kind: K }>> {
+    const response = await rpcVia(this.stub, 'routinesEvents', (stub) => withStoreFallback<StateRpcResult<RoutineEventRpcResponse>>(
+      'routinesEvents', () => stub.routinesEvents(request),
+      async (reason, error) => {
+        if (reason === 'method_missing' && older) return { ok: true, value: older };
+        throw error;
+      }), request.kind);
+    if (response?.kind !== kind) throw unexpectedRoutineResponse();
+    return response as Extract<RoutineEventRpcResponse, { kind: K }>;
+  }
+  async enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome> {
+    return (await this.events({ kind: 'enqueue_event', input }, 'enqueued')).outcome;
+  }
+  async claimDueEvents(now: number): Promise<EventClaim> {
+    return (await this.events({ kind: 'claim_due_events', now }, 'claimed_events',
+      { kind: 'claimed_events', claim: { started: [], active: 0 } })).claim;
+  }
+  async occurrenceEvents(occurrenceId: string): Promise<RoutineEventContent[]> {
+    return (await this.events({ kind: 'get_occurrence_events', occurrenceId }, 'occurrence_events')).events;
   }
 
   // A recipe's start. No fallback: a store on older code rejects routinesRecipe, and no routine is saved active.

@@ -314,7 +314,7 @@ test('a scheduled run mounts the display and button tools, with the presentation
 
 const eventRun = (p: RuntimePlanV2, message: unknown, event = true) => render(
   ChickpeaRoutineExecution, ChickpeaRoutineExecution.agentName!,
-  { message, initialData: { runtimePlan: p, requestedModel: MODEL, ...(event ? { event: true } : {}) } },
+  { message, initialData: { runtimePlan: p, requestedModel: MODEL, ...(event ? { events: 1 } : {}) } },
 );
 const EVENT_SIGNAL = () => scheduleSignal({ triggerSource: 'event' });
 /** A plan compiled with what an event run may have, and `grants` it may not. */
@@ -336,12 +336,12 @@ test('an event run mounts the web, display components and its own shell, and not
 test('a plan that gives an event run a browser, logins, images, code or repositories never renders', async () => {
   const { parseRoutineExecutionInitialData } = await import('../src/agents/routine-execution-data.ts');
   const parse = (runtimePlan: RuntimePlanV2, event: boolean) =>
-    parseRoutineExecutionInitialData({ runtimePlan, requestedModel: MODEL, ...(event ? { event: true } : {}) });
-  assert.equal(parse(eventPlan(), true).event, true);
+    parseRoutineExecutionInitialData({ runtimePlan, requestedModel: MODEL, ...(event ? { events: 1 } : {}) });
+  assert.equal(parse(eventPlan(), true).events, 1);
   for (const grants of [['browserCapability'], ['codingWorkspace'], ['imageCapability'], ['repositories']]) {
     const granted = eventPlan(...grants);
     assert.throws(() => parse(granted, true), /cannot use what its plan grants/, grants.join());
-    assert.equal(parse(granted, false).event, undefined, `a schedule keeps its ${grants.join()}`);
+    assert.equal(parse(granted, false).events, undefined, `a schedule keeps its ${grants.join()}`);
   }
 });
 

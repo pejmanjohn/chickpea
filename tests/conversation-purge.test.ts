@@ -150,6 +150,10 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
     ],
   },
   {
+    reason: "Events that other apps send to a trigger. No conversation makes one, and a run's are deleted a day after it ends (routines/event-store.ts).",
+    tables: ['routine_events'],
+  },
+  {
     reason: "Management proposals and requests are the Agent's change history, kept as for a DM; the claim fence " +
       'refuses an open proposal from a retired web conversation.',
     tables: ['management_change_set_proposals', 'management_requests', 'management_undo'],

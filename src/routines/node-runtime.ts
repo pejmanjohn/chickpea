@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
-import { runNodeScheduledDuties } from './node-duties.ts';
+import { drainNodeEventRuns, runNodeScheduledDuties } from './node-duties.ts';
 import { setNodeRoutineSchedulerAvailable } from './runtime-state.ts';
 
 const HEARTBEAT_INTERVAL_MS = 60_000;
@@ -125,6 +125,7 @@ export class NodeRoutineScheduler {
     if (this.#timer) this.#clearInterval(this.#timer);
     this.#timer = undefined;
     await this.#running;
+    await drainNodeEventRuns();
   }
 
   #wake(): void {
