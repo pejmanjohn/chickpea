@@ -264,7 +264,7 @@ export async function tryScheduledOccurrence(store: RoutineStore, input: Occurre
       }),
       resolveModel: async () => ({ model: config.model }),
       codingWorkspaceConfigured: async () => false,
-      preparePrompt: (occurrence, saved, access, env, _client, _seams, _dayPost, events) => prepareRoutinePrompt(occurrence, saved, access, env, client, {
+      preparePrompt: (occurrence, saved, access, env, _client, _seams, dayPost, events) => prepareRoutinePrompt(occurrence, saved, access, env, client, {
         prepareLease: async () => async () => true,
         contextStore: { listSlackPublicContext: () => input.savedThread?.history ?? [], listRecentSlackPublicContext: () => [] },
         prepareMemory: async () => ({
@@ -273,7 +273,7 @@ export async function tryScheduledOccurrence(store: RoutineStore, input: Occurre
           footerItems: [], visibilityBarrierAt: null, ownerBound: true,
           validateLease: async () => true, confirmInjection: async () => true,
         }),
-      }, undefined, events),
+      }, dayPost?.instruction ? { instruction: dayPost.instruction } : undefined, events),
       prepareMemoryLease: async () => async () => true,
       handle,
       ...input.dependencies,

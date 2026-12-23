@@ -181,10 +181,25 @@ function startRun(store: RoutineStoreLogic, routine: RoutineDefinition, events: 
     routineId: routine.id, routineVersion: routine.version, scheduledFor: now, triggerSource: 'event',
     queuedAt: now, deadlineAt: now + ROUTINE_LIMITS.occurrenceDeadlineMs,
   }, null);
+  store.db.run('UPDATE routine_runs SET delivery_thread_ts = ? WHERE id = ?', threadToFollow(store, routine.id, events[0]!), run.id);
   store.db.run(
     `UPDATE routine_events SET status = 'started', occurrence_id = ? WHERE id IN (${events.map(() => '?').join(', ')})`,
     run.id, ...events);
-  return run;
+  return store.getRun(run.id)!;
+}
+
+/**
+ * The thread of the last run about the same thing, while that run's events
+ * are remembered, or null when it has none. A trigger's runs go one at a
+ * time, so that run has ended, and keepSubjectThread left where its first
+ * post went. One that posted nothing hands on the thread it would have used.
+ */
+function threadToFollow({ db }: RoutineStoreLogic, routineId: string, event: string): string | null {
+  const last = db.get(
+    `SELECT r.delivery_thread_ts AS thread FROM routine_events e JOIN routine_runs r ON r.id = e.occurrence_id
+     WHERE e.routine_id = ? AND e.correlation_hash = (SELECT correlation_hash FROM routine_events WHERE id = ?)
+     ORDER BY r.rowid DESC LIMIT 1`, routineId, event);
+  return last?.thread ? String(last.thread) : null;
 }
 
 const startsInLastDay = (store: RoutineStoreLogic, routineId: string, now: number) => Number(store.db.get(

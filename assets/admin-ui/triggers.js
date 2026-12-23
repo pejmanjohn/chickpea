@@ -450,7 +450,7 @@
         '<div class="field"><span class="field-label">Only when</span>' + form.conditions.map(conditionHtml).join("") +
         (form.conditions.length < MAX_CONDITIONS ? "<div>" + button("trigger-condition-add", "Add a condition", { id: "trigger-condition-add" }) + "</div>" : "") +
         '<p class="hint">All of them must hold. Other events are ignored, and the Agent never sees them.</p></div>' +
-        field("trigger-group", "Handle together (optional)", text("trigger-group", form.groupBy, sender.field), "Waiting events with the same value in this field go to one run.") +
+        field("trigger-group", "Handle together (optional)", text("trigger-group", form.groupBy, sender.field), "Events with the same value in this field share one Slack thread, and those that wait together go to one run.") +
         connectionsHtml(form) +
         (form.error ? '<p class="field-error" role="alert">' + esc(form.error) + "</p>" : "") +
         (form.newer ? "<div>" + button("trigger-form-newer", "Discard my changes and show theirs") + "</div>" : "") +

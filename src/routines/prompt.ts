@@ -121,7 +121,7 @@ export async function prepareRoutinePrompt(
     const { eventPromptBlock } = await import('./event-payload.ts');
     return {
       // The saved task comes last, as the current request, so nothing the event says follows it.
-      prompt: [...eventExecutionInstructions(), '', eventPromptBlock(events), '', assembleSlackPrompt(turn, NO_SLACK_CONTEXT)].join('\n'),
+      prompt: [...eventExecutionInstructions(), ...(dayPost.instruction ? [dayPost.instruction] : []), '', eventPromptBlock(events), '', assembleSlackPrompt(turn, NO_SLACK_CONTEXT)].join('\n'),
       turn,
       memoryEpoch: 1,
       confirmMemory: async () => {},

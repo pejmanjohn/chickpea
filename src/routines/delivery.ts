@@ -664,7 +664,7 @@ async function postClaimedRoutineMessage(
         await recordRoutineDeliveryPost(input, lifecycle, workAttemptId, { index, channelId, messageTs, threadTs: threadTs() }, now);
         receipt ??= { channelId, messageTs };
       } else {
-        receipt = await recordRoutineDelivered(input, workAttemptId, channelId, messageTs, now);
+        receipt = await recordRoutineDelivered(input, workAttemptId, { channelId, messageTs, threadTs: threadTs() }, now);
       }
     } finally {
       await recordRoutinePost(input.threadRecord, { workspaceId: input.routine.workspaceId, destination: { threadTs: threadTs() } }, input.access.config.agentId, {
@@ -758,8 +758,7 @@ export async function routeRoutineThread(
 async function recordRoutineDelivered(
   input: Pick<ClaimedRoutineMessageInput, 'store' | 'run' | 'changeKeyHash' | 'workLifecycle' | 'notice'>,
   workAttemptId: string | undefined,
-  channelId: string,
-  messageTs: string,
+  { channelId, messageTs, threadTs }: { channelId: string; messageTs: string; threadTs: string | undefined },
   now: () => number,
 ): Promise<RoutineDeliveryReceipt> {
   try {
@@ -771,6 +770,7 @@ async function recordRoutineDelivered(
           at: now(),
           channelId,
           messageTs,
+          ...(threadTs ? { threadTs } : {}),
           changeKeyHash: input.changeKeyHash,
         }));
     await input.workLifecycle?.afterDelivery({

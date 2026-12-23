@@ -676,6 +676,8 @@ export interface RecordRoutineDeliveryInput {
   failureClass?: RoutineDeliveryFailureClass;
   channelId?: string;
   messageTs?: string;
+  /** The thread the post went in, if it is a reply. An event run's store keeps it for the next about the same thing. */
+  threadTs?: string;
   changeKeyHash?: string | null;
 }
 
