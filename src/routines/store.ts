@@ -15,8 +15,10 @@ import { addColumnIfMissing, installLedgerLinks } from '../state/schema-links.ts
 import { schemaInstallRequired, type SqlParam, type StateDb } from '../state/state-db.ts';
 import type { InstallationObjectRecorder } from '../state/object-inventory.ts';
 import {
+  dailyLimitNoticeId,
   hashRoutineValue,
   isOpaqueRoutineId,
+  noticeRunId,
   recipeRoutineActivationDigest,
   recipeRoutineId,
   routineAuditId,
@@ -377,7 +379,7 @@ function scheduleUnavailable(): never {
 }
 
 export function requireOrdinaryRun(db: StateDb, id: string) {
-  if (db.get('SELECT 1 FROM routine_runs WHERE id = ? AND engine_run_json IS NOT NULL', id)) scheduleUnavailable();
+  if (db.get('SELECT 1 FROM routine_runs WHERE id = ? AND engine_run_json IS NOT NULL', noticeRunId(id))) scheduleUnavailable();
 }
 
 /** Target-neutral routine state logic used by Node SQLite and TagStateStore. */
@@ -2669,7 +2671,8 @@ export class RoutineStoreLogic {
     return this.db.all(
       `SELECT * FROM routine_recovery_deliveries
        WHERE status = 'pending' AND claimed_at = 0
-         ${engines ? '' : 'AND NOT EXISTS (SELECT 1 FROM routine_runs WHERE id = occurrence_id AND engine_run_json IS NOT NULL)'}
+         ${engines ? '' : `AND NOT EXISTS (SELECT 1 FROM routine_runs WHERE engine_run_json IS NOT NULL
+           AND occurrence_id IN (id, '${dailyLimitNoticeId('')}' || id))`}
        ORDER BY updated_at ASC, occurrence_id ASC LIMIT ?`,
       limit,
     ).map((row) => rowToRecoveryDelivery(row as unknown as RecoveryDeliveryRow));

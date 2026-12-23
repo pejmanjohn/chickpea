@@ -199,8 +199,19 @@ test('the run that reaches the day\'s limit can still pause its trigger, and bot
   store.transitionRun({ occurrenceId: run!.id, from: ['admitting'], to: 'failed', at: NOW + DAY, failureClass: 'tool_failed', publicError: 'It failed.' });
   assert.equal(store.getRoutineOrTrigger('routine_a')?.state, 'paused');
   assert.deepEqual(store.listPendingRecoveryDeliveries().map(({ failureClass }) => failureClass).sort(), ['consecutive_failures', 'event_daily_limit']);
-  claim(NOW + 9 * DAY);
-  assert.deepEqual(store.listPendingRecoveryDeliveries().map(({ failureClass }) => failureClass), ['consecutive_failures'], 'an old limit is not news');
+  // A caller that cannot run engines may not touch either notice of a run on one.
+  db.run("UPDATE routine_runs SET engine_run_json = '{}' WHERE id = ?", run!.id);
+  assert.deepEqual(store.listPendingRecoveryDeliveries(25, false), []);
+  for (const { occurrenceId } of store.listPendingRecoveryDeliveries()) {
+    assert.throws(() => store.execute({ kind: 'claim_recovery_delivery', input: { occurrenceId, at: NOW + DAY } }), occurrenceId);
+  }
+  // Each failed try to post it moves its row, and it still goes a day after its run began.
+  const daily = store.listPendingRecoveryDeliveries().find(({ failureClass }) => failureClass === 'event_daily_limit')!;
+  store.deferRecoveryDelivery({ occurrenceId: daily.occurrenceId, at: run!.queuedAt + DAY - 1 });
+  claim(run!.queuedAt + DAY - 1);
+  assert.equal(store.listPendingRecoveryDeliveries().length, 2);
+  claim(run!.queuedAt + DAY);
+  assert.deepEqual(store.listPendingRecoveryDeliveries().map(({ failureClass }) => failureClass), ['consecutive_failures']);
 });
 
 test('part of a batch is not read as all of it', (t) => {

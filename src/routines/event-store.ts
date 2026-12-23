@@ -175,7 +175,10 @@ function deleteKeptText({ db }: RoutineStoreLogic, now: number): void {
   }
   db.run("DELETE FROM routine_events WHERE status <> 'pending' AND body IS NULL AND received_at <= ?",
     now - ROUTINE_LIMITS.eventKeyRetentionMs);
-  db.run("DELETE FROM routine_recovery_deliveries WHERE failure_class = 'event_daily_limit' AND updated_at <= ?",
-    now - ROUTINE_LIMITS.eventKeyRetentionMs);
+  // By its run's start, which nothing moves: a notice that could not be posted is no news a day later.
+  db.run(
+    `DELETE FROM routine_recovery_deliveries WHERE failure_class = 'event_daily_limit'
+       AND NOT EXISTS (SELECT 1 FROM routine_runs r WHERE occurrence_id = ? || r.id AND r.queued_at > ?)`,
+    dailyLimitNoticeId(''), now - DAY_MS);
 }
 
