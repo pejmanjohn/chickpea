@@ -402,9 +402,9 @@ test('a row shows only what the server let this person see and do, and none of i
 test('what a post counts as is said where a plan is sold, and nowhere else', async () => {
   for (const billed of [true, false]) {
     const { html, click } = await tab([TRIGGER], {}, billed);
-    assert.equal(html().includes('Each run that posts counts as a task on your plan.'), billed);
+    assert.equal(html().includes('Each run that posts a result counts as one task.'), billed);
     await click('trigger-new');
-    assert.equal(html().includes('Each post counts as a task on your plan. Posting nothing doesn\'t.'), billed);
+    assert.equal(html().includes('A run that posts a result counts as one task. A run with nothing to report doesn\'t.'), billed);
   }
 });
 

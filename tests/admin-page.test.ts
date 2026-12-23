@@ -5739,13 +5739,21 @@ test('Agent Schedules explains that a DM schedule shows only to its person, even
   assert.doesNotMatch(harness.app.innerHTML, /id="ptab-schedules"[^>]*>Schedules<span class="ptab-count">/);
 });
 
-test('Agent Schedules says what a post counts as, only where a plan is sold', async () => {
+test('Schedules and Triggers say what a run counts as, only where a plan is sold', async () => {
   for (const billingOffered of [true, false]) {
-    const harness = runAdminPageHarness({ initialPath: '/admin/agents/agent_release', agentSchedules: [], billingOffered });
+    const harness = runAdminPageHarness({
+      initialPath: '/admin/agents/agent_release', initialSearch: '?tab=triggers', agentSchedules: [], triggers: [], billingOffered,
+    });
     await flushAsync();
-    harness.listeners.click?.({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'schedules' }) });
+    const press = (action: string, attributes: Record<string, string> = {}) =>
+      harness.listeners.click?.({ target: actionTarget({ 'data-action': action, ...attributes }) });
+    press('profile-tab', { 'data-tab': 'schedules' });
     await flushAsync();
-    assert.equal(/Each run that posts counts as a task on your plan\./.test(harness.app.innerHTML), billingOffered);
+    const says = (text: string) => assert.equal(harness.app.innerHTML.includes(text), billingOffered, text);
+    says('Each run that posts a result counts as one task.');
+    press('profile-tab', { 'data-tab': 'triggers' });
+    press('trigger-new');
+    says('A run that posts a result counts as one task. A run with nothing to report doesn\'t.');
   }
 });
 
