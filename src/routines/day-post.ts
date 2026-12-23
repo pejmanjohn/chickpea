@@ -25,6 +25,8 @@ import { routinePostCount, type RoutineDefinition, type RoutineRun, type Routine
 
 export const ROUTINE_DAY_POST_INSTRUCTION =
   "Today's post from this schedule already exists in this channel. Chickpea posts this result as a reply in its thread, so write only what changed since then or the requested correction.";
+export const ROUTINE_FOLLOW_UP_INSTRUCTION =
+  'An earlier event about the same thing already has a post in this channel. Chickpea posts this result as a reply in its thread, so write only what this event adds.';
 const READ_BACK_UNAVAILABLE_ERROR =
   "Chickpea could not confirm whether today's earlier post from this schedule reached Slack, so it did not post this result.";
 const SCHEDULED_POST_EVENT_TYPE = 'chickpea_scheduled_post';
@@ -102,6 +104,10 @@ export async function prepareRoutineDayPost(input: {
   now: () => number;
 }): Promise<RoutineDayPostPreparation> {
   const { env, run, routine, access } = input;
+  // An event run reads no Slack, and its store chose its thread when it started, so there is nothing to look up.
+  if (run.triggerSource === 'event') {
+    return { contextReads: [], gate: () => UNGATED_SLACK_READS, ...(run.deliveryThreadTs ? { instruction: ROUTINE_FOLLOW_UP_INSTRUCTION } : {}) };
+  }
   const contextReads: SlackHistoryObservation[] = [];
   const gate = () => createSlackReadGate({
     state: getSlackStateStore(env),
@@ -263,6 +269,7 @@ async function placeRoutinePost(
   const { routine, run, store } = input;
   const now = input.now ?? Date.now;
   if (input.notice === 'stopped') return [];
+  if (run.triggerSource === 'event') return run.deliveryThreadTs ? [run.deliveryThreadTs] : [];
   const results = await dayResults(store, run, routine, day);
   const posted = results.filter(({ deliveryStatus }) => deliveryStatus === 'delivered');
   for (const entry of posted.length || input.notice ? [] : results) {
@@ -333,7 +340,9 @@ export async function readBackOwnPost(
   client: WebClient,
 ): Promise<RoutineFoundPost | 'absent' | 'unavailable'> {
   const day = routineReportDay(input.routine.timezone, input.run.scheduledFor);
-  const saved = input.run.deliveryThreadTs ?? input.routine.destination.threadTs;
+  /** An event run replies where the last one about the same thing did, or at the top level if that thread is gone. */
+  const follows = input.run.triggerSource === 'event' ? input.run.deliveryThreadTs : undefined;
+  const saved = follows ? undefined : input.run.deliveryThreadTs ?? input.routine.destination.threadTs;
   // Of a run with several posts, the one in doubt, where its first went.
   const posts = input.run.deliveryPosts;
   const post = posts?.posted.length ?? 0;
@@ -345,6 +354,8 @@ export async function readBackOwnPost(
   } else if (saved) {
     threads = [saved];
     topLevel = false;
+  } else if (follows) {
+    threads = [follows];
   } else {
     const results = await dayResults(input.store, input.run, input.routine, day).catch(() => undefined);
     if (!results) return 'unavailable';

@@ -7,6 +7,7 @@ import { test } from 'node:test';
 
 import { parseModelVisibleCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { RoutineAdmissionController } from '../src/routines/admission.ts';
+import { prepareRoutineDayPost, readBackOwnPost, ROUTINE_FOLLOW_UP_INSTRUCTION } from '../src/routines/day-post.ts';
 import { eventPromptBlock, eventTypeLabel, trimEventPayload } from '../src/routines/event-payload.ts';
 import { claimDueEvents, enqueueEvent, occurrenceEvents } from '../src/routines/event-store.ts';
 import { hashRoutineValue } from '../src/routines/ids.ts';
@@ -14,7 +15,7 @@ import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 import { runNodeScheduledDuties } from '../src/routines/node-duties.ts';
 import { NodeRoutineScheduler } from '../src/routines/node-runtime.ts';
 import { settleRecoveryNoticeByRunNotice } from '../src/routines/recovery-window.ts';
-import { drainRoutinePauseNotices } from '../src/routines/delivery.ts';
+import { deliverRoutineResult, drainRoutinePauseNotices } from '../src/routines/delivery.ts';
 import { deliverRoutinePauseNotice } from '../src/routines/pause-notice.ts';
 import { EVENT_TRIGGER_SCHEDULE } from '../src/routines/schedule-signal.ts';
 import { RoutineStoreLogic } from '../src/routines/store.ts';
@@ -104,6 +105,80 @@ test('one run takes the waiting events about one thing, and no others', (t) => {
     finish(run!);
   }
   assert.deepEqual(runs.map((run) => run.sort()).sort(), [['none'], ['pr1-a', 'pr1-b', 'pr1-c'], ['pr2']].sort());
+});
+
+test('a later event about the same thing replies in the thread of the first, whatever ran between', async (t) => {
+  const { db, store, trigger, send, claim } = inbox(t);
+  trigger('trigger_a');
+  const ROOT = '1795000100.000100';
+  const sent: { thread_ts?: string }[] = [];
+  let gone = false;
+  const client = { chat: { postMessage: async (request: { thread_ts?: string }) => {
+    sent.push(request);
+    if (gone && request.thread_ts) throw Object.assign(new Error('gone'), { code: 'slack_webapi_platform_error', data: { ok: false, error: 'thread_not_found' } });
+    return { ok: true, ts: sent.length === 1 ? ROOT : `1795000${200 + sent.length}.000100`, channel: 'C_trigger_a' };
+  } } };
+  let at = NOW;
+  /** The next event about `subject`, and where its run posts. `quiet`: the run has nothing to say. */
+  const next = async (key: string, subject: string | undefined, quiet = false) => {
+    at += 16 * MINUTE;
+    assert.equal(send('trigger_a', key, { at, ...(subject ? { correlation: hash(subject) } : {}) }), 'queued');
+    const [run] = claim(at);
+    db.run("UPDATE routine_runs SET status = 'running', started_at = ? WHERE id = ?", at, run!.id);
+    const running = store.getRun(run!.id)!;
+    const { instruction } = await prepareRoutineDayPost({ env: {}, store: asPort(store), run: running, routine: store.getRoutineOrTrigger('trigger_a')!, access: access(client) as never, now: () => at });
+    assert.equal(instruction, running.deliveryThreadTs ? ROUTINE_FOLLOW_UP_INSTRUCTION : undefined, 'the Agent is told exactly when it replies');
+    if (!quiet) await deliverRoutineResult({ store: asPort(store), run: running, routine: store.getRoutineOrTrigger('trigger_a')!, access: access(client) as never, message: key, changeKeyHash: null, now: () => at }, client as never);
+    db.run("UPDATE routine_runs SET status = ?, finished_at = ? WHERE id = ?", quiet ? 'no_op' : 'succeeded', at, run!.id);
+    return quiet ? 'nothing' : sent.at(-1)!.thread_ts;
+  };
+  assert.equal(await next('opened', 'a'), undefined, 'the first is a post of its own');
+  assert.equal(await next('other', 'b'), undefined);
+  assert.equal(await next('alone', undefined), undefined);
+  assert.equal(await next('alone too', undefined), undefined, 'two events about nothing in particular are not about one thing');
+  assert.equal(await next('edited', 'a'), ROOT);
+  assert.equal(await next('labelled', 'a', true), 'nothing');
+  assert.equal(await next('closed', 'a'), ROOT, 'a reply follows the first post, not the reply before it');
+  assert.equal(await next('noise', 'c', true), 'nothing');
+  assert.equal(await next('worth saying', 'c'), undefined, 'the first of them to say something starts the thread');
+  assert.equal(await next('more of it', 'c'), `1795000${200 + sent.length - 1}.000100`);
+  gone = true;
+  const before = sent.length;
+  assert.equal(await next('reopened', 'a'), undefined, 'when somebody deleted the thread, it is posted all the same');
+  assert.equal(sent.length, before + 2);
+  gone = false;
+  at += ROUTINE_LIMITS.eventKeyRetentionMs;
+  claim(at);
+  assert.equal(await next('a week later', 'a'), undefined, 'a subject that was quiet for a week starts again');
+});
+
+test('a post whose answer was lost is looked for in the thread it went to, and at the top level it falls back to', async (t) => {
+  const { db, store, trigger, send, claim } = inbox(t);
+  trigger('trigger_a');
+  send('trigger_a', 'one', { correlation: hash('a') });
+  const [run] = claim();
+  const THREAD = '1795000100.000100';
+  db.run(`UPDATE routine_runs SET status = 'running', delivery_thread_ts = ?, delivery_status = 'unknown', delivery_lease_until = ? WHERE id = ?`,
+    THREAD, NOW + ROUTINE_LIMITS.deliveryLeaseMs, run!.id);
+  const post = { ts: '1796025600.000200', bot_id: 'B1', user: 'UBOT', app_id: 'A1', text: 'x', metadata: { event_type: 'chickpea_scheduled_post',
+    event_payload: { schedule_id: 'trigger_a', run_id: run!.id, report_date: '2026-11-30' } } };
+  const find = async (place: 'thread' | 'channel') => {
+    const asked: string[] = [];
+    const client = {
+      auth: { test: async () => ({ ok: true, user_id: 'UBOT', bot_id: 'B1', team_id: 'T_TEST' }) },
+      conversations: {
+        replies: async ({ ts }: { ts: string }) => { asked.push(ts); return { ok: true, messages: place === 'thread' ? [post] : [], has_more: false }; },
+        history: async () => { asked.push('channel'); return { ok: true, messages: place === 'channel' ? [post] : [], has_more: false }; },
+      },
+    };
+    const found = await readBackOwnPost({ store: asPort(store), run: store.getRun(run!.id)!, routine: store.getRoutineOrTrigger('trigger_a')!,
+      access: access(client) as never, now: () => NOW + HOUR } as never, client as never);
+    return [asked, found] as const;
+  };
+  const [inThread, reply] = await find('thread');
+  assert.deepEqual([inThread, typeof reply === 'string' ? reply : [reply.messageTs, reply.dayThreadTs]], [[THREAD], [post.ts, THREAD]]);
+  const [everywhere, top] = await find('channel');
+  assert.deepEqual([everywhere, typeof top === 'string' ? top : [top.messageTs, top.dayThreadTs]], [[THREAD, 'channel'], [post.ts, undefined]]);
 });
 
 test('a batch stops at its count and at its size, and the rest wait for the next run', (t) => {
