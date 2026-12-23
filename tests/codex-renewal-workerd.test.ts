@@ -24,7 +24,7 @@ function answer(response: ServerResponse) {
     access_token: 'fabricated.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.unsigned' }));
 }
 
-async function probe(t: TestContext) {
+async function probe(t: TestContext, hosted = false) {
   const dir = mkdtempSync(join(tmpdir(), 'chickpea-renewal-'));
   const port = await reserveVerificationPort();
   const issuerPort = await reserveVerificationPort();
@@ -34,7 +34,7 @@ async function probe(t: TestContext) {
   assert.ok(date);
   writeFileSync(config, JSON.stringify({
     name: 'chickpea-renewal', main: join(root, 'tests/fixtures/codex/renewal-worker.ts'),
-    compatibility_date: date, compatibility_flags: ['nodejs_compat'], vars: { ISSUER_PORT: issuerPort },
+    compatibility_date: date, compatibility_flags: ['nodejs_compat'], vars: { ISSUER_PORT: issuerPort, HOSTED: hosted },
     durable_objects: { bindings: [{ name: 'STORE', class_name: 'RenewalStore' }] },
     migrations: [{ tag: 'v1', new_sqlite_classes: ['RenewalStore'] }],
   }));
@@ -217,8 +217,9 @@ test('after a crash the record alone gates starts and allows one paced retry', {
   rotated(after, renewed);
 });
 
-test('32 overlapping starts in one workerd object share a single renewal', { timeout: 60_000 }, async t => {
-  const p = await probe(t);
+for (const hosted of [false, true]) test('32 overlapping starts in one workerd object share a single renewal, hosted=' + hosted,
+  { timeout: 60_000 }, async t => {
+  const p = await probe(t, hosted);
   const before = await p.seed();
   let pending: ServerResponse | undefined;
   p.respond(response => { pending = response; });

@@ -114,7 +114,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     if (call.installationId !== installationId || call.op === 'prepare') return false;
     if (!('source' in call)) return true;
     // Reject a crossed source before schema validation hashes its binding.
-    if (call.source?.installationId !== installationId || call.source.expiresAt !== null ||
+    if (call.source?.installationId !== installationId ||
         call.deploymentId !== installationId || call.op === 'claim' && call.turn?.installation !== installationId) return false;
     return verifySource(this.#transport(installationId), call.source);
   }

@@ -9,7 +9,7 @@ import { nativeEngineInterceptor } from '../../src/agents/native-engine-gate.ts'
 import type { RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
 import { createSlackTurnInput, serializeSlackTurnInput, useAgentObjectStorageForTests, writeStagedTurnInput } from '../../src/agents/turn-input.ts';
 import type { EngineAuthorityRequest } from '../../src/config/engine-authority.ts';
-import { engineAuthorityReply, rejectEngineCredential } from '../../src/config/engine-source.ts';
+import { engineAuthorityReply, rejectEngineCredential, requestEngineRenewal } from '../../src/config/engine-source.ts';
 import { requireInstallationScope } from '../../src/config/installation-scope.ts';
 import { configureModelRequestRecorder, createModelAccessInterceptor, resetModelAccessForTests } from '../../src/config/model-access.ts';
 import { registeredPiProvider } from '../../src/config/pi-provider-registry.ts';
@@ -22,7 +22,7 @@ import { engineOutbound } from '../../src/sandbox/native/engine-outbound.ts';
 import type { TagStateStores } from '../../src/state/tag-state-stores.ts';
 import { createWorkModelInvocationInterceptor } from '../../src/work/model-invocation.ts';
 import { sqlStorage } from '../helpers/agent-object-sql.ts';
-import { inputSchema } from './codex/request.ts';
+import { defaultBody, endpoint, headers as codexHeaders, inputSchema, meta } from './codex/request.ts';
 import { setup } from './engine-container.ts';
 import { EngineMemory } from './engine-storage.ts';
 import { transport } from './workspace-source.ts';
@@ -46,6 +46,8 @@ export function linkedRunner(t: TestContext, f: {
   const { instanceId, submissionId, turnJobId } = f.request;
   const installationId = requireInstallationScope(f.env)!.installationId;
   const target = engineSandboxId(turnJobId, installationId);
+  const harness = f.plan.modelRoute!.harness;
+  const codex = harness === 'codex';
   const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
   // In the limits case the scripted model repeats the capability sentence it received.
   const runtime = setup(t, f.failure || limits ? async () => ({
@@ -70,14 +72,16 @@ export function linkedRunner(t: TestContext, f: {
     const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
     sends.push(headers.get('authorization') === 'Bearer ' + (f.expectedToken ?? 'sk-ant-oat01-' + 'synthetic'.repeat(5)));
     if (f.failure) return f.failure();
-    const events = [{ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 4 } } },
+    const events = codex ? [{ type: 'response.completed', response: { id: 'resp_1', status: 'completed',
+      usage: { input_tokens: 4, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1, total_tokens: 5 } } }] :
+      [{ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 4 } } },
       { type: 'message_delta', usage: { output_tokens: 1 } }];
     return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
   } });
   const seats = new EngineMemory();
   let owner: InstanceType<typeof EngineOwner>;
   let engine: InstanceType<typeof NativeEngine>;
-  const companion = { ...transport, CHICKPEA_TENANCY: 'installation', CHICKPEA_NATIVE_ENGINES: '[{"engine":"claude-code"}]',
+  const companion = { ...transport, CHICKPEA_TENANCY: 'installation', CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: harness }]),
     CHICKPEA_ENGINE_UNTIL: String(runtime.deps.until), CHICKPEA_ENGINE_OWNER_CAP: '2',
     ENGINE_OWNER: { idFromName: id, getByName: (name: string) => owner ??= new EngineOwner({
       id: id(name), storage: seats, waitUntil, blockConcurrencyWhile: (work: () => unknown) => work(),
@@ -90,10 +94,15 @@ export function linkedRunner(t: TestContext, f: {
     exports: { EngineOutbound: ({ props }: { props: unknown }) => ({ props, fetch: (r: Request) => outbound(r, companion, props) }) },
   } as never, companion as never);
   wake();
-  const spend = () => outbound(new Request('https://api.anthropic.com' + messagesRequest.url, {
-    method: 'POST', headers: { ...messagesRequest.headers, authorization: 'Bearer ' + container.launches[0]!.placeholder },
-    body: JSON.stringify({ ...messagesRequest.body, output_config: { effort: 'medium' } }),
-  }), companion, { containerId: String(id(target)), installationId, engine: 'claude-code' });
+  const model = f.plan.model.split('/')[1]!;
+  const codexBody = { ...defaultBody, model, input: defaultBody.input.slice(0, 1),
+    tools: [{ ...defaultBody.tools[0], name: 'read_slack_channel', description: 'Read' }],
+    client_metadata: { ...defaultBody.client_metadata,
+      'x-codex-turn-metadata': JSON.stringify({ ...meta, model, reasoning_effort: 'medium' }) } };
+  const spend = () => outbound(new Request(codex ? endpoint : 'https://api.anthropic.com' + messagesRequest.url, {
+    method: 'POST', headers: { ...codex ? codexHeaders : messagesRequest.headers, authorization: 'Bearer ' + container.launches[0]!.placeholder },
+    body: JSON.stringify(codex ? codexBody : { ...messagesRequest.body, output_config: { effort: 'medium' } }),
+  }), companion, { containerId: String(id(target)), installationId, engine: harness });
   container.state.beforeFetch = async body => {
     const wire = JSON.parse(body);
     if (wire.request?.command.kind === 'start') {
@@ -116,7 +125,13 @@ export function linkedRunner(t: TestContext, f: {
       return engine.engineLink(call, max);
     },
   };
+  let renewals = 0;
   const rpc = {
+    async engineRenew(digest: string) {
+      return { ok: true, value: requestEngineRenewal(f.stores, f.env, digest, {
+        waitUntil, fetch: async () => { renewals++; return new Response(null, { status: 503 }); },
+      }) };
+    },
     async engineRejected(engine: 'claude-code' | 'codex', digest: string, proof?: string) {
       return { ok: true, value: await rejectEngineCredential(f.stores, f.env, engine, digest, proof) };
     },
@@ -166,7 +181,7 @@ export function linkedRunner(t: TestContext, f: {
     const chain = (op: Parameters<typeof work>[0], ctx: Parameters<typeof work>[1], next: () => Promise<void>) =>
       work(op, ctx, () => access(op, ctx, () => nativeEngineInterceptor(op, ctx, () => runFeeInterceptor(op, ctx, next))));
     const execute = async () => {
-      const provider = registeredPiProvider('claude-code')!;
+      const provider = registeredPiProvider(harness)!;
       const models = provider.getModels();
       assert.deepEqual(models.map(m => m.id), [f.plan.model.split('/')[1]]);
       const model = models[0]!;
@@ -213,5 +228,5 @@ export function linkedRunner(t: TestContext, f: {
     sql.exec('DELETE FROM chickpea_turn_inputs WHERE turn_job_id = ?', turnJobId);
     stage(plan);
   };
-  return { get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
+  return { get renewals() { return renewals; }, get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
 }

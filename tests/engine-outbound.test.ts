@@ -1104,3 +1104,34 @@ test('a lost final usage write retries just the observation on a fresh stub', as
   assert.deepEqual(calls.map(call => call.op), ['check', 'spend', 'report', 'report']);
   assert.deepEqual(calls.at(-1), { op: 'report', ...scope, placeholder: PLACEHOLDER, report: { ...FINAL, seq: SEQ } });
 });
+
+test('hosted Codex reports a 401 as renew without a rejection proof', async () => {
+  const { hostedSource } = await import('./fixtures/hosted-claude.ts');
+  const { catalogDigest } = await import('../src/sandbox/native/codex-outbound.ts');
+  const { binding, body, headers, endpoint } = await import('./fixtures/codex/request.ts');
+  const source = await hostedSource('a', 'a', 'openai');
+  const reports: unknown[] = [];
+  const env = {
+    ...transport, CHICKPEA_TENANCY: 'installation', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    CHICKPEA_NATIVE_ENGINES: '[{"engine":"codex"}]',
+    ENGINE: { idFromString: String, get: () => ({
+      async engineEgress(call: EngineEgressCall) {
+        if (call.op === 'report') reports.push(call.report.refusal);
+        return { allow: true, installationId: 'a', ...scopeOf(source), seq: 1,
+          ...(call.op === 'spend' && { source }),
+          binding: { model: binding.model, effort: binding.effort, digest: catalogDigest(binding.tools) } };
+      },
+    }) },
+  };
+  let sends = 0;
+  const send = engineOutbound({ now: Date.now, async fetch() {
+    sends++;
+    return Response.json({ error: { type: 'authentication_error' } }, { status: 401 });
+  } });
+  const request = () => new Request(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+  const props = { engine: 'codex', containerId: OWNER };
+  assert.equal((await send(request(), env, { ...props, installationId: 'b' })).status, 520);
+  assert.equal((await send(request(), env, { ...props, installationId: 'a' })).status, 401);
+  assert.equal(sends, 1);
+  assert.deepEqual(reports, [{ v: 1, kind: 'renew', id: source.bindingDigest }]);
+});

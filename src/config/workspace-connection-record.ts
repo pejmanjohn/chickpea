@@ -208,7 +208,7 @@ export function subscriptionPair(store: ConnectionStore, c: Connection) {
   if (!active) return;
   const hosted = requireInstallationScope(store.env);
   if (hosted && hosted.installationId !== c.installationId) return;
-  const version = hosted && c.vendor === 'anthropic' ? HOSTED_KEY_VERSION : undefined;
+  const version = hosted ? HOSTED_KEY_VERSION : undefined;
   if (active.keyVersion !== version) return;
   const access = store.settings.getEncryptedCredentialRevision(credential(c.vendor, 'access'));
   const refresh = store.settings.getEncryptedCredentialRevision(credential(c.vendor, 'refresh'));

@@ -30,7 +30,7 @@ export function placeholder(turn: Pick<EngineTurnRef, 'engine'>) {
 
 export function matchesSource(grant: EngineGrant, source?: ClaimSource) {
   return grant.version === 1 && (!grant.installationId ||
-    grant.installationId === source?.installationId && source.expiresAt === null) &&
+    grant.installationId === source?.installationId) &&
     validSource(source) && grant.deploymentId === source.installationId &&
     grant.generationDigest === sourceGeneration(source) && grant.turn.connection === grant.generationDigest &&
     grant.turn.installation === source.installationId && specs[decodeEngine(grant.turn)].provider === source.provider + '/';
@@ -64,7 +64,7 @@ export function launchGrant(
   const engine = decodeEngine(turn);
   const spec = companion[engine];
   const { installationId, deploymentId, source } = call;
-  if (installationId && (installationId !== source?.installationId || source.expiresAt !== null) ||
+  if (installationId && installationId !== source?.installationId ||
       !validSource(source) || source.installationId !== deploymentId ||
       turn.installation !== deploymentId || turn.connection !== sourceGeneration(source) ||
       spec.provider !== source.provider + '/') return 'no_grant';
@@ -116,8 +116,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, now 
   const deny = { allow: false } as const;
   if (call.installationId !== grant.installationId || call.deploymentId && call.deploymentId !== grant.deploymentId) return deny;
   if (grant.installationId && (grant.version !== 1 || grant.deploymentId !== grant.installationId ||
-      grant.turn.installation !== grant.installationId || grant.source && (grant.source.installationId !== grant.installationId ||
-        grant.source.expiresAt !== null))) return deny;
+      grant.turn.installation !== grant.installationId || grant.source && grant.source.installationId !== grant.installationId)) return deny;
   const installation = grant.installationId ? { installationId: grant.installationId } : {};
   if (grant.session !== 'open' || grant.report?.refusal || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
   if (grant.version !== 1) {

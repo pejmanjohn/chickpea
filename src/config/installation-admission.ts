@@ -183,7 +183,7 @@ export function resetInstallationAdmissionForTests(options: { now?: () => number
 }
 
 type Provider = typeof subscriptionProviders[number];
-const subscriptionEngines = { anthropic: 'claude-code', openai: 'codex' } as const satisfies Record<Provider, EngineRoute['engine']>;
+export const subscriptionEngines = { anthropic: 'claude-code', openai: 'codex' } as const satisfies Record<Provider, EngineRoute['engine']>;
 export type WorkspaceSubscriptionReader = (installationId: string, provider: Provider) => Promise<boolean>;
 
 let reader: WorkspaceSubscriptionReader | undefined;

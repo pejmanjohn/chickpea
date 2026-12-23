@@ -182,7 +182,7 @@ for (const enrolled of [false, true]) test(engine + ' refuses a standalone seal 
     containerId: String(id(l.ref('a'))), engine, installationId: 'a',
   });
   assert.equal(response.status, 520);
-  assert.equal(get.mock.callCount(), engine === 'codex' ? 0 : 1);
+  assert.equal(get.mock.callCount(), 1);
   assert.deepEqual(l.sends, []);
   const source = await workspaceSource(provider, 'a', 'fixture', selected && {
     workspaceId: selected.workspaceId, generation: selected.generation!, revision: selected.accessRevision!,
@@ -192,7 +192,7 @@ for (const enrolled of [false, true]) test(engine + ' refuses a standalone seal 
     turn: { ...l.subject, installation: 'a', connection: sourceGeneration(source) } };
   assert.equal(host.authorizeSource!(source), false);
   assert.equal((await target.engineLink(injected)).ok, false);
-  assert.equal(typeof launchGrant(injected, 'key', session.job.expiresAt) === 'string', engine === 'codex');
+  assert.equal(typeof launchGrant(injected, 'key', session.job.expiresAt) === 'string', false);
   const permit = { op: 'exchange', installationId: 'a', deploymentId: 'a', expectedRevision: source.revision,
     source, request: { job: session.job, command: { kind: 'permit', seq: 1 } } } as const;
   assert.equal((await target.engineLink(permit)).ok, false);
@@ -631,9 +631,12 @@ test('hosted link refuses crossed installations, seal domains, turns, providers 
   const codex = hosted(t, 'codex');
   const expiring = demand(codex, 'a', await hostedSource('a', 'a', 'openai'));
   assert.ok(verifySource(transportEnv('a'), expiring.claim.source));
-  assert.equal((await expiring.target.engineLink(expiring.claim)).ok, false);
-  assert.equal(codex.seats.size, 0);
-  assert.equal(expiring.f.storage.rows, 0);
+  const foreign = demand(codex, 'b', expiring.claim.source);
+  assert.equal((await foreign.target.engineLink(foreign.claim)).ok, false);
+  assert.equal(foreign.f.storage.rows, 0);
+  await expiring.start();
+  assert.equal((await foreign.target.engineLink(expiring.permit)).ok, false);
+  assert.ok((await codex.wake(expiring.ref).engineEgress(expiring.spend())).allow);
   const mismatch = demand(codex, 'a', a.claim.source);
   assert.equal((await mismatch.target.engineLink(mismatch.claim)).ok, false);
   const standalone = hosted(t, 'claude-code');

@@ -71,8 +71,7 @@ export class EngineStore {
     if (record.slot.phase === 'absent') return record;
     if (this.installationId && 'grant' in record.slot && (
         record.slot.grant.version !== 1 || record.slot.grant.deploymentId !== this.installationId ||
-        record.slot.grant.first.hostId !== record.slot.grant.job.hostId ||
-        record.slot.grant.source && record.slot.grant.source.expiresAt !== null) ||
+        record.slot.grant.first.hostId !== record.slot.grant.job.hostId) ||
         record.installationId !== this.installationId ||
         'claim' in record.slot && (installationScopeOfObjectName(record.slot.claim.owner)?.installationId !== this.installationId ||
           installationScopeOfObjectName(record.slot.claim.ref)?.installationId !== this.installationId) ||

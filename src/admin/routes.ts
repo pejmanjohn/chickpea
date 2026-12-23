@@ -1904,7 +1904,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   const app = new Hono();
   app.route('/', createPublicAssetRoutes());
   const principalByContext = new WeakMap<object, AuthPrincipal>();
-  const hostedConnection = new WeakSet<Context>();
+  const hostedConnection = new WeakMap<Context, 'anthropic' | 'openai'>();
   const chatAuditByContext = new WeakMap<object, (outcome: 'success' | 'denied') => Promise<void>>();
   const betterAuthByContext = new WeakMap<object, Promise<BetterAuthContext | undefined>>();
   const managedProvidersByContext = new WeakMap<object, ManagedConnectionProviderRegistry>();
@@ -2166,11 +2166,15 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       c.header('Cache-Control', 'no-store');
       const env = c.env as PlatformEnv | undefined;
       if (deploymentServesManyInstallations(env)) {
-        const connection = '/admin/api/providers/anthropic/connection';
+        const vendor = path.split('/')[4];
+        if (vendor !== 'anthropic' && vendor !== 'openai') return c.json({ error: 'not_found' }, 404);
+        const connection = '/admin/api/providers/' + vendor + '/connection';
         const allowed = path === connection && ['GET', 'PUT', 'DELETE'].includes(c.req.method) ||
-          path === connection + '/subscription' && c.req.method === 'PUT';
+          vendor === 'anthropic' && path === connection + '/subscription' && c.req.method === 'PUT' ||
+          vendor === 'openai' && c.req.method === 'POST' &&
+            ['start', 'poll', 'complete', 'cancel'].some(action => path === connection + '/device/' + action);
         if (!allowed) return c.json({ error: 'not_found' }, 404);
-        hostedConnection.add(c);
+        hostedConnection.set(c, vendor);
       }
     }
     if (deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation' &&
@@ -3562,12 +3566,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw, { deferSuccessAudit: chat }));
         copyAuthResponseCookies(c, authService.takeResponseHeaders?.(c.req.raw));
         // Only a browser session may discover installation enrollment.
-        if (hostedConnection.has(c)) {
+        const vendor = hostedConnection.get(c);
+        if (vendor) {
           if (!principal.credentialId || principal.machine !== false || principal.authenticatorKind !== 'better_auth' ||
               c.req.raw.headers.has('authorization')) return c.json({ error: 'not_found' }, 404);
-          if (!await workspaceSubscriptionEnabled(c.env, 'anthropic')) {
+          if (!await workspaceSubscriptionEnabled(c.env, vendor)) {
             const admin = permissionForRole(principal.role).has('admin.configure');
-            if (admin && c.req.method === 'GET' && enrollmentRetryAfter(c.env, 'anthropic') !== undefined) {
+            if (admin && c.req.method === 'GET' && enrollmentRetryAfter(c.env, vendor) !== undefined) {
               return c.json({ error: 'unavailable' }, 503);
             }
             if (!admin || !c.req.path.endsWith('/connection') || !['DELETE', 'PUT'].includes(c.req.method)) {

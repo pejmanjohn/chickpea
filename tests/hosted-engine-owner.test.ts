@@ -25,6 +25,7 @@ import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { attestConnectionAction, workspaceConnection } from '../src/config/workspace-connection.ts';
 import { checkWindow, type OutboundEnv } from '../src/sandbox/native/engine-policy.ts';
 import { engineBounds, oauthResumeTurnJobId, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
+import { seedSubscription, syntheticAccess } from './fixtures/workspace-subscription.ts';
 import { linkedRunner } from './fixtures/hosted-engine-run.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { releaseAdmission, releaseStoredAdmission } from '../src/slack/engine-admission.ts';
@@ -63,7 +64,7 @@ function ports(t: TestContext) {
 
 type SlackCase = 'app_mention' | 'dm_message' | 'implicit_thread_reply';
 async function staged(t: TestContext, installationId = 'fixture_a', linked = true, source?: SlackCase,
-  stored?: Partial<ReturnType<typeof turnJob>['turn']>, reuse?: Awaited<ReturnType<typeof hostedOwner>> & { step: number }) {
+  stored?: Partial<ReturnType<typeof turnJob>['turn']>, reuse?: Awaited<ReturnType<typeof hostedOwner>> & { step: number }, model = 'anthropic/claude-sonnet-4-6') {
   const job = turnJob(reuse ? 'turn_' + reuse.step : 'same_job');
   if (stored) {
     Object.assign(job.turn, stored);
@@ -135,11 +136,11 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
   assert.ok(turnJobs.assignRunner(job.id));
   turnJobs.confirmRunner(job.id);
   const persist = async (candidate: ReturnType<typeof compileRuntimePlanV2>) =>
-    turnJobs.freezeRuntimePlan(job.id, candidate, await prepareHostedFreeze(stores, env));
+    turnJobs.freezeRuntimePlan(job.id, candidate, await prepareHostedFreeze(stores, env, candidate.modelRoute?.provider));
   const decision = source ? (await freezeRuntimePlanForTurn({ turn, assignment, memoryEpoch: Promise.resolve(1),
     configStore: app.config, settingsStore: app.settings, platformEnv: env, persist })).decision
     : await persist(compileRuntimePlanV2({ turn, assignment, installation: installationOwnershipOf(env)!,
-      instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel({ engine: 'claude-code' }, model) }));
+      instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel({ engine: assignment.modelRoute?.harness === 'codex' ? 'codex' : 'claude-code' }, model) }));
   const { instanceId, runtimePlan: plan } = decision;
   const dispatch = turnJobs.prepareFlueDispatch(job.id, turn.text, { generation: job.id, executor: 'runner',
     runnerKey: turnJobs.runnerThreadKey(job.id, slackAgentThreadKey)! });
@@ -1393,7 +1394,7 @@ async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> 
         const { AgentPromptFailure } = await import('../src/slack/flue-dispatch.ts');
         throw new AgentPromptFailure('agent');
       }
-      return { text, requestedModel: model, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' };
+      return { text, requestedModel: f.plan.model, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' };
     },
   });
   return { r, posts: posts.join('') };
@@ -1680,3 +1681,85 @@ for (const failure of ['transport_key', 'access_open', 'transport_seal'] as cons
       [[{ event, site: 'owner_permit', reason: failure, turnRef: opaqueTurnRef('object') }]]);
   }));
 }
+
+async function chatgpt(t: TestContext, lifetime?: number, slack?: SlackCase) {
+  linkedPorts(t);
+  configureWorkspaceSubscriptionEnrollment(async (_, provider) => provider === 'openai');
+  const owner = await hostedOwner(t, { ...transportEnv('fixture_a'), ENGINE: unusedEngineBinding },
+    turnJob('fixture').turn.workspaceId, false);
+  await seedSubscription(owner.store.db, 'openai', lifetime, owner.env);
+  const f = await staged(t, 'fixture_a', true, slack, undefined, { ...owner, step: 1 }, 'openai/gpt-6.1-terra');
+  const selected = readWorkspaceConnection(owner.store, 'openai');
+  return { ...f, store: owner.store, expectedToken: syntheticAccess(selected.expiresAt!) };
+}
+
+test('hosted ChatGPT Slack mention uses Codex for both steps and refuses a revoked selection', t =>
+  withCloudflareUserAgent(async () => {
+    const f = await chatgpt(t, undefined, 'app_mention');
+    assert.equal(f.plan.modelRoute?.harness, 'codex');
+    const { posts, r } = await slackReply(t, f);
+    assert.match(posts, /Order 43: shipped/);
+    assert.deepEqual(r.sends, [true, true]);
+    assert.deepEqual(r.records, ['customer', 'customer']);
+    configureWorkspaceSubscriptionEnrollment(async (_, provider) => provider === 'anthropic');
+    const routed = await routeAssignment(f.job.assignment, f.app.config, f.env, f.job.turn);
+    assert.ok(routed.modelUnavailable && !routed.modelRoute && !routed.modelCredential);
+    await f.denied();
+  }));
+
+test('hosted ChatGPT renews only at permit and seals just the rotated access for this installation', t =>
+  withCloudflareUserAgent(async () => {
+    const f = await chatgpt(t, -60_000);
+    const before = readWorkspaceConnection(f.store, 'openai');
+    let posts = 0;
+    const expiresAt = (Math.floor(Date.now() / 1000) + 172800) * 1000;
+    const send = async () => {
+      posts++;
+      return Response.json({ access_token: syntheticAccess(expiresAt), refresh_token: 'fabricated_replacement' });
+    };
+    const check = await authorizeEngineSource(f.stores, f.env, { ...f.request, hosted: { ...f.request.hosted, phase: 'check' } },
+      true, { fetch: send });
+    assert.ok(typeof check === 'object' && check.kind === 'checked');
+    assert.equal(posts, 0);
+    const result = await authorizeEngineSource(f.stores, f.env, f.request, true, { fetch: send });
+    assert.equal(posts, 1);
+    assert.ok(typeof result === 'object' && result.kind === 'workspace');
+    const { source } = result;
+    assert.ok(source.expiresAt && source.expiresAt > before.expiresAt!);
+    assert.notEqual(source.revision, before.accessRevision);
+    assert.equal(source.revision, readWorkspaceConnection(f.store, 'openai').accessRevision);
+    assert.ok(verifySource(f.env, source));
+    assert.ok(!verifySource(transportEnv('fixture_b'), source));
+    const { openTransport } = await import('../src/config/engine-transport-outbound.ts');
+    const access = await openTransport(f.env, source);
+    assert.deepEqual(Object.keys(access).sort(), ['accessToken', 'accountId', 'expiresAt']);
+    assert.ok('accessToken' in access && access.accessToken === syntheticAccess(expiresAt));
+  }));
+
+for (const minutes of [4, 6]) {
+  test('hosted ChatGPT renewal failure with ' + minutes + ' minutes left respects the five-minute floor', t =>
+    withCloudflareUserAgent(async () => {
+      const f = await chatgpt(t, minutes * 60_000);
+      const send = t.mock.fn(async () => new Response(null, { status: 503 }));
+      const result = await authorizeEngineSource(f.stores, f.env, f.request, true, { fetch: send });
+      assert.equal(send.mock.callCount(), 1);
+      if (minutes < 5) assert.ok(result === 'route_changed');
+      else assert.ok(typeof result === 'object' && result.kind === 'workspace' && verifySource(f.env, result.source));
+    }));
+}
+
+test('hosted ChatGPT challenges force one paced renewal without retiring the sign-in', t =>
+  withCloudflareUserAgent(async () => {
+    const f = await chatgpt(t);
+    const source = await f.permit();
+    assert.equal(await rejectEngineCredential(f.stores, f.env, 'codex', source.bindingDigest), false);
+    const runner = linkedRunner(t, { ...f, failure: refusal() });
+    assert.equal(await runner.run(), 'error');
+    assert.deepEqual(runner.sends, [true]);
+    assert.equal(runner.renewals, 1);
+    assert.equal((await runner.rpc.engineRenew('0'.repeat(64))).value, false);
+    assert.ok((await runner.rpc.engineRenew(source.bindingDigest)).value);
+    await runner.settle();
+    assert.equal(runner.renewals, 1);
+    assert.equal((await f.permit()).revision, source.revision);
+  }));

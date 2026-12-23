@@ -224,6 +224,11 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.deepEqual(installedEngines(env), [{ engine }]);
     const store = { db, env, identity: stores.identity, settings: stores.settings };
     if (provider === 'anthropic') await seedHostedClaude(store);
+    else {
+      assert.equal(readWorkspaceConnection(store, provider).usable, false);
+      const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
+      await seedSubscription(db, provider, undefined, env);
+    }
     const current = readWorkspaceConnection(store, provider);
     assert.ok(current.usable && matchesConnection(route, current));
     assert.equal(engineRouteFor(env, plan.agentId, plan.model), undefined);

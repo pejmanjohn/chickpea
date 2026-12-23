@@ -138,7 +138,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   }
   const authority = input.authority ?? liveEngineAuthority(input.env);
   const host = input.host ?? engineHost(input.env, turnJobId);
-  const route = () => claude ? claude.live() ? { engine: 'claude-code' as const } : undefined : authority.route(plan.agentId, plan.model);
+  const route = () => claude ? claude.live() ? { engine } : undefined : authority.route(plan.agentId, plan.model);
   const timing = new MainTiming();
   let launches = 0;
   let releasing: Promise<boolean> | undefined;

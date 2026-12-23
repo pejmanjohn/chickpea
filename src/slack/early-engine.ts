@@ -50,7 +50,7 @@ export async function readsHistory(env: PromptSlackAgentInput['env'], plan: Runt
     if (!await agentReadsHistory(env, CHICKPEA_SLACK_AGENT_BINDING, instanceId, turnJobId)) return false;
     if (deploymentServesManyInstallations(env)) {
       assertInstallationOwnership(plan.installation, env);
-      return plan.modelRoute?.harness === 'claude-code' && plan.modelRoute.payer === 'workspace-subscription';
+      return plan.modelRoute?.payer === 'workspace-subscription' && plan.modelRoute.harness !== 'standard';
     }
     const { turn, engine, hostId } = identity(env, plan, turnJobId, instanceId, await slackTurnSubmissionId(instanceId, turnJobId));
     const result = await within(connectEngine(env, hostId).engineLink({

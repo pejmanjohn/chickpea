@@ -1,7 +1,7 @@
 import { envelopeDigest, validSource } from './engine-source-contract.ts';
 import { EngineTiming, type TimingRefs } from './engine-timing.ts';
 import { scopeInstallationEnv } from '../../config/installation-scope.ts';
-import { companionRoutes, decodeEngine, expiringSubscription } from './engine-spec.ts';
+import { companionRoutes, decodeEngine } from './engine-spec.ts';
 import { companion } from './engine-policies.ts';
 import {
   denied, localReply, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
@@ -46,7 +46,7 @@ async function answer(
   const { engine, containerId, installationId } = target;
   const { policy, provider } = registry[engine]!;
   if (env.CHICKPEA_TENANCY === 'installation') {
-    if (!installationId || provider === expiringSubscription + '/' ||
+    if (!installationId ||
         !companionRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === engine)) return denied('denied_request');
   } else if (env.CHICKPEA_TENANCY !== 'standalone' || installationId !== undefined) return denied('denied_request');
   const installation = installationId ? { installationId } : {};
@@ -70,7 +70,7 @@ async function answer(
   const scoped = (answer: Arrival) => answer.installationId === installationId && answer.deploymentId === deploymentId &&
     answer.bindingDigest === bindingDigest && answer.seal === authority.seal && answer.seq === arrival.seq;
   const matches = (answer: Arrival) => answer.source?.installationId === deploymentId &&
-    (!installationId || answer.source.expiresAt === null) && validSource(answer.source) &&
+    validSource(answer.source) &&
     answer.source.provider + '/' === provider && answer.source.bindingDigest === bindingDigest &&
     envelopeDigest(answer.source) === authority.seal;
   // Only a pre-consumption refusal for this exact binding can replace the
@@ -83,6 +83,11 @@ async function answer(
     authority.seal = result.resealed.seal;
     return attempt();
   };
+  // Select the key from the verified object scope only after reservation.
+  const transportEnv = () => installationId ? scopeInstallationEnv({
+    ENGINE: env.ENGINE, CHICKPEA_TENANCY: env.CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL: env.CHICKPEA_ENGINE_UNTIL,
+    ...(env.CHICKPEA_ENGINE_TRANSPORT_KEY ? { CHICKPEA_ENGINE_TRANSPORT_KEY: env.CHICKPEA_ENGINE_TRANSPORT_KEY } : {}),
+  }, { installationId }) : env;
   if ('read' in checked) {
     if (!arrival.binding) return denied('denied_grant');
     const reserved = await reserve({ op: 'models' });
@@ -95,7 +100,7 @@ async function answer(
       try { await stub.engineEgress(call); }
       catch { await env.ENGINE.get(id).engineEgress(call).catch(() => {}); }
     };
-    return checked.read({ env, deps, reserved: { ...reserved, source }, renew });
+    return checked.read({ env: transportEnv(), deps, reserved: { ...reserved, source }, renew });
   }
   const spend = await timing.measure('provider', 'grant_spend',
     () => reserve({ op: 'spend', model: checked.model }), result => !result.allow);
@@ -125,12 +130,7 @@ async function answer(
     await interrupted();
     return denied('denied_grant');
   }
-  // The object installed these props and acknowledged them at both check
-  // and spend. Never select a decryption key from the returned source.
-  const transport = installationId ? scopeInstallationEnv({
-    ENGINE: env.ENGINE, CHICKPEA_TENANCY: env.CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL: env.CHICKPEA_ENGINE_UNTIL,
-    ...(env.CHICKPEA_ENGINE_TRANSPORT_KEY ? { CHICKPEA_ENGINE_TRANSPORT_KEY: env.CHICKPEA_ENGINE_TRANSPORT_KEY } : {}),
-  }, { installationId }) : env;
+  const transport = transportEnv();
   const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(transport, deps, source), response => !response.ok)
     .catch(async error => { await interrupted(); throw error; });
   if (upstream.ok && !upstream.body) await interrupted();
@@ -144,7 +144,7 @@ async function answer(
     const { fields, rejected, renew, exhausted } = await policy.refusal(upstream, sent.limits);
     if (rejected || renew) {
       const proof = installationId && rejected ? policy.rejectionProof?.(transport, source) : undefined;
-      if (installationId && !proof) return denied('denied_grant');
+      if (installationId && rejected && !proof) return denied('denied_grant');
       await storeReport({
         state: 'unknown', responseId: '', refusal: { v: 1, kind: renew ? 'renew' : 'rejected', id: bindingDigest,
           ...(proof ? { proof } : {}) },

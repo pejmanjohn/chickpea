@@ -5,7 +5,8 @@ import { engineAuthorityRequest, requireEngineAdmission, type ScopedEngineDecisi
 import { hostedSourceRefusal } from '../config/hosted-source-verifier.ts';
 import { routeRefusal, warmRefusal } from '../config/hosted-engine.ts';
 import { hostedRefusal, type HostedReason, type HostedSite } from '../config/hosted-refusal.ts';
-import { engineEnrolled, enrollmentRetryAfter } from '../config/installation-admission.ts';
+import { engineEnrolled, enrollmentRetryAfter, subscriptionEngines } from '../config/installation-admission.ts';
+import { workspaceVendor } from '../config/model-route-record.ts';
 import { subscriptionFundingRetryAfter } from '../config/platform-funding.ts';
 import { requireInstallationScope } from '../config/installation-scope.ts';
 import type { AttemptModelAccess } from '../config/model-access.ts';
@@ -33,6 +34,8 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   if (target.submissionId !== submissionId) throw deny('submission');
   if (!plan.runtimeModel) throw deny('runtime_model');
   if (plan.modelRoute?.payer !== 'workspace-subscription') throw deny('payer');
+  if (!workspaceVendor(plan.modelRoute.provider)) throw deny('provider');
+  const provider = plan.modelRoute.provider;
   const { turnJobId, generation } = target;
   const identity = { turnJobId, instanceId, submissionId };
   let installationId: string | undefined;
@@ -96,17 +99,17 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   // Only an already running Agent can pause for an unanswered host read.
   // Report the terminal result, never an intermediate cache miss.
   async function refreshRefusal(by: number): Promise<HostedReason | undefined> {
-    const reason = await warmRefusal(env);
+    const reason = await warmRefusal(env, provider);
     if (!reason) return liveRefusal();
     if (!dispatch) return reason;
     const invalid = staged();
     if (invalid) return invalid;
-    const delay = engineEnrolled(env, { engine: 'claude-code' })
-      ? subscriptionFundingRetryAfter(env) : enrollmentRetryAfter(env, 'anthropic');
+    const delay = engineEnrolled(env, { engine: subscriptionEngines[provider] })
+      ? subscriptionFundingRetryAfter(env) : enrollmentRetryAfter(env, provider);
     if (delay === undefined || Date.now() + delay >= by) return reason;
     await new Promise(resolve => setTimeout(resolve, delay));
     if (Date.now() >= by) return 'timeout';
-    return staged() ?? await warmRefusal(env) ?? liveRefusal();
+    return staged() ?? await warmRefusal(env, provider) ?? liveRefusal();
   }
 
   async function refresh(site: HostedSite = 'refresh') {
@@ -158,7 +161,7 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
           if (!dispatch) fail('dispatch_invalid');
           if (next) fail('source_pending');
           const { source } = reply;
-          const failure = hostedSourceRefusal(env, source, plan.modelRoute!.connection!);
+          const failure = hostedSourceRefusal(env, source, provider, plan.modelRoute!.connection!);
           if (failure) fail(failure);
           if (source.installationId !== installationId) fail('source_installation');
           if (received.has(source.proof)) fail('source_replayed');

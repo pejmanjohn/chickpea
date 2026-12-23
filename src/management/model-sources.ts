@@ -9,10 +9,10 @@ import {
 } from '../config/model-choices.ts';
 import { resolveModelEfforts } from '../config/model-effort-capability.ts';
 import { resolveModelReadiness } from '../config/model-readiness.ts';
-import { engineBound, engineEnrolled, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
+import { engineBound, engineEnrolled, subscriptionEngines, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
 import { modelSelection } from '../config/workspace-connection-record.ts';
 import { subscriptionFunding } from '../config/platform-funding.ts';
-import { workerSelection } from '../config/model-routing.ts';
+import { workerSelection, workspaceVendor, type Vendor } from '../config/model-routing.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { isProviderKeyId, PROVIDER_KEY_IDS } from '../config/provider-key-ids.ts';
 import { listInstallationModelProviders } from '../config/provider-keys.ts';
@@ -38,19 +38,19 @@ export function createManagementModelSources(input: {
     async availability() {
       await loadModelCatalog(settings, env);
       const runtimeProviders = await listInstallationModelProviders(env, settings);
-      const selection = deploymentServesManyInstallations(env) && engineBound(env)
-        ? await workerSelection('anthropic', env, settings).catch(async () => {
-          // A cold cache cannot distinguish an enrolled workspace from one
-          // using the ordinary catalog. This fallback is only for the picker.
-          await workspaceSubscriptionEnabled(env, 'anthropic');
-          return engineEnrolled(env, { engine: 'claude-code' }) ? null : modelSelection('anthropic', undefined, undefined);
-        }) : undefined;
-      const claude = selection?.method === 'subscription';
+      const read = (vendor: Vendor) => workerSelection(vendor, env, settings).catch(async () => {
+        // A cold cache cannot distinguish an enrolled workspace from one
+        // using the ordinary catalog. This fallback is only for the picker.
+        await workspaceSubscriptionEnabled(env, vendor);
+        return engineEnrolled(env, { engine: subscriptionEngines[vendor] }) ? null : modelSelection(vendor, undefined, undefined);
+      });
+      const selections = deploymentServesManyInstallations(env) && engineBound(env)
+        ? { anthropic: await read('anthropic'), openai: await read('openai') } : undefined;
+      const subscribed = (id: string) => workspaceVendor(id) && selections?.[id]?.method === 'subscription';
       // Bound the other lists in this response too. Subscription readiness
       // always requires its own strict decision, independent of this fallback.
-      const funding = claude && env ? await subscriptionFunding(env) ?? 'customer' : undefined;
-      const picker = { settings, env, runtimeProviders, ...(funding && { funding }),
-        ...(selection !== undefined && { anthropicSelection: selection }) };
+      const funding = (subscribed('anthropic') || subscribed('openai')) && env ? await subscriptionFunding(env) ?? 'customer' : undefined;
+      const picker = { settings, env, runtimeProviders, ...(funding && { funding }), ...(selections && { selections }) };
       const [providers, image] = await Promise.all([
         chatModelPickerProviders(picker),
         availableRoleModels('image', settings, env, funding),
@@ -58,7 +58,7 @@ export function createManagementModelSources(input: {
       // Admin's picker leaves out the REST Workers AI provider and refuses a
       // model the active catalog or its provider cannot serve.
       const candidates = uniqueStrings(providers
-        .filter(({ id, configured }) => (configured || claude && id === 'anthropic') && id !== 'cloudflare-workers-ai')
+        .filter(({ id, configured }) => (configured || subscribed(id)) && id !== 'cloudflare-workers-ai')
         .flatMap(({ suggestions }) => suggestions));
       const unavailable = await resolveModelReadiness(picker);
       const openAiAuthMethod = providers.find(p => p.id === 'openai')?.source === 'workspace_subscription'
@@ -73,10 +73,10 @@ export function createManagementModelSources(input: {
       const access = new Map<ManagementModelProviderId, ManagementModelAccess>();
       for (const provider of providers) {
         const id = managementProviderId(provider.id);
-        if (id === 'anthropic' && selection === null) continue;
-        if (id === 'anthropic' && (claude || provider.source === 'workspace_subscription')) {
+        if (id && workspaceVendor(id) && selections?.[id] === null) continue;
+        if (id && (subscribed(id) || id === 'anthropic' && provider.source === 'workspace_subscription')) {
           // A saved key can still look configured when the selected subscription cannot serve a model.
-          if (chat.some(model => model.id.startsWith('anthropic/'))) access.set(id, 'claude_subscription');
+          if (chat.some(model => model.id.startsWith(id + '/'))) access.set(id, id === 'openai' ? 'chatgpt_plan' : 'claude_subscription');
         } else if (id && provider.configured) {
           access.set(id, providerAccess(id, provider));
         }

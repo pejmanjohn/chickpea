@@ -55,17 +55,7 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
             result.bindingDigest !== source.bindingDigest)) return { ok: false, reason: 'unavailable' };
         const refusal = result.report?.refusal;
         const turn = 'turn' in input ? input.turn : active;
-        if (installationId) {
-          if (refusal?.v === 1 && refusal.kind === 'rejected' && refusal.proof && refusal.id !== acknowledged) {
-            if (!turn) return deny;
-            const { tagStateStub } = await import('../../config/state-rpc.ts');
-            trace.stage = 'reply';
-            const saved = await tagStateStub(env).engineRejected(decodeEngine(turn), refusal.id, refusal.proof);
-            if (!saved.ok) throw new Error('Engine authority unavailable.');
-            acknowledged = refusal.id;
-          }
-          return result;
-        }
+        if (installationId && refusal && (refusal.v !== 1 || refusal.kind === 'rejected' && !refusal.proof)) return result;
         const renewal = result.listRenewal ?? (refusal?.kind === 'renew' ? refusal.id : undefined);
         const digest = renewal ?? (refusal?.kind === 'rejected' ? refusal.id : undefined);
         if (input.op !== 'render' && digest && digest !== acknowledged) {
@@ -73,7 +63,9 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
           const { tagStateStub } = await import('../../config/state-rpc.ts');
           const state = tagStateStub(env);
           trace.stage = 'reply';
-          const saved = renewal ? await state.engineRenew(renewal) : await state.engineRejected(decodeEngine(turn), digest);
+          const saved = renewal ? await state.engineRenew(renewal) :
+            installationId && refusal?.kind === 'rejected' ? await state.engineRejected(decodeEngine(turn), digest, refusal.proof) :
+            await state.engineRejected(decodeEngine(turn), digest);
           if (!saved.ok) throw new Error('Engine authority unavailable.');
           acknowledged = digest;
         }

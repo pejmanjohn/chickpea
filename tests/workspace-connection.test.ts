@@ -406,14 +406,14 @@ for (const mode of ['absent', 'off', 'throwing', 'other installation', 'other pr
     t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
     const { membershipId, userId, organizationId } = f.actor;
     const actor = { membershipId, userId, organizationId, installationId: 'synthetic_installation', session: digest('session') };
-    for (const vendor of ['openai', 'anthropic'] as const) {
+    async function checkHidden(vendor: 'anthropic' | 'openai') {
       for (const kind of ['start', 'poll', 'cancel', 'complete']) {
         await f.request(vendor, 'POST', '/device/' + kind, {}, 404);
       }
-      if (vendor === 'anthropic' && mode === 'enabled') continue;
+      if (vendor === 'anthropic' && mode === 'enabled') return;
       for (const method of ['GET', 'PUT', 'DELETE']) {
         await f.request(vendor, method, '', method === 'GET' ? undefined : { expectedRevision: null },
-          vendor === 'anthropic' && method === 'GET' && mode === 'throwing' ? 503 : 404);
+          method === 'GET' && mode === 'throwing' ? 503 : 404);
       }
       await f.request(vendor, 'PUT', '/subscription', { token, expectedRevision: null }, 404);
       for (const kind of ['status', 'prepare', 'connect', 'start', 'select', 'disconnect', 'poll', 'cancel', 'complete'] as const) {
@@ -423,6 +423,7 @@ for (const mode of ['absent', 'off', 'throwing', 'other installation', 'other pr
           { error: 'forbidden' });
       }
     }
+    await checkHidden('anthropic');
     assert.equal(f.authenticate.mock.callCount(), mode === 'enabled' ? 0 : 4);
     // Only the authenticated DELETE reaches the owner to check for a stored control.
     assert.deepEqual(f.requests.map(r => r.action.kind), mode === 'enabled' ? [] : ['disconnect']);
@@ -430,6 +431,7 @@ for (const mode of ['absent', 'off', 'throwing', 'other installation', 'other pr
     assert.equal(f.state.settings.getSetting('provider.openai.connection'), undefined);
     const foreign = { ...f.state, env: { ...f.state.env, ...hosted('other_installation') } };
     assert.equal(readWorkspaceConnection(foreign, 'anthropic').state, 'unavailable');
+    if (mode !== 'enabled' && mode !== 'other provider') await checkHidden('openai');
   });
 }
 
@@ -617,6 +619,42 @@ test('only disconnect can clear a hosted control after its sealing slot retires'
   assert.equal(f.state.settings.getSetting(key), undefined);
   for (const part of ['access', 'refresh', 'pending']) assert.equal(f.row(part, 'anthropic'), undefined);
   assert.deepEqual(f.row('access'), other);
+});
+
+test('hosted ChatGPT device sign-in requires OpenAI enrollment and own funding through completion', async t => {
+  const f = await fixture(t, true);
+  f.state.env.ENGINE = { get() {}, idFromName() {} };
+  let enrolled = false;
+  funding(t);
+  const configure = () => configureWorkspaceSubscriptionEnrollment(async (id, vendor) =>
+    id === 'synthetic_installation' && (vendor === 'openai' ? enrolled : !enrolled));
+  t.after(() => configureWorkspaceSubscriptionEnrollment(undefined));
+  configure();
+  await f.request('openai', 'GET', '', undefined, 404);
+  await f.start(null, 404);
+  assert.equal(f.calls.length, 0);
+  enrolled = true;
+  configure();
+  assert.equal((await f.request('openai', 'GET')).subscriptionAvailable, true);
+  const attempt = await f.start();
+  assert.ok(attempt.verificationUri && attempt.userCode && attempt.attemptId);
+  f.advance();
+  assert.equal((await f.device('poll', attempt)).ready, true);
+  funding(t, () => 'platform');
+  await f.device('complete', attempt, 409);
+  assert.ok(!f.row('access') && !f.row('refresh'));
+  funding(t);
+  const connected = await f.device('complete', attempt);
+  assert.equal(connected.state, 'active');
+  assert.equal(connected.subscriptionConnected, true);
+  assert.ok(f.read().usable && f.read().expiresAt);
+  assert.ok(f.row('refresh') && !f.row('pending'));
+  assert.equal(f.calls.length, 3);
+  enrolled = false;
+  configure();
+  await f.request('openai', 'GET', '', undefined, 404);
+  await f.request('openai', 'DELETE', '', { expectedRevision: null });
+  assert.ok(!f.row('access') && !f.row('refresh'));
 });
 
 test('a cold hosted Admin and owner can connect Claude, choose either method and disconnect only with live permission', async t => {
