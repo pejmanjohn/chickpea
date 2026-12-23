@@ -594,7 +594,7 @@
         "</div>" +
         field("trigger-name", "Name", text("trigger-name", form.name, "Triage new issues")) +
         field("trigger-task", "What should the Agent do?", '<textarea class="textarea" id="trigger-task" data-action="trigger-task" placeholder="Say what the issue is about and how urgent it looks. Post nothing if it is a duplicate."' + (state.busy ? " disabled" : "") + ">" + esc(form.task) + "</textarea>",
-          "It reads the event, and does this each time one arrives.") +
+          "It reads the event, and does this each time one arrives." + (host.billed ? " A run that posts a result counts as one task. A run with nothing to report doesn't." : "")) +
         field("trigger-types", "Which events?", text("trigger-types", form.types, sender.types),
           "Leave this empty to take every event." + (sender.nameHeader ? " " + sender.label + " doesn't sign event names, so use a condition for a rule that must hold." : "")) +
         '<div class="field"><span class="field-label">Only when</span>' + form.conditions.map(conditionHtml).join("") +
@@ -646,7 +646,8 @@
           (state.available ? "Start this Agent when GitHub, Stripe or another app sends an event." : "Triggers aren't available in this workspace yet.") + "</p>" + add + "</div>";
       }
       return live + (add ? '<div class="trigger-head">' + add + "</div>" : "") + '<div class="agent-schedule-list">' + state.triggers.map(rowHtml).join("") + "</div>" +
-        '<p class="hint agent-schedule-privacy-note">A trigger starts at most 50 runs a day. Events past that wait for up to a day.</p>';
+        '<p class="hint agent-schedule-privacy-note">A trigger starts at most 50 runs a day. Events past that wait for up to a day.' +
+        (host.billed ? " Each run that posts a result counts as one task." : "") + "</p>";
     }
 
     return {

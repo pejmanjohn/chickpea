@@ -268,6 +268,7 @@ interface BrowserOffers {
   browserSetupOffered?: boolean;
   websiteLoginsOffered?: boolean;
   websiteLoginsRemoveOnly?: boolean;
+  billingOffered?: boolean;
 }
 
 function inlineScript(
@@ -581,6 +582,8 @@ function runAdminPageHarness(
     websiteLoginsRemoveOnly?: boolean;
     /** False renders a deployment serving many installations, whose host runs it. */
     selfHosted?: boolean;
+    /** True renders a host that sells a plan. */
+    billingOffered?: boolean;
     installationUpdates?: () => unknown;
     agents?: unknown[];
     agentsGetError?: { status: number; error: string };
@@ -3233,6 +3236,7 @@ function runAdminPageHarness(
         ...(options.browserSetupOffered === undefined ? {} : { browserSetupOffered: options.browserSetupOffered }),
         ...(options.websiteLoginsOffered === undefined ? {} : { websiteLoginsOffered: options.websiteLoginsOffered }),
         ...(options.websiteLoginsRemoveOnly === undefined ? {} : { websiteLoginsRemoveOnly: options.websiteLoginsRemoveOnly }),
+        ...(options.billingOffered === undefined ? {} : { billingOffered: options.billingOffered }),
       },
       options.selfHosted ?? true,
       (options.initialPath ?? '/admin/channels') === '/admin/onboarding' ? {
@@ -5733,6 +5737,24 @@ test('Agent Schedules explains that a DM schedule shows only to its person, even
   assert.match(harness.app.innerHTML, /No scheduled work/);
   assert.match(harness.app.innerHTML, /A schedule that posts to someone's DM shows here only for them\./);
   assert.doesNotMatch(harness.app.innerHTML, /id="ptab-schedules"[^>]*>Schedules<span class="ptab-count">/);
+});
+
+test('Schedules and Triggers say what a run counts as, only where a plan is sold', async () => {
+  for (const billingOffered of [true, false]) {
+    const harness = runAdminPageHarness({
+      initialPath: '/admin/agents/agent_release', initialSearch: '?tab=triggers', agentSchedules: [], triggers: [], billingOffered,
+    });
+    await flushAsync();
+    const press = (action: string, attributes: Record<string, string> = {}) =>
+      harness.listeners.click?.({ target: actionTarget({ 'data-action': action, ...attributes }) });
+    press('profile-tab', { 'data-tab': 'schedules' });
+    await flushAsync();
+    const says = (text: string) => assert.equal(harness.app.innerHTML.includes(text), billingOffered, text);
+    says('Each run that posts a result counts as one task.');
+    press('profile-tab', { 'data-tab': 'triggers' });
+    press('trigger-new');
+    says('A run that posts a result counts as one task. A run with nothing to report doesn\'t.');
+  }
 });
 
 test('Agent Schedules is a compact controllable flat list with authoritative refreshes', async () => {
