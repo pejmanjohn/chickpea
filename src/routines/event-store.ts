@@ -5,6 +5,10 @@
  */
 import { randomUUID } from 'node:crypto';
 
+import * as v from 'valibot';
+
+import { eventFilterSchema, eventPathSchema } from '../events/filter.ts';
+import { EVENT_SCHEMES } from '../events/schemes.ts';
 import type {
   EnqueueEventOutcome,
   EnqueueRoutineEventInput,
@@ -12,6 +16,7 @@ import type {
   RoutineEventContent,
   RoutineEventRpcRequest,
   RoutineEventRpcResponse,
+  RoutineEventSource,
 } from './event-types.ts';
 import { dailyLimitNoticeId, hashRoutineValue, isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
@@ -25,10 +30,38 @@ const DELETED_PROMPT = 'The event text was deleted.';
 
 export function executeEventRequest(store: RoutineStoreLogic, request: RoutineEventRpcRequest): RoutineEventRpcResponse {
   switch (request.kind) {
+    case 'put_event_source': putEventSource(store, request.source); return { kind: 'event_source', source: request.source };
+    case 'get_event_source': return { kind: 'event_source', source: getEventSource(store, request.routineId) ?? null };
     case 'enqueue_event': return { kind: 'enqueued', outcome: enqueueEvent(store, request.input) };
     case 'claim_due_events': return { kind: 'claimed_events', claim: claimDueEvents(store, request.now) };
     case 'get_occurrence_events': return { kind: 'occurrence_events', events: occurrenceEvents(store, request.occurrenceId) };
   }
+}
+
+export function putEventSource(store: RoutineStoreLogic, source: RoutineEventSource): void {
+  const filter = v.parse(eventFilterSchema, source.filter);
+  const path = v.parse(v.optional(eventPathSchema), source.correlationPath);
+  if (!EVENT_SCHEMES.includes(source.scheme)) throw new RoutineStateError('routine_event_invalid', 'That sender is not known.');
+  store.db.transaction(() => {
+    const routine = store.getRoutineOrTrigger(source.routineId);
+    if (!routine || routine.triggerKind !== 'event' || routine.deletedAt !== null) {
+      throw new RoutineStateError('routine_not_found', 'Routine was not found.');
+    }
+    store.db.run(
+      `INSERT INTO routine_event_sources (routine_id, scheme, filter_json, correlation_path) VALUES (?, ?, ?, ?)
+       ON CONFLICT(routine_id) DO UPDATE SET scheme = excluded.scheme, filter_json = excluded.filter_json,
+         correlation_path = excluded.correlation_path`,
+      routine.id, source.scheme, JSON.stringify(filter), path ?? null);
+  });
+}
+
+export function getEventSource(store: RoutineStoreLogic, routineId: string): RoutineEventSource | undefined {
+  const row = store.db.get('SELECT * FROM routine_event_sources WHERE routine_id = ?', routineId);
+  return row && {
+    routineId, scheme: row.scheme as RoutineEventSource['scheme'],
+    filter: JSON.parse(String(row.filter_json)) as RoutineEventSource['filter'],
+    ...(row.correlation_path === null ? {} : { correlationPath: String(row.correlation_path) }),
+  };
 }
 
 export function enqueueEvent(store: RoutineStoreLogic, input: EnqueueRoutineEventInput): EnqueueEventOutcome {

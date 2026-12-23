@@ -18911,8 +18911,20 @@
         },
         {
           "object": {
+            "kind": "\"get_event_source\"",
+            "routineId": "string"
+          }
+        },
+        {
+          "object": {
             "kind": "\"get_occurrence_events\"",
             "occurrenceId": "string"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"put_event_source\"",
+            "source": "#RoutineEventSource"
           }
         }
       ]
@@ -18938,8 +18950,79 @@
             "kind": "\"enqueued\"",
             "outcome": "#EnqueueEventOutcome"
           }
+        },
+        {
+          "object": {
+            "kind": "\"event_source\"",
+            "source": {
+              "union": [
+                "#RoutineEventSource",
+                "null"
+              ]
+            }
+          }
         }
       ]
+    },
+    "RoutineEventSource": {
+      "object": {
+        "correlationPath?": "string",
+        "filter": {
+          "object": {
+            "conditions": {
+              "array": {
+                "union": [
+                  {
+                    "object": {
+                      "op": "\"contains\"",
+                      "path": "string",
+                      "value": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": "\"exists\"",
+                      "path": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": {
+                        "union": [
+                          "\"is\"",
+                          "\"is_not\""
+                        ]
+                      },
+                      "path": "string",
+                      "value": {
+                        "union": [
+                          "boolean",
+                          "number",
+                          "string"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "types": {
+              "array": "string"
+            }
+          }
+        },
+        "routineId": "string",
+        "scheme": {
+          "union": [
+            "\"github\"",
+            "\"linear\"",
+            "\"sentry\"",
+            "\"standard_webhooks\"",
+            "\"stripe\"",
+            "\"zendesk\""
+          ]
+        }
+      }
     },
     "RoutineFailureClass": {
       "union": [

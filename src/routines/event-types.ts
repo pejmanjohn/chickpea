@@ -1,8 +1,19 @@
 /** The event inbox's shapes (docs/design/event-triggers.md), imported only as types so Worker startup never loads its code. */
+import type { EventFilter } from '../events/filter.ts';
+import type { EventScheme } from '../events/schemes.ts';
 import type { RoutineRun } from './types.ts';
 
 /** `inactive`: the trigger is paused or gone, and nothing was kept. `full`: too many already wait. */
 export type EnqueueEventOutcome = 'queued' | 'duplicate' | 'inactive' | 'full';
+
+/** Where a trigger's events come from, and which it takes. Its secret is kept apart (eventSourceSecretKey). */
+export interface RoutineEventSource {
+  routineId: string;
+  scheme: EventScheme;
+  filter: EventFilter;
+  /** Events with one value here are handled together. */
+  correlationPath?: string;
+}
 
 export interface EnqueueRoutineEventInput {
   routineId: string;
@@ -30,6 +41,9 @@ export interface RoutineEventContent {
 
 /** Loaded on first use (event-store.ts), as the recipe methods are. */
 export interface RoutineEventStore {
+  /** Replaces the trigger's source. Refused for anything but a trigger that is not deleted. */
+  putEventSource(source: RoutineEventSource): Promise<void>;
+  getEventSource(routineId: string): Promise<RoutineEventSource | undefined>;
   /** One transaction: the trigger is active, the event is new, and there is room. */
   enqueueEvent(input: EnqueueRoutineEventInput): Promise<EnqueueEventOutcome>;
   /**
@@ -42,11 +56,14 @@ export interface RoutineEventStore {
 }
 
 export type RoutineEventRpcRequest =
+  | { kind: 'put_event_source'; source: RoutineEventSource }
+  | { kind: 'get_event_source'; routineId: string }
   | { kind: 'enqueue_event'; input: EnqueueRoutineEventInput }
   | { kind: 'claim_due_events'; now: number }
   | { kind: 'get_occurrence_events'; occurrenceId: string };
 
 export type RoutineEventRpcResponse =
+  | { kind: 'event_source'; source: RoutineEventSource | null }
   | { kind: 'enqueued'; outcome: EnqueueEventOutcome }
   | { kind: 'claimed_events'; claim: EventClaim }
   | { kind: 'occurrence_events'; events: RoutineEventContent[] };

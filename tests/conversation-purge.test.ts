@@ -154,6 +154,10 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
     tables: ['routine_events'],
   },
   {
+    reason: 'Which app a trigger listens to, and its filter: part of the trigger, and deleted with it.',
+    tables: ['routine_event_sources'],
+  },
+  {
     reason: "Management proposals and requests are the Agent's change history, kept as for a DM; the claim fence " +
       'refuses an open proposal from a retired web conversation.',
     tables: ['management_change_set_proposals', 'management_requests', 'management_undo'],

@@ -88,9 +88,8 @@ waiting rows into runs after it has claimed the due schedules.
 
 ```sql
 CREATE TABLE IF NOT EXISTS routine_event_sources (
-  routine_id TEXT PRIMARY KEY, source_id TEXT NOT NULL UNIQUE,
-  scheme TEXT NOT NULL, filter_json TEXT, correlation_path TEXT,
-  created_at INTEGER NOT NULL);
+  routine_id TEXT PRIMARY KEY, scheme TEXT NOT NULL,
+  filter_json TEXT NOT NULL, correlation_path TEXT);
 
 CREATE TABLE IF NOT EXISTS routine_events (
   id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, dedupe_key TEXT NOT NULL,
@@ -167,39 +166,67 @@ person and refuses its words in a URL the model writes.
 
 ## The endpoint
 
-`POST /webhooks/:sourceId` on a standalone deployment. On one serving many
-installations, `POST /webhooks/i/:installationId/:sourceId`, with the
-environment scoped by the host. A source ID is 128 random bits.
+`POST /webhooks/:triggerId` on a standalone deployment. On one serving many
+installations, `POST /webhooks/i/:installationId/:triggerId`, with the
+environment scoped by the host. The address is the trigger's own ID, which
+holds 122 random bits. The signature is what grants access.
 
-1. Check the method and the ID's shape.
+1. Check the method, the ID's shape, and that some sender's signature header is
+   there. A request without one costs the store nothing.
 2. Read at most 256 KiB, else `413`.
 3. Read the source and its secret.
 4. Check the timestamp, within five minutes, where the scheme signs one, and
    the HMAC over the raw bytes. An unknown source and either failure get one
    identical `401`.
-5. A paused trigger answers `202` and stores nothing, so the sender does not
+5. The sender's own test of the address, such as GitHub's `ping`, answers
+   `200` and starts nothing.
+6. A paused trigger answers `200` and stores nothing, so the sender does not
    switch the endpoint off.
-6. An event the filter leaves out answers `202` and stores nothing.
-7. A duplicate answers `202`. A full inbox answers `429` with `Retry-After`.
-   Otherwise the event is stored and the answer is `202`.
+7. An event the filter leaves out answers `200` and stores nothing.
+8. A duplicate answers `200`. A full inbox answers `429`, and a store that does
+   not answer `503`, both with `Retry-After: 30`. Zendesk tries again only when
+   that is under a minute.
+   Otherwise the event is stored and the answer is `200`.
+
+The answer is `200` and not `202`, because Linear counts any other status as a
+failure and may switch the webhook off. Sentry waits one second for it.
 
 Each scheme is one row of a table: the headers, what is signed, the encoding,
 and where the event's ID and type are. An event is a duplicate by its ID only
 when the scheme signs that ID. Otherwise its key is the hash of the signed
 body, because anyone who holds one signed request could change the header. Such
-a request can be replayed after the seven days that its key is kept.
+a request can be replayed after the seven days that its key is kept. Zendesk is
+the exception. An admin writes its body and its signed time counts seconds, so
+two updates can sign the same thing. Its unsigned delivery ID is the key, and
+changing it replays a request only for the five minutes its signed time lasts.
+
+Linear tries again after a minute, an hour and six hours, and does not say
+whether it signs a new time, so its window is eight hours. Its key is a hash of
+the body without that time, and is kept for longer, so a repeat is known either
+way and no replay gets in.
+
+The body is read by its own bytes, never by a header, because an unsigned header
+could make one signed request read as two events. GitHub's and Sentry's event
+types do come from unsigned headers. Whoever holds a signed request could
+relabel it past a type filter, so a filter that must hold belongs on a field.
 
 | Scheme | Secret comes from |
 | --- | --- |
-| Standard Webhooks, GitHub, generic HMAC | Chickpea, shown once |
+| Standard Webhooks, GitHub | Chickpea, shown once |
 | Stripe, Sentry, Linear, Zendesk | The provider, pasted in Admin |
 
+A custom sender uses Standard Webhooks, which signs an ID and a time. A bare
+HMAC over the body has neither, so two equal events would look like one.
 HubSpot signs the full URL and sends events in batches, so it comes later.
 
 Secrets are kept by `ConnectionSecretSettingsStore`. It encrypts only the keys
 that `src/config/connection-secret-keys.ts` names and stores any other key as
-plain text, so `event_source.<id>.secret` must be named there, in the storage
-contract, and in deletion. A test reads the stored row and finds no secret.
+plain text, so `event_source.<id>.secret` is named there. A test reads every
+table and finds no secret. The state store deletes it in the transaction that
+deletes the trigger, or the Agent that owns it.
+
+In front of this, a standalone owner's firewall and the Cloud host each limit
+requests, body size and upload time for `/webhooks/*`. Core does not.
 
 A filter has event types, exact or ending in `.*`, and at most five field
 conditions that must all hold: `is`, `is_not`, `contains` or `exists` on a
@@ -211,7 +238,7 @@ dotted path. There are no expressions to evaluate.
 | --- | --- | --- |
 | E1 | A routine can have an event trigger: definition, pause and resume, separate budgets, and the narrowed run. Nothing outside the store creates one. | T3 |
 | E2 | Inbox, promotion, the prompt block, the events' admission loop, deletion. | T3 |
-| E3 | Endpoint, schemes, filter, secrets, Admin API. | T3 |
+| E3 | Endpoint, schemes, filter and secrets, then the Admin API that creates a trigger. | T3 |
 | E4 | The Agent's **Triggers** tab. | T2 |
 | E5 | Events with one correlation key post in one Slack thread. | T2 |
 | E6 | Try a trigger with a sample, and set one up by asking in Slack. | T2 |
@@ -227,4 +254,4 @@ anyone sees. The strict creation data covers a deployment that skips a release.
 | --- | --- |
 | Signed text that a stranger wrote, such as an issue title, instructs the Agent | The payload is never the task. Rule 2 keeps the owner's Slack, memory, code and logins out of the run, so there is little to leak. Delivery goes to the saved channel only. What remains is what the trigger's own connections can read and write, and the owner picks them. |
 | A burst starves schedules, drains a shared subscription or floods a channel | Separate budgets, schedules first, one run per correlation key, and a daily limit after which events wait. |
-| The public endpoint is used to probe, replay or load a tenant's store | Size and shape are checked before any read, both failures look the same, IDs are 128 random bits, and a replay meets the unique index. |
+| The public endpoint is used to probe, replay or load a tenant's store | Size and shape are checked before any read, both failures look the same, IDs are random, and a replay meets the unique index. |
