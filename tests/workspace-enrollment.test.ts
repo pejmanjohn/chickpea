@@ -247,7 +247,7 @@ async function warmSelection(t: TestContext, workspaceId: string, savedKey = tru
   getModelConnection.mock.resetCalls();
   const decrypt = t.mock.method(crypto.subtle, 'decrypt');
   t.after(() => assert.equal(decrypt.mock.callCount(), 0, 'no saved key or subscription opened'));
-  return { env, getModelConnection, stores };
+  return { env, getModelConnection, stores, store: selection.store, current: view };
 }
 
 async function readiness(t: TestContext, env: import('../src/config/state-backend.ts').PlatformEnv) {
@@ -325,7 +325,7 @@ for (const mode of ['google', 'anthropic', 'credit', 'subscription']) {
       assert.ok(before.catalog.chat.some(choice => choice.id.startsWith('google/')));
       assert.equal(claudeModels(before).length, mode === 'google' ? 0 : 7);
       assert.equal(before.providers.find(p => p.id === 'anthropic')?.access,
-        mode === 'credit' ? 'platform' : mode === 'anthropic' ? 'api_key' : undefined);
+        enrolled ? 'claude_subscription' : mode === 'credit' ? 'platform' : mode === 'anthropic' ? 'api_key' : undefined);
       assert.equal(reads(), 1);
       getModelConnection.mock.resetCalls();
       getModelConnection.mock.mockImplementation(async vendor => {
@@ -345,7 +345,7 @@ for (const mode of ['google', 'anthropic', 'credit', 'subscription']) {
         else {
           assert.deepEqual(after.catalog.chat, before.catalog.chat.filter(choice => !choice.id.startsWith('anthropic/')), cache);
           assert.deepEqual(after.catalog.image, before.catalog.image, cache);
-          assert.deepEqual(after.providers, before.providers, cache);
+          assert.deepEqual(after.providers, before.providers.map(p => p.id === 'anthropic' ? { id: p.id } : p), cache);
         }
       }
     });
@@ -361,7 +361,7 @@ test('an enrolled Claude subscription is ready only under strict customer fundin
   assert.equal(getModelConnection.mock.callCount(), 1);
 });
 
-for (const savedKey of [false, true]) test('Claude choices include the subscription without a key grant or label, saved key ' + savedKey, async t => {
+for (const savedKey of [false, true]) test('Claude choices report subscription access without a key grant, saved key ' + savedKey, async t => {
   const { localGatewayAppStores } = await import('../src/state/tag-state-stores.ts');
   const { createManagementModelSources } = await import('../src/management/model-sources.ts');
   const { installationModelAccessGrant } = await import('../src/config/installation-model-access.ts');
@@ -374,9 +374,41 @@ for (const savedKey of [false, true]) test('Claude choices include the subscript
     const choices = await createManagementModelSources({ env, settings }).availability();
     assert.equal(getModelConnection.mock.calls.filter(call => call.arguments[0] === 'anthropic').length, 1);
     assert.ok(choices.catalog.chat.some(choice => choice.id === 'anthropic/claude-sonnet-5'));
-    assert.equal(choices.providers.find(p => p.id === 'anthropic')?.access, undefined);
+    assert.equal(choices.providers.find(p => p.id === 'anthropic')?.access, 'claude_subscription');
     assert.equal(choices.providers.some(p => p.access === 'chatgpt_plan'), false);
     assert.equal(await installationModelAccessGrant('anthropic', env, 'run', settings), undefined);
+  });
+});
+
+test('management and list_models follow hosted Claude readiness even with a saved key', async t => {
+  const { localGatewayAppStores } = await import('../src/state/tag-state-stores.ts');
+  const { connectionOutcome } = await import('../src/config/workspace-connection-record.ts');
+  const { createManagementModelSources } = await import('../src/management/model-sources.ts');
+  const { listModels } = await import('../src/management/mcp-v5/reads.ts');
+  const { createManagementAdapterFixture, ownerMcpContext } = await import('./helpers/management-adapter-fixture.ts');
+  const { env, stores, store, current } = await warmSelection(t, 'workspace');
+  const f = await createManagementAdapterFixture('subscription', {
+    models: createManagementModelSources({ env, settings: localGatewayAppStores(stores).settings }),
+  });
+  t.after(() => f.close());
+  await withCloudflareUserAgent(async () => {
+    const owner = ownerMcpContext(f);
+    const check = async (ready: boolean) => {
+      const snapshot = await f.service.inspectWorkspace(owner);
+      const row = snapshot.providers.find(p => p.id === 'anthropic');
+      assert.equal(row?.available, ready);
+      assert.equal(row?.access, ready ? 'claude_subscription' : undefined);
+      assert.equal(snapshot.modelCatalog.chat.some(c => c.id.startsWith('anthropic/')), ready);
+      const listed = await listModels({ service: f.service, context: async () => owner });
+      assert.equal(listed.providers?.find(p => p.provider === 'anthropic')?.ready, ready);
+    };
+    await check(true);
+    configure(async () => false);
+    await check(false);
+    configure(async (_, vendor) => vendor === 'anthropic');
+    await check(true);
+    assert.ok(connectionOutcome(store, current, { kind: 'rejected' }));
+    await check(false);
   });
 });
 
