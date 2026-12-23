@@ -2021,18 +2021,21 @@ test('a stored subscription that expired while on the key is not connected', asy
   assert.equal((await f.request('openai', 'GET')).subscriptionConnected, false);
 });
 
-test('standalone Claude models do not get a ChatGPT access label in management', async t => {
+test('management distinguishes standalone Claude and ChatGPT subscriptions', async t => {
   const f = await fixture(t);
   await f.claude();
+  await f.connect();
   const { createManagementModelSources } = await import('../src/management/model-sources.ts');
-  const env = { ...f.state.env, ENGINE: { get() {}, idFromName() {} }, CHICKPEA_NATIVE_ENGINES: [{ engine: 'claude-code' }],
+  const env = { ...f.state.env, ENGINE: { get() {}, idFromName() {} },
+    CHICKPEA_NATIVE_ENGINES: [{ engine: 'claude-code' }, { engine: 'codex' }],
     TAG_STATE: { getByName: () => ({ async configModelConnection(vendor: Vendor) {
       return { ok: true, value: await f.stores.config.getModelConnection(vendor, f.state.env) };
     } }) } };
   const { settings } = localGatewayAppStores(f.stores);
   const list = await createManagementModelSources({ env, settings }).availability();
   assert.ok(list.catalog.chat.some(choice => choice.id === 'anthropic/claude-haiku-4-5'));
-  assert.equal(list.providers.find(p => p.id === 'anthropic')?.access, undefined);
+  assert.equal(list.providers.find(p => p.id === 'anthropic')?.access, 'claude_subscription');
+  assert.equal(list.providers.find(p => p.id === 'openai')?.access, 'chatgpt_plan');
 });
 
 test('retired provider names and the earlier subscription lane refuse before catalog or key access', async t => {

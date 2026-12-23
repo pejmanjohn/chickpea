@@ -73,8 +73,13 @@ export function createManagementModelSources(input: {
       const access = new Map<ManagementModelProviderId, ManagementModelAccess>();
       for (const provider of providers) {
         const id = managementProviderId(provider.id);
-        if (id === 'anthropic' && (claude || selection === null || provider.source === 'workspace_subscription')) continue;
-        if (id && provider.configured) access.set(id, providerAccess(id, provider));
+        if (id === 'anthropic' && selection === null) continue;
+        if (id === 'anthropic' && (claude || provider.source === 'workspace_subscription')) {
+          // A saved key can still look configured when the selected subscription cannot serve a model.
+          if (chat.some(model => model.id.startsWith('anthropic/'))) access.set(id, 'claude_subscription');
+        } else if (id && provider.configured) {
+          access.set(id, providerAccess(id, provider));
+        }
       }
       // A deployment serving many offers its installations no Workers AI.
       const offered: ManagementModelProviderId[] = deploymentServesManyInstallations(env)
@@ -118,5 +123,5 @@ function providerAccess(
 ): ManagementModelAccess {
   if (provider.source === PLATFORM_MODELS_SOURCE) return 'platform';
   if (id === 'workers-ai') return 'workers_ai';
-  return provider.source === 'workspace_subscription' ? 'chatgpt_plan' : 'api_key';
+  return id === 'openai' && provider.source === 'workspace_subscription' ? 'chatgpt_plan' : 'api_key';
 }
