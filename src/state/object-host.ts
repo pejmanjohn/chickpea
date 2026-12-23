@@ -368,8 +368,8 @@ async function restoreExclusive<T>(ctx: HostObjectRestoreContext, operation: () 
  * capabilities: the `#setup=` fragment of every setup link, in a link field
  * (`setupUrl`, `handoffUrl`) or in text that carries the link (a posted
  * Slack message, a transcript), is cut, leaving the link without the
- * capability. The inbox of event triggers stays too: events still waiting
- * would mean nothing elsewhere. Both modes omit personal engine connections. `full` keeps other
+ * capability. The inbox of event triggers stays too, and the event text that
+ * a run's envelope keeps for a day: only the inbox says when to delete it. Both modes omit personal engine connections. `full` keeps other
  * credentials, so it is only as safe as wherever it is stored.
  */
 export type ObjectExportMode = 'portable' | 'full';
@@ -885,6 +885,7 @@ function exportedRow(
     if (mode === 'portable' && PORTABLE_EXCLUDED_SETTINGS.some((pattern) => pattern.test(key))) return undefined;
   }
   if (mode === 'portable' && table === 'routine_events') return undefined;
+  if (mode === 'portable' && table === 'routine_runs' && row.trigger_source === 'event') row = { ...row, flue_agent_envelope_json: null };
   const exported: Record<string, unknown> = {};
   for (const [column, value] of Object.entries(row)) {
     if (mode !== 'portable') exported[column] = encodeSqlValue(value);

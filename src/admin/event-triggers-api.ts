@@ -24,8 +24,8 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { AgentScheduleReference, CustomAgentConfig } from '../config/types.ts';
 import { resolveEffectiveConnectionAccounts } from '../connections/runtime.ts';
+import { MAX_EVENT_REQUEST_BYTES } from '../events/answers.ts';
 import { correlationHash, eventFilterSchema, eventPathSchema, explainEventFilter } from '../events/filter.ts';
-import { MAX_EVENT_REQUEST_BYTES } from '../events/ingress-routes.ts';
 import { EVENT_SCHEMES, type EventScheme, namesEventsInHeader, readSampleEvent, usableSecret } from '../events/schemes.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import {

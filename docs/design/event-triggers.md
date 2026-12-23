@@ -169,7 +169,7 @@ person and refuses its words in a URL the model writes.
 | The work ledger | Never written. It records that the input was an event. |
 | Copies kept to improve Chickpea | None. An event run is not copied. |
 | Rows that prevent duplicates | Kept seven days, without a body |
-| A portable export | Leaves the inbox out. A full one, for a restore, keeps it. |
+| A portable export | Leaves out the inbox and the prompt in a run's envelope. A full one, for a restore, keeps both. |
 | The run's own object | Keeps its prompt, as it does for every schedule |
 | The post, its thread and the saved result | Kept, as for every schedule. They can repeat what the event said. |
 
@@ -295,16 +295,24 @@ evaluate.
 
 Core gives out no address there until the host says that it serves them
 (`configureHostedEventIngress`). The host says so from the module that has the
-route, so a build that lacks one lacks both. Until then Admin makes no trigger,
+route, which its entry imports statically, so a build that lacks one lacks both. Until then Admin makes no trigger,
 and nobody is given an address that answers not found.
 
 The host does what Core cannot do for one installation alone:
 
-- find the installation that the address names, and hand Core its environment;
-- answer for one that is unknown, suspended or ended with the bytes of Core's
-  own refusal (`src/events/answers.ts`), so that nobody learns which
-  installations exist, and with `503` and `Retry-After: 30` when it cannot tell;
-- limit requests for `/webhooks/i/*`, by address and by installation. Senders
+- make Core's first checks before it looks for the installation
+  (`openEventRequest` in `src/events/answers.ts`). Otherwise a request that is
+  too large would be told so only where the installation exists;
+- find the installation that the address names, and hand Core its environment
+  and the body as it came. An ID that the host does not know never reaches a
+  store, because naming one makes it;
+- answer for one that is unknown, suspended or ended with Core's own refusal,
+  and with `503` and `Retry-After: 30` when it cannot tell. Status, headers and
+  body then say nothing about which installations exist. The time an answer
+  takes still can, and the ID is already public in every Agent's avatar address;
+- limit requests for `/webhooks/i/*`, by address as Core decodes it, and by
+  installation. Requests for made-up addresses must not use up what a real
+  trigger's events need, because GitHub does not send again after a `429`. Senders
   such as GitHub post for many customers from the same machines, so a limit on
   where a request comes from would refuse one customer for another's events. A
   request over the limit gets `429` and `Retry-After: 30`, as a full inbox does.

@@ -13,13 +13,10 @@ import type { IdentityStore } from '../identity/types.ts';
 import { trimEventPayload } from '../routines/event-payload.ts';
 import { isOpaqueRoutineId } from '../routines/ids.ts';
 import type { RoutineStore } from '../routines/types.ts';
-import { readBoundedRequestBody } from '../security/request-body-limit.ts';
-import { eventRefused, eventTryAgain } from './answers.ts';
+import { eventRefused, eventTryAgain, openEventRequest } from './answers.ts';
 import { correlationHash, matchesEventFilter } from './filter.ts';
 import { EVENT_INGRESS_PATHS } from './route-paths.ts';
-import { carriesSignature, readSignedEvent } from './schemes.ts';
-
-export const MAX_EVENT_REQUEST_BYTES = 256 * 1024;
+import { readSignedEvent } from './schemes.ts';
 
 export interface EventIngressDependencies {
   routines?: (env: PlatformEnv | undefined) => Pick<RoutineStore, 'getEventSource' | 'enqueueEvent'>;
@@ -45,9 +42,9 @@ export function createEventIngressRoutes(dependencies: EventIngressDependencies 
 async function receive(c: Context, triggerId: string, dependencies: EventIngressDependencies): Promise<Response> {
   const env = c.env as PlatformEnv | undefined;
   const now = (dependencies.now ?? Date.now)();
-  if (!isOpaqueRoutineId(triggerId) || !carriesSignature(c.req.raw.headers)) return eventRefused();
-  const read = await readBoundedRequestBody(c.req.raw, MAX_EVENT_REQUEST_BYTES);
-  if (!read.ok) return c.json({ error: read.reason }, read.reason === 'body_too_large' ? 413 : 400);
+  if (!isOpaqueRoutineId(triggerId)) return eventRefused();
+  const body = await openEventRequest(c.req.raw);
+  if (body instanceof Response) return body;
   try {
     const store = (dependencies.routines ?? getRoutineStore)(env);
     const [source, control] = await Promise.all([
@@ -55,7 +52,7 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
     if (control?.healthGate === 'recovery_only') return eventRefused();
     const secret = source && await (dependencies.settings ?? getSettingsStore)(env).getSetting(eventSourceSecretKey(triggerId));
     if (!source || !secret) return eventRefused();
-    const result = readSignedEvent(source.scheme, secret, { headers: c.req.raw.headers, body: read.body ?? new Uint8Array() }, now);
+    const result = readSignedEvent(source.scheme, secret, { headers: c.req.raw.headers, body }, now);
     if (result.kind === 'refused') return eventRefused();
     // Signed from here on, so the answers may help whoever reads the sender's delivery log.
     if (result.kind === 'unreadable') return c.json({ error: 'not_json' }, 400);

@@ -282,10 +282,20 @@ test('a portable export leaves the inbox of event triggers behind, and a full on
   a.db.run(`INSERT INTO routine_events (id, routine_id, dedupe_key, event_type, received_at, status, body)
     VALUES ('revent_1', 'trigger_a', 'key_a', 'issues.opened', 1, 'pending', '{"title":"written by a stranger"}')`);
   a.db.run(`INSERT INTO routine_event_sources (routine_id, scheme, filter_json) VALUES ('trigger_a', 'github', '{"types":[],"conditions":[]}')`);
+  // A run keeps its prompt for a day, and only the inbox says when to delete it.
+  a.db.run('PRAGMA foreign_keys = OFF');
+  for (const [id, source] of [['rrun_event', 'event'], ['rrun_schedule', 'schedule']] as const) {
+    const columns = a.db.all('PRAGMA table_info(routine_runs)').filter(({ notnull, dflt_value: preset }) => notnull && preset === null);
+    const values = new Map<string, string | number>(columns.map(({ name, type }) => [String(name), type === 'INTEGER' ? 1 : `${id}_${String(name)}`]));
+    for (const [name, value] of Object.entries({ id, trigger_source: source, status: 'succeeded', delivery_status: 'none',
+      flue_agent_envelope_json: JSON.stringify({ message: { body: `prompt of ${id}` } }) })) values.set(name, value);
+    a.db.run(`INSERT INTO routine_runs (${[...values.keys()].join(', ')}) VALUES (${[...values].map(() => '?').join(', ')})`, ...values.values());
+  }
   for (const [mode, kept] of [['portable', false], ['full', true]] as const) {
     const text = (await exportAll(a.env, installationStateStoreObject(a.env), mode)).text;
     assert.equal(text.includes('written by a stranger'), kept, mode);
     assert.equal(text.includes('revent_1'), kept, `${mode}: no row is left without its text`);
+    assert.deepEqual([text.includes('prompt of rrun_event'), text.includes('prompt of rrun_schedule'), text.includes('"rrun_event"')], [kept, true, true], mode);
     assert.ok(text.includes('"github"'), `${mode}: what the trigger takes is kept`);
   }
 });

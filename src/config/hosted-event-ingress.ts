@@ -5,7 +5,9 @@
  * within the host's own rate limit. Until it does, Admin makes no event
  * trigger there, so nobody is given an address that answers not found.
  *
- * The host says so once, at module scope, from the module that serves them.
+ * The host says so once, at module scope, from the module that serves them,
+ * which its entry must import statically. A module loaded with its first
+ * request would leave Admin refusing triggers until an event came.
  * A standalone deployment serves its own and never asks.
  */
 let served = false;
