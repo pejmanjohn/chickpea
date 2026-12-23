@@ -55,6 +55,13 @@ const ALERTS: UsageAlert[] = [
   },
 ];
 
+const TASK_ALERTS: UsageAlert[] = ([75, 90, 100] as const).flatMap((threshold) => [true, false].map((free) => ({
+  ...base, threshold, ownKeyTasks: { used: 200 * threshold / 100, included: 200, free },
+  autoTopUp: { enabled: true, packCents: 5_000, limitCents: 5_000, usedCents: 0 } as const,
+  extraUsage: { remainingMicros: 40_000_000 as UsageMicros },
+})));
+ALERTS.push(...TASK_ALERTS);
+
 const NOTICES: OwnerBillingNotice[] = [
   { kind: 'top_up_added', packCents: 5_000, usedCents: 20_000, limitCents: 20_000, validMonths: 12, receiptUrl: 'https://pay.example/r' },
   { kind: 'top_up_added', packCents: 5_000, usedCents: 10_000, limitCents: 20_000, validMonths: 12, card: { kind: 'link' } },
@@ -150,5 +157,11 @@ test('the out-of-usage reply, the Owner\'s private reply and the Owner DM speak 
     ...(await refusalStrings({ kind: 'credits_exhausted' })).filter((text) => text.split(' ').length > 3),
   ]) {
     assert.match(text, /\busage\b/, text);
+  }
+});
+
+test('an alert counted in tasks names no dollars, top-ups or extra usage', () => {
+  for (const alert of TASK_ALERTS) {
+    assert.doesNotMatch(JSON.stringify(usageAlertMessage(alert)), /\$|top-up|extra usage|of your plan/i, `at ${alert.threshold}`);
   }
 });
