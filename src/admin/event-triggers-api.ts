@@ -395,7 +395,8 @@ async function view(request: Request, { routine, reference }: Trigger, channel: 
       edit: Boolean(owner && channel),
       replaceSecret: Boolean(owner && channel),
       pause: routine.state === 'active',
-      resume: Boolean(channel) && routine.state === 'paused' && reference.state === 'active' && boundAsSaved(routine, reference),
+      // A run that was refused leaves it turned off, not paused.
+      resume: Boolean(channel) && routine.state !== 'active' && reference.state === 'active' && boundAsSaved(routine, reference),
       delete: true,
     },
   };

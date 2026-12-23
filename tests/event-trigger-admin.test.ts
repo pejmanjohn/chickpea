@@ -382,13 +382,13 @@ test('a request that fails after its repeat succeeded leaves the trigger and its
 });
 
 test('once the person it runs as has their Channel back, their edit mends a trigger that lost it', async (t) => {
-  const { ask, made, config, shown, slack } = await admin(t);
+  const { ask, made, config, routines, shown, slack } = await admin(t);
   const { id } = await made();
   // As a run leaves it that found the person gone from the Channel.
   const reference = (await config.getAgentScheduleReference(id))!;
   await config.putAgentScheduleReference({ ...reference, state: 'needs_attention' }, reference.revision);
-  await ask('maker', 'POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 });
-  assert.equal((await shown('maker'))[0]!.needs, 'access');
+  await routines.control({ routineId: id, expectedVersion: 1, action: 'disable', actorId: 'U_MAKER', actorClass: 'system', reasonCode: 'creator_ineligible', idempotencyKey: 'refused' });
+  assert.deepEqual([(await shown('maker'))[0]!.needs, (await shown('maker'))[0]!.actions.resume], ['access', false]);
   slack.left.add('C_OPEN');
   assert.equal((await ask('maker', 'PUT', `/${id}`, { ...EDITABLE, expectedVersion: 2 }))[1].error, 'channel_unavailable');
   assert.equal((await config.getAgentScheduleReference(id))?.state, 'needs_attention');
