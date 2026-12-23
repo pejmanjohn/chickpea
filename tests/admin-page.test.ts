@@ -5753,7 +5753,9 @@ test('Schedules and Triggers say what a run counts as, only where a plan is sold
     says('Each run that posts a result counts as one task.');
     press('profile-tab', { 'data-tab': 'triggers' });
     press('trigger-new');
-    says('A run that posts a result counts as one task. A run with nothing to report doesn\'t.');
+    press('trigger-app', { 'data-app': 'github' });
+    press('trigger-happening', { 'data-happening': 'issue_opened' });
+    says('Each run that posts a result is one task.');
   }
 });
 
@@ -23320,15 +23322,27 @@ test('an unsaved trigger keeps the person on its Agent\'s page, and only while t
   const press = (action: string, attributes: Record<string, string> = {}) =>
     harness.listeners.click?.({ target: actionTarget({ 'data-action': action, ...attributes }) });
   press('trigger-new');
+  assert.match(harness.app.innerHTML, /<div class="modal-card trigger-dialog" role="dialog" aria-modal="true"/);
+  assert.deepEqual([harness.topbarRegion.inert, harness.bodyRegion.inert], [true, true], 'the page behind it is out of reach');
+  assert.equal([...harness.app.innerHTML.matchAll(/data-action="trigger-app" data-app="[a-z]+"><span class="conn-logo conn-logo-img"><svg/g)].length, 5, 'each app has its own mark');
+  const escape = () => harness.listeners.keydown?.({ key: 'Escape', preventDefault() {}, target: actionTarget({}) });
+  escape();
+  assert.doesNotMatch(harness.app.innerHTML, /trigger-dialog/);
+  assert.deepEqual([harness.topbarRegion.inert, harness.bodyRegion.inert], [false, false]);
+  press('trigger-new');
+  press('trigger-app', { 'data-app': 'github' });
+  press('trigger-happening', { 'data-happening': 'issue_opened' });
   assert.equal(harness.beforeunload().prevented, false, 'an untouched form keeps nobody');
-  harness.listeners.input?.({ target: inputTarget({ 'data-action': 'trigger-name' }, 'Half written') });
+  harness.listeners.input?.({ target: inputTarget({ 'data-action': 'trigger-task' }, 'Half written') });
+  escape();
+  assert.match(harness.app.innerHTML, /Half written/, 'one key does not lose what was written');
   for (const action of ['open-settings', 'open-billing', 'composio-setup-settings', 'open-channels', 'edit-profile', 'profiles-back']) {
     press('profile-tab', { 'data-tab': 'instructions' });
     press(action, action === 'edit-profile' ? { 'data-agent': 'agent_ops' } : {});
     await flushAsync();
     assert.equal(harness.locationPath(), '/admin/agents/agent_release', action);
     assert.match(harness.app.innerHTML, /id="ptab-triggers" class="ptab on"/, `${action}: the form is shown`);
-    assert.match(harness.app.innerHTML, /Half written[\s\S]*Save or cancel this trigger before you leave\./, action);
+    assert.match(harness.app.innerHTML, /Half written[\s\S]*Finish this trigger or close it first\./, action);
   }
   assert.equal(harness.beforeunload().prevented, true);
 

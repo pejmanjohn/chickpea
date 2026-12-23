@@ -334,6 +334,45 @@ The host does what Core cannot do for one installation alone:
 Every installation has its own store, so each limit in this note that counts a
 whole deployment counts one installation there.
 
+### What the form asks
+
+A trigger is made in a dialog, one question to a page: which app, what happens
+there, what the Agent should do and where it posts, and then connecting the app.
+The apps are shown by their own marks. Choosing one, or what happens, leads to the
+next page. What happens is said in plain words, with what the Agent then does. The
+task that comes with it is written already, so a common trigger is made by choosing.
+This replaced a form with every field on one page, and a single sentence with its
+choices inside it, which had to be read whole before it could be begun.
+
+Each choice stands for event names, conditions and the field that tells two events
+are about one thing, and it is only a way to write a filter: nothing but the filter
+is saved, and one that no words fit is shown by its event names. So a trigger made
+before this, or in another way, is edited without changing what it takes. A test runs
+every choice's example through the code that reads a signed request. "Something
+else" takes events by name, or every event when none is named.
+
+Limits, connections, a shared thread and a person's own event are folded away until
+they are wanted, and stay open once one is set. The name is made from what was chosen
+and can be changed later. Limits written for one choice come back when it is chosen
+again, and those another choice can hold go along to it. The task goes with its
+choice until somebody makes it their own. A trigger that is edited opens on its task.
+Event names count only once the person goes on from them, and going back drops them:
+a trigger never comes to take every event because a field was left empty on the way.
+
+Events are told to be about one thing by the app's own id of it and not by its number.
+An organization's webhook sends the events of all its repositories, and each has an
+issue 1. A trigger saved with a number keeps it.
+
+Then the app is connected, by numbered steps in that app's own words, beginning with
+a link to the page where it keeps its webhooks. GitHub keeps them with each
+repository, so its link is made from the repository's name, and the step says where
+that page is as well. None of these apps has a documented link that fills in the
+address. The steps say what to tick there, because GitHub sends only pushes unless it
+is told, and Stripe's thin events leave out what a filter and the Agent read. The page
+waits for the sender's first signed request and says when it came. That proves the
+connection and no more: it does not promise a post, and it says so when the trigger is
+paused or needs attention. After a while it stops looking and offers to look again.
+
 ### Trying a trigger
 
 The form can hold an event against its filter before anything is saved. The

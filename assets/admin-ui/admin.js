@@ -1184,7 +1184,11 @@
     var openDetails = renderingForUserEvent() ? null : captureOpenDetails(app);
     var tokenField = document.getElementById && document.getElementById("slack-apps-token");
     var tokenDraft = tokenField && tokenField.value ? tokenField.value : "";
-    var overlays = installationDialogHtml() + teamConfirmModalHtml() + composioSetupModalHtml() + managedAuthorizationModalHtml() + connectorSettingsConfirmModalHtml() + leavePromptModalHtml() + connectionRemoveModalHtml() + apiConnectionRemoveModalHtml() + slackDisconnectModalHtml() + slackAppsConfirmModalHtml() + githubDisconnectModalHtml() + sandboxConfirmModalHtml() + agentScheduleDeleteModalHtml() + websiteLoginDialogHtml() + scheduledRoutineSummaryModalHtml() + scheduledDeleteModalHtml();
+    var triggerDialog = triggerDialogHtml();
+    // The same page of the dialog, drawn again, stays where it was scrolled to.
+    var shownTriggerDialog = triggerDialog && document.querySelector('[data-role="trigger-dialog"]');
+    var triggerDialogAt = shownTriggerDialog ? { step: shownTriggerDialog.getAttribute("data-step"), top: shownTriggerDialog.scrollTop } : null;
+    var overlays = triggerDialog + installationDialogHtml() + teamConfirmModalHtml() + composioSetupModalHtml() + managedAuthorizationModalHtml() + connectorSettingsConfirmModalHtml() + leavePromptModalHtml() + connectionRemoveModalHtml() + apiConnectionRemoveModalHtml() + slackDisconnectModalHtml() + slackAppsConfirmModalHtml() + githubDisconnectModalHtml() + sandboxConfirmModalHtml() + agentScheduleDeleteModalHtml() + websiteLoginDialogHtml() + scheduledRoutineSummaryModalHtml() + scheduledDeleteModalHtml();
     if (state.view === "onboarding") {
       app.className = "frame onboarding-frame";
       app.innerHTML = onboardingShellHtml() + overlays;
@@ -1306,6 +1310,15 @@
         ? document.querySelector('[data-role="agent-schedule-delete-dialog"]')
         : document.querySelector('[data-action="agent-schedule-delete-cancel"]');
       if (agentScheduleDeleteFocus && agentScheduleDeleteFocus.focus) agentScheduleDeleteFocus.focus();
+    }
+    if (triggerDialog) {
+      [document.querySelector(".topbar"), document.querySelector(".body")].forEach(function (region) {
+        if (!region) return;
+        region.inert = true;
+        if (region.setAttribute) region.setAttribute("aria-hidden", "true");
+      });
+      var drawnTriggerDialog = document.querySelector('[data-role="trigger-dialog"]');
+      if (drawnTriggerDialog && triggerDialogAt && drawnTriggerDialog.getAttribute("data-step") === triggerDialogAt.step) drawnTriggerDialog.scrollTop = triggerDialogAt.top;
     }
     if (state.websiteLoginDialog) {
       [document.querySelector(".topbar"), document.querySelector(".body")].forEach(function (region) {
@@ -18055,6 +18068,15 @@
           var control = document.getElementById(id);
           if (control && control.focus) control.focus();
         },
+        // The app's mark, as Connections shows it. The bolt stands for an app that has none here.
+        logo: function (id) {
+          var preset = presetById(id) || managedPresetById(id) || ((CONNECTOR_LOGOS || {})[id] && { id: id, accent: "#181717" });
+          return preset ? connectorLogoHtml(preset) : '<span class="conn-logo conn-logo-img trigger-any-app">' + icon("bolt") + "</span>";
+        },
+        agent: function () {
+          var draft = state.profileDraft;
+          return { name: draft && draft.name || "", avatar: draft ? agentAvatarUrlForAdmin(draft) : "" };
+        },
         // The Channels this Agent works in, for the workspace this page shows.
         channels: function () {
           var works = state.profileDraft && state.profileDraft.whereItWorks;
@@ -18069,6 +18091,10 @@
   function triggersAgentId() {
     var draft = state.view === "profiles" && state.profileScreen === "edit" ? state.profileDraft : null;
     return draft && draft.id && draft.canEdit !== false ? draft.id : "";
+  }
+
+  function triggerDialogHtml() {
+    return triggers && state.profileTab === "triggers" && triggersAgentId() ? triggers.dialog(triggersAgentId()) : "";
   }
 
   // Only where the form can be shown: nobody is kept anywhere by a form they cannot save or cancel.
@@ -20880,6 +20906,11 @@
         render();
         return;
       }
+    }
+    if (!state.leavePrompt && triggerDialogHtml()) {
+      if (trapModalTab(event, '[data-role="trigger-dialog"]')) return;
+      if (event.key === "Escape" || event.key === "Esc") { event.preventDefault(); triggers.escape(); }
+      return;
     }
     var effortRadio = event.target && event.target.closest ? event.target.closest('[role="radio"][data-effort]') : null;
     if (effortRadio && /^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
