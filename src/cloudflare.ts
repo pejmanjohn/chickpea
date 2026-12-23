@@ -3070,7 +3070,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const owner = this.call(stores => stores);
       if (!owner.ok) return owner;
       const { prepareHostedFreeze } = await import('./config/engine-authority.ts');
-      const verify = await prepareHostedFreeze(owner.value, this.env as PlatformEnv);
+      const verify = await prepareHostedFreeze(owner.value, this.env as PlatformEnv, op.candidate.modelRoute.provider);
       return this.call(stores => stores.turnJobs.freezeRuntimePlan(op.id, op.candidate, verify) as ThreadRunnerTurnResult<K>);
     }
     const result = this.call((stores) =>

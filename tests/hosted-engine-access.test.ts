@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { confirmClaudeEnrollment, configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests,
   workspaceSubscriptionEnabled, engineEnrolled } from '../src/config/installation-admission.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests, type PlatformFundingPort } from '../src/config/platform-funding.ts';
+import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 
 const scoped = (installationId: string) => scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
@@ -160,4 +161,53 @@ test('missing, failed, late, malformed and platform funding never default to cus
     assert.equal(await funded(a), false);
     assert.equal(current(a), false);
   }
+});
+
+test('hosted ChatGPT choices use only enrolled customer funding and never fall back or offer pictures', async t => {
+  clock(t);
+  const { withCloudflareUserAgent } = await import('./helpers/cloudflare-target.ts');
+  const { hostedOwner, transportEnv } = await import('./fixtures/hosted-claude.ts');
+  const { unusedEngineBinding } = await import('./fixtures/engine-binding.ts');
+  const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
+  const { resolveModelRoute } = await import('../src/config/model-routing.ts');
+  const { installationModelAccessGrant } = await import('../src/config/installation-model-access.ts');
+  const { loadWorkerCredentialKeyring } = await import('../src/slack/worker-credential-keyring.ts');
+  const { encryptModelProviderKeyEnvelope } = await import('../src/slack/secret-envelope.ts');
+  const { createManagementModelSources } = await import('../src/management/model-sources.ts');
+  const { localGatewayAppStores } = await import('../src/state/tag-state-stores.ts');
+  const { usablePictureSubscription } = await import('../src/images/provider.ts');
+  const { subscriptionModels } = await import('../src/config/model-choices.ts');
+  await withCloudflareUserAgent(async () => {
+    const f = await hostedOwner(t, { ...transportEnv('a'), ENGINE: unusedEngineBinding }, 'workspace', false);
+    const { config, settings } = localGatewayAppStores(f.stores);
+    const credentialRefId = crypto.randomUUID();
+    const envelope = await encryptModelProviderKeyEnvelope(loadWorkerCredentialKeyring(f.env), {
+      purpose: 'model_provider_key', installationId: 'a', providerId: 'openai', credentialRefId, credentialVersion: 1,
+    }, 'fabricated_key');
+    assert.ok(f.store.settings.publishModelCredential({ providerId: 'openai', credentialRefId, expectedVersion: 0,
+      version: 1, activeFrom: Date.now(), envelope }));
+    assert.ok((await config.getModelConnection('openai', f.env)).usable);
+    await seedSubscription(f.store.db, 'openai', undefined, f.env);
+    const env = { ...f.env, TAG_STATE: { getByName: () => ({
+      async configModelConnection(vendor: 'openai' | 'anthropic') {
+        return { ok: true, value: await config.getModelConnection(vendor, f.env) };
+      },
+    }) } };
+    const model = 'openai/gpt-6.1-terra';
+    const picker = createManagementModelSources({ settings, env });
+    const selection = await config.getModelConnection('openai', f.env);
+    for (const [enrolled, customer] of [[true, true], [false, true], [false, false], [true, false]] as const) {
+      configureWorkspaceSubscriptionEnrollment(async (id, provider) => id === 'a' && (provider === 'openai' ? enrolled : !enrolled));
+      configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => customer ? 'customer' : 'platform' } as unknown as PlatformFundingPort);
+      const route = await resolveModelRoute(model, config, env, undefined, undefined, 'choice');
+      const offered = enrolled && customer;
+      assert.equal(route?.harness, offered ? 'codex' : undefined);
+      assert.equal(await installationModelAccessGrant('openai', env, 'turn', settings), undefined);
+      assert.equal((await subscriptionModels('openai', env))?.suggestions.includes(model) ?? false, offered);
+      const choices = await picker.availability();
+      assert.equal(choices.catalog.chat.some(row => row.id === model), offered);
+      assert.equal(choices.providers.find(p => p.id === 'openai')?.access, offered ? 'chatgpt_plan' : undefined);
+      assert.equal(await usablePictureSubscription(selection, env), false);
+    }
+  });
 });

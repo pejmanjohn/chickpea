@@ -9,7 +9,7 @@ import { AuthorizationFailed, exchangeDevice, pollDevice, requestDevice, verific
 import { digest, uuid, validSeal } from './codex-record.ts';
 import { validClaudeToken } from './engine-credential.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import { engineEnrolled, workspaceSubscriptionEnabled } from './installation-admission.ts';
+import { engineEnrolled, subscriptionEngines, workspaceSubscriptionEnabled } from './installation-admission.ts';
 import { subscriptionFunding } from './platform-funding.ts';
 import { HOSTED_KEY_VERSION, workspaceStateKey } from './workspace-credential-keys.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
@@ -61,8 +61,8 @@ export function leavesSubscription(action: ConnectionAction) {
 function authorize(store: ConnectionStore, { action, proof, authenticatedAt }: ConnectionRequest) {
   const { actor, vendor } = action;
   const hosted = deploymentServesManyInstallations(store.env);
-  if (hosted && (vendor !== 'anthropic' || !leavesSubscription(action) &&
-      !engineEnrolled(store.env, { engine: 'claude-code' }))) throw new Refused('forbidden');
+  if (hosted && !leavesSubscription(action) &&
+      !engineEnrolled(store.env, { engine: subscriptionEngines[vendor] })) throw new Refused('forbidden');
   const age = Date.now() - authenticatedAt;
   if (!Number.isSafeInteger(age) || age < -1000 || age >= 30_000 || !/^[a-f0-9]{64}$/.test(proof) ||
       !timingSafeEqual(Buffer.from(proof), Buffer.from(attestConnectionAction(store.env, action, authenticatedAt).proof))) {
@@ -96,7 +96,7 @@ Promise<ConnectionResult> {
     const { vendor, actor, kind } = request;
     const hosted = deploymentServesManyInstallations(store.env);
     const requireEnrollment = async () => {
-      if (vendor !== 'anthropic' || !await workspaceSubscriptionEnabled(store.env, vendor)) throw new Refused('forbidden');
+      if (!await workspaceSubscriptionEnabled(store.env, vendor)) throw new Refused('forbidden');
     };
     // Only an authenticated owner may inspect a stored choice after revocation.
     // Never let absence of a control turn this into first-time key selection.
@@ -115,7 +115,7 @@ Promise<ConnectionResult> {
       const cleaned = Symbol('expired');
       const result = store.db.transaction(() => {
         if (!sameScope(scope, authorize(store, assertion))) throw new Refused('forbidden');
-        if (leaving && !storedExit() && !engineEnrolled(store.env, { engine: 'claude-code' })) throw new Refused('forbidden');
+        if (leaving && !storedExit() && !engineEnrolled(store.env, { engine: subscriptionEngines[vendor] })) throw new Refused('forbidden');
         let expired: string | undefined;
         const c = loadConnection(store, scope, id => { expired = id; });
         if (hosted && c.damaged) {
@@ -125,7 +125,7 @@ Promise<ConnectionResult> {
           if (expected !== null && expected !== c.revision) throw new Refused('conflict');
           return action(c);
         }
-        const enrolled = engineEnrolled(store.env, { engine: 'claude-code' });
+        const enrolled = engineEnrolled(store.env, { engine: subscriptionEngines[vendor] });
         if (blind && !enrolled) return action(c);
         // An old control with no method is no choice. Never let it become a first one.
         if (leaving && kind === 'select' && !c.revision && !enrolled) throw new Refused('forbidden');
@@ -179,7 +179,8 @@ Promise<ConnectionResult> {
       for (const part of ['access', 'refresh', 'pending'] as const) removePart(store, vendor, part);
       return save(emptyConnection(scope, null));
     });
-    if (hosted && (kind === 'connect' || kind === 'select' && request.method === 'subscription')) {
+    if (hosted && (kind === 'connect' || kind === 'select' && request.method === 'subscription' ||
+        vendor === 'openai' && (kind === 'start' || kind === 'poll' || kind === 'complete'))) {
       const funding = await subscriptionFunding(store.env);
       await requireEnrollment();
       if (funding !== 'customer') throw new Refused(funding === 'platform' ? 'conflict' : 'unavailable');

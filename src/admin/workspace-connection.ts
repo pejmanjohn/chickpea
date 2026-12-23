@@ -43,12 +43,13 @@ export async function providerConnection(c: Context, principal: AuthPrincipal | 
   const hosted = deploymentServesManyInstallations(c.env);
   const vendor = c.req.param('id');
   // Enrollment can expire between the browser gate and the final check.
-  const unavailableRoute = () => c.req.method === 'GET' && vendor === 'anthropic' &&
-    enrollmentRetryAfter(c.env, 'anthropic') !== undefined
+  const known = vendor === 'anthropic' || vendor === 'openai';
+  const unavailableRoute = () => c.req.method === 'GET' && known &&
+    enrollmentRetryAfter(c.env, vendor) !== undefined
     ? c.json({ error: 'unavailable' }, 503) : c.json({ error: 'not_found' }, 404);
-  const enabled = () => workspaceSubscriptionEnabled(c.env, 'anthropic');
+  const enabled = () => known && workspaceSubscriptionEnabled(c.env, vendor);
   const mayLeave = c.req.path.endsWith('/connection') && (c.req.method === 'DELETE' || c.req.method === 'PUT');
-  if (hosted && (vendor !== 'anthropic' || c.req.method === 'POST' || !mayLeave && !await enabled())) return unavailableRoute();
+  if (hosted && (!known || vendor !== 'openai' && c.req.method === 'POST' || !mayLeave && !await enabled())) return unavailableRoute();
   if (!principal?.credentialId || principal.machine !== false || principal.authenticatorKind !== 'better_auth' ||
       !permissionForRole(principal.role).has('admin.configure') || c.req.raw.headers.has('authorization')) {
     return c.json({ error: 'forbidden' }, 403);

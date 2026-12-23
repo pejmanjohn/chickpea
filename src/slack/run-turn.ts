@@ -3434,7 +3434,7 @@ export async function freezeRuntimePlanForTurn(input: {
   if (!canonicalModel) {
     throw new Error('Runtime plan compilation requires a frozen model.');
   }
-  const { routeAssignment, freezeToolSelections, assignmentForPlan } = await import('../config/model-routing.ts');
+  const { routeAssignment, freezeToolSelections, assignmentForPlan, workspaceVendor } = await import('../config/model-routing.ts');
   // Keep the OpenAI view already read for routing or tool selection. A null
   // frozen choice alone cannot distinguish a subscription from a missing key.
   let openai: import('../config/model-routing.ts').ModelConnection | undefined;
@@ -3514,8 +3514,9 @@ export async function freezeRuntimePlanForTurn(input: {
     ...(frontDesk ? { frontDesk } : {}),
   });
   if (installation && route.payer === 'workspace-subscription') {
-    const { warmHostedClaude, hostedClaudeRoute } = await import('../config/hosted-engine.ts');
-    if (!input.platformEnv || !await warmHostedClaude(input.platformEnv) || !hostedClaudeRoute(input.platformEnv, candidate)) {
+    const { warmRefusal, routeRefusal } = await import('../config/hosted-engine.ts');
+    if (!input.platformEnv || !workspaceVendor(route.provider) ||
+        await warmRefusal(input.platformEnv, route.provider) || routeRefusal(input.platformEnv, candidate)) {
       throw new (await import('../agents/engine-route.ts')).EngineReplyRefused();
     }
   }

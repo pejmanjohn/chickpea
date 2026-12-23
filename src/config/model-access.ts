@@ -473,7 +473,7 @@ export function createModelAccessInterceptor(
       'earlyRequestId' in attempt ? attempt.earlyRequestId : undefined,
       attempt.modelRoute ?? attempt.toolSelections,
     );
-    if (claude && !await claude.refresh('bind')) throw providerNotOffered('claude-code');
+    if (claude && !await claude.refresh('bind')) throw providerNotOffered(claude.plan.harness);
     const chatFee = cell.fees?.postChatFee();
     try {
       if (claude) return await runInCell({ ...cell, claude }, next);
@@ -870,7 +870,7 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
     throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
   }
   const providerId = modelAccessProviderId(registeredId);
-  if (!providerId && cell.hosted && !(registeredId === 'claude-code' && currentHostedAttempt()?.live())) {
+  if (!providerId && cell.hosted && !(registeredId === cell.claude?.plan.harness && currentHostedAttempt()?.live())) {
     if (cell.claude && !currentHostedAttempt()) cell.claude.report('provider', 'compaction');
     throw providerNotOffered(registeredId);
   }
@@ -975,7 +975,7 @@ function sendRequest<TModel extends Model<Api>>(
       await cell.fees?.beforeRequest();
       if (cell.claude) {
         await cell.claude.admitted();
-        if (!await cell.claude.refresh('provider')) throw providerNotOffered('claude-code');
+        if (!await cell.claude.refresh('provider')) throw providerNotOffered(cell.claude.plan.harness);
       } else if (installationId) await requireInstallationAdmitted(installationId);
       const ready = platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model;
       source = start(ready);

@@ -1,4 +1,4 @@
-import { engineBound } from './installation-admission.ts';
+import { engineBound, subscriptionEngines, workspaceSubscriptionEnrollmentConfigured } from './installation-admission.ts';
 import { routeFor, workerSelection, type ModelConnection, type Vendor } from './model-routing.ts';
 import { allowedForNewSubscription, specs } from '../sandbox/native/engine-spec.ts';
 import { imageModelProfileReady, pictureSelection } from '../images/provider.ts';
@@ -36,16 +36,16 @@ export async function subscriptionModels(vendor: Vendor, env: PlatformEnv | unde
   read = (): Promise<ModelConnection> => workerSelection(vendor, env)) {
   if (!engineBound(env)) return;
   const hosted = deploymentServesManyInstallations(env);
-  if (hosted && vendor !== 'anthropic') return;
+  if (hosted && !workspaceSubscriptionEnrollmentConfigured()) return;
   const view = await read().catch(() => undefined);
   if (view?.method !== 'subscription' || !view.revision) return;
   if (hosted) {
-    const { warmHostedClaude, hostedClaudeCurrent } = await import('./hosted-engine.ts');
+    const { warmRefusal, currentRefusal } = await import('./hosted-engine.ts');
     if (view.installationId !== requireInstallationScope(env)?.installationId ||
-        !await warmHostedClaude(env) || !hostedClaudeCurrent(env)) return;
+        await warmRefusal(env, vendor) || currentRefusal(env, vendor)) return;
   }
   if (!subscriptionOffered(vendor, env)) return;
-  const spec = specs[vendor === 'openai' ? 'codex' : 'claude-code'];
+  const spec = specs[subscriptionEngines[vendor]];
   // Some key suggestions are built into the runtime and have no catalog entry.
   const suggestions = uniqueStrings([
     ...activeCatalogModels(spec.lane, env).map(({ canonical }) => canonical),
@@ -83,7 +83,7 @@ type ChatModelPickerInput = {
   settings: SettingsStore;
   env: PlatformEnv | undefined;
   runtimeProviders: RuntimeModelProvider[];
-  anthropicSelection?: import('./model-routing.ts').ModelConnection | null;
+  selections?: Partial<Record<Vendor, ModelConnection | null>>;
   funding?: ModelRequestFundingSource;
 };
 
@@ -121,7 +121,7 @@ async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatM
         }
         if (!isProviderKeyId(provider.id)) return provider;
         if (provider.id === 'openai' || provider.id === 'anthropic') {
-          const selected = provider.id === 'anthropic' ? input.anthropicSelection : undefined;
+          const selected = input.selections?.[provider.id];
           const group = selected === null ? undefined : await subscriptionModels(provider.id, env,
             selected ? async () => selected : undefined);
           if (group) return { id: provider.id, ...group };

@@ -312,3 +312,31 @@ test('the grant binds the prior transcript but retains only its digest', async t
   assert.equal(container.launches.length, 1);
   assert.doesNotMatch(JSON.stringify([grant(), container.calls.posted.filter(call => call.kind === 'prepare')]), /private receipt/);
 });
+
+test('hosted Codex grants fence installations, the source window and access expiry at spend', async () => {
+  const { hostedSource } = await import('./fixtures/hosted-claude.ts');
+  const { engineSandboxId } = await import('../src/sandbox/native/engine-config.ts');
+  const { sourceGeneration } = await import('../src/sandbox/native/engine-source-contract.ts');
+  const source = await hostedSource('a', 'a', 'openai');
+  const subject = { ...turn, engine: 'codex' as const, apiModel: 'gpt-6.1-terra',
+    installation: 'a', connection: sourceGeneration(source) };
+  const job = { ...jobFor(), hostId: engineSandboxId(turn.turnJobId, 'a'), harness: 'codex',
+    fundingId: 'openai/', model: 'openai/' + subject.apiModel };
+  const claim = { op: 'claim' as const, turn: subject, source, deploymentId: 'a', installationId: 'a',
+    request: { job, command: startCommand } };
+  const grant = launchGrant(claim, 'fixture', job.expiresAt);
+  assert.ok(typeof grant !== 'string');
+  grant.permittedSeq = 1;
+  const spend = { op: 'spend' as const, installationId: 'a', placeholder: grant.placeholder,
+    model: subject.apiModel, seq: 1, ...scopeOf(source) };
+  assert.equal(authorizeEgress(grant, { ...spend, installationId: 'b' }).allow, false);
+  assert.equal(authorizeEgress(grant, spend, source.authorizedAt + 15_000).allow, false);
+  assert.ok(authorizeEgress(structuredClone(grant), spend, source.authorizedAt + 14_999).allow);
+  const expiresAt = source.authorizedAt + 1000;
+  const short = launchGrant({ ...claim, source: { ...source, expiresAt } }, 'fixture', job.expiresAt);
+  assert.ok(typeof short !== 'string');
+  short.permittedSeq = 1;
+  const next = { ...spend, placeholder: short.placeholder, seal: short.seal };
+  assert.equal(authorizeEgress(short, next, expiresAt).allow, false);
+  assert.ok(authorizeEgress(short, next, expiresAt - 1).allow);
+});

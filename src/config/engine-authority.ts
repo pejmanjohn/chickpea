@@ -1,7 +1,7 @@
 import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import { conversationThreadTs, slackTurnSurface } from '../slack/thread-key.ts';
 import type { HostedReason } from './hosted-refusal.ts';
-import { hostedSlackTurn, routeRefusal, warmHostedClaude } from './hosted-engine.ts';
+import { hostedSlackTurn, routeRefusal, warmRefusal } from './hosted-engine.ts';
 import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { executionReply, resolveOccurrence } from '../routines/engine-execution.ts';
@@ -243,13 +243,16 @@ export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuth
 
 /** Bind the check to this owner's stores. The synchronous half runs inside
  * the same transaction as the first write, including during a retry. */
-export async function prepareHostedFreeze(stores: TagStateStores, env: PlatformEnv) {
+export async function prepareHostedFreeze(stores: TagStateStores, env: PlatformEnv, provider = 'anthropic') {
+  if (!workspaceVendor(provider)) throw new EngineReplyRefused();
   const store = { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
-  const selected = readWorkspaceConnection(store, 'anthropic');
-  if (selected.method !== 'subscription' || !selected.usable || !await warmHostedClaude(env)) throw new EngineReplyRefused();
+  const selected = readWorkspaceConnection(store, provider);
+  if (selected.method !== 'subscription' || !selected.usable && !(selected.expiresAt && selected.expiresAt <= Date.now()) ||
+      await warmRefusal(env, provider)) throw new EngineReplyRefused();
   return (turnJobId: string, plan: RuntimePlanV2) => {
-    const view = readConnectionInTransaction(store, 'anthropic', selected);
-    if (!view.usable || !view.envelope || view.expiresAt || !plan.modelRoute || !matchesConnection(plan.modelRoute, view)) return false;
+    const view = readConnectionInTransaction(store, selected.vendor, selected);
+    if (!plan.modelRoute || !matchesConnection(plan.modelRoute, view) || view.accessRevision !== selected.accessRevision ||
+        view.usable && !view.envelope) return false;
     const request = engineAuthorityRequest({ turnJobId, instanceId: '', submissionId: '' }, plan, plan.actorMembershipId);
     return hostedAssignment(stores, request, env, plan, stores.turnJobs.runnerView(turnJobId)) === 'allowed';
   };

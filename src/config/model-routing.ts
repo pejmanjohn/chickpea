@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { engineBound, engineEnrollment, standaloneEngineDeployment, workspaceSubscriptionEnabled } from './installation-admission.ts';
+import { engineBound, engineEnrollment, standaloneEngineDeployment, subscriptionEngines, workspaceSubscriptionEnabled } from './installation-admission.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import type { ConfigStore } from './store.ts';
@@ -144,18 +144,19 @@ export async function resolveModelRoute(model: string, config: Reader, env?: Pla
     : (grantedFunding ?? await installationFunding(env)) === 'platform' ? 'platform-credit' : 'workspace-key');
   const hosted = payer === 'workspace-subscription' && !standaloneEngineDeployment(env);
   if (hosted) {
-    if (!env || view?.method !== 'subscription' || provider !== 'anthropic' || !view.usable ||
+    if (!env || view?.method !== 'subscription' || !workspaceVendor(provider) ||
+        !view.usable && !(view.expiresAt && view.expiresAt <= Date.now()) ||
         frozen && !matchesConnection(frozen, view)) return;
     if (!purpose) {
       await workspaceSubscriptionEnabled(env, provider);
       return;
     }
-    const { hostedSlackTurn, warmHostedClaude, hostedClaudeCurrent } = await import('./hosted-engine.ts');
+    const { hostedSlackTurn, warmRefusal, currentRefusal } = await import('./hosted-engine.ts');
     const { requireInstallationScope } = await import('./installation-scope.ts');
     if (purpose !== 'choice' && (!hostedSlackTurn(purpose) || purpose.workspaceId !== view.workspaceId) ||
         view.installationId !== requireInstallationScope(env)?.installationId ||
-        !await warmHostedClaude(env) || !hostedClaudeCurrent(env) ||
-        routeFor(provider, payer, env)?.harness !== 'claude-code') return;
+        await warmRefusal(env, provider) || currentRefusal(env, provider) ||
+        routeFor(provider, payer, env)?.harness !== subscriptionEngines[provider]) return;
   }
   const route = frozen ?? routeFor(provider, payer, env);
   if (!route || route.provider !== provider || !validateFrozenRoute(route, env)) return;

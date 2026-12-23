@@ -1,5 +1,4 @@
 import { hostedRefusal } from './hosted-refusal.ts';
-import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { specs, type EngineId } from '../sandbox/native/engine-spec.ts';
 import { bindingDigest, sourceGeneration } from '../sandbox/native/engine-source-contract.ts';
@@ -10,22 +9,18 @@ import type { StateRpcResult, TagStateRpc } from './state-rpc.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { connectionOutcome, readConnectionInTransaction, readWorkspaceConnection, sameConnectionGeneration,
   type ConnectionStore, type ConnectionView, type Vendor } from './workspace-connection-record.ts';
-import { renewWorkspaceSubscription } from './workspace-renewal.ts';
+import { identity, renew, type RenewalOptions as Options } from './workspace-renewal.ts';
 import { confirmClaudeEnrollment } from './installation-admission.ts';
 import { issueSource, hostedSlackSource, verifyRejection } from './engine-transport.ts';
 
 const day = 86_400_000;
 type Subject = Parameters<typeof checkEngineAuthority>[1];
-type Options = { fetch?: typeof fetch; waitUntil?(task: Promise<void>): void };
-type RenewalOutcome = Awaited<ReturnType<typeof renewWorkspaceSubscription>>;
-const running = new Map<string, Promise<RenewalOutcome>>();
 
 function storeFor(stores: TagStateStores, env: PlatformEnv): ConnectionStore {
   return { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
 }
 
 function subscription(store: ConnectionStore, engine: EngineId, read = readWorkspaceConnection) {
-  if (deploymentServesManyInstallations(store.env)) return;
   const vendor = specs[engine]?.provider.slice(0, -1) as Vendor;
   const view = read(store, vendor);
   if (view.method !== 'subscription' || !view.installationId || !view.workspaceId || !view.ref ||
@@ -34,51 +29,11 @@ function subscription(store: ConnectionStore, engine: EngineId, read = readWorks
   return view;
 }
 
-function identity(view: ConnectionView) {
-  return { installationId: view.installationId, workspaceId: view.workspaceId, ref: view.ref!, provider: view.vendor,
-    generation: view.generation!, selectionRevision: view.revision!, revision: view.accessRevision! };
-}
-
 // A blank receives only a comparison fence, never access.
 export function engineScope(stores: TagStateStores, env: PlatformEnv, engine: EngineId) {
+  if (deploymentServesManyInstallations(env)) return null;
   const view = subscription(storeFor(stores, env), engine);
   return view ? { installation: view.installationId, connection: sourceGeneration(identity(view)) } : null;
-}
-
-function logRenewal(outcome: RenewalOutcome | 'waited' | 'proceeded_on_current', turnJobId?: string) {
-  console.info({ event: 'chickpea.native_engine.renewal', outcome, ...(turnJobId && { turnRef: opaqueTurnRef(turnJobId) }) });
-}
-
-function renew(store: ConnectionStore, initial: ConnectionView, options: Options, live: () => boolean,
-  gate?: { by: number; turnJobId: string }) {
-  const key = sourceGeneration(identity(initial));
-  const ms = gate ? Math.min(45_000, gate.by - 2000 - Date.now()) : 0;
-  if (gate && ms <= 0) return logRenewal('proceeded_on_current', gate.turnJobId);
-  const inFlight = running.get(key);
-  const comfortable = initial.expiresAt! > Date.now() + 165 * 60_000;
-  if (inFlight && (!gate || comfortable)) return logRenewal('proceeded_on_current', gate?.turnJobId);
-  const send: typeof fetch = (input, init) => {
-    if (!live()) throw new Error('invalid_engine_authority');
-    return (options.fetch ?? fetch)(input, init);
-  };
-  const task = inFlight ?? renewWorkspaceSubscription(store, initial, send, gate ? 'due' : 'forced')
-    .catch(() => 'lost' as const).finally(() => running.delete(key));
-  if (!inFlight) running.set(key, task);
-  const observed = task.then(async outcome => {
-    logRenewal(inFlight ? 'waited' : outcome, gate?.turnJobId);
-    if (!gate || outcome !== 'busy' || comfortable) return;
-    // Another isolate owns the lease. Never replay a refresh on its behalf.
-    for (let remaining = ms; remaining > 0 && Date.now() < gate.by - 2000 && live(); remaining -= 250) {
-      const current = readWorkspaceConnection(store, initial.vendor);
-      if (!sameConnectionGeneration(current, initial) || current.accessRevision !== initial.accessRevision) break;
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }
-  });
-  options.waitUntil?.(observed);
-  if (!gate) return;
-  const timeout = Promise.withResolvers<void>();
-  const timer = setTimeout(timeout.resolve, ms);
-  return Promise.race([observed, timeout.promise]).finally(() => clearTimeout(timer));
 }
 
 // A challenge ends this launch. Only a permanent refresh failure can retire the pair.
@@ -105,7 +60,7 @@ export async function authorizeEngineSource(stores: TagStateStores, env: Platfor
       }
       return 'route_changed';
     }
-    return hostedSlackSource(stores, env, subject);
+    return hostedSlackSource(stores, env, subject, options);
   }
   if ('hosted' in subject) return 'route_changed';
   const store = storeFor(stores, env);

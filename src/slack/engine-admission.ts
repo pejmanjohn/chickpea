@@ -70,13 +70,14 @@ export async function releaseStoredAdmission(
     if (!stop || id.startsWith('oauthresume:') || !installation || !dispatchStartedAt || !agentInstanceId || job.earlyEngine ||
         plan.installation?.installationId !== installation || plan.modelRoute?.connection?.installationId !== installation ||
         installationScopeOfObjectName(agentInstanceId)?.installationId !== installation ||
-        plan.modelRoute.harness !== 'claude-code' || dispatchEnvelope?.instanceId !== agentInstanceId ||
+        plan.modelRoute.harness === 'standard' || dispatchEnvelope?.instanceId !== agentInstanceId ||
         dispatchEnvelope.idempotencyKey !== id || !(await import('../config/hosted-engine.ts')).hostedSlackTurn(job.turn)) return;
     const submission = await (await import('../agents/turn-input.ts')).slackTurnSubmissionId(agentInstanceId, id);
     if (job.dispatchReceipt && job.dispatchReceipt.submissionId !== submission) return;
     await (await import('../sandbox/native/engine-host.ts')).stopHostedTurn(env, {
       turnJobId: id, instanceId: agentInstanceId, flueSubmissionId: submission,
-      agentId: plan.agentId, apiModel: plan.model.slice('anthropic/'.length),
+      agentId: plan.agentId, apiModel: plan.model.slice(plan.modelRoute.provider.length + 1),
+      ...(plan.modelRoute.harness === 'codex' && { engine: plan.modelRoute.harness }),
     }, dispatchStartedAt);
     return;
   }

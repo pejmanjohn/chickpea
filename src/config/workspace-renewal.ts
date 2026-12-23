@@ -1,12 +1,59 @@
+import { opaqueTurnRef } from '../observability/runtime-latency.ts';
+import { sourceGeneration } from '../sandbox/native/engine-source-contract.ts';
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
 import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope } from '../slack/secret-envelope.ts';
 import { refreshCodex } from './codex-protocol.ts';
-import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { digest } from './codex-record.ts';
 import {
+  readWorkspaceConnection, sameConnectionGeneration, type ConnectionView,
   connectionView, loadConnection, matchesBinding, putPart, retireSubscription, sameScope, saveConnection, sealProof, subscriptionPair,
   workspaceRing, workspaceScope, workspaceSealContext, type ConnectionBinding, type ConnectionStore,
 } from './workspace-connection-record.ts';
+
+export type RenewalOptions = { fetch?: typeof fetch; waitUntil?(task: Promise<void>): void };
+type RenewalOutcome = Awaited<ReturnType<typeof renewWorkspaceSubscription>>;
+const running = new Map<string, Promise<RenewalOutcome>>();
+
+export function identity(view: ConnectionView) {
+  return { installationId: view.installationId, workspaceId: view.workspaceId, ref: view.ref!, provider: view.vendor,
+    generation: view.generation!, selectionRevision: view.revision!, revision: view.accessRevision! };
+}
+
+function logRenewal(outcome: RenewalOutcome | 'waited' | 'proceeded_on_current', turnJobId?: string) {
+  console.info({ event: 'chickpea.native_engine.renewal', outcome, ...(turnJobId && { turnRef: opaqueTurnRef(turnJobId) }) });
+}
+
+export function renew(store: ConnectionStore, initial: ConnectionView, options: RenewalOptions, live: () => boolean,
+  gate?: { by: number; turnJobId: string }) {
+  const key = sourceGeneration(identity(initial));
+  const ms = gate ? Math.min(45_000, gate.by - 2000 - Date.now()) : 0;
+  if (gate && ms <= 0) return logRenewal('proceeded_on_current', gate.turnJobId);
+  const inFlight = running.get(key);
+  const comfortable = initial.expiresAt! > Date.now() + 165 * 60_000;
+  if (inFlight && (!gate || comfortable)) return logRenewal('proceeded_on_current', gate?.turnJobId);
+  const send: typeof fetch = (input, init) => {
+    if (!live()) throw new Error('invalid_engine_authority');
+    return (options.fetch ?? fetch)(input, init);
+  };
+  const task = inFlight ?? renewWorkspaceSubscription(store, initial, send, gate ? 'due' : 'forced')
+    .catch(() => 'lost' as const).finally(() => running.delete(key));
+  if (!inFlight) running.set(key, task);
+  const observed = task.then(async outcome => {
+    logRenewal(inFlight ? 'waited' : outcome, gate?.turnJobId);
+    if (!gate || outcome !== 'busy' || comfortable) return;
+    // Another isolate owns the lease. Never replay a refresh on its behalf.
+    for (let remaining = ms; remaining > 0 && Date.now() < gate.by - 2000 && live(); remaining -= 250) {
+      const current = readWorkspaceConnection(store, initial.vendor);
+      if (!sameConnectionGeneration(current, initial) || current.accessRevision !== initial.accessRevision) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  });
+  options.waitUntil?.(observed);
+  if (!gate) return;
+  const timeout = Promise.withResolvers<void>();
+  const timer = setTimeout(timeout.resolve, ms);
+  return Promise.race([observed, timeout.promise]).finally(() => clearTimeout(timer));
+}
 
 const lifetime = 45_000;
 type Outcome = 'renewed' | 'retired' | 'stale' | 'paced' | 'transient' | 'lost' | 'busy' | 'current';
@@ -15,7 +62,7 @@ type Outcome = 'renewed' | 'retired' | 'stale' | 'paced' | 'transient' | 'lost' 
 // waiting and again before a send, including when another caller won.
 export async function renewWorkspaceSubscription(store: ConnectionStore, expected: ConnectionBinding,
   send: typeof fetch = fetch, mode: 'due' | 'forced' = 'due'): Promise<Outcome> {
-  if (deploymentServesManyInstallations(store.env) || expected.vendor !== 'openai' || expected.method !== 'subscription') return 'stale';
+  if (expected.vendor !== 'openai' || expected.method !== 'subscription') return 'stale';
   const live = (electing: boolean) => {
     const c = loadConnection(store, workspaceScope(store, 'openai'));
     const active = c.subscription;

@@ -1,3 +1,8 @@
+import { configureInstallationAdmission, configureWorkspaceSubscriptionEnrollment } from '../../../src/config/installation-admission.ts';
+import { installationOwnershipOf, scopeInstallationEnv } from '../../../src/config/installation-scope.ts';
+import { configurePlatformFunding, type PlatformFundingPort } from '../../../src/config/platform-funding.ts';
+import { slackTurnSubmissionId } from '../../../src/agents/turn-input.ts';
+import { slackAgentThreadKey } from '../../../src/slack/thread-key.ts';
 import { routeAssignment } from '../../../src/config/model-routing.ts';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import { engineRuntimeModel } from '../../../src/agents/engine-route.ts';
@@ -5,7 +10,7 @@ import { compileRuntimePlanV2 } from '../../../src/agents/runtime-plan.ts';
 import { seedSubscription, workspaceEnv } from '../workspace-subscription.ts';
 import { credential, setting, type Connection } from '../../../src/config/workspace-connection-record.ts';
 import { digest } from '../../../src/config/codex-record.ts';
-import { engineAuthorityRequest, type EngineAuthorityRequest } from '../../../src/config/engine-authority.ts';
+import { engineAuthorityRequest, prepareHostedFreeze, type EngineAuthorityRequest } from '../../../src/config/engine-authority.ts';
 import { authorizeEngineSource } from '../../../src/config/engine-source.ts';
 import { DoSqlStateDb } from '../../../src/state/do-state-db.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../../../src/state/tag-state-stores.ts';
@@ -23,8 +28,11 @@ function bindings(owner: string) {
   };
 }
 
-export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
-  private stores = buildTagStateStores(new DoSqlStateDb(this.ctx.storage), {}, { gatewayLeaseOwner: 'fixture' });
+const installationId = 'fixture_hosted';
+export class RenewalStore extends DurableObject<{ ISSUER_PORT: number; HOSTED: boolean }> {
+  private platform = this.env.HOSTED ? scopeInstallationEnv({ ...workspaceEnv, ENGINE: unusedEngineBinding,
+    CHICKPEA_TENANCY: 'installation' }, { installationId }) : undefined;
+  private stores = buildTagStateStores(new DoSqlStateDb(this.ctx.storage), this.platform ?? {}, { gatewayLeaseOwner: 'fixture' });
   private starts = 0;
 
   async seed() {
@@ -32,21 +40,39 @@ export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
     const ports = localGatewayAppStores(this.stores);
     const job = turnJob('turn_fixture');
     const { turn, assignment } = job;
-    const { membership } = await createSlackOwner(ports.identity, { teamId: turn.workspaceId, userId: turn.userId });
+    const organizationId = 'fixture_org';
+    if (this.platform) {
+      this.stores.installationBinding.bind({ organizationId, installationId });
+      configureInstallationAdmission(async () => 'admitted');
+      configureWorkspaceSubscriptionEnrollment(async (_, provider) => provider === 'openai');
+      configurePlatformFunding({ funding: async () => 'customer' } as unknown as PlatformFundingPort);
+    }
+    const { membership } = await createSlackOwner(ports.identity, { teamId: turn.workspaceId, userId: turn.userId,
+      ...(this.platform && { organizationId }) });
     const owner = membership.id;
-    await seedSubscription(config.db, 'openai', 600_000);
+    await seedSubscription(config.db, 'openai', 600_000, this.platform);
     config.createAgent({ id: agentId, name: 'Fixture', instructions: 'Read.', enabled: true,
       creatorMembershipId: owner, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
     await enroll(ports.config, agentId, model, 'codex');
     const agent = config.getAgent(agentId);
     Object.assign(turn, { actorMembershipId: owner });
     Object.assign(assignment, { agent, agentId, model });
-    const plan = compileRuntimePlanV2({ turn, assignment: await routeAssignment(assignment, ports.config, bindings(owner)), instructions: agent.instructions, memoryEpoch: 1,
-      ...engineRuntimeModel(route(owner), model) });
-    turnJobs.enqueue(job);
-    const { instanceId } = turnJobs.freezeRuntimePlan(job.id, plan);
-    turnJobs.prepareFlueDispatch(job.id, 'Fixture', { generation: job.id });
-    const subject = engineAuthorityRequest({ instanceId, submissionId: 'submission', turnJobId: job.id }, plan, owner);
+    const routed = await routeAssignment(assignment, ports.config, this.platform ?? bindings(owner), turn);
+    const plan = compileRuntimePlanV2({ turn, assignment: routed, instructions: agent.instructions, memoryEpoch: 1,
+      ...(this.platform && { installation: installationOwnershipOf(this.platform)! }), ...engineRuntimeModel(route(owner), model) });
+    turnJobs.enqueue(this.platform ? { ...job, assignment: routed } : job);
+    if (this.platform) {
+      turnJobs.assignRunner(job.id);
+      turnJobs.confirmRunner(job.id);
+    }
+    const verify = this.platform && await prepareHostedFreeze(this.stores, this.platform, 'openai');
+    const { instanceId } = turnJobs.freezeRuntimePlan(job.id, plan, verify);
+    turnJobs.prepareFlueDispatch(job.id, 'Fixture', { generation: job.id, ...(this.platform && {
+      executor: 'runner', runnerKey: turnJobs.runnerThreadKey(job.id, slackAgentThreadKey)! }) });
+    const submissionId = this.platform ? await slackTurnSubmissionId(instanceId, job.id) : 'submission';
+    const subject = engineAuthorityRequest({ instanceId, submissionId, turnJobId: job.id }, plan, owner);
+    if (this.platform) Object.assign(subject, { kind: 'slack_turn',
+      hosted: { v: 1, phase: 'permit', harnessRevision: plan.harnessRevision } });
     settings.setSetting('fixture.subject', JSON.stringify(subject));
     // Capture committed revisions even if a second write supersedes the first
     // before any of the callers can read it. Rollbacks discard their observations.
@@ -76,11 +102,11 @@ export class RenewalStore extends DurableObject<{ ISSUER_PORT: number }> {
 
   async start(held: boolean, bound: number) {
     const subject = this.subject();
-    const env = bindings(subject.actorMembershipId!);
+    const env = this.platform ?? bindings(subject.actorMembershipId!);
     const state = this.ctx as DurableObjectState & { waitUntil(task: Promise<void>): void };
     const began = Date.now();
     this.starts++;
-    const result = await authorizeEngineSource(this.stores, env, { ...subject, claimBy: began + bound }, true, {
+    const result = await authorizeEngineSource(this.stores, env, this.platform ? subject : { ...subject, claimBy: began + bound }, true, {
       fetch: (_, init) => fetch('http://127.0.0.1:' + this.env.ISSUER_PORT + '/token', init),
       ...(held && { waitUntil: (task: Promise<void>) => state.waitUntil(task) }),
     });
