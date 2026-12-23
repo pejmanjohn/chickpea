@@ -345,12 +345,15 @@ another way, is edited without changing what it takes. A test runs every choice'
 example through the code that reads a signed request.
 
 Limits, connections and a shared thread are offered and not asked for. The name is
-made from what was chosen and can be changed later.
+made from what was chosen and can be changed later. Limits written for one choice
+come back when it is chosen again, and those another choice can hold go along to it.
 
 Then the app is connected, by numbered steps in that app's own words. They say what
 to tick there, because GitHub sends only pushes unless it is told, and Stripe's thin
 events leave out what a filter and the Agent read. The page waits for the sender's
-first signed request and says when it came.
+first signed request and says when it came. That proves the connection and no more: it
+does not promise a post, and it says so when the trigger is paused or needs attention.
+After a while it stops looking and offers to look again.
 
 ### Trying a trigger
 
