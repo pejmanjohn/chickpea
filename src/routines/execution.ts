@@ -229,15 +229,19 @@ export async function executeRoutineOccurrence(
     );
     return 'completed';
   }
-  // An event trigger's run is narrowed by its source, so no other source may
-  // start one. Nobody's task failed, so it counts against nothing.
-  if ((routine.triggerKind === 'event') !== (current.triggerSource === 'event')) {
-    await skipRun(input.store, current.id, now(), SOURCE_MISMATCH_SKIP);
-    return 'completed';
-  }
   const admission = (await input.store.listAdmissions(current.id))
     .find((candidate) => candidate.attempt === input.attempt);
   if (!admission) return 'superseded';
+  // An event trigger's run is narrowed by its source, so no other source may
+  // start one. Nobody's task failed, so it counts against nothing.
+  if ((routine.triggerKind === 'event') !== (current.triggerSource === 'event')) {
+    if (current.status === 'running') {
+      await abortRefusedAttempt(current, admission, dependencies.handle);
+      await settleRefusedWithoutPreparation({ env: input.env, run: current, admission, attempt: input.attempt }, dependencies);
+    }
+    await skipRun(input.store, current.id, now(), SOURCE_MISMATCH_SKIP);
+    return 'completed';
+  }
   // A suspended or ended installation starts nothing and is delivered
   // nothing: the occurrence is skipped, with no notice, no pause and no
   // failure counted, and never replayed on resume. One never prepared is

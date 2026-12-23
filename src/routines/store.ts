@@ -1415,7 +1415,7 @@ export class RoutineStoreLogic {
       now,
       routineId,
     );
-    return this.getRoutineOrTrigger(routineId);
+    return this.getRoutine(routineId);
   }
 
   getRoutineByWorkId(workId: string): RoutineDefinition | undefined {

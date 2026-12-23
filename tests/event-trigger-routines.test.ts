@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { EVENT_RUN_LEDGER_INPUT } from '../src/routines/event-run.ts';
+import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { normalizeRoutineSchedule } from '../src/routines/schedule.ts';
 import { EVENT_TRIGGER_SCHEDULE } from '../src/routines/schedule-signal.ts';
 import { agentRoutineDeletion, RoutineStoreLogic, SqliteRoutineStore } from '../src/routines/store.ts';
@@ -76,6 +77,7 @@ test('no clock starts an event trigger, and no schedule list shows it', withStor
   assert.deepEqual(await store.listRoutines(), []);
   assert.deepEqual((await store.listAdminRoutinePage({ limit: 100, state: 'all' })).routines, []);
   assert.equal(await store.getRoutine(trigger.id), undefined, 'nor by its ID');
+  assert.equal(await store.markDueNow(trigger.id, NOW), undefined);
   assert.equal((await store.getRoutineOrTrigger(trigger.id))?.triggerKind, 'event');
 }));
 
@@ -225,6 +227,28 @@ test('a trigger started by anything but its event runs nothing', async () => {
     assert.deepEqual([admitted, run.status, run.skipReason], [0, 'skipped', 'trigger_source_mismatch']);
     const trigger = (await store.getRoutineOrTrigger(SCHEDULED_ROUTINE))!;
     assert.deepEqual([trigger.state, trigger.consecutiveFailures], ['active', 2], 'and its trigger is not blamed');
+  } finally {
+    store.close();
+  }
+});
+
+test('one already working when that is found is stopped before it is skipped', async () => {
+  const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+  try {
+    const routine = await saveScheduledRoutine(store, { ...surroundings, event: true });
+    const run = await start(store, routine, 'rrun_live', SCHEDULED_DUE_AT);
+    const { attempt } = await store.startAdmissionAttempt({ occurrenceId: run.id, owner: 'heartbeat', invokeStartedAt: SCHEDULED_DUE_AT, leaseUntil: SCHEDULED_DUE_AT + MINUTE });
+    const { db } = store as unknown as { db: { run(sql: string, ...params: string[]): void } };
+    db.run("UPDATE routine_runs SET status = 'running', trigger_source = 'run_now', flue_agent_envelope_json = ? WHERE id = ?",
+      JSON.stringify({ schemaVersion: 2, instanceId: 'routineagent_live' }), run.id);
+    db.run('UPDATE routine_run_admissions SET flue_agent_receipt_json = ? WHERE occurrence_id = ?',
+      JSON.stringify({ submissionId: 'submission_live', acceptedAt: new Date(SCHEDULED_DUE_AT).toISOString() }), run.id);
+    const statusWhenStopped: string[] = [];
+    const handle = { id: 'routineagent_live', abort: async () => { statusWhenStopped.push((await store.getRun(run.id))!.status); } };
+    await executeRoutineOccurrence({ env: {}, store, occurrenceId: run.id, attempt }, {
+      now: () => SCHEDULED_DUE_AT, usageRecordingEnabled: false, handle: handle as never });
+    assert.deepEqual(statusWhenStopped, ['running'], 'stopped once, while it was still live');
+    assert.equal((await store.getRun(run.id))!.status, 'skipped');
   } finally {
     store.close();
   }
