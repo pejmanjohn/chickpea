@@ -820,6 +820,7 @@ test('an event is kept though the note that its sender got through is not', asyn
   const response = await createEventIngressRoutes({ routines: () => failing, settings: () => settings, identity: () => ({ getAuthControl: async () => undefined }) })
     .request(new URL(trigger.address).pathname, { method: 'POST', body, headers: { 'x-github-event': 'issues', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } });
   assert.deepEqual([response.status, await response.json()], [200, { status: 'queued' }]);
+});
 
 test('only asking for something new gives up a preview: a late retry and an answer moments old do not', async (t) => {
   const { preview, read, instances, settles, config } = await previewing(t);
