@@ -16,7 +16,7 @@ interface Tab {
   load(agentId: string): Promise<void>;
   html(agentId: string): string;
   show(agentId: string): void;
-  dirty(): boolean;
+  dirty(agentId: string): boolean;
   click(action: string, target: unknown): boolean;
   input(action: string, target: unknown): boolean;
   count(agentId: string): number;
@@ -165,9 +165,9 @@ test('a secret goes when the person looks elsewhere, and a form they typed in st
   assert.doesNotMatch(html(), /too-late/);
 
   await click('trigger-new');
-  assert.equal(it.dirty(), false, 'an untouched form holds nobody');
+  assert.equal(it.dirty('agent_a'), false, 'an untouched form holds nobody');
   type('trigger-name', 'Half written');
-  assert.equal(it.dirty(), true);
+  assert.equal(it.dirty('agent_a'), true);
   it.show(''); it.show('agent_a');
   assert.match(html(), /Half written/);
   type('trigger-task', 'Look.'); type('trigger-channel', 'C_OPEN');
@@ -178,7 +178,7 @@ test('a secret goes when the person looks elsewhere, and a form they typed in st
   assert.doesNotMatch(html(), /made-meanwhile/);
   it.show('agent_a');
   await click('trigger-form-cancel');
-  assert.equal(it.dirty(), false);
+  assert.equal(it.dirty('agent_a'), false);
 });
 
 test('an answer about another Agent does not change what a repeat of this one\'s request is', async () => {
@@ -195,6 +195,29 @@ test('an answer about another Agent does not change what a repeat of this one\'s
   const made = calls.filter(({ path }) => path === '/admin/api/agents/agent_b/triggers');
   assert.equal(made.length, 2);
   assert.equal(made[0]!.key, made[1]!.key);
+});
+
+test('a change to one Agent that ends late neither stops another\'s list from showing nor leaves its own out of date', async () => {
+  const { click, answers, html, it, server, settle } = await tab();
+  let answer = (_: Answer) => {};
+  answers.push(new Promise<Answer>((resolve) => { answer = resolve; }));
+  await click('trigger-control', open({ 'data-control': 'pause' }));
+  it.show('agent_b');
+  let release = () => {};
+  server.hold = new Promise((resolve) => { release = resolve; });
+  const other = it.load('agent_b');
+  answer({ trigger: { ...TRIGGER, status: 'paused' } }); await settle();
+  release(); await other;
+  assert.doesNotMatch(it.html('agent_b'), /Loading/);
+
+  const again = await tab();
+  again.answers.push(new Promise<Answer>((resolve) => { answer = resolve; }));
+  await again.click('trigger-control', open({ 'data-control': 'delete' }));
+  again.it.show(''); again.it.show('agent_a'); await again.it.load('agent_a');
+  again.server.triggers = [];
+  answer({ deleted: 'trigger_1' }); await again.settle();
+  assert.match(again.html(), /No triggers/);
+  assert.doesNotMatch(html(), /Triage/, 'and the first page now shows the other Agent');
 });
 
 test('an open form and an open setup page draw when their trigger is hidden or gone', async () => {
@@ -239,6 +262,18 @@ test('an edit survives a pause made elsewhere, and does not silently overwrite s
   assert.match(html(), /Their words\./);
   answers.push({ trigger: { ...TRIGGER, version: 7 } }); await click('trigger-form-save');
   assert.deepEqual(calls.map(({ body }) => body.expectedVersion), [4, 5, 6]);
+
+  // Theirs, then theirs undone: what is offered is only ever the latest.
+  await click('trigger-edit', open());
+  type('trigger-task', 'Mine.');
+  server.triggers = [{ ...TRIGGER, version: 8, task: 'Theirs.' }];
+  refuse('Changed.', 'routine_version_conflict'); await click('trigger-form-save');
+  assert.match(html(), /show theirs/);
+  server.triggers = [{ ...TRIGGER, version: 9 }];
+  refuse('Changed.', 'routine_version_conflict'); await click('trigger-form-save');
+  assert.doesNotMatch(html(), /show theirs/);
+  answers.push({ trigger: { ...TRIGGER, version: 10 } }); await click('trigger-form-save');
+  assert.equal(calls.at(-1)!.body.expectedVersion, 9);
 });
 
 test('a condition is sent as it was typed, spaces and all', async () => {
@@ -251,7 +286,7 @@ test('a condition is sent as it was typed, spaces and all', async () => {
 });
 
 test('each action leaves the keyboard somewhere, and what it lands on can be told apart', async () => {
-  const { click, answers, html, focused } = await tab();
+  const { click, answers, html, focused, refuse } = await tab();
   await click('trigger-setup', open());
   assert.equal(focused.at(-1), 'trigger-address');
   answers.push({ trigger: TRIGGER, secret: 'new' }); await click('trigger-secret-save');
@@ -264,6 +299,8 @@ test('each action leaves the keyboard somewhere, and what it lands on can be tol
   assert.match(html(), /id="trigger-control-trigger_1"[^>]*data-control="resume"/);
   await click('trigger-edit', open());
   assert.match(html(), /id="trigger-connection-connection_a"/, 'a redraw can put the focus back');
+  refuse(); await click('trigger-form-save');
+  assert.equal(focused.at(-1), 'trigger-form-save', 'after a failure too');
 });
 
 test('a row shows only what the server let this person see and do, and none of it as markup', async () => {

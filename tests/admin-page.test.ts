@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
@@ -657,6 +658,8 @@ function runAdminPageHarness(
     agentDetailFetch?: (agentId: string, call: number) => Promise<FakeResponse>;
     /** Stands in for the chat panel's script (assets/admin-ui/web-chat.js), which this harness does not load. */
     webChat?: { attach(host: Record<string, (...args: never[]) => unknown>): { buttonHtml(agentId: string): string; show(agent: unknown): void } };
+    /** Loads the Triggers tab's own script (assets/admin-ui/triggers.js), with these triggers saved. */
+    triggers?: Array<Record<string, unknown>>;
     memoryGetFetch?: (agentId: string, call: number) => Promise<FakeResponse>;
     scheduledWork?: ScheduledWorkFixture;
     scheduledPrivateHealth?: Array<Record<string, unknown>>;
@@ -1326,6 +1329,7 @@ function runAdminPageHarness(
   const window = {
     event: undefined as unknown,
     ChickpeaWebChat: options.webChat,
+    ...(options.triggers ? triggersScript() : {}),
     setInterval(callback: () => void) {
       const intervalId = nextTimerId++;
       intervals.set(intervalId, callback);
@@ -2160,6 +2164,9 @@ function runAdminPageHarness(
         ...(keyCheck ? { check: keyCheck } : {}),
         ...(keyNotInUse ? { keyNotInUse } : {}),
       }, 201));
+    }
+    if (harnessOptions.triggers && /^\/admin\/api\/agents\/[^/]+\/triggers$/.test(path) && method === 'GET') {
+      return Promise.resolve(jsonResponse({ available: true, triggers: harnessOptions.triggers, connections: [] }));
     }
     const agentSchedulesMatch = path.match(/^\/admin\/api\/agents\/([^/]+)\/schedules$/);
     if (agentSchedulesMatch && method === 'GET') {
@@ -23273,6 +23280,54 @@ test('a custom REST API whose key wasn\'t saved says so without an edit to fix i
   assert.ok(harness.app.innerHTML.includes(
     'role="alert">Reports API: Chickpea saved the connection, but not its key. Enter it with Set up on its row.</div>',
   ), harness.app.innerHTML);
+});
+
+function triggersScript(): { ChickpeaTriggers?: unknown } {
+  const window: { ChickpeaTriggers?: unknown } = {};
+  vm.runInNewContext(readFileSync('assets/admin-ui/triggers.js', 'utf8'), { window, setTimeout });
+  return window;
+}
+
+test('an unsaved trigger keeps the person on its Agent\'s page, and only while they can finish or cancel it', async () => {
+  let canEdit = true;
+  const harness = runAdminPageHarness({
+    initialPath: '/admin/agents/agent_release', initialSearch: '?tab=triggers', triggers: [],
+    agentDetailFetch: () => Promise.resolve(jsonResponse({ agent: { ...releaseAgent, canEdit } })),
+  });
+  await flushAsync();
+  const press = (action: string, attributes: Record<string, string> = {}) =>
+    harness.listeners.click?.({ target: actionTarget({ 'data-action': action, ...attributes }) });
+  press('trigger-new');
+  assert.equal(harness.beforeunload().prevented, false, 'an untouched form keeps nobody');
+  harness.listeners.input?.({ target: inputTarget({ 'data-action': 'trigger-name' }, 'Half written') });
+  for (const action of ['open-settings', 'open-billing', 'composio-setup-settings', 'open-channels', 'edit-profile', 'profiles-back']) {
+    press('profile-tab', { 'data-tab': 'instructions' });
+    press(action, action === 'edit-profile' ? { 'data-agent': 'agent_ops' } : {});
+    await flushAsync();
+    assert.equal(harness.locationPath(), '/admin/agents/agent_release', action);
+    assert.match(harness.app.innerHTML, /id="ptab-triggers" class="ptab on"/, `${action}: the form is shown`);
+    assert.match(harness.app.innerHTML, /Half written[\s\S]*Save or cancel this trigger before you leave\./, action);
+  }
+  assert.equal(harness.beforeunload().prevented, true);
+
+  canEdit = false;
+  harness.focusWindow();
+  await flushAsync();
+  assert.doesNotMatch(harness.app.innerHTML, /Half written/);
+  assert.equal(harness.beforeunload().prevented, false);
+  press('open-channels');
+  await flushAsync();
+  assert.match(harness.locationPath(), /channels/, 'who may no longer edit the Agent is let go');
+});
+
+test('an Agent page without the tab\'s script has no Triggers tab, and a reader of one is told why it is empty', async () => {
+  const without = runAdminPageHarness({ initialPath: '/admin/agents/agent_release' });
+  await flushAsync();
+  assert.doesNotMatch(without.app.innerHTML, /ptab-triggers/);
+  assert.match(without.app.innerHTML, /id="ptab-model"/);
+  const reader = runAdminPageHarness({ initialPath: '/admin/agents/agent_release', triggers: [], agents: [{ ...releaseAgent, canEdit: false }] });
+  await flushAsync();
+  assert.match(reader.app.innerHTML, /Only Agent editors can manage this Agent's triggers\./);
 });
 
 function webChatStub() {

@@ -1169,7 +1169,7 @@
     var renderedPath = pagePositionKey();
     var resetPagePosition = routeReady && !!lastRenderedPath && renderedPath !== lastRenderedPath;
     lastRenderedPath = renderedPath;
-    if (triggers) triggers.show(state.view === "profiles" && state.profileScreen === "edit" && state.profileTab === "triggers" && state.profileDraft ? state.profileDraft.id : "");
+    if (triggers) triggers.show(state.profileTab === "triggers" ? triggersAgentId() : "");
     var app = document.getElementById("app");
     if (app.removeAttribute) app.removeAttribute("aria-busy");
     // A background render (a list refresh, a window focus revalidation) must
@@ -1447,7 +1447,8 @@
     var active = document.activeElement;
     if (!active || !app.contains || !app.contains(active)) return null;
     var tag = active.tagName;
-    if (tag !== "TEXTAREA" && tag !== "SELECT" && !(tag === "INPUT" && TYPING_INPUT_TYPES.test(active.type || "text"))) return null;
+    if (tag !== "TEXTAREA" && tag !== "SELECT" && !(tag === "INPUT" && TYPING_INPUT_TYPES.test(active.type || "text")) &&
+        !/^trigger-/.test(active.getAttribute("data-action") || "")) return null;
     var snapshot = { id: active.id || "", action: "", index: -1, selection: selectionSnapshot(active) };
     if (!snapshot.id) {
       var action = active.getAttribute("data-action") || "";
@@ -18061,9 +18062,21 @@
       })
     : null;
 
+  // The Agent whose triggers this page can show: the one it is about, while the person may edit it.
+  function triggersAgentId() {
+    var draft = state.view === "profiles" && state.profileScreen === "edit" ? state.profileDraft : null;
+    return draft && draft.id && draft.canEdit !== false ? draft.id : "";
+  }
+
+  // Only where the form can be shown: nobody is kept anywhere by a form they cannot save or cancel.
+  function unsavedTrigger() {
+    return !!triggers && triggers.dirty(triggersAgentId());
+  }
+
   // Whether an unsaved trigger keeps the person on the Agent's page. It is shown to them if it does.
   function keepTriggerForm() {
-    if (!triggers || !triggers.dirty()) return false;
+    if (!unsavedTrigger()) return false;
+    state.composioSetup = null;
     state.profileTab = "triggers";
     triggers.keepEditing();
     render();
@@ -18942,7 +18955,7 @@
       render();
       return;
     }
-    if (leavesPage && keepTriggerForm()) return;
+    if ((leavesPage || action === "open-billing" || action === "composio-setup-settings") && keepTriggerForm()) return;
 
     // Disconnect is an atomic transition. Do not let navigation or another
     // action make the operation appear canceled while its request is live.
@@ -21087,7 +21100,7 @@
         (state.profileScreen === "edit" && state.profileDirty) ||
         (state.view === "channels" && state.channelScreen === "detail" && state.dirty) ||
         state.ownerMemory.dirty ||
-        (triggers && triggers.dirty()) ||
+        unsavedTrigger() ||
         state.slackConnectionBusy === "disconnect" ||
         state.githubBusy === "disconnect"
       ) {
@@ -21129,7 +21142,7 @@
         render();
         return;
       }
-      if (triggers && triggers.dirty() && targetPath !== canonicalPath()) {
+      if (unsavedTrigger() && targetPath !== canonicalPath()) {
         history.pushState(null, "", canonicalPath());
         keepTriggerForm();
         return;

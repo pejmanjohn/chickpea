@@ -67,6 +67,7 @@
 
     // A list read before a change was made says nothing of the change, so a change makes it too old to use.
     var reads = 0;
+    /** Resolves true when the list on the page is what the server just said. */
     function load(agentId) {
       if (state.agentId !== agentId) state = empty(agentId);
       var asked = state;
@@ -76,6 +77,7 @@
         if (state !== asked || read !== reads) return;
         Object.assign(state, { available: body.available, triggers: body.triggers, connections: body.connections, loaded: true });
         host.render();
+        return true;
       }, function (error) {
         if (state !== asked || read !== reads) return;
         state.error = said(error, "Could not load triggers.");
@@ -103,8 +105,12 @@
       host.render();
       var settle = function (then) {
         return function (answer) {
+          if (state !== asked) {
+            // They looked elsewhere meanwhile. If it is this Agent's list they came back to, it may be older than the change.
+            if (state.agentId === asked.agentId) load(state.agentId);
+            return;
+          }
           reads += 1;
-          if (state !== asked) return;
           state.busy = "";
           var focus = then(answer);
           host.render();
@@ -148,7 +154,7 @@
       host.focus("trigger-name");
     }
 
-    function dirty() { return Boolean(state.form) && typed(state.form) !== state.form.opened; }
+    function dirty(agentId) { return state.agentId === agentId && Boolean(state.form) && typed(state.form) !== state.form.opened; }
 
     function formBody(form) {
       return {
@@ -204,17 +210,19 @@
         return "trigger-edit-" + form.id;
       }, function (error) {
         form.error = said(error, "The trigger could not be saved. Try again.");
-        if (error && error.message === "routine_version_conflict") return catchUp(form);
+        if (error && error.message === "routine_version_conflict") catchUp(form);
+        return "trigger-form-save";
       }, form.attempt.key);
     }
 
     // Somebody changed the trigger while this form was open. Pausing it is no reason to lose what was typed.
     function catchUp(form) {
       form.error = "This trigger changed since you opened it.";
+      form.newer = null;
       var id = form.id;
-      load(state.agentId).then(function () {
+      load(state.agentId).then(function (fresh) {
         var latest = byId(id);
-        if (state.form !== form || !latest || !latest.actions.edit) return;
+        if (!fresh || state.form !== form || !latest || !latest.actions.edit) return;
         if (typed(Object.assign({}, form, draft(latest))) === form.opened) {
           form.version = latest.version;
           form.error = "This trigger was paused or resumed since you opened it. Save again to keep your changes.";
@@ -251,12 +259,13 @@
           return issued ? "trigger-issued" : "trigger-setup-done";
         }, function (error) {
           setup.error = said(error, "The secret could not be saved. Try again.");
-          if (!error || error.message !== "secret_changed") return;
+          if (!error || error.message !== "secret_changed") return "trigger-secret-save";
           // They are told that somebody replaced it. Only then may pressing the button again replace that one.
-          load(state.agentId).then(function () {
+          load(state.agentId).then(function (fresh) {
             var latest = byId(setup.trigger.id);
-            if (state.setup === setup && latest && latest.actions.replaceSecret) setup.trigger = latest;
+            if (fresh && state.setup === setup && latest && latest.actions.replaceSecret) setup.trigger = latest;
           });
+          return "trigger-secret-save";
         });
     }
 
@@ -286,6 +295,7 @@
         state.error = error && error.message === "routine_version_conflict" ? "This trigger changed meanwhile. Look at it, and try again."
           : said(error, "The trigger could not be changed. Try again.");
         load(state.agentId);
+        return (action === "delete" ? "trigger-delete-" : "trigger-control-") + id;
       });
     }
 
@@ -445,7 +455,7 @@
         (form.error ? '<p class="field-error" role="alert">' + esc(form.error) + "</p>" : "") +
         (form.newer ? "<div>" + button("trigger-form-newer", "Discard my changes and show theirs") + "</div>" : "") +
         '<div class="trigger-foot">' + button("trigger-form-cancel", "Cancel", { style: "btn-ghost", small: false }) + '<span class="spacer"></span>' +
-        button("trigger-form-save", form.id ? "Save" : "Create trigger", { style: "btn-primary", small: false, busy: "save", busyLabel: "Saving\u2026" }) + "</div></div>";
+        button("trigger-form-save", form.id ? "Save" : "Create trigger", { id: "trigger-form-save", style: "btn-primary", small: false, busy: "save", busyLabel: "Saving\u2026" }) + "</div></div>";
     }
 
     function copyRowHtml(id, label, value) {
@@ -461,9 +471,9 @@
         ? copyRowHtml("trigger-issued", "Signing secret", setup.secret) + '<p class="hint">Copy it now. It isn\'t shown again.</p>'
         : sender.issued
           ? '<div class="field"><span class="field-label">Signing secret</span><p class="hint">' + (missing ? "This trigger has no secret yet." : "It was shown once. If you lost it, make a new one. The old one stops working at once.") + "</p><div>" +
-            button("trigger-secret-save", "Make a new secret", { busy: "secret", busyLabel: "Making\u2026" }) + "</div></div>"
+            button("trigger-secret-save", "Make a new secret", { id: "trigger-secret-save", busy: "secret", busyLabel: "Making\u2026" }) + "</div></div>"
           : '<div class="field"><label class="field-label" for="trigger-secret">Signing secret from ' + sender.label + '</label><div class="trigger-copy"><input class="input mono" type="password" autocomplete="off" spellcheck="false" id="trigger-secret" data-action="trigger-secret" value="' + esc(setup.pasted) + '"' + (state.busy ? " disabled" : "") + ">" +
-            button("trigger-secret-save", missing ? "Save" : "Replace", { small: false, busy: "secret", busyLabel: "Saving\u2026" }) + '</div><p class="hint">' +
+            button("trigger-secret-save", missing ? "Save" : "Replace", { id: "trigger-secret-save", small: false, busy: "secret", busyLabel: "Saving\u2026" }) + '</div><p class="hint">' +
             (setup.saved ? "Saved. " + sender.label + " can send events now." : missing ? "The trigger takes no events until this is saved." : "One is saved. A new one replaces it at once.") + "</p></div>";
       return '<div class="trigger-form"><h4 class="trigger-title">Connect ' + esc(trigger.name) + " to " + (trigger.sender === "standard_webhooks" ? "your app" : sender.label) + "</h4>" +
         "<p>" + sender.add + ' <a class="hint-link" href="' + sender.docs + '" target="_blank" rel="noopener noreferrer">How to</a></p>' +
