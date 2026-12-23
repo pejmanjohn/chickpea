@@ -118,7 +118,6 @@ export async function prepareRoutinePrompt(
 ): Promise<PreparedRoutinePrompt> {
   const turn = routineTurn(run, routine, access);
   if (run.triggerSource === 'event') {
-    if (!events.length) throw new RoutineRuntimeError('result_invalid', 'The event this run was started for is no longer kept.');
     const { eventPromptBlock } = await import('./event-payload.ts');
     return {
       // The saved task comes last, as the current request, so nothing the event says follows it.

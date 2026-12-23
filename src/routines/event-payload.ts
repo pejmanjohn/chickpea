@@ -3,7 +3,7 @@
  * is cut to size, stripped of what looks like a credential, and written so
  * that no text in it can close its block or imitate the host's own markers.
  */
-import { CREDENTIAL_REPLACEMENT, redactCredentialLikeContent } from '../security/content-validation.ts';
+import { CREDENTIAL_REPLACEMENT, hasCredentialLikeContent, redactCredentialLikeContent } from '../security/content-validation.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import type { RoutineEventContent } from './event-types.ts';
 
@@ -21,6 +21,13 @@ const CUT = '[cut]';
 const MAX_KEY = 80;
 const SECRET_KEY = /secret|token|passw(?:or)?d|authorization|credential|api[_-]?key|private[_-]?key|signature|cookie/i;
 
+/** An event's type as it is kept: a sender's label, never their prose. */
+export const EVENT_TYPE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}$/;
+
+export function eventTypeLabel(type: unknown): string {
+  return typeof type === 'string' && EVENT_TYPE.test(type) && !hasCredentialLikeContent(type) ? type : 'other';
+}
+
 /** JSON with `<`, `>` and `&` escaped, so it holds no tag. JSON itself already escapes every line break. */
 const inert = (value: unknown) =>
   JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
@@ -36,8 +43,10 @@ export function trimEventPayload(value: unknown): string {
   return inert(CUT);
 }
 
-function shorten(value: unknown, cut: Cut, depth: number): unknown {
+/** `secret`: under a key that names one, where every string goes, however deep. */
+function shorten(value: unknown, cut: Cut, depth: number, secret = false): unknown {
   if (typeof value === 'string') {
+    if (secret && value) return CREDENTIAL_REPLACEMENT;
     const text = redactCredentialLikeContent(value);
     const points = [...text];
     return points.length > cut.text ? `${points.slice(0, cut.text).join('')}${CUT}` : text;
@@ -45,13 +54,13 @@ function shorten(value: unknown, cut: Cut, depth: number): unknown {
   if (value === null || typeof value !== 'object') return value;
   if (depth === 0) return CUT;
   if (Array.isArray(value)) {
-    const kept = value.slice(0, cut.items).map((item) => shorten(item, cut, depth - 1));
+    const kept = value.slice(0, cut.items).map((item) => shorten(item, cut, depth - 1, secret));
     return value.length > cut.items ? [...kept, `${CUT} ${value.length - cut.items} more`] : kept;
   }
   const entries = Object.entries(value);
   const kept = entries.slice(0, cut.items).map(([key, item]) => [
     redactCredentialLikeContent(key).slice(0, MAX_KEY),
-    typeof item === 'string' && item && SECRET_KEY.test(key) ? CREDENTIAL_REPLACEMENT : shorten(item, cut, depth - 1),
+    shorten(item, cut, depth - 1, secret || SECRET_KEY.test(key)),
   ]);
   if (entries.length > cut.items) kept.push([CUT, `${entries.length - cut.items} more`]);
   return Object.fromEntries(kept);

@@ -49,7 +49,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const turn = scheduledEngineTurn();
   turn?.verify(data, delivery);
   // The frozen data and the host's signal must agree on what started the run.
-  const event = data.event === true;
+  const event = data.events !== undefined;
   if (event !== (delivery.kind === 'signal' && delivery.attributes?.triggerSource === 'event')) {
     throw new Error('A routine run does not match what started it.');
   }

@@ -1548,6 +1548,8 @@ export class RoutineStoreLogic {
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
       const target = targetState(input.action);
       const at = this.now();
+      // On resume too: whatever paused it, what arrived before then is not run after.
+      if (routine.triggerKind === 'event') dropWaitingEvents(this.db, routine.id);
       if (input.action !== 'resume') {
         // A manual run can start on a paused schedule. Resume cannot undo this run's Stop.
         stopped = this.db.run(
@@ -2302,8 +2304,11 @@ export class RoutineStoreLogic {
         return 'superseded';
       }
       const routine = this.getRoutineOrTrigger(run.routineId);
-      if (input.envelope.schemaVersion !== 2 && run.triggerSource === 'event') {
-        throw routineError('routine_admission_conflict', 'An event run needs its narrowed envelope.');
+      // A build that does not read events cannot say how many its prompt holds.
+      if (run.triggerSource === 'event' && (input.envelope.schemaVersion !== 2 ||
+          (input.envelope.initialData as RoutineExecutionInitialData).events !== Number(this.db.get(
+            'SELECT COUNT(*) AS count FROM routine_events WHERE occurrence_id = ? AND body IS NOT NULL', run.id)?.count))) {
+        throw routineError('routine_admission_conflict', 'An event run needs its events in its narrowed envelope.');
       }
       if (input.envelope.schemaVersion === 2 && (!routine ||
           input.envelope.message.attributes.routineId !== run.routineId ||
@@ -4515,7 +4520,7 @@ function validRoutineAgentEnvelope(
     ['schedule', 'once', 'run_now', 'event'].includes(attributes.triggerSource) &&
     // Only a run frozen as an event run is narrowed to what one may use.
     (attributes.triggerSource === 'event') ===
-      ((envelope.initialData as RoutineExecutionInitialData | null)?.event === true) &&
+      ((envelope.initialData as RoutineExecutionInitialData | null)?.events !== undefined) &&
     /^\d{1,16}$/.test(attributes.scheduledFor) &&
     Object.values(attributes).every((value) =>
       typeof value === 'string' && value.length <= ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH);
@@ -5153,6 +5158,11 @@ function required<T>(value: T | undefined, message: string): T {
 
 function isConstraintViolation(error: unknown): boolean {
   return error instanceof Error && /constraint|unique/i.test(error.message);
+}
+
+/** Drops a trigger's waiting events with all that their sender wrote. */
+export function dropWaitingEvents(db: StateDb, routineId: string): void {
+  db.run("UPDATE routine_events SET status = 'dropped', body = NULL, event_type = '' WHERE routine_id = ? AND status = 'pending'", routineId);
 }
 
 export function isOccurrenceCapacityError(error: unknown): boolean {

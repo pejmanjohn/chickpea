@@ -254,28 +254,46 @@ test('one already working when that is found is stopped before it is skipped', a
   }
 });
 
-test('an executor that does not narrow an event run cannot dispatch it', async () => {
+for (const [build, marker, refusal] of [
+  ['does not narrow', {}, 'routine_admission_invalid'],
+  ['did not read every event of', { events: 2 }, 'routine_admission_conflict'],
+] as const) test(`an executor that ${build} an event run cannot dispatch it`, async () => {
   const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
   try {
     await saveScheduledRoutine(store, { ...surroundings, event: true });
-    // An older Worker builds the envelope without the marker. The state store is current.
+    // Another build's envelope. The state store is this one's.
     const refusals: unknown[] = [];
     const older = new Proxy(store, {
       get(target, key) {
         if (key !== 'prepareAgentDispatch') return Reflect.get(target, key);
         return async (input: Parameters<RoutineStore['prepareAgentDispatch']>[0]) => {
-          const { event, ...initialData } = input.envelope.initialData as Record<string, unknown>;
-          assert.equal(event, true, 'this build marks it');
-          return target.prepareAgentDispatch({ ...input, envelope: { ...input.envelope, initialData } as typeof input.envelope })
+          const { events, ...initialData } = input.envelope.initialData as Record<string, unknown>;
+          assert.equal(events, 1, 'this build marks it');
+          return target.prepareAgentDispatch({ ...input, envelope: { ...input.envelope, initialData: { ...initialData, ...marker } } as typeof input.envelope })
             .catch((error: unknown) => { refusals.push((error as { code?: string }).code); throw error; });
         };
       },
     });
     let admitted = 0;
     await assert.rejects(tryScheduledOccurrence(older, { config, admit: () => { admitted += 1; } }));
-    assert.deepEqual(refusals, ['routine_admission_invalid'], 'the store refused it, and nothing else did');
+    assert.deepEqual(refusals, [refusal], 'the store refused it, and nothing else did');
     assert.equal(admitted, 0, 'nothing reached the Agent');
     assert.equal((await store.getRun(SCHEDULED_OCCURRENCE))?.flueAgentEnvelope ?? null, null);
+  } finally {
+    store.close();
+  }
+});
+
+test('a run whose event is gone is skipped, and its trigger is not blamed', async () => {
+  const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+  try {
+    const routine = await saveScheduledRoutine(store, { ...surroundings, event: true });
+    (store as unknown as { db: { run(sql: string): void } }).db.run('UPDATE routines SET consecutive_failures = 2');
+    const run = await start(store, routine, 'rrun_gone', SCHEDULED_DUE_AT);
+    const { attempt } = await store.startAdmissionAttempt({ occurrenceId: run.id, owner: 'heartbeat', invokeStartedAt: SCHEDULED_DUE_AT, leaseUntil: SCHEDULED_DUE_AT + MINUTE });
+    await executeRoutineOccurrence({ env: {}, store, occurrenceId: run.id, attempt }, { now: () => SCHEDULED_DUE_AT });
+    const [ended, trigger] = [await store.getRun(run.id), await store.getRoutineOrTrigger(routine.id)];
+    assert.deepEqual([ended?.status, ended?.skipReason, trigger?.state, trigger?.consecutiveFailures], ['skipped', 'event_not_kept', 'active', 2]);
   } finally {
     store.close();
   }

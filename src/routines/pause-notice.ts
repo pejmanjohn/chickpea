@@ -38,7 +38,8 @@ export async function deliverRoutinePauseNotice(
   // leaves the runs after it silent (`none`); a notice Slack refused posts again.
   if (previous && pauseNoticeOf(previous).status !== 'failed') return undefined;
   const at = formatRoutineTime(input.run.scheduledFor, input.routine.timezone);
-  const why = PAUSE_REASONS[dailyLimitScopeOfText(input.run.publicError) ?? 'usage'];
+  const [cause, until] = PAUSE_REASONS[dailyLimitScopeOfText(input.run.publicError) ?? 'usage'];
+  const why = `${cause} It ${input.run.triggerSource === 'event' ? 'takes new events again' : 'runs again on schedule'} ${until}`;
   const text = [
     `⏸️ **${escapeSlackControlCharacters(input.routine.name)} is paused**`,
     '',
@@ -56,9 +57,9 @@ export async function deliverRoutinePauseNotice(
 
 
 const PAUSE_REASONS = {
-  usage: 'this workspace is out of usage. It runs again on schedule once usage is added.',
-  workspace: "this workspace reached today's free trial limit. It runs again on schedule after the limit resets.",
-  fleet: 'Chickpea has paused free trial usage for now. It runs again on schedule once trials resume.',
+  usage: ['this workspace is out of usage.', 'once usage is added.'],
+  workspace: ["this workspace reached today's free trial limit.", 'after the limit resets.'],
+  fleet: ['Chickpea has paused free trial usage for now.', 'once trials resume.'],
 } as const;
 
 /**

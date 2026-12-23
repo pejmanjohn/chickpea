@@ -111,7 +111,8 @@ export async function drainRoutinePauseNotices(
       if (await settleRecoveryNoticeWithoutPosting(input.store, notice.occurrenceId, now())) settled += 1;
       continue;
     }
-    const swept = await sweepRunNotice(input.store, run, now());
+    // This one is about the trigger's day, not about the run that carries it, so the run's own notice does not settle it.
+    const swept = notice.failureClass === 'event_daily_limit' ? 'post' : await sweepRunNotice(input.store, run, now());
     if (swept !== 'post') {
       if (swept) settled += 1;
       continue;

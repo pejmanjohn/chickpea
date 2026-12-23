@@ -47,16 +47,15 @@ const nodeKeepAliveSchedule: { lastStartedAt?: number } = {};
 
 /**
  * One Node heartbeat ends before the next begins, so event runs go on beside
- * it: awaited here, one would hold back every schedule due while it ran. A
- * run cut off by a restart is picked up again, as a scheduled one is.
+ * it: awaited here, one would hold back every schedule due while it ran. Each
+ * minute has its own loop, as on Cloudflare, so a long run holds back no other
+ * event either, and leases keep two loops off one run. A run cut off by a
+ * restart is picked up again, as a scheduled one is.
  */
-let nodeEventRuns: Promise<void> | undefined;
 function startNodeEventRuns(run: () => Promise<void>): void {
-  nodeEventRuns ??= run()
-    .catch((error: unknown) => {
-      console.warn(`[chickpea] Event runs failed (${error instanceof Error ? error.name : 'Error'}).`);
-    })
-    .finally(() => { nodeEventRuns = undefined; });
+  void run().catch((error: unknown) => {
+    console.warn(`[chickpea] Event runs failed (${error instanceof Error ? error.name : 'Error'}).`);
+  });
 }
 
 /** Run every durable duty that Cloudflare's alarms provide for a Node install. */

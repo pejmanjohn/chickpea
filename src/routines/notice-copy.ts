@@ -54,12 +54,13 @@ function eventNoticeText(kind: RoutineNoticeKind, run: RoutineRun, routine: Rout
   }
 }
 
-/** Why a trigger was paused, when no single run's notice says so. */
+/** What no single run's notice says of a trigger: why it paused, or that its events wait. */
 export function eventPauseNotice(reason: RoutineRecoveryDelivery['failureClass'], name: string): string {
   const paused = `Chickpea paused the trigger “${escapeSlackControlCharacters(name)}”`;
   switch (reason) {
     case 'event_daily_limit':
-      return `${paused} because it started ${ROUTINE_LIMITS.eventStartsPerTriggerPerDay} runs in a day. Choose fewer events for it, then resume it in Admin.`;
+      return `The trigger “${escapeSlackControlCharacters(name)}” reached its limit of ${ROUTINE_LIMITS.eventStartsPerTriggerPerDay} runs in a day. ` +
+        'New events wait, for up to a day, until earlier runs are a day old. If this keeps happening, choose fewer events for it.';
     case 'consecutive_failures':
       return `${paused} after repeated failures. Fix the cause, then resume it in Admin.`;
     default:
