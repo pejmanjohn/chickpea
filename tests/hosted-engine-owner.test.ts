@@ -82,7 +82,7 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
   const agent = config.getAgent(assignment.agentId);
   const app = localGatewayAppStores(stores);
   Object.assign(assignment, { model, agent });
-  const slack = { deleted: false };
+  const slack = { deleted: false, lookups: 0, failures: new Set<number>() };
   turn.text = 'Order?';
   if (source) {
     const installation = config.ensureWorkspaceInstallation({ workspaceId: turn.workspaceId, transportMode: 'gateway',
@@ -107,6 +107,7 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
       workspaceId: turn.workspaceId,
       async call(operation: string) {
         if (operation === 'auth.test') return { user_id: 'UBOT', team_id: turn.workspaceId };
+        if (operation === 'users.info' && slack.failures.has(++slack.lookups)) throw new Error('Slack unavailable');
         if (operation === 'users.info') return { user: { id: turn.userId, name: 'Member', team_id: turn.workspaceId,
           deleted: slack.deleted, is_bot: false, is_app_user: false, is_restricted: false, is_ultra_restricted: false, is_stranger: false } };
         if (operation === 'conversations.info') return { channel: { id: turn.channelId, name: 'orders', is_member: true, is_private: false, is_archived: false,
@@ -198,7 +199,9 @@ for (const provider of ['Claude', 'ChatGPT'] as const) {
           fees.push(post.tier);
           return post.tier === 'chat' ? { kind: 'not_applicable' } : { kind: 'posted' };
         } });
+      const before = f.slack.lookups;
       const { r } = await slackReply(t, f, undefined, 'Number 43');
+      assert.deepEqual([before, f.slack.lookups - before, r.phases.filter(p => p === 'permit').length], [3, 3, 3]);
       assert.deepEqual(r.sends, [true, true]);
       assert.ok(r.history());
       assert.deepEqual(fees, ['chat', 'task']);
@@ -221,6 +224,117 @@ function firstWebReply(f: Awaited<ReturnType<typeof staged>>) {
   return f.db.get('SELECT text FROM web_chat_messages WHERE channel_id = ? AND ts > ? ORDER BY ts LIMIT 1',
     f.job.turn.channelId, f.job.turn.messageTs)?.text;
 }
+
+test('hosted web chat asks Slack again after a minute and retries an unavailable check and permit once', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'web');
+    const { slack } = f;
+    const before = slack.lookups;
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now + 60_000);
+    slack.failures.add(before + 1);
+    slack.failures.add(before + 3);
+    const { r } = await slackReply(t, f);
+    assert.match(String(firstWebReply(f)), /Order 43: shipped/);
+    assert.deepEqual(r.sends, [true, true]);
+    assert.equal(slack.lookups - before, 6, 'one expired check and three permits plus two retries');
+  }));
+
+test('hosted web chat checks do not extend the minute or keep the answer after delivery', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const f = await staged(t, 'fixture_a', true, 'web');
+    const { env, stores, request, slack } = f;
+    const check = () => authorizeEngineSource(stores, env, { ...request, hosted: { ...request.hosted, phase: 'check' } }, true);
+    const before = slack.lookups;
+    now += 59_999;
+    assert.equal(typeof await check(), 'object');
+    assert.equal(slack.lookups, before);
+    now++;
+    assert.equal(typeof await check(), 'object');
+    assert.equal(slack.lookups, before + 1);
+    assert.ok(stores.turnJobs.webTurnChecks.has(f.job.id));
+    stores.turnJobs.markDelivered(f.job.id);
+    assert.equal(stores.turnJobs.webTurnChecks.has(f.job.id), false);
+    assert.equal(typeof await check(), 'string');
+  }));
+
+test('hosted web chat gives the web recovery reply after two unavailable permit reads without a launch', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'web');
+    const before = f.slack.lookups;
+    f.slack.failures.add(before + 1);
+    f.slack.failures.add(before + 2);
+    const { WEB_CHAT_RECOVERY_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    const { r } = await slackReply(t, f);
+    assert.equal(f.slack.lookups, before + 2);
+    assert.equal(firstWebReply(f), WEB_CHAT_RECOVERY_FAILURE_TEXT);
+    assert.deepEqual(r.sends, []);
+  }));
+
+for (const change of ['member', 'grant', 'retired', 'switched', 'stop'] as const) {
+  test('hosted web chat confirms ' + change + ' after Slack answered and before the permit transaction', t =>
+    withCloudflareUserAgent(async () => {
+      linkedPorts(t);
+      const f = await staged(t, 'fixture_a', true, 'web');
+      const { db, stores, job, plan } = f;
+      const web = await stores.webChat();
+      const execute = web.execute.bind(web);
+      let changed = false;
+      t.mock.method(web, 'execute', (request: Parameters<typeof execute>[0]) => {
+        const result = execute(request);
+        if (!changed && result.ok && request.op === 'describe' && request.authority) {
+          switch (change) {
+            case 'member': db.run("UPDATE identity_memberships SET status = 'removed'"); break;
+            case 'grant': stores.config.putAgentChannelGrant({ agentId: plan.agentId, workspaceId: job.turn.workspaceId,
+              channelId: 'C12345678', status: 'active', createdByMembershipId: job.turn.actorMembershipId!, channelLabel: 'orders' }); break;
+            case 'retired': web.restart(job.turn.workspaceId, job.turn.channelId); break;
+            case 'switched': db.run("UPDATE web_chat_conversations SET membership_id = 'another_member'"); break;
+            case 'stop': db.transaction(() => stores.turnJobs.stopWebTurnInTransaction({ kind: 'stop',
+              threadKey: turnStopThreadKey(job.turn, job.assignment), source: 'typed', stopperUserId: job.turn.userId })); break;
+          }
+          changed = true;
+        }
+        return result;
+      });
+      await f.denied();
+      assert.ok(changed);
+    }));
+}
+
+test('hosted web chat mounts the interactive subscription instruction on a reply', async t => {
+  linkedPorts(t);
+  const f = await withCloudflareUserAgent(() => staged(t, 'fixture_a', true, 'web'));
+  const { start } = await import('@flue/runtime/node');
+  const { init } = await import('@flue/runtime');
+  const { fauxProvider, fauxAssistantMessage, getCurrentSystemPrompt } = await import('@earendil-works/pi-ai');
+  const { useChickpeaSlackRuntimeCapabilities, HOSTED_CLAUDE_LIMITS } = await import('../src/agents/slack-thread.ts');
+  const faux = fauxProvider({ provider: 'claude-code', models: [{ id: f.plan.model.split('/')[1]! }] });
+  let prompt = '';
+  faux.setResponses([context => {
+    prompt = getCurrentSystemPrompt(context.messages);
+    return fauxAssistantMessage('Done.');
+  }]);
+  const { getConfigStore } = await import('../src/config/state-backend.ts');
+  t.mock.method(getConfigStore(), 'getAgent', f.app.config.getAgent.bind(f.app.config));
+  const { useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
+  useOfflineEngineLaneForTests({ CHICKPEA_NATIVE_ENGINES: '[{"engine":"claude-code"}]', ENGINE: unusedEngineBinding });
+  t.after(() => useOfflineEngineLaneForTests(undefined));
+  function Reply({ id }: { id: string }) {
+    useChickpeaSlackRuntimeCapabilities(f.plan, id, undefined, () => {}, () => {}, false);
+    return f.plan.instructions;
+  }
+  const runtime = await start({ agents: [Reply], providers: [faux.provider] });
+  try {
+    const handle = init(Reply, { id: f.request.instanceId });
+    await handle.read(await handle.dispatch({ message: f.dispatch.message } as Parameters<typeof handle.dispatch>[0]));
+    assert.ok(prompt.includes(HOSTED_CLAUDE_LIMITS));
+  } finally { await runtime.stop(); }
+});
 
 test('hosted web chat refuses the first task with the same words as a key', t => withCloudflareUserAgent(async () => {
   linkedPorts(t);
@@ -264,7 +378,13 @@ for (const loss of ['member', 'conversation owner', 'Agent access', 'Slack membe
       case 'member': db.run("UPDATE identity_memberships SET status = 'removed'"); break;
       case 'conversation owner': db.run("UPDATE web_chat_conversations SET membership_id = 'another_member'"); break;
       case 'Agent access': db.run("UPDATE config_agents SET creator_membership_id = 'another_member', unplaced_dm_access = 'creator_only'"); break;
-      case 'Slack membership': f.slack.deleted = true; break;
+      case 'Slack membership': {
+        f.slack.deleted = true;
+        const before = f.slack.lookups;
+        await f.denied();
+        assert.equal(f.slack.lookups, before + 1, 'no retry or fallback on a definite denial');
+        break;
+      }
       case 'stop': db.transaction(() => stores.turnJobs.stopWebTurnInTransaction({ kind: 'stop',
         threadKey: turnStopThreadKey(job.turn, job.assignment), source: 'typed', stopperUserId: job.turn.userId })); break;
       case 'new chat': (await stores.webChat()).restart(job.turn.workspaceId, job.turn.channelId); break;

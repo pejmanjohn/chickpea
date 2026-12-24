@@ -1,3 +1,4 @@
+import { WebAccessUnavailable } from '../slack/agent-failure.ts';
 import { isDeepStrictEqual } from 'node:util';
 import type { FlueExecutionContext } from '@flue/runtime';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
@@ -171,6 +172,9 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
       }, by);
       if (decision === undefined) return 'allowed';
       switch (decision) {
+        case 'web_unavailable':
+          reason = 'web';
+          throw new WebAccessUnavailable();
         case 'not_staged': case 'route_changed': case 'not_owner': case 'turn_ended':
         case 'stopped': case 'agent_changed': case 'member_inactive':
           report(phase, decision);

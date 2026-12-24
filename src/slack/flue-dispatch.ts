@@ -81,6 +81,7 @@ import {
   monthlyHoursFromMessage,
   monthlyHoursText,
   SubscriptionPlanLimit,
+  WebAccessUnavailable,
   classifyFailureText,
   classifyFlueRunFailure,
   type AgentFailure,
@@ -90,6 +91,7 @@ import {
 export type { AgentFailure } from './agent-failure.ts';
 import {
   AGENT_FAILURE_TEXT,
+  WEB_CHAT_RECOVERY_FAILURE_TEXT,
   OPENAI_SUBSCRIPTION_POLICY_TEXT,
   OPENAI_SUBSCRIPTION_QUOTA_TEXT,
   OPENAI_SUBSCRIPTION_RECONNECT_TEXT,
@@ -158,6 +160,7 @@ export class AgentPromptFailure extends Error {
   /** Only for the live reply. The settlement stays an ordinary failed run. */
   subscriptionLimit?: 'Claude' | 'ChatGPT';
   monthlyHours?: number;
+  webAccessUnavailable?: boolean;
   /** A `daily-limit` failure's limit; undefined for every other kind. */
   readonly dailyLimit: DailyLimitAdmission | undefined;
   /**
@@ -234,6 +237,7 @@ export class AgentReplyReadInterrupted extends AgentPromptFailure {
 /** `generic`: the text for a failure with no words of its own, as the turn's conversation words it. */
 export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): string {
   if (!(error instanceof AgentPromptFailure)) return generic;
+  if (error.webAccessUnavailable) return WEB_CHAT_RECOVERY_FAILURE_TEXT;
   if (error.monthlyHours) return monthlyHoursText(error.monthlyHours, 'answer');
   if (error.subscriptionLimit) {
     return `This workspace's ${error.subscriptionLimit} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
@@ -695,6 +699,10 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     if (kind === 'agent' && route?.payer === 'workspace-subscription') {
       errorChainIncludes(error, link => {
         if (typeof link.message !== 'string') return false;
+        if (isWebConversationId(input.runtimePlan?.conversation.channelId) && link.message.endsWith(WebAccessUnavailable.marker)) {
+          failure.webAccessUnavailable = true;
+          return true;
+        }
         const hours = monthlyHoursFromMessage(link.message);
         if (hours) failure.monthlyHours = hours;
         else if (link.message.endsWith(SubscriptionPlanLimit.marker)) {

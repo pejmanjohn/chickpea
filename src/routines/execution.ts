@@ -1,3 +1,4 @@
+import { SUBSCRIPTION_BUSY } from './recovery-window.ts';
 import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
 import { retiredPlan } from '../config/retired-model.ts';
 import {
@@ -520,7 +521,7 @@ async function executeObservedOccurrence(
   } catch (error) {
     const toolCallCount = tracker?.toolCallCount ?? 0;
     const effects = await sideEffects();
-    // A refused first request opened no job. Do not send even a recovery Stop.
+    // Recover any last spend unless admission or the engine confirmed no request was made.
     const refusal = runtimePlan.runtimeModelRoute?.source === 'native_engine' && receipt !== null &&
       !isCreditsExhausted(error) && !dailyLimitOf(error) ?
       await (await import('./engine-report.ts')).occurrenceRefusal(input.env, {
@@ -1058,9 +1059,6 @@ async function finalizeSettlement(
     if (settlement.result.status === 'succeeded') {
       const delivery = await recovery.deliverSavedResult(prepared, settlement, submissionId);
       if (delivery.kind === 'resumable') return 'resumable';
-      // A refused or absent Slack post is free. A recovered receipt uses the
-      // same submission key, including after a lost fee acknowledgement.
-      if (delivery.kind === 'delivered' && engineTask(prepared)) await postDeliveryTaskFee(prepared, submissionId);
       unchanged = delivery.kind === 'unchanged';
       recovered = delivery.recovered;
       if (delivery.kind === 'failed') {
@@ -1185,11 +1183,6 @@ function noticeInput(prepared: PreparedExecution) {
     threadRecord: prepared.threadRecord,
     now: prepared.clock,
   };
-}
-
-export function engineTask(prepared: PreparedExecution) {
-  const plan = executionInitialData(prepared.envelope).runtimePlan;
-  return !!plan.installation && plan.runtimeModelRoute?.source === 'native_engine';
 }
 
 /**
@@ -1466,8 +1459,14 @@ function runtimeFailure(
       publicError: 'The routine stopped after a tool call with an outcome that may require inspection.',
     };
   }
+  if (refusal === 'member_inactive') {
+    return { failureClass: 'creator_ineligible', publicError: 'The schedule Runs as member is no longer active.' };
+  }
+  if (refusal === 'agent_changed') {
+    return { failureClass: 'assignment_missing', publicError: 'The schedule Agent is unavailable.' };
+  }
   if (refusal === 'capacity') {
-    return { failureClass: 'capacity_limited', publicError: 'Both subscription sessions were busy.' };
+    return SUBSCRIPTION_BUSY;
   }
   if (refusal === 'renewal_failed') {
     return { failureClass: 'tool_failed', publicError: 'Chickpea could not renew the ChatGPT sign-in in time.' };

@@ -414,6 +414,12 @@ export function engineBounds(dispatchStartedAt: number) {
 }
 
 export class TurnJobStoreLogic {
+  /** Ephemeral Slack access facts for this owner's pending web jobs. No credentials. */
+  readonly webTurnChecks = new Map<string, {
+    workspaceId: string; channelId: string; userId: string; installationId: string;
+    authority: import('../web-chat/types.ts').WebChatAuthority | undefined; until: number;
+  }>();
+
   /** Receipt times of deliveries being turned into jobs, by event ID, with when each was noted. */
   private readonly receiptTimes = new Map<string, { receivedAt: number; notedAt: number }>();
 
@@ -890,6 +896,7 @@ export class TurnJobStoreLogic {
       if (row === head || row.dispatched || (row.stop && row.stop.role !== 'released')) continue;
       this.writeStopRecord(row.id, { schemaVersion: 1, role: 'held', headId: head.id, at });
     }
+    this.webTurnChecks.delete(head.id);
     return this.stopResult(head.id, true);
   }
 
@@ -2605,6 +2612,7 @@ export class TurnJobStoreLogic {
       this.markRecoveryRequired(id, 'flue_settlement_conflict');
       throw new Error('Flue settlement could not be checkpointed.');
     }
+    this.webTurnChecks.delete(id);
     return persisted;
   }
 
@@ -2680,6 +2688,7 @@ export class TurnJobStoreLogic {
       console.error('[chickpea] TurnJob requires operator reconciliation', JSON.stringify({
         reason: LOGGABLE_TURN_RECOVERY_REASONS.has(reason) ? reason : 'unclassified',
       }));
+      this.webTurnChecks.delete(id);
       this.releaseStop(id);
     }
   }
@@ -3130,6 +3139,7 @@ export class TurnJobStoreLogic {
 
   /** Only a never-dispatched row may be physically discarded for redrive. */
   discard(id: string): boolean {
+    this.webTurnChecks.delete(id);
     const deleted = this.db.run(
       'DELETE FROM turn_jobs WHERE id = ? AND dispatch_started_at IS NULL',
       id,
@@ -3205,6 +3215,7 @@ export class TurnJobStoreLogic {
   }
 
   private recordTerminalStatus(id: string, terminal: 'success' | 'error'): void {
+    this.webTurnChecks.delete(id);
     const current = this.getProgress(id);
     const checklist = current?.slackInteraction?.checklist;
     if (!current || !checklist) return;
