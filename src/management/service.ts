@@ -8730,7 +8730,7 @@ export class WorkspaceManagementService {
       const { RoutineService } = await import('../routines/service.ts');
       const destination = await this.requireRoutineMutation(actor, operation);
       const channelId = typeof destination === 'string' ? destination : await destination();
-      const seed = createHash('sha256').update(`${proposalId}:${operation.itemId}`).digest('hex');
+      const seed = createHash('sha256').update(JSON.stringify([proposalId, operation.itemId])).digest('hex');
       const service = new RoutineService(this.stores.routines!, {
         confirmationId: () => `rconfirm_${seed.slice(0, 32)}`,
         token: () => seed.slice(0, 48),

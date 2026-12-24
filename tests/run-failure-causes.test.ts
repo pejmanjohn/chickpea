@@ -7,6 +7,7 @@ import type { WebClient } from '@slack/web-api';
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../src/agents/names.ts';
 import { routineModelStepFacts } from '../src/slack/agent-failure-diagnostics.ts';
 import { prompt } from '../src/observability/prompt.ts';
+import { ModelResolutionError } from '../src/config/errors.ts';
 import { ModelSelectionReadError, providerSetupRequired, RuntimeModelReadinessError } from '../src/config/installation-model-access.ts';
 import { monthlyHoursMarker, SubscriptionPlanLimit, WebAccessUnavailable, SUBSCRIPTION_BUSY_MARKER } from '../src/slack/agent-failure.ts';
 import { InstallationNotAdmittedError } from '../src/config/installation-admission.ts';
@@ -136,7 +137,7 @@ function observeStep(reason: string, submissionId: string, name = canary) {
 }
 
 function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: Injected,
-  read?: AgentInstanceHandle['read'], options: { prepare?: Error; revoke?: boolean; dispatch?: Error } = {}) {
+  read?: AgentInstanceHandle['read'], options: { prepare?: Error; revoke?: boolean; dispatch?: Error; late?: boolean } = {}) {
   let accesses = 0;
   const { engine } = input;
   const client = { chat: { async postMessage() {
@@ -144,7 +145,7 @@ function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: Injected,
     return { ok: true, channel: 'C_TEST', ts: '1795000200.000100' };
   } } } as unknown as WebClient;
   return executeRoutineOccurrence({ ...input, env: {} }, {
-    now: () => engine ? START + 5 : now + (cause === 'deadline_exceeded' ? 60_001 : 10),
+    now: () => engine ? START + 5 : now + (cause === 'deadline_exceeded' || options.late ? 60_001 : 10),
     usageRecordingEnabled: false, codingWorkspaceConfigured: async () => false, resolveCredential: async () => null,
     resolveAccess: async (_, routine) => {
       if (options.prepare) throw options.prepare;
@@ -361,10 +362,15 @@ test('preparation keeps a route refusal and marks where an unexplained error was
 test('a job with no usable model connection names it in the log and to the reader', async t => {
   const logs = capture(t);
   const setup = 'The model provider needs setup before this routine can run.';
+  const other = "The Agent's model is not available. Choose another model for the Agent.";
+  const repair = { providerId: 'anthropic', path: canary };
   const cases = [
-    [providerSetupRequired('anthropic'), 'model_connection_missing', setup],
-    [new RuntimeModelReadinessError('unsupported', 'anthropic', canary), 'model_unsupported',
-      "The Agent's model is not available. Choose another model for the Agent."],
+    [providerSetupRequired('openrouter'), 'model_connection_missing', setup],
+    [new RuntimeModelReadinessError('unsupported', 'anthropic', canary), 'model_unsupported', other],
+    [new ModelResolutionError(canary, { ...repair, status: 'unsupported' }), 'model_unsupported', other],
+    [new ModelResolutionError(canary, { ...repair, status: 'provider_setup_required' }), 'model_connection_missing', setup],
+    [new RuntimeModelReadinessError('provider_setup_required', 'openrouter', canary, true), 'model_connection_unread',
+      'The model provider could not be reached before this routine ran.'],
   ] as const;
   for (const [prepare, cause, text] of cases) {
     const input = await occurrence(t, 'unknown');
@@ -373,8 +379,16 @@ test('a job with no usable model connection names it in the log and to the reade
     assert.deepEqual([line?.cause, line?.stage, line?.swallowedAt], [cause, 'prepare', undefined]);
     assert.equal((await input.store.getRun(input.occurrenceId))?.publicError, text);
   }
-  // A connection that could not be read makes the job wait, so only its deadline ends it.
-  assert.equal(runFailure(new ModelSelectionReadError('anthropic'), 'prepare').cause, 'model_connection_unread');
+});
+
+test('a job that waited on an unreadable connection until its deadline names the connection', async t => {
+  const logs = capture(t);
+  const input = await occurrence(t, 'unknown');
+  const prepare = new ModelSelectionReadError('anthropic');
+  assert.equal(await execute(input, 'unknown', undefined, { prepare }), 'resumable');
+  assert.deepEqual(logs('run.failed'), []);
+  assert.equal(await execute(input, 'unknown', undefined, { prepare, late: true }), 'completed');
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage]), [['model_connection_unread', 'prepare']]);
 });
 
 test('access revoked after the reply ends at delivery authorization', async t => {

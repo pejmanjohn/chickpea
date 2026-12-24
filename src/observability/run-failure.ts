@@ -113,6 +113,8 @@ export function emitRunFailed(
       : skipReason ? skips[skipReason]
       : original?.cause === 'engine_stopped' || original?.cause === 'monthly_hours' ? original.cause
       : engineRefusal ? `engine_${engineRefusal}`
+      // A named cause from before the run is closer than the class its ending was stored under.
+      : original?.stage === 'prepare' && original.cause !== 'unknown' ? original.cause
       : (failureClass && classes[failureClass]) ?? original?.cause ??
         (run.status === 'skipped' ? 'schedule_skipped' : completed ? 'delivery_failed' : 'unknown');
     let attempts: RoutineAdmissionAttempt[] = [];
