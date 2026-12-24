@@ -92,6 +92,10 @@ const ISSUED_SECRETS: Partial<Record<EventScheme, () => string>> = {
   jira: () => randomBytes(32).toString('hex'),
   posthog: () => `whsec_${randomBytes(32).toString('base64')}`,
   klaviyo: () => randomBytes(32).toString('hex'),
+  // These three send it as it is, so nobody may choose a weak one.
+  datadog: () => randomBytes(32).toString('hex'),
+  amplitude: () => randomBytes(32).toString('hex'),
+  salesforce: () => randomBytes(32).toString('hex'),
 };
 
 const id = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,200}$/));

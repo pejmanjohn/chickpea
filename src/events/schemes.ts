@@ -8,6 +8,9 @@
  * the body is read by its own bytes and never by a header. Two things still
  * rest on unsigned headers, because their senders sign nothing better:
  * GitHub's and Sentry's event types, and Zendesk's delivery IDs.
+ *
+ * Datadog, Amplitude and Salesforce sign nothing. They repeat a password that
+ * Chickpea made, so whoever has it may say anything.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -15,8 +18,11 @@ import { eventTypeLabel } from '../routines/event-payload.ts';
 import { isRecord } from '../security/content-validation.ts';
 
 export const EVENT_SCHEMES = ['standard_webhooks', 'github', 'stripe', 'sentry', 'linear', 'zendesk',
-  'jira', 'pagerduty', 'posthog', 'granola', 'attio', 'customer_io', 'klaviyo'] as const;
+  'jira', 'pagerduty', 'posthog', 'granola', 'attio', 'customer_io', 'klaviyo', 'datadog', 'amplitude', 'salesforce'] as const;
 export type EventScheme = typeof EVENT_SCHEMES[number];
+
+/** Where a sender that cannot sign puts its password. Cloudflare's logs hide a header whose name says "secret". */
+export const PASSWORD_HEADER = 'x-chickpea-secret';
 
 /** A signed time further from now than this is a replay, or a clock that is wrong. */
 export const SIGNED_TIME_TOLERANCE_MS = 5 * 60_000;
@@ -60,6 +66,8 @@ interface Claim {
   suffix?: string;
   /** Missing where the sender signs no time in its headers. */
   signedAt?: number;
+  /** What a sender that signs nothing sent in place of a signature. */
+  password?: string;
 }
 
 interface Scheme {
@@ -101,6 +109,16 @@ const signsBody = (header: string, lead = ''): Pick<Scheme, 'header' | 'encoding
     return signature?.startsWith(lead) ? { signatures: [signature.slice(lead.length)] } : undefined;
   },
 });
+
+const SENDS_PASSWORD: Pick<Scheme, 'header' | 'encoding' | 'key' | 'claim'> = {
+  header: PASSWORD_HEADER,
+  encoding: 'hex',
+  key: utf8,
+  claim(headers) {
+    const password = headers.get(PASSWORD_HEADER);
+    return password ? { signatures: [], password } : undefined;
+  },
+};
 
 /** https://www.standardwebhooks.com. Each sender that follows it names its events in its own way. */
 const STANDARD_WEBHOOKS: Pick<Scheme, 'header' | 'encoding' | 'key' | 'claim' | 'id'> = {
@@ -234,6 +252,15 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     type: (_headers, event) => event.topic,
     id: (_headers, event) => event.external_id,
   },
+  // Its body is the one that Admin gives to paste there. A name that Datadog did not fill in still starts with `$`.
+  datadog: {
+    ...SENDS_PASSWORD,
+    type: (_headers, { transition, event_type: type }) => typeof transition === 'string' && /^[A-Za-z]/.test(transition)
+      ? `monitor.${transition.toLowerCase().replace(/[ -]/g, '_')}` : type,
+    id: (_headers, { id, transition }) => typeof id === 'string' && /^\w/.test(id) ? `${id}:${String(transition)}` : undefined,
+  },
+  amplitude: { ...SENDS_PASSWORD, type: (_headers, payload) => payload.event_type, id: (_headers, payload) => payload.uuid ?? payload.$insert_id },
+  salesforce: { ...SENDS_PASSWORD, type: (_headers, payload) => payload.type },
 };
 
 /** Whether any sender's signature is here. Asked first, so a request with none costs the store nothing. */
@@ -301,6 +328,8 @@ function whatItTells(rules: Scheme, headers: Pick<Headers, 'get'>, payload: unkn
 }
 
 function signedBy(rules: Scheme, key: Uint8Array, claim: Claim, body: Uint8Array): boolean {
+  // Compared by their hashes, which are as long as each other whatever was sent.
+  if (claim.password !== undefined) return timingSafeEqual(sha256(claim.password), sha256(key));
   const expected = createHmac('sha256', key).update(claim.prefix ?? '').update(body).update(claim.suffix ?? '').digest();
   let matched = false;
   for (const signature of claim.signatures) {
@@ -312,6 +341,8 @@ function signedBy(rules: Scheme, key: Uint8Array, claim: Claim, body: Uint8Array
   }
   return matched;
 }
+
+const sha256 = (value: string | Uint8Array) => createHash('sha256').update(value).digest();
 
 const recent = (at: unknown, now: number, tolerance: number) =>
   typeof at === 'number' && Number.isFinite(at) && Math.abs(now - at) <= tolerance;
