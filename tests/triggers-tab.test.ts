@@ -1019,7 +1019,7 @@ test('an app that cannot sign is given a password in the form it takes, and its 
   const value = (html: string, id: string) => new RegExp(`id="${id}"[^>]*value="([^"]*)"`).exec(html)?.[1]?.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
   const datadog = await connect('datadog', { types: ['monitor.triggered'], conditions: [] });
   assert.deepEqual(JSON.parse(value(datadog.html(), 'trigger-issued')!), { 'X-Chickpea-Secret': 'pass-1234' }, 'as Datadog takes a header');
-  assert.match(datadog.html(), /aria-label="Password"[\s\S]*Datadog can't sign what it sends, so whoever has this can start Scout too\./);
+  assert.match(datadog.html(), /aria-label="Password"[\s\S]*Datadog doesn't sign what it sends, so whoever has this can start Scout too\./);
   const body = JSON.parse(value(datadog.html(), 'trigger-payload')!) as Record<string, string>;
   assert.equal(body.transition, '$ALERT_TRANSITION');
   const example = datadog.senders.datadog!.happens[0]!.sample.event;
@@ -1040,6 +1040,13 @@ test('an app that cannot sign is given a password in the form it takes, and its 
     assert.ok(read.kind === 'event' && matchesEventFilter({ types, conditions: [] }, read.type, read.payload), types.join());
   }
 
+  const hubspot = await connect('hubspot', { types: ['form.submitted'], conditions: [] });
+  assert.deepEqual([value(hubspot.html(), 'trigger-issued'), value(hubspot.html(), 'trigger-event')], ['pass-1234', 'form.submitted']);
+  assert.match(hubspot.html(), /contacts who fill in your form, with that form ticked for <b>re-enrollment<\/b>[\s\S]*their <b>name<\/b>, <b>email<\/b>/);
+  const events = [];
+  for (const types of [['deal.*'], ['deal.lost', 'deal.won'], []]) events.push(value((await connect('hubspot', { types, conditions: [] })).html(), 'trigger-event'));
+  assert.deepEqual(events, ['deal.created', 'deal.lost', 'deal.won'], 'a name that starts the trigger it is for');
+
   const github = await connect('github', { types: ['issues.opened'], conditions: [] });
-  assert.doesNotMatch(github.html(), /can't sign|aria-label="Password"/);
+  assert.doesNotMatch(github.html(), /doesn't sign|aria-label="Password"/);
 });

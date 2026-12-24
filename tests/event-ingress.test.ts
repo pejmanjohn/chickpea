@@ -277,6 +277,17 @@ test('one request asks for no event twice, and for no more than any sender puts 
   assert.equal(kept().length, 1);
 });
 
+test('HubSpot is let in by the password in its Authorization header, which nothing else on the way reads', async (t) => {
+  const { post, kept, disk } = await address(t, { scheme: 'hubspot', filter: { types: ['deal.won'], conditions: [] }, correlationPath: 'id' });
+  const deal = (changed: string, event = 'deal.won') => JSON.stringify({ event, id: '1', changed_at: changed, name: 'Acme renewal' });
+  for (const wrong of [`Bearer ${SECRET}`, 'another']) assert.deepEqual(await post(deal('1'), { authorization: wrong }), [401, { error: 'signature_refused' }]);
+  const answers = [];
+  for (const body of [deal('1'), deal('1'), deal('2'), deal('3', 'deal.lost')]) answers.push((await post(body, { authorization: SECRET }))[1] as { status: string });
+  assert.deepEqual(answers.map(({ status }) => status), ['queued', 'duplicate', 'queued', 'filtered']);
+  assert.equal(kept().length, 2);
+  assert.ok(!disk().includes(SECRET));
+});
+
 test('a sender that cannot sign is let in by its password, and one without it learns nothing', async (t) => {
   const { post, kept, disk } = await address(t, { scheme: 'datadog', filter: { types: ['monitor.triggered'], conditions: [] }, correlationPath: 'monitor_id' });
   const alert = (transition: string, id = '1') => JSON.stringify({ id, transition, monitor_id: '4321', title: 'Checkout is slow' });
