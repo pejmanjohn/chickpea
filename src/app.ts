@@ -6,7 +6,7 @@ import { instrument, type FlueObservation } from '@flue/runtime';
 import { Hono, type Context } from 'hono';
 
 import { ADMIN_ROUTE_PATHS } from './admin/route-paths.ts';
-import { CHICKPEA_SLACK_AGENT_NAME } from './agents/names.ts';
+import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, CHICKPEA_SLACK_AGENT_NAME } from './agents/names.ts';
 import {
   getConfigStore,
   getIdentityStore,
@@ -41,6 +41,7 @@ import { publishActivityStatus } from './slack/activity-publisher.ts';
 import {
   agentFailureDiagnosticsInterceptor,
   observeAgentResultDiagnostics,
+  routineModelStepFacts,
 } from './slack/agent-failure-diagnostics.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from './slack/follow-up-fold.ts';
 import {
@@ -207,7 +208,8 @@ instrument({
   key: Symbol.for('chickpea.model-step-latency'),
   interceptor: (operation, _context, next) => modelSteps.intercept(operation, next),
   observe(event, context) {
-    modelSteps.observe(event, () => (context.agentName === CHICKPEA_SLACK_AGENT_NAME ? slackTurnJobIdOf(event) : undefined), context.agentName);
+    modelSteps.observe(event, () => (context.agentName === CHICKPEA_SLACK_AGENT_NAME ? slackTurnJobIdOf(event) : undefined),
+      context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME ? routineModelStepFacts : undefined);
   },
   dispose() {},
 });

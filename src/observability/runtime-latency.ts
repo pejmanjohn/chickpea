@@ -1,6 +1,4 @@
-import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../agents/names.ts';
-import { routineModelStepFacts } from '../slack/agent-failure-diagnostics.ts';
-import { opaqueId } from '../work/admission.ts';
+import { opaqueId } from '../work/opaque-id.ts';
 import { classifyPromptFailure } from './prompt.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
@@ -1347,8 +1345,14 @@ export class ModelStepMarks {
     }, next);
   }
 
-  /** `turnJobIdOf`: the Slack turn the request belongs to, read only when a request or a compaction ends. */
-  observe(event: FlueObservation, turnJobIdOf: () => string | undefined = () => undefined, agentName?: string): void {
+  /**
+   * `turnJobIdOf`: the Slack turn the request belongs to, read only when a request or a compaction ends.
+   * `routineFacts`: given for a routine's request, what its step line says of a failed or blank response.
+   */
+  observe(
+    event: FlueObservation, turnJobIdOf: () => string | undefined = () => undefined,
+    routineFacts?: (event: Extract<FlueObservation, { type: 'turn' }>) => Record<string, unknown>,
+  ): void {
     try {
       if (event.type === 'compaction_start') {
         const key = event.instanceId ?? '';
@@ -1381,7 +1385,7 @@ export class ModelStepMarks {
         const startedAt = this.now();
         let size: ModelRequestSize | undefined;
         try {
-          size = modelRequestSize(event.request.input, agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME);
+          size = modelRequestSize(event.request.input, routineFacts !== undefined);
         } catch {
           // A request that cannot be measured is still timed.
         }
@@ -1407,10 +1411,9 @@ export class ModelStepMarks {
       this.open.delete(turnId);
       const { usage, output, finishReason } = event.response;
       const { request } = event;
-      const routine = agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME;
       const write = (stopped: boolean) => emitRuntimeLatency('model_step', {
         flueSubmissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : undefined,
-        ...(!stopped && routine ? routineModelStepFacts(event) : {}),
+        ...(!stopped && routineFacts ? routineFacts(event) : {}),
         turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
         modelToken: modelToken(request && `${request.providerId}/${request.requestedModel}`),
         purpose: event.purpose,
@@ -1433,7 +1436,7 @@ export class ModelStepMarks {
         clearedToolUses: open?.cleared?.toolUses,
         clearedInputTokens: open?.cleared?.inputTokens,
       }, this.sink);
-      if (event.isError && !routine) classifyPromptFailure(write);
+      if (event.isError && !routineFacts) classifyPromptFailure(write);
       else write(false);
     } catch {
       // Observability is best effort and never changes the model request.
