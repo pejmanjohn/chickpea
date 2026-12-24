@@ -260,7 +260,9 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     id: (_headers, { id, transition }) => typeof id === 'string' && /^\w/.test(id) ? `${id}:${String(transition)}` : undefined,
   },
   amplitude: { ...SENDS_PASSWORD, type: (_headers, payload) => payload.event_type, id: (_headers, payload) => payload.uuid ?? payload.$insert_id },
-  salesforce: { ...SENDS_PASSWORD, type: (_headers, payload) => payload.type },
+  // The run of the flow that sent it, where its owner filled that in. One run may be about several records.
+  salesforce: { ...SENDS_PASSWORD, type: (_headers, payload) => payload.type,
+    id: (_headers, { event_id: run, type, id }) => typeof run === 'string' && run ? `${run}:${String(type)}:${String(id)}` : undefined },
 };
 
 /** Whether any sender's signature is here. Asked first, so a request with none costs the store nothing. */

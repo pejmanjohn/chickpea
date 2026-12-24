@@ -1034,6 +1034,11 @@ test('an app that cannot sign is given a password in the form it takes, and its 
   assert.equal(JSON.parse(value(salesforce.html(), 'trigger-payload')!).type, 'lead.created');
   const named = await connect('salesforce', { types: ['order.*', 'order.shipped'], conditions: [] });
   assert.equal(JSON.parse(value(named.html(), 'trigger-payload')!).type, 'order.shipped', 'a sample that starts the trigger it is for');
+  for (const types of [['order.*'], ['opportunity.won'], ['a.b.*', 'c.*'], []]) {
+    const kit = await connect('salesforce', { types, conditions: [] });
+    const read = readSampleEvent('salesforce', undefined, value(kit.html(), 'trigger-payload')!);
+    assert.ok(read.kind === 'event' && matchesEventFilter({ types, conditions: [] }, read.type, read.payload), types.join());
+  }
 
   const github = await connect('github', { types: ['issues.opened'], conditions: [] });
   assert.doesNotMatch(github.html(), /can't sign|aria-label="Password"/);

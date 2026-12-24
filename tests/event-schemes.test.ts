@@ -422,4 +422,8 @@ test('Datadog, Amplitude and Salesforce events are named and known again by what
   assert.deepEqual(told('amplitude', { uuid: 'u', event_type: 'Subscription Started' }), ['other', 'id:u']);
   assert.deepEqual(told('amplitude', { $insert_id: 'i', event_type: 'purchase' }), ['purchase', 'id:i']);
   assert.deepEqual(told('salesforce', { type: 'lead.created', id: '00Q' }), ['lead.created', 'body']);
+  const lead = (event_id: string, id = '00Q') => told('salesforce', { type: 'lead.created', id, event_id })[1];
+  assert.equal(lead('run-1'), lead('run-1'));
+  assert.equal(new Set([lead('run-1'), lead('run-2'), lead('run-1', '00R')]).size, 3, 'a record that changes back is not a repeat, and one run may be about many');
+  assert.equal(lead(''), 'body');
 });

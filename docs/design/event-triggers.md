@@ -271,14 +271,17 @@ a password there, `X-Chickpea-Secret`. The maintainer accepted this for these th
 So Chickpea makes the password, 32 random bytes, and takes no pasted one. It is
 compared by hash, so the time taken says nothing of it. It works only for a trigger of
 one of these three: a sender that signs is never let in by its secret. The name of the
-header has "secret" in it because Cloudflare hides such a header in its logs. The
-person who sets the trigger up is told what it means for them. A trigger can still do
+header has "secret" in it because Cloudflare's own logs then hide it. That is a rule of
+theirs and covers no proxy that an owner puts in front, so nothing of ours logs the
+headers of a request either. The person who sets the trigger up is told what it means
+for them. A trigger can still do
 no more than its owner allowed, 50 times a day.
 
 Datadog and Salesforce send a body that their owner writes. Admin gives Datadog's to
 paste, made only of names that Datadog also uses in its own suggestion or that hold no
 quotes, since a body that is not JSON is no event. For Salesforce it gives a sample
-that starts the trigger it is for.
+that starts the trigger it is for, with a place for the ID of the flow's run. Without
+it a record that changes back and forth would look like a repeat.
 
 Secrets are kept by `ConnectionSecretSettingsStore`. It encrypts only the keys
 that `src/config/connection-secret-keys.ts` names and stores any other key as

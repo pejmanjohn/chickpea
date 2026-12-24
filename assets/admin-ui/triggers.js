@@ -83,7 +83,7 @@
   }
   var MONITOR_FIELDS = [["the priority", "priority"], ["the title", "title"], ["the scope", "scope"]];
   function salesforce(type, more) {
-    return Object.assign({ type: type, id: "006000000000001", name: "Acme renewal", owner: "Sam", link: "https://example.my.salesforce.com/006000000000001", at: "2026-10-02T18:45:22Z" }, more);
+    return Object.assign({ type: type, id: "006000000000001", name: "Acme renewal", owner: "Sam", link: "https://example.my.salesforce.com/006000000000001", event_id: "interview-sample" }, more);
   }
   var SENDERS = {
     github: {
@@ -352,8 +352,8 @@
       docs: "https://docs.datadoghq.com/integrations/webhooks/", sent: "", payload: JSON.stringify(DATADOG_BODY),
       carries: function (secret) { return JSON.stringify({ "X-Chickpea-Secret": secret }); },
       steps: function () {
-        return [["In Datadog, open <b>Integrations</b>, then <b>Webhooks</b>, and add a new one. Name it <b>chickpea</b>."], ["Paste this as the <b>URL</b>.", "address"], ["Paste this as the <b>Payload</b>, in place of what is there.", "payload"],
-          ["Tick <b>Custom Headers</b>, paste this there, and save it.", "secret"], ["In the message of each monitor that should start this, write <b>@webhook-chickpea</b>."]];
+        return [["In Datadog, open <b>Integrations</b>, then <b>Webhooks</b>, and add a new one. Give it a name no other has there, such as <b>chickpea-alerts</b>."], ["Paste this as the <b>URL</b>.", "address"], ["Paste this as the <b>Payload</b>, in place of what is there.", "payload"],
+          ["Tick <b>Custom Headers</b>, paste this there, and save it.", "secret"], ["In the message of each monitor that should start this, write <b>@webhook-</b> and that name, such as <b>@webhook-chickpea-alerts</b>."]];
       },
       happens: [
         { id: "went_off", repeats: true, about: "monitor", says: "a monitor goes off", gives: "says what's wrong and where to look first", name: "Monitors that went off", one: "alert", many: "alerts", tick: "", types: ["monitor.triggered"], groupBy: "monitor_id",
@@ -387,7 +387,8 @@
         return [["In Salesforce <b>Setup</b>, open <b>Named Credentials</b>. Make an <b>External Credential</b> with the protocol <b>Custom</b>, and give it a principal."], ["Add a custom header to it named <b>X-Chickpea-Secret</b>, with this as its value.", "secret"],
           ["Make a <b>Named Credential</b> that uses it, with this as its URL. Turn <b>Generate Authorization Header</b> off.", "origin"], ["In a permission set, give that principal to everyone whose work should start this."],
           ["In <b>Flow Builder</b>, make a record-triggered flow for " + (tick || "what should start this") + ", with an asynchronous path. There, choose <b>Create HTTP Callout</b>, the method <b>POST</b>, and this as its path.", "path"],
-          ["Paste this as its sample request.", "payload"], ["Fill in every field from the record, <b>at</b> with the current time, and <b>type</b> just as it is in the sample. Then activate the flow."]];
+          ["Paste this as its sample request. For its response, enter the example <b>{&quot;status&quot;:&quot;queued&quot;}</b> and don't connect yet.", "payload"],
+          ["Fill in each field from the record. Set <b>type</b> just as it is in the sample, and <b>event_id</b> to <b>{!$Flow.InterviewGuid}</b>. Then activate the flow."]];
       },
       happens: [
         { id: "won", says: "an opportunity is won", gives: "tells the team, with what they need to start", name: "Won opportunities", one: "opportunity", many: "opportunities", tick: "opportunities whose stage becomes <b>Closed Won</b>", types: ["opportunity.won"], groupBy: "id",
@@ -1329,7 +1330,8 @@
     // An example of what the trigger takes, so that what is made from it there starts it.
     function payloadOf(trigger) {
       var sender = SENDERS[trigger.sender];
-      var named = trigger.filter.types.find(function (type) { return !/\*$/.test(type); });
+      var types = trigger.filter.types;
+      var named = types.find(function (type) { return !/\*$/.test(type); }) || types.length && types[0].replace(/\*$/, "created");
       return sender.payload || JSON.stringify(Object.assign({}, happeningOf(trigger.sender, trigger.filter).sample.event, named ? { type: named } : {}));
     }
 
