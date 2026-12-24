@@ -23,6 +23,9 @@ import { SqliteConfigStore } from '../src/config/store.ts';
 import { countSchedulesPausedByDemotion, demoteConnectionAccount } from '../src/connections/store.ts';
 import { createEventIngressRoutes } from '../src/events/ingress-routes.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
+import { workspaceManagementMcpFetch } from '../src/management/mcp.ts';
+import { WorkspaceManagementService } from '../src/management/service.ts';
+import { SqliteManagementStore } from '../src/management/store.ts';
 import { resolveRoutineAgentAuthority, RoutineAuthorityError } from '../src/routines/agent-authority.ts';
 import { isEventTriggerId } from '../src/routines/ids.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
@@ -129,8 +132,183 @@ async function admin(t: TestContext) {
     return [response.status, await response.json() as unknown];
   };
   const disk = () => ['', '-wal'].map((suffix) => { try { return readFileSync(path + suffix).toString('latin1'); } catch { return ''; } }).join('');
-  return { config, identity, routines, settings, slack, transport, endpoint, ask, made, shown, deliver, disk };
+  const mcp = (available = true, store = config) => {
+    const management = new SqliteManagementStore(path);
+    t.after(() => management.close());
+    const service = new WorkspaceManagementService({
+      config: store, identity, management, settings, routines, triggerTransport: async () => transport, routineSchedulingAvailable: available,
+    });
+    return async (who: Person, name: string, args: object = {}, error?: string): Promise<Answer> => {
+      const call = workspaceManagementMcpFetch({ service, baseUrl: 'https://chickpea.example.test',
+        principal: { betterAuthUserId: 'ba_' + who, userId: 'user_' + who, membershipId: 'membership_' + who,
+          organizationId: 'org_oss', role: PEOPLE[who], clientId: 'test-triggers' } });
+      const response = await call(new Request('http://localhost/mcp', {
+        method: 'POST', headers: { accept: 'application/json, text/event-stream',
+          'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { agentId: AGENT, ...args } } }),
+      }));
+      const text = await response.text();
+      assert.equal(response.status, 200, text);
+      const { result } = JSON.parse(text.trimStart().startsWith('{') ? text : text.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+      assert.equal(result?.isError ?? false, !!error, text);
+      assert.equal(result?.structuredContent?.error?.code, error, text);
+      assert.doesNotMatch(text, /secretVersion|expectedSecretVersion|\/webhooks\/|trigger_[0-9a-f]{32}/);
+      return result.structuredContent;
+    };
+  };
+  return { config, identity, routines, settings, slack, transport, endpoint, ask, made, shown, deliver, disk, mcp };
 }
+
+const { connectionAccountIds, ...triggerFields } = FORM;
+const SAVE = { ...triggerFields, connectionIds: connectionAccountIds, idempotencyKey: 'save-1' };
+
+test('MCP saves a trigger once, Admin finishes setup, then a signed event starts its Agent', async t => {
+  const { mcp, routines, ask, shown, deliver } = await admin(t);
+  const call = mcp();
+  const empty = await call('maker', 'list_event_triggers');
+  assert.deepEqual(empty.triggers, []);
+  assert.deepEqual(empty.connections, [{ connectionId: 'connection_tracker', label: 'Tracker', personal: false }]);
+  assert.ok(empty.senders.includes('github'));
+  assert.deepEqual(empty.examples.find(({ when }: { when: string }) => when === 'a pull request is merged'), {
+    sender: 'github', when: 'a pull request is merged', eventName: 'pull_request', groupBy: 'pull_request.id',
+    filter: { types: ['pull_request.closed'], conditions: [{ path: 'pull_request.merged', op: 'is', value: 'true' }] },
+  });
+  const first = await call('maker', 'save_event_trigger', SAVE);
+  assert.equal(first.adminUrl, 'https://chickpea.example.test/admin/agents/' + AGENT);
+  assert.equal(first.trigger.needs, 'secret');
+  assert.equal(first.trigger.connected, false);
+  assert.deepEqual(await call('maker', 'save_event_trigger', SAVE), first);
+  const rows = await shown('maker');
+  assert.equal(rows.length, 1);
+  const [row] = rows;
+  assert.equal(row!.secretVersion, null);
+  assert.equal(await routines.getRoutine(row!.id), undefined);
+  assert.equal((await routines.listRevisions(row!.id))[0]?.saveSurface, 'mcp');
+  const { triggerId } = first.trigger;
+  const detail = async () => (await call('maker', 'list_event_triggers', { triggerId })).triggers[0];
+  assert.deepEqual((await detail()).definition, { ...triggerFields, connectionIds: connectionAccountIds });
+  const [status, setup] = await ask('maker', 'POST', '/' + row!.id + '/secret', { expectedSecretVersion: null });
+  assert.equal(status, 200);
+  assert.ok(setup.secret);
+  assert.equal((await detail()).connected, false);
+  assert.deepEqual(await deliver(row!.address, setup.secret, 'closed'), [200, { status: 'filtered' }]);
+  const heard = await detail();
+  assert.deepEqual([heard.connected, heard.lastRunAt], [true, null]);
+  assert.ok(!JSON.stringify(heard).includes(setup.secret));
+  assert.deepEqual(await deliver(row!.address, setup.secret), [200, { status: 'queued' }]);
+  assert.equal((await routines.claimDueEvents(Date.now())).started[0]?.routineId, row!.id);
+});
+
+test('MCP checks the same GitHub merge condition as Admin without saving or starting anything', async t => {
+  const { mcp, shown, routines, ask } = await admin(t);
+  const call = mcp();
+  for (const merged of [true, false]) {
+    const input = { sender: 'github', eventName: 'pull_request', groupBy: 'pull_request.id',
+      filter: { types: ['pull_request.closed'], conditions: [{ path: 'pull_request.merged', op: 'is', value: 'true' }] },
+      event: JSON.stringify({ action: 'closed', pull_request: { id: 41, merged, title: 'Never repeat this sample' } }) };
+    const check = await call('maker', 'check_event_trigger', input);
+    assert.deepEqual(check, (await ask('maker', 'POST', '/check', input))[1]);
+    assert.deepEqual([check.starts, check.grouped], [merged, true]);
+    assert.doesNotMatch(JSON.stringify(check), /Never repeat/);
+  }
+  assert.deepEqual(await shown('maker'), []);
+  assert.deepEqual((await routines.claimDueEvents(Date.now())).started, []);
+});
+
+test('MCP edits only as the owner, checks versions and never changes the destination or sender', async t => {
+  const { mcp, made, shown } = await admin(t);
+  const call = mcp();
+  await made();
+  const [row] = (await call('maker', 'list_event_triggers')).triggers;
+  const { triggerId, version } = row;
+  const edit = { ...SAVE, triggerId, version, name: 'High priority', idempotencyKey: 'edit' };
+  await call('admin', 'save_event_trigger', edit, 'not_allowed');
+  for (const patch of [{ sender: 'stripe' }, { channelId: 'C_CLOSED' }, { timezone: 'UTC' }]) {
+    await call('maker', 'save_event_trigger', { ...edit, ...patch }, 'invalid_input');
+  }
+  const saved = (await call('maker', 'save_event_trigger', edit)).trigger;
+  assert.equal(saved.name, edit.name);
+  assert.notEqual(saved.version, version);
+  assert.deepEqual((await call('maker', 'save_event_trigger', edit)).trigger, saved);
+  await call('maker', 'save_event_trigger', { ...edit, name: 'Changed request' }, 'changed_since_read');
+  await call('maker', 'save_event_trigger', { ...edit, idempotencyKey: 'stale' }, 'changed_since_read');
+  const pause = { triggerId, version: saved.version, action: 'pause', idempotencyKey: 'pause' };
+  const paused = (await call('admin', 'control_event_trigger', pause)).trigger;
+  assert.equal(paused.paused, true);
+  assert.deepEqual((await call('admin', 'control_event_trigger', pause)).trigger, paused);
+  await call('maker', 'control_event_trigger', pause, 'changed_since_read');
+  const resume = { triggerId, version: paused.version, action: 'resume', idempotencyKey: 'resume' };
+  assert.equal((await call('maker', 'control_event_trigger', resume)).trigger.status, 'active');
+  assert.equal((await shown('maker'))[0]!.name, edit.name);
+});
+
+test('an interrupted MCP edit can bind only the accounts from the original request', async t => {
+  const { mcp, made, config } = await admin(t);
+  await made();
+  const call = mcp();
+  const [{ triggerId, version }] = (await call('maker', 'list_event_triggers')).triggers;
+  const edit = { ...SAVE, triggerId, version, name: 'Read only the event', connectionIds: [] };
+  const interrupted = mcp(true, failing(config, 'putAgentScheduleReference', away));
+  await interrupted('maker', 'save_event_trigger', edit, 'temporarily_unavailable');
+  const incomplete = await call('maker', 'list_event_triggers', { triggerId });
+  const [rowBeforeRetry] = incomplete.triggers;
+  assert.equal(rowBeforeRetry.needs, 'edit');
+  assert.equal(rowBeforeRetry.canEdit, false);
+  assert.equal(rowBeforeRetry.definition, undefined);
+  assert.match(incomplete.nextStep, /identical request/);
+  await call('maker', 'save_event_trigger', { ...edit, version: rowBeforeRetry.version, connectionIds: SAVE.connectionIds }, 'not_allowed');
+  await call('maker', 'save_event_trigger', { ...edit, connectionIds: SAVE.connectionIds }, 'changed_since_read');
+  assert.equal((await call('maker', 'save_event_trigger', edit)).trigger.needs, null);
+  const [row] = (await call('maker', 'list_event_triggers', { triggerId })).triggers;
+  assert.deepEqual(row.definition.connectionIds, []);
+});
+
+test('MCP enforces editor, Channel, capability and account boundaries before any save', async t => {
+  const { mcp, made, shown, slack } = await admin(t);
+  const call = mcp();
+  await call('stranger', 'list_event_triggers', {}, 'not_allowed');
+  await call('stranger', 'save_event_trigger', SAVE, 'not_allowed');
+  const sample = { sender: 'github', filter: SAVE.filter, groupBy: null, event: '{}' };
+  await call('stranger', 'check_event_trigger', sample, 'not_allowed');
+  await call('maker', 'check_event_trigger', sample, 'invalid_input');
+  await call('maker', 'check_event_trigger', { ...sample, sender: 'linear' }, 'invalid_input');
+  const invalid = await call('maker', 'check_event_trigger', { ...sample, sender: 'stripe', event: 'oops' }, 'invalid_input');
+  assert.match(invalid.error.message, /invented JSON/);
+  assert.doesNotMatch(invalid.error.message, /paste/i);
+  const secret = 'whsec_' + 'a'.repeat(26);
+  await call('maker', 'check_event_trigger', { ...sample, sender: 'stripe', event: JSON.stringify({ type: secret }) }, 'invalid_input');
+  await call('maker', 'save_event_trigger', { ...SAVE, task: 'Use ' + secret }, 'invalid_input');
+  await call('maker', 'save_event_trigger', { ...SAVE, task: 'Use xoxb-' + 'a'.repeat(25) }, 'invalid_input');
+  await call('maker', 'save_event_trigger', { ...SAVE, connectionIds: ['connection_broken'] }, 'invalid_input');
+  await call('maker', 'save_event_trigger', { ...SAVE, groupBy: '..bad' }, 'invalid_input');
+  await call('maker', 'save_event_trigger', { ...SAVE, filter: { types: ['*'], conditions: [] } }, 'invalid_input');
+  await call('maker', 'save_event_trigger', { ...SAVE, version: '1234567890123456' }, 'invalid_input');
+  slack.left.add('C_OPEN');
+  await call('maker', 'save_event_trigger', SAVE, 'invalid_input');
+  const off = mcp(false);
+  assert.equal((await off('maker', 'list_event_triggers')).available, false);
+  await off('maker', 'save_event_trigger', SAVE, 'temporarily_unavailable');
+  assert.deepEqual(await shown('maker'), []);
+  await made({ channelId: 'C_CLOSED' });
+  const [hidden] = (await call('admin', 'list_event_triggers')).triggers;
+  const detail = await call('admin', 'list_event_triggers', { triggerId: hidden.triggerId });
+  assert.doesNotMatch(JSON.stringify(detail.triggers), /C_CLOSED|Triage new issues|issue\.number|issues\.opened/i);
+  assert.equal(detail.triggers[0].definition, undefined);
+  assert.equal(detail.triggers[0].canEdit, false);
+});
+
+test('MCP leaves a definition with signing material in Admin and never saves over a redacted value', async t => {
+  const { mcp, made } = await admin(t);
+  const call = mcp();
+  const value = 'whsec_' + 'b'.repeat(26);
+  await made({ filter: { types: [], conditions: [{ op: 'is', path: 'note', value }] } });
+  const [{ triggerId, version }] = (await call('maker', 'list_event_triggers')).triggers;
+  const result = await call('maker', 'list_event_triggers', { triggerId });
+  assert.ok(!JSON.stringify(result).includes(value));
+  assert.equal(result.triggers[0].definition, undefined);
+  assert.equal(result.triggers[0].canEdit, false);
+  await call('maker', 'save_event_trigger', { ...SAVE, triggerId, version }, 'not_allowed');
+});
 
 test('a trigger made in Admin takes its sender\'s events at the address it was given, and starts a run', async (t) => {
   const { ask, deliver, routines, shown, disk } = await admin(t);

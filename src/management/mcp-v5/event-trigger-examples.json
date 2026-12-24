@@ -1,0 +1,16 @@
+[
+  {"sender":"github","when":"a new issue is opened","filter":{"types":["issues.opened"],"conditions":[]},"groupBy":"issue.id","eventName":"issues"},
+  {"sender":"github","when":"someone comments on an issue or pull request","filter":{"types":["issue_comment.created"],"conditions":[]},"groupBy":"issue.id","eventName":"issue_comment"},
+  {"sender":"github","when":"a pull request is opened","filter":{"types":["pull_request.opened"],"conditions":[]},"groupBy":"pull_request.id","eventName":"pull_request"},
+  {"sender":"github","when":"a pull request is merged","filter":{"types":["pull_request.closed"],"conditions":[{"path":"pull_request.merged","op":"is","value":"true"}]},"groupBy":"pull_request.id","eventName":"pull_request"},
+  {"sender":"github","when":"a workflow fails","filter":{"types":["workflow_run.completed"],"conditions":[{"path":"workflow_run.conclusion","op":"is","value":"failure"}]},"groupBy":"workflow_run.id","eventName":"workflow_run"},
+  {"sender":"stripe","when":"a payment is disputed","filter":{"types":["charge.dispute.created"],"conditions":[]},"groupBy":"data.object.id"},
+  {"sender":"stripe","when":"an invoice payment fails","filter":{"types":["invoice.payment_failed"],"conditions":[]},"groupBy":"data.object.id"},
+  {"sender":"stripe","when":"a subscription is created","filter":{"types":["customer.subscription.created"],"conditions":[]},"groupBy":"data.object.id"},
+  {"sender":"sentry","when":"a new issue appears","filter":{"types":["issue.created"],"conditions":[]},"groupBy":"data.issue.id","eventName":"issue"},
+  {"sender":"sentry","when":"an issue alert goes off","filter":{"types":["event_alert.triggered"],"conditions":[]},"groupBy":"data.event.issue_id","eventName":"event_alert"},
+  {"sender":"linear","when":"an issue is created","filter":{"types":["Issue.create"],"conditions":[]},"groupBy":"data.id"},
+  {"sender":"linear","when":"someone comments on an issue","filter":{"types":["Comment.create"],"conditions":[]},"groupBy":"data.issueId"},
+  {"sender":"zendesk","when":"a ticket is created","filter":{"types":["zen:event-type:ticket.created"],"conditions":[]},"groupBy":"detail.id"},
+  {"sender":"zendesk","when":"a comment is added to a ticket","filter":{"types":["zen:event-type:ticket.comment_added"],"conditions":[]},"groupBy":"detail.id"}
+]

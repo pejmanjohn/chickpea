@@ -13,7 +13,8 @@ import PLAYBOOK from '../src/management/playbook/playbook.json' with { type: 'js
 import { PLAYBOOK_TOPICS, playbookForReader, playbookSection, type PlaybookTopic } from '../src/management/playbook/index.ts';
 import { guideFindings, guideVocabulary } from '../src/management/playbook/names.ts';
 // @ts-expect-error Build tooling JavaScript helper.
-import { readPlaybook } from '../scripts/build-playbook.mjs';
+import { readPlaybook, readTriggerExamples } from '../scripts/build-playbook.mjs';
+import examples from '../src/management/mcp-v5/event-trigger-examples.json' with { type: 'json' };
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 
 type ToolResult = {
@@ -69,6 +70,10 @@ async function harness(t: TestContext, suffix: string, cardSession: boolean) {
     (await rpc('tools/call', { name: 'get_guide', arguments: args })) as ToolResult;
   return { rpc, guide };
 }
+
+test('MCP trigger examples track the event names, conditions and grouping in the Admin picker', () => {
+  assert.deepEqual(examples, JSON.parse(JSON.stringify(readTriggerExamples())), 'Run npm run playbook:build');
+});
 
 test('playbook.json is the Markdown, and every include names a partial some section uses', () => {
   assert.deepEqual(PLAYBOOK, readPlaybook(), 'playbook.json is stale: run npm run playbook:build');
@@ -216,6 +221,8 @@ const STARTS_A_JOB = {
   practice_agent: 'test-drive',
   update_agent: 'edit',
   save_schedule: 'schedule',
+  list_event_triggers: 'triggers',
+  save_event_trigger: 'triggers',
   add_agent_to_channel: 'roll-out',
   check_agent: 'check-in',
 } as const satisfies Record<string, PlaybookTopic>;
