@@ -260,7 +260,7 @@ HMAC over the body has neither, so two equal events would look like one.
 PostHog and Granola use it too, and have rows of their own because each names its
 events in its own way.
 
-Notion makes a token, posts it to the address once, and signs with it after somebody has
+Notion makes a token, posts it to the address, and signs with it after somebody has
 pasted it back in Notion. Nothing vouches for that first post: whoever knows the address
 can send one, and any editor of the Agent can work the address out. So what comes is an
 offer and not a secret:

@@ -437,7 +437,8 @@
       steps: function (tick, names) {
         return [["In Notion's developer settings, press <b>New connection</b> or open one you have. Under <b>Content access</b>, give it the pages this is about."],
           ["Open its <b>Webhooks</b> tab, press <b>Create a subscription</b>, and paste this as the <b>Webhook URL</b>.", "address"],
-          ["Leave " + (tick ? "<b>" + tick + "</b>" : names || "the events to send") + " ticked, and press <b>Create subscription</b>. Notion ticks more to begin with, and the rest does no harm."],
+          [tick || names ? "Leave " + (tick ? "<b>" + tick + "</b>" : "the events that match " + names) + " ticked, and press <b>Create subscription</b>. Notion ticks more to begin with, and the rest does no harm."
+            : "Tick every event, and press <b>Create subscription</b>."],
           ["Notion now sends a token here. Press <b>Verify</b> there, paste it, and press <b>Verify subscription</b>.", "offer"], ["Once Notion has taken it, press this.", "accepted"]];
       },
       happens: [

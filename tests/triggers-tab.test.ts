@@ -1063,6 +1063,17 @@ test('Notion\'s token is taken there and back: one that it refuses is thrown awa
   assert.ok(!/comment/.test(JSON.stringify(senders.notion!.happens)), 'its connection cannot read comments');
 });
 
+test('Notion\'s step about events fits what was chosen: one by its name there, several by theirs, or all of them', async () => {
+  const step = async (types: string[]) => {
+    const { html, click } = await tab([{ ...TRIGGER, sender: 'notion', needs: 'secret', secretVersion: null, connected: false, filter: { types, conditions: [] } }]);
+    await click('trigger-setup', { 'data-trigger-id': 'trigger_1' });
+    return [...html().matchAll(/<li><p>([\s\S]*?)<\/p>/g)][2]![1]!.split('. ')[0];
+  };
+  assert.equal(await step(['page.created']), 'Leave <b>Page created</b> ticked, and press <b>Create subscription</b>');
+  assert.equal(await step(['page.*', 'view.created']), 'Leave the events that match <b>page.*</b>, <b>view.created</b> ticked, and press <b>Create subscription</b>');
+  assert.equal(await step([]), 'Tick every event, and press <b>Create subscription</b>.');
+});
+
 test('a trigger that Notion has not verified says so in the list, and picks up where it was left', async () => {
   const waiting = { ...TRIGGER, sender: 'notion', status: 'needs_attention', needs: 'secret', secretVersion: null, connected: false, filter: { types: ['page.created'], conditions: [] } };
   const { html, click, answers, pass } = await tab([waiting]);
