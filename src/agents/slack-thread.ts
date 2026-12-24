@@ -1085,6 +1085,7 @@ export function useChickpeaSlackRuntimeCapabilities(
   const webTurn = useWebTurn(signal?.turnJobId);
   let management: DeferredSlackManagementTools | undefined;
   useRuntimePlanAgent(plan, id, {
+    interactive: true,
     responseMetadataModel: plan.model,
     ...(turn ? { turn } : {}),
     ...(threadImages?.length ? { threadImages } : {}),
@@ -1383,6 +1384,8 @@ export function useRuntimePlanAgent(
   plan: RuntimePlanV2,
   id: string,
   options: {
+    /** A reply to a person in Slack or web chat. */
+    interactive?: boolean;
     responseMetadataModel?: string;
     sandboxConversationKey?: string;
     connectorUsageCorrelation?: import('../connections/managed-tools.ts').ManagedToolUsageCorrelation;
@@ -1517,7 +1520,7 @@ export function useRuntimePlanAgent(
   }
   const runtimeInstructions = options.instructionsInSystemBase !== true;
   if (runtimeInstructions) useInstruction(RUNTIME_PLAN_INSTRUCTIONS.honesty);
-  if (hostedNative(plan)) useInstruction(HOSTED_CLAUDE_LIMITS);
+  if (hostedNative(plan)) useInstruction(options.interactive ? HOSTED_CLAUDE_LIMITS : HOSTED_ROUTINE_LIMITS);
   useInstruction(runtimePlanConnectedServicesInstruction(plan));
   if (options.slackCapabilities) {
     useInstruction(runtimePlanSlackCapabilitiesInstruction(options.slackCapabilities));
@@ -1756,8 +1759,11 @@ function parseSlackRuntimePlan(value: unknown): RuntimePlanV2 {
   return plan;
 }
 
-export const HOSTED_CLAUDE_LIMITS =
-  'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn. Say so if requested. Read text files with read_slack_file.';
+const HOSTED_UNAVAILABLE =
+  'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn.';
+const HOSTED_ROUTINE_LIMITS = HOSTED_UNAVAILABLE + ' Say so if requested. Read text files with read_slack_file.';
+export const HOSTED_CLAUDE_LIMITS = HOSTED_UNAVAILABLE +
+  ' If asked for these or practice runs, say you need an API key for that and do the rest. Read text files with read_slack_file.';
 
 /**
  * The coding-workspace tools mount when the plan has the coding-workspace

@@ -108,7 +108,7 @@ export async function engineAuthorityReply(call: <T>(fn: (stores: TagStateStores
   }
   if (request.kind !== 'occurrence') return { ok: true, value: decision };
   return { ok: true, value: { kind: 'occurrence', v: 1,
-    decision: typeof decision === 'object' && decision.kind === 'checked' ? 'turn_ended' : decision } };
+    decision: decision === 'web_unavailable' || typeof decision === 'object' && decision.kind === 'checked' ? 'turn_ended' : decision } };
 }
 
 export async function authorizeEarlySource(stores: TagStateStores, env: PlatformEnv, input: EngineStart) {

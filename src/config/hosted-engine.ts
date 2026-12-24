@@ -10,7 +10,8 @@ import { subscriptionFundingCurrent, subscriptionRunFunded } from './platform-fu
 import type { PlatformEnv } from './state-backend.ts';
 
 export function hostedSlackTurn(turn: NormalizedSlackTurn) {
-  return !!turn.userId && !isWebConversationId(turn.channelId) && !turn.agentAsk && !turn.setupWake &&
+  return !!turn.userId && (!isWebConversationId(turn.channelId) || turn.channelType === 'im') &&
+    !turn.agentAsk && !turn.setupWake &&
     turn.frontDesk?.via !== 'handoff' && !turn.eventId.startsWith('oauthresume:');
 }
 
@@ -39,7 +40,8 @@ export function routeRefusal(env: PlatformEnv, plan: RuntimePlanV2) {
   if (plan.installation?.installationId !== id) return 'installation';
   if (route?.connection?.installationId !== id) return 'connection_installation';
   if (route.connection.workspaceId !== plan.conversation.workspaceId) return 'workspace';
-  if (isWebConversationId(plan.conversation.channelId)) return 'web';
+  if (isWebConversationId(plan.conversation.channelId) &&
+      (!plan.actorMembershipId || plan.conversation.surface !== 'direct_message')) return 'web';
   if (plan.conversation.surface !== 'channel_thread' && plan.conversation.surface !== 'direct_message') return 'surface';
   if (!workspaceVendor(route.provider)) return 'provider';
   if (route.payer !== 'workspace-subscription') return 'payer';

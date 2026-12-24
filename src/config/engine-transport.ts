@@ -7,7 +7,8 @@ import type { TagStateStores } from '../state/tag-state-stores.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { resolveOccurrence } from '../routines/engine-execution.ts';
 import { occurrencePermit } from './hosted-source-verifier.ts';
-import { hostedOccurrenceAuthority, hostedSlackAuthority, type OccurrenceAuthority, requireEngineAdmission, type EngineAuthorityDecision, type EngineAuthorityRequest, type ScopedEngineDecision } from './engine-authority.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
+import { hostedOccurrenceAuthority, hostedSlackAuthority, prepareHostedWebCheck, type OccurrenceAuthority, requireEngineAdmission, type EngineAuthorityDecision, type EngineAuthorityRequest, type ScopedEngineDecision } from './engine-authority.ts';
 import { currentRefusal, warmRefusal } from './hosted-engine.ts';
 import { hostedOccurrenceRefusal, hostedRefusal, type HostedReason } from './hosted-refusal.ts';
 import { validClaudeToken } from './engine-credential.ts';
@@ -89,9 +90,10 @@ export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
     stage = 'connection_unusable';
     const occurrence = request.kind === 'occurrence' && resolveOccurrence(stores.routines, request);
     if (occurrence === 'stopped') return deny('stopped', 'stopped');
-    const provider = request.kind === 'occurrence'
-      ? occurrence && occurrence.plan.modelRoute?.provider
-      : stores.turnJobs.getFrozenRuntimePlan(request.turnJobId)?.runtimePlan.modelRoute?.provider;
+    const plan = request.kind === 'occurrence'
+      ? occurrence && occurrence.plan
+      : stores.turnJobs.getFrozenRuntimePlan(request.turnJobId)?.runtimePlan;
+    const provider = plan && plan.modelRoute?.provider;
     if (!provider) return deny('not_staged', 'not_staged');
     if (!workspaceVendor(provider)) return deny('provider');
     let selected = readWorkspaceConnection(store, provider);
@@ -106,10 +108,16 @@ export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
     } finally {
       clearTimeout(timer);
     }
+    stage = 'web';
+    const access = request.kind === 'slack_turn' && isWebConversationId(plan.conversation.channelId)
+      ? await prepareHostedWebCheck(stores, env, request.turnJobId, { instanceId: request.instanceId, phase: request.hosted!.phase, by })
+      : undefined;
+    if (access === 'web_unavailable') return access;
+    const web = access;
     function decide(allowExpired = false) {
       stage = 'owner_error';
       const authority = request.kind === 'occurrence' ? hostedOccurrenceAuthority(stores, request, env)
-        : hostedSlackAuthority(stores, request, env);
+        : hostedSlackAuthority(stores, request, env, web);
       if ('decision' in authority) return deny(authority.reason, authority.decision);
       stage = 'connection_unusable';
       const view = readConnectionInTransaction(store, selected.vendor, selected);

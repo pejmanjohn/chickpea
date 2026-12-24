@@ -204,7 +204,7 @@ for (const scenario of cases) {
           }
           if (call.op === 'claim') {
             if (scenario.startsWith('long ')) assert.equal(call.request.command.turn.effort, 'high');
-            if (files) catalogs.push(call.request.command.turn);
+            if (files || installationId) catalogs.push(call.request.command.turn);
             assert.equal(call.attachBy, undefined);
             assert.equal(call.request.job.expiresAt, state.routines.getRun(occurrenceId)!.deadlineAt);
           }
@@ -695,6 +695,8 @@ for (const scenario of cases) {
           assert.equal(seen.starts, 0);
           assert.deepEqual(seen.link, []);
         } else if (!failed) {
+          assert.match(catalogs[0]!.instructions, /unavailable on this turn\. Say so if requested\. Read text files with read_slack_file\./);
+          assert.doesNotMatch(catalogs[0]!.instructions, /say you need an API key for that and do the rest/);
           assert.ok(seen.spends > 0);
           assert.ok(checks.length >= 2 && checks.every(c => c.kind === 'occurrence' && !c.claimBy));
           assert.ok(!seen.catalogs.flat().some(name => name.startsWith('workspace_') || name === 'generate_image'));

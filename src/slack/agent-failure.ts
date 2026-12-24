@@ -10,6 +10,11 @@ export class SubscriptionPlanLimit extends Error {
   static readonly marker = 'Slack worker failed (plan_limit).';
 }
 
+export class WebAccessUnavailable extends Error {
+  static readonly marker = 'Slack worker failed (web_access_unavailable).';
+  constructor() { super(WebAccessUnavailable.marker); }
+}
+
 // Flue can retry an error containing an HTTP status. Separate the digits
 // so a deployment setting such as 503 cannot look like one.
 export function monthlyHoursMarker(hours: number) {

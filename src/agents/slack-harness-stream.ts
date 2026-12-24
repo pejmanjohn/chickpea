@@ -5,7 +5,7 @@ import {
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { markUnspentEngineRequest } from '../config/model-access.ts';
 import { EngineLinkRefused } from '../sandbox/native/engine-host.ts';
-import { monthlyHoursMarker, SubscriptionPlanLimit } from '../slack/agent-failure.ts';
+import { monthlyHoursMarker, SubscriptionPlanLimit, WebAccessUnavailable } from '../slack/agent-failure.ts';
 import { HistoryOverflow, type SlackHarnessStep } from './slack-harness.ts';
 
 type ModelIdentity = Pick<AssistantMessage, 'api' | 'provider'> & { id: string };
@@ -66,10 +66,11 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
       const hours = error instanceof EngineLinkRefused && error.reason === 'capacity' ? error.monthlyHours : undefined;
       const final: AssistantMessage = { ...(text ? partial() : base), ...report, stopReason: reason,
         errorMessage: signal.aborted ? 'Slack turn stopped.' : error instanceof InstallationNotAdmittedError ? error.message :
+          error instanceof WebAccessUnavailable ? WebAccessUnavailable.marker :
           hours ? monthlyHoursMarker(hours) :
           error instanceof SubscriptionPlanLimit ? SubscriptionPlanLimit.marker :
           error instanceof HistoryOverflow ? '(request_too_large)' : 'Slack worker failed.' };
-      if (!report && (hours || error instanceof HistoryOverflow || error instanceof InstallationNotAdmittedError)) markUnspentEngineRequest(final);
+      if (!report && (hours || error instanceof WebAccessUnavailable || error instanceof HistoryOverflow || error instanceof InstallationNotAdmittedError)) markUnspentEngineRequest(final);
       stream.push({ type: 'error', reason, error: final });
     } finally {
       stream.end();

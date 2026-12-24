@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import * as v from 'valibot';
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../agents/names.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
-import type { ScopedEngineDecision, OccurrenceAuthority } from '../config/engine-authority.ts';
+import type { EngineDecision, OccurrenceAuthority } from '../config/engine-authority.ts';
 import type { TagStateRpc } from '../config/state-rpc.ts';
 import { ENGINE_TURN_MAX_MS } from '../sandbox/native/daemon-protocol.ts';
 import { engineId } from '../sandbox/native/engine-spec.ts';
@@ -117,7 +117,7 @@ export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: s
       occurrenceId: target.occurrenceId, attemptId: execution.attemptId };
     return {
       target, ...(envelope ? { envelope } : {}),
-      async check(starting = false, nonce?: string): Promise<ScopedEngineDecision> {
+      async check(starting = false, nonce?: string): Promise<EngineDecision> {
         try {
           const request = nonce ? { ...subject, nonce } : starting && target.engine === 'codex' ? { ...subject, claimBy: target.expiresAt } : subject;
           const result = await stub.engineAuthority(request, true);

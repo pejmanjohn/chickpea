@@ -442,8 +442,9 @@ for (const surface of ['Slack', 'web']) test(surface + ' cannot upgrade an assig
   assert.equal(getModelConnection.mock.callCount(), 2);
   if (surface === 'web') {
     const web = await withCloudflareUserAgent(() => routeAssignment(assignment, getConfigStore(env), env, turn));
-    assert.equal(web.modelUnavailable, true);
-    assert.equal(web.modelRoute, undefined);
+    assert.equal(web.modelUnavailable, undefined);
+    assert.equal(web.modelRoute?.payer, 'workspace-subscription');
+    assert.equal(web.modelRoute?.harness, 'claude-code');
   }
 });
 

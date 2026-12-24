@@ -23483,15 +23483,28 @@ const keyStatus = { subscriptionAvailable: true, method: 'api_key', state: 'acti
 const waitingStatus = { serverNow: providerNow, method: 'api_key', state: 'unavailable', revision: null, pending: true, attemptId: 'private-attempt',
   verificationUri: 'https://auth.openai.com/codex/device', userCode: 'TEST-CODE', nextPollAt: providerNow + 5000, expiresAt: providerNow + 900000 };
 
+for (const id of ['anthropic', 'openai'] as const) {
+  test(id + ' explains limits only for a connected and selected hosted subscription', async () => {
+    const note = "On a subscription, Agents can't yet code or make images, and practice runs and previews don't work. An API key covers all of it.";
+    const disconnected = { ...connectedStatus, state: 'retired', subscriptionConnected: false };
+    for (const [selfHosted, status, shown] of [
+      [false, connectedStatus, true], [true, connectedStatus, false], [false, keyStatus, false], [false, disconnected, false],
+    ] as const) {
+      const page = await subscriptionPage(id, false, status, { selfHosted });
+      assert.equal(page.card().split(note).length - 1, Number(shown));
+    }
+  });
+}
+
 async function subscriptionPage(id: 'openai' | 'anthropic', onboarding = false, status: object = { method: 'api_key', state: 'unavailable', revision: null },
-  options: { key?: ProviderSummaryFixture['status']; available?: boolean | null; failure?: number; credit?: boolean; count?: number | null; cloudflare?: boolean } = {}) {
+  options: { key?: ProviderSummaryFixture['status']; available?: boolean | null; failure?: number; credit?: boolean; count?: number | null; cloudflare?: boolean; selfHosted?: boolean } = {}) {
   const timerDelays: number[] = [];
   let elapsed = 0;
   const requests: unknown[] = [];
   const replies: FakeResponse[] = [];
   const token = { value: '' };
   const page = runAdminPageHarness({
-    cloudflare: options.cloudflare ?? true, now: providerNow, token, timerDelays, monotonicNow: () => elapsed,
+    cloudflare: options.cloudflare ?? true, selfHosted: options.selfHosted ?? true, now: providerNow, token, timerDelays, monotonicNow: () => elapsed,
     initialPath: onboarding ? '/admin/onboarding' : '/admin/settings/providers',
     ...(onboarding && { onboarding: { ...onboardingAt('choose_model'), stage: 'choose_provider' as const, providerId: null } }),
     modelProviders: [{ id, configured: false, source: 'missing', suggestions: [id === 'openai' ? 'openai/gpt-5.6-sol' : OFFERED_MODEL] }],

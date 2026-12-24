@@ -1,6 +1,7 @@
 import { routineDestinationBindingDigest } from '../routines/ids.ts';
 import { canEditAgent } from '../auth/permissions.ts';
 import { InstallationBindingLogic } from '../identity/installation-binding.ts';
+import { mayDmUnplacedAgent } from '../slack/agent-access.ts';
 import { conversationThreadTs, slackTurnSurface } from '../slack/thread-key.ts';
 import type { HostedReason } from './hosted-refusal.ts';
 import { hostedSlackTurn, routeRefusal, warmRefusal } from './hosted-engine.ts';
@@ -70,7 +71,7 @@ export interface OccurrenceAuthority {
 type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
 export type EngineDecision = EngineAuthorityDecision | 'renewal_failed' |
   { kind: 'workspace'; occurrenceProof?: string; source: import('../sandbox/native/engine-source-contract.ts').ClaimSource };
-export type ScopedEngineDecision = EngineDecision | { kind: 'checked'; v: 1; dispatchStartedAt: number };
+export type ScopedEngineDecision = EngineDecision | 'web_unavailable' | { kind: 'checked'; v: 1; dispatchStartedAt: number };
 export type EngineAuthorityReply = ScopedEngineDecision |
   { kind: 'hosted'; v: 1; nonce: string; decision: ScopedEngineDecision } | { kind: 'occurrence'; v: 1; decision: EngineDecision };
 
@@ -197,7 +198,7 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
 }
 
 function checkPrincipal({ config, identity }: TagStateStores, request: EngineAuthorityRequest,
-  incarnation: string | undefined | null): EngineAuthorityDecision {
+  incarnation: string | undefined | null, web = false): EngineAuthorityDecision {
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
   let agent: CustomAgentConfig;
   try { agent = config.getAgent(agentId); }
@@ -207,6 +208,14 @@ function checkPrincipal({ config, identity }: TagStateStores, request: EngineAut
   if (incarnation !== null && incarnation !== agent.credentialIncarnation) return 'agent_changed';
   const membership = actorMembershipId && activeConnectionMembership(workspaceId, identity.getOrganization(),
     identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
+  if (web && membership) {
+    const actor = { membershipId: membership.id, role: membership.role, fullMember: true };
+    if (!canEditAgent(actor, agent)) return 'member_inactive';
+    // The Slack placement decision holds only for unchanged grants. With no
+    // placement, the current creator and DM policy decide access locally.
+    if (!mayDmUnplacedAgent(agent, actor) && !config.listAgentChannelGrants(workspaceId).some(grant =>
+        grant.agentId === agentId && grant.status === 'active')) return 'member_inactive';
+  }
   const user = membership && identity.getUser(membership.userId);
   const activeMember = actorMembershipId === undefined || Boolean(membership && user && user.slackTeamId === workspaceId &&
     connectionActorMatches(actorMembershipId, membership,
@@ -219,10 +228,94 @@ function refused(decision: Exclude<EngineAuthorityDecision, 'allowed'>, reason: 
   return { decision, reason };
 }
 
+type WebCheck = (turn: import('../slack/installation-execution.ts').WebTurnIdentity, agentId: string) => boolean;
+
+// Only checks may reuse Slack's answer. The owner still compares its live
+// conversation and authority inside every transaction, even after renewal.
+export async function prepareHostedWebCheck(stores: TagStateStores, env: PlatformEnv, turnJobId: string,
+  issue?: { instanceId: string; phase: 'check' | 'permit'; by: number }): Promise<WebCheck | 'web_unavailable' | undefined> {
+  const { job, status } = stores.turnJobs.runnerView(turnJobId);
+  if (!job || status !== 'pending' || job.stop?.role === 'stopped' || job.stop?.role === 'held' || job.flueSettlement ||
+      !job.turn.actorMembershipId || !isWebConversationId(job.turn.channelId)) return;
+  const { workspaceId, channelId, actorMembershipId, userId } = job.turn;
+  const scope = requireInstallationScope(env);
+  const binding = InstallationBindingLogic.read(stores.config.db);
+  const org = stores.identity.getOrganization();
+  if (!scope || binding?.installationId !== scope.installationId || !org || binding.organizationId !== org.id ||
+      org.slackTeamId !== workspaceId) return;
+  if (issue && (job.dispatchEnvelope?.instanceId !== issue.instanceId ||
+      installationScopeOfObjectName(issue.instanceId)?.installationId !== scope.installationId)) return;
+  const cache = stores.turnJobs.webTurnChecks;
+  const [{ sameAuthority }, web] = await Promise.all([import('../web-chat/authority.ts'), stores.webChat()]);
+  const identity = JSON.stringify([scope.installationId, workspaceId, channelId, userId]);
+  const saved = cache.get(turnJobId);
+  const now = Date.now();
+  const reuse = issue?.phase === 'check' && saved?.authority && saved.until > now && saved.identity === identity &&
+    saved.authority.membershipId === actorMembershipId && saved.authority.agentId === job.assignment.agentId;
+  // Asks for one job share its entry, so two that Slack allows both stand. A
+  // denial, Stop or settlement removes it, and then no late answer counts.
+  const entry = saved?.identity === identity ? saved : { identity, authority: undefined, until: 0 };
+  cache.set(turnJobId, entry);
+  const until = reuse ? saved.until : now + 60_000;
+  const passed = reuse ? saved.authority : await askWebAccess(stores, env, job.turn, issue?.by);
+  if (passed === 'web_unavailable') return passed;
+  if (cache.get(turnJobId) !== entry) return;
+  if (!passed) {
+    cache.delete(turnJobId);
+    return;
+  }
+  return (turn, agentId) => {
+    const current = web.live(workspaceId, channelId);
+    if (!current || turn.channelId !== channelId || turn.workspaceId !== workspaceId ||
+        turn.actorMembershipId !== actorMembershipId || turn.userId !== userId ||
+        current.membershipId !== actorMembershipId || current.slackUserId !== userId ||
+        current.agentId !== agentId || !sameAuthority(passed, web.authority(current)) ||
+        cache.get(turnJobId) !== entry || Date.now() >= until) return false;
+    if (until > entry.until) Object.assign(entry, { authority: passed, until });
+    return true;
+  };
+}
+
+async function askWebAccess(stores: TagStateStores, env: PlatformEnv, turn: import('../slack/installation-execution.ts').WebTurnIdentity,
+  by?: number) {
+  const [{ localGatewayAppStores }, { resolveSlackInstallationExecutionContext, normalizeSlackInstallationExecutionError },
+    { createDirectSlackTransportFromWebClient }, { authorizeWebTurn }] = await Promise.all([
+    import('../state/tag-state-stores.ts'), import('../slack/installation-execution.ts'), import('../slack/transport/direct.ts'),
+    import('../web-chat/turn-fence.ts'),
+  ]);
+  const { config, identity, settings, webChat } = localGatewayAppStores(stores);
+  async function ask() {
+    const context = await resolveSlackInstallationExecutionContext(turn.workspaceId, env, {
+      config, settings, credentialDependencies: { state: identity, env },
+    }).catch(error => normalizeSlackInstallationExecutionError(error, turn.workspaceId));
+    if ('retryable' in context) return context.retryable ? 'web_unavailable' as const : undefined;
+    const slack = createDirectSlackTransportFromWebClient(context.client);
+    let authority: import('../web-chat/types.ts').WebChatAuthority | undefined;
+    const access = await authorizeWebTurn({ turn, store: webChat!, config, identity,
+      slackMember: id => slack.lookupMember(id), placementFacts: slack, passed: value => { authority = value; } });
+    return access === 'unavailable' ? 'web_unavailable' as const : access === 'allowed' ? authority : undefined;
+  }
+  if (!by) return ask();
+  // Split the remaining owner wait. Late reads have no way to populate the
+  // cache or issue a credential. The Agent's own 15 seconds began before this
+  // owner's, so leave time for the result to reach it.
+  for (const attempts of [2, 1]) {
+    const remaining = by - Date.now() - 1_500;
+    if (remaining <= 0) break;
+    const timeout = Promise.withResolvers<'web_unavailable'>();
+    const timer = setTimeout(() => timeout.resolve('web_unavailable'), remaining / attempts);
+    try {
+      const result = await Promise.race([ask(), timeout.promise]);
+      if (result !== 'web_unavailable') return result;
+    } finally { clearTimeout(timer); }
+  }
+  return 'web_unavailable' as const;
+}
+
 /** Called inside the issuing owner's transaction, after both host answers.
  * A hosted dispatch must be the exact stored Slack job even before its receipt.
  * An actor-less Slack turn still goes through resolveSlack's restrictions. */
-export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv) {
+export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv, web?: WebCheck) {
   const { turnJobId, instanceId, submissionId, hosted } = request;
   const scope = requireInstallationScope(env);
   if (!scope || hosted?.v !== 1 || request.kind !== 'slack_turn' || request.early !== undefined ||
@@ -240,24 +333,27 @@ export function hostedSlackAuthority(stores: TagStateStores, request: EngineAuth
   if (job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId) return refused('not_staged', 'dispatch_receipt');
   if (plan.harnessRevision !== hosted.harnessRevision) return refused('not_staged', 'harness_revision');
   if (submissionId !== slackSubmissionKey(instanceId, turnJobId)) return refused('not_staged', 'submission');
-  const checked = hostedAssignment(stores, request, env, plan, view);
+  const checked = hostedAssignment(stores, request, env, plan, view, web);
   return checked === 'allowed' ? { plan, dispatchStartedAt: job.dispatchStartedAt } : checked;
 }
 
 /** Bind the check to this owner's stores. The synchronous half runs inside
  * the same transaction as the first write, including during a retry. */
-export async function prepareHostedFreeze(stores: TagStateStores, env: PlatformEnv, provider = 'anthropic') {
+export async function prepareHostedFreeze(stores: TagStateStores, env: PlatformEnv, provider = 'anthropic', webJobId?: string) {
   if (!workspaceVendor(provider)) throw new EngineReplyRefused();
   const store = { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
   const selected = readWorkspaceConnection(store, provider);
   if (selected.method !== 'subscription' || !selected.usable && !(selected.expiresAt && selected.expiresAt <= Date.now()) ||
       await warmRefusal(env, provider)) throw new EngineReplyRefused();
+  const web = webJobId ? await prepareHostedWebCheck(stores, env, webJobId) : undefined;
+  if (web === 'web_unavailable') throw new EngineReplyRefused();
   return (turnJobId: string, plan: RuntimePlanV2) => {
+    if (webJobId && turnJobId !== webJobId) return false;
     const view = readConnectionInTransaction(store, selected.vendor, selected);
     if (!plan.modelRoute || !matchesConnection(plan.modelRoute, view) || view.accessRevision !== selected.accessRevision ||
         view.usable && !view.envelope) return false;
     const request = engineAuthorityRequest({ turnJobId, instanceId: '', submissionId: '' }, plan, plan.actorMembershipId);
-    return hostedAssignment(stores, request, env, plan, stores.turnJobs.runnerView(turnJobId)) === 'allowed';
+    return hostedAssignment(stores, request, env, plan, stores.turnJobs.runnerView(turnJobId), web) === 'allowed';
   };
 }
 
@@ -282,6 +378,7 @@ export function hostedOccurrenceAuthority(stores: TagStateStores, subject: Occur
   const current = resolveOccurrence(stores.routines, subject);
   if (!current || current === 'stopped') return refused(current ?? 'turn_ended');
   const { plan, target, run } = current;
+  if (isWebConversationId(plan.conversation.channelId)) return refused('not_staged', 'web');
   if (target.expiresAt <= Date.now()) return refused('turn_ended');
   const request = engineAuthorityRequest({ ...target, turnJobId: occurrenceRef(target.occurrenceId) }, plan, target.runsAsMembershipId);
   const owner = hostedOwner(stores, request, env, plan);
@@ -314,7 +411,7 @@ export function hostedOccurrenceAuthority(stores: TagStateStores, subject: Occur
 }
 
 function hostedAssignment(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv,
-  plan: RuntimePlanV2, view: ReturnType<TagStateStores['turnJobs']['runnerView']>): 'allowed' | ReturnType<typeof refused> {
+  plan: RuntimePlanV2, view: ReturnType<TagStateStores['turnJobs']['runnerView']>, web?: WebCheck): 'allowed' | ReturnType<typeof refused> {
   const owner = hostedOwner(stores, request, env, plan);
   if ('decision' in owner) return owner;
   const { org } = owner;
@@ -344,11 +441,13 @@ function hostedAssignment(stores: TagStateStores, request: EngineAuthorityReques
   if (assignment.model !== plan.model) return refused('route_changed', 'assignment_model');
   if (assignment.agent.id !== plan.agentId) return refused('route_changed', 'assignment_agent');
   if (assignment.workspaceId !== request.workspaceId) return refused('route_changed', 'assignment_workspace');
-  // A conversation need not have a linked principal. If the sender does
+  if (isWebConversationId(job.turn.channelId) && !web?.(job.turn, plan.agentId)) return refused('not_owner', 'web');
+  // A Slack conversation need not have a linked principal. If the sender does
   // have a membership, its current status still gates this permit.
   const sender = stores.identity.resolveSlackIdentity(request.workspaceId, job.turn.userId, org.id)?.membership;
   if (request.actorMembershipId && sender?.id !== request.actorMembershipId) return refused('member_inactive');
-  const principal = checkPrincipal(stores, sender ? { ...request, actorMembershipId: sender.id } : request, incarnation);
+  const principal = checkPrincipal(stores, sender ? { ...request, actorMembershipId: sender.id } : request, incarnation,
+    isWebConversationId(job.turn.channelId));
   if (principal !== 'allowed') return refused(principal);
   activateStoredModelCatalog(stores.settings.getSettings(catalogSettings), env);
   const reason = routeRefusal(env, plan);

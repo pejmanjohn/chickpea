@@ -9558,6 +9558,7 @@
         "\"route_changed\"",
         "\"stopped\"",
         "\"turn_ended\"",
+        "\"web_unavailable\"",
         {
           "object": {
             "decision": "#ScopedEngineDecision",
@@ -22116,6 +22117,7 @@
         "\"route_changed\"",
         "\"stopped\"",
         "\"turn_ended\"",
+        "\"web_unavailable\"",
         {
           "object": {
             "dispatchStartedAt": "number",
