@@ -260,7 +260,7 @@ HMAC over the body has neither, so two equal events would look like one.
 PostHog and Granola use it too, and have rows of their own because each names its
 events in its own way.
 
-Notion makes a token, posts it to the address once, and signs with it after somebody has
+Notion makes a token, posts it to the address, and signs with it after somebody has
 pasted it back in Notion. Nothing vouches for that first post: whoever knows the address
 can send one, and any editor of the Agent can work the address out. So what comes is an
 offer and not a secret:
@@ -284,6 +284,10 @@ offer and not a secret:
   whether Notion signs this post, and what it is signed with proves nothing yet;
 - whoever sends one gets the same `200` at once, before anything is looked up, whatever is
   at the address and whatever becomes of it.
+
+This was tried with a real workspace on 2026-12-24. The token is `secret_` and 43 letters
+and digits, and Notion takes the first one after it was sent again. The first event came
+within seconds, and an Agent read the page a minute after somebody had begun to write it.
 
 Notion signs each event's ID and time, and also which try it is, so the ID is the key. It
 tries for a day. An event more than six days old is refused, as Jira's is.
