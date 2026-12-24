@@ -117,7 +117,7 @@ import { isTransientSlackApiError } from '../slack/credentials.ts';
 import { slackPlatformErrorCode } from '../slack/errors.ts';
 import { SlackInstallationUnavailableError } from '../slack/installation-execution.ts';
 import { activeOwnerSlackUserIds } from '../slack/credits-ask.ts';
-import { SlackTransportError } from '../slack/transport/types.ts';
+import { type SlackTransport, SlackTransportError } from '../slack/transport/types.ts';
 import { getGithubConnection, isValidRepositoryFullName, type GithubConnection } from '../config/github-app.ts';
 import { newAgentCredentialIncarnation } from '../config/connection-credential-binding.ts';
 import {
@@ -541,6 +541,7 @@ export interface WorkspaceManagementServiceInput {
     | 'putAgentMemory'
   >;
   routines?: RoutineStore;
+  triggerTransport?: (workspaceId: string) => Promise<Pick<SlackTransport, 'lookupChannel' | 'channelHasMember'>>;
   /**
    * The installation's platform env, which a Node deployment does not have,
    * and its settings. A routine's run now judges its model by their stored
@@ -4849,6 +4850,24 @@ export class WorkspaceManagementService {
   async agentReader(context: ManagementActorContext, agentId: string) {
     const actor = await this.requireLiveActor(context);
     return { actor, agent: await this.requireEditableAgent(actor, agentId), stores: this.stores };
+  }
+
+  async triggerAccess(context: ManagementActorContext, agentId: string) {
+    const { actor, agent, stores } = await this.agentReader(context, agentId);
+    if (!stores.routines || !stores.triggerTransport) return undefined;
+    const user = await stores.identity.getUser(actor.userId);
+    const organization = await stores.identity.getOrganization();
+    if (!user?.slackUserId || !user.slackTeamId || organization?.id !== actor.organizationId || user.slackTeamId !== organization.slackTeamId) {
+      throw new ManagementError('forbidden', 'A Slack account in this workspace is required.');
+    }
+    const { triggerAvailability } = await import('../events/trigger-management.ts');
+    return {
+      surface: 'mcp' as const, principal: managementActorPrincipal(actor), agent,
+      who: { slackTeamId: user.slackTeamId, slackUserId: user.slackUserId },
+      config: stores.config as ConfigStore, identity: stores.identity as IdentityStore,
+      routines: stores.routines, transport: stores.triggerTransport, env: stores.env,
+      available: triggerAvailability(stores.env, await this.isRoutineSchedulingAvailable()),
+    };
   }
 
   /**

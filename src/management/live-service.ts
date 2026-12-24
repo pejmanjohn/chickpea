@@ -206,6 +206,7 @@ export function createLiveWorkspaceManagementService(
     management,
     memory: getMemoryStateStore(env),
     routines: getRoutineStore(env),
+    triggerTransport: slackTransport,
     ...(env ? { env } : {}),
     settings,
     work: getWorkStore(env),
