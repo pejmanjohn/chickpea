@@ -148,9 +148,9 @@ import {
   type AgentMemory,
   type MemoryStateStore,
 } from '../memory/types.ts';
-import { frontDeskTakeoverEventId } from '../slack/front-desk.ts';
+import { coAddressedEventId, frontDeskTakeoverEventId } from '../slack/front-desk.ts';
 import { isUiResponseEventId } from '../slack/requester-text-source.ts';
-import { CHANNEL_REQUEST_EVENT_PREFIX, WEB_CHAT_REQUEST_EVENT_PREFIX } from '../routines/provenance.ts';
+import { CHANNEL_REQUEST_EVENT_PREFIX, DM_REQUEST_EVENT_PREFIX, WEB_CHAT_REQUEST_EVENT_PREFIX } from '../routines/provenance.ts';
 import {
   formatRoutineLocalDateTime,
   routineNextRunTime,
@@ -9996,7 +9996,7 @@ function routineSourceRequest(actor: LiveManagementActor, channelId: string) {
       !origin.eventId || !origin.messageTs) return undefined;
 
   const { requestText, eventId, messageTs, threadTs } = origin;
-  // Web and front desk events embed conversation coordinates. Store an opaque
+  // Web, front desk and co-addressed events embed conversation coordinates. Store an opaque
   // digest, keeping the quotable Channel marker exclusive to that Channel.
   const digest = (prefix: string) => prefix + createHash('sha256').update(eventId).digest('hex').slice(0, 32);
   let sourceId = eventId;
@@ -10004,8 +10004,9 @@ function routineSourceRequest(actor: LiveManagementActor, channelId: string) {
     sourceId = digest(WEB_CHAT_REQUEST_EVENT_PREFIX);
   } else if (origin.conversationKind === 'channel' && origin.channelId === channelId && !isUiResponseEventId(eventId)) {
     sourceId = digest(CHANNEL_REQUEST_EVENT_PREFIX);
-  } else if (origin.conversationKind === 'im' && eventId === frontDeskTakeoverEventId(origin.channelId, messageTs)) {
-    sourceId = digest('dm_');
+  } else if (origin.conversationKind === 'im' && (eventId === frontDeskTakeoverEventId(origin.channelId, messageTs) ||
+      actor.actingAgentId && eventId === coAddressedEventId(origin.channelId, messageTs, actor.actingAgentId))) {
+    sourceId = digest(DM_REQUEST_EVENT_PREFIX);
   }
   return { requestText, eventId: sourceId, messageTs, threadTs };
 }

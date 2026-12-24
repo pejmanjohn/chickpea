@@ -73,6 +73,7 @@ import {
 } from '../slack/agent-access.ts';
 import { CHICKPEA_AGENT_ID } from '../config/agent-id.ts';
 import {
+  coAddressedEventId,
   frontDeskFailureLine,
   frontDeskTakeoverTurn,
   type FrontDeskOrigin,
@@ -2161,7 +2162,7 @@ async function admitCoAddressedTurns(input: {
     const coTurn: NormalizedSlackTurn = {
       workspaceId: turn.workspaceId,
       channelId: turn.channelId,
-      eventId: `co-addressed:${turn.channelId}:${turn.messageTs}:${agent.agentId}`,
+      eventId: coAddressedEventId(turn.channelId, turn.messageTs, agent.agentId),
       text: turn.text,
       userId: turn.userId,
       messageTs: turn.messageTs,

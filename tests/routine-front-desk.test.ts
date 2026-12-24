@@ -8,7 +8,7 @@ import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import { invokeSlackScheduleAction } from '../src/management/slack-schedule-actions.ts';
 import { resolveSlackManagementActor, scheduleToolOperation } from '../src/management/slack-tools.ts';
 import { quotableProvenance } from '../src/routines/provenance.ts';
-import { frontDeskTakeoverKey, frontDeskTakeoverTurn } from '../src/slack/front-desk.ts';
+import { coAddressedEventId, frontDeskTakeoverEventId, frontDeskTakeoverKey, frontDeskTakeoverTurn } from '../src/slack/front-desk.ts';
 import { enroll, savedSubscription } from './fixtures/engine-binding.ts';
 import { createManagementAdapterFixture, FIXTURE_NOW } from './helpers/management-adapter-fixture.ts';
 import { slackTurnSignal } from './helpers/slack-turn-signal.ts';
@@ -100,6 +100,24 @@ for (const [via, engine, once] of [
     assert.equal(quotableProvenance(source)?.requestText, null);
   });
 }
+
+test('the second Agent a DM names saves its own schedule, and only from its own turn of that message', async t => {
+  const f = await desk(t);
+  const signal = f.takeover('@other @digest send me the digest Mondays at 9 UTC.', '1800000000.000100');
+  const { channelId, messageTs } = signal;
+  for (const eventId of [
+    coAddressedEventId(channelId, messageTs, 'agent_other'), coAddressedEventId('D_OTHER', messageTs, f.agent.id),
+    coAddressedEventId(channelId, '1800000009.000100', f.agent.id), coAddressedEventId(channelId, messageTs, f.agent.id) + ':x',
+    frontDeskTakeoverEventId('D_OTHER', messageTs), frontDeskTakeoverEventId(channelId, messageTs) + ':x',
+  ]) assert.equal((await f.act({ ...signal, eventId, turnJobId: eventId }, digest)).outcome, 'failed', eventId);
+  assert.deepEqual(await f.routines.listRoutines(), []);
+  const eventId = coAddressedEventId(channelId, messageTs, f.agent.id);
+  const saved = await f.act({ ...signal, eventId, turnJobId: eventId }, digest);
+  assert.equal(saved.outcome, 'applied');
+  const source = (await f.routines.listRevisions(saved.routineId))[0]?.provenance;
+  assert.equal(source?.eventId, 'dm_' + createHash('sha256').update(eventId).digest('hex').slice(0, 32));
+  assert.equal(quotableProvenance(source!)?.requestText, null);
+});
 
 test('a new handoff edits and controls the schedule without moving it to the new thread', async t => {
   const f = await desk(t);
