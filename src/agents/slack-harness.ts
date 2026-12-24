@@ -772,13 +772,17 @@ export class SlackHarnessTurn {
         session.answer = event.text;
         return event;
       }
-      if ((latest && (!host || answerOnly)) || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
+      // A cut-off declaration can continue only through the unmounted
+      // placeholder. An actual tool still cannot follow a declared answer.
+      const continuation = event.kind === 'read' && event.name === '!' + REJECTED_TOOL && session.link.job.harness === 'claude-code';
+      if ((latest && (!host || answerOnly) && !continuation) ||
+          (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
         throw new Error('Slack worker ended or lost its place.');
       }
       if (event.kind === 'model') {
         if (permitted) throw new Error('Unexpected second Slack model request.');
         permitted = event.seq;
-        const followUp = afterTool && session.link.followUp && !session.sentFollowUp
+        const followUp = afterTool && !rejected && session.link.followUp && !session.sentFollowUp
           ? takeNativeFollowUp(this.submission.turnJobId, () => this.session === session)
           : undefined;
         if (followUp) session.sentFollowUp = { seq: event.seq, ...followUp };

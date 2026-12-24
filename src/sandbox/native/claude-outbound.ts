@@ -1,4 +1,5 @@
 import { hostedRejectionProof, openTransport } from '../../config/engine-transport-outbound.ts';
+import { ENGINE_BLOCKS, engineStop } from './engine-ending.ts';
 import type { EngineReport } from './engine-contract.ts';
 import { validPlaceholder } from './engine-spec.ts';
 import { isRecord, checkWindow, localReply, modelRequest, readCapped, refusalClass, type Arrival, type OutboundPolicy, type Outcome, type UsageReport } from './engine-policy.ts';
@@ -217,7 +218,7 @@ function policyRefusal(value: unknown, place: string | undefined, depth = 0, lis
  * The model the body names and the body to send, or why the request is refused. The body is the parsed value
  * serialized again, so the API reads exactly what was checked: of a repeated key only the value the parser kept.
  */
-function checkedMessagesBody(bytes: Uint8Array, bound: Arrival['claude']): { model: string; body: string } | Refusal {
+function checkedMessagesBody(bytes: Uint8Array, bound: Arrival['claude']): { model: string; body: string; tools: Set<string> } | Refusal {
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -256,7 +257,9 @@ function checkedMessagesBody(bytes: Uint8Array, bound: Arrival['claude']): { mod
           !Number.isSafeInteger(budget) || budget < 1 || budget > cap)) return 'body_shape';
     }
   }
-  return { model, body: JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, bound?.maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS) }) };
+  const names = new Set<string>();
+  if (Array.isArray(tools)) for (const tool of tools) if (typeof tool.name === 'string') names.add(tool.name);
+  return { model, tools: names, body: JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, bound?.maxOutputTokens ?? ENGINE_MAX_OUTPUT_TOKENS) }) };
 }
 
 type Usage = EngineReport['usage'];
@@ -292,17 +295,19 @@ export function usageScanner(
   onReport: (report: UsageReport) => Promise<void>,
   onByte?: () => void,
   onText?: () => void,
+  tools?: ReadonlySet<string>,
 ): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
   // Copied, because a chunk already passed on may be detached.
   let unfinished = NO_BYTES;
   let skipping = false;
+  const blocks = new Set<typeof ENGINE_BLOCKS[number]>();
   let message: { responseId: string; usage: Usage } | undefined;
 
   async function readLine(bytes: Uint8Array) {
     const line = decoder.decode(bytes);
     if (!line.startsWith('data:') ||
-      (!/"message_(?:start|delta)"/.test(line) && !(onText && line.includes('"content_block_delta"')))) return;
+      (!/"(?:message_(?:start|delta)|content_block_start)"/.test(line) && !(onText && line.includes('"content_block_delta"')))) return;
     let event: unknown;
     try {
       event = JSON.parse(line.slice('data:'.length));
@@ -316,14 +321,21 @@ export function usageScanner(
       onText = undefined;
     }
     if (event.type === 'message_start' && isRecord(event.message) && typeof event.message.id === 'string') {
+      blocks.clear();
       message = {
         responseId: event.message.id.slice(0, 128),
         usage: usageFrom(event.message.usage, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }),
       };
       await onReport({ ...message, state: 'started' });
+    } else if (event.type === 'content_block_start' && message && isRecord(event.content_block)) {
+      const { type, name } = event.content_block;
+      if (type === 'thinking' || type === 'redacted_thinking') blocks.add('thinking');
+      if (type === 'text') blocks.add('text');
+      if (type === 'tool_use') blocks.add(typeof name === 'string' && tools?.has(name) ? 'tool' : 'unknown_tool');
     } else if (event.type === 'message_delta' && message) {
       message = { ...message, usage: usageFrom(event.usage, message.usage) };
-      await onReport({ ...message, state: 'final' });
+      const stop = engineStop(isRecord(event.delta) ? event.delta.stop_reason : undefined);
+      await onReport({ ...message, state: 'final', ending: { stop, blocks: ENGINE_BLOCKS.filter(block => blocks.has(block)) } });
     }
   }
 
@@ -385,7 +397,7 @@ export const messagesPolicy: OutboundPolicy = {
       if (!bytes) return refused('body_size');
       const checked = checkedMessagesBody(bytes, arrival.claude);
       if (typeof checked === 'string') return refused(checked);
-      return modelRequest(checked.model, openTransport, (credential, env, source) => {
+      const forward = modelRequest(checked.model, openTransport, (credential, env, source) => {
         const token = 'token' in credential && credential.token;
         checkWindow(env, request.signal, source);
         if (!token) throw new Error('Missing credential.');
@@ -394,6 +406,7 @@ export const messagesPolicy: OutboundPolicy = {
           method: 'POST', headers, body: checked.body, redirect: 'manual', signal: request.signal,
         }];
       });
+      return { ...forward, tools: checked.tools };
     } };
   },
   metadata(headers) {

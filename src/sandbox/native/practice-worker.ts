@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import { engineSpec } from './engine-spec.ts';
 import { threadHistory } from './thread-history.ts';
 import type { PrivateTurn } from '../../agents/native-practice.ts';
+import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import type { PracticeJob, PracticeRoute } from '../../state/native-practice-port.ts';
 
@@ -289,7 +290,7 @@ export class PracticeWorker {
               typeof callId !== 'string' || !ENGINE_CALL_ID.test(callId) ||
               !args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid rejected call.');
           // A bare Claude name can equal a live MCP alias. Never dispatch it, even to an older host.
-          if (this.route.harness === 'codex' || this.aliases.has(name)) name = '!' + name;
+          if (this.route.harness === 'codex' || name === REJECTED_TOOL || this.aliases.has(name)) name = '!' + name;
           try {
             await this.ask({ kind: 'read', seq: ++this.sequence, name, args: args as Record<string, unknown>, callId });
           } catch (error) {

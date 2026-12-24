@@ -1,3 +1,4 @@
+import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
 import { linkStage } from './engine-link-log.ts';
 import { envelopeDigest } from './engine-source-contract.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -629,16 +630,18 @@ export class EngineState {
       if (call.op === 'check') {
         const slot = await store.read();
         const result = decide(slot);
-        // Codex can POST before the app-server reports a locally rejected
-        // function. Hold that POST for the same batch's actual permit only.
+        // Both CLIs can POST before the driver reports a local continuation.
+        // Wait only after a finished spend, then recheck the exact grant.
         const wait = this.continuation;
-        if (local || !result.allow || result.seq || !wait || slot.phase !== 'active' ||
+        if (local || !result.allow || !wait || slot.phase !== 'active' || hasModelPermit(slot.grant) ||
             slot.epoch !== wait.epoch || this.verified !== wait.epoch || slot.grant.spent !== wait.spent) return result;
         if (!await within(wait.permit.promise, 15_000) || !wait.callId) return deny;
         const current = await this.current(wait.epoch);
         const ready = decide(current);
         if (current.phase !== 'active' || current.grant.spent !== wait.spent ||
-            !ready.allow || !ready.binding || ready.seq !== wait.seq) return deny;
+            !ready.allow || ready.seq !== wait.seq || !hasModelPermit(current.grant)) return deny;
+        if (!current.grant.catalog) return ready;
+        if (!ready.binding) return deny;
         return { ...ready, binding: { ...ready.binding, rejectedCallId: wait.callId } };
       }
       const spend = call.op === 'spend' ? this.instance?.timing.start('provider', 'spend_commit') : undefined;
@@ -650,7 +653,10 @@ export class EngineState {
       if (!result.allow) return result;
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
-      if (call.op === 'report' && call.report.state === 'final' && slot.phase === 'active' && slot.grant.catalog &&
+      const ending = call.op === 'report' ? call.report.ending : undefined;
+      const continuation = ending && (ending.stop === 'end_turn' || ending.stop === 'max_tokens') &&
+        !ending.blocks.includes('tool') && !ending.blocks.includes('unknown_tool');
+      if (call.op === 'report' && call.report.state === 'final' && slot.phase === 'active' && (slot.grant.catalog || continuation) &&
           slot.epoch === this.verified && slot.grant.placeholder === call.placeholder &&
           slot.grant.spentSeq === call.report.seq && slot.grant.permittedSeq === call.report.seq &&
           (this.continuation?.epoch !== slot.epoch || this.continuation.spent !== slot.grant.spent)) {
@@ -1261,7 +1267,8 @@ export class EngineState {
       }
       const batch = this.continuation;
       if (batch && batch.epoch === epoch && batch.spent === spent && progress.kind !== 'running' && progress.kind !== 'model') {
-        if (progress.kind === 'read' && progress.name.startsWith('!') && progress.callId) {
+        if (progress.kind === 'read' && progress.callId &&
+            (current.grant.catalog ? progress.name.startsWith('!') : progress.name === '!' + REJECTED_TOOL)) {
           batch.callId = progress.callId;
           batch.seq = progress.seq + 1;
         } else {

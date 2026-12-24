@@ -380,7 +380,8 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
   } catch { return { kind: 'deny', reason: 'body_syntax' }; }
 }
 
-export type CodexUsage = { state: 'unknown' } | { state: 'started'; responseId: string } | { state: 'final'; responseId: string; usage: EngineReport['usage'] };
+export type CodexUsage = { state: 'unknown' } | { state: 'started'; responseId: string } |
+  { state: 'final'; responseId: string; usage: EngineReport['usage']; ending: NonNullable<EngineReport['ending']> };
 const completion = v.object({
   type: v.picklist(['response.completed', 'response.incomplete']),
   response: v.object({
@@ -411,6 +412,7 @@ function usage(data: string, onText?: () => void): CodexUsage | undefined {
   const cached = u.input_tokens_details.cached_tokens;
   if (cached > u.input_tokens || u.total_tokens !== u.input_tokens + u.output_tokens) return { state: 'unknown' };
   return { state: 'final', responseId,
+    ending: { stop: parsed.output.response.status === 'completed' ? 'end_turn' : 'other', blocks: [] },
     usage: { input: u.input_tokens - cached, cacheRead: cached, output: u.output_tokens, cacheWrite: 0 } };
 }
 
@@ -419,7 +421,9 @@ function usage(data: string, onText?: () => void): CodexUsage | undefined {
 export function codexUsageScanner(
   report: (value: CodexUsage) => Promise<void>, onByte?: () => void, onText?: () => void,
 ): TransformStream<Uint8Array, Uint8Array> {
+  let text = false;
   function firstText() {
+    text = true;
     onText?.();
     onText = undefined;
   }
@@ -454,7 +458,8 @@ export function codexUsageScanner(
           from = i + 1;
           if (!line && !piece) {
             if (!skipping && data) {
-              const result = usage(data, onText && firstText);
+              const result = usage(data, text ? undefined : firstText);
+              if (result?.state === 'final' && text) result.ending.blocks.push('text');
               if (result) await finish(result);
             }
             skipping = false;

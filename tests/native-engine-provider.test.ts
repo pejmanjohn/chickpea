@@ -355,7 +355,7 @@ test('a failed engine step reports one closed reason and only the opaque turn re
     const { turn } = engineTurn(async () => { throw detail === 'link' ? new EngineLinkRefused('lost') : new Error(detail); });
     assert.equal((await request('reply', { ...turn, failureJobId: () => job })).message.stopReason, 'error');
     assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[{
-      event: 'chickpea.native_engine.step_failed', reason, turnRef: opaqueTurnRef(job),
+      event: 'chickpea.native_engine.step_failed', reason, turnRef: opaqueTurnRef(job), stopReason: 'none', blocks: 'none',
     }]]);
   }
   warn.mock.resetCalls();
@@ -369,4 +369,41 @@ test('a failed engine step reports one closed reason and only the opaque turn re
   const stopped = engineTurn(async () => { stop.abort(); throw new Error('stopped'); });
   await request('reply', { ...stopped.turn, failureJobId: () => job, stopped: () => true }, stop.signal);
   assert.deepEqual(warn.mock.calls, []);
+});
+
+test('failed steps log only closed stop reasons and canonical block kinds from either companion', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const job = 'input';
+  for (const stop of ['end_turn', 'tool_use', 'max_tokens', 'refusal', 'pause', 'none', 'other', 'private']) {
+    const ending = { stop, blocks: ['unknown_tool', 'text', 'thinking', 'tool', 'tool', 'private'] };
+    const { turn } = engineTurn(async () => { throw new Error('failed'); }, { ...finalReport, ending } as EngineReport);
+    const { row } = await request('reply', { ...turn, failureJobId: () => job });
+    assert.deepEqual(tokens(row), [40, 9, 100, 7]);
+    assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [{
+      event: 'chickpea.native_engine.step_failed', reason: 'other', turnRef: opaqueTurnRef(job),
+      stopReason: stop === 'private' ? 'other' : stop, blocks: 'thinking+text+tool+unknown_tool',
+    }]);
+  }
+});
+
+test('a CLI that exits before its follow-up keeps the last ending without charging the request twice', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const job = 'input';
+  let first = true;
+  const { turn } = engineTurn(async () => {
+    if (!first) throw new Error('Slack worker ended or lost its place.');
+    first = false;
+    return { kind: 'tool', name: 'cp_rejected_tool', args: {}, callId: 'retry' };
+  }, { ...finalReport, ending: { stop: 'end_turn', blocks: ['thinking'] } });
+  await withEngineTurn({ ...turn, failureJobId: () => job }, async () => {
+    const initial = await request('reply');
+    const failed = await request('reply');
+    assert.deepEqual(tokens(initial.row), [40, 9, 100, 7]);
+    assert.deepEqual(tokens(failed.row), [0, 0, 0, 0]);
+    assert.equal(failed.message.stopReason, 'error');
+  });
+  assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [{
+    event: 'chickpea.native_engine.step_failed', turnRef: opaqueTurnRef(job), reason: 'worker',
+    stopReason: 'end_turn', blocks: 'thinking',
+  }]);
 });

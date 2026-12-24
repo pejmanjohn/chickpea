@@ -178,6 +178,28 @@ for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
   });
 }
 
+for (const reason of ['repeat', 'terminal', 'cuts']) {
+  test('Claude SDK bounds incomplete replies - ' + reason, async () => {
+    using fake = fakeLaunch('ending-' + reason);
+    const { start, send, until } = coordinator(fake.launch);
+    try {
+      await start();
+      await send({ kind: 'permit', seq: 1 });
+      for (let seq = 2; seq <= (reason === 'cuts' ? 6 : 2); seq += 2) {
+        const call = await until('read');
+        assert.ok(call.kind === 'read' && call.name === '!cp_rejected_tool' && call.seq === seq);
+        await send({ kind: 'result', seq, error: true, output: 'Unavailable' });
+        assert.deepEqual(await until('model'), { kind: 'model', seq: seq + 1 });
+        await send({ kind: 'permit', seq: seq + 1 });
+      }
+      await until('stopped');
+    } finally {
+      await send({ kind: 'stop' });
+      await send({ kind: 'erase' });
+    }
+  });
+}
+
 test('partial text comes only from top-level text deltas', async () => {
   using fake = fakeLaunch('answer');
   const execution = claudeCodeExecution(fake.launch);

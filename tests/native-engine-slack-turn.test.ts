@@ -819,7 +819,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         };
       }
 
-      async function streamedTurn(mode: 'stream' | 'stop-stream' | 'host' | 'host-tool' | 'host-activate', thread?: string) {
+      async function streamedTurn(mode: 'stream' | 'stop-stream' | 'host' | 'host-tool' | 'host-activate' | 'host-cut' | 'declared-cut', thread?: string) {
         const mark = lane.slack.wireLog.length;
         const visible = Promise.withResolvers<void>();
         const deadline = Promise.withResolvers<never>();
@@ -2230,6 +2230,43 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           ]);
           assert.ok(!calls[0]!.result.isError, 'agent-authoring activated');
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'I can propose workspace changes.']]);
+        });
+
+        for (const reason of ['empty', 'thinking', 'max_tokens']) {
+          await t.test('Claude continues a chat after ' + reason, async () => {
+            standIn.seen.script = { calls: [{ name: '$ENDING', args: { reason } }], reply: 'Completed.' };
+            try {
+              const turn = await say({ user: OWNER, text: 'Check the shipment.', mode: 'script' });
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Completed.']]);
+              assert.deepEqual(turn.reports.map(r => r.seq), [1, 3]);
+              assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
+              assert.deepEqual(turn.reads, []);
+            } finally { standIn.seen.script = undefined; }
+          });
+        }
+
+        await t.test('a visible cut-off draft is retired before the single final post', async () => {
+          const turn = await streamedTurn('host-cut');
+          const wire = lane.wire(turn.mark);
+          const start = wire.find(w => w.method === 'chat.startStream')!;
+          assert.deepEqual(wire.filter(w => w.method === 'chat.delete' && w.ok).map(w => w.body.ts), [start.responseTs]);
+          assert.equal(wire.filter(w => w.method === 'chat.postMessage' && w.ok).length, 1);
+          assert.deepEqual(turn.finals.at(-1), [PUBLIC_CHANNEL, turn.root, 'Completed.']);
+          assert.deepEqual(turn.reports.map(r => r.seq), [1, 3]);
+          assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
+        });
+
+        await t.test('a cut-off declared answer finishes once', async t => {
+          laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE = 'declared';
+          t.after(() => { delete laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE; });
+          const turn = await streamedTurn('declared-cut');
+          assert.deepEqual(turn.reports.map(r => r.seq), [1, 3, 5]);
+          assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
+          const wire = lane.wire(turn.mark);
+          const start = wire.find(w => w.method === 'chat.startStream')!;
+          const writes = wire.filter(w => w.ok && (w.method === 'chat.update' || w.method === 'chat.postMessage'));
+          assert.deepEqual(writes.map(w => [w.method, w.body.ts]), [['chat.update', start.responseTs]]);
+          assert.match(JSON.stringify(writes[0]!.body.blocks), /Completed\./);
         });
 
         await t.test('a declared answer reaches Slack while the CLI is still writing it', async t => {

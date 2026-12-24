@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { prewarm, query, type Options, type Query, type SDKUserMessage, type SpareProcess } from '@anthropic-ai/claude-agent-sdk';
 
+import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
 import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredCall, type RestoredFileCheck } from './daemon-protocol.ts';
 import { CLAUDE_BINARY, CLAUDE_VERSION } from './engine-spec.ts';
@@ -479,7 +480,7 @@ function processFor(launch: DriverLaunch) {
         type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content },
       }));
       timing.start('cli', 'input_released')();
-      const answer = await sdkWait('result', readResult(active, turn), null);
+      const answer = await sdkWait('result', readResult(active, turn, permit), null);
       endInput.resolve();
       // No more calls are legal. Release the idle SSE connection before
       // waiting for exit, including clients that drain HTTP before EOF.
@@ -501,8 +502,11 @@ function processFor(launch: DriverLaunch) {
     }
   }
 
-  async function readResult(query: Query, turn: DriverTurn) {
+  async function readResult(query: Query, turn: DriverTurn, permit: () => Promise<void>) {
     const first = timing.start('cli', 'first_answer');
+    let text = false, tool = false;
+    let stopReason: string | null = null;
+    let previousBlank = false, continuations = 0;
     for (;;) {
       const { value: message, done } = await query.next();
       if (done || stopping) throw new Error('Claude Code stopped.');
@@ -529,9 +533,30 @@ function processFor(launch: DriverLaunch) {
       if (message.type === 'stream_event' && message.parent_tool_use_id == null) {
         removeHistory();
         const event = message.event;
-        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-          if (event.delta.text) first();
+        if (event.type === 'message_start') {
+          text = tool = false;
+          stopReason = null;
+        } else if (event.type === 'content_block_start') {
+          if (event.content_block.type === 'tool_use') tool = true;
+          if (event.content_block.type === 'text' && event.content_block.text) text = true;
+        } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          if (event.delta.text) { text = true; first(); }
           turn.onAnswerDelta?.(event.delta.text);
+        } else if (event.type === 'message_delta') {
+          stopReason = event.delta.stop_reason;
+        } else if (event.type === 'message_stop') {
+          // Tool batches already own their permit, even when cut short. The
+          // pin retries a blank once and a truncated answer up to three times.
+          const blank = stopReason === 'end_turn' && !text && !tool;
+          const cut = stopReason === 'max_tokens' && !tool;
+          if (blank || cut) {
+            if (!turn.rejectedTool || (blank && previousBlank) || ++continuations > 3) {
+              throw new Error('Claude Code reply incomplete.');
+            }
+            await turn.rejectedTool(REJECTED_TOOL, {}, randomUUID());
+            await permit();
+          } else continuations = 0;
+          previousBlank = blank;
         }
       }
     }

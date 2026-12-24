@@ -1,4 +1,5 @@
 import { claimSource, sourceGeneration, type ClaimSource } from './engine-source-contract.ts';
+import { ENGINE_BLOCKS, ENGINE_STOPS } from './engine-ending.ts';
 import { payer } from './engine-pool.ts';
 import { engineId } from './engine-spec.ts';
 import * as v from 'valibot';
@@ -33,6 +34,9 @@ const report = v.strictObject({
     v.strictObject({ v: v.literal(1), kind: v.literal('rejected'), id: hex, proof: v.exactOptional(hex) }),
   ])),
   state: v.picklist(['started', 'final', 'unknown']),
+  ending: v.exactOptional(v.strictObject({
+    stop: v.picklist(ENGINE_STOPS), blocks: v.pipe(v.array(v.picklist(ENGINE_BLOCKS)), v.maxLength(ENGINE_BLOCKS.length)),
+  })),
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
 });
 

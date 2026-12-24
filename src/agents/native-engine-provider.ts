@@ -7,6 +7,7 @@ import {
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
+import { ENGINE_BLOCKS, engineStop } from '../sandbox/native/engine-ending.ts';
 import { EngineLinkRefused } from '../sandbox/native/engine-host.ts';
 import { noteStoppedPrompt } from '../observability/prompt.ts';
 import { standaloneEnginesConfigured, InstallationNotAdmittedError } from '../config/installation-admission.ts';
@@ -47,6 +48,7 @@ const NO_USAGE: Usage = {
 interface Operation {
   turn: EngineTurn;
   summary?: Promise<AssistantMessage>;
+  lastEnding?: EngineReport['ending'];
   closed?: boolean;
 }
 const turns = new AsyncLocalStorage<Operation>();
@@ -144,7 +146,10 @@ function logStepFailure(turn: EngineTurn, error: unknown, report?: EngineReport)
         error instanceof InstallationNotAdmittedError || error instanceof EngineLinkRefused && error.monthlyHours) return;
     const reason = error instanceof EngineLinkRefused ? 'link' :
       error instanceof Error && stepFailures.get(error.message) || 'other';
-    console.warn({ event: 'chickpea.native_engine.step_failed', turnRef, reason });
+    const ending = report ? report.ending : turns.getStore()?.lastEnding;
+    const blocks = ENGINE_BLOCKS.filter(block => Array.isArray(ending?.blocks) && ending.blocks.includes(block));
+    console.warn({ event: 'chickpea.native_engine.step_failed', turnRef, reason,
+      stopReason: engineStop(ending?.stop), blocks: blocks.join('+') || 'none' });
   } catch { /* Diagnostics cannot change a step's outcome. */ }
 }
 
@@ -238,6 +243,7 @@ const engineStep: StreamFunction = (model, context, options) => {
         stop.abort();
       }
       report = turn.takeReport(unspent);
+      if (report) scope.lastEnding = report.ending;
       if (report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit') {
         if (!turn.onPlanLimit) throw new SubscriptionPlanLimit();
         await turn.onPlanLimit();

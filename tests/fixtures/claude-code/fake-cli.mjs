@@ -314,6 +314,26 @@ async function respond() {
     print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session, user_message_uuids: ids });
   }
 
+  function ending(reason, streamed = false) {
+    const emit = (type, fields) => print({ type: 'stream_event', session_id: session, parent_tool_use_id: null, event: { type, ...fields } });
+    if (!streamed) emit('message_start');
+    if (reason === 'thinking') emit('content_block_start', { content_block: { type: 'thinking' } });
+    if (reason === 'max_tokens' && !streamed) delta('Partial');
+    const stop_reason = reason === 'max_tokens' || reason === 'refusal' ? reason : 'end_turn';
+    emit('message_delta', { delta: { stop_reason } });
+    emit('message_stop');
+  }
+
+  if (mode === 'host-cut' || mode === 'declared-cut') {
+    if (mode === 'declared-cut') {
+      await modelRequest();
+      await singleCall(use('stream_answer', {}));
+    }
+    await modelRequest(true);
+    ending('max_tokens', true);
+    await modelRequest();
+    return answer('Completed.');
+  }
   if (mode === 'host' || mode === 'host-tool' || mode === 'host-activate') {
     const early = await modelRequest(true);
     if (mode !== 'host') {
@@ -324,6 +344,17 @@ async function respond() {
     return;
   }
   await modelRequest();
+  if (mode.startsWith('ending-')) {
+    const reason = mode.slice(7);
+    if (reason === 'cuts') {
+      for (let i = 0; i < 4; i++) ending('max_tokens');
+      return answer('');
+    }
+    ending(reason);
+    if (reason === 'repeat') ending('empty');
+    if (reason !== 'terminal' && reason !== 'repeat') await modelRequest();
+    return answer(reason === 'terminal' || reason === 'repeat' ? '' : 'Done');
+  }
   if (mode.startsWith('reject-')) {
     const missing = { tool_name: 'Read', tool_input: { path: 'a' }, tool_use_id: 'call_first' };
     const lookup = use(tools[0].name, { order: '43' });
@@ -355,6 +386,7 @@ async function respond() {
     const prefix = mode === 'picture-script' ? 'toolu_picture_' + process.pid + '_' : 'toolu_edit_';
     for (const [index, { name, args }] of script.calls.entries()) {
       if (name === '$REJECT') await batch({ tool_name: 'submit_routine_result', tool_input: args, tool_use_id: prefix + index });
+      else if (name === '$ENDING') ending(args.reason);
       else await singleCall(use(name, args, prefix + (report.resume ? 'resume_' : '') + index));
       text = await modelRequest();
     }
