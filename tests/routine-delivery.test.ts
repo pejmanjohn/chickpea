@@ -1047,3 +1047,16 @@ test('through the gateway, a post refused for its blocks posts once more as its 
   assert.equal(unconfirmed.requests.length, 1, 'a post that may have landed is never posted again');
   assert.deepEqual(unconfirmed.events, ['claim', 'record:unknown::delivery_unknown']);
 });
+
+test('a delivery error carries only a Slack-shaped platform code', async () => {
+  for (const code of ['new_slack_code2', 'ab', 'a'.repeat(64), 'a', 'a'.repeat(65), 'private!' + crypto.randomUUID()]) {
+    const client = { chat: { postMessage: async () => { throw { data: { ok: false, error: code } }; } } } as unknown as WebClient;
+    await assert.rejects(deliverRoutineResult({
+      store: store([]), run, routine, access, message: 'Done.', changeKeyHash: 'b'.repeat(64), now: () => 1_000,
+    }, client), error => {
+      assert.ok(error instanceof RoutineRuntimeError);
+      assert.equal(Reflect.get(error, 'slackErrorCode'), /^[a-z][a-z0-9_]{1,63}$/.test(code) ? code : undefined);
+      return true;
+    });
+  }
+});

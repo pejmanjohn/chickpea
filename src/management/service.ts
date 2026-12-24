@@ -7462,10 +7462,10 @@ export class WorkspaceManagementService {
         );
       }
       if (error instanceof RoutineStateError) {
-        throw new ManagementError(
+        throw Object.assign(new ManagementError(
           error.code === 'routine_version_conflict' ? 'revision_conflict' : 'invalid_request',
           error.message,
-        );
+        ), { [routineReason]: error.code });
       }
       console.warn('[chickpea:management] routine mutation failed', JSON.stringify({
         errorName: error instanceof Error ? error.name : 'unknown',
@@ -9159,6 +9159,11 @@ function requireManagementApplyResult(
   return result;
 }
 
+// The detail survives in-process outcome spreads but stays out of JSON receipts and RPC results.
+const routineReason = Symbol('routineReason');
+
+const SCHEDULE_OPERATIONS: ReadonlySet<string> = new Set(['save_routine', 'control_routine', 'run_routine']);
+
 function emitOperationOutcomes(
   surface: LiveManagementActor['origin']['kind'],
   result: ManagementApplyResult,
@@ -9169,6 +9174,11 @@ function emitOperationOutcomes(
       operation: outcome.operationKind,
       outcome: outcome.disposition,
       ...(outcome.code ? { reason: outcome.code } : {}),
+      ...(routineReason in outcome && typeof outcome[routineReason] === 'string'
+        ? { routineReason: outcome[routineReason] } : {}),
+      // Only a schedule's refusals are fixed sentences. Others name a handle, an account or a file, and a digest would confirm a guess.
+      ...(outcome.disposition === 'failed' && outcome.instruction && SCHEDULE_OPERATIONS.has(outcome.operationKind)
+        ? { failureMessage: outcome.instruction } : {}),
     });
   }
   return result;
@@ -11960,7 +11970,8 @@ function mutationFailure(error: unknown): UnappliedReason {
   // These messages are written for people and carry no internal identifiers;
   // the config errors below name Agent IDs, so they get a fixed explanation.
   if (error instanceof ManagementError || error instanceof AgentPresenceError) {
-    return { code: error.code, instruction: error.message };
+    return { code: error.code, instruction: error.message,
+      ...(routineReason in error ? { [routineReason]: error[routineReason] } : {}) };
   }
   if (error instanceof AgentRevisionConflictError || error instanceof ChannelRevisionConflictError) {
     return unappliedReason('revision_conflict');

@@ -6,6 +6,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
+import { opaqueId } from '../work/admission.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { ENGINE_BLOCKS, engineStop } from '../sandbox/native/engine-ending.ts';
 import { EngineLinkRefused } from '../sandbox/native/engine-host.ts';
@@ -149,6 +150,8 @@ function logStepFailure(turn: EngineTurn, error: unknown, report?: EngineReport)
     const ending = report ? report.ending : turns.getStore()?.lastEnding;
     const blocks = ENGINE_BLOCKS.filter(block => Array.isArray(ending?.blocks) && ending.blocks.includes(block));
     console.warn({ event: 'chickpea.native_engine.step_failed', turnRef, reason,
+      ...('submissionId' in turn && typeof turn.submissionId === 'string'
+        ? { flueSubmissionRef: opaqueId('fluesubmission', turn.submissionId) } : {}),
       stopReason: engineStop(ending?.stop), blocks: blocks.join('+') || 'none' });
   } catch { /* Diagnostics cannot change a step's outcome. */ }
 }

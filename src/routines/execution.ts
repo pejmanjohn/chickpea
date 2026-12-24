@@ -1,3 +1,5 @@
+import { emitDispatchDeferred, runFailure } from './execution-failure.ts';
+import type { RunFailure } from '../observability/run-failure.ts';
 import { SUBSCRIPTION_BUSY } from './recovery-window.ts';
 import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
 import { retiredPlan } from '../config/retired-model.ts';
@@ -330,6 +332,7 @@ async function executeObservedOccurrence(
       await recovery.recordRecovery(input.store, current, 'access', recovery.transientReason(error), 'deferred', now());
       return 'resumable';
     }
+    const diagnostic = runFailure(error, 'prepare');
     const failure = runtimeFailure(unverified ? recovery.accessUnverifiedFailure() : error, false);
     // Its Agent's app is away from the DM it posts in: this occurrence is skipped and the schedule stays on.
     const agentAppAway = error instanceof RoutineAgentAppUnavailableError && current.status === 'admitting';
@@ -352,9 +355,9 @@ async function executeObservedOccurrence(
         failureClass: 'assignment_missing',
         publicError: failure.publicError,
         skipReason: 'unresolved_assignment',
-      });
+      }, diagnostic);
     } else if (agentAppAway) {
-      await skipRun(input.store, current.id, now(), { ...failure, skipReason: 'agent_app_unavailable' });
+      await skipRun(input.store, current.id, now(), { ...failure, skipReason: 'agent_app_unavailable' }, diagnostic);
     } else {
       await failUnsettledRun(
         input.store,
@@ -362,6 +365,7 @@ async function executeObservedOccurrence(
         failure.failureClass,
         failure.publicError,
         now(),
+        diagnostic,
       );
       terminalFailure = true;
     }
@@ -388,7 +392,7 @@ async function executeObservedOccurrence(
       return await finalizeSettlement(prepared, prepared.run.flueAgentSettlement, now(), prepared.receipt?.submissionId);
     } finally {
       await prepared.usageRecorder?.repairAfterTerminal();
-      prepared.persistence.emit();
+      prepared.persistence.emit(prepared.run, prepared.receipt?.submissionId);
     }
   }
   if (!observation.claimed && !refused) {
@@ -415,6 +419,8 @@ async function executeObservedOccurrence(
   // Why the attempt ended without a result to post: refused, or an outage.
   let withoutResult: SkipReason | undefined;
   let failureCause: RoutineFailureClass | undefined;
+  let diagnostic: RunFailure | undefined;
+  const steps = new Set<string>();
   let settledUsage: RoutineAgentUsageV1 | null = null;
   let settlement: RoutineAgentSettlementV1;
   let review: RunReviewSession | undefined;
@@ -440,7 +446,10 @@ async function executeObservedOccurrence(
         // cannot make a released Agent understand it. Let the next heartbeat retry.
         admitted = await handle.dispatch({ message, initialData, idempotencyKey });
       } catch (error) {
-        if (now() < prepared.run.deadlineAt) return 'resumable';
+        if (now() < prepared.run.deadlineAt) {
+          emitDispatchDeferred(prepared.run, error);
+          return 'resumable';
+        }
         throw error;
       }
       const checkpoint = boundedReceipt(admitted);
@@ -481,6 +490,11 @@ async function executeObservedOccurrence(
         signal: AbortSignal.timeout(remainingMs),
         onEvent: (event) => {
           observer.observe(event);
+          try {
+            if (event.type === 'message-started' && event.submissionId === submissionId) {
+              steps.add(event.turnId ?? event.messageId);
+            }
+          } catch { /* Counting steps cannot interrupt a read. */ }
           review?.ingest(event, submissionId);
         },
       });
@@ -520,6 +534,8 @@ async function executeObservedOccurrence(
       sideEffects: await sideEffects(),
     };
   } catch (error) {
+    diagnostic = runFailure(error, modelSettled ? 'result' : receipt ? 'model' : 'dispatch');
+    diagnostic.modelSteps = steps.size;
     const toolCallCount = tracker?.toolCallCount ?? 0;
     const effects = await sideEffects();
     // Recover any last spend unless admission or the engine confirmed no request was made.
@@ -528,6 +544,7 @@ async function executeObservedOccurrence(
       await (await import('./engine-report.ts')).occurrenceRefusal(input.env, {
         occurrenceId: prepared.run.id, attemptId: prepared.envelope.attemptId, submissionId: receipt.submissionId,
       }) : undefined;
+    if (refusal) diagnostic.engineRefusal = refusal;
     const provider = runtimePlan.installation && runtimePlan.runtimeModelRoute?.source === 'native_engine'
       ? runtimePlan.runtimeModelRoute.engine === 'codex' ? 'ChatGPT' : 'Claude' : undefined;
     if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && error instanceof AgentRunError &&
@@ -586,14 +603,15 @@ async function executeObservedOccurrence(
     // is skipped, and nothing is posted or counted against the routine.
     if (!own) withoutResult = undefined;
     withoutResult ??= await installationRefusesWork(input.env) ? REFUSED_SKIP : undefined;
-    if (withoutResult) return await skipWithoutResult(prepared, withoutResult, now());
-    const finalized = await finalizeSettlement(prepared, saved, now(), receipt?.submissionId, own ? failureCause : undefined);
+    if (withoutResult) return await skipWithoutResult(prepared, withoutResult, now(), own ? diagnostic : undefined);
+    const finalized = await finalizeSettlement(prepared, saved, now(), receipt?.submissionId,
+      own ? failureCause : undefined, own ? diagnostic : undefined);
     // Last, after the result and any notice reached Slack.
     if (finalized === 'completed') await review?.finish(routineRunReviewEnding(prepared, saved));
     return finalized;
   } finally {
     await prepared.usageRecorder?.repairAfterTerminal();
-    prepared.persistence.emit();
+    prepared.persistence.emit(prepared.run, receipt?.submissionId);
   }
 }
 
@@ -1047,6 +1065,7 @@ async function finalizeSettlement(
   at: number,
   submissionId: string | undefined,
   cause?: RoutineFailureClass,
+  diagnostic?: RunFailure,
 ): Promise<RoutineExecutionOutcome> {
   const recovery = await import('./recovery.ts');
   if (settlement.outcome === 'completed') {
@@ -1090,7 +1109,10 @@ async function finalizeSettlement(
       from: ['running'],
       to: status,
       at,
-      ...(failure ? { failureClass: failure.failureClass, publicError: failure.publicError } : {}),
+      ...(failure ? {
+        failureClass: failure.failureClass, publicError: failure.publicError,
+        diagnostic: runFailure(failure, failedStage === 'authorization' ? 'authorization' : 'delivery'),
+      } : {}),
       model: routineModelLabel(usage.returnedModel, usage.requestedModel),
       ...(usage.inputTokens === null ? {} : { inputTokens: usage.inputTokens }),
       ...(usage.outputTokens === null ? {} : { outputTokens: usage.outputTokens }),
@@ -1135,6 +1157,7 @@ async function finalizeSettlement(
     at,
     failureClass: settlement.failureClass,
     publicError: settlement.publicError,
+    ...(diagnostic ? { diagnostic } : {}),
     toolCallCount: settlement.toolCallCount,
     ...(prepared.usageRecorder
       ? {
@@ -1293,7 +1316,7 @@ class RoutinePersistenceTracker {
     this.workGap = true;
   }
 
-  emit(): void {
+  emit(run: Pick<RoutineRun, 'canonicalRunId' | 'id' | 'status'>, submissionId?: string): void {
     if (this.emitted) return;
     this.emitted = true;
     const usage = this.usageOutcome();
@@ -1309,6 +1332,7 @@ class RoutinePersistenceTracker {
           ? 'repaired'
           : 'recorded';
     emitRoutinePersistenceTelemetry({
+      run, submissionId,
       phase: work === 'unrepaired'
         ? 'work'
         : usage === 'repaired' || usage === 'unrepaired'
@@ -1510,6 +1534,7 @@ async function failUnsettledRun(
   failureClass: RoutineFailureClass,
   publicError: string,
   at: number,
+  diagnostic?: RunFailure,
 ): Promise<void> {
   const run = await store.getRun(occurrenceId);
   if (!run) return;
@@ -1521,6 +1546,7 @@ async function failUnsettledRun(
     at,
     failureClass,
     publicError,
+    ...(diagnostic ? { diagnostic } : {}),
   });
 }
 
@@ -1576,10 +1602,11 @@ async function skipRun(
   occurrenceId: string,
   at: number,
   reason: SkipReason,
-): Promise<void> {
+  diagnostic?: RunFailure,
+): Promise<RoutineRun | undefined> {
   const run = await store.getRun(occurrenceId);
   if (!run || (run.status !== 'admitting' && run.status !== 'running')) return;
-  await store.transitionRun({ occurrenceId: run.id, from: [run.status], to: 'skipped', at, ...reason });
+  return store.transitionRun({ occurrenceId: run.id, from: [run.status], to: 'skipped', at, ...reason, ...(diagnostic ? { diagnostic } : {}) });
 }
 
 /**
@@ -1676,7 +1703,7 @@ export async function settleRefusedWithoutPreparation(
       persistence.recordUsage({ phase, outcome: recorded ? 'recorded' : 'failed', executionId });
     }
   }
-  persistence.emit();
+  persistence.emit({ id: run.id, canonicalRunId: run.canonicalRunId ?? null, status: 'skipped' }, admission.flueAgentReceipt?.submissionId);
 }
 
 /** Settle a refused occurrence's Work execution by its id, then skip its Run. */
@@ -1719,12 +1746,13 @@ async function skipWithoutResult(
   prepared: PreparedExecution,
   reason: SkipReason,
   at: number,
+  diagnostic?: RunFailure,
 ): Promise<RoutineExecutionOutcome> {
   await prepared.workLifecycle?.settleWithoutDelivery({
     terminalDisposition: 'skipped',
     safeFailureCode: reason.skipReason,
   });
-  await skipRun(prepared.store, prepared.run.id, at, reason);
+  prepared.run = await skipRun(prepared.store, prepared.run.id, at, reason, diagnostic) ?? prepared.run;
   return 'completed';
 }
 
