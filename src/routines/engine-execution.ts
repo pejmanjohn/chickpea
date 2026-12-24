@@ -49,7 +49,8 @@ export function runningEngine(store: RoutineStoreLogic, id: string) {
     expiresAt: Math.min(run.deadlineAt, run.startedAt + ENGINE_TURN_MAX_MS),
   };
   const refusal = marker.refusal?.v === 1 ? marker.refusal.kind : undefined;
-  return { run, admission, plan, target, legacy, stopPending: marker.stopPending, refusal };
+  const unspent = refusal === 'capacity' || refusal === 'plan_limit' && marker.refusal?.unspent === true;
+  return { run, admission, plan, target, legacy, stopPending: marker.stopPending, refusal, unspent };
 }
 
 export function resolveOccurrence(store: RoutineStoreLogic, subject: OccurrenceAuthority) {

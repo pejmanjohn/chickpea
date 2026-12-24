@@ -9,7 +9,7 @@ import { resolveOccurrence } from '../routines/engine-execution.ts';
 import { occurrencePermit } from './hosted-source-verifier.ts';
 import { hostedOccurrenceAuthority, hostedSlackAuthority, type OccurrenceAuthority, requireEngineAdmission, type EngineAuthorityDecision, type EngineAuthorityRequest, type ScopedEngineDecision } from './engine-authority.ts';
 import { currentRefusal, warmRefusal } from './hosted-engine.ts';
-import { hostedRefusal, type HostedReason } from './hosted-refusal.ts';
+import { hostedOccurrenceRefusal, hostedRefusal, type HostedReason } from './hosted-refusal.ts';
 import { validClaudeToken } from './engine-credential.ts';
 import { renew, type RenewalOptions } from './workspace-renewal.ts';
 import { matchesConnection, workspaceVendor } from './model-routing.ts';
@@ -70,12 +70,14 @@ function mismatch(live: ConnectionBinding, expected: {
 export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
   request: EngineAuthorityRequest | OccurrenceAuthority, options: RenewalOptions): Promise<ScopedEngineDecision> {
   let stage: HostedReason = 'scope';
-  function deny(reason: HostedReason, decision: Exclude<EngineAuthorityDecision, 'allowed'> = 'route_changed') {
+  const unavailable = request.kind === 'occurrence' ? 'turn_ended' : 'route_changed';
+  function deny(reason: HostedReason, decision: Exclude<EngineAuthorityDecision, 'allowed'> | 'renewal_failed' = 'route_changed') {
+    if (request.kind === 'occurrence') hostedOccurrenceRefusal('owner_permit', reason, request.occurrenceId, env);
     if (request.kind === 'slack_turn' && request.hosted?.phase === 'permit') hostedRefusal('owner_permit', reason, request.turnJobId, env);
     return decision;
   }
   try { return await issue(); }
-  catch { return deny(stage); }
+  catch { return deny(stage, unavailable); }
 
   async function issue(): Promise<ScopedEngineDecision> {
     const installationId = requireInstallationScope(env)?.installationId;
@@ -86,7 +88,7 @@ export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
     const by = Date.now() + 15_000;
     stage = 'connection_unusable';
     const occurrence = request.kind === 'occurrence' && resolveOccurrence(stores.routines, request);
-    if (occurrence === 'stopped') return 'stopped';
+    if (occurrence === 'stopped') return deny('stopped', 'stopped');
     const provider = request.kind === 'occurrence'
       ? occurrence && occurrence.plan.modelRoute?.provider
       : stores.turnJobs.getFrozenRuntimePlan(request.turnJobId)?.runtimePlan.modelRoute?.provider;
@@ -100,7 +102,7 @@ export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
     const timeout = Promise.withResolvers<false>();
     const timer = setTimeout(() => timeout.resolve(false), Math.max(0, by - Date.now()));
     try {
-      if (await Promise.race([requireEngineAdmission(env), timeout.promise]) === false) return deny('timeout');
+      if (await Promise.race([requireEngineAdmission(env), timeout.promise]) === false) return deny('timeout', unavailable);
     } finally {
       clearTimeout(timer);
     }
@@ -124,7 +126,7 @@ export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
       if (view.installationId !== installationId) return deny('connection_installation');
       const route = authority.plan.modelRoute!;
       if (!matchesConnection(route, view)) return deny(route.connection && mismatch(view, route.connection) || 'route');
-      if (Date.now() >= by) return deny('timeout');
+      if (Date.now() >= by) return deny('timeout', unavailable);
       const reason = currentRefusal(env, selected.vendor);
       if (reason) return deny(reason);
       return { ...authority, envelope: view.envelope };
@@ -145,8 +147,10 @@ export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
       });
       await renew(store, selected, options, live, { by, turnJobId: request.kind === 'occurrence' ? request.occurrenceId : request.turnJobId });
       const current = readWorkspaceConnection(store, provider);
-      if (!sameConnectionGeneration(current, selected) || !current.expiresAt || current.expiresAt <= Date.now() + 300_000) {
-        return request.kind === 'occurrence' ? 'renewal_failed' : deny('access_expiry');
+      if (!sameConnectionGeneration(current, selected)) return deny(request.kind === 'occurrence' ? 'connection_generation' : 'access_expiry');
+      if (Date.now() >= by) return deny('timeout', unavailable);
+      if (!current.expiresAt || current.expiresAt <= Date.now() + 300_000) {
+        return request.kind === 'occurrence' ? deny('renewal_failed', 'renewal_failed') : deny('access_expiry');
       }
       selected = current;
       const refreshed = store.db.transaction(decide);

@@ -28,7 +28,7 @@ import {
   routineSlackClient,
   type RoutineThreadRecord,
 } from './delivery.ts';
-import { engineTask, postDeliveryTaskFee, type PreparedExecution } from './execution.ts';
+import { postDeliveryTaskFee, type PreparedExecution } from './execution.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import { emitRoutineOperatorIncidentTelemetry } from './operator-incidents.ts';
 import type {
@@ -257,7 +257,7 @@ function resultDeliveryInput(
     ...settledComponents(settlement.result, () => getSlackStateStore(prepared.env)),
     threadRecord: prepared.threadRecord,
     ...(respeak ? { respeak } : {}),
-    ...(!engineTask(prepared) ? { beforePost: () => postDeliveryTaskFee(prepared, submissionId) } : {}),
+    beforePost: () => postDeliveryTaskFee(prepared, submissionId),
     readBack: prepared.dayPost,
     now: prepared.clock,
     ...(prepared.sleep ? { sleep: prepared.sleep } : {}),
@@ -516,7 +516,7 @@ export async function recordCompletedRecovery(prepared: PreparedExecution, recov
 
 const PLATFORM_MISSES = new Set<RoutineFailureClass>([
   'deadline_exceeded', 'slack_rate_limited', 'delivery_unknown', 'internal_error',
-  'workflow_interrupted', 'admission_unknown', 'capacity_limited',
+  'workflow_interrupted', 'admission_unknown',
 ]);
 
 /**

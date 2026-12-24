@@ -287,7 +287,8 @@ export function hostedOccurrenceAuthority(stores: TagStateStores, subject: Occur
   const owner = hostedOwner(stores, request, env, plan);
   if ('decision' in owner) return owner;
   const routine = stores.routines.getRoutineOrTrigger(run.routineId);
-  if (!routine || routine.deletedAt !== null || routine.state !== 'active') return refused('stopped');
+  // Manual runs may start while paused. A person's Stop is fenced by resolveOccurrence.
+  if (!routine || routine.deletedAt !== null) return refused('stopped');
   const ref = stores.routines.currentEngineBinding(routine);
   if (!ref || ref.agentId !== target.agentId || ref.runsAsMembershipId !== target.runsAsMembershipId ||
       ref.authorityReceiptId !== run.resolvedAuthorityReceiptId || ref.workspaceId !== request.workspaceId ||

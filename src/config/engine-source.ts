@@ -1,4 +1,4 @@
-import { hostedRefusal } from './hosted-refusal.ts';
+import { hostedOccurrenceRefusal, hostedRefusal } from './hosted-refusal.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { specs, type EngineId } from '../sandbox/native/engine-spec.ts';
 import { bindingDigest, sourceGeneration } from '../sandbox/native/engine-source-contract.ts';
@@ -55,6 +55,7 @@ export async function authorizeEngineSource(stores: TagStateStores, env: Platfor
   if (!env) return 'route_changed';
   if (deploymentServesManyInstallations(env)) {
     if (scoped !== true || subject.kind !== 'occurrence' && (subject.kind !== 'slack_turn' || !subject.hosted)) {
+      if (subject.kind === 'occurrence') hostedOccurrenceRefusal('owner_permit', 'scope', subject.occurrenceId, env);
       if (subject.kind === 'slack_turn' && subject.hosted?.phase === 'permit') {
         hostedRefusal('owner_permit', 'scope', subject.turnJobId, env);
       }

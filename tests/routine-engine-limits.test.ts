@@ -269,6 +269,7 @@ for (const trigger of ['schedule', 'event']) test('monthly hours settle the ' + 
   assert.deepEqual([run.status, run.failureClass], ['failed', 'spend_limited']);
   const reason = 'this workspace has used its 123 hours of subscription time this month. Subscription Agents run again on the 1st at 00:00 UTC. An Agent on an API key works now.';
   assert.equal(run.triggerSource, trigger);
+  assert.deepEqual(h.stops, [], 'the first launch was refused');
   assert.equal(run.publicError, reason.replace(/^this /, 'This '));
   assert.ok(h.posts[0]!.includes('because ' + reason));
   assert.doesNotMatch(h.posts[0]!, /out of usage|usage is added/);
@@ -403,7 +404,7 @@ for (const seq of [1, 5]) {
 }
 
 for (const engine of ['claude-code', 'codex'] as const) {
-  test(engine + ' hosted settlement replays the same ledger key after losing the transition and never charges an absent post', async t => {
+  test(engine + ' hosted settlement charges before posting, skips no-op and never repeats a delivered fee', async t => {
     const installationId = 'scope_billing';
     const h = await harness(t, installationId, engine);
     const rows = new Map<string, string>();
@@ -413,6 +414,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       admit: async () => assert.fail(), charge: async () => assert.fail(),
       postFee: async post => {
         assert.equal(post.installationId, installationId);
+        assert.equal(h.posts.length, rows.size, 'charge before the Slack call');
         const key = 'fee:' + post.runId + ':' + post.tier;
         const kind = rows.has(key) ? 'duplicate' : 'posted';
         results.push(kind);
@@ -425,13 +427,63 @@ for (const engine of ['claude-code', 'codex'] as const) {
     failure.mock.restore();
     assert.equal((await h.run('succeeded')).status, 'succeeded');
     assert.equal(h.posts.length, 1);
-    assert.deepEqual(results, ['posted', 'duplicate']);
+    assert.deepEqual(results, ['posted']);
     assert.deepEqual([...rows], [['fee:' + h.subject.submissionId + ':task', h.agent.id]]);
     await h.next();
     assert.equal((await h.run('no_op')).status, 'no_op');
     await h.next();
+    assert.deepEqual(results, ['posted']);
     h.refusePost();
     assert.equal((await h.run('succeeded')).status, 'failed');
-    assert.deepEqual(results, ['posted', 'duplicate']);
+    assert.deepEqual(results, ['posted', 'posted']);
   });
 }
+
+const hostedKinds = ['route_changed', 'member_inactive', 'agent_changed', 'renewal_failed', 'capacity'] as const;
+
+test('a standalone occurrence accepts none of the hosted refusal reports', async t => {
+  const h = await harness(t);
+  const { prepareOccurrenceReports } = await import('../src/routines/engine-report.ts');
+  const current = runningEngine(h.stores.routines, h.initial.id)!;
+  const reports = await prepareOccurrenceReports(h.stub, { ...current.target, attemptId: h.subject.attemptId });
+  assert.ok(reports);
+  for (const kind of hostedKinds) {
+    await assert.rejects(reports.onRefusal(kind), /unavailable/);
+    assert.equal(h.state().refusal, undefined);
+  }
+});
+
+for (const reason of [...hostedKinds, 'plan_limit'] as const) {
+  test('recovery preserves ' + reason + ' and accounts for any last spend', async t => {
+    const h = await harness(t, 'scope_recovery');
+    const { prepareOccurrenceReports } = await import('../src/routines/engine-report.ts');
+    const current = runningEngine(h.stores.routines, h.initial.id)!;
+    const reports = await prepareOccurrenceReports(h.stub, { ...current.target, attemptId: h.subject.attemptId });
+    assert.ok(reports);
+    if (reason === 'plan_limit') await reports.onPlanLimit();
+    else await reports.onRefusal(reason);
+    const run = await h.run('interrupted');
+    assert.equal(h.state().refusal.kind, reason);
+    if (reason === 'capacity') {
+      assert.equal(run.failureClass, 'capacity_limited');
+      assert.deepEqual(h.stops, []);
+      assert.deepEqual(await h.routines.listUnreportedOperatorIncidents(), []);
+      assert.match(h.posts[0]!, /Both subscription sessions were busy, so this run was skipped\. The next run/);
+    } else {
+      assert.equal(h.stops.length, 1);
+      assert.ok(h.stops[0]?.op === 'release' && h.stops[0].stop);
+      assert.equal((await h.usage.getModelRequest(current.target.firstJobId))?.providerResponseId, partial.responseId);
+    }
+  });
+}
+
+test('capacity opens no incident even when the observer loses the settlement', async t => {
+  const h = await harness(t, 'scope_recovery');
+  const { prepareOccurrenceReports } = await import('../src/routines/engine-report.ts');
+  const current = runningEngine(h.stores.routines, h.initial.id)!;
+  const reports = await prepareOccurrenceReports(h.stub, { ...current.target, attemptId: h.subject.attemptId });
+  await reports!.onRefusal('capacity');
+  assert.equal(settleExpiredRuns(h.stores.routines, START + 86_400_000), 1);
+  assert.equal(h.stores.routines.getRun(h.initial.id)?.failureClass, 'capacity_limited');
+  assert.deepEqual(await h.routines.listUnreportedOperatorIncidents(), []);
+});
