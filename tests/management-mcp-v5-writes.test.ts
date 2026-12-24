@@ -1,4 +1,6 @@
-import { enroll } from './fixtures/engine-binding.ts';
+import { enroll, unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { useOfflineEngineLaneForTests } from '../src/config/model-routing.ts';
+import type { PlatformEnv } from '../src/config/state-backend.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -39,6 +41,7 @@ async function harness(
   suffix: string,
   options: {
     member?: boolean;
+    env?: PlatformEnv;
     statePath?: string;
     overrides?: Partial<WorkspaceManagementServiceInput>;
     slackFacts?: WorkspaceManagementServiceInput['slackFacts'];
@@ -72,7 +75,7 @@ async function harness(
       clientId,
     };
     const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
+      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test', env: options.env }),
       { legacy: 'stateless' },
     );
     return async (name, args = {}) => {
@@ -676,6 +679,44 @@ test('the immediate writes apply in the call, as policy.ts says for this door', 
   assert.match(provider.setup.url, /^http:\/\/localhost\//);
   assert.equal(structured(await call('get_setup_status', { setupToken: provider.setup.setupToken })).status, 'waiting');
   assertNoInternalIds(JSON.stringify({ results, provider }), f);
+});
+
+test('subscription setup hands off only to Model providers and checks access independently of stored keys', async t => {
+  const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }, { engine: 'codex' }]) };
+  t.after(useOfflineEngineLaneForTests(env));
+  const { as } = await harness(t, 'subscription-setup', { env, overrides: { models: {
+    availability: async () => ({
+      catalog: { chat: [], image: [] },
+      providers: [{ id: 'openai', access: 'chatgpt_plan' }, { id: 'anthropic' }, { id: 'google' }],
+    }),
+    workspaceModelRefusal: async () => undefined,
+    agentImageModelRefusal: async () => undefined,
+  } } });
+  const owner = as('owner');
+  const providers = structured(await owner('list_models')).providers;
+  assert.equal(providers[0].access, 'chatgpt_plan');
+  assert.equal(providers[0].key, 'none');
+  assert.deepEqual(providers.map((row: { subscription?: string }) => row.subscription), ['available', 'available', undefined]);
+  for (const [provider, name] of [['openai', 'ChatGPT'], ['anthropic', 'Claude']] as const) {
+    const reply = structured(await as('admin')('connect_model_provider', { provider, method: 'subscription' }));
+    assert.equal(reply.status, 'needs_setup');
+    assert.deepEqual(reply.setup, { url: 'https://chickpea.example.test/admin/settings/providers', what: name + ' subscription' });
+    assert.match(reply.nextStep, /list_models/);
+  }
+  errorOf(await owner('connect_model_provider', { provider: 'google', method: 'subscription' }), 'invalid_input');
+  errorOf(await owner('connect_model_provider', { provider: 'openai', method: 'subscription', replaceExisting: true }), 'invalid_input');
+  const key = structured(await owner('connect_model_provider', { provider: 'openai', method: 'api_key' }));
+  assert.ok(key.setup.setupToken);
+  assert.match(key.nextStep, /list_models/);
+});
+
+test('subscription setup refuses unavailable deployments and members without starting key setup', async t => {
+  const { call, as } = await harness(t, 'no-subscription', { member: true });
+  const args = { provider: 'anthropic', method: 'subscription' };
+  errorOf(await as('admin')('connect_model_provider', args), 'not_allowed');
+  errorOf(await call('connect_model_provider', args), 'model_unavailable');
+  const models = structured(await call('list_models'));
+  assert.equal(models.providers.find((p: { provider: string }) => p.provider === 'anthropic').subscription, 'unavailable');
 });
 
 test('a member cannot turn Chickpea back on in a Channel an Owner turned off, and still renames one that is on', async (t) => {

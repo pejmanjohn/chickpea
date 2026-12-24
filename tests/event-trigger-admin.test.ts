@@ -196,9 +196,81 @@ test('MCP saves a trigger once, Admin finishes setup, then a signed event starts
   assert.deepEqual(await deliver(row!.address, setup.secret, 'closed'), [200, { status: 'filtered' }]);
   const heard = await detail();
   assert.deepEqual([heard.connected, heard.lastRunAt], [true, null]);
+  assert.equal(heard.lastRun, undefined);
   assert.ok(!JSON.stringify(heard).includes(setup.secret));
   assert.deepEqual(await deliver(row!.address, setup.secret), [200, { status: 'queued' }]);
   assert.equal((await routines.claimDueEvents(Date.now())).started[0]?.routineId, row!.id);
+});
+
+test('MCP distinguishes a skipped task and its Slack pause notice from a delivered answer', async t => {
+  const { mcp, made, deliver, routines, slack } = await admin(t);
+  const { trigger, secret } = await made({ channelId: 'C_CLOSED' });
+  const call = mcp();
+  assert.deepEqual(await deliver(trigger.address, secret), [200, { status: 'queued' }]);
+  const at = Date.now();
+  const [run] = (await routines.claimDueEvents(at)).started;
+  const occurrenceId = run!.id;
+  await routines.transitionRun({ occurrenceId, from: ['queued'], to: 'admitting', at });
+  await routines.transitionRun({ occurrenceId, from: ['admitting'], to: 'failed', at,
+    failureClass: 'spend_limited', publicError: 'This workspace needs a plan for tasks.' });
+  await routines.claimNoticeDelivery({ occurrenceId, at, leaseUntil: at + 1000, kind: 'stopped' });
+  await routines.recordNoticeDelivery({ occurrenceId, outcome: 'delivered', at, channelId: 'C_CLOSED', messageTs: '1796400100.000100' });
+
+  const [row] = (await call('maker', 'list_event_triggers')).triggers;
+  assert.equal(row.lastRun, undefined);
+  const detail = () => call('maker', 'list_event_triggers', { triggerId: row.triggerId });
+  const result = await detail();
+  const [observed] = result.triggers;
+  assert.deepEqual([observed.status, observed.paused, observed.connected, observed.lastRunAt], ['active', false, true, new Date(at).toISOString()]);
+  assert.deepEqual(observed.lastRun, { outcome: 'skipped', reason: 'task_plan_required', notice: 'posted' });
+  assert.match(result.nextStep, /Owner.+plan/);
+  assert.doesNotMatch(JSON.stringify(result), /1796400100|rrun_|This workspace needs a plan|It broke/);
+  slack.left.add('C_CLOSED');
+  const hidden = await detail();
+  assert.equal(hidden.triggers[0].lastRun, undefined);
+  assert.doesNotMatch(hidden.nextStep, /plan/);
+});
+
+test('MCP reports the last finished event, even when another is running, without returning failure text', async t => {
+  const { mcp, made, deliver, routines } = await admin(t);
+  const { trigger, secret } = await made();
+  const call = mcp();
+  const [{ triggerId }] = (await call('maker', 'list_event_triggers')).triggers;
+  let at = Date.now();
+  const start = async () => {
+    assert.deepEqual(await deliver(trigger.address, secret, 'opened', ++at), [200, { status: 'queued' }]);
+    const [run] = (await routines.claimDueEvents(at)).started;
+    const occurrenceId = run!.id;
+    await routines.transitionRun({ occurrenceId, from: ['queued'], to: 'admitting', at });
+    await routines.transitionRun({ occurrenceId, from: ['admitting'], to: 'running', at });
+    return occurrenceId;
+  };
+  const last = async () => {
+    const result = await call('maker', 'list_event_triggers', { triggerId });
+    assert.doesNotMatch(JSON.stringify(result), /private failure|rrun_|It broke/);
+    return result.triggers[0].lastRun;
+  };
+  const first = await start();
+  await routines.claimDelivery({ occurrenceId: first, at, leaseUntil: at + 1000 });
+  await routines.recordDelivery({ occurrenceId: first, outcome: 'delivered', at, channelId: FORM.channelId, messageTs: '1796400100.000100' });
+  await routines.transitionRun({ occurrenceId: first, from: ['running'], to: 'succeeded', at });
+  const next = await start();
+  assert.deepEqual(await last(), { outcome: 'posted' });
+  await routines.transitionRun({ occurrenceId: next, from: ['running'], to: 'no_op', at });
+  assert.deepEqual(await last(), { outcome: 'posted_nothing' });
+  const lost = await start();
+  await routines.claimDelivery({ occurrenceId: lost, at, leaseUntil: at + 1000 });
+  await routines.recordDelivery({ occurrenceId: lost, outcome: 'unknown', at });
+  await routines.transitionRun({ occurrenceId: lost, from: ['running'], to: 'failed', at, failureClass: 'delivery_unknown' });
+  assert.deepEqual(await last(), { outcome: 'uncertain' });
+  for (const [failureClass, publicError, expected] of [
+    ['tool_failed', 'A private failure.', { outcome: 'failed' }],
+    ['spend_limited', 'A private failure.', { outcome: 'skipped', reason: 'usage_limit_reached' }],
+    ['spend_limited', "This workspace has used this month's tasks.", { outcome: 'skipped', reason: 'task_limit_reached' }],
+  ] as const) {
+    await routines.transitionRun({ occurrenceId: await start(), from: ['running'], to: 'failed', at, failureClass, publicError });
+    assert.deepEqual(await last(), expected);
+  }
 });
 
 test('MCP checks the same GitHub merge condition as Admin without saving or starting anything', async t => {
