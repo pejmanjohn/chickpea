@@ -17,6 +17,7 @@ import { runFeeInterceptor } from '../../src/config/run-fee-interceptor.ts';
 import type { PlatformEnv } from '../../src/config/state-backend.ts';
 import { serializeCurrentRequestEnvelope } from '../../src/memory/tool-policy.ts';
 import { engineSandboxId } from '../../src/sandbox/native/engine-config.ts';
+import type { EngineReadResult } from '../../src/sandbox/native/practice-worker.ts';
 import type { EngineLinkCall } from '../../src/sandbox/native/engine-contract.ts';
 import { engineOutbound } from '../../src/sandbox/native/engine-outbound.ts';
 import type { TagStateStores } from '../../src/state/tag-state-stores.ts';
@@ -41,6 +42,7 @@ const id = (name: string) => ({ name, toString: () => createHash('sha256').updat
 const operation = { type: 'agent', operationKind: 'prompt', operationId: 'op' } as const;
 
 export function linkedRunner(t: TestContext, f: {
+  view?: { name: string; args: Record<string, unknown>; run(callId: string): Promise<string> };
   expectedToken?: string; failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
 }, limits?: string) {
   const { instanceId, submissionId, turnJobId } = f.request;
@@ -50,9 +52,17 @@ export function linkedRunner(t: TestContext, f: {
   const codex = harness === 'codex';
   const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
   // In the limits case the scripted model repeats the capability sentence it received.
-  const runtime = setup(t, f.failure || limits ? async () => ({
+  const { view } = f;
+  const toolName = view?.name ?? 'read_slack_channel';
+  const viewed: EngineReadResult[] = [];
+  const runtime = setup(t, f.failure || limits || view ? async () => ({
     async execute(turn, permit) {
       await permit();
+      if (view) {
+        viewed.push(await turn.reads[0]!.callWithImages!(view.args, 'toolu_1'));
+        await permit();
+        return 'Checked.';
+      }
       if (!limits) throw new Error('Model request failed.');
       assert.ok(turn.instructions.includes(limits));
       return limits.split(' Say so')[0]!;
@@ -97,7 +107,7 @@ export function linkedRunner(t: TestContext, f: {
   wake();
   const model = f.plan.model.split('/')[1]!;
   const codexBody = { ...defaultBody, model, input: defaultBody.input.slice(0, 1),
-    tools: [{ ...defaultBody.tools[0], name: 'read_slack_channel', description: 'Read' }],
+    tools: [{ ...defaultBody.tools[0], name: toolName, description: 'Read' }],
     client_metadata: { ...defaultBody.client_metadata,
       'x-codex-turn-metadata': JSON.stringify({ ...meta, model, reasoning_effort: 'medium' }) } };
   const spend = () => outbound(new Request(codex ? endpoint : 'https://api.anthropic.com' + messagesRequest.url, {
@@ -188,7 +198,7 @@ export function linkedRunner(t: TestContext, f: {
       const model = models[0]!;
       const messages: Message[] = [
         { role: 'system', content: limits ?? 'Answer.', timestamp: 0, toolsAdded: [
-          { name: 'read_slack_channel', description: 'Read', parameters: inputSchema },
+          { name: toolName, description: 'Read', parameters: inputSchema },
         ] },
         { role: 'user', timestamp: 0, content: user },
       ];
@@ -209,9 +219,13 @@ export function linkedRunner(t: TestContext, f: {
         result = first.content.map(part => part.type === 'text' ? part.text : '').join('') || first.stopReason;
         return;
       }
-      await chain({ type: 'tool', toolName: 'read_slack_channel', toolCallId: 'toolu_1' }, { ...inner, turnId: 'step' }, tool);
-      messages.push(first, { role: 'toolResult', toolName: 'read_slack_channel', toolCallId: 'toolu_1', isError: false,
-        timestamp: 0, content: [{ type: 'text', text: 'shipped' }] });
+      let text = 'shipped';
+      await chain({ type: 'tool', toolName, toolCallId: 'toolu_1' }, { ...inner, turnId: 'step' }, async () => {
+        await tool();
+        if (view) text = await view.run('toolu_1');
+      });
+      messages.push(first, { role: 'toolResult', toolName, toolCallId: 'toolu_1', isError: false,
+        timestamp: 0, content: [{ type: 'text', text }] });
       const last = await request().catch(error => {
         if (error?.code === 'scope_missing') return undefined;
         throw error;
@@ -230,5 +244,5 @@ export function linkedRunner(t: TestContext, f: {
     sql.exec('DELETE FROM chickpea_turn_inputs WHERE turn_job_id = ?', turnJobId);
     stage(plan);
   };
-  return { get errorMessage() { return errorMessage; }, get renewals() { return renewals; }, get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
+  return { viewed, storage: runtime.storage, get errorMessage() { return errorMessage; }, get renewals() { return renewals; }, get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
 }

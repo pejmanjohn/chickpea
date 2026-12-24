@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { authorizeEngineSource } from '../src/config/engine-source.ts';
 import { runningEngine } from '../src/routines/engine-execution.ts';
+import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
+import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
 import { occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { checkEngineAuthority } from '../src/config/engine-authority.ts';
@@ -327,6 +329,56 @@ test('a hosted source expires at fifteen seconds and cannot be reused for a seco
     assert.equal(engineLink.mock.callCount(), expired ? 0 : 1);
   }
 });
+
+for (const engine of ['claude-code', 'codex'] as const) for (const ending of ['replacement', 'release']) {
+  test(engine + ' hosted schedule can return a browser picture only on its own link before ' + ending, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+    const { stores, env, plan, subject } = await fixture(t, true, engine, 'scope_a');
+    const { target } = runningEngine(stores.routines, subject.occurrenceId)!;
+    const { startCommand } = await import('./fixtures/engine-container.ts');
+    const { privatePreview } = await import('./fixtures/engine-media.ts');
+    const { images, output } = privatePreview('browser_call');
+    const seen: unknown[] = [];
+    let misdirected: Awaited<ReturnType<typeof wrongHost.engineLink>> | undefined;
+    const wrongHost = connectEngine({ ...env, ENGINE: { idFromName: String, get: () => ({
+      engineLink: async () => ({ ok: true, installationId: 'scope_a' }),
+    }) } }, engineSandboxId('another_turn', 'scope_a'));
+    const host = occurrenceHost(env, target, { route: plan.modelRoute, sandbox: {
+      async engineLink(call) {
+        assert.equal(call.installationId, 'scope_a');
+        // A real, still-authorized result cannot be sent to a different turn at this installation.
+        if (call.op === 'exchange' && call.request.command.kind === 'result') {
+          misdirected = await wrongHost.engineLink(call);
+        }
+        if (call.op === 'exchange') seen.push(call.request.command);
+        return { ok: true, installationId: 'scope_a', spent: 0, occurrenceReport: 1, media: true, followUp: true,
+          ...(call.op === 'claim' && { sourceVersion: 1, bindingDigest: call.source!.bindingDigest, pageBoot: crypto.randomUUID() }) };
+      },
+    } });
+    const link = host.open();
+    assert.ok(await host.authorizePermit((_, nonce) => withCloudflareUserAgent(() =>
+      authorizeEngineSource(stores, env, { ...subject, nonce }, true))));
+    const { job } = link;
+    await link.exchange({ job, command: startCommand });
+    assert.ok(link.media);
+    assert.equal(link.renderPage, undefined);
+    assert.equal(link.followUp, false);
+    await assert.rejects(link.exchange({ job, command: { kind: 'permit', seq: 3, followUp: 'another request' } }));
+    const command = { kind: 'result' as const, seq: 2, output, images };
+    await assert.rejects(link.exchange({ job: { ...job, submissionId: crypto.randomUUID() }, command }));
+    await assert.rejects(link.exchange({ job, command: { ...command, images: [...images, ...images] } }));
+    await link.exchange({ job, command });
+    assert.deepEqual(misdirected, { ok: false, reason: 'no_grant' });
+    // Neither replacement nor release sends erase on the old link, so its negotiated media is still set.
+    if (ending === 'replacement') host.open();
+    else assert.ok(await host.release());
+    assert.ok(link.media);
+    await assert.rejects(link.exchange({ job, command }), { reason: 'no_grant' });
+    await link.exchange({ job, command: { kind: 'erase' } });
+    await assert.rejects(link.exchange({ job, command }));
+    assert.deepEqual(seen, [command, { kind: 'erase' }]);
+  });
+}
 
 for (const [fact, reason] of [
   ['installation', 'owner_installation'], ['organization', 'owner_organization'], ['workspace', 'owner_workspace'],

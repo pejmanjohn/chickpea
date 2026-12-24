@@ -27,9 +27,12 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
             installationId && input.deploymentId !== undefined && input.deploymentId !== installationId) return deny;
         const cleanup = input.op === 'release' || input.op === 'exchange' &&
           (input.request.command.kind === 'stop' || input.request.command.kind === 'erase');
-        if (!cleanup && (installationId ? input.installationId !== installationId || input.deploymentId !== installationId ||
-            (input.op !== 'claim' && input.op !== 'exchange') || input.request.job.hostId !== id ||
-            !(await import('./engine-host.ts')).consumeHostedLink(input) : !enginesConfigured(env))) return deny;
+        if (!cleanup && installationId) {
+          const job = input.op === 'render' ? input.job :
+            input.op === 'claim' || input.op === 'exchange' ? input.request.job : undefined;
+          if (input.installationId !== installationId || input.deploymentId !== installationId || job?.hostId !== id ||
+              !(await import('./engine-host.ts')).consumeHostedLink(input)) return deny;
+        } else if (!cleanup && !enginesConfigured(env)) return deny;
         const source = 'source' in input ? input.source : undefined;
         if (input.op === 'prepare') {
           const { tagStateStub } = await import('../../config/state-rpc.ts');

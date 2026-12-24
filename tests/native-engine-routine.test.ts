@@ -45,7 +45,7 @@ import { RoutineWithSandbox, routineWorkspace, codingScript, openAndClone } from
 import { binary, branch, checkout, clone } from './helpers/engine-workspace.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { routineFiles } from './helpers/engine-routine-files.ts';
-import { look, openPicturePage } from './helpers/engine-picture.ts';
+import { enableHostedBrowser, look, openPicturePage } from './helpers/engine-picture.ts';
 import { engineSandboxStandIn } from './helpers/engine-sandbox.ts';
 import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helpers/web-chat-lane.ts';
 
@@ -61,7 +61,7 @@ const cases = [
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
   'event', 'Codex event',
-  ...['schedule', 'manual', 'event', 'empty', 'no op', 'capacity', 'limit', 'monthly', 'route', 'stop', 'close'].flatMap(mode =>
+  ...['schedule', 'manual', 'event', 'look', 'empty', 'no op', 'capacity', 'limit', 'monthly', 'route', 'stop', 'close'].flatMap(mode =>
     ['Claude', 'Codex'].map(engine => 'installation ' + mode + ' ' + engine)),
   ...['member', 'agent', 'revoked', 'stopped'].flatMap(reason =>
     ['tool', 'answer'].map(phase => 'installation ' + reason + ' ' + phase + ' Claude')),
@@ -101,7 +101,8 @@ for (const scenario of cases) {
     const images = scenario.startsWith('images ');
     const coding = scenario.startsWith('coding ') ? scenario.split(' ')[1] : undefined;
     const files = images || coding ? routineFiles(t) : undefined;
-    const looking = scenario === 'guard and ordinary' || scenario === 'Codex look';
+    const looking = mode === 'look' || scenario === 'guard and ordinary' || scenario === 'Codex look';
+    if (mode === 'look') enableHostedBrowser(t);
     const event = mode === 'event' || mode === 'busy event' || scenario === 'event' || scenario === 'Codex event';
     const engine = scenario.endsWith('Codex') || scenario.startsWith('Codex ') ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
@@ -670,7 +671,7 @@ for (const scenario of cases) {
           assert.equal(fees.size, 0);
           return;
         }
-        const failed = mode !== 'schedule' && mode !== 'paused' && mode !== 'manual' && mode !== 'event' && mode !== 'no op';
+        const failed = mode !== 'look' && mode !== 'schedule' && mode !== 'paused' && mode !== 'manual' && mode !== 'event' && mode !== 'no op';
         assert.equal(run().status, failed ? 'failed' : mode === 'no op' ? 'no_op' : 'succeeded',
           JSON.stringify([events, run().publicError, run().flueAgentSettlement]));
         assert.equal(await execute(), 'superseded');
@@ -695,11 +696,17 @@ for (const scenario of cases) {
           assert.equal(seen.starts, 0);
           assert.deepEqual(seen.link, []);
         } else if (!failed) {
-          assert.match(catalogs[0]!.instructions, /unavailable on this turn\. Say so if requested\. Read text files with read_slack_file\./);
+          assert.match(catalogs[0]!.instructions, /unavailable on this turn\. Say so if requested\./);
           assert.doesNotMatch(catalogs[0]!.instructions, /say you need an API key for that and do the rest/);
           assert.ok(seen.spends > 0);
           assert.ok(checks.length >= 2 && checks.every(c => c.kind === 'occurrence' && !c.claimBy));
           assert.ok(!seen.catalogs.flat().some(name => name.startsWith('workspace_') || name === 'generate_image'));
+          if (looking) {
+            assert.match(catalogs[0]!.instructions, /image generation, and a second launch to repair files are unavailable on this turn\. Say so if requested\./);
+            assert.doesNotMatch(catalogs[0]!.instructions, /Read text files with read_slack_file|image generation and inspection|PDF page rendering/);
+            assert.ok(!seen.catalogs.flat().includes('read_slack_file'));
+            assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
+          }
           if (event) assert.deepEqual([...seen.catalogs[0]!].sort(), [...EVENT_RUN_TOOLS].sort());
         }
         return;

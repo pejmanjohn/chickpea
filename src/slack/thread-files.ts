@@ -17,7 +17,7 @@ export function hostedNative(plan: Pick<RuntimePlanV2, 'installation' | 'runtime
 }
 
 export function canViewSlackPictures(plan: RuntimePlanV2 | undefined): boolean {
-  return plan?.runtimeModelRoute?.source === 'native_engine' && !hostedNative(plan);
+  return plan?.runtimeModelRoute?.source === 'native_engine';
 }
 
 export function fileHandle(ordinal: number): FileHandle {

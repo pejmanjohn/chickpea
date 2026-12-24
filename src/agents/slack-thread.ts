@@ -1760,8 +1760,8 @@ function parseSlackRuntimePlan(value: unknown): RuntimePlanV2 {
 }
 
 const HOSTED_UNAVAILABLE =
-  'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn.';
-const HOSTED_ROUTINE_LIMITS = HOSTED_UNAVAILABLE + ' Say so if requested. Read text files with read_slack_file.';
+  'Coding workspaces and tasks, image generation, and a second launch to repair files are unavailable on this turn.';
+const HOSTED_ROUTINE_LIMITS = HOSTED_UNAVAILABLE + ' Say so if requested.';
 export const HOSTED_CLAUDE_LIMITS = HOSTED_UNAVAILABLE +
   ' If asked for these or practice runs, say you need an API key for that and do the rest. Read text files with read_slack_file.';
 
@@ -2400,7 +2400,7 @@ export function createRuntimePlanArtifactTools(
       : []),
     ...(!options.fileCompletion?.repairing && imageOptions ? [createImageArtifactTool(imageOptions)] : []),
     ...(!options.fileCompletion?.repairing && (imageOptions || engineSchedule) ? [createRecoverImageTool(recovery)] : []),
-    ...browserTools.filter(tool => (!engineSchedule && !hostedNative(plan)) || canViewSlackPictures(plan) || tool.name !== 'browser_look'),
+    ...browserTools,
     ...(uploadTool ? [uploadTool] : []),
   ];
 }

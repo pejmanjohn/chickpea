@@ -22,8 +22,9 @@ export function textFile(fileId: string, text: string): GatewayAttachmentRead {
 
 /** Run the real start hook and capture the unprojected Flue request before dispatch to the harness. */
 export async function uploadMessages(harness: SlackHarnessTurn, ids: string[], readAttachment: GatewayAttachmentClient['readAttachment'],
-  options: { body?: string; threadImages?: string; threadFileIds?: string; engine?: 'codex' | 'claude-code' } = {}) {
+  options: { installationId?: string; body?: string; threadImages?: string; threadFileIds?: string; engine?: 'codex' | 'claude-code' } = {}) {
   const plan = {
+    ...(options.installationId && { installation: { version: 1, installationId: options.installationId } }),
     conversation: uploadConversation, runtimeModelRoute: { source: 'native_engine', engine: options.engine ?? 'codex' },
   } as RuntimePlanV2;
   let preparations = 0;

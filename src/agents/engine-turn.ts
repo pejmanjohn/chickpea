@@ -212,9 +212,9 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   });
   return {
     ...(!claude && { prepareSummary: harness.prepareSummary }),
-    get pictureReceiver() { return claude ? undefined : harness.pictureReceiver; },
+    get pictureReceiver() { return harness.pictureReceiver; },
     harness: {
-      ...(!claude && { stageUploads: harness.stageUploads }),
+      stageUploads: harness.stageUploads,
       async step(...args) {
         try {
           const step = await harness.step(...args);
