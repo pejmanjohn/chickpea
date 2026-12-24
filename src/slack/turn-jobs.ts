@@ -416,8 +416,7 @@ export function engineBounds(dispatchStartedAt: number) {
 export class TurnJobStoreLogic {
   /** Ephemeral Slack access facts for this owner's pending web jobs. No credentials. */
   readonly webTurnChecks = new Map<string, {
-    workspaceId: string; channelId: string; userId: string; installationId: string;
-    authority: import('../web-chat/types.ts').WebChatAuthority | undefined; until: number;
+    identity: string; authority: import('../web-chat/types.ts').WebChatAuthority | undefined; until: number;
   }>();
 
   /** Receipt times of deliveries being turned into jobs, by event ID, with when each was noted. */
