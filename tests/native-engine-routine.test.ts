@@ -41,7 +41,7 @@ import { executionReply } from '../src/routines/engine-execution.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
 import type { Claim, EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
 import { enroll, workspaceEnv, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
-import { RoutineWithSandbox, routineWorkspace, codingScript, openAndClone } from './helpers/engine-routine-workspace.ts';
+import { RoutineWithSandbox, routineWorkspace, codingScript, openAndClone, workerRender } from './helpers/engine-routine-workspace.ts';
 import { binary, branch, checkout, clone } from './helpers/engine-workspace.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { routineFiles } from './helpers/engine-routine-files.ts';
@@ -456,6 +456,7 @@ for (const scenario of cases) {
       return next();
     };
     const hooks: [FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?][] = [
+      ...(installationId ? [[workerRender(t, env, lane)] as [FlueExecutionInterceptor]] : []),
       [workspaceRegistryInterceptor], [responseMetadataInterceptor, observeResponseMetadata], [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
       [presentationToolPolicyInterceptor, observePresentationToolPolicy],
       [accessInterceptor, observeModelAccess],

@@ -2074,8 +2074,8 @@ async function prepareRuntimePlanModelOnce(
   // billing lane immediately before the call, then verify that it still
   // matches the secret-free internal route frozen when the turn was admitted.
   // Only non-secret routing settings come from the turn envelope.
-  const attempt = plan.runtimeModelRoute?.source === 'native_engine'
-    ? (await import('../config/model-access.ts')).currentHostedAttempt() : undefined;
+  const access = plan.runtimeModelRoute?.source === 'native_engine' ? await import('../config/model-access.ts') : undefined;
+  const attempt = access?.currentHostedAttempt();
   if (attempt) {
     if (!await attempt.refresh() || plan.harnessRevision !== attempt.plan.harnessRevision ||
         plan.runtimeModel !== attempt.plan.runtimeModel || plan.model !== attempt.plan.model) {
@@ -2083,8 +2083,10 @@ async function prepareRuntimePlanModelOnce(
     }
     return { model: attempt.plan.runtimeModel! };
   }
-  const resolved = plan.runtimeModelRoute?.source === 'native_engine'
-    ? (await import('./engine-route.ts')).liveEngineModel(env, plan)
+  // A hosted scheduled or event run has no attempt. Its access is bound to the
+  // occurrence's one model, and the occurrence's host checks each request.
+  const resolved = access
+    ? { model: access.engineCatalogAttempt()?.model ?? (await import('./engine-route.ts')).liveEngineModel(env, plan).model }
     : await withTurnSettings(turn, settings, (turnSettings) =>
       resolveRuntimeModel(plan.agentId, plan.model, {
         settings: turnSettings,
