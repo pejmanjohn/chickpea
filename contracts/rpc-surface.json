@@ -12396,6 +12396,30 @@
         "\"unreachable\""
       ]
     },
+    "KnownRunFailureCause": {
+      "union": [
+        "\"access_denied\"",
+        "\"admission_failed\"",
+        "\"context_too_long\"",
+        "\"credential_unavailable\"",
+        "\"deadline_exceeded\"",
+        "\"delivery_failed\"",
+        "\"engine_step_failed\"",
+        "\"engine_stopped\"",
+        "\"event_not_kept\"",
+        "\"installation_not_admitted\"",
+        "\"keyring_unavailable\"",
+        "\"out_of_usage\"",
+        "\"provider_connection_failed\"",
+        "\"provider_http\"",
+        "\"provider_stream_cut\"",
+        "\"provider_stream_error\"",
+        "\"provider_timeout\"",
+        "\"result_invalid\"",
+        "\"schedule_skipped\"",
+        "\"uncertain_write\""
+      ]
+    },
     "LedgerContentRecord": {
       "object": {
         "body": {
@@ -26971,6 +26995,79 @@
         },
         "costEstimate?": "number",
         "costUnit?": "string",
+        "diagnostic?": {
+          "union": [
+            {
+              "object": {
+                "cause": "#KnownRunFailureCause",
+                "detail?": {
+                  "object": {
+                    "providerErrorCode?": "string",
+                    "providerErrorType?": "string",
+                    "providerFailureKind?": "string",
+                    "providerHttpStatus?": "number"
+                  }
+                },
+                "errorKind?": "string",
+                "modelSteps?": "number",
+                "platformReset?": "string",
+                "slackErrorCode?": "string",
+                "stage": {
+                  "union": [
+                    "\"admission\"",
+                    "\"authorization\"",
+                    "\"delivery\"",
+                    "\"dispatch\"",
+                    "\"model\"",
+                    "\"prepare\"",
+                    "\"result\"",
+                    "\"storage\"",
+                    "\"tool\""
+                  ]
+                },
+                "swallowedAt?": "undefined"
+              }
+            },
+            {
+              "object": {
+                "cause": "\"unknown\"",
+                "detail?": {
+                  "object": {
+                    "providerErrorCode?": "string",
+                    "providerErrorType?": "string",
+                    "providerFailureKind?": "string",
+                    "providerHttpStatus?": "number"
+                  }
+                },
+                "errorKind?": "string",
+                "modelSteps?": "number",
+                "platformReset?": "string",
+                "slackErrorCode?": "string",
+                "stage": {
+                  "union": [
+                    "\"admission\"",
+                    "\"authorization\"",
+                    "\"delivery\"",
+                    "\"dispatch\"",
+                    "\"model\"",
+                    "\"prepare\"",
+                    "\"result\"",
+                    "\"storage\"",
+                    "\"tool\""
+                  ]
+                },
+                "swallowedAt": {
+                  "union": [
+                    "\"durable_object_reset\"",
+                    "\"flue_internal_error\"",
+                    "\"routine_prepare\"",
+                    "\"saved_settlement\""
+                  ]
+                }
+              }
+            }
+          ]
+        },
         "failureClass?": {
           "union": [
             "\"access_denied\"",

@@ -1,3 +1,4 @@
+import { emitRunFailed, knownRunFailure, type RunFailure } from '../observability/run-failure.ts';
 import { readConnectionInTransaction } from '../config/workspace-connection-record.ts';
 import { matchesConnection, routingEnv, workspaceVendor } from '../config/model-routing.ts';
 import { engineEnv } from '../config/installation-admission.ts';
@@ -1676,9 +1677,20 @@ export class RoutineStoreLogic {
     return result;
   }
 
+  // Publish only new endings, and only after the transaction (including a
+  // whole batch of due schedules) commits. A replay returns the old row.
+  private saveRuns<T>(write: (saved: (run: RoutineRun) => void) => T, diagnostic?: RunFailure): T {
+    const endings: RoutineRun[] = [];
+    const result = this.db.transaction(() => write(run => {
+      if (run.status === 'failed' || run.status === 'skipped') endings.push(run);
+    }));
+    for (const run of endings) emitRunFailed(run, () => this.listAdmissions(run.id), diagnostic);
+    return result;
+  }
+
   createOccurrence(input: CreateRoutineOccurrenceInput): RoutineRun {
     validateOccurrenceInput(input);
-    return this.db.transaction(() => {
+    return this.saveRuns(saved => {
       let engine: EngineRun | null = null;
       if (input.requesterMembershipId !== undefined) {
         const routine = this.requiredMutableRoutine(input.routineId, input.routineVersion);
@@ -1687,12 +1699,12 @@ export class RoutineStoreLogic {
         engine = { v: 2, agentId: ref.agentId, runsAsMembershipId: ref.runsAsMembershipId,
           requesterMembershipId: input.requesterMembershipId };
       }
-      return this.insertOccurrence(input, engine);
+      return this.insertOccurrence(input, engine, saved);
     });
   }
 
   /** Inside the caller's transaction. */
-  insertOccurrence(input: CreateRoutineOccurrenceInput, engine: EngineRun | null): RoutineRun {
+  insertOccurrence(input: CreateRoutineOccurrenceInput, engine: EngineRun | null, saved?: (run: RoutineRun) => void): RoutineRun {
       const replay = this.runByIdempotencyKey(input.idempotencyKey);
       if (replay) {
         if (engine && input.triggerSource === 'run_now' &&
@@ -1770,7 +1782,9 @@ export class RoutineStoreLogic {
       const run = required(this.getRun(input.runId), 'Routine occurrence was not readable.');
       this.appendRunAudit('routine.occurrence_created', run, input.idempotencyKey, input.queuedAt);
       this.tryAdmitCanonicalOccurrence(run, routine);
-      return required(this.getRun(input.runId), 'Routine occurrence was not readable after linking.');
+      const linked = required(this.getRun(input.runId), 'Routine occurrence was not readable after linking.');
+      saved?.(linked);
+      return linked;
   }
 
   private runRow(id: string) {
@@ -1881,7 +1895,7 @@ export class RoutineStoreLogic {
 
   claimDueSchedules(input: ClaimDueRoutinesInput): RoutineDueClaimBatch {
     validateDueClaimInput(input);
-    return this.db.transaction(() => {
+    return this.saveRuns(saved => {
       const limit = Math.min(input.limit, ROUTINE_LIMITS.dueClaimsPerHeartbeat);
       const candidates = this.db.all(
         `SELECT * FROM routines
@@ -1953,7 +1967,7 @@ export class RoutineStoreLogic {
                   lastMissedAt: due.latest,
                 }
               : {}),
-          }, null);
+          }, null, saved);
         } catch (error) {
           if (isOccurrenceCapacityError(error)) {
             deferredCount += 1;
@@ -2092,7 +2106,7 @@ export class RoutineStoreLogic {
       throw routineError('routine_admission_invalid', 'Routine admission is invalid.');
     }
     const safeError = validatePublicRoutineError(input.safeError);
-    return this.db.transaction(() => {
+    return this.saveRuns(saved => {
       const admission = required(
         this.getAdmission(input.occurrenceId, input.attempt),
         'Routine admission attempt was not found.',
@@ -2137,6 +2151,7 @@ export class RoutineStoreLogic {
         input.at,
         input.outcome === 'unknown' ? 'admission_unknown' : 'proven_absence',
       );
+      saved(updated);
       return updated;
     });
   }
@@ -2465,7 +2480,7 @@ export class RoutineStoreLogic {
     ) {
       throw routineError('routine_run_transition_invalid', 'Routine occurrence transition is invalid.');
     }
-    return this.db.transaction(() => {
+    return this.saveRuns(saved => {
       const { run, engine } = this.dispatchRun(input.occurrenceId);
       if (run.status === input.to) return run;
       if (engine?.stopPending || stoppedJob) {
@@ -2535,8 +2550,9 @@ export class RoutineStoreLogic {
         input.at,
         input.failureClass,
       );
+      saved(updated);
       return updated;
-    });
+    }, stoppedJob ? knownRunFailure('engine_stopped') : input.diagnostic);
   }
 
   /** `busy` while another run of the routine holds a lease within `reportDay`. */

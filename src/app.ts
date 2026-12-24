@@ -207,7 +207,7 @@ instrument({
   key: Symbol.for('chickpea.model-step-latency'),
   interceptor: (operation, _context, next) => modelSteps.intercept(operation, next),
   observe(event, context) {
-    modelSteps.observe(event, () => (context.agentName === CHICKPEA_SLACK_AGENT_NAME ? slackTurnJobIdOf(event) : undefined));
+    modelSteps.observe(event, () => (context.agentName === CHICKPEA_SLACK_AGENT_NAME ? slackTurnJobIdOf(event) : undefined), context.agentName);
   },
   dispose() {},
 });

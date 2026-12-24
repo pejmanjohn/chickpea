@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { opaqueRunRef } from '../src/observability/runtime-latency.ts';
 import type { RoutineAdmissionController } from '../src/routines/admission.ts';
 import { RoutineScheduler } from '../src/routines/scheduler.ts';
 import {
@@ -67,9 +68,11 @@ test('routine persistence emits one sanitized summary and only unrepaired gaps u
     error: (message: Record<string, unknown>) => errors.push(JSON.stringify(message)),
   };
   emitRoutinePersistenceTelemetry({
+    run: { id: 'rrun_private', canonicalRunId: 'canonical', status: 'failed' },
     phase: 'repair', outcome: 'repaired', usage: 'repaired', work: 'recorded', durationMs: 128,
   }, sink);
   emitRoutinePersistenceTelemetry({
+    run: { id: 'rrun_private', canonicalRunId: 'canonical', status: 'failed' },
     phase: 'work', outcome: 'unrepaired', usage: 'recorded', work: 'unrepaired', durationMs: 255,
   }, sink);
 
@@ -82,6 +85,7 @@ test('routine persistence emits one sanitized summary and only unrepaired gaps u
   assert.deepEqual(JSON.parse(info[0]!), {
     component: 'routines',
     event: 'routine.persistence',
+    runRef: opaqueRunRef('canonical'), status: 'failed',
     phase: 'repair',
     outcome: 'repaired',
     usage: 'repaired',

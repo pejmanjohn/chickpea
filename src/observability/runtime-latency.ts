@@ -1,3 +1,6 @@
+import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../agents/names.ts';
+import { routineModelStepFacts } from '../slack/agent-failure-diagnostics.ts';
+import { opaqueId } from '../work/admission.ts';
 import { classifyPromptFailure } from './prompt.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
@@ -115,6 +118,11 @@ const STRING_FIELDS: Readonly<Record<string, RegExp>> = {
   toolResultTopBytes: /^\d{1,15}(?:,\d{1,15}){0,9}$/,
   thinkingDropReasons: /^[a-z][a-z0-9_]{0,63}(?:,[a-z][a-z0-9_]{0,63}){0,7}$/,
   trigger: TOKEN,
+  flueSubmissionRef: /^fluesubmission_[0-9a-f]{40}$/,
+  providerFailureKind: TOKEN,
+  providerErrorType: TOKEN,
+  providerErrorCode: TOKEN,
+  errorCode: TOKEN,
   sharedPrefix: /^(?:none|[a-z]+\/[a-z_]{1,63})$/,
   systemPromptHash: SHORT_HASH,
   toolsHash: SHORT_HASH,
@@ -1339,7 +1347,7 @@ export class ModelStepMarks {
   }
 
   /** `turnJobIdOf`: the Slack turn the request belongs to, read only when a request or a compaction ends. */
-  observe(event: FlueObservation, turnJobIdOf: () => string | undefined = () => undefined): void {
+  observe(event: FlueObservation, turnJobIdOf: () => string | undefined = () => undefined, agentName?: string): void {
     try {
       if (event.type === 'compaction_start') {
         const key = event.instanceId ?? '';
@@ -1353,6 +1361,7 @@ export class ModelStepMarks {
         const started = this.compacting.get(key);
         this.compacting.delete(key);
         emitRuntimeLatency('compaction', {
+          flueSubmissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : undefined,
           turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
           trigger: started?.trigger,
           outcome: event.isError ? 'error' : 'ok',
@@ -1397,7 +1406,11 @@ export class ModelStepMarks {
       this.open.delete(turnId);
       const { usage, output, finishReason } = event.response;
       const { request } = event;
+      const routine = agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME;
+      if (routine && open?.size) delete open.size.largestToolResultTool;
       const write = (stopped: boolean) => emitRuntimeLatency('model_step', {
+        flueSubmissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : undefined,
+        ...(!stopped && routine ? routineModelStepFacts(event) : {}),
         turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
         modelToken: modelToken(request && `${request.providerId}/${request.requestedModel}`),
         purpose: event.purpose,

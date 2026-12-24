@@ -1,3 +1,6 @@
+import { opaqueId } from '../work/admission.ts';
+import { opaqueRunRef } from '../observability/runtime-latency.ts';
+import type { RoutineRun } from './types.ts';
 import type { RoutineHeartbeatResult } from './scheduler.ts';
 
 export interface RoutineTelemetrySink {
@@ -9,6 +12,8 @@ export interface RoutinePersistenceTelemetrySink extends RoutineTelemetrySink {
 }
 
 export interface RoutinePersistenceSummary {
+  run: Pick<RoutineRun, 'id' | 'canonicalRunId' | 'status'>;
+  submissionId?: string | undefined;
   phase: 'terminal' | 'repair' | 'work';
   outcome: 'recorded' | 'repaired' | 'unrepaired';
   usage: 'recorded' | 'repaired' | 'unrepaired' | 'disabled';
@@ -58,16 +63,19 @@ export function emitRoutinePersistenceTelemetry(
   summary: RoutinePersistenceSummary,
   sink: RoutinePersistenceTelemetrySink = console,
 ): void {
-  const record = {
-    component: 'routines',
-    event: 'routine.persistence',
-    phase: summary.phase,
-    outcome: summary.outcome,
-    usage: summary.usage,
-    work: summary.work,
-    durationMs: Math.max(0, Math.round(summary.durationMs)),
-  };
   try {
+    const record = {
+      component: 'routines',
+      event: 'routine.persistence',
+      runRef: opaqueRunRef(summary.run.canonicalRunId ?? summary.run.id),
+      status: summary.run.status,
+      ...(summary.submissionId ? { flueSubmissionRef: opaqueId('fluesubmission', summary.submissionId) } : {}),
+      phase: summary.phase,
+      outcome: summary.outcome,
+      usage: summary.usage,
+      work: summary.work,
+      durationMs: Math.max(0, Math.round(summary.durationMs)),
+    };
     if (summary.outcome === 'unrepaired') sink.error(record);
     else sink.info(record);
   } catch {
