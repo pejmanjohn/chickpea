@@ -1,3 +1,4 @@
+import { withOutboundLogs } from './fixtures/outbound-logs.ts';
 import { workspaceSource, sealSource, scopeOf, transport } from './fixtures/workspace-source.ts';
 const TOKEN = 'synthetic-workspace-credential-only';
 const claudeSource = await workspaceSource('anthropic', undefined, TOKEN);
@@ -159,7 +160,10 @@ function setup(t: TestContext, options: {
   });
   /** One request through the handler. Its response body is read and checked for credentials. */
   async function send(request: Request) {
-    const response = await handler(request, env, { containerId: OWNER });
+    const receiver = Object.create(env, { ENGINE: { value: {
+      idFromString: env.ENGINE.idFromString, get: (id: { id: string }) => withOutboundLogs(env.ENGINE.get(id)),
+    } } });
+    const response = await handler(request, receiver, { containerId: OWNER });
     const text = await response.text();
     output.clean(text, 'a response body');
     return { response, text };
@@ -269,11 +273,11 @@ test('the captured request goes upstream rebuilt: a constant URL, the CLI\'s own
   ]);
   assert.deepEqual(output.requests(), [{
     component: 'engine_egress', event: 'request', decision: 'forwarded', method: 'POST', path: '/v1/messages',
-    status: 200, seq: SEQ, requestId: 'req_011', ms: 5, limits: { status: 'allowed' },
+    status: 200, seq: SEQ, ms: 5, limits: { status: 'allowed' },
   }]);
 });
 
-test('the log line says how Anthropic counted the request, in its own short words and numbers', async (t) => {
+test('the log line classifies plan limits without copying numerical or free-form header values', async (t) => {
   const { send, output } = setup(t, {
     upstream: () => new Response(STREAM, { status: 200, headers: {
       'content-type': 'text/event-stream', 'request-id': 'req_012',
@@ -293,10 +297,22 @@ test('the log line says how Anthropic counted the request, in its own short word
 
   assert.deepEqual(output.requests()[0]!.limits, {
     status: 'allowed_warning', 'representative-claim': 'seven_day_oauth_apps', 'overage-status': 'rejected',
-    'overage-in-use': 'false', 'overage-disabled-reason': 'out_of_credits', '5h-utilization': '0.12',
-  }, 'a listed header whose value is one short word or number, and no other');
+    'overage-in-use': 'false', 'overage-disabled-reason': 'out_of_credits',
+  });
   assert.deepEqual(Object.fromEntries(response.headers), { 'content-type': 'text/event-stream', 'request-id': 'req_012' },
     'none of it reaches the CLI');
+});
+
+test('even short provider strings, header values and query text stay out of request logs', async t => {
+  const { send, output } = setup(t, {
+    upstream: () => Response.json({ error: { type: 'private_tool', message: 'private_answer' } }, {
+      status: 400, headers: { 'request-id': 'private_token', 'anthropic-ratelimit-unified-status': 'private_name',
+        'anthropic-ratelimit-unified-fallback': 'private_file.pdf', 'anthropic-ratelimit-unified-5h-utilization': '123456' },
+    }),
+  });
+  await send(h0Request());
+  assert.deepEqual(output.requests(), [{ component: 'engine_egress', event: 'request', decision: 'upstream_refused',
+    method: 'POST', path: '/v1/messages', status: 400, seq: SEQ, ms: 5, errorType: 'other' }]);
 });
 
 test('the upstream URL never comes from the request', async (t) => {
@@ -642,7 +658,7 @@ test('an upstream refusal reaches the CLI as its status and a fixed body, and a 
   assert.deepEqual(unauthorized.output.lines.map((line) => JSON.parse(line).event), ['engine_token_rejected', 'request']);
   assert.deepEqual(unauthorized.output.requests()[0], {
     component: 'engine_egress', event: 'request', decision: 'upstream_refused', method: 'POST', path: '/v1/messages',
-    status: 401, seq: SEQ, requestId: 'req_err', ms: 5, errorType: 'authentication_error',
+    status: 401, seq: SEQ, ms: 5, errorType: 'authentication_error',
   });
   assert.deepEqual(unauthorized.calls.map(({ op }) => op), ['check', 'spend', 'report'], 'the permit is spent, so a retry is denied');
   const receipt = unauthorized.calls.at(-1)!;
@@ -675,8 +691,9 @@ test('a refusal of the plan token as not Claude Code\'s own use is logged by a f
       { errorType: 'invalid_request_error', planRefusal: 'third_party_usage' }],
     ['not Claude Code', 401, error('authentication_error', `This credential is only authorized for use with Claude Code and cannot be used for other API requests. ${TOKEN}`),
       { errorType: 'authentication_error', planRefusal: 'not_claude_code' }],
+    ['usage limit', 429, error('usage_limit_reached', 'x'), { errorType: 'usage_limit_reached' }],
     ['another refusal', 429, error('rate_limit_error', 'This request would exceed your account\'s rate limit.'), { errorType: 'rate_limit_error' }],
-    ['a type that is not a word', 400, error('a sentence, not a type', 'x'), {}],
+    ['a type that is not a word', 400, error('a sentence, not a type', 'x'), { errorType: 'other' }],
     ['a body that is not an error', 502, '<html>Bad gateway</html>', {}],
     ['a body past the limit', 400, error('invalid_request_error', 'x'.repeat(17 * 1024)), {}],
   ];
@@ -687,7 +704,7 @@ test('a refusal of the plan token as not Claude Code\'s own use is logged by a f
     assert.equal(text, fixed, label);
     assert.deepEqual(output.requests()[0], {
       component: 'engine_egress', event: 'request', decision: 'upstream_refused', method: 'POST', path: '/v1/messages',
-      status, seq: SEQ, requestId: 'req_plan', ms: 5, limits: { status: 'rejected' }, ...expected,
+      status, seq: SEQ, ms: 5, limits: { status: 'rejected' }, ...expected,
     }, label);
   }
 });
@@ -711,13 +728,13 @@ test('the CLI\'s policy and settings reads get a fixed 404 here, with no upstrea
   assert.equal(tokenReads(), 0);
 });
 
-test('a request of a denied shape asks no Sandbox, and its log line carries no path or method of the container\'s choosing', async (t) => {
+test('a request of a denied shape only reports to its owner, and its log line carries no path or method of the container\'s choosing', async (t) => {
   const { denied, opened, calls, forwarded, output } = setup(t);
   await denied(h0Request({ url: 'http://api.anthropic.com/v1/messages?beta=true' }), 'plain HTTP');
   await denied(h0Request({ headers: h0Headers({ 'x-api-key': 'k' }) }), 'an API key');
   await denied(h0Request({ url: 'https://api.anthropic.com/v1/messages/The%20customer%20said%20hello' }), 'a path with content');
   await denied(h0Request({ method: 'PROPFIND', url: 'https://api.anthropic.com/v1/ORDER-43-SHIPPED' }), 'a method and path with content');
-  assert.deepEqual(opened, []);
+  assert.deepEqual(opened, [OWNER, OWNER, OWNER, OWNER]);
   assert.deepEqual(calls, []);
   assert.deepEqual(forwarded, []);
   assert.deepEqual(output.requests().map(({ decision, method, path, status }) => ({ decision, method, path, status })), [
@@ -740,7 +757,8 @@ test('a throw anywhere is the denial', async (t) => {
 
   const hosted = setup(t, { env: { CHICKPEA_TENANCY: 'installation' } });
   await hosted.denied(h0Request(), 'a deployment serving many installations has no engine');
-  assert.deepEqual(hosted.opened, []);
+  assert.deepEqual(hosted.opened, [OWNER]);
+  assert.deepEqual(hosted.calls, []);
 });
 
 test('a request the CLI abandons ends the upstream call', async (t) => {
@@ -766,15 +784,19 @@ test('a usage report that cannot be stored cuts the stream before the CLI sees t
   assert.deepEqual(calls.map(({ op }) => op), ['check', 'spend', 'report']);
 });
 
-test('hostile props and expired companions cannot address an engine or read the token', async t => {
-  const { env, handler, opened, tokenReads, forwarded } = setup(t);
+test('hostile props reach no object and an expired companion only reports the denial', async t => {
+  const { env, handler, opened, tokenReads, forwarded, calls, output, denied } = setup(t);
   for (const props of [null, {}, { containerId: 'invalid' }, { containerId: OWNER, extra: true },
     Object.create({ containerId: OWNER }), { get containerId() { return OWNER; } }]) {
     assert.equal((await handler(h0Request(), env, props)).status, SANDBOX_BLOCKED_STATUS);
   }
-  env.CHICKPEA_ENGINE_UNTIL = '0';
-  assert.equal((await handler(h0Request(), env, { containerId: OWNER })).status, SANDBOX_BLOCKED_STATUS);
   assert.deepEqual(opened, []);
+  assert.deepEqual(output.lines, []);
+  env.CHICKPEA_ENGINE_UNTIL = '0';
+  await denied(h0Request());
+  assert.deepEqual(opened, [OWNER]);
+  assert.equal(output.requests()[0]!.decision, 'denied_request');
+  assert.deepEqual(calls, []);
   assert.equal(tokenReads(), 0);
   assert.deepEqual(forwarded, []);
 });
@@ -1167,4 +1189,75 @@ test('hosted Codex reports a 401 as renew without a rejection proof', async () =
   assert.equal((await send(request(), env, { ...props, installationId: 'a' })).status, 401);
   assert.equal(sends, 1);
   assert.deepEqual(reports, [{ v: 1, kind: 'renew', id: source.bindingDigest }]);
+});
+
+test('a late provider failure cannot put provider text in a Worker response stream error', async t => {
+  const { handler, env } = setup(t, { upstream: () => new Response(new ReadableStream({
+    pull(controller) { controller.error(new Error('private_provider_error')); },
+  })) });
+  const response = await handler(h0Request(), env, { containerId: OWNER });
+  await assert.rejects(response.text(), (error: Error) => error.message === 'Companion failed.' && !error.cause);
+});
+
+test('a failed or stalled check sink never delays headers or body, nor adds a grant call', async t => {
+  const { handler, env, calls, output } = setup(t, { permits: 3 });
+  const { engineEgress } = env.ENGINE.get({ id: OWNER });
+  for (const sink of [
+    new WritableStream({ write() { throw new Error('unavailable'); } }),
+    new WritableStream({ write() { return new Promise<void>(() => {}); } }),
+    { getWriter() { throw new Error('closed'); } },
+  ]) {
+    calls.length = 0;
+    env.ENGINE.get = () => ({ async engineEgress(call) {
+      const result = await engineEgress(call);
+      return call.op === 'check' ? { ...result, sink } : result;
+    } });
+    const response = await handler(h0Request(), env, { containerId: OWNER });
+    assert.equal(await response.text(), STREAM);
+    assert.deepEqual(calls.map(c => c.op), ['check', 'spend', 'report', 'report']);
+    assert.deepEqual(output.lines, []);
+  }
+});
+
+for (const [scenario, decision] of [
+  ['expired', 'denied_request'], ['check rejected', 'failed'], ['no sink', 'denied_grant'], ['broken sink', 'denied_grant'],
+] as const) {
+  test(`an owner receives a single fallback record for ${scenario}`, async t => {
+    const { handler, env, output } = setup(t);
+    const records: unknown[] = [];
+    let checks = 0;
+    if (scenario === 'expired') env.CHICKPEA_ENGINE_UNTIL = String(Date.now() - 1);
+    env.ENGINE.get = () => ({
+      async engineEgress() {
+        checks++;
+        if (scenario === 'check rejected') throw new Error('private');
+        return { allow: false, ...(scenario === 'broken sink' && { sink: { getWriter() { throw new Error(); } } }) };
+      },
+      async recordDenied(engine: string, line: unknown, installationId?: string) {
+        records.push({ engine, line: JSON.parse(JSON.stringify(line)), installationId });
+      },
+    });
+    const response = await handler(h0Request(), env, { containerId: OWNER });
+    assert.equal(response.status, 520);
+    assert.equal(checks, scenario === 'expired' ? 0 : 1);
+    assert.deepEqual(records, [{ engine: 'claude-code', line: {
+      decision, rejected: false, method: 'POST', path: '/v1/messages', status: 520, ms: 5,
+    }, installationId: undefined }]);
+    assert.deepEqual(output.lines, []);
+  });
+}
+
+test('stalled writes and close settle quietly within ten seconds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { handler, env, output } = setup(t);
+  const sink = new WritableStream({ write: () => new Promise<void>(() => {}) });
+  env.ENGINE.get = () => ({ async engineEgress() { return { allow: false, sink }; } });
+  const pending: Promise<unknown>[] = [];
+  await handler(h0Request(), env, { containerId: OWNER }, p => pending.push(p));
+  assert.equal(pending.length, 2);
+  t.mock.timers.tick(10_000);
+  assert.equal(await Promise.race([
+    Promise.all(pending).then(() => 'settled'), new Promise(resolve => setImmediate(resolve, 'pending')),
+  ]), 'settled');
+  assert.deepEqual(output.lines, []);
 });

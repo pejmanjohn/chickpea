@@ -1,3 +1,4 @@
+import { recordOutbound } from '../src/sandbox/native/outbound-log.ts';
 import { workspaceSource, transport, accessToken, scopeOf } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -88,6 +89,8 @@ const claude: Case[] = [
   { name: 'stream', decision: 'forwarded', sent: 'messages',
     upstream: sse({ type: 'message_start', message: { id: 'answer', usage: { input_tokens: 3 } } },
       { type: 'message_delta', usage: counts }), reports: [{ ...final, state: 'started', usage }, { ...final, ending: { stop: 'none', blocks: [] } }] },
+  { name: 'token rejected', decision: 'upstream_refused', sent: 'messages', status: 401,
+    error: { type: 'authentication_error' }, log: { limits, errorType: 'authentication_error' } },
   { name: 'plan limit', decision: 'upstream_refused', sent: 'messages', status: 429,
     error: { type: 'rate_limit_error' }, log: { limits, errorType: 'rate_limit_error' }, reports: [limit] },
   ...['Third-party apps now draw from your extra usage', 'only authorized for use with Claude Code'].map((message, i) => ({
@@ -111,7 +114,7 @@ const codex: Case[] = [
   { name: 'parked catalog', get: list, path: 'models', gate: 'parked', decision: 'local' },
   { name: 'reserved catalog', get: list, path: 'models', gate: 'list', decision: 'local' },
   { name: 'catalog', get: list, path: 'models', decision: 'models', sent: 'models',
-    upstream: '{"models":[{"slug":"gpt-5.5"}]}', log: { models: ['gpt-5.5'] } },
+    upstream: '{"models":[{"slug":"gpt-5.5"}]}', log: { modelCount: 1 } },
   { name: 'payer mismatch', gate: 'payer', decision: 'denied_grant', reports: [empty] },
   { name: 'missing credential', gate: 'credential', decision: 'failed', reports: [empty] },
   { name: 'stream', decision: 'forwarded', sent: 'responses', reports: [{ ...final, ending: { stop: 'end_turn', blocks: [] } }],
@@ -133,12 +136,23 @@ test('Codex rejects a route before parsing the body', async () => {
 for (const engine of ['claude-code', 'codex'] as const) {
   const responses = engine === 'codex';
   for (const c of responses ? codex : claude) test(engine + ' egress ' + c.name, async t => {
+    // Separate invocations. Drain the outbound response before allowing
+    // NativeEngine to process a single byte of its log stream.
+    const records: unknown[] = [];
+    const sink = new WritableStream<Uint8Array>({ write(chunk) { records.push(JSON.parse(new TextDecoder().decode(chunk))); } });
+    const timing = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: crypto.randomUUID() };
     const logs: object[] = [];
     const sent: object[] = [];
     const calls: EngineEgressCall[] = [];
     const reads: string[] = [];
-    t.mock.method(console, 'log', (line: string) => logs.push(JSON.parse(line)));
-    t.mock.method(console, 'warn', () => {});
+    const consoleCalls: unknown[] = [];
+    for (const method of Object.keys(console)) {
+      if (typeof Reflect.get(console, method) !== 'function' || method.startsWith('_')) continue;
+      t.mock.method(console, method as 'log', (...args: unknown[]) => {
+        consoleCalls.push(args);
+        if (method === 'log') logs.push(JSON.parse(String(args[0])));
+      });
+    }
     const method = c.get ? 'GET' : 'POST';
     const request = new Request(c.get ?? c.url ?? (responses ? endpoint : messages), {
       method, headers: { ...responses ? headers : auth, ...c.extra },
@@ -162,15 +176,18 @@ for (const engine of ['claude-code', 'codex'] as const) {
         reads.push(responses ? 'responses' : 'messages');
         return c.gate === 'credential' ? '' : transport.CHICKPEA_ENGINE_TRANSPORT_KEY;
       },
-      ENGINE: { idFromString: String, get: () => ({ async engineEgress(call: EngineEgressCall) {
-        calls.push(call);
-        if (c.gate === 'spent' && call.op === 'spend' || c.gate === 'list' && call.op === 'models') return { allow: false };
-        return { allow: true, seq, occurrenceReport: 1, ...scopeOf(source),
-          ...(call.op === 'models' ? { source, listEpoch: crypto.randomUUID() } : {}),
-          ...(call.op === 'spend' && c.gate !== 'payer' ? { source } : {}), ...responses ? {
-          binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) },
-        } : {} };
-      } }) },
+      ENGINE: { idFromString: String, get: () => ({
+        async recordDenied(_engine: string, record: unknown) { records.push(record); },
+        async engineEgress(call: EngineEgressCall) {
+          calls.push(call);
+          if (c.gate === 'spent' && call.op === 'spend' || c.gate === 'list' && call.op === 'models') return { allow: false };
+          return { allow: true, seq, timing, ...(call.op === 'check' && { sink }), occurrenceReport: 1, ...scopeOf(source),
+            ...(call.op === 'models' ? { source, listEpoch: crypto.randomUUID() } : {}),
+            ...(call.op === 'spend' && c.gate !== 'payer' ? { source } : {}), ...responses ? {
+            binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) },
+          } : {} };
+        },
+      }) },
     }, { containerId: 'a'.repeat(64), engine });
     const status = c.status ?? (c.sent ? 200 : c.decision === 'local' ? 404 : 520);
     assert.equal(response.status, status);
@@ -180,14 +197,19 @@ for (const engine of ['claude-code', 'codex'] as const) {
       c.error && !responses ? { ...json, 'retry-after': '3' } : json);
     assert.deepEqual(sent, c.sent ? [requests[c.sent]] : []);
     assert.deepEqual(reads, c.sent || c.gate === 'credential' ? [responses ? 'responses' : 'messages'] : []);
-    assert.deepEqual(calls.flatMap(call => call.op === 'report' ? [call.report] : []), c.reports ?? []);
+    const reports = c.name === 'token rejected'
+      ? [{ ...empty, refusal: { v: 1, kind: 'rejected', id: source.bindingDigest } }] : c.reports;
+    assert.deepEqual(calls.flatMap(call => call.op === 'report' ? [call.report] : []), reports ?? []);
     if (c.sent || c.gate === 'payer') {
       assert.deepEqual(calls.filter(call => call.op !== 'report').map(call => call.op), ['check', c.get ? 'models' : 'spend']);
       assert.equal(calls[0]?.placeholder, responses ? placeholder : auth.authorization.slice(7));
     }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(consoleCalls, [], 'the intercepted request must be silent');
+    for (const record of records) recordOutbound(engine, 'a'.repeat(64), record, timing);
     assert.deepEqual(logs, [{ component: 'engine_egress', event: 'request', decision: c.decision, method,
       path: c.path ?? (responses ? 'responses' : '/v1/messages'), status, ms: 0,
       ...c.reason ? { reason: c.reason } : {}, ...status !== 520 ? { seq } : {},
-      ...c.sent && !responses ? { requestId: 'req' } : {}, ...c.log }]);
+      ...c.log }]);
   });
 }

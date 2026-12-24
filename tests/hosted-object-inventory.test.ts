@@ -573,7 +573,7 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
   'sandbox/native/engine-owner.ts': {
     covered: 'external engine namespace, all spare and vacancy calls are standalone only',
     sites: [
-      "const checks = targets.map(name => this.env.ENGINE.getByName(name).spare(vacant));",
+      "const checks = targets.map(async name => this.env.ENGINE.getByName(name).spare(vacant));",
       'const result = await this.env.ENGINE.getByName(slotName(ticket)).spare(action);',
       "if (this.env.ENGINE_OWNER.idFromName(owner).toString() !== this.ctx.id.toString()) throw new Error('Wrong owner.');",
       "this.env.ENGINE.getByName(slotName(candidate)).spare({ op: 'probe', ticket: candidate }), 2000,",

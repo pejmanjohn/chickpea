@@ -176,6 +176,49 @@ The events payload is `result.events.events`; its `fields` describes returned
 fields. Keep raw results private. If more evidence is needed, page with the
 documented cursor or narrow the window instead of dumping the account's logs.
 
+## Subscription companion logs
+
+For Claude and ChatGPT subscriptions, repeat the bounded query above with
+`worker` set to `<main-worker-name>-native-engine`. In Workers Logs, filter
+`$workers.scriptName` to that service and check `$workers.scriptVersion.id`
+against the companion version. Use the same UTC window as the main turn.
+
+- Filter `event` to `chickpea.native_engine.link_exit`. Pair with
+  `link_entry` by operation, time and `turnRef` (a hash of the object
+  address). The exit gives the last stage, elapsed time and outcome.
+- Search messages for `engine_egress`. A `request` gives the route label,
+  grant or policy decision, status, duration and any recognized refusal
+  class. `engine_token_rejected` means the provider rejected a credential.
+  A forwarded request can still fail while streaming. The owning object
+  records the outcome, including expired requests and failed grant checks.
+  A request that cannot reach an owning object leaves no record or counter.
+  Delivery is best effort. Each background delivery stops waiting after
+  ten seconds.
+- Filter `event` to `chickpea.native_engine.trace` and group by `launchRef`
+  for container, daemon and provider timings. Here `turnRef` hashes the
+  turn job. `chickpea.codex.launch` and `chickpea.codex.failure` identify
+  ChatGPT starts and failures. Page events distinguish a withheld capability,
+  a read and a render. Spare, release and cleanup events describe capacity
+  and teardown.
+
+These are application events. Automatic invocation logs and platform traces
+stay off to avoid request metadata. Logpush, tail consumers and container
+output stay off too, since a CLI can repeat content in an error.
+[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+can still store uncaught exceptions and available stacks. Keep results
+private. If verification finds legacy logs-off settings, redeploy the
+companion with the current script before verifying again. If an older
+verifier expects disabled logs, update the verifier.
+
+On an idle, claimed standalone QA lane with the normal companion deploy
+environment, run `npm run verify:host -- --wait-ms 600000 npm run deploy -- native-engine --probe-logs`.
+The temporary private entry point sends a marked request, writes to container
+stderr and triggers a guarded RPC exception. After ingestion, the check requires
+the matching denial and rejects any marker in the stored window. It publishes
+the normal entry point on success. Automatic parking after a failure can leave
+the QA fixture installed. Verification refuses that fixture. After addressing
+the failure, run the same command without `--probe-logs` to replace it.
+
 ## Correlated invocations and traces
 
 Use the same `/query` body with `view: 'invocations'` to group events by request

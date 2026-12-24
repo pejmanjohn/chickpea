@@ -1,3 +1,4 @@
+import { companionCall, companionFailure } from './engine-link-log.ts';
 import { installationScopeOfObjectName, scopedObjectName, splitInstallationObjectName } from '../../config/installation-scope.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
@@ -77,10 +78,12 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
 
   constructor(ctx: DurableObjectState & { storage: EngineStorage }, env: unknown) {
     super(ctx, env as Env);
-    this.#storage = ctx.storage;
-    if (this.env?.CHICKPEA_TENANCY === 'installation') {
-      this.#installationId = companionInstallation(ctx, this.env.ENGINE_OWNER, true);
-    } else if (installationScopeOfObjectName(ctx.id?.name)) throw new Error('Wrong owner.');
+    try {
+      this.#storage = ctx.storage;
+      if (this.env?.CHICKPEA_TENANCY === 'installation') {
+        this.#installationId = companionInstallation(ctx, this.env.ENGINE_OWNER, true);
+      } else if (installationScopeOfObjectName(ctx.id?.name)) throw new Error('Wrong owner.');
+    } catch (error) { throw companionFailure(error); }
   }
 
   #checkScope(ref: string) {
@@ -126,7 +129,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
 
   // Only local storage inside the gate. Effects follow sync, including retries.
   async #change<T>(update: (state: State, now: number, usedMs: number) => T, fill = true, alarm = false) {
-    const { result, actions, expired } = await this.ctx.blockConcurrencyWhile(async () => {
+    const { result, actions, expired } = await this.ctx.blockConcurrencyWhile(() => companionCall(async () => {
       const storage = this.#storage;
       const value = await storage.get(KEY);
       const state = decode(value);
@@ -198,14 +201,14 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       await storage.sync();
       if (usage?.damaged) console.warn({ event: 'chickpea.native_engine.invalid_monthly_usage' });
       return { result, actions, expired };
-    });
+    }));
     for (const { ref, epoch, target, alternate } of expired) {
       const targets = alternate ? [target, alternate] : [target];
       const vacant = { op: 'vacant' as const };
-      const checks = targets.map(name => this.env.ENGINE.getByName(name).spare(vacant));
+      const checks = targets.map(async name => this.env.ENGINE.getByName(name).spare(vacant));
       this.ctx.waitUntil(Promise.all(checks).then(async results => {
         if (results.every(result => result.ok)) await this.release(ref, epoch);
-      }));
+      }).catch(() => { /* The vacancy check is retried by the armed alarm. */ }));
     }
     for (const action of actions) this.ctx.waitUntil(this.#run(action).catch(() => {
       // Dispatch is best effort. The owner already armed a retry.
@@ -245,14 +248,16 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   }
 
   pop(owner: string, ref: string, engine: Ticket['engine'], readyBy: number) {
-    v.parse(payer, owner);
-    v.parse(name, ref);
-    this.#checkScope(ref);
-    v.parse(engineId, engine);
-    v.parse(expiry, readyBy);
-    this.#checkOwner(owner);
-    if (!this.#enrolled(engine)) throw new Error('Wrong owner.');
-    return this.#pop(owner, ref, engine, readyBy);
+    return companionCall(() => {
+      v.parse(payer, owner);
+      v.parse(name, ref);
+      this.#checkScope(ref);
+      v.parse(engineId, engine);
+      v.parse(expiry, readyBy);
+      this.#checkOwner(owner);
+      if (!this.#enrolled(engine)) throw new Error('Wrong owner.');
+      return this.#pop(owner, ref, engine, readyBy);
+    });
   }
 
   async #pop(owner: string, ref: string, engine: Ticket['engine'], readyBy: number) {
@@ -295,32 +300,38 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   }
 
   inspectSlot(raw: Ticket, abandon = false) {
-    if (this.#installationId) throw new Error('Wrong owner.');
-    const { owner, id, engine, provider } = v.parse(ticket, raw);
-    if (provider !== specs[engine].provider) return Promise.resolve(null);
-    this.#checkScope(owner);
-    return this.#change(({ pools, held }, now) => {
-      const pool = pools.get(provider);
-      if (pool?.owner !== owner) return null;
-      const slot = pool.slots.find(s => s.ticket.id === id && s.ticket.engine === engine);
-      if (slot && slot.phase !== 'dropping') {
-        if (!abandon) return slot.phase;
-        // Fence a failed local proof before the slot destroys its process.
-        slot.phase = 'dropping';
-        slot.droppingAt = now;
-        slot.checkAt = 0;
-        // A lost proof is not grounds for a tight speculative restart loop.
-        pool.retry = Math.max(pool.retry, now + SLOW);
-      }
-      for (const bound of pool.bindings.values()) {
-        const claim = held.get(bound.ref);
-        if (bound.ticket.id === id && bound.ticket.engine === engine && typeof claim === 'object' && claim.epoch === id) return bound;
-      }
-      return null;
+    return companionCall(() => {
+      if (this.#installationId) throw new Error('Wrong owner.');
+      const { owner, id, engine, provider } = v.parse(ticket, raw);
+      if (provider !== specs[engine].provider) return Promise.resolve(null);
+      this.#checkScope(owner);
+      return this.#change(({ pools, held }, now) => {
+        const pool = pools.get(provider);
+        if (pool?.owner !== owner) return null;
+        const slot = pool.slots.find(s => s.ticket.id === id && s.ticket.engine === engine);
+        if (slot && slot.phase !== 'dropping') {
+          if (!abandon) return slot.phase;
+          // Fence a failed local proof before the slot destroys its process.
+          slot.phase = 'dropping';
+          slot.droppingAt = now;
+          slot.checkAt = 0;
+          // A lost proof is not grounds for a tight speculative restart loop.
+          pool.retry = Math.max(pool.retry, now + SLOW);
+        }
+        for (const bound of pool.bindings.values()) {
+          const claim = held.get(bound.ref);
+          if (bound.ticket.id === id && bound.ticket.engine === engine && typeof claim === 'object' && claim.epoch === id) return bound;
+        }
+        return null;
+      });
     });
   }
 
   async claim(ref: string, expiresAt: number, cap: number, epoch: string, spare?: string): ReturnType<OwnerRpc['claim']> {
+    return companionCall(() => this.#claim(ref, expiresAt, cap, epoch, spare));
+  }
+
+  async #claim(ref: string, expiresAt: number, cap: number, epoch: string, spare?: string): ReturnType<OwnerRpc['claim']> {
     v.parse(token, epoch);
     v.parse(name, ref);
     this.#checkScope(ref);
@@ -366,14 +377,16 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   }
 
   release(ref: string, epoch: string) {
-    v.parse(token, epoch);
-    v.parse(name, ref);
-    this.#checkScope(ref);
-    return this.#change(({ held }) => {
-      const entry = held.get(ref);
-      if (typeof entry === 'object' && entry.epoch === epoch) held.delete(ref);
+    return companionCall(() => {
+      v.parse(token, epoch);
+      v.parse(name, ref);
+      this.#checkScope(ref);
+      return this.#change(({ held }) => {
+        const entry = held.get(ref);
+        if (typeof entry === 'object' && entry.epoch === epoch) held.delete(ref);
+      });
     });
   }
 
-  alarm() { return this.#change(() => {}, true, true); }
+  alarm() { return companionCall(() => this.#change(() => {}, true, true)); }
 }

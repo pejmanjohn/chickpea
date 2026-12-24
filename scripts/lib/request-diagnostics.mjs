@@ -80,7 +80,15 @@ export function projectDiagnosticSession(value, request) {
   };
 }
 
-/** Self-contained for Cloudflare API MCP execute. No credentials or runtime
+export function telemetryPage(timeframe, filters, offset) {
+  return {
+    queryId: 'chickpea-request-diagnostics', dry: true, view: 'events', limit: 100,
+    timeframe, parameters: { filters, filterCombination: 'and' },
+    ...(offset ? { offset, offsetDirection: 'next' } : {}),
+  };
+}
+
+/** Bundled with telemetryPage for Cloudflare API MCP execute. No credentials or runtime
  * contents are embedded in the generated script. requestApi is cloudflare.request.
  */
 export async function collectCloudflareDiagnostics(input, requestApi) {
@@ -107,11 +115,8 @@ export async function collectCloudflareDiagnostics(input, requestApi) {
     const cursors = new Set();
     let offset;
     for (let page = 0; page < maxPages; page++) {
-      const r = await call({ method: 'POST', path: `${base}/observability/telemetry/query`, body: {
-        queryId: 'chickpea-request-diagnostics', dry: true, view: 'events', limit: 100,
-        timeframe: request.timeframe, parameters: { filters, filterCombination: 'and' },
-        ...(offset ? { offset, offsetDirection: 'next' } : {}),
-      } });
+      const r = await call({ method: 'POST', path: `${base}/observability/telemetry/query`,
+        body: telemetryPage(request.timeframe, filters, offset) });
       queries.push({ label, page, status: r.status, state: r.result?.run?.status ?? null,
         abrLevel: r.result?.statistics?.abr_level ?? null });
       if (r.result?.statistics?.abr_level > 1) gaps.push(`${label}_adaptive_sampling`);
@@ -233,7 +238,7 @@ export async function collectCloudflareDiagnostics(input, requestApi) {
 }
 
 export function cloudflareDiagnosticScript(request, session) {
-  return `async () => {\n  const input = ${JSON.stringify({ request, session })};\n  return (${collectCloudflareDiagnostics.toString()})(input, (options) => cloudflare.request(options));\n}\n`;
+  return `async () => {\n  ${telemetryPage.toString()}\n  const input = ${JSON.stringify({ request, session })};\n  return (${collectCloudflareDiagnostics.toString()})(input, (options) => cloudflare.request(options));\n}\n`;
 }
 
 /** The Local Explorer query uses its documented read-only SQL API. Console
