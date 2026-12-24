@@ -1,3 +1,5 @@
+import { routineDestinationBindingDigest } from '../routines/ids.ts';
+import { canEditAgent } from '../auth/permissions.ts';
 import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import { conversationThreadTs, slackTurnSurface } from '../slack/thread-key.ts';
 import type { HostedReason } from './hosted-refusal.ts';
@@ -56,6 +58,7 @@ export interface EngineAuthorityRequest {
 
 export interface OccurrenceAuthority {
   kind: 'occurrence';
+  nonce?: string;
   claimBy?: number;
   v: 1;
   occurrenceId: string;
@@ -65,8 +68,8 @@ export interface OccurrenceAuthority {
 }
 
 type EngineAuthoritySubject = EngineAuthorityRequest | OccurrenceAuthority;
-export type EngineDecision = EngineAuthorityDecision |
-  { kind: 'workspace'; source: import('../sandbox/native/engine-source-contract.ts').ClaimSource };
+export type EngineDecision = EngineAuthorityDecision | 'renewal_failed' |
+  { kind: 'workspace'; occurrenceProof?: string; source: import('../sandbox/native/engine-source-contract.ts').ClaimSource };
 export type ScopedEngineDecision = EngineDecision | { kind: 'checked'; v: 1; dispatchStartedAt: number };
 export type EngineAuthorityReply = ScopedEngineDecision |
   { kind: 'hosted'; v: 1; nonce: string; decision: ScopedEngineDecision } | { kind: 'occurrence'; v: 1; decision: EngineDecision };
@@ -258,10 +261,8 @@ export async function prepareHostedFreeze(stores: TagStateStores, env: PlatformE
   };
 }
 
-function hostedAssignment(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv,
-  plan: RuntimePlanV2, view: ReturnType<TagStateStores['turnJobs']['runnerView']>): 'allowed' | ReturnType<typeof refused> {
+function hostedOwner(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv, plan: RuntimePlanV2) {
   const scope = requireInstallationScope(env);
-  const { job, executor, status } = view;
   const bound = InstallationBindingLogic.read(stores.config.db);
   const org = stores.identity.getOrganization();
   if (!scope) return refused('not_owner', 'scope');
@@ -269,6 +270,55 @@ function hostedAssignment(stores: TagStateStores, request: EngineAuthorityReques
   if (!org || bound.organizationId !== org.id) return refused('not_owner', 'owner_organization');
   if (org.slackTeamId !== request.workspaceId) return refused('not_owner', 'owner_workspace');
   if (plan.installation?.installationId !== scope.installationId) return refused('not_owner', 'installation');
+  return { org };
+}
+
+// Resolve only the winning, attached occurrence. Repeat these reads on every
+// issuer check, including after a wait for renewal or envelope cryptography.
+export function hostedOccurrenceAuthority(stores: TagStateStores, subject: OccurrenceAuthority, env: PlatformEnv) {
+  const scope = requireInstallationScope(env);
+  if (!scope || 'hosted' in subject || 'claimBy' in subject ||
+      installationScopeOfObjectName(subject.instanceId)?.installationId !== scope.installationId) return refused('not_owner');
+  const current = resolveOccurrence(stores.routines, subject);
+  if (!current || current === 'stopped') return refused(current ?? 'turn_ended');
+  const { plan, target, run } = current;
+  if (target.expiresAt <= Date.now()) return refused('turn_ended');
+  const request = engineAuthorityRequest({ ...target, turnJobId: occurrenceRef(target.occurrenceId) }, plan, target.runsAsMembershipId);
+  const owner = hostedOwner(stores, request, env, plan);
+  if ('decision' in owner) return owner;
+  const routine = stores.routines.getRoutineOrTrigger(run.routineId);
+  // Manual runs may start while paused. A person's Stop is fenced by resolveOccurrence.
+  if (!routine || routine.deletedAt !== null) return refused('stopped');
+  const ref = stores.routines.currentEngineBinding(routine);
+  if (!ref || ref.agentId !== target.agentId || ref.runsAsMembershipId !== target.runsAsMembershipId ||
+      ref.authorityReceiptId !== run.resolvedAuthorityReceiptId || ref.workspaceId !== request.workspaceId ||
+      routine.workspaceId !== ref.workspaceId || ref.channelId !== routine.channelId ||
+      ref.channelId !== plan.conversation.channelId || ref.destinationKind !== routine.destination.kind ||
+      (run.triggerSource === 'event') !== (routine.triggerKind === 'event')) return refused('not_staged');
+  const destination = routine.destination;
+  if (destination.kind === 'direct_thread' && (destination.ownerMembershipId !== ref.runsAsMembershipId ||
+      destination.ownerMembershipId !== ref.createdByMembershipId || destination.conversationId !== ref.channelId ||
+      ref.destinationBindingDigest !== routineDestinationBindingDigest(routine.id, routine.workspaceId, destination))) {
+    return refused('not_staged');
+  }
+  const principal = checkPrincipal(stores, request, plan.modelRoute?.incarnation);
+  if (principal !== 'allowed') return refused(principal);
+  if (ref.destinationKind === 'channel' && !stores.config.listAgentChannelGrants(ref.workspaceId).some(grant =>
+      grant.agentId === ref.agentId && grant.channelId === ref.channelId && grant.status === 'active')) return refused('agent_changed');
+  if (run.triggerSource === 'event' && !canEditAgent({ membershipId: ref.runsAsMembershipId,
+    role: stores.identity.getMembership(ref.runsAsMembershipId)!.role }, stores.config.getAgent(ref.agentId))) return refused('member_inactive');
+  activateStoredModelCatalog(stores.settings.getSettings(catalogSettings), env);
+  const reason = routeRefusal(env, plan);
+  if (reason) return refused('route_changed', reason);
+  return { plan, dispatchStartedAt: run.startedAt!, target };
+}
+
+function hostedAssignment(stores: TagStateStores, request: EngineAuthorityRequest, env: PlatformEnv,
+  plan: RuntimePlanV2, view: ReturnType<TagStateStores['turnJobs']['runnerView']>): 'allowed' | ReturnType<typeof refused> {
+  const owner = hostedOwner(stores, request, env, plan);
+  if ('decision' in owner) return owner;
+  const { org } = owner;
+  const { job, executor, status } = view;
   if (!job || status !== 'pending') return refused('not_staged', 'job_status');
   if (executor !== 'runner') return refused('not_staged', 'job_executor');
   if (job.stop?.role === 'held') return refused('not_staged', 'job_held');

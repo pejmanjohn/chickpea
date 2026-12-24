@@ -1234,16 +1234,12 @@ for (const where of ['heartbeat', 'pre-delivery check'] as const) {
     assert.match(run.publicError ?? '', /could not verify access to post this run before its recovery window ended/);
     const routine = await h.store.getRoutine(h.routine.id);
     assert.deepEqual([routine?.state, routine?.consecutiveFailures], ['active', 0], 'not a task failure toward a pause');
-    if (where === 'heartbeat') {
-      // Access never resolved, so nothing speaks for the run: its incident says no notice went out.
-      assert.equal(h.slack.calls.posts, 0);
-    } else {
-      assert.equal(h.slack.notices().length, 1);
-      assert.match(h.slack.notices()[0]!.text, /I finished the report scheduled for .*, but couldn't deliver it in time\. Nothing is needed from you\./);
-    }
+    // A fresh destination check can authorize a notice even if the run's access check failed.
+    assert.equal(h.slack.notices().length, 1);
+    assert.match(h.slack.notices()[0]!.text, /I finished the report scheduled for .*, but couldn't deliver it in time\. Nothing is needed from you\./);
     const incidents = await h.store.listUnreportedOperatorIncidents();
     assert.deepEqual(incidents.map(({ kind, failedStage, resultStatus, nextRecoveryStep }) => [kind, failedStage, resultStatus, nextRecoveryStep]),
-      [['delivery_failed_after_recovery', 'authorization', 'slack_rate_limited', where === 'heartbeat' ? 'notice_not_sent' : 'next_run_scheduled']]);
+      [['delivery_failed_after_recovery', 'authorization', 'slack_rate_limited', 'next_run_scheduled']]);
   });
 }
 

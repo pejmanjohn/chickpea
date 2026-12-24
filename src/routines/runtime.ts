@@ -126,6 +126,7 @@ export class RoutineAgentAppUnavailableError extends RoutineRuntimeError {
 }
 
 interface RoutineAccessDependencies {
+  notice?: boolean;
   credentials?: typeof resolveSlackCredentials;
   authTest?: typeof slackAuthTest;
   conversation?: typeof slackConversationsInfo;
@@ -159,7 +160,7 @@ export async function resolveRoutineRuntimeAccess(
   if (!dependencies.config || dependencies.authority) {
     try {
       authority = dependencies.authority ? await dependencies.authority(routine, env)
-        : await resolveRoutineAgentAuthority(routine, env, { initialData: run.flueAgentEnvelope?.initialData });
+        : await resolveRoutineAgentAuthority(routine, env, { initialData: run.flueAgentEnvelope?.initialData, ...(dependencies.notice ? { notice: true } : {}) });
       config = effectiveSlackConfigFromAssignment(authority.assignment);
     } catch (error) {
       if (error instanceof RoutineAuthorityError) {

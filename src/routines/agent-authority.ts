@@ -363,7 +363,7 @@ export async function reassignDirectRoutineAgent(input: {
 export async function resolveRoutineAgentAuthority(
   routine: RoutineDefinition,
   env: PlatformEnv | undefined,
-  dependencies: { config?: ConfigStore; identity?: IdentityStore; settings?: SettingsStore; initialData?: unknown } = {},
+  dependencies: { config?: ConfigStore; identity?: IdentityStore; settings?: SettingsStore; initialData?: unknown; notice?: boolean } = {},
 ): Promise<ResolvedRoutineAuthority> {
   const config = dependencies.config ?? getConfigStore(env);
   const identity = dependencies.identity ?? getIdentityStore(env);
@@ -400,7 +400,7 @@ export async function resolveRoutineAgentAuthority(
   ) {
     throw new RoutineAuthorityError('destination_unavailable', 'The schedule destination changed.');
   }
-  return resolveReferenceAuthority(reference, env, { ...dependencies, config, identity, settings, event: isEventTriggerId(routine.id) });
+  return resolveReferenceAuthority(reference, env, { ...dependencies, config, identity, settings, purpose: dependencies.notice ? 'notice' : 'occurrence', event: isEventTriggerId(routine.id) });
 }
 
 /**
@@ -411,8 +411,9 @@ export async function resolveRoutineAgentAuthority(
 export async function resolveReferenceAuthority(
   reference: AgentScheduleReference,
   env: PlatformEnv | undefined,
-  { config, identity, settings, initialData, event }: {
+  { config, identity, settings, initialData, event, purpose }: {
     config: ConfigStore; identity: IdentityStore; settings: SettingsStore | undefined; initialData?: unknown;
+    purpose?: 'occurrence' | 'notice';
     /** Started by an event, not by a time. */
     event: boolean;
   },
@@ -454,8 +455,11 @@ export async function resolveReferenceAuthority(
     selection = { assignment: (await import('./engine-dispatch.ts')).frozenAssignment(base, frozen) };
   } else {
     const policy = await resolveModelPolicyForAssignment(base, config, settings, process.env, undefined, env);
+    // A notice needs the live destination and speaker, never a model credential.
+    if (purpose === 'notice') return { reference, agent, agentGrants, assignment: policy,
+      actorSlackUserId, actorRole, actorUserId, effectiveConnections: [] };
     const { routeAssignment } = await import('../config/model-routing.ts');
-    const assignment = await routeAssignment(policy, config, env);
+    const assignment = await routeAssignment(policy, config, env, purpose);
     const route = assignment.modelRoute;
     if (assignment.modelUnavailable || !route) {
       throw (await import('../config/installation-model-access.ts')).providerSetupRequired(policy.model.split('/')[0]!, true);

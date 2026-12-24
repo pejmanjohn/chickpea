@@ -55,7 +55,7 @@ interface Launch {
 }
 
 /** One engine object and container per turn, sharing the fake model server. */
-export async function engineSandboxStandIn(enabled: () => boolean) {
+export async function engineSandboxStandIn(enabled: () => boolean, installationId?: string) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const closed = new AbortController();
   const seen = {
@@ -187,7 +187,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
     };
     const state = new EngineState({
       fullSeat: () => !!seen.early, owner: () => ({ ...availableOwner, async release() { seen.returned++; } }), cap: () => 4,
-      allowed: target => enabled() && engineSandboxId(target.turnJobId) === ref, store: new EngineStore(storage), container, now: () => Date.now() + seen.elapsed,
+      allowed: target => enabled() && engineSandboxId(target.turnJobId, installationId) === ref, store: new EngineStore(storage, installationId), container, now: () => Date.now() + seen.elapsed,
       until: Date.now() + 3_600_000, wait: async () => {}, outbound: () => ({} as Fetcher),
     });
 
@@ -198,7 +198,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
       }
       const live = grant();
       if (!live?.source) return;
-      const scope = scopeOf(live.source);
+      const scope = { ...scopeOf(live.source), ...(installationId ? { installationId } : {}) };
       const spent = await state.egress({ op: 'spend', placeholder, model, seq: live.permittedSeq, ...scope });
       if (!spent.allow) return;
       if (seen.early) seen.events.push('request');

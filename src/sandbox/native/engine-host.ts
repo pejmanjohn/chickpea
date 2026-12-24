@@ -1,8 +1,11 @@
 import { sourceGeneration, validSource, type ClaimSource } from './engine-source-contract.ts';
-import { requireInstallationScope } from '../../config/installation-scope.ts';
+import { hostedSourceRefusal } from '../../config/hosted-source-verifier.ts';
+import type { FrozenModelRoute } from '../../config/model-route-record.ts';
+import type { ScopedEngineDecision } from '../../config/engine-authority.ts';
+import { installationScopeOfObjectName, requireInstallationScope } from '../../config/installation-scope.ts';
 import type { EarlyReference } from '../../agents/turn-input.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
-import type { HostedReason } from '../../config/hosted-refusal.ts';
+import { hostedRefusal, type HostedReason } from '../../config/hosted-refusal.ts';
 import { currentHostedAttempt } from '../../config/model-access.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -98,20 +101,42 @@ export interface OccurrenceTarget {
 export function occurrenceHost(
   env: Record<string, unknown> | undefined,
   target: OccurrenceTarget,
-  dependencies: { sandbox?: EngineSandbox; onPlanLimit?(): Promise<void> } = {},
+  dependencies: HostDependencies & { route?: FrozenModelRoute | undefined } = {},
 ) {
+  target = { ...target };
   const { engine, instanceId, agentId, firstJobId, expiresAt } = target;
+  const installation = requireInstallationScope(env)?.installationId;
+  if (installation && installationScopeOfObjectName(instanceId)?.installationId !== installation) {
+    throw new EngineLinkRefused('no_grant');
+  }
   const turn: EngineTurnRef = {
     turnJobId: occurrenceRef(target.occurrenceId), instanceId, agentId, engine,
-    flueSubmissionId: target.submissionId,
+    flueSubmissionId: target.submissionId, ...(installation ? { installation } : {}),
     apiModel: target.model.slice(specs[engine].provider.length),
   };
+  if (installation) Object.freeze(turn);
   const host = createHost(env, turn.turnJobId, dependencies, firstJobId);
   return {
     turn,
     open: (timing?: MainTiming) => host.open(turn, expiresAt, timing),
     stop: () => host.stop(turn, expiresAt),
-    authorizeSource: host.authorizeSource!,
+    authorizeSource: (source: ClaimSource) => !installation && host.authorizeSource!(source),
+    async authorizePermit(check: (starting: boolean, nonce: string) => Promise<ScopedEngineDecision>) {
+      const route = dependencies.route;
+      if (!installation || !env || !route?.connection || route.harness !== engine ||
+          route.connection.installationId !== installation || route.payer !== 'workspace-subscription') return false;
+      const nonce = randomUUID();
+      const decision = await check(false, nonce);
+      if (typeof decision !== 'object' || decision.kind !== 'workspace') return false;
+      const { source, occurrenceProof: proof } = decision;
+      const reason = hostedSourceRefusal(env, source, specs[engine].provider.slice(0, -1) as ClaimSource['provider'], route.connection,
+        { target, route, proof, nonce });
+      if (reason) return hostedRefusal('source', reason, turn.turnJobId, env);
+      if (Date.now() >= expiresAt || Date.now() >= source.authorizedAt + 15_000) {
+        return hostedRefusal('source', 'source_expired', turn.turnJobId, env);
+      }
+      return host.authorizeSource!(structuredClone(source)) || hostedRefusal('source', 'source_pending', turn.turnJobId, env);
+    },
     takeReport: host.takeReport,
     get requestId() { return host.spent > 1 ? firstJobId + ':' + host.spent : firstJobId; },
     release: () => host.release(),
@@ -136,17 +161,28 @@ export function stopHostedTurn(env: Record<string, unknown>, turn: EngineTurnRef
   return createHost(env, turn.turnJobId, {}).stop({ ...turn, installation }, dispatched + ENGINE_TURN_MAX_MS);
 }
 
+interface HostDependencies {
+  sandbox?: EngineSandbox;
+  onPlanLimit?(unspent?: boolean): Promise<void>;
+  onRefusal?(reason: 'capacity'): Promise<void>;
+}
+
 function createHost(
   env: Record<string, unknown> | undefined,
   turnJobId: string,
-  dependencies: { sandbox?: EngineSandbox; onPlanLimit?(): Promise<void> },
+  dependencies: HostDependencies,
   firstJobId?: string,
 ): EngineHost & { readonly spent: number; stop(turn: EngineTurnRef, expiresAt: number): Promise<boolean> } {
   const installationId = requireInstallationScope(env)?.installationId;
+  const hostedOccurrence = !!installationId && !!firstJobId;
   const id = engineSandboxId(turnJobId, installationId);
   const attempt = installationId && currentHostedAttempt() || undefined;
+  function reportRefusal(reason: HostedReason) {
+    if (hostedOccurrence) hostedRefusal('host', reason, turnJobId, env);
+    else attempt?.report('host', reason);
+  }
   function refuse(reason: HostedReason) {
-    attempt?.report('host', reason);
+    reportRefusal(reason);
     return new EngineLinkRefused('no_grant');
   }
   if (attempt && attempt.installationId !== installationId) throw refuse('installation');
@@ -174,7 +210,9 @@ function createHost(
   let revision: string | undefined;
 
   function authorizeSource(next: ClaimSource) {
-    if (installationId || !validSource(next) || source && sourceGeneration(source) !== sourceGeneration(next)) return false;
+    if (!validSource(next)) return false;
+    if (installationId && (!hostedOccurrence || source || next.installationId !== installationId)) return false;
+    if (source && sourceGeneration(source) !== sourceGeneration(next)) return false;
     source = next;
     deploymentId = next.installationId;
     return true;
@@ -218,12 +256,17 @@ function createHost(
       const active = attempt && (call.op === 'claim' || call.op === 'exchange' &&
         call.request.command.kind !== 'erase' && call.request.command.kind !== 'stop');
       if (active && !await attempt.refresh()) return { ok: false, reason: 'no_grant' };
-      const target = attempt || fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
+      const target = attempt || hostedOccurrence || fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
       const paid = call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit';
       if (paid && (call.op === 'claim' || call.op === 'exchange')) {
         if (attempt) source = attempt.takeSource();
         if (!source || engineSpec(call.request.job.harness)?.provider !== source.provider + '/') {
-          attempt?.report('host', source ? 'source_provider' : 'source_missing');
+          reportRefusal(source ? 'source_provider' : 'source_missing');
+          return { ok: false, reason: 'no_grant' };
+        }
+        if (hostedOccurrence && (Date.now() < source.authorizedAt - 1000 || Date.now() >= source.authorizedAt + 15_000)) {
+          reportRefusal(Date.now() < source.authorizedAt ? 'source_future' : 'source_expired');
+          source = undefined;
           return { ok: false, reason: 'no_grant' };
         }
         call.source = source;
@@ -231,14 +274,14 @@ function createHost(
           const connection = sourceGeneration(source);
           const wrongInstallation = call.turn.installation !== undefined && call.turn.installation !== source.installationId;
           if (wrongInstallation || call.turn.connection !== undefined && call.turn.connection !== connection) {
-            attempt?.report('host', wrongInstallation ? 'source_installation' : 'source_generation');
+            reportRefusal(wrongInstallation ? 'source_installation' : 'source_generation');
             return { ok: false, reason: 'no_grant' };
           }
           call.turn.installation = source.installationId;
           call.turn.connection = connection;
         } else {
           if (!revision) {
-            attempt?.report('host', 'revision_missing');
+            reportRefusal('revision_missing');
             return { ok: false, reason: 'no_grant' };
           }
           call.expectedRevision = revision;
@@ -246,18 +289,18 @@ function createHost(
       }
       if (installationId) {
         call.installationId = installationId;
-        if (attempt || call.op === 'release' && call.stop && call.turn.installation === installationId) {
+        if (attempt || hostedOccurrence || call.op === 'release' && call.stop && call.turn.installation === installationId) {
           call.deploymentId = installationId;
         }
-        if (active) activeCalls.add(call);
+        if (active || hostedOccurrence && (call.op === 'claim' || call.op === 'exchange')) activeCalls.add(call);
       } else if (deploymentId) call.deploymentId = deploymentId;
-      if (attempt) source = undefined;
+      if (attempt || hostedOccurrence && paid) source = undefined;
       const result = await target.engineLink(call);
       if (active && !await attempt.refresh()) return { ok: false, reason: 'no_grant' };
       if (result.ok && result.installationId !== installationId) return { ok: false, reason: 'unavailable' };
       if (paid && result.ok && 'source' in call && call.source) {
         if (result.sourceVersion !== 1 || result.bindingDigest !== call.source.bindingDigest ||
-            attempt && result.sourceRevision !== undefined && result.sourceRevision !== call.source.revision) return { ok: false, reason: 'unavailable' };
+            installationId && result.sourceRevision !== undefined && result.sourceRevision !== call.source.revision) return { ok: false, reason: 'unavailable' };
         revision = result.sourceRevision ?? call.source.revision;
       }
       if (call.op === 'claim' && !call.replaces && result.ok && result.found) {
@@ -305,7 +348,7 @@ function createHost(
   return {
     authorizeSource,
     get spent() { return spent; },
-    stop: (turn, expiresAt) => release(undefined, { turn, first: jobFor(turn, expiresAt, installationId ? firstSubmission(installationId, turn) : firstJobId) }),
+    stop: (turn, expiresAt) => release(undefined, { turn, first: jobFor(turn, expiresAt, firstJobId ?? (installationId ? firstSubmission(installationId, turn) : undefined)) }),
     async prepare(turn, readyBy = Date.now() + 15_000) {
       if (attempt || releasing || owner || turn.turnJobId !== turnJobId) return { ok: false, reason: 'no_grant' };
       prediction ??= { turn, first: jobFor(turn) };
@@ -331,7 +374,7 @@ function createHost(
       }
       const job = attempt ? jobFor(turn, attempt.dispatch + ENGINE_TURN_MAX_MS,
         firstSubmission(attempt.installationId, turn)) : jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);
-      if (attempt) Object.freeze(job);
+      if (installationId) Object.freeze(job);
       if (early) {
         if (owner) throw new EngineLinkRefused('no_grant');
         job.submissionId = early.executionId as typeof job.submissionId;
@@ -361,7 +404,8 @@ function createHost(
         unrendered('refused', result?.ok === false && REFUSALS.has(result.reason) ? result.reason : result ? 'mismatch' : 'error');
       }
       let followUp = false;
-      let unclaimed = false;
+      // A denied first authority check precedes start. There is no session to erase.
+      let unclaimed = hostedOccurrence && !replaces;
       return {
         get renderPage() { return pageBoot && maxImageBytes ? renderPage : undefined; },
         get followUp() { return followUp; },
@@ -375,7 +419,7 @@ function createHost(
         },
         async exchange(request, terminal = false) {
           const { command } = request;
-          if (attempt && (!isDeepStrictEqual(request.job, job) || 'followUp' in command || 'images' in command ||
+          if (installationId && (!isDeepStrictEqual(request.job, job) || 'followUp' in command || 'images' in command ||
               command.kind === 'start' && ('images' in command.turn || 'previousAnswer' in command.turn))) {
             throw new EngineLinkRefused('no_grant');
           }
@@ -388,6 +432,7 @@ function createHost(
           let result: EngineLinkResult;
           const connection = connections || 1;
           if (command.kind === 'start') {
+            unclaimed = false;
             maxImageBytes = 0;
             sealed = false;
             pageBoot = undefined;
@@ -431,15 +476,21 @@ function createHost(
                 unclaimed = true;
                 releasing ??= Promise.resolve(true);
               }
-              await dependencies.onPlanLimit?.();
+              await dependencies.onPlanLimit?.(!spent && !replaces && !prediction);
               throw new EngineLinkRefused(result.reason, hours);
+            }
+            if (hostedOccurrence && command.kind === 'start' && sealed && !spent && !replaces && result.reason === 'capacity') {
+              unclaimed = true;
+              releasing ??= Promise.resolve(true);
+              reportRefusal('capacity');
+              await dependencies.onRefusal?.('capacity');
             }
             console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: result.reason });
             throw new EngineLinkRefused(result.reason);
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
           followUp = !attempt && !firstJobId && result.followUp === true;
-          if (!attempt && command.kind === 'start' && result.media === true) {
+          if (!installationId && command.kind === 'start' && result.media === true) {
             pageBoot = result.pageBoot;
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);

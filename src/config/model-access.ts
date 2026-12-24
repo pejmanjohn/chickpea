@@ -32,6 +32,7 @@ import {
 import type { FlueExecutionContext, FlueExecutionInterceptor, FlueObservation, LlmTurnPurpose } from '@flue/runtime';
 
 import { hostedRefusal } from './hosted-refusal.ts';
+import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../agents/names.ts';
 import { requireInstallationAdmitted } from './installation-admission.ts';
 import { deploymentServesManyInstallations, installationScopeOf } from './installation-scope.ts';
 import {
@@ -243,10 +244,10 @@ const RECORD_BUDGET_MS = 2_000;
 const cells = new AsyncLocalStorage<ModelAccessCell>();
 // A prompt's async scope ends before the submission's. Never release its
 // binding to a sibling or a later prompt on the same minted attempt.
-const boundPrompts = new WeakSet<NonNullable<ModelAccessCell['claude']>>();
+const boundPrompts = new WeakSet<NonNullable<ModelAccessCell['claude'] | ModelAccessCell['occurrence']>>();
 export function engineCatalogAttempt(): { env: PlatformEnv | undefined; model: string | undefined } | undefined {
   const cell = cells.getStore();
-  if (cell?.hosted) return { env: cell.env, model: currentHostedAttempt()?.live() ? cell.engineModel : undefined };
+  if (cell?.hosted) return { env: cell.env, model: cell.occurrence || currentHostedAttempt()?.live() ? cell.engineModel : undefined };
 }
 
 export function currentHostedAttempt() {
@@ -379,10 +380,10 @@ function hostedContextRefusal(
   cell: ModelAccessCell, context: FlueExecutionContext,
   operation: Extract<Parameters<FlueExecutionInterceptor>[0], { type: 'model' | 'agent' }>,
 ) {
-  const attempt = cell.claude!;
+  const attempt = cell.claude ?? cell.occurrence!;
   if (context.instanceId !== attempt.instanceId) return 'instance';
   if (context.submissionId !== undefined && context.submissionId !== attempt.submissionId) return 'submission';
-  if (context.agentName !== 'chickpea-slack-v2') return 'agent';
+  if (context.agentName !== (cell.occurrence ? CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME : 'chickpea-slack-v2')) return 'agent';
   const prompt = cell.sessionPrompt;
   if (operation.type === 'model' && !prompt) return 'no_prompt';
   if (operation.type === 'agent' && (boundPrompts.has(attempt) || operation.operationKind !== 'prompt')) return 'submission';
@@ -419,7 +420,8 @@ export function createModelAccessInterceptor(
           throw modelScopeError();
         }
       }
-      if (!cell || (cell.hosted && cell.bound.size === 0 && !currentHostedAttempt())) {
+      if (cell?.hosted && cell.occurrence && hostedContextRefusal(cell, context, operation)) throw modelScopeError();
+      if (!cell || (cell.hosted && cell.bound.size === 0 && !cell.occurrence && !currentHostedAttempt())) {
         if (cell?.hosted || context.agentName === 'chickpea-slack-v2') {
           try {
             const { currentFlueObservationContext } = await import('../work/model-invocation.ts');
@@ -435,20 +437,20 @@ export function createModelAccessInterceptor(
       return cells.run(Object.freeze({ ...cell, purpose: 'compaction' }), next);
     }
     const active = cells.getStore();
-    if (operation.type === 'tool' && active?.claude &&
+    if (operation.type === 'tool' && (active?.claude || active?.hosted && active.occurrence) &&
         (operation.toolName.startsWith('workspace_') ||
           ['generate_image', 'recover_image', 'browser_look'].includes(operation.toolName))) {
-      active.claude.report('tool', 'restricted_tool');
+      active.claude?.report('tool', 'restricted_tool');
       throw modelScopeError();
     }
     if (operation.type !== 'agent') return next();
-    if (active?.claude) {
+    if (active?.claude || active?.hosted && active.occurrence) {
       const reason = hostedContextRefusal(active, context, operation);
       if (reason) {
-        active.claude.report('agent', reason);
+        active.claude?.report('agent', reason);
         throw modelScopeError();
       }
-      boundPrompts.add(active.claude);
+      boundPrompts.add(active.claude ?? active.occurrence!);
       const sessionPrompt = { operationId: operation.operationId, conversationId: context.conversationId! };
       return cells.run({ ...active, sessionPrompt }, next);
     }
@@ -457,7 +459,7 @@ export function createModelAccessInterceptor(
     const hosted = deploymentServesManyInstallations(attempt.env);
     // A new, retried or resumed attempt, before anything is decrypted.
     const installationId = hosted ? installationScopeOf(attempt.env)?.installationId : undefined;
-    const claude = hosted && 'engineModel' in attempt
+    const claude = hosted && 'engineModel' in attempt && !attempt.occurrence
       ? (await import('../agents/hosted-attempt.ts')).takeAttempt(attempt, context) : undefined;
     if (installationId && !claude) await requireInstallationAdmitted(installationId);
     const runId = attempt.runId ?? context.submissionId ?? context.instanceId ?? 'attempt';
@@ -474,7 +476,7 @@ export function createModelAccessInterceptor(
       attempt.modelRoute ?? attempt.toolSelections,
     );
     if (claude && !await claude.refresh('bind')) throw providerNotOffered(claude.plan.harness);
-    const chatFee = cell.fees?.postChatFee();
+    const chatFee = 'occurrence' in attempt ? undefined : cell.fees?.postChatFee();
     try {
       if (claude) return await runInCell({ ...cell, claude }, next);
       return await runInCell('occurrence' in attempt ? { ...cell, occurrence: attempt.occurrence } : cell, next);
@@ -855,7 +857,7 @@ function inputTransformationsObserver(
  * The request the proxy of registered provider `registeredId` sends: the
  * cell's key, endpoint and headers injected over whatever the caller passed,
  * or a refusal before egress. Every request needs a cell; one on a lane that
- * brings its own credential is sent as it is, and only from a standalone cell.
+ * brings its own credential is sent only through its authorized engine.
  */
 export function modelAccessRequest<TModel extends Model<Api>, TOptions extends StreamOptions | undefined>(
   registeredId: string,
@@ -870,7 +872,7 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
     throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
   }
   const providerId = modelAccessProviderId(registeredId);
-  if (!providerId && cell.hosted && !(registeredId === cell.claude?.plan.harness && currentHostedAttempt()?.live())) {
+  if (!providerId && cell.hosted && registeredId !== cell.occurrence?.engine && !(registeredId === cell.claude?.plan.harness && currentHostedAttempt()?.live())) {
     if (cell.claude && !currentHostedAttempt()) cell.claude.report('provider', 'compaction');
     throw providerNotOffered(registeredId);
   }

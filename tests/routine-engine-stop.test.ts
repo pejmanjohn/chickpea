@@ -126,7 +126,7 @@ test('a repeated Pause also cancels manual work on a paused schedule, leaving or
   }
 });
 
-test('only standalone heartbeats request a Stop drain before admission with a companion bound', async t => {
+test('standalone and cold hosted heartbeats request a Stop drain before admission with a companion bound', async t => {
   const { routines, db } = await scheduleKit();
   t.after(() => db.close());
   const events: string[] = [];
@@ -145,8 +145,7 @@ test('only standalone heartbeats request a Stop drain before admission with a co
     events.length = 0;
     const hosted = scopeInstallationEnv({ ...env, CHICKPEA_TENANCY: 'installation' }, { installationId });
     await runRoutineHeartbeat({ scheduledTime: START, owner: 'test', store, env: hosted });
-    assert.ok(events.includes('admission'));
-    assert.ok(!events.includes('drain_engine_stops'));
+    assert.deepEqual(events.slice(0, 2), ['drain_engine_stops', 'admission']);
   }
 });
 

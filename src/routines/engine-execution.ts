@@ -48,8 +48,9 @@ export function runningEngine(store: RoutineStoreLogic, id: string) {
     engine: plan.runtimeModelRoute.engine, model: plan.model, firstJobId: marker.firstJobId,
     expiresAt: Math.min(run.deadlineAt, run.startedAt + ENGINE_TURN_MAX_MS),
   };
-  const limited = marker.refusal?.v === 1 && marker.refusal.kind === 'plan_limit';
-  return { run, admission, plan, target, legacy, stopPending: marker.stopPending, limited };
+  const refusal = marker.refusal?.v === 1 ? marker.refusal.kind : undefined;
+  const unspent = refusal === 'capacity' || refusal === 'plan_limit' && marker.refusal?.unspent === true;
+  return { run, admission, plan, target, legacy, stopPending: marker.stopPending, refusal, unspent };
 }
 
 export function resolveOccurrence(store: RoutineStoreLogic, subject: OccurrenceAuthority) {
@@ -58,7 +59,7 @@ export function resolveOccurrence(store: RoutineStoreLogic, subject: OccurrenceA
   if (!current || current.admission.attemptId !== subject.attemptId ||
       current.target.instanceId !== subject.instanceId || current.target.submissionId !== subject.submissionId) return;
   if (current.stopPending) return 'stopped';
-  if (current.legacy || current.limited) return;
+  if (current.legacy || current.refusal) return;
   if (current.run.flueAgentSettlement || current.admission.status !== 'attached' ||
       current.admission.flueAgentReceipt?.submissionId !== subject.submissionId) return;
   return current;
@@ -116,9 +117,9 @@ export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: s
       occurrenceId: target.occurrenceId, attemptId: execution.attemptId };
     return {
       target, ...(envelope ? { envelope } : {}),
-      async check(starting = false): Promise<ScopedEngineDecision> {
+      async check(starting = false, nonce?: string): Promise<ScopedEngineDecision> {
         try {
-          const request = starting && target.engine === 'codex' ? { ...subject, claimBy: target.expiresAt } : subject;
+          const request = nonce ? { ...subject, nonce } : starting && target.engine === 'codex' ? { ...subject, claimBy: target.expiresAt } : subject;
           const result = await stub.engineAuthority(request, true);
           if (result?.ok !== true || Object.keys(result).length !== 2) return 'turn_ended';
           const answer = result.value;
@@ -127,7 +128,7 @@ export async function lookupOccurrenceExecution(stub: TagStateRpc, instanceId: s
           if (typeof answer.decision === 'object') return answer.decision?.kind === 'workspace' && answer.decision.source ? answer.decision : 'turn_ended';
           switch (answer.decision) {
             case 'allowed': case 'stopped': case 'agent_changed': case 'route_changed': case 'not_owner':
-            case 'member_inactive': return answer.decision;
+            case 'member_inactive': case 'renewal_failed': return answer.decision;
             default: return 'turn_ended';
           }
         } catch { return 'turn_ended'; }

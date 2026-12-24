@@ -57,6 +57,9 @@ export async function deliverRoutinePauseNotice(
 
 function pauseReason({ publicError, triggerSource }: RoutineRun) {
   // Read only our own fixed text back from the settlement.
+  if (/^This workspace's (Claude|ChatGPT) subscription has reached its usage limit\. It works again when the limit resets\.$/.test(publicError ?? '')) {
+    return publicError!.replace(/^This /, 'this ');
+  }
   const hours = Number(/^This workspace has used its ([1-9]\d*) hours /.exec(publicError ?? '')?.[1]);
   if (Number.isSafeInteger(hours) && publicError === monthlyHoursText(hours, 'run')) {
     return publicError.replace(/^This /, 'this ');

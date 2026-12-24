@@ -16,13 +16,17 @@ export function deliveryRecoveryDeadlineAt(run: { deadlineAt: number; flueAgentS
     : Math.max(run.deadlineAt, settledAt + ROUTINE_LIMITS.deliveryRecoveryWindowMs);
 }
 
+export const SUBSCRIPTION_BUSY = {
+  failureClass: 'capacity_limited', publicError: 'Both subscription sessions were busy, so this run was skipped.',
+} as const;
+
 /**
  * Failures the customer clears (a revoked grant, connection or credential, an
  * unavailable destination, a spend limit). They open no operator incident.
  */
 export const ROUTINE_CUSTOMER_BLOCKERS: ReadonlySet<RoutineFailureClass> = new Set<RoutineFailureClass>([
   'creator_ineligible', 'channel_ineligible', 'assignment_missing', 'access_denied', 'credential_unavailable',
-  'channel_destination_unavailable', 'direct_thread_unavailable', 'spend_limited',
+  'channel_destination_unavailable', 'direct_thread_unavailable', 'spend_limited', 'capacity_limited',
 ]);
 
 /**

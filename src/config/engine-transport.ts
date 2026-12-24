@@ -5,9 +5,11 @@ import { bindingDigest, type ClaimSource, type PictureSource } from '../sandbox/
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import { hostedSlackAuthority, requireEngineAdmission, type EngineAuthorityDecision, type EngineAuthorityRequest, type ScopedEngineDecision } from './engine-authority.ts';
+import { resolveOccurrence } from '../routines/engine-execution.ts';
+import { occurrencePermit } from './hosted-source-verifier.ts';
+import { hostedOccurrenceAuthority, hostedSlackAuthority, type OccurrenceAuthority, requireEngineAdmission, type EngineAuthorityDecision, type EngineAuthorityRequest, type ScopedEngineDecision } from './engine-authority.ts';
 import { currentRefusal, warmRefusal } from './hosted-engine.ts';
-import { hostedRefusal, type HostedReason } from './hosted-refusal.ts';
+import { hostedOccurrenceRefusal, hostedRefusal, type HostedReason } from './hosted-refusal.ts';
 import { validClaudeToken } from './engine-credential.ts';
 import { renew, type RenewalOptions } from './workspace-renewal.ts';
 import { matchesConnection, workspaceVendor } from './model-routing.ts';
@@ -65,23 +67,31 @@ function mismatch(live: ConnectionBinding, expected: {
 
 // The only hosted issuer. Its caller supplies neither a binding nor an
 // authorization callback. Never carry an open transaction across a wait.
-export async function hostedSlackSource(stores: TagStateStores, env: PlatformEnv,
-  request: EngineAuthorityRequest, options: RenewalOptions): Promise<ScopedEngineDecision> {
+export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
+  request: EngineAuthorityRequest | OccurrenceAuthority, options: RenewalOptions): Promise<ScopedEngineDecision> {
   let stage: HostedReason = 'scope';
-  function deny(reason: HostedReason, decision: Exclude<EngineAuthorityDecision, 'allowed'> = 'route_changed') {
-    if (request.hosted?.phase === 'permit') hostedRefusal('owner_permit', reason, request.turnJobId, env);
+  const unavailable = request.kind === 'occurrence' ? 'turn_ended' : 'route_changed';
+  function deny(reason: HostedReason, decision: Exclude<EngineAuthorityDecision, 'allowed'> | 'renewal_failed' = 'route_changed') {
+    if (request.kind === 'occurrence') hostedOccurrenceRefusal('owner_permit', reason, request.occurrenceId, env);
+    if (request.kind === 'slack_turn' && request.hosted?.phase === 'permit') hostedRefusal('owner_permit', reason, request.turnJobId, env);
     return decision;
   }
   try { return await issue(); }
-  catch { return deny(stage); }
+  catch { return deny(stage, unavailable); }
 
   async function issue(): Promise<ScopedEngineDecision> {
     const installationId = requireInstallationScope(env)?.installationId;
-    if (!installationId || request.kind !== 'slack_turn' || request.hosted?.v !== 1) return deny('scope');
+    if (!installationId || request.kind !== 'occurrence' && (request.kind !== 'slack_turn' || request.hosted?.v !== 1)) return deny('scope');
+    if (request.kind === 'occurrence' && request.nonce !== undefined &&
+        (typeof request.nonce !== 'string' || !/^[a-f0-9-]{36}$/.test(request.nonce))) return deny('scope');
     const store = { db: stores.config.db, settings: stores.settings, identity: stores.identity, env };
     const by = Date.now() + 15_000;
     stage = 'connection_unusable';
-    const provider = stores.turnJobs.getFrozenRuntimePlan(request.turnJobId)?.runtimePlan.modelRoute?.provider;
+    const occurrence = request.kind === 'occurrence' && resolveOccurrence(stores.routines, request);
+    if (occurrence === 'stopped') return deny('stopped', 'stopped');
+    const provider = request.kind === 'occurrence'
+      ? occurrence && occurrence.plan.modelRoute?.provider
+      : stores.turnJobs.getFrozenRuntimePlan(request.turnJobId)?.runtimePlan.modelRoute?.provider;
     if (!provider) return deny('not_staged', 'not_staged');
     if (!workspaceVendor(provider)) return deny('provider');
     let selected = readWorkspaceConnection(store, provider);
@@ -92,13 +102,14 @@ export async function hostedSlackSource(stores: TagStateStores, env: PlatformEnv
     const timeout = Promise.withResolvers<false>();
     const timer = setTimeout(() => timeout.resolve(false), Math.max(0, by - Date.now()));
     try {
-      if (await Promise.race([requireEngineAdmission(env), timeout.promise]) === false) return deny('timeout');
+      if (await Promise.race([requireEngineAdmission(env), timeout.promise]) === false) return deny('timeout', unavailable);
     } finally {
       clearTimeout(timer);
     }
     function decide(allowExpired = false) {
       stage = 'owner_error';
-      const authority = hostedSlackAuthority(stores, request, env);
+      const authority = request.kind === 'occurrence' ? hostedOccurrenceAuthority(stores, request, env)
+        : hostedSlackAuthority(stores, request, env);
       if ('decision' in authority) return deny(authority.reason, authority.decision);
       stage = 'connection_unusable';
       const view = readConnectionInTransaction(store, selected.vendor, selected);
@@ -115,7 +126,7 @@ export async function hostedSlackSource(stores: TagStateStores, env: PlatformEnv
       if (view.installationId !== installationId) return deny('connection_installation');
       const route = authority.plan.modelRoute!;
       if (!matchesConnection(route, view)) return deny(route.connection && mismatch(view, route.connection) || 'route');
-      if (Date.now() >= by) return deny('timeout');
+      if (Date.now() >= by) return deny('timeout', unavailable);
       const reason = currentRefusal(env, selected.vendor);
       if (reason) return deny(reason);
       return { ...authority, envelope: view.envelope };
@@ -125,17 +136,21 @@ export async function hostedSlackSource(stores: TagStateStores, env: PlatformEnv
     if (cold) return deny(cold);
     const first = store.db.transaction(() => decide(true));
     if (typeof first === 'string') return first;
-    if (request.hosted.phase === 'check') return { kind: 'checked', v: 1, dispatchStartedAt: first.dispatchStartedAt };
+    if (request.kind === 'slack_turn' && request.hosted?.phase === 'check') return { kind: 'checked', v: 1, dispatchStartedAt: first.dispatchStartedAt };
+    // Reads and tool continuations need current authority but no credential.
+    if (request.kind === 'occurrence' && !request.nonce) return 'allowed';
     let initial = first;
     if (selected.expiresAt && selected.expiresAt <= Date.now() + 86_400_000) {
       const live = () => store.db.transaction(() => {
         const current = decide(true);
         return typeof current !== 'string' && current.dispatchStartedAt === first.dispatchStartedAt;
       });
-      await renew(store, selected, options, live, { by, turnJobId: request.turnJobId });
+      await renew(store, selected, options, live, { by, turnJobId: request.kind === 'occurrence' ? request.occurrenceId : request.turnJobId });
       const current = readWorkspaceConnection(store, provider);
-      if (!sameConnectionGeneration(current, selected) || !current.expiresAt || current.expiresAt <= Date.now() + 300_000) {
-        return deny('access_expiry');
+      if (!sameConnectionGeneration(current, selected)) return deny(request.kind === 'occurrence' ? 'connection_generation' : 'access_expiry');
+      if (Date.now() >= by) return deny('timeout', unavailable);
+      if (!current.expiresAt || current.expiresAt <= Date.now() + 300_000) {
+        return request.kind === 'occurrence' ? deny('renewal_failed', 'renewal_failed') : deny('access_expiry');
       }
       selected = current;
       const refreshed = store.db.transaction(decide);
@@ -187,7 +202,10 @@ export async function hostedSlackSource(stores: TagStateStores, env: PlatformEnv
       const source = { version: 1, source: 'workspace-subscription', ...identity,
         accessEnvelope: { ...accessEnvelope, keyId: 'transport_v1' }, bindingDigest: bindingDigest(identity),
         expiresAt, authorizedAt } as const;
-      return { kind: 'workspace', source: { ...source, proof: transportProof(transport, source) } };
+      const proof = transportProof(transport, source);
+      return { kind: 'workspace', source: { ...source, proof },
+        ...(occurrence && request.kind === 'occurrence' && request.nonce
+          ? { occurrenceProof: occurrencePermit(transport.proof, proof, request.nonce, occurrence.target, occurrence.plan.modelRoute!) } : {}) };
     });
   }
 }

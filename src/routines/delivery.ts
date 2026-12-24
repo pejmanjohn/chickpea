@@ -108,7 +108,7 @@ export async function drainRoutinePauseNotices(
   for (const notice of pending) {
     const run = await input.store.getRun(noticeRunId(notice.occurrenceId));
     const routine = run ? await input.store.getRoutineOrTrigger(run.routineId) : undefined;
-    if (!run || !routine || !eligibleRecoveryNotice(routine, notice)) {
+    if (!run || !routine || !eligibleRecoveryNotice(routine, notice, run)) {
       if (await settleRecoveryNoticeWithoutPosting(input.store, notice.occurrenceId, now())) settled += 1;
       continue;
     }
@@ -122,7 +122,7 @@ export async function drainRoutinePauseNotices(
       const access = await (dependencies.resolveAccess ?? resolveRoutineRuntimeAccess)(
         run,
         routine,
-        input.env,
+        input.env, { notice: true },
       );
       const outcome = await deliverRoutineRecoveryNotice({
         store: input.store,
@@ -1080,8 +1080,11 @@ function routinePauseNotice(
 function eligibleRecoveryNotice(
   routine: RoutineDefinition,
   notice: RoutineRecoveryDelivery,
+  run: RoutineRun,
 ): boolean {
   return routine.triggerKind !== 'once' &&
+    (notice.failureClass !== 'consecutive_failures' ||
+      routine.state === 'paused' && routine.pausedReason === 'consecutive_failures' && routine.pausedAt === run.finishedAt) &&
     !(routine.destination.kind === 'channel' && notice.failureClass === 'direct_thread_unavailable');
 }
 

@@ -516,7 +516,7 @@ export async function recordCompletedRecovery(prepared: PreparedExecution, recov
 
 const PLATFORM_MISSES = new Set<RoutineFailureClass>([
   'deadline_exceeded', 'slack_rate_limited', 'delivery_unknown', 'internal_error',
-  'workflow_interrupted', 'admission_unknown', 'capacity_limited',
+  'workflow_interrupted', 'admission_unknown',
 ]);
 
 /**

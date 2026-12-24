@@ -1,4 +1,4 @@
-import { hostedRefusal } from './hosted-refusal.ts';
+import { hostedOccurrenceRefusal, hostedRefusal } from './hosted-refusal.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { specs, type EngineId } from '../sandbox/native/engine-spec.ts';
 import { bindingDigest, sourceGeneration } from '../sandbox/native/engine-source-contract.ts';
@@ -11,7 +11,7 @@ import { connectionOutcome, readConnectionInTransaction, readWorkspaceConnection
   type ConnectionStore, type ConnectionView, type Vendor } from './workspace-connection-record.ts';
 import { identity, renew, type RenewalOptions as Options } from './workspace-renewal.ts';
 import { confirmClaudeEnrollment } from './installation-admission.ts';
-import { issueSource, hostedSlackSource, verifyRejection } from './engine-transport.ts';
+import { issueSource, hostedSource, verifyRejection } from './engine-transport.ts';
 
 const day = 86_400_000;
 type Subject = Parameters<typeof checkEngineAuthority>[1];
@@ -54,13 +54,14 @@ export async function authorizeEngineSource(stores: TagStateStores, env: Platfor
   scoped = false, options: Options = {}): Promise<ScopedEngineDecision> {
   if (!env) return 'route_changed';
   if (deploymentServesManyInstallations(env)) {
-    if (scoped !== true || subject.kind !== 'slack_turn' || !subject.hosted) {
+    if (scoped !== true || subject.kind !== 'occurrence' && (subject.kind !== 'slack_turn' || !subject.hosted)) {
+      if (subject.kind === 'occurrence') hostedOccurrenceRefusal('owner_permit', 'scope', subject.occurrenceId, env);
       if (subject.kind === 'slack_turn' && subject.hosted?.phase === 'permit') {
         hostedRefusal('owner_permit', 'scope', subject.turnJobId, env);
       }
       return 'route_changed';
     }
-    return hostedSlackSource(stores, env, subject, options);
+    return hostedSource(stores, env, subject, options);
   }
   if ('hosted' in subject) return 'route_changed';
   const store = storeFor(stores, env);

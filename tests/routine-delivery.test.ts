@@ -646,6 +646,10 @@ test('Channel pause notices post once at the channel root for repeated and unkno
   }
 });
 
+const pausedDirectRoutine = {
+  ...directRoutine, state: 'paused', pausedReason: 'consecutive_failures', pausedAt: 1_000,
+} as const;
+
 test('scheduled pause-notice recovery replays pending state without posting twice', async () => {
   let claimed = false;
   let posts = 0;
@@ -659,8 +663,8 @@ test('scheduled pause-notice recovery replays pending state without posting twic
   };
   const recoveryStore = {
     listPendingRecoveryDeliveries: async () => [notice],
-    getRun: async () => ({ ...run, routineId: directRoutine.id }),
-    getRoutineOrTrigger: async () => directRoutine,
+    getRun: async () => ({ ...run, finishedAt: 1_000, routineId: directRoutine.id }),
+    getRoutineOrTrigger: async () => pausedDirectRoutine,
     getRecoveryDelivery: async () => notice,
     claimRecoveryDelivery: async () => {
       if (claimed) return 'superseded' as const;
@@ -720,11 +724,11 @@ test('a pre-claim-ineligible root notice rotates behind newer deliverable notice
       .sort((left, right) => left.updatedAt - right.updatedAt)
       .slice(0, limit),
     getRun: async (occurrenceId: string) => ({
-      ...run,
+      ...run, finishedAt: 1_000,
       id: occurrenceId,
       routineId: directRoutine.id,
     }),
-    getRoutineOrTrigger: async () => directRoutine,
+    getRoutineOrTrigger: async () => pausedDirectRoutine,
     getRecoveryDelivery: async (occurrenceId: string) =>
       notices.find((notice) => notice.occurrenceId === occurrenceId),
     deferRecoveryDelivery: async ({ occurrenceId, at }: { occurrenceId: string; at: number }) => {
@@ -762,11 +766,11 @@ test('a pre-claim-ineligible root notice rotates behind newer deliverable notice
 
   assert.deepEqual(await drainRoutinePauseNotices(
     { store: recoveryStore, env: {} as never, limit: 1 },
-    { resolveAccess: resolveAccess as never, now: () => 100 },
+    { resolveAccess: resolveAccess as never, now: () => 3_600_000 },
   ), { scanned: 1, settled: 0 });
   assert.deepEqual(await drainRoutinePauseNotices(
     { store: recoveryStore, env: {} as never, limit: 1 },
-    { resolveAccess: resolveAccess as never, now: () => 101 },
+    { resolveAccess: resolveAccess as never, now: () => 3_600_001 },
   ), { scanned: 1, settled: 1 });
   assert.deepEqual(deferred, ['rrun_blocked']);
   assert.equal(posts, 1);
@@ -805,7 +809,7 @@ test('invalid recovery queue heads settle so a newer notice can be delivered', a
       occurrenceId !== 'rrun_missing_routine'
       ? undefined
       : {
-          ...run,
+          ...run, finishedAt: 1_000,
           id: occurrenceId,
           routineId: occurrenceId === 'rrun_missing_routine'
             ? 'routine_missing'
@@ -817,7 +821,7 @@ test('invalid recovery queue heads settle so a newer notice can be delivered', a
       ? undefined
       : routineId === routine.id
         ? routine
-        : directRoutine,
+        : pausedDirectRoutine,
     getRecoveryDelivery: async (occurrenceId: string) =>
       notices.find((notice) => notice.occurrenceId === occurrenceId),
     claimRecoveryDelivery: async ({ occurrenceId, at }: ClaimRoutineRecoveryDeliveryInput) => {
@@ -847,11 +851,11 @@ test('invalid recovery queue heads settle so a newer notice can be delivered', a
 
   assert.deepEqual(await drainRoutinePauseNotices(
     { store: recoveryStore, env: {} as never, limit: 25 },
-    { resolveAccess: resolveAccess as never, now: () => 100 },
+    { resolveAccess: resolveAccess as never, now: () => 3_600_000 },
   ), { scanned: 25, settled: 25 });
   assert.deepEqual(await drainRoutinePauseNotices(
     { store: recoveryStore, env: {} as never, limit: 25 },
-    { resolveAccess: resolveAccess as never, now: () => 101 },
+    { resolveAccess: resolveAccess as never, now: () => 3_600_001 },
   ), { scanned: 1, settled: 1 });
   assert.equal(posts, 1);
 });

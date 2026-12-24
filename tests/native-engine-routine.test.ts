@@ -11,6 +11,12 @@ import { readMonthlySandboxSessions } from '../src/sandbox/session-cap.ts';
 import { SANDBOX_SETTING_KEYS } from '../src/config/sandbox-settings.ts';
 import { PROVIDER_KEY_SETTING_KEYS } from '../src/config/provider-keys.ts';
 import { ChickpeaRoutineExecution } from '../src/agents/routine-execution.ts';
+import { bindEngineEnv, configureInstallationAdmission, configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
+import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { verifySource } from '../src/config/engine-transport-keys.ts';
+import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
+import { seedSubscription, syntheticAccess } from './fixtures/workspace-subscription.ts';
 import { resolveModelRoute } from '../src/config/model-routing.ts';
 import { activateBundledModelCatalog, resetModelCatalogActivationForTests, resolveActiveCatalogRoute } from '../src/model-catalog/catalog.ts';
 import { loadModelCatalog } from '../src/model-catalog/refresh.ts';
@@ -21,12 +27,13 @@ import { configureModelRequestRecorder, configureModelAccessResolver, createMode
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import { presentationToolPolicyInterceptor, observePresentationToolPolicy } from '../src/slack/presentation-tool-policy.ts';
 import { observeResponseMetadata, responseMetadataInterceptor } from '../src/usage/response-metadata.ts';
-import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
+import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { EVENT_TRIGGER_SCHEDULE } from '../src/routines/schedule-signal.ts';
-import { renderRoutineDelivery } from '../src/routines/delivery.ts';
+import { drainRoutinePauseNotices, renderRoutineDelivery } from '../src/routines/delivery.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { executeSlackScheduleCommand } from '../src/routines/slack-command.ts';
+import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
 import { resolveRoutineRuntimeAccess } from '../src/routines/runtime.ts';
 import { drainEngineStops } from '../src/routines/engine-stop.ts';
 import { engineReportReply } from '../src/routines/engine-report.ts';
@@ -54,6 +61,13 @@ const cases = [
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
   'event', 'Codex event',
+  ...['schedule', 'manual', 'event', 'empty', 'no op', 'capacity', 'limit', 'monthly', 'route', 'stop', 'close'].flatMap(mode =>
+    ['Claude', 'Codex'].map(engine => 'installation ' + mode + ' ' + engine)),
+  ...['member', 'agent', 'revoked', 'stopped'].flatMap(reason =>
+    ['tool', 'answer'].map(phase => 'installation ' + reason + ' ' + phase + ' Claude')),
+  'installation unanswered Claude', 'installation timeout Codex', 'installation paid RPC Claude',
+  'installation paused Claude', 'installation paused Codex', 'installation busy event Claude',
+  'installation renew Codex', 'installation stale Claude', 'installation resumed Claude',
   'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
   'edited before claim', 'edited before claim Codex', 'unrelated edit',
   ...['stop', 'erase', 'release'].flatMap(kind => ['Claude', 'Codex'].map(engine => 'lost ' + kind + ' ' + engine)),
@@ -67,13 +81,29 @@ const cases = [
 
 for (const scenario of cases) {
   test('scheduled engine - ' + scenario, async t => withLane(async lane => {
-    const direct = scenario.endsWith('Codex') || scenario.startsWith('archived DM');
+    const installationId = scenario.startsWith('installation ') ? 'fixture_scope' : undefined;
+    const mode = installationId && scenario.split(' ').slice(1, -1).join(' ');
+    const boundary = mode?.match(/^(member|agent|revoked|stopped) (tool|answer)$/);
+    const rpcFailure = mode === 'unanswered' || mode === 'timeout' || mode === 'paid RPC';
+    const busy = mode === 'capacity' || mode === 'busy event';
+    if (installationId) {
+      const logs = (['log', 'warn', 'info', 'error'] as const).map(level => t.mock.method(console, level, () => {}));
+      t.after(() => {
+        const output = JSON.stringify(logs.flatMap(log => log.mock.calls.map(call => call.arguments)));
+        if (boundary || rpcFailure || busy) {
+          assert.match(output, /chickpea.native_engine.hosted_refusal/);
+          assert.match(output, /"turnRef":"turn_[a-f0-9]+"/);
+        }
+        assert.doesNotMatch(output, /The total is 42|Report the total|T0WEBCHAT1|fabricated_|sk-ant-oat01-|fixture_next/);
+      });
+    }
+    const direct = (mode !== 'event' && scenario.endsWith('Codex')) || scenario.startsWith('archived DM');
     const images = scenario.startsWith('images ');
     const coding = scenario.startsWith('coding ') ? scenario.split(' ')[1] : undefined;
     const files = images || coding ? routineFiles(t) : undefined;
     const looking = scenario === 'guard and ordinary' || scenario === 'Codex look';
-    const event = scenario === 'event' || scenario === 'Codex event';
-    const engine = direct || scenario.startsWith('Codex ') ? 'codex' : 'claude-code';
+    const event = mode === 'event' || mode === 'busy event' || scenario === 'event' || scenario === 'Codex event';
+    const engine = scenario.endsWith('Codex') || scenario.startsWith('Codex ') ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
     const model = hosted ? hostedPin : engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-5-5';
     const { config, routines: store, usage } = lane.stores;
@@ -116,7 +146,7 @@ for (const scenario of cases) {
       runId: occurrenceId, idempotencyKey: 'run:' + occurrenceId, routineId, routineVersion: routine.version,
       scheduledFor: at - 3600_000, triggerSource: 'schedule', queuedAt: at, deadlineAt: at + 900_000,
     });
-    const sandbox = await engineSandboxStandIn(() => true);
+    const sandbox = await engineSandboxStandIn(() => true, installationId);
     t.after(() => sandbox.close());
     const { seen } = sandbox;
     const events: string[] = [];
@@ -127,7 +157,31 @@ for (const scenario of cases) {
     }) : undefined;
     if (coding === 'cap') await lane.stores.settings.setSetting(SANDBOX_SETTING_KEYS.monthlySessionCap, '1');
     const checks: OccurrenceAuthority[] = [];
-    const env = {
+    const fees = new Map<string, string>();
+    const admitted: string[] = [];
+    const refunds: string[] = [];
+    const historical = mode === 'stale' || mode === 'resumed';
+    let renewals = 0;
+    let clockOffset = 0;
+    if (historical || mode === 'renew' || mode === 'timeout') {
+      const now = Date.now;
+      t.mock.method(Date, 'now', () => now() + clockOffset);
+    }
+    let changedAt: number | undefined;
+    const withdraw = async () => {
+      assert.equal(changedAt, undefined);
+      changedAt = checks.length;
+      switch (boundary?.[1]) {
+        case 'member': lane.db.run("UPDATE identity_memberships SET status = 'removed' WHERE membership_id = ?", payer); break;
+        case 'agent': lane.db.run('UPDATE config_agents SET enabled = 0 WHERE id = ?', AGENT); break;
+        case 'revoked': lane.db.run("DELETE FROM app_settings WHERE key LIKE 'provider.%.connection'"); break;
+        case 'stopped':
+          await store.control({ routineId, action: 'pause', expectedVersion: state.routines.getRoutine(routineId)!.version,
+            idempotencyKey: 'stop', actorId: OWNER, actorClass: 'member' });
+          break;
+      }
+    };
+    const raw = {
       ...(workspace ? { SANDBOX: workspace.binding } : {}),
       ...(looking ? {
         BROWSERBASE_API_KEY: 'bb_test_not_a_key', BROWSERBASE_PROJECT_ID: 'project_test', EXA_API_KEY: 'exa_test_not_a_key',
@@ -139,6 +193,15 @@ for (const scenario of cases) {
           assert.ok(occurrenceId !== 'run_ordinary', 'ordinary reached engine');
           const kind = call.op === 'exchange' ? call.request.command.kind : call.op;
           events.push(kind);
+          if (installationId) {
+            assert.equal(call.installationId, installationId);
+            if ('source' in call) assert.ok(verifySource(env, call.source));
+            if (call.op === 'claim') {
+              assert.equal(admitted.at(-1), call.turn.flueSubmissionId);
+              if (busy) return { ok: false, reason: 'capacity' };
+              if (mode === 'monthly') return { ok: false, reason: 'capacity', monthlyHours: 150 };
+            }
+          }
           if (call.op === 'claim') {
             if (scenario.startsWith('long ')) assert.equal(call.request.command.turn.effort, 'high');
             if (files) catalogs.push(call.request.command.turn);
@@ -148,13 +211,14 @@ for (const scenario of cases) {
           if (scenario === 'deadline' && kind === 'permit') seen.elapsed = 1_000_000;
           if (scenario.startsWith('long ') && kind === 'result') seen.elapsed = 720_000;
           const result = await sandbox.forTurn(name).engineLink(call);
+          if (boundary?.[2] === 'tool' && result.ok && (result.reply as { progress?: { kind: string } })?.progress?.kind === 'read') await withdraw();
           if (call.op === 'claim' && !call.replaces && (scenario === 'file continuation' || scenario === 'memory replacement')) {
             seen.script = { calls: [...scenario === 'file continuation' ? [{ name: 'complete_file_delivery', args: { files: [] } }] : [], submit], reply: '' };
           }
           if (scenario.startsWith('lost ' + kind + ' ') && events.filter(event => event === kind).length === 1) {
             throw new Error('lost confirmation');
           }
-          if (scenario === kind || (coding === 'release' && kind === 'release') || (scenario === 'no op erase' && kind === 'erase')) throw new Error('lost ' + kind);
+          if (mode === 'close' && kind === 'erase' || scenario === kind || (coding === 'release' && kind === 'release') || (scenario === 'no op erase' && kind === 'erase')) throw new Error('lost ' + kind);
           if (scenario === 'edited during close' && kind === 'erase') change();
           return result;
         },
@@ -180,6 +244,12 @@ for (const scenario of cases) {
         },
         async engineAuthority(request: OccurrenceAuthority) {
           checks.push(structuredClone(request));
+          if (mode === 'unanswered') return undefined;
+          if (mode === 'paid RPC' && request.nonce) throw new Error('unanswered');
+          if (mode === 'timeout') {
+            clockOffset += 15_001;
+            return { ok: true, value: { kind: 'occurrence', v: 1, decision: 'route_changed' } };
+          }
           if (scenario === 'member appeared before permit' && checks.length > 1) {
             return { ok: true, value: { kind: 'occurrence', v: 1, decision: { kind: 'member', member: {
               contextId: crypto.randomUUID(), scope: { membershipId: payer, installationId: 'fixture', engine },
@@ -187,10 +257,41 @@ for (const scenario of cases) {
           }
           if (hosted) activateBundledModelCatalog();
           return { ok: true, value: { kind: 'occurrence', v: 1, decision: await withCloudflareUserAgent(async () =>
-            (await import('../src/config/engine-source.ts')).authorizeEngineSource(state, env, request)) } };
+            (await import('../src/config/engine-source.ts')).authorizeEngineSource(state, env, request, true, {
+              fetch: async () => {
+                assert.equal(mode, 'renew');
+                if (++renewals === 1) return new Response(null, { status: 503 });
+                return Response.json({ access_token: syntheticAccess(Date.now() + 172_800_000), refresh_token: 'fixture_next' });
+              },
+            })) } };
         },
       }) },
     };
+    const env = installationId ? scopeInstallationEnv({ ...raw, CHICKPEA_TENANCY: 'installation' }, { installationId }) : raw;
+    if (installationId) {
+      bindEngineEnv(lane.db, env);
+      // The Node Slack fixture already owns the organization. Give its two database handles the same scope.
+      bindEngineEnv((config as unknown as { db: object }).db, env);
+      new (await import('../src/identity/installation-binding.ts')).InstallationBindingLogic(lane.db, env);
+      lane.db.run("INSERT INTO installation_binding VALUES ('installation', ?, ?, ?)",
+        state.identity.getOrganization()!.id, installationId, Date.now());
+      configureInstallationAdmission(async () => 'admitted');
+      configureWorkspaceSubscriptionEnrollment(async id => id === installationId && mode !== 'route' && !historical);
+      configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+        admit: async () => assert.fail(), charge: async () => { events.push('charge'); assert.fail(); },
+        admitTask: async ({ runId }) => { admitted.push(runId); return mode === 'empty' ? 'refused' : 'admitted'; },
+        creditBack: async ({ runId }, reason) => {
+          refunds.push(runId + ':' + reason);
+          return { kind: 'credited', usageMicros: 1 as import('../src/usage/usage-display.ts').UsageMicros };
+        },
+        postFee: async ({ tier, runId }) => {
+          if (fees.has(runId)) return { kind: 'duplicate' };
+          fees.set(runId, tier);
+          return { kind: 'posted' };
+        },
+      });
+      t.after(() => { resetInstallationAdmissionForTests(); resetPlatformFundingForTests(); });
+    }
     useOfflineEngineLaneForTests(env);
     const unexpected = async () => { events.push('workspace'); throw new Error('Workspace key touched'); };
     let imageGrants = 0;
@@ -251,6 +352,7 @@ for (const scenario of cases) {
       await config.updateAgent(AGENT, { model, modelEffort: 'high' }, agent.revision);
     }
     if (!scenario.startsWith('archived') || !scenario.endsWith('ordinary')) await enroll(config, AGENT, model, engine);
+    if (installationId) await seedSubscription(lane.db, engine === 'codex' ? 'openai' : 'anthropic', mode === 'renew' ? 90_000 : undefined, env);
     if (hosted) {
       await loadModelCatalog(lane.stores.settings, env);
       const chat = await resolveModelRoute(model, config, env);
@@ -294,7 +396,11 @@ for (const scenario of cases) {
     if (scenario.startsWith('edited before claim')) {
       await config.updateAgent(AGENT, { instructions: 'Use metric units.' }, undefined);
     }
-    if (scenario === 'manual') {
+    if (mode === 'paused') {
+      await store.control({ routineId, action: 'pause', expectedVersion: routine.version,
+        idempotencyKey: 'pause', actorId: OWNER, actorClass: 'member' });
+    }
+    if (scenario === 'manual' || mode === 'manual' || mode === 'paused') {
       const result = await executeSlackScheduleCommand({
         kind: 'run', actionKey: 'fixture', itemId: 'run', actorUserId: OWNER, actorMembershipId: payer,
         routineId,
@@ -326,12 +432,22 @@ for (const scenario of cases) {
     const Agent = workspace ? RoutineWithSandbox : ChickpeaRoutineExecution;
     const runtime = await start({ agents: [Agent], providers: [], db: sqlite() });
     let handle: AgentInstanceHandle;
-    const tool: FlueExecutionInterceptor = async (op, _context, next) => {
+    const accessInterceptor = createModelAccessInterceptor({
+      lookup: ctx => lookupAttemptModelAccess(ctx, async () => env), installationGrants: unexpected,
+    });
+    const tool: FlueExecutionInterceptor = async (op, context, next) => {
+      if (mode === 'schedule' && op.type === 'tool' && op.toolName === submit.name) {
+        for (const toolName of ['workspace_read', 'workspace_write', 'generate_image', 'recover_image']) {
+          await assert.rejects(async () => accessInterceptor({ ...op, toolName }, context, unexpected), /No model access/);
+          events.push('refused:' + toolName);
+        }
+      }
+      if (boundary?.[2] === 'answer' && op.type === 'tool' && op.toolName === submit.name) await withdraw();
       if (workspace && op.type === 'tool' && op.toolName.startsWith('workspace_')) return withCloudflareUserAgent(next);
       if (op.type === 'tool' && op.toolName === 'inspect_memory') {
         events.push('inspect');
         if (scenario === 'unrelated edit') change();
-        if (scenario.endsWith('during tool')) {
+        if (mode === 'stop' || scenario.endsWith('during tool')) {
           await store.control({ routineId, action: scenario === 'Disable during tool' ? 'disable' : 'pause', expectedVersion: state.routines.getRoutine(routineId)!.version, idempotencyKey: 'pause',
             actorId: OWNER, actorClass: 'member' });
         }
@@ -341,23 +457,22 @@ for (const scenario of cases) {
     const hooks: [FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?][] = [
       [workspaceRegistryInterceptor], [responseMetadataInterceptor, observeResponseMetadata], [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
       [presentationToolPolicyInterceptor, observePresentationToolPolicy],
-      [createModelAccessInterceptor({ lookup: ctx => lookupAttemptModelAccess(ctx, async () => env),
-        installationGrants: unexpected }), observeModelAccess],
+      [accessInterceptor, observeModelAccess],
       [createNativeEngineInterceptor({ env: () => env })], [tool],
     ];
     const dispose = hooks.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
     const viewport = Buffer.from('ffd8ff123456', 'hex');
     if (looking) openPicturePage(t, () => viewport);
     seen.mode = looking || images ? 'picture-script' : 'script';
-    seen.limit = scenario === 'plan refusal';
+    seen.limit = scenario === 'plan refusal' || mode === 'limit';
     if (scenario === 'cleanup never confirmed') seen.lose = 'cleanup';
     const before = looking ? [look]
       : scenario.startsWith('long ') ? Array.from({ length: 34 }, () => inspect)
       : scenario === 'memory replacement' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 1, body: '42' } }]
       : scenario === 'memory save' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 0, body: '42' } }]
       : scenario === 'file correction' || scenario === 'file continuation' ? [{ name: 'write', args: { path: 'scratch.txt', content: 'scratch' } }]
-      : ['channel', 'unrelated edit', 'Pause during tool', 'Disable during tool'].includes(scenario) ? [inspect] : [];
-    const last = scenario.startsWith('no op') ? { name: submit.name, args: { outcome: 'no_op', message: '' } } : submit;
+      : mode === 'stop' || boundary?.[2] === 'tool' || ['channel', 'unrelated edit', 'Pause during tool', 'Disable during tool'].includes(scenario) ? [inspect] : [];
+    const last = mode === 'no op' || scenario.startsWith('no op') ? { name: submit.name, args: { outcome: 'no_op', message: '' } } : submit;
     seen.script = { calls: scenario === 'plain text' ? [] : scenario === 'file continuation' ? before : [...before, last,
       ...scenario === 'file correction' ? [{ name: 'complete_file_delivery', args: { files: [] } }, submit] : []],
       reply: 'Never deliver plain text.' };
@@ -411,8 +526,16 @@ for (const scenario of cases) {
       },
       async abort() { events.push('abort'); await handle.abort(); },
     };
+    const resolveAccess: typeof resolveRoutineRuntimeAccess = (run, routine, platform, options) =>
+      resolveRoutineRuntimeAccess(run, routine, platform, {
+        ...options, installationExecution: workspace => resolveSlackInstallationExecutionContext(workspace),
+      });
     const execute = () => executeRoutineOccurrence(input, {
       handle: proxy, usageRecordingEnabled: true, resolveCredential: unexpected,
+      ...(installationId ? {
+        resolveAccess: (...args: Parameters<typeof resolveRoutineRuntimeAccess>) =>
+          historical && args[3]?.notice ? Promise.reject(new Error('old observer')) : resolveAccess(...args),
+      } : {}),
       resolveModel: scenario === 'subscription disconnected' ? async (...args) => {
         events.push('standard');
         return (await import('../src/config/runtime-model.ts')).resolveRuntimeModel(...args);
@@ -448,14 +571,137 @@ for (const scenario of cases) {
       if (scenario === 'lost dispatch') assert.equal(await execute(), 'resumable');
       if (coding === 'pause' || coding === 'disable') {
         await execute().catch(() => {});
-      } else if (scenario.endsWith('during tool')) {
+      } else if (mode === 'stop' || boundary?.[1] === 'stopped' || scenario.endsWith('during tool')) {
         await execute().catch(() => {});
+        assert.equal(lane.db.get("SELECT json_extract(engine_run_json, '$.stopPending') AS pending FROM routine_runs WHERE id = ?", occurrenceId)?.pending, 1);
         await drainEngineStops(state.routines, env, () => handle.abort());
       } else if (scenario === 'duplicate observer') {
         const outcomes = await Promise.all([execute(), execute()]);
         assert.ok(outcomes.includes('completed'));
       } else await execute();
       assert.ok(!events.includes('workspace'), events.join(' '));
+      if (installationId) {
+        if (mode === 'renew') {
+          assert.equal(run().status, 'failed');
+          assert.equal(renewals, 1);
+          assert.equal(seen.starts, 0);
+          assert.match(JSON.stringify(posts()), /could not renew the ChatGPT sign-in in time/);
+          clockOffset = 61_000;
+          await nextOccurrence([submit]);
+          assert.equal(run().status, 'succeeded');
+          assert.equal(renewals, 2);
+          assert.equal(fees.size, 1);
+          assert.equal(posts().length, 2);
+          return;
+        }
+        if (historical || mode === 'route') {
+          await nextOccurrence([submit]);
+          await nextOccurrence([submit]);
+          const paused = (await store.getRoutine(routineId))!;
+          assert.equal(paused.pausedReason, 'consecutive_failures');
+          assert.equal(paused.consecutiveFailures, 3);
+          assert.equal(posts().length, historical ? 0 : 3);
+          assert.equal(seen.starts + admitted.length + fees.size, 0);
+          assert.equal((await config.getAgentScheduleReference(routineId))?.state, 'active');
+          if (!historical) {
+            assert.match(JSON.stringify(posts()[2]), /model provider needs setup/);
+            assert.match(JSON.stringify(posts()[2]), /paused/i);
+            return;
+          }
+          assert.equal((await store.listPendingRecoveryDeliveries(10)).length, 1);
+          clockOffset = run().scheduledFor + 60_000 - Date.now();
+          t.mock.method(state.routines, 'now', () => Date.now());
+          const resume = async () => {
+            configureWorkspaceSubscriptionEnrollment(async id => id === installationId);
+            const result = await executeSlackScheduleCommand({
+              kind: 'control', action: 'resume', actionKey: 'resume', itemId: 'resume', actorUserId: OWNER,
+              routineId, expectedVersion: paused.version,
+            }, { config, routines: localGatewayAppStores(state).routines, identity: lane.stores.identity, env, schedulingAvailable: true });
+            assert.ok(result.effect === 'controlled' && result.routine.state === 'active');
+          };
+          if (mode === 'resumed') await resume();
+          const sweep = () => drainRoutinePauseNotices({ store, env }, { resolveAccess, now: () => Date.now() + 3600_000 });
+          assert.equal((await sweep()).settled, 1);
+          assert.equal((await sweep()).scanned, 0);
+          if (mode === 'stale') {
+            assert.match(JSON.stringify(posts()), /paused scheduled work after repeated failures/);
+            await resume();
+          } else assert.equal(posts().length, 0);
+          await nextOccurrence([submit]);
+          assert.equal(run().status, 'succeeded');
+          return;
+        }
+        if (boundary || rpcFailure) {
+          assert.equal(fees.size, 0);
+          assert.ok(!events.includes('inspect'));
+          assert.doesNotMatch(JSON.stringify(posts()), /The total is 42/);
+          if (boundary) {
+            assert.equal(seen.spends, 1);
+            assert.ok(changedAt !== undefined && checks.length > changedAt, JSON.stringify(events));
+            assert.equal(checks[changedAt]!.nonce, undefined);
+          }
+          if (boundary?.[1] === 'stopped') {
+            assert.equal(run().status, 'skipped');
+            return;
+          }
+          const refusal = lane.db.get("SELECT json_extract(engine_run_json, '$.refusal.kind') AS reason FROM routine_runs WHERE id = ?", occurrenceId)?.reason;
+          if (rpcFailure) {
+            assert.equal(posts().length, 1);
+            assert.doesNotMatch(JSON.stringify(posts()), /model provider needs setup/);
+          }
+          const actual = [refusal, run().failureClass, run().publicError];
+          assert.deepEqual(actual, boundary?.[1] === 'member'
+            ? ['member_inactive', 'creator_ineligible', 'The schedule Runs as member is no longer active.']
+            : boundary?.[1] === 'agent' ? ['agent_changed', 'assignment_missing', 'The schedule Agent is unavailable.']
+            : boundary?.[1] === 'revoked' ? ['route_changed', 'tool_failed', 'The model provider needs setup before this routine can run.']
+            : [null, 'tool_failed', 'The routine could not complete safely.']);
+          return;
+        }
+        if (mode === 'stop') {
+          assert.ok(events.includes('inspect') && events.includes('release'));
+          assert.equal(run().status, 'skipped');
+          assert.equal(seen.spends, 1);
+          assert.equal(posts().length + fees.size, 0);
+          return;
+        }
+        if (mode === 'close') {
+          assert.equal(run().failureClass, 'internal_error');
+          assert.deepEqual(refunds, [admitted[0] + ':chickpea']);
+          assert.equal(fees.size, 0);
+          return;
+        }
+        const failed = mode !== 'schedule' && mode !== 'paused' && mode !== 'manual' && mode !== 'event' && mode !== 'no op';
+        assert.equal(run().status, failed ? 'failed' : mode === 'no op' ? 'no_op' : 'succeeded',
+          JSON.stringify([events, run().publicError, run().flueAgentSettlement]));
+        assert.equal(await execute(), 'superseded');
+        assert.equal(posts().length, mode === 'no op' ? 0 : 1, JSON.stringify(events));
+        assert.equal(admitted.length, 1);
+        assert.deepEqual([...fees], failed || mode === 'no op' ? [] : [[admitted[0], 'task']]);
+        assert.ok(!events.includes('charge'));
+        if (busy) {
+          assert.match(JSON.stringify(posts()), /Both subscription sessions were busy, so this run was skipped\./);
+          assert.match(JSON.stringify(posts()), event ? /The trigger stays on/ : /The next run/);
+          assert.deepEqual(await store.listUnreportedOperatorIncidents(), []);
+          assert.equal(run().failureClass, 'capacity_limited');
+          assert.equal((await store.getRoutineOrTrigger(routineId))!.consecutiveFailures, 0);
+        } else if (failed) {
+          assert.equal(run().failureClass, 'spend_limited');
+        }
+        if (mode === 'schedule') assert.equal(events.filter(event => event.startsWith('refused:')).length, 4);
+        if (mode === 'monthly') assert.match(JSON.stringify(posts()), /150 hours of subscription time/);
+        if (mode === 'limit') assert.match(JSON.stringify(posts()), engine === 'codex' ? /ChatGPT subscription has reached/ : /Claude subscription has reached/);
+        if (mode === 'empty') {
+          assert.ok(!events.some(kind => ['claim', 'release', 'prepare'].includes(kind)));
+          assert.equal(seen.starts, 0);
+          assert.deepEqual(seen.link, []);
+        } else if (!failed) {
+          assert.ok(seen.spends > 0);
+          assert.ok(checks.length >= 2 && checks.every(c => c.kind === 'occurrence' && !c.claimBy));
+          assert.ok(!seen.catalogs.flat().some(name => name.startsWith('workspace_') || name === 'generate_image'));
+          if (event) assert.deepEqual([...seen.catalogs[0]!].sort(), [...EVENT_RUN_TOOLS].sort());
+        }
+        return;
+      }
       if (event) {
         assert.equal(run().status, 'succeeded', JSON.stringify(run().flueAgentSettlement));
         assert.equal(posts().length, 1);
@@ -623,7 +869,7 @@ for (const scenario of cases) {
         return;
       }
       assert.ok(seen.spends, events.join(' '));
-      if (scenario.endsWith('during tool')) {
+      if (mode === 'stop' || scenario.endsWith('during tool')) {
         assert.ok(events.includes('inspect'));
         assert.equal(run().status, 'skipped');
         assert.equal(seen.spends, 1);
