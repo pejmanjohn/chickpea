@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 import { type Context, Hono } from 'hono';
 
@@ -22,6 +23,7 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { countSchedulesPausedByDemotion, demoteConnectionAccount } from '../src/connections/store.ts';
 import { createEventIngressRoutes } from '../src/events/ingress-routes.ts';
+import { EVENT_SCHEMES, type EventScheme, usableSecret } from '../src/events/schemes.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
 import { resolveRoutineAgentAuthority, RoutineAuthorityError } from '../src/routines/agent-authority.ts';
 import { isEventTriggerId } from '../src/routines/ids.ts';
@@ -154,7 +156,7 @@ test('a trigger made in Admin takes its sender\'s events at the address it was g
   assert.deepEqual([revision?.definition?.timezone, revision?.saveSurface], ['Europe/Paris', 'admin']);
 
   const [, listed] = await ask('maker', 'GET');
-  assert.deepEqual([listed.available, listed.connections], [true, [{ id: 'connection_tracker', label: 'Tracker', personal: false }]], 'only what works can be chosen');
+  assert.deepEqual([listed.available, listed.connections], [true, [{ id: 'connection_tracker', label: 'Tracker', personal: false, service: 'connection_tracker' }]], 'only what works can be chosen');
   assert.ok(!JSON.stringify(await shown('maker')).includes(secret), 'a secret is shown once');
   assert.ok(disk().includes(trigger.id) && !disk().includes(secret), 'and kept encrypted');
 });
@@ -888,4 +890,25 @@ test('a saved trigger is previewed in the time zone its runs tell the time in', 
   const { id } = await made();
   assert.equal((await preview('maker', { triggerId: id, timezone: 'Pacific/Auckland' }))[0], 200);
   assert.equal(parseTestTurnInitialData(instances.dispatched[0]!.initialData).requester.timezone, 'Europe/Paris');
+});
+
+test('Chickpea makes a secret for exactly the senders whose steps say to paste one there, and it is one they can sign with', async (t) => {
+  const { made, ask } = await admin(t);
+  const window: { ChickpeaTriggers?: { SENDERS: Record<EventScheme, { issued?: boolean }> } } = {};
+  runInNewContext(readFileSync('assets/admin-ui/triggers.js', 'utf8'), { window });
+  for (const sender of EVENT_SCHEMES) {
+    const { id, secret, trigger } = await made({ sender });
+    const issued = window.ChickpeaTriggers!.SENDERS[sender].issued === true;
+    assert.equal(secret !== undefined, issued, sender);
+    assert.equal(trigger.needs, issued ? null : 'secret', sender);
+    if (issued) {
+      assert.ok(usableSecret(sender, secret), sender);
+      // Klaviyo takes 16 to 100 characters.
+      assert.ok(secret.length >= 24 && secret.length <= 100, sender);
+    }
+    const [status] = await ask('maker', 'POST', `/${id}/secret`, { secret: 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', expectedSecretVersion: trigger.secretVersion });
+    assert.equal(status, issued ? 400 : 200, `${sender}: a secret is pasted only where the sender makes it`);
+    // A Channel holds only so many.
+    await ask('maker', 'POST', `/${id}/control`, { action: 'delete', expectedVersion: 1 });
+  }
 });

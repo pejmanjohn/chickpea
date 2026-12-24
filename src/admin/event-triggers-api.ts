@@ -89,6 +89,9 @@ const MAX_REQUEST_BYTES = 64 * 1024;
 const ISSUED_SECRETS: Partial<Record<EventScheme, () => string>> = {
   standard_webhooks: () => `whsec_${randomBytes(32).toString('base64')}`,
   github: () => randomBytes(32).toString('hex'),
+  jira: () => randomBytes(32).toString('hex'),
+  posthog: () => `whsec_${randomBytes(32).toString('base64')}`,
+  klaviyo: () => randomBytes(32).toString('hex'),
 };
 
 const id = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,200}$/));
@@ -136,6 +139,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   secret_not_usable: 'That isn\'t a signing secret this sender uses. Copy it again from the sender.',
   sample_name_missing: 'Say what the event is called.',
   sample_not_json: 'That isn\'t JSON. Paste the whole body of the event.',
+  sample_empty: 'There\'s no event in that which could start a trigger.',
   sample_time_missing: 'Linear puts a webhookTimestamp in every event. Without one, Chickpea would refuse it.',
   sample_too_large: 'That event is over 256 KB, so Chickpea would refuse it.',
   secret_changed: 'The secret was replaced since you opened this. If you don\'t have the new one, make another.',
@@ -233,7 +237,8 @@ async function list(request: Request): Promise<object[]> {
 async function usableConnections({ config, agent, principal, who }: Request): Promise<object[]> {
   const accounts = await resolveEffectiveConnectionAccounts({
     config, workspaceId: who.slackTeamId, agentId: agent.id, actorMembershipId: principal.membershipId });
-  return accounts.map(({ account, scope }) => ({ id: account.id, label: account.label, personal: scope === 'personal' }));
+  return accounts.map(({ account, scope }) => ({
+    id: account.id, label: account.label, personal: scope === 'personal', service: account.providerId }));
 }
 
 async function create(c: Context, request: Request): Promise<Response> {
@@ -275,6 +280,7 @@ function checkSample({ sender, filter, groupBy, eventName, event }: v.InferOutpu
   const read = readSampleEvent(sender, eventName, event);
   if (read.kind === 'unreadable') throw new Refusal(400, 'sample_not_json');
   if (read.kind === 'untimed') throw new Refusal(400, 'sample_time_missing');
+  if (read.kind === 'empty') throw new Refusal(400, 'sample_empty');
   if (read.kind === 'ping') return { answer: { starts: false, ping: true } as { starts: boolean } };
   const told = explainEventFilter(filter, read.type, read.payload);
   const answer = {

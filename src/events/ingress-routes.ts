@@ -25,6 +25,11 @@ export interface EventIngressDependencies {
   now?: () => number;
 }
 
+/** As many as any sender puts in one request. */
+const MAX_EVENTS = 1_000;
+/** Its sender waits five seconds for the answer. */
+const EVENTS_AT_ONCE = 20;
+
 export function createEventIngressRoutes(dependencies: EventIngressDependencies = {}): Hono {
   const app = new Hono();
   const [standalone, hosted] = EVENT_INGRESS_PATHS;
@@ -63,15 +68,25 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
       afterAnswer(c, async () => store.noteEventSourceHeard(triggerId, revision));
     }
     if (result.kind === 'ping') return c.json({ status: 'ready' });
-    const { type, dedupeKey, payload } = result.event;
-    if (!matchesEventFilter(source.filter, type, payload)) return c.json({ status: 'filtered' });
-    const correlation = source.correlationPath && correlationHash(source.correlationPath, payload);
-    const status = await store.enqueueEvent({
-      routineId: triggerId, dedupeKey, eventType: type, receivedAt: now, body: trimEventPayload(payload),
-      ...(correlation ? { correlationHash: correlation } : {}),
-    });
-    if (status === 'full') return eventTryAgain('too_many_waiting', 429);
-    return c.json({ status: status === 'inactive' ? 'paused' : status });
+    if (result.events.length > MAX_EVENTS) return c.json({ error: 'too_many_events' }, 413);
+    const wanted = [...new Map(result.events.filter(({ type, payload }) => matchesEventFilter(source.filter, type, payload))
+      .map((event) => [event.dedupeKey, event])).values()];
+    let outcome: 'filtered' | 'queued' | 'duplicate' = 'filtered';
+    for (let at = 0; at < wanted.length; at += EVENTS_AT_ONCE) {
+      const kept = await Promise.all(wanted.slice(at, at + EVENTS_AT_ONCE).map(({ type, dedupeKey, payload }) => {
+        const correlation = source.correlationPath && correlationHash(source.correlationPath, payload);
+        return store.enqueueEvent({
+          routineId: triggerId, dedupeKey, eventType: type, receivedAt: now, body: trimEventPayload(payload),
+          ...(correlation ? { correlationHash: correlation } : {}),
+        });
+      }));
+      // Those that were kept are known when the sender sends them all again.
+      if (kept.includes('full')) return eventTryAgain('too_many_waiting', 429);
+      if (kept.includes('inactive')) return c.json({ status: 'paused' });
+      if (kept.includes('queued')) outcome = 'queued';
+      else if (outcome === 'filtered') outcome = 'duplicate';
+    }
+    return c.json({ status: outcome });
   } catch (error) {
     // The sender may try again, so its event is not lost. That tells an address that exists from one that does
     // not while a store is failing, which its random ID makes useless to know. Neither body nor secret is logged.

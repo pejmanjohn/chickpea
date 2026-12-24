@@ -204,6 +204,14 @@ signature is what grants access.
 The answer is `200` and not `202`, because Linear counts any other status as a
 failure and may switch the webhook off. Sentry waits one second for it.
 
+One request can carry several events. Klaviyo puts up to a thousand in a list,
+and Attio keeps the right to. Each is an event of its own: it has its own type and
+key, meets the filter by itself, and is stored without the rest. If the inbox fills
+on the way, those already stored stay and the answer is `429`. The sender then sends
+all of them again, and those are known. More than a thousand in one request, or a
+batch over 256 KiB, is refused, so a topic as busy as opened emails does not suit a
+trigger.
+
 Each scheme is one row of a table: the headers, what is signed, the encoding,
 and where the event's ID and type are. An event is a duplicate by its ID only
 when the scheme signs that ID. Otherwise its key is the hash of the signed
@@ -216,7 +224,23 @@ changing it replays a request only for the five minutes its signed time lasts.
 Linear tries again after a minute, an hour and six hours, and does not say
 whether it signs a new time, so its window is eight hours. Its key is a hash of
 the body without that time, and is kept for longer, so a repeat is known either
-way and no replay gets in.
+way and no replay gets in. Customer.io and Klaviyo try again for days and do not say
+either. They sign each event's ID, so their window is a day by the same reasoning.
+
+Attio signs neither an ID nor a time, and says only which record an event is about.
+Something is created once, so its body is the key, as for GitHub. The same field can
+change twice, and then both bodies are the same bytes. Only Attio's delivery ID tells
+them apart, and it is not signed: whoever held one such request could start the
+trigger with it for as long as its secret lasts. So only creations are taken, and the
+dialog offers no other event of Attio's.
+
+Jira and PagerDuty sign no time for the request, but their bodies say when the event
+happened. One that says it is more than six days old is refused, so a copy is turned
+away before its key is forgotten. One that does not say is taken.
+
+Klaviyo signs the body and then the time, with nothing between them. The time is
+taken only in the one spelling that Klaviyo sends, so the same signed bytes cannot be
+cut in another place.
 
 The body is read by its own bytes, never by a header, because an unsigned header
 could make one signed request read as two events. GitHub's and Sentry's event
@@ -225,12 +249,14 @@ relabel it past a type filter, so a filter that must hold belongs on a field.
 
 | Scheme | Secret comes from |
 | --- | --- |
-| Standard Webhooks, GitHub | Chickpea, shown once |
-| Stripe, Sentry, Linear, Zendesk | The provider, pasted in Admin |
+| Standard Webhooks, GitHub, Jira, PostHog, Klaviyo | Chickpea, shown once |
+| Stripe, Sentry, Linear, Zendesk, PagerDuty, Granola, Attio, Customer.io | The provider, pasted in Admin |
 
 A custom sender uses Standard Webhooks, which signs an ID and a time. A bare
 HMAC over the body has neither, so two equal events would look like one.
-HubSpot signs the full URL and sends events in batches, so it comes later.
+PostHog and Granola use it too, and have rows of their own because each names its
+events in its own way. HubSpot signs the full URL, and Notion sends its secret to the
+address in a request that nothing signs, so both come later.
 
 Secrets are kept by `ConnectionSecretSettingsStore`. It encrypts only the keys
 that `src/config/connection-secret-keys.ts` names and stores any other key as
@@ -275,8 +301,8 @@ A trigger and its source are saved in one transaction, then it is bound to its
 Agent, and its secret is saved last. A trigger that is not bound as it is saved
 starts nothing, and its events wait.
 One without a secret takes nothing, and its tab says that it needs one. That is
-how Stripe, Sentry, Linear and Zendesk triggers begin, because those senders
-show their secret only once they have the address.
+how the triggers of a sender that makes its own secret begin, because it
+shows the secret only once it has the address.
 
 A repeated request:
 
@@ -373,6 +399,18 @@ waits for the sender's first signed request and says when it came. That proves t
 connection and no more: it does not promise a post, and it says so when the trigger is
 paused or needs attention. After a while it stops looking and offers to look again.
 
+Attio and Granola send only IDs, so the Agent has to read the rest through a
+connection. The page that asks for the task asks for that connection too, beside it
+and not among the options. If there is one, it is ticked already, in sight. If there
+are two, the person says which. If there is none, the page says to add one first. The
+suggested task cannot be saved without it, and a task in the person's own words can. It
+goes when another app is chosen, so no trigger keeps it unseen. Nothing can be shown
+for a made-up ID, so these apps offer no example, only a try with the person's own
+event. PostHog's owner names events with spaces and signs that a type filter cannot
+hold, and chooses in PostHog which are sent, so its events are not typed here. They
+can be sent by anyone who can load a page that PostHog watches, as anyone may open an
+issue in a public repository.
+
 ### Trying a trigger
 
 The form can hold an event against its filter before anything is saved. The
@@ -446,6 +484,7 @@ of it.
 | E8 | The hosted path, with the Cloud change. | T3 |
 | E9 | See what the Agent would post for a sample, without posting it. | T3 |
 | E10 | Set a trigger up by asking in Slack. | T3 |
+| E11 | Seven more senders: Jira, PagerDuty, PostHog, Granola, Attio, Customer.io and Klaviyo. | T3 |
 
 E9 follows E8, because it is a practice run. Those need a deployment that serves
 many installations, whose state store erases each one, and until E8 no such

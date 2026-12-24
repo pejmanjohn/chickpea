@@ -12259,8 +12259,15 @@
         "routineId": "string",
         "scheme": {
           "union": [
+            "\"attio\"",
+            "\"customer_io\"",
             "\"github\"",
+            "\"granola\"",
+            "\"jira\"",
+            "\"klaviyo\"",
             "\"linear\"",
+            "\"pagerduty\"",
+            "\"posthog\"",
             "\"sentry\"",
             "\"standard_webhooks\"",
             "\"stripe\"",
@@ -19111,8 +19118,15 @@
         },
         "scheme": {
           "union": [
+            "\"attio\"",
+            "\"customer_io\"",
             "\"github\"",
+            "\"granola\"",
+            "\"jira\"",
+            "\"klaviyo\"",
             "\"linear\"",
+            "\"pagerduty\"",
+            "\"posthog\"",
             "\"sentry\"",
             "\"standard_webhooks\"",
             "\"stripe\"",

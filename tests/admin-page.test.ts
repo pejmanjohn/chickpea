@@ -23324,7 +23324,10 @@ test('an unsaved trigger keeps the person on its Agent\'s page, and only while t
   press('trigger-new');
   assert.match(harness.app.innerHTML, /<div class="modal-card trigger-dialog" role="dialog" aria-modal="true"/);
   assert.deepEqual([harness.topbarRegion.inert, harness.bodyRegion.inert], [true, true], 'the page behind it is out of reach');
-  assert.equal([...harness.app.innerHTML.matchAll(/data-action="trigger-app" data-app="[a-z]+"><span class="conn-logo conn-logo-img"><svg/g)].length, 5, 'each app has its own mark');
+  const apps = [...harness.app.innerHTML.matchAll(/data-action="trigger-app" data-app="([a-z_]+)">(<span class="conn-logo)?([^>]*>)/g)].filter(([, app]) => app !== 'standard_webhooks');
+  assert.ok(apps.length >= 12);
+  // The bolt stands for an app that has no mark, and a letter for one whose mark is missing.
+  for (const [drawn, app, mark] of apps) assert.ok(mark && !/trigger-any-app|conn-logo-mono/.test(drawn), `${app} has its own mark`);
   const escape = () => harness.listeners.keydown?.({ key: 'Escape', preventDefault() {}, target: actionTarget({}) });
   escape();
   assert.doesNotMatch(harness.app.innerHTML, /trigger-dialog/);

@@ -213,3 +213,66 @@ test('a signing secret is never on disk as itself, and goes with its trigger how
     assert.equal(await kit.store.getEventSource(TRIGGER), undefined, `${how}: and a repeat of its save brings nothing back`);
   }
 });
+
+test('each event of one request is taken or left by itself, and a full inbox asks for all of them again', async (t) => {
+  const { store, logic, post, kept } = await address(t, { scheme: 'attio', filter: { types: ['note.created'], conditions: [{ path: 'id.list', op: 'is_not', value: 'private' }] }, correlationPath: 'id.record' });
+  const send = (events: object[]) => {
+    const body = JSON.stringify({ webhook_id: 'w', events });
+    return post(body, { 'attio-signature': createHmac('sha256', SECRET).update(body).digest('hex') });
+  };
+  const note = (record: number, more: object = {}) => ({ event_type: 'note.created', id: { record, ...more } });
+  assert.deepEqual(await send([]), [200, { status: 'filtered' }]);
+  assert.deepEqual(await send([{ event_type: 'record.created' }, note(1, { list: 'private' })]), [200, { status: 'filtered' }]);
+  const mixed = [{ event_type: 'record.created' }, note(1), note(2), note(3, { list: 'private' })];
+  assert.deepEqual([await send(mixed), await send(mixed)], [[200, { status: 'queued' }], [200, { status: 'duplicate' }]]);
+  assert.deepEqual(kept().map(({ body }) => JSON.parse(String(body)).id.record), [1, 2], 'each is kept as itself, without the rest');
+  assert.equal(new Set(kept().map(({ correlation_hash }) => correlation_hash)).size, 2);
+
+  const many = Array.from({ length: ROUTINE_LIMITS.waitingEventsPerTrigger + 5 }, (_, record) => note(record + 10));
+  assert.equal((await send(many))[0], 429);
+  assert.equal(kept().length, ROUTINE_LIMITS.waitingEventsPerTrigger);
+  await store.claimDueEvents(NOW);
+  const waiting = () => kept().filter(({ status }) => status === 'pending').length;
+  const room = ROUTINE_LIMITS.waitingEventsPerTrigger - waiting();
+  assert.ok(room > 0);
+  assert.equal((await send(many))[0], 429);
+  assert.equal(kept().length, ROUTINE_LIMITS.waitingEventsPerTrigger + room, 'sent again, those kept are known and the next ones take the room');
+  await store.control({ routineId: TRIGGER, expectedVersion: logic.getRoutineOrTrigger(TRIGGER)!.version, action: 'pause',
+    actorId: 'user_owner', actorClass: 'member', idempotencyKey: 'pause' });
+  assert.deepEqual(await send([note(900), note(901)]), [200, { status: 'paused' }]);
+});
+
+test('a large request that was kept before does not wait for the store once for each of its events', async () => {
+  const asked: number[] = [];
+  let waiting = 0;
+  const app = createEventIngressRoutes({ now: () => NOW, identity: open, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
+    getEventSource: async () => ({ routineId: TRIGGER, scheme: 'attio', filter: { types: [], conditions: [] }, secretRevision: 'cs_1' }),
+    noteEventSourceHeard: async () => {},
+    enqueueEvent: async () => {
+      waiting += 1;
+      if (waiting === 1) asked.push(0);
+      asked[asked.length - 1]! += 1;
+      await new Promise((resolve) => setImmediate(resolve));
+      waiting -= 1;
+      return 'duplicate';
+    },
+  }) });
+  const body = JSON.stringify({ webhook_id: 'w', events: Array.from({ length: 410 }, (_, record) => ({ event_type: 'note.created', id: { record } })) });
+  const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', body, headers: { 'attio-signature': createHmac('sha256', SECRET).update(body).digest('hex') } });
+  assert.deepEqual([response.status, await response.json()], [200, { status: 'duplicate' }]);
+  assert.deepEqual(asked, [...Array<number>(20).fill(20), 10], 'each is asked about, twenty together');
+});
+
+test('one request asks for no event twice, and for no more than any sender puts in one', async (t) => {
+  const { post, kept } = await address(t, { scheme: 'klaviyo' });
+  const time = new Date(NOW).toUTCString();
+  const send = (data: object[]) => {
+    const body = JSON.stringify({ data, meta: {} });
+    return post(body, { 'klaviyo-signature': createHmac('sha256', SECRET).update(body + time).digest('hex'), 'klaviyo-timestamp': time });
+  };
+  const same = Array.from({ length: 1_000 }, () => ({ external_id: 'a', topic: 'event:klaviyo.sent_sms' }));
+  assert.deepEqual(await send(same), [200, { status: 'queued' }]);
+  assert.equal(kept().length, 1);
+  assert.deepEqual(await send([...same, { external_id: 'b' }]), [413, { error: 'too_many_events' }]);
+  assert.equal(kept().length, 1);
+});
