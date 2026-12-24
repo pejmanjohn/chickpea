@@ -404,21 +404,21 @@
       ]
     },
     hubspot: {
-      label: "HubSpot", issued: true, password: true, types: "deal.lost, contact.*", first: " To have one now, press Test under Test action there.", real: true,
+      label: "HubSpot", issued: true, password: true, types: "deal.lost, contact.*", first: " To have one now, open Test action there, fill in the values, and press Test.", real: true,
       docs: "https://knowledge.hubspot.com/workflows/how-do-i-use-webhooks-with-hubspot-workflows", sent: "",
       steps: function (tick, names, after) {
         return [["In HubSpot, open <b>Automation</b>, then <b>Workflows</b>, and make one for " + (tick || "what should start this") + ". It needs Data Hub Professional."],
           ["Add the action <b>Send a webhook</b>, leave its method on <b>POST</b>, and paste this as the <b>Webhook URL</b>.", "address"],
           ["As its authentication, choose <b>API key</b>, and add a secret with this as its value.", "secret"], ["Write <b>Authorization</b> as the <b>API key name</b>, and choose <b>Request header</b> as its location."],
           ["Choose <b>Customize request body</b>. Press <b>Add static value</b>, with the key <b>event</b> and this value.", "event"],
-          ["Press <b>Add property</b>, and add <b>Record ID</b> as <b>id</b> and <b>Last modified date</b> as <b>changed_at</b>, so that no event looks like a repeat. Then add what the Agent should read, such as " +
-            (after || "a <b>name</b>") + "."], ["Save it, and turn the workflow on."]];
+          ["Press <b>Add property</b>, and add <b>Record ID</b> as <b>id</b> and <b>Last modified date</b> as <b>changed_at</b>, so that a second event isn't taken for a repeat. Then add what the Agent should read, such as " +
+            (after || "a <b>name</b>") + "."], ["Save it, and press <b>Review and publish</b>. Have it enroll only what matches after the workflow is on, or it also sends what is there already."]];
       },
       happens: [
         { id: "won", says: "a deal is won", gives: "tells the team, with what they need to start", name: "Won deals", one: "deal", many: "deals", tick: "deals whose stage becomes <b>Closed won</b>", after: "the deal's <b>name</b> and <b>amount</b>", types: ["deal.won"], groupBy: "id",
           fields: [["the amount", "amount"], ["the name", "name"]], task: "Tell the team who we won and what it's worth, in two lines.",
           sample: { title: "Acme renewal, 42,000", event: hubspot("deal.won", { name: "Acme renewal", amount: "42000" }) } },
-        { id: "form", repeats: true, about: "person", says: "someone fills in a form", gives: "says who they are and who should answer", name: "Filled-in forms", one: "form", many: "forms", tick: "contacts who fill in your form", after: "their <b>name</b>, <b>email</b>, <b>company</b> and <b>message</b>", types: ["form.submitted"], groupBy: "id",
+        { id: "form", repeats: true, about: "person", says: "someone fills in a form", gives: "says who they are and who should answer", name: "Filled-in forms", one: "form", many: "forms", tick: "contacts who fill in your form, with that form ticked for <b>re-enrollment</b>, so that the same person can start it again", after: "their <b>name</b>, <b>email</b>, <b>company</b> and <b>message</b>", types: ["form.submitted"], groupBy: "id",
           fields: [["the company", "company"], ["the email address", "email"], ["the message", "message"]], task: "Say who they are, what they want and who should answer.",
           sample: { title: "Sam from Acme, asking for a demo", event: hubspot("form.submitted", { name: "Sam Lee", email: "sam@example.com", company: "Acme", message: "Can we see a demo next week?" }) } },
         { id: "ticket", says: "a ticket comes in", gives: "sums it up and suggests a first reply", name: "New tickets", one: "ticket", many: "tickets", tick: "new <b>tickets</b>", after: "the ticket's <b>name</b>, <b>description</b> and <b>priority</b>", types: ["ticket.created"], groupBy: "id",
