@@ -764,7 +764,6 @@ export class ConfigStoreLogic {
       // Existing installs already carry the extension marker. Their column
       // upgrades must run after the marker-guarded table creation path too.
       addColumnIfMissing(this.db, 'config_slack_public_context', 'content_version_ts', 'TEXT');
-      this.installSlackPublicContextDeletions();
       // Thread-record authorship: additive and nullable, so older code that
       // never reads them keeps working (an app row reads as a human row there).
       for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json', 'public_reply', 'reply_to_ts']) {
@@ -772,6 +771,7 @@ export class ConfigStoreLogic {
       }
       this.db.exec(`CREATE INDEX IF NOT EXISTS config_slack_public_context_message_idx
         ON config_slack_public_context(workspace_id, channel_id, message_ts)`);
+      this.installSlackPublicContextDeletions();
       // Additive: older code never reads the column, so no schema-version bump.
       if (tableExists(this.db, 'config_agents')) {
         addColumnIfMissing(
@@ -1906,6 +1906,19 @@ export class ConfigStoreLogic {
            FROM config_slack_public_context WHERE deleted = 1`,
         );
       }
+      // Slack identifies a message within its channel, even when the deletion
+      // arrived without a thread. An older writer may have learned its parent.
+      this.db.run(
+        `-- contract: Remove replays of exactly the unplaced public deletions from either writer.
+         DELETE FROM config_slack_public_context
+         WHERE root_ts <> '' AND (workspace_id, channel_id, message_ts) IN (
+           SELECT workspace_id, channel_id, message_ts FROM config_slack_public_context_deletions
+           WHERE root_ts = '' AND channel_id GLOB 'C*'
+           UNION ALL
+           SELECT workspace_id, channel_id, message_ts FROM config_slack_public_context
+           WHERE root_ts = '' AND channel_id GLOB 'C*' AND public_reply = 'withdrawn'
+         )`,
+      );
       // A build unaware of fences could have accepted a replay in the meantime.
       this.db.run(
         `-- contract: Remove only exact fenced messages, including replays accepted by an older writer.
@@ -2197,15 +2210,22 @@ export class ConfigStoreLogic {
          SELECT message_ts, updated_at FROM config_slack_public_context
          WHERE workspace_id = ? AND channel_id = ? AND root_ts = '' AND public_reply = 'withdrawn'
        )
-       SELECT updated_at FROM markers WHERE message_ts = ? OR CAST(? AS REAL) <= (
+       SELECT message_ts, updated_at FROM markers WHERE message_ts = ? OR CAST(? AS REAL) <= (
          SELECT CAST(message_ts AS REAL) FROM markers ORDER BY CAST(message_ts AS REAL) DESC LIMIT 1 OFFSET ?
-       ) LIMIT 1`,
-      workspaceId, channelId, workspaceId, channelId, messageTs, messageTs, MAX_STORED_SLACK_PUBLIC_CONTEXT_ROWS - 1,
+       ) ORDER BY message_ts = ? DESC LIMIT 1`,
+      workspaceId, channelId, workspaceId, channelId, messageTs, messageTs, MAX_STORED_SLACK_PUBLIC_CONTEXT_ROWS - 1, messageTs,
     );
-    if (!marker || this.db.get(
+    if (!marker) return;
+    if (marker.message_ts === messageTs) {
+      this.db.run(
+        `DELETE FROM config_slack_public_context
+         WHERE workspace_id = ? AND channel_id = ? AND message_ts = ? AND root_ts <> ''`,
+        workspaceId, channelId, messageTs,
+      );
+    } else if (this.db.get(
       'SELECT 1 FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?',
       workspaceId, channelId, input.rootTs, messageTs,
-    )) return;
+    )) return; // The conservative cutoff alone must never hide an existing message.
     return { workspaceId, channelId, rootTs: input.rootTs, messageTs, role: 'human', text: '', updatedAt: Number(marker.updated_at) };
   }
 

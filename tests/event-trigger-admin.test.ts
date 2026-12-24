@@ -169,7 +169,7 @@ test('MCP saves a trigger once, Admin finishes setup, then a signed event starts
   const call = mcp();
   const empty = await call('maker', 'list_event_triggers');
   assert.deepEqual(empty.triggers, []);
-  assert.deepEqual(empty.connections, [{ connectionId: 'connection_tracker', label: 'Tracker', personal: false }]);
+  assert.deepEqual(empty.connections, [{ connectionId: 'connection_tracker', label: 'Tracker', service: 'connection_tracker', personal: false }]);
   assert.ok(empty.senders.includes('github'));
   assert.deepEqual(empty.examples.find(({ when }: { when: string }) => when === 'a pull request is merged'), {
     sender: 'github', when: 'a pull request is merged', eventName: 'pull_request', groupBy: 'pull_request.id',

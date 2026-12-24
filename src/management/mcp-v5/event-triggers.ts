@@ -126,8 +126,8 @@ export async function listEventTriggers(deps: FiveZeroDeps, input: z.output<type
     const start = triggerId ? index : index + 1;
     const page = rows.slice(start, start + (triggerId ? 1 : 20));
     const triggers = await Promise.all(page.map(async row => project(access, await findTrigger(access, row.id), !!triggerId)));
-    const connections = (await usableConnections(access)).map(({ id, label, personal }) => ({
-      connectionId: id, label: displayName(label), personal,
+    const connections = (await usableConnections(access)).map(({ id, label, service, personal }) => ({
+      connectionId: id, label: displayName(label), service: displayName(service), personal,
     }));
     return {
       agentId, available: access.available, senders: [...EVENT_SCHEMES], examples: choices, triggers, connections, ...link(deps, agentId),

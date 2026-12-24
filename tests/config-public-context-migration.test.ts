@@ -153,6 +153,34 @@ for (const legacy of [false, true]) test(`reinstall removes a replay after an ${
   }
 });
 
+for (const legacy of [false, true]) test(`a deletion before the parent was known survives an older writer (${legacy ? 'inline' : 'separate'})`, t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const open = () => new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  const original = open();
+  const kept = original.putSlackPublicContext({ ...reply, messageTs: reply.rootTs });
+  const other = original.putSlackPublicContext({ ...reply, channelId: 'Cother' });
+  if (legacy) {
+    db.run(`INSERT INTO config_slack_public_context
+      (workspace_id, channel_id, root_ts, message_ts, role, text, updated_at, public_reply)
+      VALUES (?, ?, '', ?, 'human', '', ?, 'withdrawn')`,
+      reply.workspaceId, reply.channelId, reply.messageTs, kept.updatedAt);
+  } else {
+    original.deleteSlackPublicContextMessage(reply.workspaceId, reply.channelId, reply.messageTs, reply.messageTs);
+    assert.ok(db.get("SELECT 1 FROM config_slack_public_context_deletions WHERE root_ts = ''"));
+  }
+  reinsert(db, kept.updatedAt);
+  assert.equal(original.putSlackPublicContext(reply).text, '');
+  assert.deepEqual(original.listSlackPublicContext(reply.workspaceId, reply.channelId, reply.rootTs), [kept]);
+  reinsert(db, kept.updatedAt);
+  const reopened = open();
+  assert.deepEqual(reopened.listSlackPublicContext(reply.workspaceId, reply.channelId, reply.rootTs), [kept]);
+  assert.equal(reopened.seedSlackPublicContext([reply]), 0);
+  assert.equal(reopened.putSlackPublicContext(reply).text, '');
+  assert.deepEqual(reopened.listSlackPublicContext(reply.workspaceId, 'Cother', reply.rootTs), [other]);
+  assert.equal(db.get('SELECT * FROM config_slack_public_context WHERE channel_id = ? AND message_ts = ? AND root_ts <> ?', reply.channelId, reply.messageTs, ''), undefined);
+});
+
 test('an Agent delivery cannot restore its own deleted message', t => {
   const db = openStateDb(':memory:');
   t.after(() => db.close());

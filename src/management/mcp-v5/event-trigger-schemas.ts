@@ -70,7 +70,7 @@ export const eventTriggerExamples = z.array(z.strictObject({ sender, when: z.str
 export const listEventTriggersOutput = z.strictObject({
   agentId, available: z.boolean(), senders: z.array(sender),
   examples: eventTriggerExamples.describe('Starting rules from Admin. Include the conditions, not just the event names.'),
-  connections: z.array(z.strictObject({ connectionId: z.string(), label: z.string(), personal: z.boolean() })),
+  connections: z.array(z.strictObject({ connectionId: z.string(), label: z.string(), service: z.string(), personal: z.boolean() })),
   triggers: z.array(trigger), nextAfter: triggerId.optional(), adminUrl: z.string().optional(), nextStep: z.string(),
 });
 export const eventTriggerChangeOutput = z.strictObject({
