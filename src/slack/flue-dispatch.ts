@@ -80,6 +80,7 @@ import { fundingRefusalText } from './credits-ask.ts';
 import {
   monthlyHoursFromMessage,
   monthlyHoursText,
+  SUBSCRIPTION_BUSY_MARKER,
   SubscriptionPlanLimit,
   WebAccessUnavailable,
   classifyFailureText,
@@ -160,6 +161,7 @@ export class AgentPromptFailure extends Error {
   /** Only for the live reply. The settlement stays an ordinary failed run. */
   subscriptionLimit?: 'Claude' | 'ChatGPT';
   monthlyHours?: number;
+  subscriptionBusy?: boolean;
   webAccessUnavailable?: boolean;
   /** A `daily-limit` failure's limit; undefined for every other kind. */
   readonly dailyLimit: DailyLimitAdmission | undefined;
@@ -239,6 +241,7 @@ export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): 
   if (!(error instanceof AgentPromptFailure)) return generic;
   if (error.webAccessUnavailable) return WEB_CHAT_RECOVERY_FAILURE_TEXT;
   if (error.monthlyHours) return monthlyHoursText(error.monthlyHours, 'answer');
+  if (error.subscriptionBusy) return "This workspace's subscription is busy with other requests, so I couldn't start on this one. Send it again in a minute.";
   if (error.subscriptionLimit) {
     return `This workspace's ${error.subscriptionLimit} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
   }
@@ -705,11 +708,12 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
         }
         const hours = monthlyHoursFromMessage(link.message);
         if (hours) failure.monthlyHours = hours;
+        else if (link.message.endsWith(SUBSCRIPTION_BUSY_MARKER)) failure.subscriptionBusy = true;
         else if (link.message.endsWith(SubscriptionPlanLimit.marker)) {
           if (route.harness === 'claude-code') failure.subscriptionLimit = 'Claude';
           if (route.harness === 'codex') failure.subscriptionLimit = 'ChatGPT';
         }
-        return !!(hours || failure.subscriptionLimit);
+        return !!(hours || failure.subscriptionBusy || failure.subscriptionLimit);
       });
     }
     throw failure;
