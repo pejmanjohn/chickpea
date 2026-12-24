@@ -1006,3 +1006,40 @@ test('someone who unsubscribes is noticed whether a message led them to it or no
   assert.deepEqual(['customer', 'email', 'sms', 'in_app'].map((object) => takes(object, 'unsubscribed')), [true, true, true, true]);
   assert.deepEqual([takes('customer', 'subscribed'), takes('email', 'bounced')], [false, false]);
 });
+
+test('an app that cannot sign is given a password in the form it takes, and its owner is told what that means', async () => {
+  const connect = async (sender: string, filter: object, secret = 'pass-1234') => {
+    const kit = await tab([]);
+    await kit.make(sender, kit.senders[sender]!.happens[0]!.id);
+    kit.type('trigger-channel', 'C_OPEN');
+    kit.answers.push({ trigger: { ...TRIGGER, sender, filter, connected: false, address: 'https://chickpea.example/webhooks/i/inst_1/trigger_1.mark' }, secret });
+    await kit.click('trigger-form-save');
+    return kit;
+  };
+  const value = (html: string, id: string) => new RegExp(`id="${id}"[^>]*value="([^"]*)"`).exec(html)?.[1]?.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+  const datadog = await connect('datadog', { types: ['monitor.triggered'], conditions: [] });
+  assert.deepEqual(JSON.parse(value(datadog.html(), 'trigger-issued')!), { 'X-Chickpea-Secret': 'pass-1234' }, 'as Datadog takes a header');
+  assert.match(datadog.html(), /aria-label="Password"[\s\S]*Datadog can't sign what it sends, so whoever has this can start Scout too\./);
+  const body = JSON.parse(value(datadog.html(), 'trigger-payload')!) as Record<string, string>;
+  assert.equal(body.transition, '$ALERT_TRANSITION');
+  const example = datadog.senders.datadog!.happens[0]!.sample.event;
+  assert.deepEqual(Object.keys(body).sort(), Object.keys(example).sort(), 'the example has what the body asks for, and no more');
+
+  const amplitude = await connect('amplitude', { types: [], conditions: [] });
+  assert.equal(value(amplitude.html(), 'trigger-issued'), 'pass-1234');
+
+  const salesforce = await connect('salesforce', { types: ['lead.created'], conditions: [] });
+  assert.deepEqual([value(salesforce.html(), 'trigger-origin'), value(salesforce.html(), 'trigger-path'), value(salesforce.html(), 'trigger-address')],
+    ['https://chickpea.example', '/webhooks/i/inst_1/trigger_1.mark', undefined]);
+  assert.equal(JSON.parse(value(salesforce.html(), 'trigger-payload')!).type, 'lead.created');
+  const named = await connect('salesforce', { types: ['order.*', 'order.shipped'], conditions: [] });
+  assert.equal(JSON.parse(value(named.html(), 'trigger-payload')!).type, 'order.shipped', 'a sample that starts the trigger it is for');
+  for (const types of [['order.*'], ['opportunity.won'], ['a.b.*', 'c.*'], []]) {
+    const kit = await connect('salesforce', { types, conditions: [] });
+    const read = readSampleEvent('salesforce', undefined, value(kit.html(), 'trigger-payload')!);
+    assert.ok(read.kind === 'event' && matchesEventFilter({ types, conditions: [] }, read.type, read.payload), types.join());
+  }
+
+  const github = await connect('github', { types: ['issues.opened'], conditions: [] });
+  assert.doesNotMatch(github.html(), /can't sign|aria-label="Password"/);
+});
