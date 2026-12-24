@@ -129,16 +129,17 @@ export async function updateGoogleFileChoice(
   config: BindingAccess,
   connectionAccountId: string,
   change: GoogleFileChange,
+  expected?: { binding: AgentConnectionBinding; accountRevision: number },
 ): Promise<GoogleFileChoice> {
   for (let attempt = 1; ; attempt += 1) {
-    const binding = await config.getAgentConnectionBindingForAccount(connectionAccountId);
+    const binding = expected?.binding ?? await config.getAgentConnectionBindingForAccount(connectionAccountId);
     if (!binding) throw new GoogleFileChoiceError('changed');
     if (resourceConstraintsUnreadable(binding)) throw new GoogleFileChoiceError('unreadable');
     const current = readGoogleFileChoice(binding);
     const next = applyGoogleFileChange(current, change);
-    if (next === current) return current;
-    if (await config.putAgentConnectionBindingIfUnchanged(binding, withGoogleFileChoice(binding, next))) return next;
-    if (attempt === 3) throw new GoogleFileChoiceError('changed');
+    if (next === current && !expected) return current;
+    if (await config.putAgentConnectionBindingIfUnchanged(binding, withGoogleFileChoice(binding, next), expected?.accountRevision)) return next;
+    if (expected || attempt === 3) throw new GoogleFileChoiceError('changed');
   }
 }
 

@@ -1481,7 +1481,16 @@ test('remove_website_login confirms first, and a member cannot remove a team log
   });
   await f.config.updateAgent(agent.id, { websiteLogins: [{ loginId: login.id, level: 'check', enabled: true }] }, agent.revision);
   const owner = as('owner');
-  assert.deepEqual(structured(await owner('get_agent', { agentId: agent.id })).websiteLogins, [{ loginId: login.id, site: 'portal.example.com' }]);
+  const first = structured(await owner('get_agent', { agentId: agent.id }));
+  assert.deepEqual(first.websiteLogins, [{ loginId: login.id, site: 'portal.example.com', level: 'check', enabled: true }]);
+  const edit = { agentId: agent.id, loginId: login.id, level: 'act', version: first.version, idempotencyKey: 'raise' };
+  errorOf(await as('admin')('set_website_login_access', edit), 'not_allowed');
+  structured(await owner('set_website_login_access', edit));
+  const changed = structured(await owner('get_agent', { agentId: agent.id }));
+  assert.equal(changed.websiteLogins[0].level, 'act');
+  assert.doesNotMatch(JSON.stringify(changed), /synthetic-portal-password|ops@example.com/);
+  structured(await as('admin')('set_website_login_access', { ...edit, version: changed.version, level: 'check', idempotencyKey: 'reduce' }));
+  assert.equal((await f.config.getAgent(agent.id)).websiteLogins?.[0]?.level, 'check');
 
   errorOf(await as('admin')('remove_website_login', { agentId: agent.id, loginId: login.id, idempotencyKey: 'member' }), 'not_allowed');
   const proposed = structured(await owner('remove_website_login', { agentId: agent.id, loginId: login.id, idempotencyKey: 'remove' }));
@@ -1492,6 +1501,46 @@ test('remove_website_login confirms first, and a member cannot remove a team log
     'Removed the portal.example.com login from Research.');
   assert.deepEqual((await f.config.getAgent(agent.id)).websiteLogins ?? [], []);
   assert.doesNotMatch(JSON.stringify(proposed), /synthetic-portal-password/);
+});
+
+test('a membership without a linked identity cannot be edited by name or by its old Slack ID', async (t) => {
+  const { f, call } = await harness(t, 'team-reference');
+  const identities = await f.identity.listExternalIdentities();
+  t.mock.method(f.identity, 'listExternalIdentities', async () =>
+    identities.filter((binding) => binding.membershipId !== f.admin.membership.id));
+  const member = structured(await call('list_members')).members.find((entry: { role: string }) => entry.role === 'admin');
+  assert.equal(member.slackUserId, undefined);
+  for (const slackUserId of [member.name, f.admin.binding.slackUserId]) {
+    errorOf(await call('update_member', { slackUserId, status: 'suspended', idempotencyKey: 'suspend-' + slackUserId }), 'not_found');
+  }
+  assert.equal((await f.identity.getMembership(f.admin.membership.id))?.status, 'active');
+});
+
+test('a new wildcard requires the specific GitHub account chosen from this workspace and a fresh grant', async (t) => {
+  const { f, call, as } = await harness(t, 'github-accounts', { member: true });
+  await createFixtureAgent(f, 'agent_research', { editPolicy: 'all_workspace_members' });
+  const target = { agentId: 'agent_research' };
+  let installation = 123456;
+  t.mock.method(f.service, 'repositoryAccounts', async () => [{ id: installation, accountLogin: 'Acme' }]);
+  errorOf(await as('admin')('list_repository_accounts', target), 'not_allowed');
+  const listing = structured(await call('list_repository_accounts', target));
+  assert.doesNotMatch(JSON.stringify(listing), /123456|installationId/);
+  const [account] = listing.accounts;
+  assert.equal(account.repository, 'Acme/*');
+  errorOf(await as('admin')('list_repositories', { ...target, accountVersion: account.accountVersion }), 'not_allowed');
+  const edit = { ...target, version: await version(call, target.agentId), repositories: [account], idempotencyKey: 'all' };
+  errorOf(await as('admin')('set_agent_repositories', edit), 'not_allowed');
+  installation++;
+  errorOf(await call('list_repositories', { ...target, accountVersion: account.accountVersion }), 'changed_since_read');
+  errorOf(await call('set_agent_repositories', edit), 'changed_since_read');
+  assert.deepEqual((await f.config.getAgent(target.agentId)).repositories, []);
+  const fresh = structured(await call('list_repository_accounts', target));
+  const saved = structured(await call('set_agent_repositories', { ...edit, repositories: fresh.accounts, idempotencyKey: 'fresh-all' }));
+  assert.equal(saved.status, 'done');
+  const [grant] = (await f.config.getAgent(target.agentId)).repositories;
+  assert.equal(grant?.installationId, installation);
+  assert.equal(grant?.allRepos, true);
+  assert.equal(grant?.fullName, '');
 });
 
 test('update_member is an Owner\'s: suspending confirms first, an Admin to Member change applies at once', async (t) => {

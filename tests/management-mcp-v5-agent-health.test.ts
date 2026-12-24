@@ -363,8 +363,7 @@ test('explain_agent says which missing service tools update_connection adds, and
     {
       tool: 'google_drive_create_text_file', why: 'not_chosen',
       detail: 'It changes things, and this connection was signed in to read only, so update_connection can\'t add it. ' +
-        'A new sign-in that makes changes can: remove_connection, then connect_service. ' +
-        'Schedules that use it pause, so ask the person first.',
+        'Ask before calling reconnect_service. Team accounts require an Owner or Admin. Select Allow write access if offered, then use update_connection addTools after signing in.',
     },
   ], 'a read sign-in: the write needs a new sign-in');
 });
@@ -488,7 +487,8 @@ test('a model Chickpea cannot resolve keeps its reason for the model and gives t
   const [model] = part(await check(call, { agentId: 'agent_ops' }), 'model');
   assert.equal(model?.status, 'failing');
   assert.equal(model?.detail, explained.model.why);
-  assert.equal(model?.plain, 'No model is ready for it. Choose one in Admin.');
+  assert.equal(model?.plain, 'No model is ready for it. Choose a model that can run.');
+  assert.deepEqual(model?.fix, { label: 'Choose a ready model', tool: 'list_models', arguments: {} });
 });
 
 test('check_agent tests custom connections once each, reads catalog ones from storage, and fixes what fails', async (t) => {
@@ -615,7 +615,7 @@ test('check_agent reports Slack presence and each Channel grant', async (t) => {
   assert.deepEqual(part(checked, 'slack'), [{
     part: 'slack', name: '@ops', status: 'failing', detail: 'Another Slack group already uses this handle.',
     plain: 'Another Slack group already uses this handle.',
-    fix: { label: 'Retry in Admin', url: `${BASE_URL}/admin/agents/agent_ops` },
+    fix: { label: 'Choose another handle', tool: 'get_agent', arguments: { agentId: 'agent_ops' } },
   }]);
   assert.deepEqual(new Map(part(checked, 'channel').map(({ name, status }) => [name, status])), new Map([
     ['#gone', 'failing'], ['#new', 'failing'], ['#support', 'ok'],
@@ -634,7 +634,7 @@ test('a Channel add held by the Agent\'s failed Slack presence says why, not tha
   const paidPlan = 'Slack needs a paid plan before an Agent can have its own handle.';
   const held = part(await check(call, { agentId: 'agent_ops' }), 'channel').find(({ channelId }) => channelId === 'C_NEW');
   assert.deepEqual([held?.status, held?.detail, held?.fix], ['failing', `Not in this Channel yet. ${paidPlan}`,
-    { label: 'Retry in Admin', url: `${BASE_URL}/admin/agents/agent_ops` }]);
+    { label: 'Retry after fixing Slack access', tool: 'add_agent_to_channel', arguments: { agentId: 'agent_ops', channelId: 'C_NEW' } }]);
   const admission = part(await check(call, { agentId: 'agent_ops', place: 'C_NEW' }), 'admission')[0]!;
   assert.deepEqual([admission.status, admission.detail], ['failing', `Ops is not in this Channel yet. ${paidPlan}`]);
   const listed = async () => (structured(await call('list_slack_channels', {})).channels as Array<{ channelId: string; agents: Array<{ status: string }> }>)
@@ -691,7 +691,7 @@ test('check_agent reports a schedule\'s next run and the failures in its stored 
   assert.equal(failing!.status, 'failing');
   assert.match(failing!.detail, /^Its last run failed: Zendesk rejected the key\. Next run /);
   assert.match(failing!.plain!, /^Its last run failed\. Next run /);
-  assert.equal(failing!.fix?.url, `${BASE_URL}/admin/agents/agent_ops`);
+  assert.deepEqual(failing!.fix, { label: 'Review the schedule', tool: 'list_schedules', arguments: { scheduleId: routine!.id } });
 
   // A paused schedule's stored reason is a lifecycle code: the model gets it, a card does not.
   await settle('rrun_gone', NOW - 3_600_000, 'failed', 'The Channel is gone.', 'channel_destination_unavailable');
@@ -733,8 +733,8 @@ test('check_agent reports GitHub access for each repository, and website logins 
   const repositories = part(connected, 'repository');
   assert.deepEqual(repositories.map(({ name, status }) => [name, status]), [['acme/api', 'failing'], ['acme/web', 'ok']]);
   assert.deepEqual(repositories[0]!.fix, {
-    label: 'Give GitHub access in Admin',
-    url: `${new URL(BASE_URL).origin}/admin/agents/agent_ops`,
+    label: 'Review repository access',
+    tool: 'get_agent', arguments: { agentId: 'agent_ops' },
   });
   assert.ok(!JSON.stringify(connected).includes('not-a-real-key'), 'the GitHub App key never leaves');
 });

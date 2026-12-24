@@ -28,7 +28,7 @@ import type { TestRunResult, TestRunView } from '../test-run-types.ts';
 import { readAgentInCallerDm, resolveAgentModel, type AgentAdmissionReading } from './agent-run.ts';
 import { modelChecks } from './check.ts';
 import { fail, versionToken } from './conventions.ts';
-import type { FiveZeroDeps } from './reads.ts';
+import { agentAvatar, type FiveZeroDeps } from './reads.ts';
 import { slackUrl } from './run-history.ts';
 import type { previewScheduleInput, previewScheduleOutput } from './schedule-preview-schemas.ts';
 import {
@@ -93,6 +93,12 @@ export async function previewSchedule(
   timing: TestRunTiming = REAL_TIME,
   seams: SchedulePreviewSeams = {},
 ): Promise<Output> {
+  const context = await previewContext(deps, input, timing);
+  if (context.replayed) return context.shown(context.replayed);
+  return startPreview(context, timing, seams);
+}
+
+async function previewContext(deps: FiveZeroDeps, input: Input, timing: TestRunTiming) {
   const until = timing.now() + PRACTICE_RETURNS_BY_MS;
   const store = await testRunStore(deps);
   const context = await deps.context();
@@ -119,8 +125,28 @@ export async function previewSchedule(
     });
   // A retry with its key reads the preview it started, whatever has changed since.
   const replayed = input.idempotencyKey ? await store.replay({ ...who, ...asked, idempotencyKey }) : undefined;
-  if (replayed) return shown(replayed);
+  return { store, snapshot, schedule, reading, schedules, routine, who, asked, idempotencyKey, shown, replayed };
+}
 
+/** The card can poll or reopen an existing preview. A missed key must never start billable work. */
+export async function showSchedulePreview(deps: FiveZeroDeps, input: { scheduleId: string; idempotencyKey: string }) {
+  const { snapshot, routine, reading, replayed, shown } = await previewContext(deps, input, REAL_TIME);
+  if (!replayed) fail('not_found', 'This preview expired or the schedule changed. Ask for a new private preview.');
+  const label = snapshot.channels.find(channel => channel.channelId === routine.channelId)?.label;
+  return {
+    ...await shown(replayed),
+    agentId: reading.agent.id, name: reading.agent.name, ...agentAvatar(deps, reading.agent),
+    destination: routine.destination.kind === 'channel' ? label ? '#' + label.replace(/^#/, '') : 'Slack channel' : 'Direct message',
+    scheduleName: routine.name ?? 'Schedule',
+    nextStep: 'The private preview shows the posts and practice buttons. No need to wait. Never press for the person or post to Slack.',
+  };
+}
+
+async function startPreview(
+  { store, snapshot, schedule, reading, schedules, routine, who, asked, idempotencyKey, shown }: Awaited<ReturnType<typeof previewContext>>,
+  timing: TestRunTiming, seams: SchedulePreviewSeams,
+) {
+  const { agent, actor, stores } = reading;
   const env = stores.env;
   const run = previewOccurrence(routine, timing.now());
   const access = await resolveRoutineRuntimeAccess(run, routine, env, seams.access).catch(async error => {
@@ -136,7 +162,7 @@ export async function previewSchedule(
     snapshot,
     place: routine.destination.kind === 'channel' ? { kind: 'channel' as const, channelId: routine.channelId } : { kind: 'dm' as const },
   };
-  const [model] = await modelChecks(deps, placed, await resolveAgentModel(placed));
+  const [model] = await modelChecks(placed, await resolveAgentModel(placed));
   if (model?.status === 'failing') {
     fail('model_unavailable', `${agent.name} can't run right now. ${model.plain ?? model.detail}`, model.fix ? { fix: model.fix } : {});
   }
@@ -344,7 +370,7 @@ async function previewOutput(view: TestRunView, facts: {
   return {
     status,
     scheduleId: facts.scheduleId,
-    idempotencyKey: facts.idempotencyKey,
+    idempotencyKey: view.idempotencyKey ?? facts.idempotencyKey,
     runToken: view.runToken,
     ...(view.practiceId ? { practiceId: view.practiceId } : {}),
     reportDate: routineReportDate(facts.routine.timezone, view.createdAt),

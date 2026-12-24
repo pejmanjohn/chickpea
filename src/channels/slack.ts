@@ -1032,6 +1032,7 @@ function handleDirectSlackEvents(
       let fallback: { path: 'fallback'; reason: string } | undefined;
       detach(c, stores.slackState.admitDelivery({
         workspaceId, eventId, eventTime, event, appId: payload.api_app_id ?? '', receivedAt,
+        ...('is_ext_shared_channel' in payload && payload.is_ext_shared_channel === false ? { externallyShared: false } : {}),
       }).then(async (admission) => {
         if (admission.outcome !== 'fallback') return stateRpcs.emit({ receivedAt, path: 'store' });
         await admitOnWorker(fallback = { path: 'fallback', reason: admission.reason });
@@ -3345,7 +3346,7 @@ export async function processSlackEvent(
       ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
       siblingBotUserIds: tenantBots,
       siblingAppIds: agentAppSiblings(appBots).siblingAppIds,
-    }, threadRoute);
+    }, threadRoute, payload.is_ext_shared_channel === false);
   }
   if (recordOnly) return;
   const credentials = execution
@@ -3927,6 +3928,7 @@ async function recordAgentThreadMessage(
   event: SlackMessageEvent,
   self: SlackContextSelf,
   threadRoute: (channelId: string, threadTs: string) => Promise<AgentThreadRoute | undefined>,
+  internal: boolean,
 ): Promise<void> {
   try {
     await recordSlackThreadEventMessage(
@@ -3935,6 +3937,7 @@ async function recordAgentThreadMessage(
       event,
       self,
       async (rootTs) => Boolean(await threadRoute(event.channel, rootTs)),
+      internal,
     );
   } catch {
     console.warn('[chickpea] thread record capture failed');

@@ -440,13 +440,15 @@ export function renderSlackAuthorizationHandoffPage(
   });
 }
 
-export function renderSlackSignInPage(destination: string): string {
+export function renderSlackSignInPage(destination: string, workspaceName?: string): string {
   const safeDestination = safeSlackLoginDestination(destination);
   return renderSlackJourneyPage({
     surface: 'sign-in',
     eyebrow: 'Chickpea control plane',
     title: 'Welcome back',
-    intro: 'Sign in with the Slack account you use with Chickpea in this workspace.',
+    intro: workspaceName
+      ? `Sign in with your Slack account for ${workspaceName}.`
+      : 'Sign in with the Slack account you use with Chickpea in this workspace.',
     body: `<form method="post" action="/auth/slack/oidc/start"><input type="hidden" name="purpose" value="login"><input type="hidden" name="destination" value="${escapeHtml(safeDestination)}"><button class="auth-button slack-provider-button" type="submit"><span class="slack-provider-logo slack-logo-image" aria-hidden="true"></span>Continue with Slack</button></form>`,
   });
 }

@@ -28,7 +28,10 @@ const DEFAULT: AgentSlackAppsSetting = { mode: 'shared' };
 
 /** A record that cannot be read is no reason to change how Agents appear, so it reads as the default. */
 export async function readAgentSlackAppsSetting(settings: Pick<SettingsStore, 'getSetting'>): Promise<AgentSlackAppsSetting> {
-  const raw = await settings.getSetting(AGENT_SLACK_APPS_SETTING_KEY);
+  return parseAgentSlackAppsSetting(await settings.getSetting(AGENT_SLACK_APPS_SETTING_KEY));
+}
+
+export function parseAgentSlackAppsSetting(raw: string | undefined): AgentSlackAppsSetting {
   if (raw === undefined) return DEFAULT;
   let parsed: unknown;
   try {

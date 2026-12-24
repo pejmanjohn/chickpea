@@ -13,7 +13,7 @@ import { practiceCodeAccess } from '../src/agents/practice-code-framing.ts';
 import { practiceSteps } from '../src/agents/practice-steps.ts';
 import { compileAgentRunPlan } from '../src/agents/run-plan-resolution.ts';
 import { runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import { endRuntimePlanWorkspace } from '../src/agents/slack-thread.ts';
+import { endRuntimePlanWorkspace, runtimePlanSkills } from '../src/agents/slack-thread.ts';
 import { compileTestRunPlan } from '../src/agents/test-run-plan.ts';
 import { testTurnFraming } from '../src/agents/test-turn.ts';
 import { previewFraming } from '../src/management/mcp-v5/schedule-preview.ts';
@@ -73,6 +73,14 @@ test('a practice run mounts the workspace tools and none that hand work to a cod
     assert.deepEqual(codingToolNames(slack).sort(), [...WORKSPACE_TOOL_NAMES].sort());
     // The same answer gates the delegation instruction and the check that waits on a running task.
     assert.deepEqual([runtimePlanCodingTasks(practice), runtimePlanCodingTasks(slack)], [false, true]);
+    const instructions = (plan: RuntimePlanV2) => {
+      const skill = runtimePlanSkills(plan).find(skill => skill.name === 'workspace');
+      assert.ok(skill && 'instructions' in skill);
+      return skill.instructions;
+    };
+    assert.match(instructions(practice), /read-only/);
+    assert.doesNotMatch(instructions(practice), /workspace_task|push|checkpoint|post_artifact|pull request|coding worker/i);
+    assert.match(instructions(slack), /workspace_task/);
   });
 });
 

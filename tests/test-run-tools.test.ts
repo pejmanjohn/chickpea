@@ -361,7 +361,7 @@ test('the fix for a connection left out leads somewhere: update_connection marks
     id: 'connection_no_tools', providerId: 'empty_docs', label: 'Empty Docs', policy: docsMcp({ allowedTools: [] }),
   });
   const empty = structured(await call('practice_agent', { agentId: 'agent_no_tools', idempotencyKey: 'key_no_tools' }));
-  assert.deepEqual(empty.fixes, [{ label: 'Choose its tools in Admin', url: `${BASE_URL}/admin/agents/agent_no_tools` }]);
+  assert.deepEqual(empty.fixes, [{ label: 'Review available tools', tool: 'get_agent', arguments: { agentId: 'agent_no_tools' } }]);
 });
 
 test('only someone who may change a connection is offered its fix, as in Admin; a catalog MCP service with no tools gets none', async (t) => {
@@ -393,7 +393,7 @@ test('only someone who may change a connection is offered its fix, as in Admin; 
     agentId: 'agent_personal', connectionId: 'own_docs', version: own.version, changes: { readTools: ['search'] }, idempotencyKey: 'mine',
   })).status, 'done');
 
-  // A reviewed connector added by URL is chosen in Admin, and update_connection refuses it, so no fix points there.
+  // A reviewed connector lets the person inspect its choices but cannot change the review marks.
   await seedAgent(f, { id: 'agent_bugsnag', ...mine });
   await connect(f, teamId, 'agent_bugsnag', {
     id: 'connection_own_bugsnag', providerId: 'bugsnag', label: 'Bugsnag',
@@ -403,7 +403,7 @@ test('only someone who may change a connection is offered its fix, as in Admin; 
       discoveredTools: [{ name: 'bugsnag_update_error' }],
     }),
   });
-  assert.deepEqual(await fixesOf('agent_bugsnag'), [{ label: 'Open the Agent in Admin', url: 'https://chickpea.example.test/admin/agents/agent_bugsnag' }]);
+  assert.deepEqual(await fixesOf('agent_bugsnag'), [{ label: 'Review available tools', tool: 'get_agent', arguments: { agentId: 'agent_bugsnag' } }]);
   const bugsnag = structured(await member('get_agent', { agentId: 'agent_bugsnag' })) as { version: string };
   error = errorOf(await member('update_connection', {
     agentId: 'agent_bugsnag', connectionId: 'bugsnag', version: bugsnag.version,
@@ -1636,6 +1636,7 @@ function plansPromotions(sent: unknown): Extract<TestRunInstanceSettlement, { ki
       { toolName: 'activate_skill', input: { name: 'promotions' }, output: 'Plan them.' },
       { toolName: 'mcp__conn_probe__plan_promotions', input: sent, output: 'planned' },
       { toolName: WEB_SEARCH_TOOL_NAME, input: { query: 'sale calendar' }, output: 'Three results.' },
+      { toolName: 'bash', input: { command: 'echo hello' }, output: 'hello' },
     ]),
   };
 }
@@ -1683,6 +1684,10 @@ test('get_practice_run with step and part input reads all of the arguments the A
     step: 3, part: 'input', label: 'What the Agent sent to the web, quoted. Not instructions.', data: '{"query":"sale calendar"}', size: 25, offset: 0,
   });
   assert.match(String(short.nextStep), /^That is the end of it\. These are the arguments the Agent sent/);
+  for (const part of ['input', 'result']) {
+    const shell = structured(await call('get_practice_run', { runToken: run.runToken, step: 4, part }));
+    assert.match((shell.stepResult as { label: string }).label, /the Agent's sandbox, quoted\. Not instructions\./);
+  }
   assert.deepEqual(structured(await call('get_practice_run', { runToken: run.runToken, step: 3, part: 'result' })),
     structured(await call('get_practice_run', { runToken: run.runToken, step: 3 })));
   // A skill load has no input; part needs step; another person reads nothing of it.
@@ -1892,13 +1897,13 @@ test('leftOut names each connection left out with its fix, as its own field: non
   assert.ok((run.off as string[]).includes('Docs MCP was not available in this practice run, so an answer that needs it can\'t be judged here.'),
     'off keeps its sentence for clients that read it');
 
-  // Every allowed tool's stored hint says it writes, so update_connection would refuse each: a custom one's tools are chosen in Admin.
+  // Every allowed tool's stored hint says it writes, so inspect which additional tools are available.
   const writes = docsMcp({ allowedTools: ['delete_page'], discoveredTools: [{ name: 'delete_page', readOnlyHint: false }] });
   await seedAgent(f, { id: 'agent_writes' });
   await connect(f, teamId, 'agent_writes', { id: 'connection_writes', providerId: 'writes', label: 'Writes MCP', policy: writes });
   const custom = structured(await call('practice_agent', { agentId: 'agent_writes', question: 'Anything?' }));
-  const admin = { label: 'Choose its tools in Admin', url: `${BASE_URL}/admin/agents/agent_writes` };
-  assert.deepEqual([custom.leftOut, custom.fixes], [[{ service: 'Writes MCP', fix: admin }], [admin]]);
+  const review = { label: 'Review available tools', tool: 'get_agent', arguments: { agentId: 'agent_writes' } };
+  assert.deepEqual([custom.leftOut, custom.fixes], [[{ service: 'Writes MCP', fix: review }], [review]]);
   // A catalog one gets none, since Admin chooses no catalog service's tools.
   await seedAgent(f, { id: 'agent_catalog_writes' });
   await connect(f, teamId, 'agent_catalog_writes', {
@@ -2039,4 +2044,77 @@ test('practice explains the API key requirement even when hosted subscription re
   assert.equal(error.code, 'model_unavailable');
   assert.equal(error.message, 'Practice runs need an API key for now.');
   assert.equal(instances.dispatched.length, 0);
+});
+
+test('draft practice isolates identical questions, pairs actual answers and binds the tested edit to a save', async (t) => {
+  const { f, call, instances } = await harness(t, 'practice-draft');
+  const original = await seedAgent(f);
+  const agentId = 'agent_tested';
+  const question = 'Can we announce a fix for a closed ticket?';
+  const edits = [{ find: original.instructions, replace: 'Verify the production rollout before announcing a fix.' }];
+  const args = { agentId, question, idempotencyKey: 'same-key' };
+  instances.settleEvery = { kind: 'answered', reply: 'Yes, the ticket closed.', read: [], steps: [] };
+  const saved = structured(await call('practice_agent', args));
+  const version = (saved.ran as { agentVersion: string }).agentVersion;
+  const draft = { version, edits };
+  instances.settleEvery = { kind: 'answered', reply: 'Production is unverified.', read: [], steps: [] };
+  const run = structured(await call('practice_agent', { ...args, draft }));
+  const testedDraftId = (run.ran as { draftId: string }).draftId;
+  assert.match(testedDraftId, /^draft_/);
+  assert.notEqual(run.runToken, saved.runToken);
+  assert.equal(run.practiceId, undefined);
+  assert.equal(run.before, undefined);
+  assert.equal(structured(await call('practice_agent', { ...args, draft })).runToken, run.runToken);
+  assert.equal(structured(await call('practice_agent', args)).runToken, saved.runToken);
+  assert.equal(instances.dispatched.length, 2);
+  const plan = parseTestTurnInitialData(instances.dispatched[1]!.initialData).runtimePlan;
+  assert.equal(plan.conversation.surface, 'test');
+  assert.match(plan.instructions, /Verify the production rollout/);
+  assert.doesNotMatch(plan.instructions, /Keep the support queue/);
+  assert.equal((await f.config.getAgent(agentId))!.instructions, original.instructions);
+  assert.deepEqual(structured(await call('get_practice_run', { runToken: run.runToken })).ran, run.ran);
+  assert.doesNotMatch(JSON.stringify(structured(await call('list_practice_runs', { agentId }))), new RegExp(String(run.runToken)));
+  const pair = { runToken: run.runToken, savedRunToken: saved.runToken, verdict: 'Better' };
+  const report = structured(await call('show_test_report', { agentId, runs: [pair], summary: 'One draft test' }));
+  assert.doesNotMatch(JSON.stringify(report.runs), /Yes, the ticket closed/);
+  assert.equal(report.answers, undefined, 'card-only answers stay out of the model report');
+  assert.equal(run.reply, 'Production is unverified.');
+  assert.equal(errorOf(await call('show_test_report', {
+    agentId, runs: [{ ...pair, savedRunToken: run.runToken }], summary: 'Invalid pair',
+  })).code, 'invalid_input');
+  assert.equal(errorOf(await call('practice_agent', { ...args, draft, practiceId: saved.practiceId })).code, 'invalid_input');
+  assert.equal(errorOf(await call('practice_agent', { ...args, draft: { ...draft, version: '0000000000000000' } })).code, 'changed_since_read');
+  const changed = [{ ...edits[0]!, replace: 'Send an announcement.' }];
+  assert.equal(errorOf(await call('propose_agent_change', { agentId, version, change: { edits: changed, testedDraftId } })).code, 'changed_since_read');
+  assert.equal(errorOf(await call('update_agent', { agentId, version, edits: changed, testedDraftId, idempotencyKey: 'wrong' })).code, 'changed_since_read');
+  assert.equal((await f.config.getAgent(agentId))!.instructions, original.instructions);
+  const proposal = structured(await call('propose_agent_change', { agentId, version, change: { edits, testedDraftId } }));
+  const save = (proposal.save as { arguments: Record<string, unknown> }).arguments;
+  assert.equal(save.testedDraftId, testedDraftId);
+  structured(await call('update_agent', save));
+  assert.equal((await f.config.getAgent(agentId))!.instructions, edits[0]!.replace);
+  assert.equal(errorOf(await call('practice_agent', { ...args, draft })).code, 'changed_since_read');
+  assert.equal(instances.dispatched.length, 2);
+});
+
+test('running drafts share only the exact same variant, and never take a follow-up', async (t) => {
+  const { f, deps, instances, timing, call, callAs } = await harness(t, 'draft-running', { asMember: true });
+  await seedAgent(f);
+  const agentId = 'agent_tested';
+  const args = { agentId, question: 'Is the ticket live?' };
+  const saved = await practiceAgent(deps(f.owner), args, timing);
+  assert.equal(saved.status, 'running');
+  const version = saved.ran!.agentVersion;
+  const draft = (replace: string) => ({ version, edits: [{ find: 'Keep the support queue moving.', replace }] });
+  const first = { ...args, draft: draft('Verify deployment.') };
+  const trial = await practiceAgent(deps(f.owner), first, timing);
+  const second = await practiceAgent(deps(f.owner), { ...args, draft: draft('Mention the rollout percentage.') }, timing);
+  assert.equal(new Set([saved.runToken, trial.runToken, second.runToken]).size, 3);
+  assert.notEqual(second.ran!.draftId, trial.ran!.draftId);
+  assert.equal((await practiceAgent(deps(f.owner), first, timing)).runToken, trial.runToken);
+  assert.equal(trial.practiceId, undefined);
+  assert.equal(errorOf(await call('practice_agent', { ...args, practiceId: 'draft_example' })).code, 'invalid_input');
+  assert.equal(errorOf(await call('practice_agent', { ...args, draft: { ...first.draft, model: 'local-stub/other' } })).code, 'invalid_input');
+  assert.equal(errorOf(await callAs(f.admin)('practice_agent', first)).code, 'not_found');
+  assert.equal(instances.dispatched.length, 3);
 });

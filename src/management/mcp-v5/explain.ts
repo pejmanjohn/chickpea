@@ -399,8 +399,7 @@ const ADDABLE: Reason = { why: 'not_chosen', detail: `${NOT_INCLUDED.detail} upd
 const NEEDS_WRITE_SIGN_IN: Reason = {
   why: 'not_chosen',
   detail: 'It changes things, and this connection was signed in to read only, so update_connection can\'t add it. ' +
-    'A new sign-in that makes changes can: remove_connection, then connect_service. ' +
-    'Schedules that use it pause, so ask the person first.',
+    'Ask before calling reconnect_service. Team accounts require an Owner or Admin. Select Allow write access if offered, then use update_connection addTools after signing in.',
 };
 
 function unmountedGroup(account: ConnectionAccount, binding: AgentConnectionBinding, connectionId: string): ToolGroup {

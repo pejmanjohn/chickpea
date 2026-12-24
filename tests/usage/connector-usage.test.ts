@@ -43,6 +43,22 @@ function attempt(
   };
 }
 
+test('the attempt keeps a validation-only flag separately from the capability effect', async () => {
+  const store = new SqliteUsageStore(':memory:', () => START + 500);
+  try {
+    const change = attempt({ effectClass: 'reversible_write' });
+    const checked = { ...change, checkOnly: true as const };
+    assert.equal((await store.recordConnectorUsage(checked)).checkOnly, true);
+    const replay = await store.recordConnectorUsage(checked);
+    assert.equal(replay.checkOnly, true);
+    assert.equal(replay.effectClass, 'reversible_write');
+    await assert.rejects(store.recordConnectorUsage(change), /different work/);
+    await assert.rejects(store.recordConnectorUsage(attempt({ checkOnly: true })), /Only a write/);
+  } finally {
+    store.close();
+  }
+});
+
 test('connector telemetry is idempotent, correlated, and summarized apart from LLM usage', async () => {
   const store = new SqliteUsageStore(':memory:', () => START + 500);
   try {

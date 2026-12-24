@@ -47,12 +47,14 @@ import { WORKSPACE_DIRECT_TOOL_NAMES } from '../../sandbox/workspace-tools.ts';
 import type {
   PracticePress, PracticeFix, PracticeLeftOut, TestRunQuery, TestRunResult, TestRunStore, TestRunView } from '../test-run-types.ts';
 import { leftOutLine, markReadsLabel } from '../practice-words.ts';
-import { PRACTICE_STEP_READ_CHARS, PRACTICE_TURNS, practiceQuestionDigest, PREVIEW_PRACTICE_ID_PREFIX } from '../test-runs.ts';
+import { DRAFT_PRACTICE_ID_PREFIX, PRACTICE_STEP_READ_CHARS, PRACTICE_TURNS, practiceQuestionDigest, PREVIEW_PRACTICE_ID_PREFIX } from '../test-runs.ts';
+import { editedText } from './long-text.ts';
+import { draftId, INSTRUCTIONS } from './proposals.ts';
 import { ManagementError } from '../types.ts';
 import { readAgentInCallerDm, resolveAgentModel, type AgentAdmissionReading } from './agent-run.ts';
 import { PRACTICE_RUN_MAX_WAIT_SECONDS } from './schemas.ts';
 import { removedTool } from './removed-v4.ts';
-import { admissionChecks, agentAdminFix, modelChecks } from './check.ts';
+import { admissionChecks, agentAdminFix, chooseToolsFix, modelChecks } from './check.ts';
 import { fail, fiveZeroCode, guideFirst, McpToolFailure, versionToken, type McpErrorFix } from './conventions.ts';
 import { agentConnectionsOf, when, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
@@ -168,7 +170,7 @@ export async function listPracticeRuns(
   const runs = await store.list({ organizationId: context.organizationId, actorMembershipId: context.membershipId, agentId: agent.id });
   return {
     // A schedule's preview takes no follow-up, so it isn't listed as a conversation. The store leaves it out; this covers a state store from before it did.
-    runs: runs.filter(({ practiceId }) => !isPreview(practiceId)).map(({ practiceId, runToken, turn, createdAt, status, question, agentVersion }) => ({
+    runs: runs.filter(({ practiceId }) => !isPreview(practiceId) && !practiceId.startsWith(DRAFT_PRACTICE_ID_PREFIX)).map(({ practiceId, runToken, turn, createdAt, status, question, agentVersion }) => ({
       practiceId,
       runToken,
       turn,
@@ -200,18 +202,28 @@ function listedQuestion(question: string): string {
  */
 async function ask(
   deps: FiveZeroDeps,
-  input: {
-    agentId: string;
-    question?: string | undefined;
-    practiceId?: string | undefined;
-    press?: Omit<PracticePress, 'byUserId'> | undefined;
-    idempotencyKey?: string | undefined;
-  },
+  input: z.infer<typeof schemas.practiceAgentInput>,
   timing: TestRunTiming,
 ): Promise<Asked> {
   const until = timing.now() + PRACTICE_RETURNS_BY_MS;
   const [store, reading] = await Promise.all([testRunStore(deps), readPracticedAgent(deps, input.agentId)]);
   const { agent, actor } = reading;
+  if (input.practiceId?.startsWith(DRAFT_PRACTICE_ID_PREFIX) ||
+      (input.draft && (!input.question?.trim() || input.press || input.practiceId))) {
+    fail('invalid_input', 'Test a draft with one fresh question. Leave out practiceId and press.');
+  }
+  let draft: { id: string; instructions: string } | undefined;
+  if (input.draft) {
+    const { version, edits } = input.draft;
+    if (version !== versionToken('agent', agent.id, agent.revision, actor.organizationId)) {
+      fail('changed_since_read', 'The Agent changed. Read it again before testing a draft.');
+    }
+    const instructions = editedText(INSTRUCTIONS, agent.instructions, undefined, edits);
+    if (!instructions?.trim() || instructions === agent.instructions || hasCredentialLikeContent(instructions)) {
+      fail('invalid_input', 'Give a changed, nonempty set of instructions without credentials.');
+    }
+    draft = { id: draftId(version, instructions), instructions };
+  }
   if (input.press) {
     if (input.question !== undefined) fail('invalid_input', 'Send a question or a press, not both.', { nextStep: 'Leave question out to press, or press out to ask.' });
     if (!input.practiceId) {
@@ -240,7 +252,9 @@ async function ask(
   const asked = {
     agentId: agent.id,
     practiceId: input.practiceId ?? null,
-    questionDigest: practiceQuestionDigest(actor.organizationId, question),
+    questionDigest: draft
+      ? createHash('sha256').update(JSON.stringify(['draft', actor.organizationId, draft.id, question])).digest('hex')
+      : practiceQuestionDigest(actor.organizationId, question),
   };
   const done = (view: TestRunView): Asked => ({ view, agentName: agent.name, question: input.press ? view.question ?? question : question });
   // A retry with its key gets the run it started, whatever has changed since.
@@ -256,17 +270,20 @@ async function ask(
       fail('model_unavailable', 'Practice runs need an API key for now.');
     }
   }
-  const [model] = await modelChecks(deps, reading, resolved);
+  const [model] = await modelChecks(reading, resolved);
   if (model?.status === 'failing') {
     fail('model_unavailable', `${agent.name} can't run right now. ${model.plain ?? model.detail}`, model.fix ? { fix: model.fix } : {});
   }
   const request = await resolvePracticeRun(deps, reading, resolved, {
     ...asked,
+    ...(draft ? { draft } : {}),
     question,
     idempotencyKey: input.idempotencyKey ?? `minted_${token(20)}`,
     slackUserId: member.id,
     ...(knownTimezone(member.timezone) ? { timezone: member.timezone } : {}),
-    ...(input.press ? { press: { ...input.press, byUserId: member.id } } : {}),
+    ...(input.press ? { press: input.press.post === undefined
+      ? { ...input.press, byUserId: member.id }
+      : { onPost: { ...input.press, post: input.press.post }, byUserId: member.id } } : {}),
   });
   const started = await store.start(request);
   if (started.kind === 'ended') ended();
@@ -396,6 +413,7 @@ async function resolvePracticeRun(
   reading: AgentAdmissionReading,
   resolved: Awaited<ReturnType<typeof resolveAgentModel>>,
   asked: {
+    draft?: { id: string; instructions: string };
     question: string;
     questionDigest: string;
     practiceId: string | null;
@@ -458,7 +476,9 @@ async function resolvePracticeRun(
     testRunId,
     coordinateToken,
     ...(installation ? { installation } : {}),
-    instructions: slackTenantInstructions(admitted),
+    instructions: slackTenantInstructions(asked.draft
+      ? { ...admitted, agent: { ...admitted.agent, instructions: asked.draft.instructions } }
+      : admitted),
     memoryEpoch: Math.max(1, (memory?.revision ?? 0) + 1),
   });
   const checked = practiceChecked(plan);
@@ -482,7 +502,7 @@ async function resolvePracticeRun(
       agentId: agent.id,
       idempotencyKey: asked.idempotencyKey,
       practiceId: asked.practiceId,
-      newPracticeId: `pr_${token(20)}`,
+      newPracticeId: `${asked.draft ? DRAFT_PRACTICE_ID_PREFIX : 'pr_'}${token(20)}`,
       question: asked.question,
       questionDigest: asked.questionDigest,
       planDigest: practicePlanDigest(plan),
@@ -490,8 +510,11 @@ async function resolvePracticeRun(
       ...(asked.timezone ? { requesterTimezone: asked.timezone } : {}),
       ...(asked.press ? { press: asked.press } : {}),
       admitted: {
+        // The harness revision itself includes the instructions.
+        comparisonDigest: practicePlanDigest({ ...plan, instructions: '', harnessRevision: '' }),
         ran: {
           agentVersion: versionToken('agent', agent.id, agent.revision, actor.organizationId),
+          ...(asked.draft ? { draftId: asked.draft.id } : {}),
           model: assignment.model,
           ...(effort ? { effort } : {}),
           memory: memoryBlock !== undefined,
@@ -641,11 +664,8 @@ export function practiceChecked(plan: RuntimePlanV2): Array<{ service: string; t
  * connection's tools are marked as reads with update_connection, by whoever
  * may change that connection, as in Admin. One whose allowed tools all say
  * they change things, or that allows none, has none update_connection would
- * mark: a custom one's tools are chosen in Admin first, and a catalog one
- * gets no fix, since Admin chooses no catalog service's tools. A managed
- * service's tools, and a reviewed connector's (Bugsnag or Meta Ads, added by
- * URL too), are marked by its catalog or its review, never by
- * update_connection, so their fix opens the Agent's page in Admin.
+ * mark. Inspect available tools before proposing additions. A catalog or
+ * reviewed service defines the marks itself.
  */
 async function practiceFix(
   deps: FiveZeroDeps,
@@ -656,7 +676,7 @@ async function practiceFix(
     if (!canManageOwnedResource(reading.actor, account)) return undefined;
     // update_connection marks only allowed tools whose server doesn't say they change things, and get_agent names none to allow.
     if (policy.allowedTools.every((tool) => mcpServerSaysWrites(policy, tool))) {
-      return policy.presetId ? undefined : agentAdminFix(deps, reading, 'Choose its tools in Admin');
+      return policy.presetId ? undefined : chooseToolsFix(reading.agent.id);
     }
     // The connectionId get_agent shows for it: its provider ID, or its own when two share one.
     const agentId = reading.agent.id;
@@ -664,8 +684,8 @@ async function practiceFix(
     const connectionId = lanes.find((id) => id === account.id) ?? lanes.find((id) => id === account.providerId) ?? account.id;
     return { label: markReadsLabel(practiceName(account.label)), tool: 'update_connection', arguments: { agentId, connectionId } };
   }
-  return policy.kind === 'managed' || isMcpToolReviewRequired(policy)
-    ? agentAdminFix(deps, reading, 'Open the Agent in Admin')
+  return (policy.kind === 'managed' || isMcpToolReviewRequired(policy)) && canManageOwnedResource(reading.actor, account)
+    ? chooseToolsFix(reading.agent.id)
     : undefined;
 }
 
@@ -710,12 +730,13 @@ function practiceResult({ view, agentName, question }: Asked): PracticeOutput {
   const result: TestRunResult = view.result ?? {};
   const steps = status === 'answered' ? result.steps ?? [] : [];
   const preview = isPreview(view.practiceId);
+  const draft = view.practiceId?.startsWith(DRAFT_PRACTICE_ID_PREFIX);
   const output = (cut: boolean, inputCut: boolean): PracticeOutput => ({
     status,
     runToken: view.runToken,
     // A preview's practiceId is for a press alone; its turn is one.
-    ...(view.practiceId ? { practiceId: view.practiceId } : {}),
-    ...(view.turn && !preview ? { turn: view.turn } : {}),
+    ...(view.practiceId && !draft ? { practiceId: view.practiceId } : {}),
+    ...(view.turn && !preview && !draft ? { turn: view.turn } : {}),
     agent: agentName,
     question,
     ...(status === 'answered' && result.reply ? { reply: result.reply } : {}),
@@ -749,7 +770,9 @@ function practiceResult({ view, agentName, question }: Asked): PracticeOutput {
     ...(result.available?.length ? { available: result.available.map(({ service, tools }) => ({ service: practiceName(service), tools })) } : {}),
     ...(result.checked?.length ? { checked: result.checked.map(({ service, tools }) => ({ service: practiceName(service), tools })) } : {}),
     ...(result.fixes?.length ? { fixes: result.fixes } : {}),
-    nextStep: preview && status === 'answered' ? previewNextStep(cut, inputCut, result) : nextStepOf(status, result, view.turn, cut, inputCut),
+    nextStep: draft && status === 'answered'
+      ? 'Compare this unsaved draft with the saved Agent on the same question. Check for different evidence. Ask before saving.'
+      : preview && status === 'answered' ? previewNextStep(cut, inputCut, result) : nextStepOf(status, result, view.turn, cut, inputCut),
     note: practiceNote(result),
   });
   // A result the fit cuts says so as well as one its excerpt cut, and so does an input the fit shortens or drops.
@@ -850,8 +873,9 @@ function stepPart(
     return {
       status: 'answered',
       runToken: view.runToken,
-      ...(view.practiceId ? { practiceId: view.practiceId } : {}),
-      ...(view.turn && !isPreview(view.practiceId) ? { turn: view.turn } : {}),
+      ...(view.practiceId && !view.result?.ran?.draftId ? { practiceId: view.practiceId } : {}),
+      ...(view.turn && !isPreview(view.practiceId) && !view.result?.ran?.draftId ? { turn: view.turn } : {}),
+      ...(view.result?.ran?.draftId ? { ran: { ...view.result.ran, skills: view.result.skills ?? [] } } : {}),
       agent: agentName,
       question: output.question,
       stepResult: {
@@ -902,6 +926,7 @@ function inputLabel(service: string | undefined, tool: string): string {
 }
 
 function sourceOf(service: string | undefined, tool: string): string {
+  if (!service && tool === 'bash') return "the Agent's sandbox";
   return service ?? (tool === WEB_SEARCH_TOOL_NAME || tool === READ_WEB_PAGE_TOOL_NAME ? WEB : 'a connected service');
 }
 
@@ -1018,6 +1043,7 @@ export function practiceText(output: PracticeOutput): string {
         ? `Practice run answered${output.repeat ? ' (the same run as moments ago)' : ''}. runToken: ${output.runToken}`
         : `Practice run failed: ${output.problem ?? ''} runToken: ${output.runToken}`,
   ];
+  if (output.ran?.draftId) lines.push('Private draft. The saved Agent has not changed.');
   if (output.reply !== undefined) {
     const excerpt = output.reply.slice(0, PRACTICE_TEXT_REPLY_CHARS);
     lines.push('', `${output.agent}'s answer, quoted. It can contain text from emails, pages or records:`,

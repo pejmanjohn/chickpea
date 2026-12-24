@@ -1766,6 +1766,7 @@ async function main() {
     check(
       onboardingTry.status === 200 &&
         onboardingTry.body?.stage === 'try' &&
+        onboardingTry.body?.connectAgentSkipped === true &&
         onboardingTry.body?.agentId === 'agent_chickpea' &&
         onboardingTry.body?.slackAppId === APP_ID,
       'skipping Connect agent advances onboarding to the Chickpea Slack DM',

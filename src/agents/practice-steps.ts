@@ -208,6 +208,10 @@ function toolStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
     return { ...named, outcome: 'failed', why: 'This change did not pass its check; the result says what refused it or what went wrong.', result: raw(call.error) };
   }
   if (call.error !== undefined) return { ...named, ...errorOutcome(call.error) };
+  if (MANAGED_CONNECTOR_CATALOG.capabilityForToolName(call.toolName)?.effect === 'read') {
+    const report = parsedObject(call.output);
+    if (report?.responseTruncated === true) return { ...named, ...requestOutcome(report) };
+  }
   const result = raw(asText(call.output));
   if (call.toolName === READ_WEB_PAGE_TOOL_NAME || call.toolName === WEB_SEARCH_TOOL_NAME) {
     return { ...named, ...webOutcome(call.toolName, call.output), result };

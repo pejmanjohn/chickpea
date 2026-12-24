@@ -87,7 +87,7 @@ test('a structured copy that a text block repeats is dropped before anything is 
   assert.equal(largeCut.originalBytes, bytes(both), 'the log line keeps the size of both copies');
 });
 
-test('only an MCP tool\'s one-text-block result is bounded; any other tool or shape passes as it is', async () => {
+test('MCP text blocks share one budget and other tools pass through', async () => {
   const big = { content: [{ type: 'text', text: 'x'.repeat(LIMIT + 1) }], details: { customTool: 'x' } };
   const run = (toolName: string, result: unknown) => mcpToolResultBoundInterceptor(
     { type: 'tool', toolCallId: 'call_1', toolName }, {}, async () => result,
@@ -97,7 +97,9 @@ test('only an MCP tool\'s one-text-block result is bounded; any other tool or sh
   try {
     assert.equal(await run('read_slack_thread', big), big, 'a Chickpea tool is not an MCP tool');
     const twoBlocks = { content: [...big.content, { type: 'text', text: 'y' }] };
-    assert.equal(await run(TOOL, twoBlocks), twoBlocks);
+    const many = await run(TOOL, twoBlocks) as typeof twoBlocks;
+    assert.ok(bytes(many.content.map(({ text }) => text).join('')) <= LIMIT);
+    assert.match(many.content[0]!.text, NOTE);
     const bounded = await run(TOOL, big) as typeof big;
     assert.match(bounded.content[0]!.text, NOTE);
     assert.deepEqual(bounded.details, big.details, 'the rest of the result is kept');

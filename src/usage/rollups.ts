@@ -54,6 +54,7 @@ export function usageWhere(query: NormalizedUsageQuery, includeCursor = false): 
   }
   if (query.runHistory) {
     const { membershipId, channelIds, rows } = query.runHistory;
+    if (query.runHistory.channelsOnly) clauses.push("o.conversation_kind = 'named_channel'");
     // One bound list: DO SQLite takes at most 100 parameters a query.
     const visible = `COALESCE((o.conversation_kind = 'direct_message' AND o.requester_membership_id = ?
         AND substr(o.channel_id, 1, 1) = 'D')

@@ -120,7 +120,14 @@ test('a stalled settlement read is joined through a new stub, which also reads t
     offset: '0_9',
     messages: [
       { id: 'm_user', role: 'user', parts: [{ type: 'text', text: 'How many tickets?' }] },
-      { id: 'm_reply', role: 'assistant', submissionId: 'sub_1', parts: [{ type: 'text', text: 'Two tickets.' }] },
+      { id: 'm_reply', role: 'assistant', submissionId: 'sub_1', parts: [
+        { type: 'text', text: 'Checking.' },
+        { type: 'dynamic-tool', toolName: 'bash', toolCallId: 'one', input: {}, state: 'output-available', output: '2' },
+        { type: 'text', text: 'Rechecking.' },
+        { type: 'dynamic-tool', toolName: 'bash', toolCallId: 'two', input: {}, state: 'output-available', output: '2' },
+        { type: 'text', text: 'Two tickets.' }, { type: 'text', text: 'Both open.' },
+      ] },
+      { id: 'm_other', role: 'assistant', submissionId: 'sub_2', parts: [{ type: 'text', text: 'Other run.' }] },
     ],
     settlements: [{ submissionId: 'sub_1', outcome: 'completed' }],
   };
@@ -132,7 +139,8 @@ test('a stalled settlement read is joined through a new stub, which also reads t
     { agentName: CHICKPEA_TEST_TURN_AGENT_NAME, instanceId: 'agent_1', submissionId: 'sub_1' },
   ));
   assert.equal(settled?.outcome, 'completed');
-  assert.equal(settled?.completed?.reply.text, 'Two tickets.');
+  assert.equal(settled?.completed?.reply.text, 'Two tickets.\n\nBoth open.');
+  assert.equal(settled?.completed?.history.messages[1]?.parts.length, 6);
   assert.equal(agentObject.stubs(), 2);
 });
 
@@ -161,6 +169,15 @@ test('a practice run that presents two cards settles with both, their buttons, a
     },
     { kind: 'chart', shows: 'post', title: 'Spend by hour' },
   ]);
+});
+
+test('a practice answer can consist of cards alone', async () => {
+  const answer = await testRunSettlement(answered('', {
+    slackDisplayComponents: [[{ kind: 'cards', spec: BUDGET_CARDS }]],
+  }), 'sub_1', undefined);
+  assert.equal(answer.kind, 'answered');
+  assert.equal(answer.components?.[0]?.kind, 'cards');
+  assert.equal(answer.reply, '');
 });
 
 test('a preview that asks a question settles with the question under the post, with its options; a table rides in the post', async () => {
@@ -246,4 +263,6 @@ test('a turn that carried a pressed card and showed its outcome settles with tha
     outcome: { tone: 'done', text: 'Left at $25/day', at: new Date(pressedAt + 20_000).toISOString(), shown: true },
   });
   assert.deepEqual(settled.captured, [captured], 'the set is carried to the next turn as it stands');
+  const empty = await testRunSettlement(answered(''), 'sub_2', undefined, pressedAt + 90_000, 'inst_next', settled.captured);
+  assert.equal(empty.kind, 'failed', 'cards from a previous turn cannot stand in for a missing answer');
 });

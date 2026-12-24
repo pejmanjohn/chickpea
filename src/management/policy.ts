@@ -85,6 +85,7 @@ const POSTURE = {
   membership_authority_change: DESTRUCTIVE,
   provider_credential_removal: DESTRUCTIVE,
   connection_removal: DESTRUCTIVE,
+  admin_change: DESTRUCTIVE,
   website_login_removal: DESTRUCTIVE,
   disable_active_agent: DESTRUCTIVE,
   archive_active_agent: DESTRUCTIVE,
@@ -170,6 +171,7 @@ function managementPolicyReason(
   if (operation.kind === 'delete_routine') {
     return { allowed: true, reason: 'irreversible_routine_delete' };
   }
+  if (operation.kind === 'admin_change') return { allowed: true, reason: 'admin_change' };
   if (operation.kind === 'disconnect_connection') {
     return { allowed: true, reason: 'connection_removal' };
   }

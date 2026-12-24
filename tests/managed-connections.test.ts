@@ -950,7 +950,7 @@ test('Google productivity tools execute reads and writes through the Agent runti
   }
 });
 
-test('a stored Google Ads account and binding that list the change report mount it, and an oversized report fails whole', async () => {
+test('an oversized managed read saves the complete report for the Agent and returns a bounded preview', async () => {
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const usage = new SqliteUsageStore(':memory:');
   const today = new Date().toISOString().slice(0, 10);
@@ -1030,14 +1030,22 @@ test('a stored Google Ads account and binding that list the change report mount 
     });
     assert.deepEqual(tools.map(({ name }) => name), ['google_ads_get_customer', 'google_ads_report_budget_changes']);
     const report = tools[1]!;
+    const { bash } = await import('@flue/runtime');
+    const { Bash, InMemoryFs } = await import('just-bash');
+    const sandbox = await bash(() => new Bash({ fs: new InMemoryFs() })).createSandbox!({ id: 'report' } as never);
     const run = async () => {
-      const result = await report.run({
+      const context = {
         toolCallId: 'call_budget_changes',
+        harness: { sandbox },
         log: { info() {}, warn() {}, error() {} },
         data: { customerHandle: 'customer_synthetic', startDate: today, endDate: today, limit: 500 },
-      });
+      };
+      const result = await report.run(context);
       return JSON.parse(String((result as { output: unknown }).output)) as {
         events: Array<{ campaign: { name: string } }>;
+        responseTruncated?: boolean;
+        savedTo?: string;
+        hint?: string;
       };
     };
 
@@ -1045,7 +1053,12 @@ test('a stored Google Ads account and binding that list the change report mount 
     assert.deepEqual((await run()).events.map(({ campaign }) => campaign.name), ['Synthetic Search A']);
 
     answer = Array.from({ length: 500 }, (_, index) => budgetChange(index, `Synthetic Search ${'A'.repeat(240)}`));
-    await assert.rejects(run(), /result exceeded Chickpea’s size limit/);
+    const preview = await run();
+    assert.equal(preview.responseTruncated, true);
+    assert.ok(preview.savedTo);
+    assert.ok(preview.hint?.includes(preview.savedTo));
+    assert.ok(Buffer.byteLength(JSON.stringify(preview)) <= 65_536);
+    assert.equal((await sandbox.exec(`jq '.events | length' ${preview.savedTo}`)).stdout, '500\n');
   } finally {
     config.close();
     usage.close();

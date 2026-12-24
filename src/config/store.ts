@@ -210,6 +210,7 @@ function requiredConnectionArray<T>(raw: unknown, agentId: string, lane: string)
 const MAX_STORED_SLACK_PUBLIC_CONTEXT_ROWS = 200;
 const SLACK_PUBLIC_CONTEXT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const SLACK_PUBLIC_CONTEXT_PRUNE_INTERVAL_MS = 60_000;
+const UNUSED_DISCONNECT_RETRY_MS = 15 * 60_000;
 
 interface AgentRow {
   id: string;
@@ -340,6 +341,8 @@ interface SlackPublicContextRow {
   images_json?: string | null;
   file_refs_json?: string | null;
   gap_before_ts?: string | null;
+  public_reply?: string | null;
+  reply_to_ts?: string | null;
   updated_at: number;
 }
 
@@ -631,6 +634,11 @@ export interface ConfigStore {
     expectedRevision?: number,
   ): Promise<ConnectionAccount>;
   createAgentOwnedConnection(input: AgentOwnedConnectionInput): Promise<AgentOwnedConnection>;
+  beginUnusedDisconnect(id: string, revision: number): Promise<ConnectionAccount | undefined>;
+  finishUnusedDisconnect(id: string, revision: number, lifecycle: ConnectionAccount['lifecycle']): Promise<ConnectionAccount>;
+  saveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): Promise<AgentOwnedConnection | undefined>;
   /** The only way to change a sign-in group's shared fields or add an account to it. */
   applySignInGroup(change: SignInGroupChange): Promise<ConnectionAccount[]>;
   /** Revoke this account when another live account shares its remote account; otherwise change nothing. */
@@ -643,10 +651,11 @@ export interface ConfigStore {
     connectionAccountId: string,
   ): Promise<AgentConnectionBinding | undefined>;
   putAgentConnectionBinding(input: AgentConnectionBindingInput): Promise<AgentConnectionBinding>;
-  /** Writes `next` only while the stored binding reads as `expected`; undefined when another write came first. */
+  /** Compare the binding and, for account edits, its revision in the same transaction. */
   putAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): Promise<AgentConnectionBinding | undefined>;
   listAgentScheduleReferences(agentId: string): Promise<AgentScheduleReference[]>;
   summarizeAdoptionInventory(): Promise<AdoptionInventorySummary>;
@@ -758,9 +767,11 @@ export class ConfigStoreLogic {
       this.installSlackPublicContextDeletions();
       // Thread-record authorship: additive and nullable, so older code that
       // never reads them keeps working (an app row reads as a human row there).
-      for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json']) {
+      for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json', 'public_reply', 'reply_to_ts']) {
         addColumnIfMissing(this.db, 'config_slack_public_context', column, 'TEXT');
       }
+      this.db.exec(`CREATE INDEX IF NOT EXISTS config_slack_public_context_message_idx
+        ON config_slack_public_context(workspace_id, channel_id, message_ts)`);
       // Additive: older code never reads the column, so no schema-version bump.
       if (tableExists(this.db, 'config_agents')) {
         addColumnIfMissing(
@@ -1916,6 +1927,7 @@ export class ConfigStoreLogic {
     const rows = this.db.all(
       `SELECT * FROM config_slack_public_context
        WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?
+         AND public_reply IS NOT 'withdrawn'
        ORDER BY CAST(message_ts AS REAL), message_ts`,
       workspaceId,
       channelId,
@@ -1985,6 +1997,8 @@ export class ConfigStoreLogic {
   putSlackPublicContext(input: SlackPublicContextEntryInput): SlackPublicContextEntry {
     const row = validatedSlackPublicContextRow(input);
     if (this.retiredWebConversation(input)) throw new Error('channel_not_found');
+    const withdrawn = this.withdrawnBeforeThreadKnown(input);
+    if (withdrawn) return withdrawn;
     if (input.agentId) this.getAgent(input.agentId);
     const now = Date.now();
     // Only a write that names an Agent replaces an Agent's row. Slack sends an
@@ -1996,8 +2010,8 @@ export class ConfigStoreLogic {
     const write = this.db.run(
       `INSERT INTO config_slack_public_context (
         workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
-        author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, updated_at
-      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, public_reply, reply_to_ts, updated_at
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE NOT EXISTS (
         SELECT 1 FROM config_slack_public_context_deletions
         WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?
@@ -2014,8 +2028,11 @@ export class ConfigStoreLogic {
         images_json = COALESCE(excluded.images_json, config_slack_public_context.images_json),
         file_refs_json = COALESCE(excluded.file_refs_json, config_slack_public_context.file_refs_json),
         gap_before_ts = COALESCE(config_slack_public_context.gap_before_ts, excluded.gap_before_ts),
+        public_reply = excluded.public_reply,
+        reply_to_ts = COALESCE(excluded.reply_to_ts, config_slack_public_context.reply_to_ts),
         updated_at = excluded.updated_at
-      WHERE (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
+      WHERE config_slack_public_context.public_reply IS NOT 'withdrawn' AND
+        (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
         (excluded.role = 'agent' OR config_slack_public_context.content_version_ts IS NULL OR
          (excluded.content_version_ts IS NOT NULL AND
           CAST(excluded.content_version_ts AS REAL) >= CAST(config_slack_public_context.content_version_ts AS REAL)))`,
@@ -2070,14 +2087,14 @@ export class ConfigStoreLogic {
       let added = 0;
       const roots = new Set<string>();
       for (const input of inputs) {
-        if (input.role === 'agent' || this.retiredWebConversation(input)) continue;
+        if (input.role === 'agent' || this.retiredWebConversation(input) || this.withdrawnBeforeThreadKnown(input)) continue;
         let row;
         try { row = validatedSlackPublicContextRow(input); } catch { continue; }
         added += this.db.run(
           `INSERT INTO config_slack_public_context (
             workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
-            author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, updated_at
-          ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, public_reply, reply_to_ts, updated_at
+          ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
             SELECT 1 FROM config_slack_public_context_deletions
             WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?
@@ -2169,6 +2186,29 @@ export class ConfigStoreLogic {
     );
   }
 
+  private withdrawnBeforeThreadKnown(input: SlackPublicContextEntryInput): SlackPublicContextEntry | undefined {
+    if (!input.channelId.startsWith('C')) return;
+    const { workspaceId, channelId, messageTs } = input;
+    const marker = this.db.get(
+      `WITH markers AS (
+         SELECT message_ts, updated_at FROM config_slack_public_context_deletions
+         WHERE workspace_id = ? AND channel_id = ? AND root_ts = ''
+         UNION ALL
+         SELECT message_ts, updated_at FROM config_slack_public_context
+         WHERE workspace_id = ? AND channel_id = ? AND root_ts = '' AND public_reply = 'withdrawn'
+       )
+       SELECT updated_at FROM markers WHERE message_ts = ? OR CAST(? AS REAL) <= (
+         SELECT CAST(message_ts AS REAL) FROM markers ORDER BY CAST(message_ts AS REAL) DESC LIMIT 1 OFFSET ?
+       ) LIMIT 1`,
+      workspaceId, channelId, workspaceId, channelId, messageTs, messageTs, MAX_STORED_SLACK_PUBLIC_CONTEXT_ROWS - 1,
+    );
+    if (!marker || this.db.get(
+      'SELECT 1 FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?',
+      workspaceId, channelId, input.rootTs, messageTs,
+    )) return;
+    return { workspaceId, channelId, rootTs: input.rootTs, messageTs, role: 'human', text: '', updatedAt: Number(marker.updated_at) };
+  }
+
   deleteSlackPublicContextMessage(
     workspaceId: string,
     channelId: string,
@@ -2176,21 +2216,41 @@ export class ConfigStoreLogic {
     messageTs: string,
   ): boolean {
     return this.db.transaction(() => {
-      const key = [workspaceId, channelId, rootTs, messageTs];
-      const saved = this.db.run(
-        `INSERT OR REPLACE INTO config_slack_public_context_deletions
-         SELECT workspace_id, channel_id, root_ts, message_ts, updated_at FROM config_slack_public_context
-         WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?`,
+      const isPublic = channelId.startsWith('C');
+      const parent = isPublic && rootTs === messageTs ? this.db.get(
+        'SELECT root_ts FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND message_ts = ?',
+        workspaceId, channelId, messageTs,
+      ) : undefined;
+      const thread = parent ? String(parent.root_ts) : rootTs;
+      const key = [workspaceId, channelId, thread, messageTs];
+      const row = this.db.get(
+        'SELECT updated_at FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?',
         ...key,
       );
-      if (!saved.changes) return false;
+      if (!row && (!isPublic || this.db.get(
+        'SELECT 1 FROM config_slack_public_context_deletions WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?',
+        ...key,
+      ))) return false;
+      const recorded = row?.updated_at ?? this.db.get(
+        'SELECT MAX(updated_at) AS at FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?',
+        workspaceId, channelId, thread,
+      )?.at;
+      // A Slack deletion can arrive before the message, without its thread timestamp.
+      if (recorded == null && !this.db.get(
+        "SELECT 1 FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts > '' LIMIT 1",
+        workspaceId, channelId,
+      )) return false;
+      const root = recorded == null ? '' : thread;
       this.db.run(
-        `DELETE FROM config_slack_public_context
-         WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?`,
+        `INSERT OR REPLACE INTO config_slack_public_context_deletions
+          (workspace_id, channel_id, root_ts, message_ts, updated_at) VALUES (?, ?, ?, ?, ?)`,
+        workspaceId, channelId, root, messageTs, recorded == null ? Date.now() : Number(recorded),
+      );
+      if (row) this.db.run(
+        'DELETE FROM config_slack_public_context WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?',
         ...key,
       );
-      // Fences have the same bound without evicting messages a released reader keeps.
-      this.trimSlackPublicContextRoot(workspaceId, channelId, rootTs, 'config_slack_public_context_deletions');
+      this.trimSlackPublicContextRoot(workspaceId, channelId, root, 'config_slack_public_context_deletions');
       return true;
     });
   }
@@ -2264,6 +2324,9 @@ export class ConfigStoreLogic {
       'SELECT * FROM config_connection_accounts WHERE id = ?',
       input.id,
     ) as unknown as ConnectionAccountRow | undefined;
+    if (current && this.disconnectReserved(input.id)) {
+      throw new ConnectionAccountRevisionConflictError(input.id, expectedRevision ?? 0, current.revision);
+    }
     refuseV2SlotsUnderEnvOverride(input, current && rowToConnectionAccount(current).policy);
     const now = Date.now();
     if (!current) {
@@ -2351,6 +2414,60 @@ export class ConfigStoreLogic {
     });
   }
 
+  private disconnectReserved(id: string): boolean {
+    return Boolean(this.db.get('SELECT 1 FROM config_meta WHERE key = ?', 'unused_disconnect:' + id));
+  }
+
+  /** Reserve an unattached account before any remote revocation or secret deletion. */
+  beginUnusedDisconnect(id: string, revision: number): ConnectionAccount | undefined {
+    return this.db.transaction(() => {
+      if (this.getAgentConnectionBindingForAccount(id)) return undefined;
+      const row = this.db.get('SELECT * FROM config_connection_accounts WHERE id = ?', id) as unknown as ConnectionAccountRow | undefined;
+      if (!row || row.revision !== revision || row.lifecycle === 'revoked') return undefined;
+      // If a Worker died, only a newly confirmed removal may take over. The old
+      // revision can no longer finish and ordinary edits and binds stay fenced.
+      if (this.disconnectReserved(id)) {
+        if (row.lifecycle !== 'needs_attention' || Date.now() - row.updated_at < UNUSED_DISCONNECT_RETRY_MS) return undefined;
+        this.db.run('DELETE FROM config_meta WHERE key = ?', 'unused_disconnect:' + id);
+      }
+      const account = rowToConnectionAccount(row);
+      const reserved = this.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, revision);
+      this.db.run('INSERT INTO config_meta (key, value) VALUES (?, ?)', 'unused_disconnect:' + id, String(reserved.revision));
+      return reserved;
+    });
+  }
+
+  /** Release the fence and change state together. A failed write keeps the fence. */
+  finishUnusedDisconnect(id: string, revision: number, lifecycle: ConnectionAccount['lifecycle']): ConnectionAccount {
+    return this.db.transaction(() => {
+      const row = this.db.get('SELECT * FROM config_connection_accounts WHERE id = ?', id) as unknown as ConnectionAccountRow | undefined;
+      if (!row || row.revision !== revision || !this.db.run(
+        'DELETE FROM config_meta WHERE key = ? AND value = ?', 'unused_disconnect:' + id, String(revision),
+      ).changes) throw new ConnectionAccountRevisionConflictError(id, revision, row?.revision ?? 0);
+      return this.writeConnectionAccount({ ...rowToConnectionAccount(row), lifecycle }, revision);
+    });
+  }
+
+  /** The provider can take seconds to answer. Commit both limits only if neither side moved. */
+  saveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): AgentOwnedConnection | undefined {
+    return this.db.transaction(() => {
+      const current = this.getAgentConnectionBindingForAccount(account.id);
+      if (!current || account.policy.kind !== 'managed' || expected.connectionAccountId !== account.id ||
+          next.connectionAccountId !== account.id || next.agentId !== expected.agentId ||
+          !sameAgentConnectionBinding(current, expected)) return undefined;
+      const agent = this.getAgent(current.agentId);
+      if (!agent.enabled || agent.lifecycle === 'archived') return undefined;
+      const row = this.db.get('SELECT revision FROM config_connection_accounts WHERE id = ?', account.id);
+      if (Number(row?.revision) !== account.revision) return undefined;
+      return {
+        account: this.putConnectionAccount(account, account.revision),
+        binding: this.putAgentConnectionBindingRow({ ...current, resourceConstraints: next.resourceConstraints ?? {} }),
+      };
+    });
+  }
+
   applySignInGroup(change: SignInGroupChange): ConnectionAccount[] {
     const adapterId = change.adapterId.trim().toLowerCase();
     const conflict = () => new ManagedSignInGroupConflictError(adapterId, change.accountRef);
@@ -2433,6 +2550,8 @@ export class ConfigStoreLogic {
         account.policy.accountRef,
       );
       if (holders.every(({ id }) => id === account.id)) return { kind: 'last_reference' as const };
+      // A sibling keeps the remote sign-in. This transaction ends the reservation.
+      this.db.run('DELETE FROM config_meta WHERE key = ? AND value = ?', 'unused_disconnect:' + account.id, String(account.revision));
       return {
         kind: 'released' as const,
         account: this.writeConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision),
@@ -2463,11 +2582,16 @@ export class ConfigStoreLogic {
   putAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): AgentConnectionBinding | undefined {
     if (next.connectionAccountId !== expected.connectionAccountId) {
       throw new Error('A binding is compared and written for one connection account');
     }
     return this.db.transaction(() => {
+      if (expectedAccountRevision !== undefined) {
+        const account = this.db.get('SELECT revision FROM config_connection_accounts WHERE id = ?', expected.connectionAccountId);
+        if (Number(account?.revision) !== expectedAccountRevision) return undefined;
+      }
       const current = this.getAgentConnectionBindingForAccount(expected.connectionAccountId);
       return current && sameAgentConnectionBinding(current, expected)
         ? this.putAgentConnectionBindingRow(next)
@@ -2478,7 +2602,7 @@ export class ConfigStoreLogic {
   private putAgentConnectionBindingRow(input: AgentConnectionBindingInput): AgentConnectionBinding {
     this.requireActiveUserAgent(input.agentId);
     const account = this.db.get(
-      'SELECT provider_id, workspace_id FROM config_connection_accounts WHERE id = ?',
+      'SELECT provider_id, workspace_id, lifecycle, revision FROM config_connection_accounts WHERE id = ?',
       input.connectionAccountId,
     );
     if (!account) throw new Error(`Unknown connection account ${input.connectionAccountId}`);
@@ -2493,6 +2617,9 @@ export class ConfigStoreLogic {
       );
     }
     const existing = this.getAgentConnectionBindingForAccount(input.connectionAccountId);
+    if (!existing && (account.lifecycle === 'revoked' || this.disconnectReserved(input.connectionAccountId))) {
+      throw new Error('An unavailable connection account cannot be attached to an Agent.');
+    }
     if (existing && existing.agentId !== input.agentId) {
       throw new ConnectionAccountAlreadyBoundError(input.connectionAccountId, existing.agentId);
     }
@@ -4003,6 +4130,8 @@ export class ConfigStoreLogic {
         images_json TEXT,
         file_refs_json TEXT,
         gap_before_ts TEXT,
+        public_reply TEXT,
+        reply_to_ts TEXT,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts)
       )`,
@@ -4663,6 +4792,8 @@ function rowToSlackPublicContext(row: SlackPublicContextRow): SlackPublicContext
     ...(images.length ? { images } : {}),
     ...(fileRefs.length ? { fileRefs } : {}),
     ...(row.gap_before_ts ? { gapBeforeTs: row.gap_before_ts } : {}),
+    ...(row.public_reply === 'yes' && !row.content_version_ts ? { publicReply: true as const } : {}),
+    ...(row.reply_to_ts && row.role === 'agent' ? { replyToTs: row.reply_to_ts } : {}),
     ...(row.content_version_ts ? { contentVersionTs: row.content_version_ts } : {}),
     updatedAt: Number(row.updated_at),
   };
@@ -4731,6 +4862,8 @@ function slackPublicContextValues(
     row.imagesJson,
     row.fileRefsJson,
     input.gapBeforeTs ?? null,
+    input.publicReply && !input.contentVersionTs && input.role === 'human' ? 'yes' : null,
+    input.role === 'agent' ? input.replyToTs ?? null : null,
   ];
 }
 

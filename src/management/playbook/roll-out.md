@@ -14,7 +14,7 @@ If none of the person's test questions has passed yet, offer a test drive first 
 
 Ask only for what's missing, and put your draft answer in each question.
 
-- **Where it answers.** Until it joins a Channel, only its creator and the workspace's Owners and Admins can message it, unless its creator limits that to themselves in Admin. Once it's in a public Channel, everyone in the workspace can message it directly. If all its Channels are private, only their members can. For a Channel, find the ones the team asks in with `list_slack_channels`. `channels` in `get_agent` shows where it answers now.
+- **Where it answers.** Until it joins a Channel, only its creator and the workspace's Owners and Admins can message it, unless its creator limits that to themselves. Once it's in a public Channel, everyone in the workspace can message it directly. If all its Channels are private, only their members can. Check `dmAccess` in `get_agent`. The creator can use `set_agent_dm_access` with that version. Use `list_slack_channels` to find Channels and `get_agent` to see where it answers.
 - **Who can change it.** `creator_and_admins` keeps changes to its creator and the Owners and Admins. `all_workspace_members` lets every member change its instructions and connections. Suggest keeping it narrow unless the person wants the team to tune it.
 - **Who has to sign in.** A connection whose `owner` is `member` is personal: each person signs in with their own account, and the Agent uses it only for that person's requests. Name each such service: everyone who wants the Agent to use it for them signs in first. A `team` connection needs nothing from them.
 
@@ -39,6 +39,8 @@ Write a short message for the person to post in Slack, in their voice:
 Show it in one block the person can copy. Never post it or send it to anyone: the person posts it where they choose.
 
 ## 5. Plan the check-in
+
+When the person asks later whether the change helped, use `get_guide` topic `improve` to compare equivalent weeks. Do not schedule a review.
 
 Suggest a day about a week out to see how the team uses the Agent, and say what you'll look at then: its runs, what failed, and the questions people really asked (`get_guide` topic `check-in`). Close with the Agent's `links.slack` and `links.admin` from `get_agent`.
 

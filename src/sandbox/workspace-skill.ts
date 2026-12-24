@@ -97,7 +97,22 @@ const workspaceInstructions = (direct: boolean, scheduled?: ScheduledWorkspace) 
 ].join('\n');
 
 /** The workspace skill: the Agent reaches its coding workspace through tools. */
-export function codingWorkspaceSkill(mode: 'direct' | 'delegate' = 'delegate', scheduled?: ScheduledWorkspace): SkillConfig {
+export const PRACTICE_WORKSPACE_INSTRUCTION =
+  'GitHub access is read-only. Use bash in your sandbox for GitHub API reads. For a checkout, use the workspace tools yourself. ' +
+  'You can edit files and run tests locally. The workspace is discarded when this run ends.';
+
+export function codingWorkspaceSkill(mode: 'direct' | 'delegate' | 'read' = 'delegate', scheduled?: ScheduledWorkspace): SkillConfig {
+  if (mode === 'read') return {
+    name: 'workspace',
+    description: 'Read and test a granted repository in a temporary coding workspace.',
+    instructions: [
+      PRACTICE_WORKSPACE_INSTRUCTION,
+      'Use workspace_open, then workspace_exec to clone a granted repository into /workspace using git clone https://github.com/{owner}/{repo}.git. Authentication is automatic. Never include credentials.',
+      'Each workspace_exec starts a new shell. Set cwd to the checkout for each command. Use workspace_list_files, workspace_read and workspace_write for files in the checkout.',
+      'If the workspace is unavailable, explain the limit and use the Repositories API recipes for reads where possible.',
+    ].join('\n\n'),
+    enabled: true,
+  };
   return {
     name: 'workspace',
     description: scheduled?.description ??

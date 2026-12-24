@@ -57,6 +57,7 @@ docs/design/*
 !docs/design/callable-agent-runs.md
 !docs/design/event-triggers.md
 !docs/design/schedule-run-visibility.md
+!docs/design/conversation-review.md
 !docs/design/agent-first-admin-prototype/
 !docs/design/agent-first-admin-prototype/**
 !docs/runbooks/

@@ -207,6 +207,30 @@ export function createLiveWorkspaceManagementService(
     memory: getMemoryStateStore(env),
     routines: getRoutineStore(env),
     triggerTransport: slackTransport,
+    async placeWaitingAgents(workspaceId, agentIds) {
+      const { placeInSlack } = await import('../slack/agent-presence/place-in-slack.ts');
+      const reconciler = await presenceReconciler(workspaceId);
+      for (const agentId of agentIds) {
+        await placeInSlack({ config, identity, reconciler }, agentId).catch(() => undefined);
+      }
+    },
+    pendingSetup: {
+      config: config as ConfigStore, identity, routines: getRoutineStore(env),
+      schedulingAvailable: () => isCloudflareTarget() || nodeRoutineSchedulerAvailable(),
+      async channelView({ workspaceId, channelId, slackUserId, role, agent, starting }) {
+        const { scheduleChannelView } = await import('../slack/schedule-channel-view.ts');
+        const { permissionForRole } = await import('../auth/permissions.ts');
+        try {
+          return await scheduleChannelView({
+            workspaceId, channelId, slackUserId, botMustBeIn: starting,
+            configuresWorkspace: permissionForRole(role).has('admin.configure'),
+            transport: await agentDmPlacementFacts(env, agent, await slackTransport(workspaceId)),
+          });
+        } catch {
+          return 'unavailable';
+        }
+      },
+    },
     ...(env ? { env } : {}),
     settings,
     work: getWorkStore(env),

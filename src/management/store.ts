@@ -81,6 +81,7 @@ function managementAuditTarget(operation: ManagementOperation): string {
     return `channel:${operation.workspaceId}:${operation.channelId}`;
   }
   if (operation.kind === 'update_member') return `membership:${operation.membershipId}`;
+  if (operation.kind === 'admin_change') return `workspace:${operation.change.kind}`;
   if (operation.kind === 'remove_provider_credential') return `provider:${operation.providerId}`;
   if (isRoutineOperation(operation)) {
     return `routine:${operation.routineId ?? `${operation.workspaceId}:${'channelId' in operation ? operation.channelId : 'current_dm_thread'}`}`;
@@ -721,6 +722,8 @@ export class ManagementStoreLogic {
         operationId,
       );
       if (updated.changes !== 1) throw this.missingOperation(operationId);
+      const provider = request.operations.length ? undefined : result.receiptMetadata?.modelPreferences;
+      const count = provider ? '1' : String(request.operations.length);
       this.audit.appendIdempotent({
         eventId: `management:${operationId}`,
         domain: 'management',
@@ -734,13 +737,13 @@ export class ManagementStoreLogic {
         metadataJson: JSON.stringify({
           actingAgentId: actingAgentIdFromOriginKey(request.originKey) ?? 'human',
           authorization: 'live_membership_and_acting_agent',
-          operationCount: String(request.operations.length),
+          operationCount: count,
           operationId,
-          operationKind: request.operations[0]?.kind ?? 'unknown',
-          outcomeCount: String(result.outcomes.length),
+          operationKind: provider ? 'set_model_preferences' : request.operations[0]?.kind ?? 'unknown',
+          outcomeCount: provider ? '1' : String(result.outcomes.length),
           status: result.status,
-          target: request.operations[0] ? managementAuditTarget(request.operations[0]) : 'unknown',
-          targetCount: String(request.operations.length),
+          target: provider ? `provider:${provider}` : request.operations[0] ? managementAuditTarget(request.operations[0]) : 'unknown',
+          targetCount: count,
         }),
         idempotencyKey: `management:${request.organizationId}:${request.actorUserId}:${request.idempotencyKey}`,
       });

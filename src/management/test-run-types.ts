@@ -67,6 +67,7 @@ export interface PracticeKeptInput {
 /** What a run ran: the version handle get_agent returns, never a revision or an internal ID. */
 interface PracticeRan {
   agentVersion: string;
+  draftId?: string;
   model: string;
   effort?: string;
   /** Whether the Agent's memory was in its prompt. */
@@ -92,6 +93,8 @@ export interface PracticeLeftOut {
  */
 export interface TestRunResult {
   ran?: PracticeRan;
+  /** Private to paired reports. Includes memory revision and tools, excludes the edited instructions. */
+  comparisonDigest?: string;
   /** A connection with no reads was left out, so an answer that needs it can't be judged. */
   partial?: true;
   /** A follow-up's oldest answered turns that its message left out for length: the Agent never saw them. */
@@ -131,7 +134,7 @@ export interface TestRunResult {
     changeKey?: string | undefined;
   };
   /** What a schedule preview ran, in the schedule's place: `ran` names a direct message only. */
-  previewRan?: Omit<PracticeRan, 'place'> & { place: 'channel' | 'dm' };
+  previewRan?: Omit<PracticeRan, 'place' | 'draftId'> & { place: 'channel' | 'dm' };
   /** What a schedule preview read that its real run may be refused, known at admission. */
   previewGaps?: string[];
 }
@@ -179,12 +182,17 @@ export interface PracticeAsk {
  * a next step, or a form's values, each by label. The host writes the turn's
  * message, as it does for a press in Slack.
  */
-export interface PracticePress {
+interface PracticeChoice {
   card?: string | undefined;
   button?: string | undefined;
   option?: string | undefined;
   nextStep?: string | undefined;
   form?: Record<string, string> | undefined;
+}
+
+export interface PracticePress extends PracticeChoice {
+  /** Older stores see no choice and refuse, instead of pressing the first post. */
+  onPost?: PracticeChoice & { post: number };
   /** The caller, as Slack knows them: the one person who can press in a practice run. */
   byUserId: string;
 }
@@ -210,7 +218,7 @@ export interface TestRunAdmissionRequest extends PracticeAsk {
   /** The compiled plan's digest without what each compile makes anew. */
   planDigest: string;
   /** What admission knows of the run, kept beside its outcome. */
-  admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'checked' | 'fixes' | 'previewRan' | 'previewGaps'>;
+  admitted: Pick<TestRunResult, 'ran' | 'comparisonDigest' | 'partial' | 'off' | 'leftOut' | 'available' | 'checked' | 'fixes' | 'previewRan' | 'previewGaps'>;
   /** A press in place of the question; the lifecycle settles it (practice-press.ts) into `pressed` before admission. */
   press?: PracticePress;
   /**
@@ -226,6 +234,7 @@ export interface PracticeTurn {
   turn: number;
   question: string;
   reply: string;
+  routineResult?: TestRunResult['routineResult'];
   steps: readonly PracticeStep[];
   /** Its calls past the listed steps. */
   moreSteps?: number;
@@ -280,6 +289,8 @@ export type TestRunSettlement =
 /** What a run's caller learns of it: never its instance, submission, plan or IDs. */
 export interface TestRunView {
   runToken: string;
+  /** A cached preview may belong to a different key than the caller just supplied. */
+  idempotencyKey?: string;
   agentId: string;
   status: TestRunStatus;
   failure: TestRunFailure | null;

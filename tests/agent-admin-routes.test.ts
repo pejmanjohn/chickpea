@@ -4854,23 +4854,24 @@ test('revoked Agent-owned accounts are omitted from the Agent connection list', 
       workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct',
       defaultAgentId: 'agent_support',
     });
-    await fixture.store.createAgentOwnedConnection({
+    const { account } = await fixture.store.createAgentOwnedConnection({
       account: {
-      id: 'connection_revoked', workspaceId: 'T_TEST', ownerKind: 'member',
-      ownerMembershipId: 'membership_test_owner', createdByMembershipId: 'membership_test_owner',
-      providerId: 'google', label: 'Revoked Gmail', lifecycle: 'revoked',
-      policy: {
-        kind: 'managed', adapterId: 'composio', toolkit: 'gmail',
-        principalRef: 'chickpea:membership:membership_test_owner', accountRef: 'ca_revoked',
-        allowedCapabilities: ['gmail.profile.read'],
-      },
-      secretRefId: 'secret_revoked',
+        id: 'connection_revoked', workspaceId: 'T_TEST', ownerKind: 'member',
+        ownerMembershipId: 'membership_test_owner', createdByMembershipId: 'membership_test_owner',
+        providerId: 'google', label: 'Revoked Gmail', lifecycle: 'ready',
+        policy: {
+          kind: 'managed', adapterId: 'composio', toolkit: 'gmail',
+          principalRef: 'chickpea:membership:membership_test_owner', accountRef: 'ca_revoked',
+          allowedCapabilities: ['gmail.profile.read'],
+        },
+        secretRefId: 'secret_revoked',
       },
       binding: {
         agentId: 'agent_support', connectionAccountId: 'connection_revoked',
         providerId: 'google', allowedCapabilities: ['gmail.profile.read'], enabled: true,
       },
     });
+    await fixture.store.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
     const response = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/connections?workspaceId=T_TEST',
       { headers: auth() },

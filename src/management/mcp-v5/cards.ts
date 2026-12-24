@@ -20,6 +20,21 @@ export const CARD_URIS = Object.fromEntries(
 
 /** What each card is, for the resource list and for the model. */
 const CARD_TEXT: Record<CardName, { title: string; description: string; widgetDescription: string }> = {
+  'access-card': {
+    title: 'Choose Agent resources',
+    description: 'Search and review resource access across an Agent’s connected services.',
+    widgetDescription: 'The person chooses resources, reviews the changes and saves. Do not also save the same changes in chat.',
+  },
+  'preview-card': {
+    title: 'Private Slack preview',
+    description: 'Separate posts and practice buttons from a private schedule preview.',
+    widgetDescription: 'This private preview sends nothing to Slack. The person can try buttons for a practice charge. Continue other work without waiting.',
+  },
+  'setup-card': {
+    title: 'Finish Agent setup',
+    description: 'Channel, connections and waiting schedules for the Agent’s creator.',
+    widgetDescription: 'The creator can connect accounts and confirm schedules here. Do not repeat the checklist or start schedules for them.',
+  },
   'agent-card': {
     title: 'Chickpea Agent card',
     description: 'The card ChatGPT draws for an Agent proposal, creation, change or confirmation.',

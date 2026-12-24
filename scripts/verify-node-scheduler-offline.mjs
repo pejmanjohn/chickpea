@@ -51,10 +51,8 @@ const AGENT_ID = 'agent_default';
 const RESULT_MARKER = 'node-schedule-process-proof';
 const TERMINAL_STATUSES = new Set(['succeeded', 'no_op', 'failed', 'skipped']);
 const POLL_INTERVAL_MS = 100;
-// Flue reclaims a crashed process's submission only after its 30 s lease
-// expires. --expire-lease ends that lease in the database after the crash, so
-// the replacement's startup reconciliation reclaims it at once. The release
-// checkpoint runs without it and still proves Flue's own expiry.
+// The crashed process holds both the Flue submission and the routine
+// observation. Release checks let both expire on their own.
 const EXPIRE_LEASE = process.argv.includes('--expire-lease');
 
 assertNodeVersion();
@@ -390,7 +388,7 @@ try {
     const [occurrence] = await store.listRuns({ routineId: crashRoutine.id });
     const receipt = occurrence &&
       (await store.listAdmissions(occurrence.id)).at(-1)?.flueAgentReceipt;
-    return receipt && providerCalls.some((call) => call.held) ? occurrence : undefined;
+    return receipt && occurrence.observationOwner && providerCalls.some((call) => call.held) ? occurrence : undefined;
   });
   const admissionsBefore = await store.listAdmissions(inFlight.id);
   assert(admissionsBefore.at(-1)?.flueAgentReceipt, 'Persisted Flue receipt was not observed.');
@@ -405,15 +403,26 @@ try {
     } finally {
       transcripts.close();
     }
+    const state = new DatabaseSync(statePath);
+    try {
+      const { changes } = state.prepare(
+        "UPDATE routine_runs SET observation_lease_until = 1 WHERE id = ? AND status = 'running' AND observation_owner = ?",
+      ).run(inFlight.id, inFlight.observationOwner);
+      assert.equal(changes, 1, 'the crashed observer should still hold this occurrence');
+    } finally {
+      state.close();
+    }
   }
 
   holdProvider = false;
   run = launch(primaryEnvironment.file, primaryEnvironment.origin);
   await waitForReady(run.child, `${run.origin}${EVENTS_PATH}`, run.output);
+  // Natural recovery needs the 90 s observation lease, up to one 60 s
+  // heartbeat interval and time for the reply.
   const recovered = await poll('recovered scheduled occurrence', run, async () => {
     const occurrence = await store.getRun(inFlight.id);
     return occurrence && TERMINAL_STATUSES.has(occurrence.status) ? occurrence : undefined;
-  }, 45_000);
+  }, EXPIRE_LEASE ? 45_000 : 165_000);
   const admissionsAfter = await store.listAdmissions(inFlight.id);
   assert.equal(recovered.status, 'succeeded', JSON.stringify(recovered));
   assert.equal((await store.listRuns({ routineId: crashRoutine.id })).length, 1);

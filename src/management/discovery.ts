@@ -7,7 +7,7 @@ import {
   type McpErrorCode,
 } from '../config/mcp-errors.ts';
 import { McpOAuthError, resolveMcpOAuthAccessToken } from '../config/mcp-oauth.ts';
-import { discoverMcpTools, type McpDiscoveryResult } from '../config/mcp-test.ts';
+import type { McpDiscoveryResult } from '../config/mcp-test.ts';
 import { sameMcpServerUrl, validateMcpUrl, type createMcpGuardedFetch } from '../config/mcp-url.ts';
 import { mcpKeyRequest, resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
@@ -249,7 +249,7 @@ async function checkManagedConnection(
     grantedTools: input.grantedTools ?? server.allowedTools,
     ...(input.findTools ? { findTools: input.findTools } : {}),
     ...(input.toolSearch === undefined ? {} : { toolSearch: input.toolSearch }),
-  }, { discoverMcp: (target) => discoverMcpTools(target, undefined, input.createGuardedFetch) });
+  }, { discoverMcp: async (target) => (await import('../config/mcp-test.ts')).discoverMcpTools(target, undefined, input.createGuardedFetch) });
   if (checked.kind === 'ok') return { kind: 'ok', listing: checked.listing };
   if (server.authMode !== 'oauth' || checked.reason.code !== 'not_permitted') return checked;
   // A sign-in, not a key, lacks the permission, and signing in again can add it.
@@ -547,6 +547,7 @@ export async function discoverOpenMcpServer(input: {
   const validated = validateMcpUrl(input.server.url);
   if (!validated.ok) return testFailure(new McpBlockedUrlError(validated.reason), input.server.url);
   try {
+    const { discoverMcpTools } = await import('../config/mcp-test.ts');
     const result = await discoverMcpTools({
       id: input.server.id,
       url: validated.url,

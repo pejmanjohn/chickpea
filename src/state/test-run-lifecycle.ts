@@ -223,7 +223,7 @@ export class TestRunLifecycle {
     const { row } = admission;
     // A press's question is the host's text, written by the store. The message gives the time it was asked, as a direct message's request does.
     const { message, quoted } = request.message === undefined
-      ? practiceMessage(row.question ?? run.question, admission.earlier, { at, timezone: run.requesterTimezone })
+      ? practiceMessage(row.question ?? run.question, admission.earlier, { at, timezone: run.requesterTimezone }, run.press?.onPost?.post)
       : { message: request.message, quoted: 0 };
     // Before any wait, so the run is still admitted: the result says how many turns its Agent never saw.
     const dropped = admission.expired + admission.earlier.length - quoted;
@@ -543,6 +543,7 @@ export class TestRunLifecycle {
 function testRunView(row: TestRunRow): TestRunView {
   return {
     runToken: row.runToken,
+    idempotencyKey: row.idempotencyKey,
     agentId: row.agentId,
     status: row.status,
     failure: row.failure,

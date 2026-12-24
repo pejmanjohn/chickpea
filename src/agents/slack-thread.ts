@@ -237,6 +237,7 @@ import {
 import { BrowserTurnSession } from '../browser/turn-session.ts';
 import {
   codingWorkspaceInstruction,
+  PRACTICE_WORKSPACE_INSTRUCTION,
   codingWorkspaceSkill,
   type ScheduledWorkspace,
 } from '../sandbox/workspace-skill.ts';
@@ -1353,13 +1354,14 @@ function runtimePlanRepositoryOwner(repository: RuntimePlanRepositoryV2): string
  */
 export function runtimePlanSkills(
   plan: Pick<RuntimePlanV2, 'apiConnections' | 'mcpConnections' | 'repositories' | 'skills' | 'codingWorkspace' | 'runtimeModelRoute' | 'browserCapability' | 'websiteLogins'> &
-    Partial<Pick<RuntimePlanV2, 'agentId' | 'frontDesk'>>,
+    Partial<Pick<RuntimePlanV2, 'agentId' | 'frontDesk' | 'conversation'>>,
   options: { browser?: boolean; scheduledWorkspace?: ScheduledWorkspace } = {},
 ): ReturnType<typeof resolveProfileSkills> {
   const agentSkills = plan.skills.map((entry) => ({ ...entry, enabled: true }));
   // The Agent reaches its coding workspace through tools.
   const workspaceSkill = plan.codingWorkspace
-    ? codingWorkspaceSkill(plan.runtimeModelRoute?.source === 'native_engine' ? 'direct' : 'delegate', options.scheduledWorkspace)
+    ? codingWorkspaceSkill(plan.conversation && runtimePlanRepositoryAccess({ conversation: plan.conversation }) === 'read' ? 'read' :
+        plan.runtimeModelRoute?.source === 'native_engine' ? 'direct' : 'delegate', options.scheduledWorkspace)
     : undefined;
   // The browser skill rides with its tools, so it mounts only when the render
   // mounted them; like the workspace skill it comes last so a stored Agent
@@ -1527,7 +1529,8 @@ export function useRuntimePlanAgent(
   }
   if (runtimeInstructions) useInstruction(RUNTIME_PLAN_INSTRUCTIONS.sandboxMemory);
   if (plan.codingWorkspace && isCloudflareTarget() && !fileCompletion.repairing) {
-    useInstruction(codingWorkspaceInstruction(options.scheduledWorkspace?.lifetime));
+    useInstruction(runtimePlanRepositoryAccess(plan) === 'read' ? PRACTICE_WORKSPACE_INSTRUCTION :
+      codingWorkspaceInstruction(options.scheduledWorkspace?.lifetime));
   }
   if (runtimeInstructions) {
     useInstruction(RUNTIME_PLAN_INSTRUCTIONS.freshSandbox);

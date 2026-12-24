@@ -791,6 +791,20 @@ function pressing(installation: HostedInstallation, options: Parameters<typeof a
   return store.admit({ ...request, pressed: { turn: latest.turn, captured: settled.captured, question: settled.question } }, at);
 }
 
+test('a preview press targets its own post even when two posts have identical buttons', () => {
+  const first = capturedCards('practice:findings', NOON);
+  const second = { ...first, id: displaySurfaceId(first.turnJobId, 1, 2) };
+  const press = { byUserId: 'U_CALLER', onPost: { card: '2', button: 'Dismiss', post: 2 } };
+  const result = pressCaptured([first, second], press, NOON + 1);
+  assert.ok(result.ok);
+  assert.deepEqual(result.captured[0], first);
+  assert.ok(result.captured[1]?.cardSettlements?.[1]);
+  assert.ok(result.question.includes(second.id.slice(0, 8)));
+  assert.equal(pressCaptured([first, second], { ...press, onPost: { ...press.onPost, post: 3 } }, NOON + 1).ok, false);
+  assert.equal(pressCaptured([first, second], { byUserId: press.byUserId }, NOON + 1).ok, false);
+  assert.equal(pressCaptured(result.captured, press, NOON + 2).ok, false);
+});
+
 function answerWithCaptured(installation: HostedInstallation, testRunId: string, captured: UiSurfaceRecord[]): void {
   const row = installation.stores.testRuns.get(testRunId)!;
   const recorder = new TestRunUsageRecorder(installation.stores.usage.getOperation(row.usageOperationId)!.operation);

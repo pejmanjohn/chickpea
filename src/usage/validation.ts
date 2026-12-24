@@ -136,6 +136,7 @@ export function normalizePutRunSteps(input: PutRunStepsInput): PutRunStepsInput 
       tool: step.tool,
       outcome,
       ...(step.reason === undefined ? {} : { reason: enumValue(step.reason, RUN_STEP_REASONS, 'step reason') }),
+      ...(step.responseCut === undefined ? {} : { responseCut: enumValue(step.responseCut, ['saved', 'partial'] as const, 'cut response') }),
       wrote,
     };
   });
@@ -333,6 +334,7 @@ function normalizeRunHistoryScope(scope: UsageRunHistoryScope): UsageRunHistoryS
   }
   return {
     membershipId: opaqueId(scope.membershipId, 'run history member', true),
+    ...(scope.channelsOnly ? { channelsOnly: true as const } : {}),
     ...(scope.channelIds === undefined
       ? {}
       : { channelIds: [...new Set(scope.channelIds.map((id) => opaqueId(id, 'run history Channel', true)))] }),

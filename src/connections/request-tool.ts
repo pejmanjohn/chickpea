@@ -168,30 +168,48 @@ type RefusalReason =
   | 'token_unavailable'
   | 'failed';
 
+async function save(sandbox: () => SavingSandbox, toolCallId: string, whole: SavedText) {
+  const size = whole.text.length;
+  let env: SavingSandbox;
+  try {
+    env = sandbox();
+  } catch {
+    return undefined;
+  }
+  if ((savedChars.get(env) ?? 0) + size > MAX_SAVED_RESPONSES_CHARS) return undefined;
+  savedChars.set(env, (savedChars.get(env) ?? 0) + size);
+  try {
+    const path = env.resolvePath(`${SAVED_RESPONSES_DIR}/${toolCallId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}.${whole.json ? 'json' : 'txt'}`);
+    await env.writeFile(path, whole.text);
+    // As the read tool counts them: a last line break ends a line rather than starting one.
+    let lines = whole.text.endsWith('\n') ? 0 : 1;
+    for (let at = whole.text.indexOf('\n'); at !== -1; at = whole.text.indexOf('\n', at + 1)) lines += 1;
+    return { path, lines };
+  } catch {
+    savedChars.set(env, (savedChars.get(env) ?? 0) - size);
+    return undefined;
+  }
+}
+
+/** Keep the same file and turn limits for catalog reads and custom APIs. */
+export async function largeCatalogRead(bytes: Uint8Array, limit: number, sandbox: () => SavingSandbox, toolCallId: string) {
+  const { shown, whole } = readConnectionResponse(bytes, 'application/json', [], {
+    maxChars: Math.min(MAX_CONNECTION_RESPONSE_CHARS, Math.floor((limit - 1024) / 4)),
+    whole: { maxChars: MAX_SAVED_RESPONSE_CHARS },
+  });
+  if (!shown.responseTruncated || typeof shown.response !== 'string' || typeof shown.responseChars !== 'number') {
+    return JSON.stringify(shown.response);
+  }
+  const saved = whole ? await save(sandbox, toolCallId, whole) : undefined;
+  return JSON.stringify({
+    ...shown,
+    ...(saved ? { savedTo: saved.path } : {}),
+    hint: cutHint(shown.responseChars, saved, whole?.json === true, shown.response.length),
+  });
+}
+
 export function createConnectionRequestTool(options: ConnectionRequestToolOptions) {
   const log = options.log ?? ((event) => console.info('[chickpea] connection_request', event));
-  const save = async (sandbox: () => SavingSandbox, toolCallId: string, whole: SavedText) => {
-    const size = whole.text.length;
-    let env: SavingSandbox;
-    try {
-      env = sandbox();
-    } catch {
-      return undefined;
-    }
-    if ((savedChars.get(env) ?? 0) + size > MAX_SAVED_RESPONSES_CHARS) return undefined;
-    savedChars.set(env, (savedChars.get(env) ?? 0) + size);
-    try {
-      const path = env.resolvePath(`${SAVED_RESPONSES_DIR}/${toolCallId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}.${whole.json ? 'json' : 'txt'}`);
-      await env.writeFile(path, whole.text);
-      // As the read tool counts them: a last line break ends a line rather than starting one.
-      let lines = whole.text.endsWith('\n') ? 0 : 1;
-      for (let at = whole.text.indexOf('\n'); at !== -1; at = whole.text.indexOf('\n', at + 1)) lines += 1;
-      return { path, lines };
-    } catch {
-      savedChars.set(env, (savedChars.get(env) ?? 0) - size);
-      return undefined;
-    }
-  };
   return defineTool({
     name: CONNECTION_REQUEST_TOOL_NAME,
     description: DESCRIPTION,
@@ -410,9 +428,9 @@ type SavingSandbox = Pick<Sandbox, 'resolvePath' | 'writeFile'>;
 type SavedText = NonNullable<ConnectionResponse['whole']>;
 
 /** Beside a cut response: how much the model got, and how it reads the rest. */
-function cutHint(total: number, saved: { path: string; lines: number } | undefined, json: boolean): string {
+function cutHint(total: number, saved: { path: string; lines: number } | undefined, json: boolean, shown = MAX_CONNECTION_RESPONSE_CHARS): string {
   const count = (value: number) => value.toLocaleString('en-US');
-  const cut = `Cut: this is only the first ${count(MAX_CONNECTION_RESPONSE_CHARS)} of ${count(total)} characters, so don't answer as if it were all of it.`;
+  const cut = `Cut: this is only the first ${count(shown)} of ${count(total)} characters, so don't answer as if it were all of it.`;
   if (!saved) {
     return `${cut} Chickpea didn't keep the rest. Ask the service for less, such as fewer records per page or fewer fields, and follow its next-page cursor or link to read it all.`;
   }

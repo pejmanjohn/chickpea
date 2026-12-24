@@ -13,6 +13,7 @@ import type { ConversationStreamChunk } from '@flue/runtime';
 
 import { practiceName, readService, stepNames, type StepNamePlan } from '../agents/practice-steps.ts';
 import { mountedMcpToolPrefix } from '../config/mcp-tool-name.ts';
+import { isCutMcpResult } from '../config/mcp-tool-result-bound.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
 import { CONNECTION_REQUEST_TOOL_NAME } from '../connections/request-tool.ts';
@@ -74,6 +75,7 @@ interface ObservedCall {
   answer: Answer;
   /** A read: one of Chickpea's own, a marked MCP read, a connector read, or a GET or HEAD request. */
   read: boolean;
+  responseCut?: 'saved' | 'partial';
   /** The step's names, resolved from the call's input when it started; the input itself is not kept. */
   service: string | undefined;
   tool: string;
@@ -124,7 +126,7 @@ export class RoutineSideEffectTracker {
         return;
       case 'tool-output': {
         const call = this.#calls.get(chunk.toolCallId);
-        if (call) this.#settle(call, 'returned', answered(call.toolName, chunk.output));
+        if (call) this.#returned(call, chunk.output);
         return;
       }
       case 'tool-output-error': {
@@ -206,14 +208,17 @@ export class RoutineSideEffectTracker {
     for (const call of this.#calls.values()) {
       if (call.read) {
         if (call.state === 'returned' && call.service) read.add(call.service);
-        continue;
+        if (!call.responseCut) continue;
       }
-      if (steps.length < RUN_STEPS_MOST) steps.push(this.#step(call));
-      else moreSteps += 1;
+      steps.push(this.#step(call));
+      if (steps.length > RUN_STEPS_MOST) {
+        dropLastStep(steps);
+        moreSteps += 1;
+      }
     }
     // Long names list fewer steps: the row stays under its bound, and every step past it is counted.
     while (steps.length > 0 && stepsBytes(steps) > RUN_STEPS_JSON_BYTES) {
-      steps.pop();
+      dropLastStep(steps);
       moreSteps += 1;
     }
     return { steps, moreSteps, read: [...read].slice(0, RUN_STEP_READ_MOST) };
@@ -221,6 +226,10 @@ export class RoutineSideEffectTracker {
 
   #step(call: ObservedCall): RunStep {
     const named = { kind: 'tool' as const, ...(call.service === undefined ? {} : { service: call.service }), tool: call.tool };
+    if (call.read && call.responseCut) {
+      const read = { ...named, wrote: 'no' as const, responseCut: call.responseCut };
+      return call.answer === 'executed' ? { ...read, outcome: 'ok' } : { ...read, outcome: 'failed', reason: 'failed' };
+    }
     if (call.state === 'started') return { ...named, outcome: 'unknown', reason: 'unknown', wrote: 'unknown' };
     if (call.state === 'errored') return { ...named, outcome: 'failed', reason: 'failed', wrote: 'unknown' };
     switch (call.answer) {
@@ -238,7 +247,7 @@ export class RoutineSideEffectTracker {
     for (const part of message.parts) {
       if (part.type !== 'dynamic-tool' || typeof part.toolName !== 'string' || typeof part.toolCallId !== 'string') continue;
       const call = this.#record(part.toolCallId, part.toolName, part.input, 'started');
-      if (part.state === 'output-available') this.#settle(call, 'returned', answered(part.toolName, part.output));
+      if (part.state === 'output-available') this.#returned(call, part.output);
       else if (part.state === 'output-error') this.#settle(call, 'errored', 'uncertain');
     }
   }
@@ -264,6 +273,16 @@ export class RoutineSideEffectTracker {
     return call;
   }
 
+  #returned(call: ObservedCall, output: unknown): void {
+    if (call.state !== 'started') return;
+    if (call.read && call.toolName.startsWith('mcp__') && isCutMcpResult(output)) call.responseCut = 'partial';
+    if (call.read && (call.toolName === CONNECTION_REQUEST_TOOL_NAME || MANAGED_CONNECTOR_CATALOG.capabilityForToolName(call.toolName))) {
+      const cut = cutResponse(output);
+      if (cut) call.responseCut = cut;
+    }
+    this.#settle(call, 'returned', answered(call.toolName, output));
+  }
+
   /** A call only moves forward: a replayed snapshot never undoes a returned output. */
   #settle(call: ObservedCall, state: Exclude<CallState, 'started'>, answer: Answer): void {
     if (call.state !== 'started') return;
@@ -273,6 +292,19 @@ export class RoutineSideEffectTracker {
 }
 
 const encoder = new TextEncoder();
+
+/** Preserve the order and priority of writes when a run has many cut reads. */
+function dropLastStep(steps: RunStep[]) {
+  steps.splice(steps.findLastIndex(step => step.responseCut !== undefined), 1);
+}
+
+function cutResponse(output: unknown): RunStep['responseCut'] {
+  if (typeof output === 'string' && output.includes('"responseTruncated"')) {
+    try { output = JSON.parse(output); } catch { return undefined; }
+  }
+  if (typeof output !== 'object' || !output || !('responseTruncated' in output) || output.responseTruncated !== true) return undefined;
+  return 'savedTo' in output && typeof output.savedTo === 'string' ? 'saved' : 'partial';
+}
 
 function stepsBytes(steps: readonly RunStep[]): number {
   return encoder.encode(JSON.stringify(steps)).byteLength;
