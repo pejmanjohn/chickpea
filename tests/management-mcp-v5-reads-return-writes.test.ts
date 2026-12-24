@@ -204,6 +204,27 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
     read: 'get_agent',
     fields: { ...agentChange, 'repositories.repository': out('repositories.repository') },
   },
+  save_event_trigger: {
+    read: 'list_event_triggers',
+    fields: {
+      agentId: out('agentId'), triggerId: out('triggers.triggerId'), version: out('triggers.version'),
+      sender: out('triggers.definition.sender'), channelId: out('triggers.definition.channelId'),
+      timezone: out('triggers.definition.timezone'), name: out('triggers.definition.name'), task: out('triggers.definition.task'),
+      'filter.types': out('triggers.definition.filter.types'),
+      'filter.conditions.path': out('triggers.definition.filter.conditions.path'),
+      'filter.conditions.op': out('triggers.definition.filter.conditions.op'),
+      'filter.conditions.value': out('triggers.definition.filter.conditions.value'),
+      groupBy: out('triggers.definition.groupBy'), connectionIds: out('triggers.definition.connectionIds'),
+      idempotencyKey: IDEMPOTENCY,
+    },
+  },
+  control_event_trigger: {
+    read: 'list_event_triggers',
+    fields: {
+      agentId: out('agentId'), triggerId: out('triggers.triggerId'), version: out('triggers.version'),
+      action: out('triggers.paused'), idempotencyKey: IDEMPOTENCY,
+    },
+  },
   save_schedule: {
     read: 'list_schedules',
     fields: {

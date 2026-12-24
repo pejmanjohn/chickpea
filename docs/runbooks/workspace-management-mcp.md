@@ -329,6 +329,17 @@ Over MCP, `list_schedules` also lists the signed-in person's own DM routines and
 
 Eligible full Slack members are provisioned automatically the first time they interact with an Agent. Guests and Slack Connect users are not provisioned. A full member can create an Agent and inspect or mutate only Agents allowed by that Agent's edit policy. Owners and Admins see the team list in `inspect_workspace`, as Admin shows them the Team page; only Owners change an existing membership's role or status. Provider inspection, the Workspace models, and provider mutations remain Admin/Owner-only; provider results expose availability and affected Agents, never a key or environment-secret value. Deployment-provided credentials are visibly read-only.
 
+## Event triggers
+
+Agent editors use `get_guide` with topic `triggers` to set up an incoming webhook.
+
+1. Call `list_event_triggers` for the Agent. It lists the supported senders, rules from Admin, and usable connections. Follow `nextAfter` until it is absent. Pass a `triggerId` to read one definition. Private Channel details require membership.
+2. Use `check_event_trigger` to compare a synthetic event with the rule. Try a near miss too. For a GitHub merge, check that a closed pull request with `merged: false` fails. This check runs no model and sends no post.
+3. Show the task, Channel, event rule, grouping, time zone, and chosen connections. After agreement, call `save_event_trigger`. An identical retry uses the same key. Only the person the trigger runs as can edit it. Send the current version and keep the sender, Channel, and time zone unchanged.
+4. For a new trigger, open the Agent in Admin and choose **Triggers** and **Set up**. Admin handles the address, signing secret, paid preview, and deletion. Read the trigger again after the sender delivers a test. A signed delivery sets `connected` even if the rule rejects the event. Verify a Slack post separately.
+
+Use `control_event_trigger` to pause or resume a trigger with its version. An editor who cannot see the Channel can still stop the trigger. After a conflict, read the current definition and confirm the revised change.
+
 ## Run history
 
 `list_agent_runs` and `get_agent_run` (`src/management/mcp-v5/run-history.ts`) return two kinds of run: the caller's own 1:1 direct messages with an Agent, and the Agent's runs in public Slack Channels. Other people's direct messages, group DMs and private Channels never leave, for an Owner or Admin too. Neither tool reads a run's raw tool results, the work ledger's copy of a message, or a Help-improve copy, and a test fails if the module graph reaches `src/review/`.

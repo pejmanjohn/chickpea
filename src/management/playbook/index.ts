@@ -17,6 +17,7 @@ export const PLAYBOOK_TOPICS = [
   'test-drive',
   'edit',
   'schedule',
+  'triggers',
   'roll-out',
   'check-in',
 ] as const;
@@ -31,6 +32,7 @@ export const PLAYBOOK_TOPIC_ABOUT = {
   'test-drive': 'Practice an Agent on its test questions, judge each answer, and fix one thing at a time.',
   edit: 'Change an Agent: its instructions, name, model, memory, skills or Channels. Turn it off, or delete it.',
   schedule: 'Make an Agent post on a schedule, after practicing its task once.',
+  triggers: 'Start an Agent from an incoming webhook. Check a filter, save a trigger, connect the sender, or pause and resume it.',
   'roll-out': 'Share an Agent with the team: its Channels, who can change it, and an announcement the person posts.',
   'check-in': 'See how Agents are doing and how the team uses them, and turn failed real asks into tests.',
 } as const satisfies Record<PlaybookTopic, string>;

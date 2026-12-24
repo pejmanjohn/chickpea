@@ -28,6 +28,7 @@ export const MCP_TEST_PATTERNS = [
   // removed 4.x names, the card host, confirmations, undo, proposals, previews
   // and the write rules MCP shares with Admin.
   'tests/management-*.test.ts',
+  'tests/event-trigger-admin.test.ts',
   // The cards' models and renders, MCP OAuth and clients, tool policy.
   'tests/mcp-*.test.ts',
   // Test runs and the read-only test turn they start.

@@ -27,6 +27,7 @@ import * as guide from './guide.ts';
 import * as reads from './reads.ts';
 import type { FiveZeroDeps } from './reads.ts';
 import * as board from './board-schemas.ts';
+import * as triggers from './event-trigger-schemas.ts';
 import * as runHistory from './run-history-schemas.ts';
 import * as schedulePreview from './schedule-preview-schemas.ts';
 import { listScheduleRuns } from './schedule-runs.ts';
@@ -179,6 +180,20 @@ export const FIVE_ZERO_TOOLS = {
     input: schemas.getAgentMemoryInput,
     output: schemas.getAgentMemoryOutput,
     run: (deps, args) => reads.getAgentMemory(deps, args),
+  }),
+  list_event_triggers: tool({
+    title: 'List event triggers',
+    description: `See which incoming webhooks can start this Agent, available senders and connections, setup and delivery status. ${guideFirst('triggers')} Send triggerId for the full definition before editing. Only Agent editors can read triggers. No signing secrets or event bodies.`,
+    input: triggers.listEventTriggersInput,
+    output: triggers.listEventTriggersOutput,
+    run: async (deps, args) => (await import('./event-triggers.ts')).listEventTriggers(deps, args),
+  }),
+  check_event_trigger: tool({
+    title: 'Check an event filter',
+    description: 'Check a proposed webhook filter against one synthetic example. Shows the event type, which conditions held and whether grouping found a value. Does not verify a signature, store the example, start the Agent or post to Slack. Never pass secrets.',
+    input: triggers.checkEventTriggerInput,
+    output: triggers.checkEventTriggerOutput,
+    run: async (deps, args) => (await import('./event-triggers.ts')).checkEventTrigger(deps, args),
   }),
   list_schedules: tool({
     title: 'List schedules',
@@ -558,6 +573,22 @@ export const FIVE_ZERO_TOOLS = {
     output: schemas.setAgentRepositoriesOutput,
     write: writeHints({ destructive: true }),
     run: (deps, args) => connections.setAgentRepositories(deps, args),
+  }),
+  save_event_trigger: tool({
+    title: 'Save an event trigger',
+    description: `Create or replace a webhook trigger for an Agent in a Slack Channel. ${guideFirst('triggers')} Show the rule, task, Channel and connections and wait for agreement. Finish new triggers in Admin. Never ask for a signing secret. Edits take effect immediately and require the version from list_event_triggers.`,
+    input: triggers.saveEventTriggerInput,
+    output: triggers.eventTriggerChangeOutput,
+    write: writeHints({ destructive: true }),
+    run: async (deps, args) => (await import('./event-triggers.ts')).saveEventTrigger(deps, args),
+  }),
+  control_event_trigger: tool({
+    title: 'Pause or resume an event trigger',
+    description: 'Pause a webhook trigger to stop future runs or resume it with its saved task, Channel and permissions. Applies immediately. Send the version from list_event_triggers. Does not send an event or change the signing secret.',
+    input: triggers.controlEventTriggerInput,
+    output: triggers.eventTriggerChangeOutput,
+    write: writeHints({ destructive: true }),
+    run: async (deps, args) => (await import('./event-triggers.ts')).controlEventTrigger(deps, args),
   }),
   save_schedule: tool({
     title: 'Save a schedule',
