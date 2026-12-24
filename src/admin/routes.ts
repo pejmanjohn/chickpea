@@ -1,4 +1,5 @@
-import { errorFacts, errorKind, fixedMessageDigest, routineErrorCode, slackCode } from '../observability/error-facts.ts';
+import { requestError, requestFacts } from '../http/lazy-routes.ts';
+import { errorFacts, errorKind, slackCode } from '../observability/error-facts.ts';
 import {
   agentAppPresenceHooks, agentDmPlacementFacts, agentSlackAppsHost,
 } from '../slack/agent-apps/index.ts';
@@ -2151,7 +2152,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     if (executionContext && typeof executionContext.waitUntil === 'function') {
       executionContext.waitUntil(task().catch((error) => {
-        console.error('[chickpea] Deferred auth audit write failed:', errorFacts(error));
+        console.error('[chickpea] Deferred auth audit write failed:', { step: 'audit_write', ...errorFacts(error) });
       }));
       return Promise.resolve();
     }
@@ -3557,7 +3558,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     } catch (error) {
       console.error(
         '[chickpea] Admin authentication initialization failed:',
-        errorFacts(error),
+        { step: 'auth_service', ...errorFacts(error) },
       );
       return c.json({ error: 'authentication_unavailable' }, 503);
     }
@@ -7168,7 +7169,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   let billingApi: Promise<Hono> | undefined;
   const billingRoutes = async (c: Context) => {
     billingApi ??= import('./billing-api.ts')
-      .then(({ createBillingAdminApi }) => new Hono().route('/admin/api', createBillingAdminApi(billingOptions)))
+      .then(({ createBillingAdminApi }) => new Hono().onError(requestError).route('/admin/api', createBillingAdminApi(billingOptions)))
       .catch((error: unknown) => {
         billingApi = undefined;
         throw error;
@@ -10571,14 +10572,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (error.code === 'routine_version_conflict') {
           return c.json({ error: error.code, ...error.details }, 409);
         }
-        const messageDigest = fixedMessageDigest(error.message);
         console.warn({
           event: 'chickpea.admin.schedule_control_rejected',
           agentId: c.req.param('id'),
           scheduleId: c.req.param('scheduleId'),
           action: parsed.output.action,
-          code: routineErrorCode(error.code),
-          ...(messageDigest ? { messageDigest } : {}),
+          code: errorFacts(error).code ?? 'unknown',
         });
         return c.json({ error: error.code }, 400);
       }
@@ -14642,7 +14641,7 @@ function managedDisconnectFailure(
 }
 
 function internalError(
-  c: { json(body: { error: string; message?: string }, status: 500 | 503): Response },
+  c: Context,
   err: unknown,
 ): Response {
   // A hosted deployment whose keyring will not load: every saved model key is
@@ -14653,7 +14652,7 @@ function internalError(
       message: 'Model provider keys are temporarily unavailable. Try again shortly.',
     }, 503);
   }
-  console.error('[chickpea] admin API failure:', errorFacts(err));
+  console.error('[chickpea] admin API failure:', { ...requestFacts(c), ...errorFacts(err) });
   return c.json({ error: 'internal_error' }, 500);
 }
 

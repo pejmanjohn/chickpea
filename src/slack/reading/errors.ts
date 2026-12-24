@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import { slackPlatformErrorCode } from '../errors.ts';
 
 /**
@@ -26,14 +27,13 @@ export type SlackReadErrorCode =
   | 'not_found'
   | 'unavailable';
 
-export class SlackReadError extends Error {
+export class SlackReadError extends NamedError {
   constructor(
     readonly code: SlackReadErrorCode,
     message: string = SLACK_READ_MESSAGES[code],
     readonly retryAt?: number,
   ) {
     super(message);
-    this.name = 'SlackReadError';
   }
 }
 

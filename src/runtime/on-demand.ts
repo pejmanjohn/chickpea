@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 /**
  * A capability loaded with `import()` on first use instead of at Worker
  * startup. Every module the entry imports statically loads before a Durable
@@ -15,10 +16,9 @@ declare const loadedBrand: unique symbol;
 /** A value that came from `OnDemand.load()` or `require()`. */
 export type Loaded<T> = T & { readonly [loadedBrand]: true };
 
-export class CapabilityNotLoadedError extends Error {
+export class CapabilityNotLoadedError extends NamedError {
   constructor(readonly capability: string) {
     super(`${capability} is used before it was loaded. Load it at an async seam first.`);
-    this.name = 'CapabilityNotLoadedError';
   }
 }
 

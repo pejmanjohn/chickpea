@@ -12,6 +12,7 @@
  * refuses the request. A positive answer serves an installation for at most
  * 30 seconds; a refusal is never reused, so added credits apply at once.
  */
+import { NamedError } from '../core-error.ts';
 import { errorKind } from '../observability/error-facts.ts';
 import { errorChainIncludes } from './error-chain.ts';
 import { requireInstallationScope } from './installation-scope.ts';
@@ -208,8 +209,7 @@ export const DAILY_LIMIT_CODE = 'daily_limit';
  * sent. The message carries the code and the cause, since a Flue failure
  * keeps only its text (see outOfUsageOf).
  */
-export class CreditsExhaustedError extends Error {
-  readonly name = 'CreditsExhaustedError';
+export class CreditsExhaustedError extends NamedError {
   readonly code = CREDITS_EXHAUSTED_CODE;
   readonly refusal: OutOfUsage;
   constructor(cause?: OutOfUsageCause) {
@@ -224,8 +224,7 @@ export class CreditsExhaustedError extends Error {
  * the resume time in epoch seconds, since a Flue failure keeps only its text
  * (see dailyLimitOf).
  */
-export class DailyLimitError extends Error {
-  readonly name = 'DailyLimitError';
+export class DailyLimitError extends NamedError {
   readonly code = DAILY_LIMIT_CODE;
   readonly limit: DailyLimitAdmission;
   constructor(limit: Pick<DailyLimitAdmission, 'scope' | 'resumesAt'>) {
@@ -240,8 +239,7 @@ export function platformFundingRefusalError(refusal: PlatformFundingRefusal): Cr
 }
 
 /** The host could not say whether a platform-funded request may be sent or what it costs. */
-export class PlatformFundingUnavailableError extends Error {
-  readonly name = 'PlatformFundingUnavailableError';
+export class PlatformFundingUnavailableError extends NamedError {
   readonly code = 'credits_unavailable';
   constructor(cause?: unknown) {
     super('Chickpea credits could not be checked (credits_unavailable).', cause === undefined ? undefined : { cause });

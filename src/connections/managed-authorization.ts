@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { constantTimeTextEqual } from '../security/constant-time.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { sha256Hex, toHex } from '../security/digest.ts';
@@ -57,7 +58,7 @@ export function managedAuthorizationAttemptId(
     `${variant}${hash.slice(16, 19)}-${hash.slice(19, 31)}`;
 }
 
-export class ManagedAuthorizationError extends Error {
+export class ManagedAuthorizationError extends CoreError {
   constructor(readonly code:
     | 'invalid'
     | 'expired'

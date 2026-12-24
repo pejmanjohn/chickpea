@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import timers from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil-works/pi-ai';
@@ -281,7 +282,7 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string, bound
   };
 }
 
-export class HistoryOverflow extends Error {}
+export class HistoryOverflow extends CoreError {}
 
 type SummaryOutcome = 'ok' | 'unmatched' | 'refused' | 'stopped' | 'failed';
 type SummaryTurn = Extract<Command, { kind: 'start' }>['turn'];

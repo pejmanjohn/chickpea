@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import type { SlackInboundEnvelope } from '../transport/types.ts';
 import {
   isHostUiActionId,
@@ -303,10 +304,9 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const KEY_PART_PATTERN = /^[A-Za-z0-9_-]{16,256}$/;
 const OPERATION_SET = new Set<string>(GATEWAY_SLACK_OPERATIONS);
 
-export class GatewayProtocolError extends Error {
+export class GatewayProtocolError extends NamedError {
   constructor(readonly code: string) {
     super(`Chickpea gateway protocol error (${code})`);
-    this.name = 'GatewayProtocolError';
   }
 }
 

@@ -381,20 +381,39 @@ including the outer one.
   the same trace to `state_rpc` for the store method, `model_step` for the
   provider attempt or `chickpea.mcp.http` for the tool request. For a
   scheduled run, start at `run.failed` and follow the submission references.
-- Only exact Core sentences in [the failure classifier](../../src/observability/error-facts.ts)
-  get a `messageDigest`, the first 12 hexadecimal characters of SHA-256
-  over UTF-8. Group repeats within the same event. Arbitrary messages have
-  no digest because it would let a reader test guesses about private text.
+- For storage failures, check `code` for a recognized SQLite result such as
+  `SQLITE_CONSTRAINT`. Worker limits can give `overloaded`, `subrequest_limit`,
+  `cpu_limit` or `memory_limit`. A request failure gives the HTTP method and
+  matched route pattern. A scheduled duty gives the validated installation ID
+  when available. A registry failure names the `listActive` step.
+- Group failures by operation, class and code. Only recognized provider words
+  survive, including in a serialized HTTP body or stream error. An unrecognized
+  message has no fingerprint. A failure with only free text may leave just
+  the operation and `Error` or `unknown`.
 
-Keep captures private. The pinned Flue runtime (2.3.1) writes
-`[flue:submission-processing]` directly to the console if its background
-submission task rejects. On Cloudflare this includes the Agent name, instance
-ID and submission ID with operation `process`. On Node it includes the
-submission ID with operation `process_submission` and skips DOM `AbortError`.
-Both include `outcome: failed` and the original error, which can contain
-text, a stack and nested causes. Flue emits its recovery event after the
-write. Core's subscribers cannot filter it. Platform exception records can
-also contain error details.
+Pinned Flue 2.3.1 writes directly to the console across submission processing,
+reconciliation, persistence, subscription callbacks, compaction, tracing,
+startup and HTTP error rendering. Some writes precede recovery notifications.
+Core installs a filter on the Node, Worker and native engine companion entries.
+For console calls starting with `[flue`, it projects Error arguments to
+failure facts and up to four frames, and removes appended exception text.
+A frame gives a hashed file reference, line and column. Match `fileRef` with
+`opaqueId('errorfile', basename)` on the deployed bundle. Slack intake errors
+use the same frames. For an already rendered Flue exception, look for the
+reference and recognized type when present. A compaction failure can retain
+only its label. The Slack channel handlers catch exceptions before rendering
+and log a reference matching the response's `flue-error-ref` header.
+
+Better Auth's configured logger projects each argument separately. A free-text
+warning can have only its level and `unknown`. Keep captures private. These
+sources can still contain raw text outside the filter's scope.
+
+| Writer | When | What can appear |
+| --- | --- | --- |
+| Flue console | A call passes a separate argument that is not an Error | Submission metadata or a thrown string or plain object |
+| Flue Workers AI binding adapter | A server-sent event has unparseable data | Up to 200 characters of the payload under the separate `Workers AI` prefix |
+| Node launcher | Production startup rejects | The top-level error message or stringified thrown value |
+| Platform or another library | An exception escapes or the library logs independently | Its own messages, stacks or request details |
 
 ## Reading a bounded `wrangler tail`
 
@@ -486,9 +505,9 @@ A schedule request can fail before any run exists. Look for a management
 `operation.outcome` with `outcome=failed` and `operation` set to `save_routine`,
 `control_routine` or `run_routine`. A recognized routine code such as
 `routine_schedule_in_past` gives the `reason`. When only a general code
-survives, including on replay, a recognized fixed sentence can still give
-a `messageDigest` for grouping failures. Other management
-refusals log no digest, since their sentences can name a handle or an account.
+survives, including on replay, recognized schedule guidance can still give
+a `failureCode` such as `schedule_agent_inactive`. Other instructions are
+discarded because they can name a handle or an account.
 
 ## Turn latency and relay alarm logs
 
@@ -1206,8 +1225,7 @@ When Admin pauses, resumes, or deletes an Agent's schedule and the routine
 state refuses the action with a 400, the response carries only the error
 code. Core also logs one structured `console.warn` object with `event:
 "chickpea.admin.schedule_control_rejected"`, the `agentId`, `scheduleId`,
-`action` and `code`. A recognized fixed explanation also gives a
-`messageDigest`. Stale versions (409) and missing schedules (404) are not
+`action` and `code`. Stale versions (409) and missing schedules (404) are not
 logged. Filter with `wrangler tail --search schedule_control_rejected`.
 
 ## Connection logs

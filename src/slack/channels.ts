@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { slackConversationsList, type SlackChannelSummary } from './credentials.ts';
 
 // The bot self-join helper lives with the other raw Slack fetch helpers (it
@@ -34,10 +35,9 @@ export interface SlackChannelListResult {
 }
 
 /** A live Slack error while listing (e.g. `invalid_auth`, `missing_scope`). */
-export class SlackChannelsError extends Error {
+export class SlackChannelsError extends NamedError {
   constructor(readonly slackError: string) {
     super(slackError);
-    this.name = 'SlackChannelsError';
   }
 }
 

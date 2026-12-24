@@ -4,6 +4,7 @@
 // with an injected fetch so it runs identically on the Node and Cloudflare
 // lanes and is unit-testable offline.
 
+import { CoreError } from '../core-error.ts';
 import { parseDocument } from 'yaml';
 import { declaredContentLength, readBoundedText } from '../http/bounded-body.ts';
 import { inspectSkillPackage, type SkillPackageInspection } from './skill-package.ts';
@@ -62,7 +63,7 @@ interface SkillResolutionAccess {
   token: string;
 }
 
-export class SkillImportError extends Error {
+export class SkillImportError extends CoreError {
   readonly code: string;
   constructor(code: string, message: string) {
     super(message);

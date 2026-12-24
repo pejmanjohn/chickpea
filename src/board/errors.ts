@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 /**
  * The board's typed errors, apart from its types so code that only maps or
  * throws them never loads the store with Worker startup.
@@ -20,14 +21,13 @@ export type BoardErrorCode =
   /** The store runs code that predates the request's kind; the proxy reports it as updating. */
   | 'board_unknown_operation';
 
-export class BoardError extends Error {
+export class BoardError extends NamedError {
   constructor(
     readonly code: BoardErrorCode,
     message: string,
     readonly details: Record<string, string> = {},
   ) {
     super(message);
-    this.name = 'BoardError';
   }
 }
 
@@ -36,9 +36,8 @@ export class BoardError extends Error {
  * existed (a deploy holds it for minutes). Nothing ran; the caller reports a
  * temporary `updating` refusal and the person retries.
  */
-export class BoardStoreUpdatingError extends Error {
+export class BoardStoreUpdatingError extends NamedError {
   constructor() {
     super('The work board is updating. Try again in a few minutes.');
-    this.name = 'BoardStoreUpdatingError';
   }
 }

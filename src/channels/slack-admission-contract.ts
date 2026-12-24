@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type { StateRpcResult, TurnJob } from '../config/state-rpc.ts';
 import type { AgentThreadRoute, WorkspaceInstallation } from '../config/types.ts';
@@ -32,9 +33,7 @@ export interface SlackEventExecution {
 
 export type { SlackWebAdmission };
 
-export class SlackDurableEnqueueError extends Error {
-  override readonly name = 'SlackDurableEnqueueError';
-}
+export class SlackDurableEnqueueError extends NamedError {}
 
 /**
  * A turn the host addressed to an Agent: an ask, one of the later Agents a

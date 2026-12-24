@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 
+import { WorkStateError } from '../src/work/types.ts';
+import { GatewayProtocolError } from '../src/slack/gateway/protocol.ts';
+import { BrowserActionError } from '../src/browser/actions.ts';
 import { createConnectedAppsAdminApi } from '../src/admin/connected-apps-api.ts';
 import { emitManagementToolFailure } from '../src/management/telemetry.ts';
 import { emitRunFailed, emitStorageFailure } from '../src/observability/run-failure.ts';
@@ -57,24 +60,23 @@ test('a chat, schedule, web send and Admin failure retain causes without echoing
 test('error facts preserve recognized details, reject arbitrary names and codes and never throw', async () => {
   const { errorFacts } = await import('../src/observability/error-facts.ts');
   const fixed = 'Slack terminal delivery requires reconciliation.';
-  const digest = createHash('sha256').update(fixed).digest('hex').slice(0, 12);
   assert.deepEqual(errorFacts(new Error(fixed)), {
-    kind: 'Error', presentationFailureKind: 'terminal_reconciliation', messageDigest: digest,
+    kind: 'Error', presentationFailureKind: 'terminal_reconciliation',
   });
   assert.deepEqual(errorFacts(new Error(fixed + ' ')), { kind: 'Error' });
   assert.deepEqual(errorFacts(new Error('private_input: more text')), { kind: 'Error' });
   assert.equal(errorFacts(new Error('invalid_prompt: more text')).providerErrorCode, 'invalid_prompt');
   assert.deepEqual(errorFacts({ name: 'Personal', code: 'private', message: 'private', stack: 'private' }),
     { kind: 'unknown' });
-  assert.deepEqual(errorFacts({ name: 'WorkStateError', code: 'work_execution_conflict' }),
-    { kind: 'WorkStateError', workStateCode: 'work_execution_conflict' });
-  assert.equal(errorFacts({ name: 'SlackTransportError', code: 'not_in_channel' }).slackErrorCode, 'not_in_channel');
+  assert.deepEqual(errorFacts(new WorkStateError('work_execution_conflict', 'private')),
+    { kind: 'WorkStateError', code: 'work_execution_conflict', workStateCode: 'work_execution_conflict' });
+  assert.equal(errorFacts(new SlackTransportError('chat.update', 'not_in_channel')).slackErrorCode, 'not_in_channel');
   assert.equal(errorFacts({ status: 503, code: 'service_unavailable' }).providerErrorCode, 'service_unavailable');
   assert.equal(errorFacts({ statusCode: 503 }).status, 503);
   assert.deepEqual(errorFacts({ code: 'work', message: 'private', details: { workCode: 'private' } }),
-    { kind: 'unknown', code: 'work' });
-  assert.equal(errorFacts({ name: 'GatewayProtocolError', code: 'invalid_claim_state' }).code, 'invalid_claim_state');
-  assert.equal(errorFacts({ name: 'BrowserActionError', code: 'wrong_scope' }).code, 'wrong_scope');
+    { kind: 'unknown' });
+  assert.equal(errorFacts(new GatewayProtocolError('invalid_claim_state')).code, 'invalid_claim_state');
+  assert.equal(errorFacts(new BrowserActionError('wrong_scope')).code, 'wrong_scope');
   assert.equal(errorFacts(new DOMException('private', 'TimeoutError')).timeout, true);
   assert.equal(errorFacts(new DOMException('private', 'AbortError')).aborted, true);
   assert.deepEqual(errorFacts(new Proxy({}, { get() { throw new Error('private'); } })), { kind: 'unknown' });

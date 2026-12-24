@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { ModelConnection, Vendor } from './model-routing.ts';
 import {
   AgentConnectionCredentialConflictError,
@@ -2573,12 +2574,11 @@ export class CfSlackStateStore implements SlackStateStore {
  * instance was replaced (a code update, a platform restart) and its successor
  * did not answer yet. Nothing about the turn is decided; the runner retries.
  */
-export class StateStoreDisconnectedError extends Error {
+export class StateStoreDisconnectedError extends NamedError {
   readonly retryable = true;
 
   constructor(cause: unknown) {
     super('The state store was unreachable while it restarted.', { cause });
-    this.name = 'StateStoreDisconnectedError';
   }
 }
 

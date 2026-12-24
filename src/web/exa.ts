@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import * as v from 'valibot';
 
 import { envValue } from '../config/env-value.ts';
@@ -19,7 +20,7 @@ const ExaSearchResponse = v.object({
   })),
 });
 
-class ExaSearchError extends Error {}
+class ExaSearchError extends CoreError {}
 
 /** Whether the deployment can search, for freezing the capability into a turn's plan. */
 export function webSearchConfigured(env: Record<string, unknown> | undefined): boolean {

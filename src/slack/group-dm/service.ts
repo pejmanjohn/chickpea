@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { isRecord } from '../../security/content-validation.ts';
@@ -49,13 +50,12 @@ const MISSING_SCOPE_STANDALONE =
 const MAY_HAVE_POSTED =
   'The opening message may have been posted, but Slack did not confirm it. Do not try again; tell the requester to check their group DMs.';
 
-export class SlackGroupDmRefusal extends Error {
+export class SlackGroupDmRefusal extends NamedError {
   constructor(
     readonly code: GroupDmRefusalCode,
     readonly people?: readonly { id: string; reason: NamedPersonRefusal }[],
   ) {
     super(code);
-    this.name = 'SlackGroupDmRefusal';
   }
 }
 

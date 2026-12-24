@@ -17,6 +17,7 @@
  * pays for is also admitted against the installation's credits before each
  * request and charged once when it finishes (see platform-funding.ts).
  */
+import { NamedError } from '../core-error.ts';
 import { errorKind } from '../observability/error-facts.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -127,12 +128,11 @@ export type ModelAccessErrorCode =
   | 'funding_not_offered'
   | 'deployment_key_present';
 
-export class ModelAccessError extends Error {
+export class ModelAccessError extends NamedError {
   readonly code: ModelAccessErrorCode;
 
   constructor(code: ModelAccessErrorCode, message: string) {
     super(message);
-    this.name = 'ModelAccessError';
     this.code = code;
   }
 }

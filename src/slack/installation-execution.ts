@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { slackCode } from '../observability/error-facts.ts';
 import { CREDENTIAL_KEYRING_UNAVAILABLE, isCredentialKeyringUnavailable } from './credential-keyring.ts';
 import type { WebClient } from '@slack/web-api';
@@ -134,7 +135,7 @@ export function cacheSlackInstallationExecutionContexts(
   };
 }
 
-export class SlackInstallationUnavailableError extends Error {
+export class SlackInstallationUnavailableError extends NamedError {
   readonly retryable: boolean;
   readonly retryAfterMs: number | undefined;
 
@@ -144,7 +145,6 @@ export class SlackInstallationUnavailableError extends Error {
     options: { retryable?: boolean; retryAfterMs?: number } = {},
   ) {
     super(`Slack installation for ${workspaceId} is unavailable (${reasonCode})`);
-    this.name = 'SlackInstallationUnavailableError';
     this.retryable = options.retryable ?? isTransientSlackApiError(reasonCode);
     this.retryAfterMs = options.retryAfterMs;
   }

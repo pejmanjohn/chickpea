@@ -113,3 +113,16 @@ function jsonRequest(path: string, body: Record<string, unknown>): Request {
     body: encoded,
   });
 }
+
+test('Better Auth projects errors without logging client URLs or other free text', async t => {
+  const backend = new NodeBetterAuthBackend(':memory:');
+  t.after(() => backend.close());
+  const options = await createBetterAuthOptions({ backend, baseURL: ORIGIN, secret: SECRET });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const url = 'https://private_word.example/document';
+  assert.ok(options.logger?.log);
+  options.logger.log('warn', 'unreachable ' + url, new TypeError(url), url, { clientId: url });
+  assert.equal(warn.mock.calls.length, 1);
+  assert.match(JSON.stringify(warn.mock.calls[0]?.arguments), /TypeError/);
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls[0]?.arguments), /private_word/);
+});

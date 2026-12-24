@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { errorKind, slackCode } from '../observability/error-facts.ts';
 import { knownSlackCode } from '../observability/run-failure.ts';
 import { ErrorCode, type WebClient, type ChatPostMessageResponse } from '@slack/web-api';
@@ -482,18 +483,16 @@ export function routineSlackClient(access: RoutineRuntimeAccess): WebClient {
 }
 
 /** Another run of the routine is posting for the same report date: try again after it. */
-export class RoutineDeliveryBusyError extends Error {
+export class RoutineDeliveryBusyError extends NamedError {
   constructor() {
     super('Another run of this routine is posting for the same report date.');
-    this.name = 'RoutineDeliveryBusyError';
   }
 }
 
 /** Nothing posted, claim released: rate-limited, speaker unverified, or the lease would lapse. */
-export class RoutineDeliveryDeferredError extends Error {
+export class RoutineDeliveryDeferredError extends NamedError {
   constructor(readonly reason: 'slack_rate_limited' | 'speaker_unverified' | 'lease_lapsed' = 'slack_rate_limited') {
     super('Slack did not take the scheduled post yet.');
-    this.name = 'RoutineDeliveryDeferredError';
   }
 }
 

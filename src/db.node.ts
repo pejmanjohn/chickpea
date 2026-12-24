@@ -1,3 +1,4 @@
+import './observability/flue-console.ts';
 import { sqlite } from '@flue/runtime/node';
 
 // File-backed persistence for the Node runtime. The framework's default Node

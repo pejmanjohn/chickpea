@@ -1,3 +1,4 @@
+import { CoreError } from '../../core-error.ts';
 export const SLACK_LIST_OPERATIONS = [
   'slackLists.items.list', 'slackLists.items.info',
   'slackLists.items.create', 'slackLists.items.update',
@@ -34,7 +35,7 @@ export interface TaskFields {
 export type ClearTaskField = 'assignees' | 'due' | 'details';
 
 /** Expected failures are returned as structured tool results, never raw SDK errors. */
-export class SlackListError extends Error {
+export class SlackListError extends CoreError {
   constructor(
     readonly code: string,
     message: string,

@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import {
   completeComposioReconciliation,
   composioEnvironmentName,
@@ -88,15 +89,13 @@ interface ComposioSetupOptions extends ComposioConfigurationOptions {
   leaseDurationMs?: number;
 }
 
-export class ComposioProjectKeyValidationError extends Error {
-  readonly name = 'ComposioProjectKeyValidationError';
+export class ComposioProjectKeyValidationError extends NamedError {
   constructor() {
     super('Composio project key is invalid or unavailable.');
   }
 }
 
-export class ComposioSetupInProgressError extends Error {
-  readonly name = 'ComposioSetupInProgressError';
+export class ComposioSetupInProgressError extends NamedError {
   constructor() {
     super('Composio connector setup is already in progress.');
   }
@@ -173,9 +172,7 @@ export interface ComposioPlatformPreparation extends ComposioPreparationResult {
   reconciled: boolean;
 }
 
-export class ComposioPlatformConfigurationError extends Error {
-  readonly name = 'ComposioPlatformConfigurationError';
-}
+export class ComposioPlatformConfigurationError extends NamedError {}
 
 /**
  * The deployment's Composio key differs from the one the platform was last
@@ -183,8 +180,7 @@ export class ComposioPlatformConfigurationError extends Error {
  * provider generation, so accepting the new key makes them report reconnect
  * until reconnected or reconciled per installation. Nothing was written.
  */
-export class ComposioPlatformReconciliationRequiredError extends Error {
-  readonly name = 'ComposioPlatformReconciliationRequiredError';
+export class ComposioPlatformReconciliationRequiredError extends NamedError {
   constructor(readonly generation: number) {
     super('The deployment Composio key changed since the platform was last prepared.');
   }

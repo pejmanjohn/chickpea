@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import * as sqliteIdentityStoreModule from '../identity/store.ts';
 import {
   deploymentServesManyInstallations,
@@ -125,15 +126,13 @@ export interface RecoverMissingSlackCredentialBundleInput {
 
 export type StageMissingSlackCredentialBundleInput = RecoverMissingSlackCredentialBundleInput;
 
-export class SlackInstallationCredentialRevisionError extends Error {
+export class SlackInstallationCredentialRevisionError extends NamedError {
   constructor(readonly identityId: string, message = `Slack installation ${identityId} credentials changed`) {
     super(message);
-    this.name = 'SlackInstallationCredentialRevisionError';
   }
 }
 
-export class SlackCredentialRecoveryOnlyError extends Error {
-  readonly name = 'SlackCredentialRecoveryOnlyError';
+export class SlackCredentialRecoveryOnlyError extends NamedError {
   constructor() {
     super('Slack credentials require deployment recovery.');
   }
@@ -144,8 +143,7 @@ export class SlackCredentialRecoveryOnlyError extends Error {
  * credentials can be read until it does; no installation is put into
  * recovery for it.
  */
-export class SlackCredentialUnavailableError extends Error {
-  readonly name = 'SlackCredentialUnavailableError';
+export class SlackCredentialUnavailableError extends NamedError {
   readonly code = CREDENTIAL_KEYRING_UNAVAILABLE;
   readonly retryable = true;
   constructor() {

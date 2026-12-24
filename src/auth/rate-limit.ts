@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { createHmac } from 'node:crypto';
 
 import type { IdentityStore } from '../identity/types.ts';
@@ -14,8 +15,7 @@ interface AuthRateLimiterOptions {
   windowMs?: number;
 }
 
-export class AuthRateLimitError extends Error {
-  readonly name = 'AuthRateLimitError';
+export class AuthRateLimitError extends NamedError {
   constructor(readonly retryAt: number) { super('Authentication unavailable.'); }
 }
 

@@ -1,44 +1,22 @@
-import { createHash } from 'node:crypto';
+import { opaqueId } from '../work/opaque-id.ts';
+import { coreErrorKind, coreErrorNames } from '../core-error.ts';
 
-export const ERROR_KINDS = new Set([
-  'AgentRunError', 'BoundedObservationAbortedError', 'AlarmTurnBudgetYield',
-  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError',
-  'AggregateError', 'AbortError', 'TimeoutError', 'FlueError',
-  'AgentPromptFailure', 'AgentObservationYield', 'StateStoreUnavailable', 'AgentReplyReadInterrupted',
-  'StateStoreDisconnectedError', 'SlackPresentationStateError',
-  'AgentInstanceNotFoundError', 'WorkStateError',
-  'RedactionBudgetError', 'BrowserProviderError', 'BrowserContextGoneError', 'HostedBrowserRefusal', 'HostedBrowserFailure',
-  'SlackPresentationRepairError', 'GatewayProtocolError',
-  'AgentRunAborted', 'SlackInstallationUnavailableError',
-  'SlackRefused', 'SlackUnavailable', 'AmbiguousEffect', 'SlackDurableEnqueueError',
-  'InstallationContextError', 'ManagementError', 'ToolInputValidationError', 'ToolOutputValidationError', 'McpError',
-  'RoutineStateError', 'ModelAccessError', 'UsageStateError', 'AuthorizationError',
-  'UnknownAgentError', 'DisabledAgentError', 'NoAssignmentError', 'ModelResolutionError',
-  'InstallationNotAdmittedError', 'ConnectionSecretKeyringUnavailableError',
-  'ComposioConfigurationStateError', 'ManagedProviderRequestError', 'BrowserActionError',
-  'CreditsExhaustedError', 'DailyLimitError', 'PlatformFundingUnavailableError',
-  'APIError', 'RateLimitError', 'APIConnectionError', 'APIConnectionTimeoutError',
-  'SlackTransportError', 'PersistedSlackDeliveryError',
+// Built-ins and names that also arrive across a serialization boundary.
+const ERROR_KINDS = new Set([
+  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AggregateError', 'AbortError', 'TimeoutError',
+  'FlueError', 'AgentRunError', 'AgentInstanceNotFoundError', 'ToolInputValidationError', 'ToolOutputValidationError',
+  'McpError', 'APIError', 'RateLimitError', 'APIConnectionError', 'APIConnectionTimeoutError',
+  'AgentPromptFailure', 'AgentObservationYield', 'AgentReplyReadInterrupted', 'StateStoreUnavailable',
+  'StateStoreDisconnectedError', 'AgentRunAborted', 'WorkStateError', 'SlackTransportError',
+  'PersistedSlackDeliveryError', 'SlackRefused', 'ManagementError', 'RoutineStateError',
 ]);
 
-/** A Slack API error code or Chickpea's safe delivery code: fixed vocabulary, never prose. */
+/** Slack API or delivery code. */
 const SLACK_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 export function slackCode(value: unknown): string {
   return typeof value === 'string' && SLACK_ERROR_CODE.test(value) ? value : 'unknown';
 }
-
-const WORK_STATE_CODES = new Set([
-  'work_action_conflict', 'work_action_invalid', 'work_adapter_unsupported', 'work_admission_conflict',
-  'work_binding_conflict', 'work_binding_not_found', 'work_config_digest_conflict', 'work_config_invalid',
-  'work_config_not_found', 'work_content_invalid', 'work_content_not_found', 'work_delivery_conflict',
-  'work_delivery_invalid', 'work_execution_conflict', 'work_execution_descriptor_invalid',
-  'work_execution_invalid', 'work_execution_not_found', 'work_execution_not_ready', 'work_input_invalid',
-  'work_lease_invalid', 'work_not_found', 'work_prepared_input_conflict', 'work_query_invalid',
-  'work_recovery_conflict', 'work_recovery_invalid', 'work_reference_invalid', 'work_response_conflict',
-  'work_route_conflict', 'work_route_invalid', 'work_run_not_found', 'work_sensitivity_invalid',
-  'work_transition_invalid', 'work_visibility_unresolved',
-]);
 
 const SETTLEMENT_ERROR_TYPES = new Set([
   'internal_error', 'operation_failed', 'tool_input_validation',
@@ -81,22 +59,23 @@ function failureChain(
     seen.add(current);
     const value = current as Record<string, unknown>;
     const { type, name, message, code } = value;
+    const core = coreErrorKind(value);
     const meta = value.meta as Record<string, unknown> | undefined;
     const reason = meta?.reason;
     inspect?.(value, reason);
     facts.push({
-      kind: knownErrorKind(type) ? type : knownErrorKind(name) ? name : 'unknown',
+      kind: core ?? (knownErrorKind(type) ? type : knownErrorKind(name) ? name : 'unknown'),
       ...(mode === 'model' ? modelErrorFacts(value, meta) : {}),
-      ...(mode === 'log' ? logDetails(value, meta) : {}),
-      ...serializedProviderFailure(message, mode === 'log'),
-      ...serializedProviderFailure(reason, mode === 'log'),
+      ...(mode === 'log' ? logDetails(value, core, meta) : {}),
+      ...serializedProviderFailure(message),
+      ...serializedProviderFailure(reason),
       ...(typeof message === 'string' && Object.hasOwn(PRESENTATION_FAILURES, message)
         ? { presentationFailureKind: PRESENTATION_FAILURES[message] } : {}),
       ...platformResetFacts(message),
       ...platformResetFacts(reason),
-      ...(name === 'WorkStateError' && typeof code === 'string' && WORK_STATE_CODES.has(code)
+      ...(core === 'WorkStateError' && safeCode(code, core)
         ? { workStateCode: code } : {}),
-      ...slackFailureFacts(value),
+      ...slackFailureFacts(value, core),
     });
     current = value.cause;
   }
@@ -108,10 +87,10 @@ function failureChain(
  * failure, and the safe code of a persisted delivery failure, so a failed
  * attempt names what Slack refused.
  */
-function slackFailureFacts(value: Record<string, unknown>): Record<string, string> {
+function slackFailureFacts(value: Record<string, unknown>, core?: string): Record<string, string> {
   const token = (code: unknown): string | undefined =>
     typeof code === 'string' && SLACK_ERROR_CODE.test(code) ? code : undefined;
-  if (value.name === 'SlackTransportError' || value.name === 'SlackRefused') {
+  if (core === 'SlackTransportError' || core === 'SlackRefused') {
     const code = token(value.code);
     const { effectOutcome: outcome } = value;
     return {
@@ -119,7 +98,7 @@ function slackFailureFacts(value: Record<string, unknown>): Record<string, strin
       ...(outcome === 'failed' || outcome === 'unknown' ? { slackEffectOutcome: outcome } : {}),
     };
   }
-  if (value.name === 'PersistedSlackDeliveryError') {
+  if (core === 'PersistedSlackDeliveryError') {
     const code = token(value.safeFailureCode);
     const { outcome } = value;
     return {
@@ -166,17 +145,14 @@ function platformResetFacts(message: unknown): Record<string, string> {
 
 /** Pi serializes SDK errors before Flue observes them. Read only its fixed
  * transport envelope; never emit the provider body or classify arbitrary prose. */
-export function serializedProviderFailure(message: unknown, generic = false): Record<string, string | number> {
+export function serializedProviderFailure(message: unknown): Record<string, string | number> {
   if (typeof message !== 'string') return {};
   const http = /^OpenAI API error \(([45]\d{2})\): /.exec(message) ??
     /^([45]\d{2})(?:: | )/.exec(message);
   if (http) {
     const status = Number(http[1]);
     let remainder = message.slice(http[0].length);
-    // For a text body the OpenAI SDK's own message already begins with the
-    // status ("503 <body>") and pi-ai prefixes the same status again. Unwrap
-    // that inner status exactly once and only when it matches the outer one;
-    // any other leading number is body text and stays unparsed.
+    // pi-ai can repeat the SDK status once before a text body.
     if (http[0].startsWith('OpenAI API error')) {
       const inner = new RegExp(`^${status}(?:: | )`).exec(remainder);
       if (inner) remainder = remainder.slice(inner[0].length);
@@ -187,15 +163,9 @@ export function serializedProviderFailure(message: unknown, generic = false): Re
       ...providerErrorBodyFacts(remainder),
     };
   }
-  // pi-ai writes an unnamed stream error as `Error Code <code>: <message>`,
-  // and a failed response's code as `<code>: <message>`. Any code is kept,
-  // such as `invalid_prompt`; without the prefix only a snake_case one, so
-  // prose such as `private: ...` names none. The message is never kept.
-  const streamCode = /^(?:Error Code ([a-z][a-z0-9_]{0,39})|([a-z][a-z0-9]*(?:_[a-z0-9]+)+)): /.exec(message);
-  // Outside a model failure a leading snake_case word can be user input.
-  if (generic && streamCode?.[2] && !PROVIDER_WORDS.has(streamCode[2])) return {};
-  const code = streamCode?.[1] ?? streamCode?.[2];
-  if (code && code.length <= 40) return { providerFailureKind: 'provider_stream_error', providerErrorCode: code };
+  // pi-ai can prefix a stream failure with its code. Both forms are provider input.
+  const code = /^(?:Error Code )?([a-z][a-z0-9_]{0,39}): /.exec(message)?.[1];
+  if (code && PROVIDER_WORDS.has(code)) return { providerFailureKind: 'provider_stream_error', providerErrorCode: code };
   const transportErrors: Record<string, string> = {
     'Network connection lost.': 'network_connection_lost',
     'fetch failed': 'fetch_failed',
@@ -211,23 +181,15 @@ export function serializedProviderFailure(message: unknown, generic = false): Re
   return kind ? { providerFailureKind: kind } : {};
 }
 
-const PROVIDER_ERROR_TOKEN = /^[a-z][a-z0-9_]{0,39}$/;
-// Cloudflare serves edge errors to non-browser clients as exactly this body.
-const CLOUDFLARE_ERROR_CODE_BODY = /^error code: (\d{4})$/;
+function providerWord(value: unknown) {
+  return typeof value === 'string' && PROVIDER_WORDS.has(value) ? value : undefined;
+}
 
-/**
- * The provider SDK appends the parsed JSON error body to an HTTP failure.
- * Keep only its fixed-vocabulary `type` and `code` fields and whether a JSON
- * body existed at all: a backend failure returns JSON such as `server_error`,
- * while a Cloudflare edge in front of the provider returns the bare text
- * `error code: NNNN`, whose numeric code is the only fact kept. Any other
- * text is recorded as text. The human message is never emitted.
- */
 function providerErrorBodyFacts(remainder: string): Record<string, string | number> {
   const text = remainder.trim();
   if (!text.startsWith('{')) {
     if (!text) return { providerBodyKind: 'none' };
-    const edge = CLOUDFLARE_ERROR_CODE_BODY.exec(text);
+    const edge = /^error code: (\d{4})$/.exec(text);
     return edge
       ? { providerBodyKind: 'cloudflare_error', providerEdgeErrorCode: Number(edge[1]) }
       : { providerBodyKind: 'text' };
@@ -242,10 +204,8 @@ function providerErrorBodyFacts(remainder: string): Record<string, string | numb
   const outer = parsed as Record<string, unknown>;
   const body = outer.error && typeof outer.error === 'object'
     ? outer.error as Record<string, unknown> : outer;
-  const token = (value: unknown): string | undefined =>
-    typeof value === 'string' && PROVIDER_ERROR_TOKEN.test(value) ? value : undefined;
-  const type = token(body.type);
-  const code = token(body.code);
+  const type = providerWord(body.type);
+  const code = providerWord(body.code);
   return {
     providerBodyKind: 'json',
     ...(type ? { providerErrorType: type } : {}),
@@ -254,7 +214,7 @@ function providerErrorBodyFacts(remainder: string): Record<string, string | numb
 }
 
 export function knownErrorKind(kind: unknown): kind is string {
-  return typeof kind === 'string' && (SETTLEMENT_ERROR_TYPES.has(kind) || ERROR_KINDS.has(kind));
+  return typeof kind === 'string' && (SETTLEMENT_ERROR_TYPES.has(kind) || ERROR_KINDS.has(kind) || coreErrorNames.has(kind));
 }
 
 export function knownPlatformReset(value: unknown): value is string {
@@ -287,15 +247,14 @@ const PROVIDER_KINDS = new Set([
 // A provider can put arbitrary strings even in a field called "code".
 const PROVIDER_WORDS = new Set([
   'api_error', 'authentication_error', 'billing_error', 'invalid_request_error', 'not_found_error',
-  'overloaded_error', 'permission_error', 'rate_limit_error', 'server_error', 'tokens',
+  'misalignment_policy_violation', 'bio_policy', 'overloaded', 'overloaded_error', 'permission_error', 'rate_limit_error', 'server_error', 'tokens',
   'context_length_exceeded', 'invalid_api_key', 'invalid_prompt', 'insufficient_quota', 'model_not_found',
   'rate_limit_exceeded', 'request_too_large', 'service_unavailable', 'timeout',
 ]);
 
 export function closedProviderFacts(facts: Record<string, unknown>) {
-  const word = (value: unknown) => typeof value === 'string' && PROVIDER_WORDS.has(value) ? value : undefined;
-  const type = word(facts.providerErrorType);
-  const code = word(facts.providerErrorCode);
+  const type = providerWord(facts.providerErrorType);
+  const code = providerWord(facts.providerErrorCode);
   return {
     ...(typeof facts.providerFailureKind === 'string' && PROVIDER_KINDS.has(facts.providerFailureKind) ? { providerFailureKind: facts.providerFailureKind } : {}),
     ...(typeof facts.providerHttpStatus === 'number' && Number.isInteger(facts.providerHttpStatus) &&
@@ -305,87 +264,76 @@ export function closedProviderFacts(facts: Record<string, unknown>) {
   };
 }
 
-const ERROR_CODES = new Set([
-  'unknown_agent', 'agent_exists', 'agent_revision_conflict', 'agent_connection_credential_conflict',
-  'reserved_agent_identity', 'workspace_model_default_revision_conflict', 'model_role_revision_conflict',
-  'agent_still_assigned', 'agent_still_referenced', 'channel_revision_conflict', 'connection_account_already_bound',
-  'connection_account_revision_conflict', 'managed_remote_account_already_used', 'managed_sign_in_group_conflict',
-  'identity', 'management', 'memory', 'routine', 'usage', 'work', 'board', 'slack_presentation',
-  'installation_context_missing', 'installation_context_mismatch', 'installation_context_invalid',
-  'keyring_unavailable', 'scope_missing', 'provider_mismatch', 'installation_mismatch', 'provider_not_offered',
-  'funding_not_offered', 'deployment_key_present', 'usage_invalid_input', 'ledger_down', 'credits_exhausted',
-  'daily_limit', 'invalid_request', 'forbidden', 'internal', 'internal_error', 'not_found',
-  'usage_query_invalid', 'wrong_scope', 'not_approved', 'consumed', 'expired', 'outdated',
-  'incomplete_search', 'invalid_state', 'idempotency_conflict', 'operation_not_found', 'proposal_not_found',
-  'proposal_binding_mismatch', 'proposal_stale', 'proposal_expired', 'base_agent_capabilities_require_setup',
-  'model_provider_unavailable', 'undo_unavailable', 'operation_in_progress', 'revision_conflict', 'still_referenced',
-  'setup_not_found', 'setup_unavailable', 'setup_expired', 'setup_session_mismatch', 'routines_unavailable_on_target',
-  'schedule_authority_missing', 'slack_unavailable', 'slack_refused', 'mcp_client_not_found', 'key_rejected',
-  'key_unconfirmed', 'removal_incomplete',
-  'invalid_avatar_response', 'invalid_binding', 'invalid_claim', 'invalid_event', 'invalid_frame',
-  'invalid_operation_response', 'invalid_public_key', 'binding_missing', 'frame_too_large', 'invalid_claim_state',
-  'invalid_id', 'invalid_integer', 'invalid_json', 'invalid_timestamp', 'invalid_ui_action', 'invalid_url',
-  'invalid_view_submission', 'non_canonical_value', 'unexpected_binding', 'unknown_frame', 'unsupported_version',
-  'web_conversation', 'workspace_mismatch',
-  'identity_conflict', 'invalid_input', 'invalid_transition', 'eligibility_frozen',
-  'cursor_gap', 'coordinate_conflict', 'terminal_rewrite', 'budget_policy_conflict',
+const SYSTEM_CODES = new Set([
   'slack_webapi_request_error', 'slack_webapi_rate_limited_error', 'slack_webapi_http_error',
-  'ERR_SQLITE_ERROR', 'SQLITE_BUSY', 'SQLITE_CONSTRAINT', 'SQLITE_ERROR', 'SQLITE_FULL',
   'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ABORT_ERR',
+  'ERR_SQLITE_ERROR', 'SQLITE_ERROR', 'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CONSTRAINT', 'SQLITE_FULL',
+  'SQLITE_IOERR', 'SQLITE_CORRUPT', 'SQLITE_READONLY', 'SQLITE_TOOBIG', 'SQLITE_NOMEM', 'SQLITE_CANTOPEN',
+  'SQLITE_MISMATCH', 'SQLITE_RANGE', 'SQLITE_ABORT', 'SQLITE_INTERRUPT', 'SQLITE_MISUSE', 'SQLITE_NOTADB',
+  'SQLITE_CONSTRAINT_UNIQUE', 'SQLITE_CONSTRAINT_FOREIGNKEY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_NOTNULL',
 ]);
 
-const SETUP_FAILURES = new Map([
+function safeCode(code: unknown, core?: string): code is string {
+  return typeof code === 'string' && (SYSTEM_CODES.has(code) || (!!core && /^[a-zA-Z][a-zA-Z0-9_]{0,95}$/.test(code)));
+}
+
+const FIXED_CODES = new Map([
+  ['Too many subrequests.', 'subrequest_limit'],
+  ['Worker exceeded CPU time limit.', 'cpu_limit'],
+  ['Worker exceeded memory limit.', 'memory_limit'],
+  ['The script exceeded its CPU time limit.', 'cpu_limit'],
+  ['The script exceeded its memory limit.', 'memory_limit'],
+  ['Gateway session checkpoint is invalid.', 'gateway_checkpoint_invalid'],
+  ['Gateway claim state is invalid.', 'gateway_claim_invalid'],
+  ['Gateway workspace binding is unavailable.', 'gateway_binding_unavailable'],
+  ['Gateway delivery state unavailable.', 'gateway_delivery_unavailable'],
+  ['Gateway OIDC proof is invalid.', 'gateway_proof_invalid'],
+  ['Gateway return URL must be HTTPS.', 'gateway_url_invalid'],
+  ['A stopped turn lost its stop record.', 'stop_record_missing'],
+  ['Runtime plan compilation requires a frozen model.', 'frozen_model_missing'],
+  ['Frozen RuntimePlanV2 belongs to another Slack conversation.', 'plan_conversation_mismatch'],
+  ['Node turn store is unavailable.', 'turn_store_unavailable'],
+  ['Node turn persistence failed.', 'turn_persistence_failed'],
+  ['Canonical Work admission failed.', 'work_admission_failed'],
+  ['Durable Flue dispatch state is unavailable.', 'dispatch_state_unavailable'],
+  ['Slack reaction delivery requires reconciliation.', 'reaction_reconciliation'],
+  ['Slack silent reply requires reconciliation.', 'silent_reconciliation'],
   ['Node Slack credential encryption requires CHICKPEA_CREDENTIAL_KEYRING_PATH when state is in memory.', 'keyring_path_missing'],
   ['CHICKPEA_AUTH_SECRET must encode exactly 32 random bytes.', 'auth_secret_invalid'],
 ]);
 
-const FIXED_MESSAGES = new Set([
-  ...SETUP_FAILURES.keys(),
-  ...Object.keys(PRESENTATION_FAILURES),
-  'Node turn store is unavailable.', 'Node turn persistence failed.', 'Canonical Work admission failed.',
-  'Routine scheduling is unavailable on this deployment.', 'Routine confirmation is invalid.',
-  'The schedule Agent is not active in this Channel.', 'The schedule Agent is not available.',
-  'The routine was not found.', 'Routine destination is invalid.',
-  'A stopped turn lost its stop record.', 'Durable Flue dispatch state is unavailable.',
-  'Slack reaction delivery requires reconciliation.', 'Slack silent reply requires reconciliation.',
-  'Runtime plan compilation requires a frozen model.', 'Frozen RuntimePlanV2 belongs to another Slack conversation.',
-  'Gateway claim state is invalid.', 'Gateway session checkpoint is invalid.', 'Gateway workspace binding is unavailable.',
-  'Gateway delivery state unavailable.', 'Gateway OIDC proof is invalid.', 'Gateway return URL must be HTTPS.',
-]);
-
-/** An equality test on arbitrary text would confirm guesses about a person's input. */
-export function fixedMessageDigest(message: unknown): string | undefined {
-  return typeof message === 'string' && FIXED_MESSAGES.has(message)
-    ? createHash('sha256').update(message).digest('hex').slice(0, 12) : undefined;
+function failureCode(code: unknown, core: string | undefined, message: unknown) {
+  if (safeCode(code, core)) return code;
+  if (typeof message !== 'string') return;
+  if (message.startsWith('Durable Object is overloaded.')) return 'overloaded';
+  const sqlite = /\b(SQLITE_[A-Z_]+)$/.exec(message)?.[1];
+  return sqlite && SYSTEM_CODES.has(sqlite) ? sqlite : FIXED_CODES.get(message);
 }
 
 /** For existing single-word fields. A thrown object's name and code are both untrusted. */
 export function errorKind(error: unknown): string {
   try {
     if (error && typeof error === 'object') {
-      const { code, name } = error as Record<string, unknown>;
-      if (typeof code === 'string' && ERROR_CODES.has(code)) return code;
-      if (knownErrorKind(name)) return name;
+      const { code, name, message } = error as Record<string, unknown>;
+      const core = coreErrorKind(error);
+      return failureCode(code, core, message) ?? core ?? (knownErrorKind(name) ? name : 'unknown');
     }
   } catch { /* An accessor may itself throw. */ }
   return 'unknown';
 }
 
-function logDetails(value: Record<string, unknown>, meta?: Record<string, unknown>) {
-  const { code, name, message, reason, operation } = value;
+function logDetails(value: Record<string, unknown>, core: string | undefined, meta?: Record<string, unknown>) {
+  const { code, name, message, reason } = value;
+  const operation = core === 'SlackRefused' ? value.method : core === 'SlackTransportError' ? value.operation : undefined;
   const status = value.status ?? value.statusCode ?? meta?.status;
-  const messageDigest = fixedMessageDigest(message);
-  const setupCode = typeof message === 'string' ? SETUP_FAILURES.get(message) : undefined;
-  const provider = typeof code === 'string' && PROVIDER_ERROR_TOKEN.test(code) &&
-    (PROVIDER_WORDS.has(code) || name === 'APIError' || name === 'RateLimitError');
+  const safe = failureCode(code, core, message);
   return {
     ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
-    ...(setupCode ? { code: setupCode } : {}),
-    ...(typeof code === 'string' && (ERROR_CODES.has(code) || ROUTINE_REASONS.has(code)) ? { code } : {}),
-    ...(provider ? { providerErrorCode: code } : {}),
-    ...(name === 'SlackInstallationUnavailableError' ? { slackErrorCode: slackCode(value.reasonCode) } : {}),
-    ...(name === 'SlackTransportError' && typeof operation === 'string' && SLACK_OPERATIONS.has(operation)
-      ? { operation } : {}),
+    ...(safe ? { code: safe } : value.overloaded === true ? { code: 'overloaded' } : {}),
+    ...(typeof code === 'string' && PROVIDER_WORDS.has(code) ? { providerErrorCode: code } : {}),
+    ...(core === 'SlackInstallationUnavailableError' ? { slackErrorCode: slackCode(value.reasonCode) } : {}),
+    ...(typeof operation === 'string' && operation.length <= 100 &&
+      /^[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)+$/.test(operation) ? { operation } : {}),
     ...(name === 'HostedBrowserRefusal' && typeof reason === 'string' &&
       ['off', 'unavailable', 'ownership', 'running_limit', 'hours_cap', 'rate_limit', 'context_in_use'].includes(reason)
       ? { reason } : {}),
@@ -393,7 +341,6 @@ function logDetails(value: Record<string, unknown>, meta?: Record<string, unknow
       code === 'UND_ERR_CONNECT_TIMEOUT' || message === 'Request timed out.' ? { timeout: true } : {}),
     ...(name === 'AbortError' || name === 'AgentRunAborted' || code === 'ABORT_ERR' ||
       message === 'Request was aborted' || message === 'Request was aborted.' ? { aborted: true } : {}),
-    ...(messageDigest ? { messageDigest } : {}),
   };
 }
 
@@ -416,27 +363,28 @@ export function errorFacts(error: unknown): Record<string, unknown> {
   return { kind: 'unknown' };
 }
 
-const SLACK_OPERATIONS = new Set([
-  'gateway.claim', 'gateway.request', 'installation.status', 'auth.test', 'views.open', 'views.publish',
-  'conversations.list', 'users.conversations', 'users.info', 'users.list', 'reactions.add', 'reactions.remove', 'conversations.open', 'conversations.history',
-  'conversations.replies', 'conversations.info', 'conversations.join', 'conversations.invite',
-  'chat.startStream', 'chat.appendStream', 'chat.stopStream', 'chat.update', 'chat.delete',
-  'chat.postMessage', 'chat.postEphemeral', 'agents.sessions.setStatus', 'assistant.threads.setStatus',
-]);
+// instanceof misses errors from another realm. Older V8 releases lack Error.isError.
+const nativeError = (Error as ErrorConstructor & { isError?(value: unknown): boolean }).isError;
+export function isException(value: unknown): value is Error {
+  return nativeError?.(value) || value instanceof Error;
+}
 
-const ROUTINE_REASONS = new Set([
-  'routine_connections_invalid', 'routine_connections_required', 'routine_invalid_destination', 'routine_access_denied',
-  'routine_schedule_in_past', 'routine_invalid_schedule', 'routine_invalid_timezone', 'routine_nonexistent_local_time',
-  'routine_schedule_too_frequent', 'routine_schedule_out_of_range', 'routine_schedule_exhausted', 'routine_scheduled_capacity',
-  'routine_one_time_elapsed', 'routine_one_time_run_unsupported', 'routine_version_required', 'routine_version_conflict',
-  'routine_not_found', 'routine_exists', 'routine_run_conflict', 'routine_state_ineligible', 'routine_transition_invalid',
-  'routine_active_limit', 'routine_channel_limit', 'routine_cluster_capacity', 'routine_concurrent_capacity',
-  'routine_total_start_limit', 'routine_run_now_limit', 'routine_invalid_definition', 'routine_content_too_large',
-  'routine_invalid_control_character', 'routine_credential_rejected', 'routine_invalid_scope', 'routine_trigger_kind_fixed',
-  'routine_save_invalid', 'routine_draft_invalid', 'routine_control_invalid', 'routine_action_unavailable',
-  'routine_authority_binding_invalid', 'routine_authority_pending', 'routine_revision_not_found', 'routine_invalid_id',
-]);
+/** Treat the entire multiline message as private. Keep only frame coordinates and a file reference. */
+export function errorFrames(error: unknown) {
+  const frames: { fileRef: string; line: number; column: number }[] = [];
+  try {
+    if (!isException(error)) return frames;
+    const lines = error.stack?.slice(0, 16_384).split('\n') ?? [];
+    for (const line of lines.slice(error.message.split('\n', 33).length, 33)) {
+      if (!/^\s+at /.test(line)) continue;
+      const match = /(?:[/\\( ])([^/\\():\s]+):(\d{1,9}):(\d{1,9})\)?$/.exec(line);
+      if (match) frames.push({ fileRef: opaqueId('errorfile', match[1]!), line: +match[2]!, column: +match[3]! });
+      if (frames.length === 4) break;
+    }
+  } catch { /* A stack accessor can throw. */ }
+  return frames;
+}
 
-export function routineErrorCode(code: string): string {
-  return ROUTINE_REASONS.has(code) || code === 'routines_unavailable_on_target' ? code : 'unknown';
+export function errorWithFrames(error: unknown) {
+  return { ...errorFacts(error), frames: errorFrames(error) };
 }

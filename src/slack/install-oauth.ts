@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { readBoundedBytes } from '../http/bounded-body.ts';
@@ -58,10 +59,9 @@ type SlackInstallOAuthErrorCode =
   | 'channel_unavailable'
   | 'events_unverified';
 
-export class SlackInstallOAuthError extends Error {
+export class SlackInstallOAuthError extends NamedError {
   constructor(readonly code: SlackInstallOAuthErrorCode, message = 'Slack installation could not continue.') {
     super(message);
-    this.name = 'SlackInstallOAuthError';
   }
 }
 

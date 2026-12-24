@@ -10,6 +10,7 @@
  * data-changing step is held as a pending action until the person replies
  * "approve" in the Slack thread, and the turn that reply starts takes it once.
  */
+import { NamedError } from '../core-error.ts';
 import { errorFacts } from '../observability/error-facts.ts';
 import { defineTool, type FlueLogger } from '@flue/runtime';
 import * as v from 'valibot';
@@ -96,18 +97,16 @@ const MAX_BUFFERED_RECORDING_BYTES = 64 * 1024 * 1024;
 export const RECORDING_POLL_MS = 2_000;
 
 /** Thrown by a lazy provider when the install no longer has a browser key. */
-export class BrowserNotConnectedError extends Error {
+export class BrowserNotConnectedError extends NamedError {
   constructor() {
     super(BROWSER_NOT_CONNECTED_MESSAGE);
-    this.name = 'BrowserNotConnectedError';
   }
 }
 
 /** Thrown by a screenshot inspector whose chat model cannot read images. */
-export class BrowserVisionUnavailableError extends Error {
+export class BrowserVisionUnavailableError extends NamedError {
   constructor() {
     super(BROWSER_VISION_UNAVAILABLE_MESSAGE);
-    this.name = 'BrowserVisionUnavailableError';
   }
 }
 

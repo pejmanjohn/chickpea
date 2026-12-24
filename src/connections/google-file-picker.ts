@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { ConfigStore } from '../config/store.ts';
 import {
   MAX_MANAGED_RESOURCE_LABEL_NAME,
@@ -101,8 +102,7 @@ export interface GoogleFileConnection {
   finder: ManagedGoogleFileFinder | undefined;
 }
 
-export class GoogleFileSaveError extends Error {
-  readonly name = 'GoogleFileSaveError';
+export class GoogleFileSaveError extends NamedError {
 
   constructor(readonly code: 'unavailable' | 'not_a_file' | 'full', message: string, readonly link?: string) {
     super(message);

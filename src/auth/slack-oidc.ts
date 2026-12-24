@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { createHash } from 'node:crypto';
 
 import {
@@ -48,10 +49,9 @@ type SlackOidcErrorCode =
   | 'invitation_unavailable'
   | 'session_unavailable';
 
-export class SlackOidcError extends Error {
+export class SlackOidcError extends NamedError {
   constructor(readonly code: SlackOidcErrorCode, message = 'Slack identity could not be verified.') {
     super(message);
-    this.name = 'SlackOidcError';
   }
 }
 

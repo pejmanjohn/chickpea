@@ -5,7 +5,7 @@ import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, CHICKPEA_SLACK_AGENT_NAME } from
 import { takeProviderStreamErrorCode } from '../model-compat/provider-stream-errors.ts';
 import { opaqueId } from '../work/admission.ts';
 
-import { ERROR_KINDS, closedProviderFacts, serializedProviderFailure, settlementFailureFacts } from '../observability/error-facts.ts';
+import { closedProviderFacts, serializedProviderFailure, settlementFailureFacts } from '../observability/error-facts.ts';
 
 export { closedProviderFacts, isPlatformReset, knownErrorKind, knownPlatformReset, settlementFailureFacts } from '../observability/error-facts.ts';
 
@@ -74,7 +74,7 @@ export function observeAgentResultDiagnostics(
       hasToolCalls,
       ...(failed ? {
         ...(messageFacts.providerFailureKind === undefined && streamErrorCode
-          ? { providerFailureKind: 'provider_stream_error', providerErrorCode: streamErrorCode }
+          ? closedProviderFacts({ providerFailureKind: 'provider_stream_error', providerErrorCode: streamErrorCode })
           : messageFacts),
         errorCode: errorCode === undefined ? null : MODEL_ERROR_CODES.has(errorCode) ? errorCode : 'other',
         status: typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
@@ -109,7 +109,7 @@ export const agentFailureDiagnosticsInterceptor: FlueExecutionInterceptor = asyn
     if (current.stopped || await current.check()) throw error;
     try {
       const submissionRef = context.submissionId ? opaqueId('fluesubmission', context.submissionId) : null;
-      const causes = (await import('./prompt-failure.ts')).failureDiagnostics(error, ERROR_KINDS);
+      const causes = (await import('./prompt-failure.ts')).failureDiagnostics(error);
       if (routine) console.error({ component: 'runtime', event: 'agent.execution_failed', flueSubmissionRef: submissionRef, causes });
       else console.error('[chickpea] agent execution failed:', { submissionRef, causes });
     } catch {

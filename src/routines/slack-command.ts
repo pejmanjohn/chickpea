@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { errorKind } from '../observability/error-facts.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -103,8 +104,7 @@ type SlackScheduleCommandResult =
   | { effect: 'controlled'; routine: RoutineDefinition }
   | { effect: 'run_queued'; routine: RoutineDefinition; runId: string };
 
-export class SlackScheduleCommandError extends Error {
-  readonly name = 'SlackScheduleCommandError';
+export class SlackScheduleCommandError extends NamedError {
 
   constructor(
     readonly code:

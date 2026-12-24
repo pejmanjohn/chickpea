@@ -58,20 +58,23 @@ export function scheduledForEachInstallation(
 ): RoutineScheduledHandler {
   return {
     scheduled(controller, env, context) {
-      context.waitUntil(lookupFor(env).listActive().then((installations) => {
+      context.waitUntil(Promise.resolve().then(() => lookupFor(env).listActive()).then((installations) => {
         for (const installation of installations) {
           if (installation.status !== 'active') continue;
+          let installationId: string | undefined;
           context.waitUntil(Promise.resolve()
-            .then(() => handler.scheduled(
-              controller,
-              scopeInstallationEnv(env, { installationId: installation.identity.installationId }),
-              context,
-            ))
+            .then(() => {
+              const scoped = scopeInstallationEnv(env, { installationId: installation.identity.installationId });
+              installationId = installation.identity.installationId;
+              return handler.scheduled(controller, scoped, context);
+            })
             .catch((error: unknown) => {
               console.error('[chickpea] Scheduled duties failed for one installation:',
-                errorFacts(error));
+                { installationId, ...errorFacts(error) });
             }));
         }
+      }).catch((error: unknown) => {
+        console.error('[chickpea] Scheduled installation lookup failed:', { step: 'listActive', ...errorFacts(error) });
       }));
     },
   };

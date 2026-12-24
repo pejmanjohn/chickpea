@@ -1,3 +1,4 @@
+import { CoreError } from '../../core-error.ts';
 import { errorKind } from '../../observability/error-facts.ts';
 import type { McpServer, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
@@ -733,7 +734,7 @@ export const FIVE_ZERO_TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> =
 );
 
 /** A tool's result that its output schema refuses; only the field paths are logged, never values. */
-class OutputRejected extends Error {
+class OutputRejected extends CoreError {
   override name = 'OutputRejected';
   constructor(readonly paths: string[]) {
     super('5.0 tool output rejected');

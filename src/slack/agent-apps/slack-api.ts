@@ -2,6 +2,7 @@
  * The Slack calls an Agent app's lifecycle makes, parsed into domain results.
  * Nothing here returns a raw payload, and no error carries a token.
  */
+import { NamedError } from '../../core-error.ts';
 import { slackCode } from '../../observability/error-facts.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { createdSlackApp, safeSlackError } from '../app-creation.ts';
@@ -36,8 +37,7 @@ export interface SlackManifestProblem {
 }
 
 /** Slack answered the request and said no. */
-export class SlackRefused extends Error {
-  readonly name = 'SlackRefused';
+export class SlackRefused extends NamedError {
   constructor(readonly method: string, readonly code: string, readonly errors: readonly SlackManifestProblem[] = []) {
     super(`Slack refused ${method}: ${code}`);
   }
@@ -78,16 +78,14 @@ export function logSlackRefusal(
 }
 
 /** Slack may or may not have done it; nothing repeats this call by itself. */
-export class AmbiguousEffect extends Error {
-  readonly name = 'AmbiguousEffect';
+export class AmbiguousEffect extends NamedError {
   constructor(readonly method: string, readonly reason: string) {
     super(`Slack's answer to ${method} is unknown: ${reason}`);
   }
 }
 
 /** Slack did not answer, or answered with an outage. */
-export class SlackUnavailable extends Error {
-  readonly name = 'SlackUnavailable';
+export class SlackUnavailable extends NamedError {
   constructor(readonly method: string, readonly reason: string) {
     super(`Slack did not answer ${method}: ${reason}`);
   }

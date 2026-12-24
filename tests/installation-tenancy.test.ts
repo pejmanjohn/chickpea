@@ -535,3 +535,18 @@ test('a deployment serving many installations does not offer the ChatGPT plan la
     /needs setup/,
   );
 });
+
+test('scheduled lookup and per-installation failures settle and identify the failed step', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const waits: Promise<unknown>[] = [];
+  const fail = () => { throw new TypeError('private_word'); };
+  for (const listActive of [async () => fail(), async () => [{ identity: A, slackTeamId: 'T_A', status: 'active' as const }]]) {
+    scheduledForEachInstallation({ scheduled: fail }, () => ({ find: async () => undefined, listActive }))
+      .scheduled({ scheduledTime: 2 }, { ...HOSTED }, { waitUntil: promise => { waits.push(promise); } });
+    while (waits.length) await waits.shift();
+  }
+  const lines = log.mock.calls.map(call => JSON.stringify(call.arguments));
+  assert.match(lines[0]!, /listActive/);
+  assert.match(lines[1]!, new RegExp(A.installationId));
+  assert.doesNotMatch(lines.join(''), /private_word/);
+});

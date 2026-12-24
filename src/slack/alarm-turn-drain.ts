@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from '../agents/submission-durability.ts';
 
 /**
@@ -77,10 +78,9 @@ export const ALARM_PENDING_PER_THREAD = 4;
 /** Re-arm delay after a budget yield: prompt, but not the error backoff. */
 export const ALARM_YIELD_REARM_MS = 1_000;
 
-export class AlarmTurnBudgetYield extends Error {
+export class AlarmTurnBudgetYield extends NamedError {
   constructor() {
     super('The alarm turn budget ended; observation yields for reattachment.');
-    this.name = 'AlarmTurnBudgetYield';
   }
 }
 

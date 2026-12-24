@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { AuditEvent } from '../audit/types.ts';
 import type { ProviderAuthRoute } from '../config/runtime-model.ts';
 
@@ -583,13 +584,12 @@ export interface WorkStore {
   close?(): void;
 }
 
-export class WorkStateError extends Error {
+export class WorkStateError extends NamedError {
   constructor(
     readonly code: string,
     message: string,
     readonly details: Record<string, string> = {},
   ) {
     super(message);
-    this.name = 'WorkStateError';
   }
 }

@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import * as v from 'valibot';
@@ -18,7 +19,7 @@ const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const sequence = v.pipe(count, v.minValue(1));
 const MAX_REQUESTS = 4;
 const RETRYABLE_STATUSES = new Set([429, 503]);
-export class PracticeRequestLimitError extends Error {}
+export class PracticeRequestLimitError extends CoreError {}
 
 const attempt = v.object({
   submissionId: v.string(), seq: sequence, requestId: v.string(), generation: sequence,

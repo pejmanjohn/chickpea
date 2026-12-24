@@ -8,6 +8,7 @@
  * caller ever acts on a record whose start is half done. Reconcile acts for
  * the member the start froze, never for the caller.
  */
+import { NamedError } from '../core-error.ts';
 import { randomUUID } from 'node:crypto';
 
 import { canEditAgent } from '../auth/permissions.ts';
@@ -43,8 +44,7 @@ export type AgentPendingSetupRefusal =
   | 'scheduling_unavailable'
   | 'not_found';
 
-export class AgentPendingSetupError extends Error {
-  readonly name = 'AgentPendingSetupError';
+export class AgentPendingSetupError extends NamedError {
 
   constructor(readonly code: AgentPendingSetupRefusal) {
     super(`Agent pending setup: ${code}`);

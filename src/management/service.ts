@@ -1,4 +1,4 @@
-import { errorKind, slackCode } from '../observability/error-facts.ts';
+import { errorFacts, errorKind, slackCode } from '../observability/error-facts.ts';
 import { describeSkillPaths } from '../config/skill-package.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
@@ -302,6 +302,7 @@ import type { SlackManagementIdentity } from './slack-tools.ts';
 import {
   agentAuthoringArtifactClass,
   emitManagementMetric,
+  routineReason,
   type ManagementMetricValue,
 } from './telemetry.ts';
 import { selectAgentCreationConnectors } from './agent-creation-welcome.ts';
@@ -7467,7 +7468,7 @@ export class WorkspaceManagementService {
         throw Object.assign(new ManagementError(
           error.code === 'routine_version_conflict' ? 'revision_conflict' : 'invalid_request',
           error.message,
-        ), { [routineReason]: error.code });
+        ), { [routineReason]: errorFacts(error).code });
       }
       console.warn('[chickpea:management] routine mutation failed', JSON.stringify({
         errorName: errorKind(error),
@@ -9146,9 +9147,6 @@ function requireManagementApplyResult(
   return result;
 }
 
-// The detail survives in-process outcome spreads but stays out of JSON receipts and RPC results.
-const routineReason = Symbol('routineReason');
-
 const SCHEDULE_OPERATIONS: ReadonlySet<string> = new Set(['save_routine', 'control_routine', 'run_routine']);
 
 function emitOperationOutcomes(
@@ -9162,8 +9160,8 @@ function emitOperationOutcomes(
       outcome: outcome.disposition,
       ...(outcome.code ? { reason: outcome.code } : {}),
       ...(routineReason in outcome && typeof outcome[routineReason] === 'string'
-        ? { routineReason: outcome[routineReason] } : {}),
-      // Only a schedule's refusals are fixed sentences. Others name a handle, an account or a file, and a digest would confirm a guess.
+        ? { [routineReason]: outcome[routineReason] } : {}),
+      // Match fixed schedule guidance only. Other instructions can name a handle, account or file.
       ...(outcome.disposition === 'failed' && outcome.instruction && SCHEDULE_OPERATIONS.has(outcome.operationKind)
         ? { failureMessage: outcome.instruction } : {}),
     });

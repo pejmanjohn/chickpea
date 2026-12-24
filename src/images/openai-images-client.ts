@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { ImageEndpointFetch } from '../config/model-access.ts';
 import type { ImageModelProfile } from '../model-catalog/image-profiles.ts';
 import { isRecord } from '../security/content-validation.ts';
@@ -96,7 +97,7 @@ export interface OpenAiImagesClientOptions {
 }
 
 /** Raised at construction only; call-time problems are returned, never thrown. */
-export class OpenAiImagesConfigError extends Error {}
+export class OpenAiImagesConfigError extends CoreError {}
 
 const SUPPORTED_INPUT_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const PROMPT_CHARACTER_CAP = 32_000;
@@ -110,7 +111,7 @@ const CODE_TOKEN = /^[a-z0-9][a-z0-9_.-]*$/;
 const PROMPT_ECHO_WINDOW = 24;
 const CONTROL_CHARACTERS = /[\p{Cc}]/gu;
 
-class ImageDeadlineError extends Error {}
+class ImageDeadlineError extends CoreError {}
 
 export function createOpenAiImagesClient(options: OpenAiImagesClientOptions): OpenAiImagesClient {
   if (options.profile.authMethod !== 'api_key') {

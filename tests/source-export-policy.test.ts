@@ -317,10 +317,19 @@ test('hygiene rejects raw errors, messages, stacks and old sanitizer results in 
     'console.error(error instanceof Error ? error : undefined);',
     'console.warn(JSON.stringify({ ...caught }));',
     'console.error((error as Error)["stack"]);',
+    'try {} catch (problem) { console.error(describe(problem)); }',
+    'const { message } = err; console.warn(message);',
+    'console.error(inspect(error));',
+    'emit({ detail: error.message });',
+    'const out = console; out.error(err);',
+    'const write = console.warn; write(err);',
+    'let why; why = err.message; console.warn(why);',
+    'try {} catch ({ message: reason }) { console.error(reason); }',
+    'console.warn(posted.message.ts);',
     'console.error("failed", errorFacts(err));',
     'console.info({ outcome: "error", error: errorKind(error) });',
   ].join('\n'));
   const report = inspectSource({ root, workingTree: true });
   const findings = report.checks.find((check: { name: string }) => check.name === 'runtime error logs')?.findings;
-  assert.deepEqual(findings?.map((line: string) => line.split(':')[1]), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']);
+  assert.deepEqual(findings?.map((line: string) => line.split(':')[1]), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20']);
 });

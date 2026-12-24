@@ -1,4 +1,3 @@
-import { fixedMessageDigest, routineErrorCode } from '../observability/error-facts.ts';
 import type { FlueObservation } from '@flue/runtime';
 import { MCP_CLIENT_REGISTRATION_DENIALS } from '../auth/mcp-oauth.ts';
 import type { SetupFailureCode } from './setup-routes.ts';
@@ -223,6 +222,19 @@ const REASON_TOKENS = new Set([
   ...MCP_CLIENT_REGISTRATION_DENIALS,
 ]);
 
+// Only a code projected from a local RoutineStateError travels under this
+// symbol. It survives outcome spreads but cannot come from JSON or an RPC.
+export const routineReason = Symbol('routineReason');
+
+const scheduleFailures = new Map([
+  ['The schedule Agent is not active in this Channel.', 'schedule_agent_inactive'],
+  ['The schedule Agent is not available.', 'schedule_agent_unavailable'],
+  ['The routine was not found.', 'routine_not_found'],
+  ['Routine destination is invalid.', 'routine_invalid_destination'],
+  ['Routine confirmation is invalid.', 'routine_invalid_confirmation'],
+  ['Routine scheduling is unavailable on this deployment.', 'routines_unavailable_on_target'],
+]);
+
 interface ManagementTelemetrySink {
   info(record: Record<string, unknown>): void;
 }
@@ -234,7 +246,7 @@ interface ManagementTelemetrySink {
  */
 export function emitManagementMetric(
   event: string,
-  fields: Readonly<Record<string, ManagementMetricValue>> = {},
+  fields: Readonly<Record<string, ManagementMetricValue> & { [routineReason]?: string }> = {},
   sink: ManagementTelemetrySink = console,
 ): void {
   const eventToken = safeToken(event);
@@ -250,11 +262,11 @@ export function emitManagementMetric(
   }
   try {
     if (payload.event === 'operation.outcome' && payload.outcome === 'failed') {
-      if (typeof fields.routineReason === 'string' && routineErrorCode(fields.routineReason) !== 'unknown') {
-        payload.reason = fields.routineReason;
+      if (fields[routineReason]) {
+        payload.reason = fields[routineReason];
       } else if (typeof fields.failureMessage === 'string') {
-        const digest = fixedMessageDigest(fields.failureMessage);
-        if (digest) payload.messageDigest = digest;
+        const code = scheduleFailures.get(fields.failureMessage);
+        if (code) payload.failureCode = code;
       }
     }
     sink.info(payload);
@@ -356,8 +368,6 @@ function safeFieldToken(key: string, value: string): string {
 
 /** Tool failures, including schema rejection before the tool handler runs.
  * Keep correlation IDs and known field names, never arguments or error text.
- * The digest identifies repeated failures/static throw sites without publishing
- * messages that can contain requester-authored values.
  */
 export function emitManagementToolFailure(
   observation: FlueObservation,
@@ -377,6 +387,8 @@ export function emitManagementToolFailure(
       'expectedRevision', 'patch', 'instructions', 'proposalId',
       'agent', 'clientRef', 'duplicateResolution', 'allowedTools',
     ]);
+    const errorType = ['ManagementError', 'ToolInputValidationError', 'ToolOutputValidationError']
+      .find(kind => kind === error?.name) ?? 'other';
     const issues = error?.meta?.issues;
     const fields = new Set<string>(Array.isArray(issues) ? issues.flatMap((issue) =>
       issue && Array.isArray(issue.path)
@@ -405,8 +417,7 @@ export function emitManagementToolFailure(
       component: 'management',
       event: 'tool.validation_failure', tool: observation.toolName,
       ...diagnosticCorrelation(observation),
-      errorType: validation ? 'schema_validation' : ['ManagementError', 'ToolInputValidationError', 'ToolOutputValidationError']
-        .includes(error?.name ?? '') ? error!.name : 'other',
+      errorType: validation ? 'schema_validation' : errorType,
       code: validation ? 'validation_failed' : safeFieldToken('reason', error?.code ?? 'other'),
       fields: [...fields].sort(), validationCodes: [...validationCodes].sort(),
     });

@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { readPublicAsset } from '#chickpea-assets';
 
 import { readBoundedText } from '../http/bounded-body.ts';
@@ -52,8 +53,7 @@ type SlackAppCreationErrorCode =
   | 'ambiguous_external_effect'
   | 'slack_rejected';
 
-export class SlackAppCreationError extends Error {
-  readonly name = 'SlackAppCreationError';
+export class SlackAppCreationError extends NamedError {
   constructor(readonly code: SlackAppCreationErrorCode, message: string) { super(message); }
 }
 

@@ -1,5 +1,6 @@
 // flue-blueprint: channel/slack@1
-import { errorFacts, errorKind, slackCode } from '../observability/error-facts.ts';
+import '../observability/flue-console.ts';
+import { errorFacts, errorKind, errorWithFrames, slackCode } from '../observability/error-facts.ts';
 import {
   createSlackChannel,
   type SlackChannel,
@@ -666,9 +667,26 @@ const verifiedInteractionsHandler: SlackRouteHandler = async (c, next) => {
   return route.handler(c, next);
 };
 
+// Catch both synchronous throws and rejections before Flue renders the exception.
+function slackRoute(path: string, handle: SlackRouteHandler): SlackChannel['routes'][number] {
+  const handler: SlackRouteHandler = async (c, next) => {
+    try {
+      return await handle(c, next);
+    } catch (error) {
+      const ref = 'err_' + crypto.randomUUID();
+      console.error('[chickpea] Slack channel route failed:', { ref, route: path, ...errorFacts(error) });
+      return c.json({ error: {
+        type: 'internal_error', message: 'An internal error occurred.',
+        details: 'The server encountered an unexpected error while handling this request.', ref,
+      } }, 500, { 'flue-error-ref': ref, 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'cross-origin' });
+    }
+  };
+  return { method: 'POST', path, handler };
+}
+
 const routes: SlackChannel['routes'] = [
-  { method: 'POST', path: '/events', handler: verifiedEventsHandler },
-  { method: 'POST', path: '/interactions', handler: verifiedInteractionsHandler },
+  slackRoute('/events', verifiedEventsHandler),
+  slackRoute('/interactions', verifiedInteractionsHandler),
 ];
 
 export const channel: SlackChannel = {
@@ -1022,7 +1040,7 @@ function handleDirectSlackEvents(
       detach(
         c,
         processSlackEvent(payload as unknown as SlackEventFixture, platformEnv, undefined, undefined, undefined, known).catch((error) => {
-          console.error('[chickpea] Slack event intake failed:', errorFacts(error));
+          console.error('[chickpea] Slack event intake failed:', errorWithFrames(error));
         }).finally(() => stateRpcs.emit({ receivedAt, ...summary })),
       );
     };
@@ -1037,7 +1055,7 @@ function handleDirectSlackEvents(
         if (admission.outcome !== 'fallback') return stateRpcs.emit({ receivedAt, path: 'store' });
         await admitOnWorker(fallback = { path: 'fallback', reason: admission.reason });
       }).catch((error) => {
-        console.error('[chickpea] Slack event intake failed:', errorFacts(error));
+        console.error('[chickpea] Slack event intake failed:', errorWithFrames(error));
         // Before a fallback, the Worker admits nothing: the store's admission failed, or the call was never sent.
         stateRpcs.emit({ receivedAt, ...fallback ?? { path: 'fallback', reason: 'store_failed' } });
       }));

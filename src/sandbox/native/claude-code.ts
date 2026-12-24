@@ -1,3 +1,4 @@
+import { CoreError } from '../../core-error.ts';
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, chownSync, closeSync, fchownSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ const CONTROL_MS = 5_000;
 const REFRESH_MS = 150;
 type SdkStage = 'startup' | 'claim' | 'initialize' | 'attach' | 'steer' | 'status' | 'result' | 'drain';
 
-export class ClaudeSdkError extends Error {
+export class ClaudeSdkError extends CoreError {
   constructor(readonly stage: SdkStage, readonly code: 'timeout' | 'exited' | 'refused' | 'failed',
     reason?: 'option_not_applied' | 'settings_not_applied') {
     super('Claude Code ' + stage + ' ' + code + (reason ? ' (' + reason + ')' : '') + '.');

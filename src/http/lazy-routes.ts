@@ -1,6 +1,22 @@
-import { type Context, type ExecutionContext, Hono } from 'hono';
+import { type Context, type ErrorHandler, type ExecutionContext, Hono } from 'hono';
+import { routePath } from 'hono/route';
 
+import { errorFacts } from '../observability/error-facts.ts';
 import { onDemand } from '../runtime/on-demand.ts';
+
+export function requestFacts(c: Context) {
+  return { method: c.req.method, route: routePath(c, -1) };
+}
+
+export const requestError: ErrorHandler = (error, c) => {
+  // Preserve Hono's response-bearing exceptions, including their headers.
+  if ('getResponse' in error) {
+    const response = error.getResponse();
+    return c.newResponse(response.body, response);
+  }
+  console.error('[chickpea] Request failed:', { ...requestFacts(c), ...errorFacts(error) });
+  return c.text('Internal Server Error', 500);
+};
 
 /**
  * Routes whose module loads on the first request to one of `paths` and never
@@ -13,8 +29,8 @@ import { onDemand } from '../runtime/on-demand.ts';
  * request's auth control read follows the Request, auth/request-auth-control.ts).
  */
 export function lazyRoutes(name: string, paths: readonly string[], load: () => Promise<Hono>): Hono {
-  const routes = onDemand(name, load);
-  const app = new Hono();
+  const routes = onDemand(name, async () => (await load()).onError(requestError));
+  const app = new Hono().onError(requestError);
   const handle = async (c: Context): Promise<Response> =>
     (await routes.load()).fetch(c.req.raw, c.env, executionContext(c));
   for (const path of paths) app.all(path, handle);

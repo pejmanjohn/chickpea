@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import {
   canonicalMetaAdsAccountId,
   isMetaAdsWriteTool,
@@ -15,7 +16,7 @@ const NON_ACTIVE_CONFIGURED_STATUSES = new Set(['PAUSED', 'DELETED', 'ARCHIVED']
 type MetaAdsEntityType = 'campaign' | 'ad_set' | 'ad';
 
 /** A refusal the model reads as written: it names no token, account or provider detail. */
-export class MetaAdsWriteRefusal extends Error {}
+export class MetaAdsWriteRefusal extends CoreError {}
 
 /** A campaign's new daily budget in USD cents, on its canonical ad account. */
 export interface MetaAdsBudgetEdit {

@@ -1,3 +1,4 @@
+import { CoreError } from '../../core-error.ts';
 import { spawn } from 'node:child_process';
 import { chownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -60,7 +61,7 @@ function output(text: string) {
   return text;
 }
 
-class ProtocolError extends Error {
+class ProtocolError extends CoreError {
   constructor(readonly reason: CodexReason, message = 'Unexpected Codex protocol message.') { super(message); }
 }
 

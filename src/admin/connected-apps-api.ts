@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { errorFacts } from '../observability/error-facts.ts';
 import { Hono, type Context } from 'hono';
 import * as v from 'valibot';
@@ -59,7 +60,7 @@ function appName(clientId: string, registeredName: string | null): { name: strin
   return claimed ? { name: claimed, nameFromApp: true } : { name: null };
 }
 
-class MissingPrincipalError extends Error {}
+class MissingPrincipalError extends CoreError {}
 
 function actorContext(c: Context): ManagementActorContext {
   const principal = requestPrincipal(c.req.raw);

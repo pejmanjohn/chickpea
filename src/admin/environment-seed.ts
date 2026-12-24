@@ -246,11 +246,14 @@ async function seedOne(
     await dependencies.recordFingerprint({ connectionId, fingerprint });
     return { ...base, status: 'created', connectionId };
   } catch (error) {
+    const code = safeErrorCode(error);
     console.error('[chickpea] environment seed connection failed', JSON.stringify({
       presetId: preset.id,
+      code: ['target_changed', 'credential_required', 'invalid_access', 'blocked_url', 'invalid_form',
+        'invalid_subdomain', 'invalid_host_template'].includes(code) ? code : 'connection_failed',
       error: errorFacts(error),
     }));
-    return { ...base, status: 'failed', error: safeErrorCode(error) };
+    return { ...base, status: 'failed', error: code };
   }
 }
 

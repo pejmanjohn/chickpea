@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import * as v from 'valibot';
 
 import { ROUTINE_LIMITS } from '../../routines/limits.ts';
@@ -363,9 +364,7 @@ export interface RequestFormSpec {
 }
 
 /** A rejected presentation call: `message` is returned to the model verbatim. */
-export class SlackPresentationInputError extends Error {
-  readonly name = 'SlackPresentationInputError';
-}
+export class SlackPresentationInputError extends NamedError {}
 
 function fail(message: string): never {
   throw new SlackPresentationInputError(message);

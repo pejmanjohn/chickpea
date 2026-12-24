@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { standaloneEngineDeployment } from '../config/installation-admission.ts';
 import { installedEngines, validateFrozenRoute } from '../config/model-routing.ts';
 export { useOfflineEngineLaneForTests } from '../config/model-routing.ts';
@@ -64,7 +65,7 @@ export function failureDelivered(presentation: SlackRunPresentation | undefined)
   return receipt.state === 'intended' && receipt.result === 'failure' && receipt.operation.certainty === 'acknowledged';
 }
 
-export class EngineReplyRefused extends Error {
+export class EngineReplyRefused extends CoreError {
   constructor() { super('The native engine does not answer this request.'); }
 }
 

@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { slackCode } from '../observability/error-facts.ts';
 import type { WebClient } from '@slack/web-api';
 
@@ -157,10 +158,9 @@ interface Batch {
   cardsClosed: Set<string>;
 }
 
-class BoardDeliveryRefusal extends Error {
+class BoardDeliveryRefusal extends NamedError {
   constructor(readonly code: string, readonly transient: boolean) {
     super(code);
-    this.name = 'BoardDeliveryRefusal';
   }
 }
 

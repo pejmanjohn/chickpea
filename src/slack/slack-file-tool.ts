@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { defineTool, useAgentFinish, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 
@@ -65,7 +66,7 @@ type OpenedFile =
   | { kind: 'text' | 'pdf' | 'document'; name: string; text: string; note?: string }
   | { kind: 'image'; name: string };
 
-class FileReadRefusal extends Error {
+class FileReadRefusal extends CoreError {
   constructor(readonly error: string, readonly label?: string) {
     super(error);
   }

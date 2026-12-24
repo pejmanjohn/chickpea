@@ -1,3 +1,4 @@
+import { CoreError, NamedError } from '../core-error.ts';
 /**
  * Error taxonomy for MCP connections. Raw error strings never reach the DB,
  * API responses, or the admin UI — callers classify() first and surface only
@@ -13,10 +14,9 @@ export type McpErrorCode =
   | 'mcp_connection_failed';
 
 /** Thrown by callers when the SSRF guard rejects a URL, so classify() can tag it. */
-export class McpBlockedUrlError extends Error {
+export class McpBlockedUrlError extends NamedError {
   constructor(reason: string) {
     super('blocked url: ' + reason);
-    this.name = 'McpBlockedUrlError';
   }
 }
 
@@ -24,16 +24,16 @@ export class McpBlockedUrlError extends Error {
 // the model shows for them is unchanged. They exist to be told apart by type.
 
 /** The live connection, or the requester's access to it, no longer matches the turn's plan. */
-export class McpConnectionChangedError extends Error {}
+export class McpConnectionChangedError extends CoreError {}
 
 /** The server rejected the connection's saved key, a fresh check agreed, and Chickpea turned it off. */
-export class McpCredentialRejectedError extends Error {}
+export class McpCredentialRejectedError extends CoreError {}
 
 /** The server refused a tool call because the key or sign-in lacks a scope (403 `insufficient_scope`). */
-export class McpInsufficientScopeError extends Error {}
+export class McpInsufficientScopeError extends CoreError {}
 
 /** Chickpea could not narrow a tool listing to the Agent's tools. */
-export class McpToolsListRefusedError extends Error {}
+export class McpToolsListRefusedError extends CoreError {}
 
 /**
  * What an MCP server's failing HTTP answer says about why: its reason

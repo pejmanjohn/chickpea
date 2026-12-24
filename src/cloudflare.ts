@@ -1,3 +1,4 @@
+import './observability/flue-console.ts';
 import { errorFacts, errorKind } from './observability/error-facts.ts';
 import type { AdmissionStatusMark } from './slack/admission-mark.ts';
 import type { AdmissionTimes } from './observability/handoff-timing.ts';

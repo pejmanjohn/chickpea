@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { createHash } from 'node:crypto';
 
 import { checkSlackBlocks } from './ui/block-kit-limits.ts';
@@ -856,10 +857,9 @@ export type SlackPresentationStateErrorCode =
   | 'terminal_rewrite'
   | 'budget_policy_conflict';
 
-export class SlackPresentationStateError extends Error {
+export class SlackPresentationStateError extends NamedError {
   constructor(readonly code: SlackPresentationStateErrorCode, message: string) {
     super(message);
-    this.name = 'SlackPresentationStateError';
   }
 }
 

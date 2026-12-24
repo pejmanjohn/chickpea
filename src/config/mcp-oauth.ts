@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { decodeBase64Url, encodeBase64Url } from '../security/base64url.ts';
 import type {
@@ -146,7 +147,7 @@ export interface McpOAuthClientRequirementDetail {
   tokenEndpointHost?: string;
 }
 
-export class McpOAuthError extends Error {
+export class McpOAuthError extends NamedError {
   readonly callbackContext?: McpOAuthCallbackContext;
   readonly clientRequirement?: McpOAuthClientRequirementDetail;
 
@@ -156,7 +157,6 @@ export class McpOAuthError extends Error {
     options?: McpOAuthErrorOptions,
   ) {
     super(message, options);
-    this.name = 'McpOAuthError';
     if (options?.callbackContext) this.callbackContext = options.callbackContext;
     if (options?.clientRequirement) this.clientRequirement = options.clientRequirement;
   }
