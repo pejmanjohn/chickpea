@@ -3,7 +3,7 @@
  * sweep and the store's backstop. Loaded on first use.
  */
 import { ROUTINE_LIMITS } from './limits.ts';
-import type { RoutineFailureClass, RoutineRun, RoutineStore } from './types.ts';
+import type { RoutineRun, RoutineStore } from './types.ts';
 
 /**
  * Until when a run may still settle: its deadline, or for a saved result, at
@@ -19,15 +19,6 @@ export function deliveryRecoveryDeadlineAt(run: { deadlineAt: number; flueAgentS
 export const SUBSCRIPTION_BUSY = {
   failureClass: 'capacity_limited', publicError: "The workspace's subscription was busy, so this run was skipped.",
 } as const;
-
-/**
- * Failures the customer clears (a revoked grant, connection or credential, an
- * unavailable destination, a spend limit). They open no operator incident.
- */
-export const ROUTINE_CUSTOMER_BLOCKERS: ReadonlySet<RoutineFailureClass> = new Set<RoutineFailureClass>([
-  'creator_ineligible', 'channel_ineligible', 'assignment_missing', 'access_denied', 'credential_unavailable',
-  'channel_destination_unavailable', 'direct_thread_unavailable', 'spend_limited', 'capacity_limited',
-]);
 
 /**
  * What a paused routine's recovery notice does for its failed `run`, decided

@@ -1,22 +1,87 @@
 /**
  * Operator incidents in the routine store: one row per occurrence that ended
  * on a platform fault or an uncertain external write, and one per routine and
- * UTC day of repeated recoveries. Rows hold ids, enum codes, counts and times;
- * never a message, prompt, task, name or tool payload.
+ * UTC day of repeated recoveries or failures with the same cause.
+ * Rows hold only ids, enum codes, counts and times.
  */
+import type { RunFailureSignal } from '../observability/run-failure.ts';
+import { runFailurePolicy } from '../observability/run-failure-policy.ts';
 import type { StateDb } from '../state/state-db.ts';
 import { isOpaqueRoutineId } from './ids.ts';
 import type { RoutineOperatorIncident, RoutineOperatorIncidentKind } from './recovery-types.ts';
+import type { RoutineStoreLogic } from './store.ts';
+import type { RoutineDefinition, RoutineFailureClass, RoutineRun } from './types.ts';
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
-/** `occ:<occurrenceId>` or `repeat:<routineId>:<UTC day>`. */
-const INCIDENT_KEY = /^(occ:[A-Za-z0-9_-]{1,200}|repeat:[A-Za-z0-9_-]{1,200}:\d{4}-\d{2}-\d{2})$/;
+const INCIDENT_KEY = /^(occ:[A-Za-z0-9_-]{1,200}|(?:repeat:[A-Za-z0-9_-]{1,200}|failed:[A-Za-z0-9_-]{1,200}:[a-z][a-z0-9_]{0,63}):\d{4}-\d{2}-\d{2})$/;
 /** The latest time a JavaScript Date holds; a later one throws in toISOString. */
 export const MAX_ROUTINE_TIME_MS = 8_640_000_000_000_000;
 
 /** Whether `at` is a time the store can keep and print. */
 export function isRoutineTime(at: unknown): at is number {
   return Number.isSafeInteger(at) && (at as number) >= 0 && (at as number) <= MAX_ROUTINE_TIME_MS;
+}
+
+/**
+ * Failures the customer clears (a revoked grant, connection or credential, an
+ * unavailable destination, a spend limit). They open no operator incident.
+ */
+export const ROUTINE_CUSTOMER_BLOCKERS: ReadonlySet<RoutineFailureClass> = new Set<RoutineFailureClass>([
+  'creator_ineligible', 'channel_ineligible', 'assignment_missing', 'access_denied', 'credential_unavailable',
+  'channel_destination_unavailable', 'direct_thread_unavailable', 'spend_limited', 'capacity_limited',
+]);
+
+// The settlement also crosses RPC. Keep only the categories the tracker produces.
+const EFFECTS = new Set(['slack_list', 'slack_channel', 'slack_group_dm', 'connector', 'mcp', 'unobserved', 'other']);
+
+const PLATFORM_MISSES = new Set<RoutineFailureClass>([
+  'deadline_exceeded', 'slack_rate_limited', 'delivery_unknown', 'internal_error',
+  'workflow_interrupted', 'admission_unknown',
+]);
+
+/** The observer owns these incidents, including the failure that pauses a schedule. */
+export function occurrenceIncidentKind(run: RoutineRun, routine?: RoutineDefinition) {
+  const effects = run.sideEffects ?? run.flueAgentSettlement?.sideEffects;
+  if (run.failureClass === 'unknown_external_outcome' || (effects?.uncertainWrites ?? 0) > 0) return 'uncertain_external_effect';
+  if (run.failureClass && PLATFORM_MISSES.has(run.failureClass)) return 'delivery_failed_after_recovery';
+  // A later pause while the observer posts its notice cannot add a second incident.
+  if (routine?.state === 'paused' && (routine.pausedAt ?? 0) <= run.finishedAt!) return 'platform_fault_paused';
+}
+
+/** The backstop always reports its own failures. A store-only ending has no observer. */
+export type IncidentOwner = 'store' | 'observer' | 'backstop';
+
+/** Called once per committed ending. No RPC, observer retry or wait on the run path. */
+export function queueFailureIncident(
+  store: Pick<RoutineStoreLogic, 'db' | 'getRoutineOrTrigger'>,
+  run: RoutineRun, signal: RunFailureSignal, owner: IncidentOwner,
+) {
+  const { cause, stage, runRef } = signal;
+  if (owner === 'backstop' || !runFailurePolicy[cause].alert) return;
+  if (run.status === 'skipped') {
+    if (run.skipReason !== 'keyring_unavailable' && run.skipReason !== 'event_not_kept') return;
+  } else if (run.status !== 'failed' || (run.failureClass && ROUTINE_CUSTOMER_BLOCKERS.has(run.failureClass))) return;
+  queueMicrotask(() => {
+    try {
+      const routine = store.getRoutineOrTrigger(run.routineId);
+      if (owner === 'observer' && run.status === 'failed' && occurrenceIncidentKind(run, routine)) return;
+      const at = run.finishedAt!;
+      const day = new Date(at).toISOString().slice(0, 10);
+      const effects = run.sideEffects ?? run.flueAgentSettlement?.sideEffects;
+      const incident = upsertOperatorIncident(store.db, {
+        incidentKey: `failed:${run.routineId}:${cause}:${day}`,
+        kind: 'run_failed', routineId: run.routineId, occurrenceId: runRef,
+        failedStage: stage, resultStatus: cause, deliveryStatus: run.deliveryStatus,
+        confirmedWrites: effects?.confirmedWrites ?? 0, uncertainWrites: effects?.uncertainWrites ?? 0,
+        effectCategories: effects?.categories.filter(c => EFFECTS.has(c)) ?? [],
+        scheduleState: routine?.state ?? 'deleted',
+        nextRecoveryStep: null, at,
+      });
+      emitRoutineOperatorIncidentTelemetry(incident);
+    } catch {
+      // Best effort. The ending is already committed.
+    }
+  });
 }
 
 export interface OperatorIncidentFields {
@@ -57,7 +122,9 @@ export function upsertOperatorIncident(db: StateDb, fields: OperatorIncidentFiel
        delivery_status = excluded.delivery_status, confirmed_writes = excluded.confirmed_writes,
        uncertain_writes = excluded.uncertain_writes, effect_categories_json = excluded.effect_categories_json,
        schedule_state = excluded.schedule_state, next_recovery_step = excluded.next_recovery_step,
-       attempt_count = attempt_count + 1, revision = revision + 1, last_seen_at = excluded.last_seen_at`,
+       occurrence_id = CASE WHEN excluded.kind = 'run_failed' THEN excluded.occurrence_id ELSE occurrence_id END,
+       attempt_count = attempt_count + 1, last_seen_at = excluded.last_seen_at,
+       revision = revision + CASE WHEN excluded.kind <> 'run_failed' OR attempt_count + 1 IN (3, 10) THEN 1 ELSE 0 END`,
     fields.incidentKey, fields.kind, fields.routineId, fields.occurrenceId, fields.failedStage,
     fields.resultStatus, fields.deliveryStatus, fields.confirmedWrites, fields.uncertainWrites,
     JSON.stringify([...new Set(fields.effectCategories)].sort()), fields.scheduleState, fields.nextRecoveryStep,

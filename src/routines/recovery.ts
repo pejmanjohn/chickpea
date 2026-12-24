@@ -30,9 +30,8 @@ import {
 } from './delivery.ts';
 import { postDeliveryTaskFee, type PreparedExecution } from './execution.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
-import { emitRoutineOperatorIncidentTelemetry } from './operator-incidents.ts';
+import { emitRoutineOperatorIncidentTelemetry, occurrenceIncidentKind, ROUTINE_CUSTOMER_BLOCKERS } from './operator-incidents.ts';
 import type {
-  RoutineOperatorIncidentKind,
   RoutineRecoveryEvent,
   RoutineRecoveryOutcome,
   RoutineRecoveryStage,
@@ -42,7 +41,6 @@ import { assertRoutineReattachmentAttribution } from './reattachment.ts';
 import {
   deliveryRecoveryDeadlineAt,
   recoveryNoticeAction,
-  ROUTINE_CUSTOMER_BLOCKERS,
   settleRecoveryNoticeByRunNotice,
 } from './recovery-window.ts';
 import { RoutineRuntimeError, type RoutineRuntimeAccess } from './runtime.ts';
@@ -51,7 +49,6 @@ import type { RoutineSideEffectTracker } from './side-effects.ts';
 import type {
   RoutineAgentSettlementV1,
   RoutineDefinition,
-  RoutineFailureClass,
   RoutineRun,
   RoutineStore,
 } from './types.ts';
@@ -514,15 +511,10 @@ export async function recordCompletedRecovery(prepared: PreparedExecution, recov
   }
 }
 
-const PLATFORM_MISSES = new Set<RoutineFailureClass>([
-  'deadline_exceeded', 'slack_rate_limited', 'delivery_unknown', 'internal_error',
-  'workflow_interrupted', 'admission_unknown',
-]);
-
 /**
  * One operator incident for an occurrence that ended on Chickpea's side or on
- * an external write it could not confirm. A blocker the customer clears, and a
- * task failure that leaves the schedule on, open none.
+ * an external write it could not confirm. The store handles daily failure
+ * counts separately, only for endings without an occurrence incident.
  */
 export async function reportOperatorIncident(
   store: RoutineStore,
@@ -536,11 +528,7 @@ export async function reportOperatorIncident(
     if (!run || run.status !== 'failed' || !failure || ROUTINE_CUSTOMER_BLOCKERS.has(failure)) return;
     const routine = await store.getRoutineOrTrigger(run.routineId);
     const effects = run.sideEffects ?? run.flueAgentSettlement?.sideEffects;
-    const kind: Exclude<RoutineOperatorIncidentKind, 'repeated_recoveries'> | undefined =
-      failure === 'unknown_external_outcome' || (effects?.uncertainWrites ?? 0) > 0 ? 'uncertain_external_effect'
-        : PLATFORM_MISSES.has(failure) ? 'delivery_failed_after_recovery'
-        : routine?.state === 'paused' ? 'platform_fault_paused'
-        : undefined;
+    const kind = occurrenceIncidentKind(run, routine);
     if (!kind) return;
     const noticed = run.noticeDeliveryStatus === 'delivered' || run.noticeDeliveryStatus === 'unknown';
     const incident = await store.recordOperatorIncident({
