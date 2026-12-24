@@ -129,7 +129,7 @@ export function occurrenceHost(
       const decision = await check(false, nonce);
       if (typeof decision !== 'object' || decision.kind !== 'workspace') return false;
       const { source, occurrenceProof: proof } = decision;
-      const reason = hostedSourceRefusal(env, source, engine === 'codex' ? 'openai' : 'anthropic', route.connection,
+      const reason = hostedSourceRefusal(env, source, specs[engine].provider.slice(0, -1) as ClaimSource['provider'], route.connection,
         { target, route, proof, nonce });
       if (reason) return hostedRefusal('source', reason, turn.turnJobId, env);
       if (Date.now() >= expiresAt || Date.now() >= source.authorizedAt + 15_000) {
