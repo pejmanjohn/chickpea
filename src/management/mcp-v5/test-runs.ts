@@ -270,7 +270,7 @@ async function ask(
       fail('model_unavailable', 'Practice runs need an API key for now.');
     }
   }
-  const [model] = await modelChecks(reading, resolved);
+  const [model] = await modelChecks(deps, reading, resolved);
   if (model?.status === 'failing') {
     fail('model_unavailable', `${agent.name} can't run right now. ${model.plain ?? model.detail}`, model.fix ? { fix: model.fix } : {});
   }

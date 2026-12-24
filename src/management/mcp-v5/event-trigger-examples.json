@@ -31,5 +31,11 @@
   {"sender":"customer_io","when":"an email can't be sent","filter":{"types":["email_failed"],"conditions":[]},"groupBy":"data.action_id"},
   {"sender":"klaviyo","when":"a customer leaves a review","filter":{"types":["event:klaviyo.submitted_review"],"conditions":[]},"groupBy":"payload.data.relationships.profile.data.id"},
   {"sender":"klaviyo","when":"a customer texts you","filter":{"types":["event:klaviyo.sent_sms"],"conditions":[]},"groupBy":"payload.data.relationships.profile.data.id"},
-  {"sender":"klaviyo","when":"someone marks an email as spam","filter":{"types":["event:klaviyo.marked_email_as_spam"],"conditions":[]},"groupBy":"payload.data.relationships.profile.data.id"}
+  {"sender":"klaviyo","when":"someone marks an email as spam","filter":{"types":["event:klaviyo.marked_email_as_spam"],"conditions":[]},"groupBy":"payload.data.relationships.profile.data.id"},
+  {"sender":"datadog","when":"a monitor goes off","filter":{"types":["monitor.triggered"],"conditions":[]},"groupBy":"monitor_id"},
+  {"sender":"datadog","when":"a monitor stops getting data","filter":{"types":["monitor.no_data"],"conditions":[]},"groupBy":"monitor_id"},
+  {"sender":"datadog","when":"a monitor recovers","filter":{"types":["monitor.recovered"],"conditions":[]},"groupBy":"monitor_id"},
+  {"sender":"salesforce","when":"an opportunity is won","filter":{"types":["opportunity.won"],"conditions":[]},"groupBy":"id"},
+  {"sender":"salesforce","when":"a lead comes in","filter":{"types":["lead.created"],"conditions":[]},"groupBy":"id"},
+  {"sender":"salesforce","when":"a case is escalated","filter":{"types":["case.escalated"],"conditions":[]},"groupBy":"id"}
 ]

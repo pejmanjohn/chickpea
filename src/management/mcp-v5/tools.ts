@@ -292,7 +292,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   list_models: tool({
     title: 'List models',
-    description: 'The chat and image models this workspace can use now, with each chat model\'s reasoning efforts. For an Owner or Admin, also the workspace default models with their versions, and each model provider: whether it is ready and whose key it runs on. Reads only; changes nothing.',
+    description: 'List usable chat and image models and reasoning efforts. Owners and Admins also see versioned defaults, current provider access, stored keys and whether Claude or ChatGPT subscription setup is offered. Check ready and access after setup.',
     input: schemas.listModelsInput,
     output: schemas.listModelsOutput,
     run: (deps) => reads.listModels(deps),
@@ -321,14 +321,14 @@ export const FIVE_ZERO_TOOLS = {
   }),
   list_event_triggers: tool({
     title: 'List event triggers',
-    description: `See which incoming webhooks can start this Agent, available senders and connections, setup and delivery status. ${guideFirst('triggers')} Send triggerId for the full definition before editing. Only Agent editors can read triggers. No signing secrets or event bodies.`,
+    description: `See which incoming webhooks can start this Agent, available senders and connections, setup and delivery status. ${guideFirst('triggers')} Send triggerId for the definition and lastRun. Only outcome posted confirms an answer. Active and connected do not. Only Agent editors can read triggers. No secrets or event bodies.`,
     input: triggers.listEventTriggersInput,
     output: triggers.listEventTriggersOutput,
     run: async (deps, args) => (await import('./event-triggers.ts')).listEventTriggers(deps, args),
   }),
   check_event_trigger: tool({
     title: 'Check an event filter',
-    description: 'Check a proposed webhook filter against one synthetic example. Shows the event type, which conditions held and whether grouping found a value. Does not verify a signature, store the example, start the Agent or post to Slack. Never pass secrets.',
+    description: 'Check a proposed webhook filter against one synthetic example. Shows the event type, which conditions held and whether grouping found a value. Does not authenticate a delivery, store the example, start the Agent or post to Slack. Never pass secrets.',
     input: triggers.checkEventTriggerInput,
     output: triggers.checkEventTriggerOutput,
     run: async (deps, args) => (await import('./event-triggers.ts')).checkEventTrigger(deps, args),
@@ -756,7 +756,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   save_event_trigger: tool({
     title: 'Save an event trigger',
-    description: `Create or replace a webhook trigger for an Agent in a Slack Channel. ${guideFirst('triggers')} Show the rule, task, Channel and connections and wait for agreement. Finish new triggers in Admin. Never ask for a signing secret. Edits take effect immediately and require the version from list_event_triggers.`,
+    description: `Create or replace a webhook trigger for an Agent in a Slack Channel. ${guideFirst('triggers')} Show the rule, task, Channel and connections and wait for agreement. Finish new triggers in Admin. Never ask for a signing secret or webhook password. Edits take effect immediately and require the version from list_event_triggers.`,
     input: triggers.saveEventTriggerInput,
     output: triggers.eventTriggerChangeOutput,
     write: writeHints({ destructive: true }),
@@ -829,7 +829,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   connect_model_provider: tool({
     title: 'Connect a model provider',
-    description: 'Get a Chickpea setup link where the person adds the workspace\'s key for one model provider. Owners and Admins only. Never ask for the key itself. With replaceExisting the link replaces a stored key. The link works for 24 hours, for this person only. Each call makes a new link.',
+    description: 'Owners and Admins only. Check list_models first. To connect a Claude or ChatGPT subscription, use method subscription with anthropic or openai and finish in Admin. Omit method for an API key link valid for 24 hours for this person only. Set replaceExisting only when asked to replace a key. Never ask for the key, a token or a sign-in code. Check list_models again to verify the active method.',
     input: schemas.connectModelProviderInput,
     output: schemas.changeResultOutput,
     write: writeHints({ destructive: true, idempotent: false }),

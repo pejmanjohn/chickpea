@@ -339,7 +339,11 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
   },
   connect_model_provider: {
     read: 'list_models',
-    fields: { provider: out('providers.provider'), replaceExisting: REPLACE },
+    fields: {
+      provider: out('providers.provider'),
+      method: writeOnly('The person chooses how to connect. A setup link does not select the active method.'),
+      replaceExisting: REPLACE,
+    },
   },
   remove_model_provider_key: {
     read: 'list_models',

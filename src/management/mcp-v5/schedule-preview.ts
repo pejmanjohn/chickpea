@@ -95,7 +95,7 @@ export async function previewSchedule(
 ): Promise<Output> {
   const context = await previewContext(deps, input, timing);
   if (context.replayed) return context.shown(context.replayed);
-  return startPreview(context, timing, seams);
+  return startPreview(deps, context, timing, seams);
 }
 
 async function previewContext(deps: FiveZeroDeps, input: Input, timing: TestRunTiming) {
@@ -143,6 +143,7 @@ export async function showSchedulePreview(deps: FiveZeroDeps, input: { scheduleI
 }
 
 async function startPreview(
+  deps: FiveZeroDeps,
   { store, snapshot, schedule, reading, schedules, routine, who, asked, idempotencyKey, shown }: Awaited<ReturnType<typeof previewContext>>,
   timing: TestRunTiming, seams: SchedulePreviewSeams,
 ) {
@@ -162,7 +163,7 @@ async function startPreview(
     snapshot,
     place: routine.destination.kind === 'channel' ? { kind: 'channel' as const, channelId: routine.channelId } : { kind: 'dm' as const },
   };
-  const [model] = await modelChecks(placed, await resolveAgentModel(placed));
+  const [model] = await modelChecks(deps, placed, await resolveAgentModel(placed));
   if (model?.status === 'failing') {
     fail('model_unavailable', `${agent.name} can't run right now. ${model.plain ?? model.detail}`, model.fix ? { fix: model.fix } : {});
   }

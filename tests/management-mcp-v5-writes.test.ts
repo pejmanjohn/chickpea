@@ -75,7 +75,9 @@ async function harness(
       clientId,
     };
     const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test', env: options.env }),
+      () => createWorkspaceManagementMcpServer({
+        principal, service: f.service, baseUrl: 'https://chickpea.example.test', ...(options.env && { env: options.env }),
+      }),
       { legacy: 'stateless' },
     );
     return async (name, args = {}) => {

@@ -71,7 +71,7 @@ export async function checkAgent(
   const reading = await readAgentRun(deps, input);
   const groups = await Promise.all([
     connectionChecks(deps, reading),
-    modelChecks(reading),
+    modelChecks(deps, reading),
     slackChecks(deps, reading),
     channelChecks(deps, reading),
     scheduleChecks(deps, reading),
@@ -599,6 +599,7 @@ const UNTESTED = {
 
 /** `resolved` is the model resolveAgentModel already read for this reading, if any. */
 export async function modelChecks(
+  deps: FiveZeroDeps,
   reading: AgentAdmissionReading,
   resolved?: Awaited<ReturnType<typeof resolveAgentModel>>,
 ): Promise<Check[]> {
@@ -606,10 +607,14 @@ export async function modelChecks(
   const name = model.model ?? 'The workspace chat model';
   if (model.canRun) return [{ part: 'model', name, status: 'ok', detail: `It runs on ${name}.` }];
   const provider = model.model?.split('/')[0];
-  const providerFix = provider && isProviderKeyId(provider) && reading.actor.role !== 'member' &&
-    model.unavailable === 'credential_missing'
-    ? { label: `Set up ${PROVIDER_DISPLAY_NAMES[provider]}`, tool: 'connect_model_provider', arguments: { provider } }
-    : undefined;
+  let providerFix: McpErrorFix | undefined;
+  if (provider && isProviderKeyId(provider) && reading.actor.role !== 'member' && model.unavailable === 'credential_missing') {
+    const choice = (provider === 'anthropic' || provider === 'openai') &&
+      (await (await import('./model-subscriptions.ts')).subscriptionOffers(deps.env))[provider] !== 'unavailable';
+    providerFix = choice
+      ? settingsFix(deps, reading, 'providers', `Choose how to connect ${PROVIDER_DISPLAY_NAMES[provider]}`)
+      : { label: `Set up ${PROVIDER_DISPLAY_NAMES[provider]}`, tool: 'connect_model_provider', arguments: { provider } };
+  }
   const fix = providerFix ?? { label: 'Choose a ready model', tool: 'list_models', arguments: {} };
   const owner = reading.actor.role === 'member' && model.unavailable === 'credential_missing' ? ' An Owner or Admin can set up this provider.' : '';
   const detail = `${model.why ?? 'It cannot run now.'}${owner}`;

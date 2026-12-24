@@ -651,6 +651,8 @@ export async function listServices(
 
 export async function listModels(deps: FiveZeroDeps): Promise<Out<typeof schemas.listModelsOutput>> {
   const { snapshot } = await readWorkspace(deps);
+  const offers = snapshot.caller.role === 'member' ? undefined
+    : await (await import('./model-subscriptions.ts')).subscriptionOffers(deps.env);
   const roleVersion = (role: string, revision: number) =>
     versionToken('workspace_model', role, revision, snapshot.organizationId);
   const defaults = snapshot.workspaceModels;
@@ -672,6 +674,8 @@ export async function listModels(deps: FiveZeroDeps): Promise<Out<typeof schemas
       providers: snapshot.providers.map((provider) => ({
         provider: provider.id,
         ready: provider.available,
+        ...(provider.access && { access: provider.access }),
+        ...(offers && (provider.id === 'openai' || provider.id === 'anthropic') && { subscription: offers[provider.id] }),
         key: provider.source === 'stored' ? 'yours' as const : provider.source === 'env' ? 'chickpea' as const : 'none' as const,
         replaceable: provider.mutable,
       })),

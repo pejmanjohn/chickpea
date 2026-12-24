@@ -25,9 +25,9 @@ Show one short proposal with the app, rule, grouping, task, Channel, time zone a
 
 ## 3. Save and connect
 
-Call `save_event_trigger` once with a fresh idempotencyKey. Reuse it only for an identical retry. A new trigger cannot receive events yet. Link to adminUrl when present. Tell the person to open the Agent's **Triggers** tab, choose **Set up** beside the named trigger, and follow the app's instructions there. Keep the webhook address and signing secret on those setup pages. Never ask the person to paste them here.
+Call `save_event_trigger` once with a fresh idempotencyKey. Reuse it only for an identical retry. A new trigger cannot receive events yet. Link to adminUrl when present. Tell the person to open the Agent's **Triggers** tab, choose **Set up** beside the named trigger, and follow the app's instructions there. Keep the address and signing secret or webhook password on those pages. Never ask the person to paste them here.
 
-After the sender sends a test, read `list_event_triggers` with triggerId. Report connected, paused and what still needs attention separately. Connected means a signed delivery reached Chickpea. A test ping may start no run. Never claim delivery to Slack without checking the post.
+After the sender sends a test, read `list_event_triggers` with triggerId. Report connected, paused and what still needs attention separately. Connected means Chickpea heard from the sender. An active trigger can still skip work. Read the detail for lastRun. Only outcome posted confirms an Agent answer. A posted notice is separate. For skipped, explain the reason, such as a required task plan or a usage limit. If the outcome is missing or uncertain, say delivery is unverified. Check the actual Slack post when verifying delivery.
 
 ## 4. Change or pause a trigger
 

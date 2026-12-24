@@ -78,6 +78,8 @@ export function createManagementModelSources(input: {
           // A saved key can still look configured when the selected subscription cannot serve a model.
           if (chat.some(model => model.id.startsWith(id + '/'))) access.set(id, id === 'openai' ? 'chatgpt_plan' : 'claude_subscription');
         } else if (id && provider.configured) {
+          // Anthropic can still have a stored key after its selected subscription engine goes offline.
+          if (id === 'anthropic' && !chat.some(model => model.id.startsWith('anthropic/'))) continue;
           access.set(id, providerAccess(id, provider));
         }
       }

@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { AWAITING_OWN_APP } from '../../config/types.ts';
 import { defaultAgentAvatarFileNamed } from '../../slack/agent-presence/default-avatar-pool.ts';
 import { AGENT_AUTHORING_GUIDE_VERSION } from '../agent-authoring/index.ts';
+import { adminSettingsLinks } from '../admin-links.ts';
 import {
   ManagementError,
   type AgentReadCheck,
@@ -38,6 +39,7 @@ import {
   connectionAccountId,
   connectionLabels,
   forManagedAgent,
+  readWorkspace,
   scheduleHold,
   type FiveZeroDeps,
   type ScheduleHold,
@@ -902,11 +904,39 @@ export async function setWorkspaceModel(
   return changeResult(deps, context, result, { summary: `Saved the workspace ${input.role} model.` });
 }
 
-/** A setup link for a model provider key; the person types the key on Chickpea's page. */
+/** Subscription credentials and the choice to switch methods stay in signed-in Admin. */
 export async function connectModelProvider(
   deps: FiveZeroDeps,
   input: In<typeof schemas.connectModelProviderInput>,
 ): Promise<ChangeResult> {
+  if (input.method === 'subscription') {
+    const { provider } = input;
+    if ((provider !== 'openai' && provider !== 'anthropic') || input.replaceExisting) {
+      fail('invalid_input', 'Use anthropic for Claude or openai for ChatGPT. Only a key can use replaceExisting.');
+    }
+    const { snapshot } = await readWorkspace(deps);
+    if (snapshot.caller.role === 'member' || !snapshot.providers.some(row => row.id === provider)) {
+      fail('not_allowed', 'Only a workspace Owner or Admin can set up a subscription.');
+    }
+    const { subscriptionNames, subscriptionOffers } = await import('./model-subscriptions.ts');
+    const name = subscriptionNames[provider];
+    const offer = (await subscriptionOffers(deps.env))[provider];
+    if (offer === 'unknown') {
+      fail('temporarily_unavailable', 'Chickpea could not check subscription availability. Try list_models again.');
+    }
+    if (offer !== 'available') {
+      fail('model_unavailable', offer === 'requires_own_ai'
+        ? 'An Owner must choose the workspace’s own AI in Admin before setting up a subscription.'
+        : name + ' subscription setup is unavailable on this installation. Check list_models for other options.');
+    }
+    const url = adminSettingsLinks(deps.baseUrl, 'providers', deps.env)?.admin;
+    return {
+      status: 'needs_setup',
+      summary: `Open Admin → Settings → Model providers to connect your ${name} subscription for the workspace.`,
+      nextStep: `Share the Admin link if present. Keep sign-in codes and tokens out of chat. Once the person finishes, check list_models for ready and access ${provider === 'openai' ? 'chatgpt_plan' : 'claude_subscription'}.`,
+      ...(url && { setup: { url, what: name + ' subscription' } }),
+    };
+  }
   const setup = await deps.service.prepareProviderSetup(await deps.context(), {
     providerId: input.provider,
     ...(input.replaceExisting !== undefined ? { replaceExisting: input.replaceExisting } : {}),
@@ -914,7 +944,7 @@ export async function connectModelProvider(
   return {
     status: 'needs_setup',
     summary: `Open the link to ${setup.replacement ? 'replace' : 'add'} the ${setup.provider.name} key. Only you can use it.`,
-    nextStep: 'Give the person the link. Never ask for the key itself.',
+    nextStep: 'Give the person the link. Never ask for the key. After setup check list_models. If a subscription is still active, the person can choose Use API key in Admin → Settings → Model providers.',
     setup: {
       url: setup.handoffUrl,
       setupToken: setup.setupOperationId,

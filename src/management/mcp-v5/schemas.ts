@@ -301,6 +301,8 @@ export const setWorkspaceModelInput = z.strictObject({
 });
 export const connectModelProviderInput = z.strictObject({
   provider: z.enum(PROVIDER_KEY_IDS),
+  method: z.enum(['api_key', 'subscription']).optional()
+    .describe('Defaults to api_key. For a Claude or ChatGPT subscription use subscription with anthropic or openai.'),
   replaceExisting: z.boolean().optional().describe('true when a key is stored and the person wants the link to replace it.'),
 });
 const zConnectionId = zText(128).describe('A connectionId from get_agent.');
@@ -989,6 +991,10 @@ export const listModelsOutput = z.strictObject({
     provider: z.string(),
     ready: z.boolean(),
     key: z.enum(['yours', 'chickpea', 'none']),
+    access: z.enum(['api_key', 'chatgpt_plan', 'claude_subscription', 'workers_ai', 'platform']).optional()
+      .describe('How ready models run now. A saved key can coexist with an active subscription.'),
+    subscription: z.enum(['available', 'requires_own_ai', 'unavailable', 'unknown']).optional()
+      .describe('Whether subscription setup is offered for this provider. This does not mean it is connected.'),
     replaceable: z.boolean(),
   })).optional(),
 });

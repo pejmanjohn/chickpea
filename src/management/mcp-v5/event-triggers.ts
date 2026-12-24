@@ -9,6 +9,7 @@ import {
   type Trigger, type TriggerAccess,
 } from '../../events/trigger-management.ts';
 import { hashRoutineValue, isEventTriggerId } from '../../routines/ids.ts';
+import { TASK_LIMITS } from '../../routines/task-limit.ts';
 import { hasCredentialLikeContent, redactCredentialLikeContent } from '../../security/content-validation.ts';
 import { requireVersion } from './changes.ts';
 import { fail, versionToken } from './conventions.ts';
@@ -82,6 +83,36 @@ function expectedVersion(access: TriggerAccess, trigger: Trigger, version: strin
   return current;
 }
 
+async function lastAttempt(access: TriggerAccess, { routine }: Trigger): Promise<NonNullable<Row['lastRun']>> {
+  // Events run serially. A newer event may already be running, and history can expire.
+  const [run, previous] = await access.routines.listRuns({
+    routineId: routine.id, statuses: ['succeeded', 'no_op', 'failed', 'skipped', 'cancelled', 'superseded'], limit: 2,
+  });
+  if (!run || run.triggerSource !== 'event' || run.finishedAt !== routine.lastFinishedAt ||
+      previous?.finishedAt === run.finishedAt) return { outcome: 'uncertain' };
+
+  const notice = run.noticeDeliveryStatus === 'delivered' && run.noticeDeliveryChannelId === routine.channelId
+    ? { notice: 'posted' as const } : {};
+  // Usage pauses settle as failures. Older builds put the pause notice in the result columns.
+  if (run.status === 'failed' && run.failureClass === 'spend_limited') {
+    const task = TASK_LIMITS.find(limit => limit.publicError === run.publicError);
+    return {
+      outcome: 'skipped', ...notice,
+      reason: !task ? 'usage_limit_reached' : task.kind === 'own_key_no_plan' ? 'task_plan_required' : 'task_limit_reached',
+    };
+  }
+  if (run.status === 'skipped' || run.status === 'cancelled' || run.status === 'superseded') return { outcome: 'skipped', ...notice };
+  if (run.status === 'no_op') return { outcome: 'posted_nothing', ...notice };
+  if (run.deliveryStatus === 'unknown' || run.deliveryStatus === 'leased' || run.failureClass === 'delivery_unknown') {
+    return { outcome: 'uncertain', ...notice };
+  }
+  if (run.status === 'failed' || run.deliveryStatus === 'failed') return { outcome: 'failed', ...notice };
+  if (run.status === 'succeeded' && run.deliveryStatus === 'delivered' && run.deliveryChannelId === routine.channelId && run.deliveryMessageTs) {
+    return { outcome: 'posted', ...notice };
+  }
+  return { outcome: 'uncertain', ...notice };
+}
+
 async function project(access: TriggerAccess, trigger: Trigger, detail: boolean): Promise<Row> {
   const { routine, reference } = trigger;
   const channel = await shownChannel(access, routine);
@@ -101,6 +132,7 @@ async function project(access: TriggerAccess, trigger: Trigger, detail: boolean)
   return {
     ...row, name, canEdit: row.canEdit && !withheld, channelId: channel.id, channelName: channel.name ?? null,
     sender: source.scheme, connected: source.heard === true,
+    ...(detail && routine.lastFinishedAt !== null ? { lastRun: await lastAttempt(access, trigger) } : {}),
     ...(detail && !withheld ? { definition: {
       name, task: routine.taskText, sender: source.scheme,
       channelId: channel.id, timezone: routine.timezone,
@@ -135,7 +167,11 @@ export async function listEventTriggers(deps: FiveZeroDeps, input: z.output<type
       nextStep: !access.available ? REFUSALS.triggers_unavailable! :
         triggers.some(row => row.needs === 'edit') ?
         'Connection choices for an interrupted edit are unknown. Retry the identical request with its original key or have the owner choose the connections again in Admin.' :
-        'Read one trigger by triggerId before editing it. To connect a sender, open the Agent in Admin, then Triggers and Set up. Never request a signing secret in chat.',
+        triggers[0]?.lastRun?.reason === 'task_plan_required' ?
+        'The last task was skipped. An Owner can check the workspace plan in Billing. Resuming the trigger does not add tasks.' :
+        triggers[0]?.lastRun?.reason === 'task_limit_reached' ?
+        'The last task was skipped. Wait for tasks to reset or ask an Owner to check the plan in Billing.' :
+        'Read one trigger by triggerId before editing it or reporting a result. To connect a sender, open the Agent in Admin, then Triggers and Set up. Never request a signing secret or webhook password in chat.',
     };
   });
 }
@@ -162,8 +198,8 @@ async function changed(deps: FiveZeroDeps, access: TriggerAccess, result: Trigge
   return {
     agentId, trigger, summary, ...link(deps, agentId),
     nextStep: trigger.needs === 'secret'
-      ? 'It cannot receive events yet. The owner must open the Agent in Admin, choose Triggers, then Set up. Keep the signing secret there. Recheck connected with list_event_triggers after a test delivery.'
-      : 'Report the current status. A signed delivery alone does not prove the Agent ran or posted.',
+      ? 'It cannot receive events yet. The owner must open the Agent in Admin, choose Triggers, then Set up. Keep the signing secret or webhook password there. Recheck connected with list_event_triggers after a test delivery.'
+      : 'Report the current status. An authenticated delivery alone does not prove the Agent ran or posted.',
   };
 }
 

@@ -238,9 +238,11 @@ test('MCP reports the last finished event, even when another is running, without
   const [{ triggerId }] = (await call('maker', 'list_event_triggers')).triggers;
   let at = Date.now();
   const start = async () => {
-    assert.deepEqual(await deliver(trigger.address, secret, 'opened', ++at), [200, { status: 'queued' }]);
+    at += 16 * 60_000; // Each event starts outside the previous rolling admission window.
+    assert.deepEqual(await deliver(trigger.address, secret, 'opened', at), [200, { status: 'queued' }]);
     const [run] = (await routines.claimDueEvents(at)).started;
-    const occurrenceId = run!.id;
+    assert.ok(run);
+    const occurrenceId = run.id;
     await routines.transitionRun({ occurrenceId, from: ['queued'], to: 'admitting', at });
     await routines.transitionRun({ occurrenceId, from: ['admitting'], to: 'running', at });
     return occurrenceId;

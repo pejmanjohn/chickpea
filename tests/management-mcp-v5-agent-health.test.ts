@@ -5,6 +5,9 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 
 import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
 import { createWebsiteLogin, touchWebsiteLoginUsed } from '../src/browser/logins.ts';
+import { useOfflineEngineLaneForTests } from '../src/config/model-routing.ts';
+import type { PlatformEnv } from '../src/config/state-backend.ts';
+import { unusedEngineBinding } from './fixtures/engine-binding.ts';
 import type { ConnectionAccount, ConnectionAttentionCode } from '../src/config/types.ts';
 import type { ConnectionCheckOutcome } from '../src/connections/connection-check.ts';
 import { attentionSummary } from '../src/connections/health-view.ts';
@@ -38,6 +41,7 @@ interface HarnessOptions {
   checks?: Record<string, ConnectionCheckOutcome>;
   /** Models whose provider has no key. */
   unready?: readonly string[];
+  env?: PlatformEnv;
   /** A deployment that cannot test connections. */
   untestable?: true;
   /** What Slack says about each Channel; the member is in none of the private ones. */
@@ -95,7 +99,7 @@ async function harness(t: TestContext, suffix: string, options: HarnessOptions =
     clientId: `client_${suffix}`,
   };
   const handler = createMcpHandler(
-    () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: BASE_URL }),
+    () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: BASE_URL, ...(options.env && { env: options.env }) }),
     { legacy: 'stateless' },
   );
   const call = async (name: string, args: Record<string, unknown>) => {
@@ -477,6 +481,16 @@ test('a model whose provider has no key cannot run: explain says why and check o
     plain: 'Its provider, Anthropic, is not set up.',
     fix: { label: 'Set up Anthropic', tool: 'connect_model_provider', arguments: { provider: 'anthropic' } },
   });
+});
+
+test('health lets an administrator choose a subscription or key when both are offered', async t => {
+  const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]) };
+  t.after(useOfflineEngineLaneForTests(env));
+  const model = 'anthropic/claude-sonnet-4-6';
+  const { f, teamId, call } = await harness(t, 'model-choice', { unready: [model], env });
+  await seedOps(f, teamId, { model });
+  const [failed] = part(await check(call, { agentId: 'agent_ops' }), 'model');
+  assert.deepEqual(failed?.fix, { label: 'Choose how to connect Anthropic', url: BASE_URL + '/admin/settings/providers' });
 });
 
 test('a model Chickpea cannot resolve keeps its reason for the model and gives the card a plain one', async (t) => {
