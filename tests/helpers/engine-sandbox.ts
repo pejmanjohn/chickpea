@@ -21,7 +21,7 @@ import { EngineState, type EngineContainer } from '../../src/sandbox/native/engi
 import { engineSandboxId } from '../../src/sandbox/native/engine-config.ts';
 import { prepareExecution, engineDaemon, type DaemonInput, type DaemonOutput } from '../../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PORT, ENGINE_KEY_HEADER } from '../../src/sandbox/native/daemon-protocol.ts';
-import type { EngineLinkCall, EngineRecord, EngineReport } from '../../src/sandbox/native/engine-contract.ts';
+import type { EngineLinkCall, EngineRecord, EngineReport, Prepare } from '../../src/sandbox/native/engine-contract.ts';
 import { type EngineSandbox } from '../../src/sandbox/native/engine-host.ts';
 const FAKE_CLI = fileURLToPath(new URL('../fixtures/claude-code/fake-cli.mjs', import.meta.url));
 const MODEL_ID = 'claude-sonnet-5-5';
@@ -232,9 +232,6 @@ export async function engineSandboxStandIn(enabled: () => boolean, installationI
     const sandbox: EngineSandbox = {
       async engineLink(call: EngineLinkCall) {
         const command = call.op === 'exchange' ? call.request.command : undefined;
-        if (call.op === 'prepare' && call.probe && seen.early && seen.early !== 'miss') {
-          assert.ok((await state.link({ op: 'prepare', deploymentId: call.deploymentId!, turn: call.turn, engine: call.engine, readyBy: Date.now() + 15_000 })).ok);
-        }
         if (call.op === 'claim' && call.attachBy && !call.consumer && seen.early === 'flue') {
           while (!grant()?.consumer && Date.now() < call.attachBy) await new Promise(resolve => setTimeout(resolve, 2));
         }
@@ -295,7 +292,8 @@ export async function engineSandboxStandIn(enabled: () => boolean, installationI
         return result;
       },
     };
-    return { sandbox, modelRequest, grant };
+    // Fixture setup is outside the link calls made by the turn under test.
+    return { sandbox: { ...sandbox, park: (call: Prepare) => state.link(call) }, modelRequest, grant };
   }
 
   const instances = new Map<string, ReturnType<typeof createInstance>>();

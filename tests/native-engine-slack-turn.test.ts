@@ -54,7 +54,7 @@ import { abortSlackThreadAgent, promptSlackThreadAgent } from '../src/slack/flue
 import { sqlStorage } from './helpers/agent-object-sql.ts';
 import {
   rememberInProcessTurnInput, readStagedSlackTurnInput, readStagedTurnInputJson,
-  slackThreadCloudflareExtension, stageSlackTurnInputOnAgentObject,
+  slackThreadCloudflareExtension, slackTurnSubmissionId, stageSlackTurnInputOnAgentObject,
 } from '../src/agents/turn-input.ts';
 import { admitSetupWake, channel } from '../src/channels/slack.ts';
 import { configureModelRequestRecorder, currentModelRequestPurpose, observeModelAccess } from '../src/config/model-access.ts';
@@ -637,9 +637,32 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 const prepare = input.state.prepare.bind(input.state);
                 if (seen.lose === 'armed') input.state.earlyEngine = true;
                 let restore = () => {};
-                if (seen.worker) input.state.prepare = async (...args) => {
+                input.state.prepare = async (...args) => {
                   const envelope = await prepare(...args);
                   if (seen.lose === 'old-state' && envelope.schemaVersion === 2) delete envelope.engineBounds;
+                  // The probe checks an already parked process. Boot the fake CLI
+                  // outside its 500 ms deadline, for the control and warm cases alike.
+                  if (['baseline', 'runner', 'older', 'missing'].includes(seen.early)) {
+                    const plan = input.runtimePlan!;
+                    const route = plan.runtimeModelRoute;
+                    assert.ok(route?.source === 'native_engine');
+                    const { idempotencyKey: turnJobId, instanceId } = envelope;
+                    const sandbox = standIn.forTurn(engineSandboxId(turnJobId));
+                    const scope = await withCloudflareUserAgent(async () =>
+                      (await import('../src/config/engine-source.ts')).engineScope(state, laneEnv!, route.engine));
+                    assert.ok(scope);
+                    const park = seen.early === 'baseline' ? sandbox.engineLink : sandbox.park;
+                    const prepared = await park({
+                      deploymentId: scope.installation,
+                      op: 'prepare', engine: route.engine, readyBy: Date.now() + 15_000, turn: {
+                        ...scope, turnJobId, instanceId, flueSubmissionId: await slackTurnSubmissionId(instanceId, turnJobId),
+                        agentId: plan.agentId, apiModel: plan.model.split('/')[1]!,
+                        ...(route.engine === 'codex' ? { engine: route.engine } : {}),
+                      },
+                    });
+                    assert.ok(prepared.ok);
+                  }
+                  if (!seen.worker) return envelope;
                   const target = t.mock.getter(Object.getPrototypeOf(navigator), 'userAgent', () => 'Cloudflare-Workers');
                   restore = () => target.mock.restore();
                   return envelope;
@@ -666,25 +689,6 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                       restore();
                       restore = () => {};
                       seen.events.push('stage');
-                      // The control is already parked too. Neither interval includes CLI boot.
-                      if (seen.early === 'baseline') {
-                        const plan = input.runtimePlan!;
-                        const route = plan.runtimeModelRoute;
-                        assert.ok(route?.source === 'native_engine');
-                        const sandbox = standIn.forTurn(engineSandboxId(staged.turnJobId));
-                        const scope = await withCloudflareUserAgent(async () =>
-                          (await import('../src/config/engine-source.ts')).engineScope(state, laneEnv!, route.engine));
-                        assert.ok(scope);
-                        const prepared = await sandbox.engineLink({
-                          deploymentId: scope.installation,
-                          op: 'prepare', engine: route.engine, readyBy: Date.now() + 15_000, turn: {
-                            ...scope, turnJobId: staged.turnJobId, instanceId: staged.instanceId, flueSubmissionId: staged.submissionId!,
-                            agentId: plan.agentId, apiModel: plan.model.split('/')[1]!,
-                            ...(route.engine === 'codex' ? { engine: route.engine } : {}),
-                          },
-                        });
-                        assert.ok(prepared.ok);
-                      }
                       seen.stage = performance.now();
                       const build = seen.early === 'missing' ? undefined : seen.early === 'older' ? 'old-build' : 'fixture-build';
                       if (staged.early) {
