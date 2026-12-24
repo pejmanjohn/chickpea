@@ -432,23 +432,20 @@
       ]
     },
     notion: {
-      label: "Notion", reads: "notion", offers: true, types: "page.content_updated, data_source.*",
+      label: "Notion", reads: "notion", offers: true, types: "page.content_updated, page.moved",
       docs: "https://developers.notion.com/reference/webhooks", page: "https://app.notion.com/developers/connections", sent: "",
-      steps: function (tick, names, after) {
-        return [["In Notion's developer settings, make a connection or open one. Give it access to the pages this is about" + (after || "") + "."],
+      steps: function (tick, names) {
+        return [["In Notion's developer settings, make a connection or open one. Give it access to the pages this is about."],
           ["Open its <b>Webhooks</b> tab, press <b>Create a subscription</b>, and paste this as the <b>Webhook URL</b>.", "address"],
           ["Choose " + (tick ? "the event <b>" + tick + "</b>" : names || "the events to send") + ", and press <b>Create subscription</b>."],
-          ["Notion now sends a token here. Press <b>Verify</b> there, and paste it.", "offer"], ["Once Notion has taken it, press this.", "accepted"]];
+          ["Notion now sends a token here. Press <b>Verify</b> there, paste it, and press <b>Verify subscription</b>.", "offer"], ["Once Notion has taken it, press this.", "accepted"]];
       },
       happens: [
         { id: "page_created", says: "a page is created", gives: "reads it and says what it's about", name: "New pages", one: "page", many: "pages", tick: "page.created", types: ["page.created"], groupBy: "entity.id",
           fields: [["the ID of what it's in", "data.parent.id"]], task: "Read the page that was created. Say what it's about in two lines. If you can't open it, say so.",
           sample: { title: "a new page", event: notion("page.created", { id: "page-sample", type: "page" }, { parent: { id: "parent-sample", type: "page" } }) } },
-        { id: "commented", repeats: true, about: "page", says: "someone comments", gives: "tells you if the comment needs an answer", name: "New comments", one: "comment", many: "comments", tick: "comment.created", types: ["comment.created"], groupBy: "data.page_id",
-          after: ", and let it <b>read comments</b>", fields: [["the page's ID", "data.page_id"]], task: "Read the comment and the page it's on. Tell us if it needs an answer. Stay quiet if it doesn't.",
-          sample: { title: "a new comment", event: notion("comment.created", { id: "comment-sample", type: "comment" }, { page_id: "page-sample", discussion_id: "discussion-sample", parent: { id: "page-sample", type: "page" } }) } },
-        { id: "properties", repeats: true, about: "page", says: "a page's status or another property changes", gives: "says when something is done or stuck", name: "Changed properties", one: "change", many: "changes", tick: "page.properties_updated", types: ["page.properties_updated"], groupBy: "entity.id",
-          fields: [["the ID of what it's in", "data.parent.id"]], task: "Read the page that changed. If it's now done or blocked, say so in one line. Stay quiet about anything else.",
+        { id: "properties", repeats: true, about: "page", says: "a page's status or another property changes", gives: "says what its properties say now", name: "Changed properties", one: "change", many: "changes", tick: "page.properties_updated", types: ["page.properties_updated"], groupBy: "entity.id",
+          fields: [["the ID of what it's in", "data.parent.id"], ["the changed property's ID", "data.updated_properties"]], task: "Read the page that changed. Say in one line which page it is and what its status or main properties are now.",
           sample: { title: "a changed page", event: notion("page.properties_updated", { id: "page-sample", type: "page" }, { parent: { id: "parent-sample", type: "data_source" }, updated_properties: ["DbAu"] }) } }
       ]
     },
@@ -899,22 +896,13 @@
     // `made`: it was made just now, so this is the last page of making it.
     function openSetup(trigger, secret, made) {
       Object.assign(state, { form: null, error: "", notice: "", confirm: "" });
-      state.setup = { trigger: trigger, secret: secret || "", pasted: "", offer: "", newer: "", repository: "", made: made === true, saved: false, error: "", watching: 0 };
+      state.setup = { trigger: trigger, secret: secret || "", pasted: "", offer: "", turn: 0, repository: "", made: made === true, saved: false, error: "", watching: 0 };
       watch(state.setup);
       return "trigger-page";
     }
 
     // Whether the app's own secret is still to come, or to be taken back there.
     function offering(setup) { return Boolean(SENDERS[setup.trigger.sender].offers) && !setup.trigger.secretVersion; }
-
-    // The one that is shown stays, because it may be in the app by now. Anyone who knows the address can send another.
-    function offered(setup, offer) {
-      var newer = offer && offer !== setup.offer ? offer : "";
-      if (newer && !setup.offer) { setup.offer = newer; newer = ""; }
-      else if (newer === setup.newer) return;
-      setup.newer = newer;
-      host.render();
-    }
 
     // Until the app gets through. It cannot before it has a secret, which some send here first.
     function watch(setup) {
@@ -926,12 +914,16 @@
       }
       setup.stopped = false;
       setup.watching += 1;
-      var version = setup.trigger.secretVersion;
+      // An answer to what was asked before the secret changed, or an offer was refused, is too old to use.
+      var turn = setup.turn;
       setTimeout(function () {
-        if (state.setup !== setup || setup.trigger.secretVersion !== version) return;
+        if (state.setup !== setup || setup.turn !== turn) return;
         host.api(path("/" + encodeURIComponent(setup.trigger.id) + "/connected"), { cache: "no-store" }).then(function (body) { return body; }, function () { return {}; }).then(function (body) {
-          if (state.setup !== setup || setup.trigger.secretVersion !== version) return;
-          if (body.offer && offering(setup)) offered(setup, body.offer);
+          if (state.setup !== setup || setup.turn !== turn) return;
+          // The server speaks of an offer for as long as it waits for one, so it was accepted somewhere else.
+          if (offering(setup) && "connected" in body && !("offer" in body)) return refresh(setup).then(function () { watch(setup); });
+          // The server keeps the first that came until it is refused, so this changes only when its owner said so.
+          if (offering(setup) && "offer" in body && (body.offer || "") !== setup.offer) { setup.offer = body.offer || ""; host.render(); }
           if (body.connected !== true) return watch(setup);
           setup.trigger = Object.assign({}, setup.trigger, { connected: true });
           keep(setup.trigger);
@@ -940,11 +932,21 @@
       }, WATCH_MS);
     }
 
+    // The trigger as it is now, once somebody else changed its secret.
+    function refresh(setup) {
+      return load(state.agentId).then(function (fresh) {
+        var latest = byId(setup.trigger.id);
+        if (!fresh || state.setup !== setup || !latest || !latest.actions.replaceSecret) return;
+        setup.trigger = latest;
+        if (SENDERS[latest.sender].offers && !offering(setup)) Object.assign(setup, { offer: "", error: "" });
+        host.render();
+      });
+    }
+
     function saveSecret() {
       var setup = state.setup;
       var sender = SENDERS[setup.trigger.sender];
       var issued = sender.issued;
-      // The very one that the page showed, whatever came since.
       var given = sender.offers ? setup.offer : setup.pasted.trim();
       if (sender.offers && (!given || !offering(setup))) return Promise.resolve();
       if (!issued && !given) {
@@ -957,19 +959,30 @@
       return send("secret", "POST", "/" + encodeURIComponent(setup.trigger.id) + "/secret",
         Object.assign({ expectedSecretVersion: setup.trigger.secretVersion }, issued ? {} : { secret: given }), function (answer) {
           keep(answer.trigger);
-          Object.assign(setup, { trigger: answer.trigger, pasted: "", offer: "", newer: "", secret: answer.secret || "", saved: !issued, watching: 0 });
+          Object.assign(setup, { trigger: answer.trigger, pasted: "", offer: "", secret: answer.secret || "", saved: !issued, watching: 0, turn: setup.turn + 1 });
           watch(setup);
           return issued ? "trigger-issued" : "trigger-setup-done";
         }, function (error) {
           setup.error = said(error, "The secret could not be saved. Try again.");
-          if (!error || error.message !== "secret_changed") return "trigger-secret-save";
           // They are told that somebody replaced it. Only then may pressing the button again replace that one.
-          load(state.agentId).then(function (fresh) {
-            var latest = byId(setup.trigger.id);
-            if (fresh && state.setup === setup && latest && latest.actions.replaceSecret) setup.trigger = latest;
-          });
+          if (error && (error.message === "secret_changed" || error.message === "already_verified")) refresh(setup);
           return "trigger-secret-save";
         });
+    }
+
+    // Somebody else had sent it. The next that comes is shown, and the app sends its own again when it is asked to.
+    function refuseOffer() {
+      var setup = state.setup;
+      if (!setup.offer) return Promise.resolve();
+      setup.error = "";
+      return send("refuse", "POST", "/" + encodeURIComponent(setup.trigger.id) + "/offer", { offer: setup.offer }, function () {
+        Object.assign(setup, { offer: "", watching: 0, turn: setup.turn + 1 });
+        watch(setup);
+        return "trigger-page";
+      }, function (error) {
+        setup.error = said(error, "That didn't work. Try again.");
+        return "trigger-offer-refuse";
+      });
     }
 
     // GitHub keeps webhooks with each repository, or with an organization for all of its own.
@@ -1065,7 +1078,7 @@
       if (action === "trigger-setup-done") close();
       if (action === "trigger-repository-open" && state.setup) openRepository(state.setup);
       if (action === "trigger-secret-save" && state.setup) saveSecret();
-      if (action === "trigger-offer-newer" && state.setup) { Object.assign(state.setup, { offer: state.setup.newer, newer: "" }); focus("trigger-offer"); }
+      if (action === "trigger-offer-refuse" && state.setup) refuseOffer();
       if (action === "trigger-watch" && state.setup) { state.setup.watching = 0; watch(state.setup); focus("trigger-setup-done"); }
       if (action === "trigger-copy") copy(target);
       if (action === "trigger-control") control(id, target.getAttribute("data-control"));
@@ -1386,15 +1399,12 @@
 
     function offerHtml(setup) {
       var app = SENDERS[setup.trigger.sender].label;
-      if (!offering(setup)) return '<p class="hint">' + app + " has verified this address. To connect it again, make a new trigger.</p>";
       if (!setup.offer) return '<p class="hint">It shows up here when it comes.</p>';
-      return copyRowHtml("trigger-offer", "Verification token", setup.offer) + (setup.newer
-        ? '<p class="hint">Another token has come since. Use it if ' + app + " refuses this one.</p><div>" + button("trigger-offer-newer", "Show the newer one") + "</div>"
-        : '<p class="hint">If ' + app + " refuses it, press <b>Resend token</b> there.</p>");
+      return copyRowHtml("trigger-offer", "Verification token", setup.offer) + '<p class="hint">If ' + app + " says it's wrong, press this, and then <b>Resend token</b> there.</p><div>" +
+        button("trigger-offer-refuse", app + " refused it", { id: "trigger-offer-refuse", style: "btn-ghost trigger-link", busy: "refuse", busyLabel: "Clearing\u2026" }) + "</div>";
     }
 
     function acceptedHtml(setup) {
-      if (!offering(setup)) return "";
       return "<div>" + button("trigger-secret-save", SENDERS[setup.trigger.sender].label + " has verified it", { id: "trigger-secret-save", busy: "secret", busyLabel: "Saving\u2026", attrs: setup.offer ? "" : " disabled" }) + "</div>";
     }
 
@@ -1433,7 +1443,7 @@
         return '<div class="trigger-copy"><span class="trigger-repository"><span aria-hidden="true">github.com/</span>' + text("trigger-repository", setup.repository, "acme/shop", ' data-action="trigger-repository" aria-label="Your repository on GitHub, as owner and name"') + "</span>" +
           button("trigger-repository-open", "Open", { id: "trigger-repository-open", small: false }) + "</div>";
       }
-      return sender.page ? '<div><a class="btn btn-soft btn-sm" href="' + sender.page + '" target="_blank" rel="noopener noreferrer">Open ' + sender.label + "</a></div>" : "";
+      return sender.page ? '<div><a class="btn btn-soft btn-sm" id="trigger-app-page" href="' + sender.page + '" target="_blank" rel="noopener noreferrer">Open ' + sender.label + "</a></div>" : "";
     }
 
     function setupHtml(setup) {
@@ -1454,11 +1464,14 @@
         : waits ? capital(app) + " can't get through until its secret is saved here."
         : "Waiting for " + app + "'s first message\u2026" + (sender.first === undefined ? " It comes the first time something happens there."
           : sender.first + (sender.real ? " " + capital(agentName()) + " can't tell it from a real one, and may post about it in #" + (trigger.channel && trigger.channel.name || "its Channel") + "." : ""));
-      return questionHtml("Connect " + esc(app)) + '<ol class="trigger-steps">' + sender.steps(event.tick, names, event.after).map(function (step, at) {
-        return "<li><p>" + step[0] + "</p>" + (at ? "" : pageHtml(setup, step)) + stepHtml(setup, step[1]) + "</li>";
-      }).join("") + "</ol>" + errorHtml(setup.error) +
+      // What its app verified once cannot be verified again, so the way there is of no more use.
+      var done = sender.offers && !offers;
+      return questionHtml("Connect " + esc(app)) + (done ? "<p>" + sender.label + " has verified this trigger's address. For another subscription, make another trigger.</p>"
+        : '<ol class="trigger-steps">' + sender.steps(event.tick, names, event.after).map(function (step, at) {
+          return "<li><p>" + step[0] + "</p>" + (at ? "" : pageHtml(setup, step)) + stepHtml(setup, step[1]) + "</li>";
+        }).join("") + "</ol>") + errorHtml(setup.error) +
         '<p class="trigger-hello' + (trigger.connected ? " on" : waits && !offers || setup.offer || setup.stopped ? " off" : "") + '" role="status">' + esc(hello) + "</p>" +
-        footHtml('<a class="hint-link" href="' + sender.docs + '" target="_blank" rel="noopener noreferrer">' + (trigger.sender === "standard_webhooks" ? "Standard Webhooks" : sender.label + " help") + "</a>",
+        footHtml('<a class="hint-link" id="trigger-help" href="' + sender.docs + '" target="_blank" rel="noopener noreferrer">' + (trigger.sender === "standard_webhooks" ? "Standard Webhooks" : sender.label + " help") + "</a>",
           (setup.stopped && !trigger.connected ? button("trigger-watch", "Look again", { style: "btn-ghost", small: false }) : "") +
           button("trigger-setup-done", trigger.connected ? "Done" : "Finish later", { id: "trigger-setup-done", style: trigger.connected ? "btn-primary" : "btn-soft", small: false }));
     }

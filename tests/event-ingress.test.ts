@@ -288,6 +288,8 @@ test('one request asks for no event twice, and for no more than any sender puts 
 test('HubSpot is let in by the password in its Authorization header, which nothing else on the way reads', async (t) => {
   const { post, kept, disk } = await address(t, { scheme: 'hubspot', filter: { types: ['deal.won'], conditions: [] }, correlationPath: 'id' });
   const deal = (changed: string, event = 'deal.won') => JSON.stringify({ event, id: '1', changed_at: changed, name: 'Acme renewal' });
+  const field = JSON.stringify({ ...JSON.parse(deal('0', 'deal.lost')), verification_token: TOKEN });
+  assert.deepEqual(await post(field, { authorization: SECRET }), [200, { status: 'filtered' }], 'a field with that name does not make it Notion\'s offer');
   for (const wrong of [`Bearer ${SECRET}`, 'another']) assert.deepEqual(await post(deal('1'), { authorization: wrong }), [401, { error: 'signature_refused' }]);
   const answers = [];
   for (const body of [deal('1'), deal('1'), deal('2'), deal('3', 'deal.lost')]) answers.push((await post(body, { authorization: SECRET }))[1] as { status: string });
@@ -321,18 +323,23 @@ async function unverified(t: TestContext, source: Partial<RoutineEventSource> = 
   return { ...kit, offered };
 }
 
-test('what Notion offers is kept for its owner, encrypted, and the last one counts', async (t) => {
-  const { post, offered, disk, kept } = await unverified(t);
+test('what Notion offers is kept for its owner, encrypted, and no later one takes its place', async (t) => {
+  const { post, offered, disk, kept, settings } = await unverified(t);
   assert.deepEqual(await post(offer(), {}), READY);
   assert.equal(await offered(), TOKEN);
   assert.ok(!disk().includes(TOKEN));
   const next = TOKEN.replace('first', 'next');
   assert.deepEqual(await post(offer(next), { 'x-notion-signature': 'sha256=00' }), READY, 'with a signature that nothing can check yet');
-  assert.equal(await offered(), next);
-  // Until its owner has taken it to Notion, it opens nothing.
+  assert.equal(await offered(), TOKEN, 'its owner may have taken the first to Notion by now');
+  // Until its owner says that Notion took it, neither opens anything.
   const event = JSON.stringify({ id: 'e1', type: 'page.created', timestamp: new Date(NOW).toISOString() });
-  assert.deepEqual(await post(event, { 'x-notion-signature': `sha256=${createHmac('sha256', next).update(event).digest('hex')}` }), [401, { error: 'signature_refused' }]);
+  for (const token of [TOKEN, next]) {
+    assert.deepEqual(await post(event, { 'x-notion-signature': `sha256=${createHmac('sha256', token).update(event).digest('hex')}` }), [401, { error: 'signature_refused' }]);
+  }
   assert.deepEqual(kept(), []);
+  await settings.deleteSetting(eventSourceOfferKey(TRIGGER));
+  await post(offer(next), {});
+  assert.equal(await offered(), next, 'once the first was refused');
 });
 
 test('whoever offers a secret gets one answer, whatever is at the address and whatever becomes of it', async (t) => {

@@ -1460,7 +1460,7 @@
     if (!active || !app.contains || !app.contains(active)) return null;
     var tag = active.tagName;
     if (tag !== "TEXTAREA" && tag !== "SELECT" && !(tag === "INPUT" && TYPING_INPUT_TYPES.test(active.type || "text")) &&
-        !/^trigger-/.test(active.getAttribute("data-action") || "")) return null;
+        !/^trigger-/.test(active.getAttribute("data-action") || active.id || "")) return null;
     var snapshot = { id: active.id || "", action: "", index: -1, selection: selectionSnapshot(active) };
     if (!snapshot.id) {
       var action = active.getAttribute("data-action") || "";

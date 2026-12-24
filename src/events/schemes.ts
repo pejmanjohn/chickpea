@@ -280,7 +280,7 @@ const SCHEMES: Record<EventScheme, Scheme> = {
   },
 };
 
-/** Whether any sender's signature is here. Asked first, so a request with none costs the store nothing. */
+/** Whether any sender's signature is here. Asked first: a request with none costs the store nothing, unless it offers a secret. */
 export function carriesSignature(headers: Pick<Headers, 'get'>): boolean {
   return Object.values(SCHEMES).some(({ header }) => Boolean(headers.get(header)));
 }
@@ -294,13 +294,13 @@ export function usableSecret(scheme: EventScheme, secret: string): boolean {
 export const offersSecret = (scheme: EventScheme): boolean => scheme === 'notion';
 
 /**
- * The secret in such a post. It is known by its body alone: nobody says whether Notion signs it, and whatever signed
- * it proves nothing yet. An event of Notion's always has a type.
+ * The secret in such a post. It is known by its body alone, which holds nothing else: nobody says whether Notion
+ * signs it, and whatever signed it proves nothing yet. No event is only that.
  */
 export function offeredSecret(body: Uint8Array): string | undefined {
   const payload = within(readBody(body, false));
-  const offer = 'type' in payload ? undefined : payload.verification_token;
-  return typeof offer === 'string' && OFFERED_SECRET.test(offer) ? offer : undefined;
+  const { verification_token: offer, ...more } = payload;
+  return Object.keys(more).length === 0 && typeof offer === 'string' && OFFERED_SECRET.test(offer) ? offer : undefined;
 }
 
 /** The events in a request its sender signed with `secret`, or why there are none. */

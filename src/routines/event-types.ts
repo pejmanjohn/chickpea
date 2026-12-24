@@ -69,8 +69,8 @@ export interface RoutineEventStore {
   /** False, and nothing changed, when the secret is no longer the one it replaces. Refused for a trigger that is gone. */
   saveEventSecret(input: SaveEventSecretInput): Promise<boolean>;
   /**
-   * Keeps what the trigger's sender offered as its secret, encrypted for `eventSourceOfferKey`, in place of what was
-   * offered before. False, and nothing kept, once it has a secret, and for a sender that offers none.
+   * Keeps what the trigger's sender offered as its secret, encrypted for `eventSourceOfferKey`. False, and nothing
+   * kept, while there is one already, once the trigger has a secret, and for a sender that offers none.
    */
   keepEventOffer(routineId: string, offer: EncryptedCredentialWrite): Promise<boolean>;
   /** A request signed with the secret of this revision came. */

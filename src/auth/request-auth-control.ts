@@ -71,9 +71,9 @@ type RecoveryResponder = (c: Context) => Promise<Response | undefined>;
  * public assets (which a Worker serves before it runs). A path in
  * `responders` that recovery needs Slack to reach, such as the Events URL,
  * serves only what its responder answers. An event trigger's address checks
- * for itself (events/ingress-routes.ts), so that an unsigned request reads
- * nothing and a closed installation answers as an unknown address does. The application and Admin both
- * mount this gate, so they keep one list of exceptions. It opens the
+ * for itself (events/ingress-routes.ts), so that an unsigned request is
+ * answered before anything is read, and a closed installation answers as an
+ * unknown address does. The application and Admin both mount this gate, so they keep one list of exceptions. It opens the
  * request's timing window, so Admin's Server-Timing covers this read too.
  */
 export function recoveryOnlyGate(

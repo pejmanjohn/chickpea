@@ -408,7 +408,7 @@ test('what Notion offers as its secret is known by its body, and is nothing that
   assert.equal(offered(`\n{ "verification_token" : "${token}" }`), token);
   for (const wrong of ['', 'null', '[]', 'not json', {}, { verification_token: 7 }, { verification_token: [token] }, { verification_token: '' }, { verification_token: 'secret_short' },
     { verification_token: `${token} ` }, { verification_token: 'https://evil.example/open_this_page' }, { verification_token: 'evil.example.com' }, { verification_token: 'Press_the_button now' },
-    { verification_token: 'a'.repeat(201) }, { verification_token: token, type: 'page.created' }]) {
+    { verification_token: 'a'.repeat(201) }, { verification_token: token, type: 'page.created' }, { verification_token: token, event: 'deal.won', id: '1' }]) {
     assert.equal(offered(wrong), undefined, JSON.stringify(wrong));
   }
   assert.deepEqual(EVENT_SCHEMES.filter(offersSecret), ['notion']);

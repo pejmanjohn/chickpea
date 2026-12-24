@@ -79,15 +79,17 @@ export function saveEventSecret(store: RoutineStoreLogic, { routineId, secret, r
   });
 }
 
-/** One transaction, so that no offer is kept beside a secret, or for a trigger deleted meanwhile. */
+/**
+ * One transaction, so that no offer is kept beside a secret, or for a trigger deleted meanwhile. The first one stays:
+ * its owner may have taken it to the sender, and would say yes to a stranger's that had come in its place.
+ */
 export function keepEventOffer(store: RoutineStoreLogic, routineId: string, offer: EncryptedCredentialWrite): boolean {
   if (offer.key !== offerKey(routineId)) throw new RoutineStateError('routine_event_invalid', 'That offer is for something else.');
   const settings = new SettingsStoreLogic(store.db);
   return store.db.transaction(() => {
     const source = getEventSource(store, routineId);
     if (!source || source.secretRevision !== null || !offersSecret(source.scheme)) return false;
-    const expectedRevision = settings.getEncryptedCredentialRevision(offer.key)?.revision ?? null;
-    return settings.replaceEncryptedCredentialRevisionInTransaction({ ...offer, expectedRevision }) !== undefined;
+    return settings.replaceEncryptedCredentialRevisionInTransaction({ ...offer, expectedRevision: null }) !== undefined;
   });
 }
 

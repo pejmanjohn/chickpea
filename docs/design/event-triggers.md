@@ -266,23 +266,31 @@ can send one, and any editor of the Agent can work the address out. So what come
 offer and not a secret:
 
 - it is kept apart from the secret, under a key of its own, `event_source.<id>.offer`,
-  encrypted like it. Nothing is ever checked against it. A new one takes its place;
+  encrypted like it. Nothing is ever checked against it;
+- the first one stays until the trigger's owner says that Notion refused it, and then the
+  next is kept. If a later one took its place, the owner could take Notion's token there,
+  open the page again, and say yes to a stranger's that had come meanwhile. A stranger who
+  is first, again and again, can keep somebody from finishing the setup, and no more;
 - it is kept only for a trigger of a sender that works this way, and only until that
   trigger has a secret. Pausing the trigger does not open it again, or any editor could
   change who may send to it. To verify a new subscription, make a new trigger;
-- it becomes the secret when the trigger's owner says that Notion took it. The page sends
-  back the very token that it showed. A newer one is offered beside it and not swapped in,
-  or a stranger's could be saved for the one that Notion took. Notion refuses a stranger's
-  token, so only an owner who says yes all the same gives a stranger the trigger;
+- it becomes the secret when the trigger's owner says that Notion took it, and the page
+  sends back the very token that it showed. Notion refuses a stranger's token, so only an
+  owner who says yes all the same gives a stranger the trigger;
 - it is letters, digits, `-` and `_`, so that text from a stranger, shown to the owner,
   is no link and no message;
-- it is known by its body alone. Nobody says whether Notion signs this post, and what it
-  is signed with proves nothing yet;
+- it is known by its body alone, which holds the token and nothing else. Nobody says
+  whether Notion signs this post, and what it is signed with proves nothing yet;
 - whoever sends one gets the same `200` at once, before anything is looked up, whatever is
   at the address and whatever becomes of it.
 
 Notion signs each event's ID and time, and also which try it is, so the ID is the key. It
 tries for a day. An event more than six days old is refused, as Jira's is.
+
+Admin suggests no task about comments, because a comment's event holds no text and the
+Notion connection cannot read comments. Nor does it suggest one for pages that are done:
+an event says that some property changed and not which by name, and a run is not told what
+the last one posted, so a page that is done would be announced at every later change.
 
 Datadog, Amplitude and Salesforce cannot sign, and HubSpot's workflows sign only for an
 app that somebody has built. They can send a header, so they send a password there: in
