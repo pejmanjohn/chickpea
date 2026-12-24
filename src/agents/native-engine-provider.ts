@@ -17,6 +17,7 @@ import { registerPiProvider } from '../config/pi-provider-registry.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
+import { SubscriptionPlanLimit } from '../slack/agent-failure.ts';
 import { NATIVE_ENGINE_NAMES } from '../slack/message-format.ts';
 import { currentFlueObservationContext } from '../work/model-invocation.ts';
 import { openEngineTurn, type EngineTurn, type OpenEngineTurn } from './engine-turn.ts';
@@ -211,7 +212,10 @@ const engineStep: StreamFunction = (model, context, options) => {
         stop.abort();
       }
       const report = turn.takeReport();
-      if (report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit') await turn.onPlanLimit?.();
+      if (report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit') {
+        if (!turn.onPlanLimit) throw new SubscriptionPlanLimit();
+        await turn.onPlanLimit();
+      }
       if (report?.state === 'unknown') throw new Error('Engine usage unavailable.');
       if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
     }

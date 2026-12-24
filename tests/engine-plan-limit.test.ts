@@ -141,7 +141,7 @@ for (const outcome of ['lost CLI', 'confirmed cleanup']) {
   });
 }
 
-test('an occurrence needs a versioned claim in both directions before permit one, Slack still spends without a report extension', async t => {
+test('an occurrence needs a versioned claim in both directions before permit one', async t => {
   const f = occurrence(t);
   const call = { op: 'claim', turn: f.host.turn, request: { job: f.session.job, command } } as const;
   assert.equal((await f.link(call)).ok, false);
@@ -156,9 +156,15 @@ test('an occurrence needs a versioned claim in both directions before permit one
   await assert.rejects(old.exchange({ job: old.job, command }));
   assert.equal(sent.length, 1);
   assert.ok(sent[0]?.op === 'claim' && sent[0].occurrenceReport === 1);
-  const { placeholder } = await f.started();
-  assert.deepEqual(await f.egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
-  assert.equal((await f.egress({ op: 'report', placeholder, report: refused })).allow, false);
+});
+
+test('Slack accepts both the plan limit report and an older companion’s unknown usage', async t => {
   const { refusal, ...legacy } = refused;
-  assert.equal((await f.egress({ op: 'report', placeholder, report: legacy })).allow, true);
+  for (const report of [refused, legacy]) {
+    const f = setup(t);
+    const { placeholder } = await f.started();
+    assert.deepEqual(await f.egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
+    assert.equal((await f.egress({ op: 'report', placeholder, report })).allow, true);
+    assert.deepEqual(f.grant()?.report, report);
+  }
 });

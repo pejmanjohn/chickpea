@@ -891,6 +891,32 @@ test('an interrupted bounded observation retains the receipt and reconnects with
   assert.equal(settlements, 1);
 });
 
+const PLAN_LIMIT_FAILURE = 'Agent turn failed: Slack worker failed (plan_limit).';
+const planLimitText = (name: string) =>
+  `This workspace's ${name} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
+for (const [name, payer, harness, channelId, message, text, failureKind = 'agent'] of [
+  ['ChatGPT', 'workspace-subscription', 'codex', 'C1', PLAN_LIMIT_FAILURE, planLimitText('ChatGPT')],
+  ['Claude', 'workspace-subscription', 'claude-code', 'C1', PLAN_LIMIT_FAILURE, planLimitText('Claude')],
+  ['an API key', 'workspace-key', 'codex', 'C1', PLAN_LIMIT_FAILURE, AGENT_FAILURE_TEXT],
+  ['models the operator pays for', 'platform-credit', 'codex', 'C1', PLAN_LIMIT_FAILURE, AGENT_FAILURE_TEXT],
+  ['a web chat', 'workspace-subscription', 'codex', 'Dweb_' + 'a'.repeat(16), PLAN_LIMIT_FAILURE, AGENT_FAILURE_TEXT],
+  ['a provider failure', 'workspace-subscription', 'codex', 'C1', 'The model provider failed: Slack worker failed (plan_limit).', PROVIDER_FAILURE_TEXT, 'provider'],
+] as const) {
+  test('a plan limit marker only changes subscription replies in Slack, never the settlement: ' + name, async () => {
+    const dispatch = state({ dispatchEnvelope: ENVELOPE, dispatchReceipt: RECEIPT });
+    await assert.rejects(promptSlackThreadAgent({
+      ...promptInput(dispatch, handle({ async read() {
+        throw new AgentRunError({ outcome: 'failed', submissionId: RECEIPT.submissionId, cause: { type: 'operation_failed', message } });
+      } })),
+      runtimePlan: { conversation: { channelId }, modelRoute: { payer, harness } } as never,
+    }), (error: unknown) => {
+      assert.equal(agentFailureText(error), text);
+      return true;
+    });
+    assert.deepEqual(dispatch.flueSettlement, { outcome: 'failed', settledAt: 1_800_000_000_000, failureKind });
+  });
+}
+
 test('a failed settlement read through the bounded reader keeps AgentRunError semantics', async () => {
   const dispatchState = state();
   await assert.rejects(() => promptSlackThreadAgent({

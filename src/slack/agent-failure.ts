@@ -5,6 +5,11 @@
  */
 import { dailyLimitOf, outOfUsageOf, type DailyLimitAdmission, type OutOfUsage } from '../config/platform-funding.ts';
 
+// Only this fixed message survives Flue's conversion of an engine failure to text.
+export class SubscriptionPlanLimit extends Error {
+  static readonly marker = 'Slack worker failed (plan_limit).';
+}
+
 export type AgentPromptFailureKind =
   | 'agent'
   | 'provider'

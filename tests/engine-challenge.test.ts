@@ -13,7 +13,7 @@ const json = (type: string) => JSON.stringify({ error: { type } });
 const rows = [
   ['slow', 401], ['oversize', 401], ['text', 401], ['empty', 401], ['rate_limit_error', 401],
   ['server_error', 401], ['authentication_error', 401], ['usage_limit_reached', 401],
-  ['permission_error', 403], ['usage_limit_reached', 429], ['server_error', 500],
+  ['permission_error', 403], ['rate_limit_error', 429], ['usage_limit_reached', 429], ['server_error', 500],
 ] as const;
 
 for (const path of ['Claude', 'Codex', 'catalog']) {
@@ -27,7 +27,10 @@ for (const path of ['Claude', 'Codex', 'catalog']) {
     const send = engineOutbound({ now: Date.now, async fetch() {
       const slow = () => new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(content)); } });
       return new Response(kind === 'slow' ? slow() : kind === 'oversize' ? content.padEnd(16385)
-        : kind === 'text' ? 'upstream' : kind === 'empty' ? null : json(kind), { status });
+        : kind === 'text' ? 'upstream' : kind === 'empty' ? null : json(kind), { status,
+          headers: status === 429 ? { 'anthropic-ratelimit-unified-status': 'rejected',
+            'anthropic-ratelimit-unified-representative-claim': 'five_hour', 'anthropic-ratelimit-unified-reset': '1900000000' } : {},
+        });
     } });
     const request = new Request(catalog ? list : claude ? messages : endpoint, {
       headers: claude ? auth : headers, method: catalog ? 'GET' : 'POST',
@@ -46,11 +49,13 @@ for (const path of ['Claude', 'Codex', 'catalog']) {
     assert.equal(reply.status, status);
     const renewal = !claude && status === 401 && kind !== 'usage_limit_reached';
     const rejected = claude && status === 401 && kind === 'authentication_error';
+    const limited = status === 429 && kind === (claude ? 'rate_limit_error' : 'usage_limit_reached');
     assert.deepEqual(calls.map(call => call.op), catalog ? ['check', 'models', ...(renewal ? ['listRenewal'] : [])] :
-      ['check', 'spend', ...(!claude || rejected ? ['report'] : [])]);
+      ['check', 'spend', ...(!claude || rejected || limited ? ['report'] : [])]);
     const receipt = calls.at(-1)!;
     if (receipt.op === 'report') assert.deepEqual(receipt.report.refusal,
-      renewal || rejected ? { v: 1, kind: renewal ? 'renew' : 'rejected', id: source.bindingDigest } : undefined);
+      renewal || rejected ? { v: 1, kind: renewal ? 'renew' : 'rejected', id: source.bindingDigest } :
+        limited ? { v: 1, kind: 'plan_limit' } : undefined);
     if (catalog && renewal) { assert.equal(receipt.op, 'listRenewal'); assert.equal(receipt.bindingDigest, source.bindingDigest); }
   });
 }

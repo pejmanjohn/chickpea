@@ -150,7 +150,7 @@ async function answer(
           ...(proof ? { proof } : {}) },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       });
-    } else if (spend.occurrenceReport === 1 && exhausted) {
+    } else if (exhausted) {
       await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
     } else await interrupted();

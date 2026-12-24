@@ -1324,6 +1324,18 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         async function memberControls(engine: 'codex' | 'claude-code') {
           const codex = engine === 'codex';
           const tool = codex ? 'tool' : 'answer';
+          await t.test(engine + ' names a subscription limit in Slack and answers again after reset', async () => {
+            const ask = () => say({ user: MEMBER, text: 'Hello!', mode: codex ? 'answer' : 'plain-text' });
+            seen.limit = true;
+            const limited = await ask().finally(() => { seen.limit = false; });
+            const provider = codex ? 'ChatGPT' : 'Claude';
+            assert.deepEqual(limited.finals, [[PUBLIC_CHANNEL, limited.root,
+              `This workspace's ${provider} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`]]);
+            assert.equal(limited.launches.length, 1);
+            assert.deepEqual(limited.replyRows.map(row => row.outcome), ['error']);
+            const next = await ask();
+            assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, next.root, 'OK']]);
+          });
           await t.test(engine + ' answers the built-in Agent DM, a private Agent and a teammate in web chat', async () => {
             const { config } = lane.stores;
             const model = codex ? 'openai/gpt-6.1-terra' : AGENT_MODEL;
@@ -3312,6 +3324,22 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
 
       async function failures() {
         await enrollEngine('revoked');
+
+        await t.test('an early subscription limit reaches the attaching Slack turn without another spend', async () => {
+          const seen = standIn.seen;
+          seen.early = 'runner';
+          seen.worker = seen.limit = true;
+          seen.requested = seen.starts = seen.spends = 0;
+          try {
+            const turn = await say({ user: OWNER, text: 'Hello!', mode: 'plain-text' });
+            assert.equal(seen.spends, 1);
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root,
+              "This workspace's Claude subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets."]]);
+          } finally {
+            seen.early = '';
+            seen.worker = seen.limit = false;
+          }
+        });
 
         for (const phase of ['poll', 'prefix', 'result', 'before attach', 'after answer']) {
           await t.test('early Stop during ' + phase + ' seals once and accounts for the request', async () => {

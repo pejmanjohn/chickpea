@@ -1391,8 +1391,19 @@ async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> 
         r.observation, undefined, Date.now(), true);
       const text = await r.run(tool, prior);
       if (!text || text === 'error' || text === 'aborted') {
-        const { AgentPromptFailure } = await import('../src/slack/flue-dispatch.ts');
-        throw new AgentPromptFailure('agent');
+        const { promptSlackThreadAgent } = await import('../src/slack/flue-dispatch.ts');
+        const { AgentRunError } = await import('@flue/runtime');
+        const { submissionId } = f.request;
+        return promptSlackThreadAgent({
+          ...input, handle: {} as never,
+          state: { ...input.state, dispatchEnvelope: f.dispatch,
+            dispatchReceipt: { submissionId, acceptedAt: new Date().toISOString(), uid: 'fixture' },
+            recordSettlement: async value => value },
+          async observeReply() {
+            throw new AgentRunError({ outcome: 'failed', submissionId,
+              cause: { type: 'operation_failed', message: 'Agent turn failed: ' + r.errorMessage } });
+          },
+        });
       }
       return { text, requestedModel: f.plan.model, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' };
     },
@@ -1691,6 +1702,46 @@ async function chatgpt(t: TestContext, lifetime?: number, slack?: SlackCase) {
   const f = await staged(t, 'fixture_a', true, slack, undefined, { ...owner, step: 1 }, 'openai/gpt-6.1-terra');
   const selected = readWorkspaceConnection(owner.store, 'openai');
   return { ...f, store: owner.store, expectedToken: syntheticAccess(selected.expiresAt!) };
+}
+
+for (const provider of ['Claude', 'ChatGPT'] as const) {
+  for (const scenario of ['limit', 'limit with untrusted reset', 'short throttle', 'overload', 'challenge'] as const) {
+    test('hosted Slack ' + provider + ' ' + scenario, t => withCloudflareUserAgent(async () => {
+      const codex = provider === 'ChatGPT';
+      if (!codex) linkedPorts(t);
+      const f = codex ? await chatgpt(t, undefined, 'app_mention') : await staged(t, 'fixture_a', true, 'app_mention');
+      const store = rejectionFixture(f).store;
+      const read = () => readWorkspaceConnection(store, codex ? 'openai' : 'anthropic');
+      const before = read();
+      const limited = scenario.startsWith('limit');
+      const challenge = scenario === 'challenge';
+      const overload = scenario === 'overload';
+      const type = challenge ? 'authentication_error' : overload ? 'overloaded_error' :
+        limited && codex ? 'usage_limit_reached' : 'rate_limit_error';
+      const reset = scenario === 'limit with untrusted reset';
+      const logs = (['log', 'info', 'warn', 'error'] as const).map(method => t.mock.method(console, method, () => {}));
+      const { posts, r } = await slackReply(t, { ...f, failure: async () => Response.json({ error: {
+        type, message: 'private_reply', plan_type: 'private_plan', account_id: 'private_account',
+        ...(reset && { resets_at: 1900000000 }),
+      } }, { status: challenge ? 401 : overload ? 529 : 429, headers: {
+        ...(!codex && limited && { 'anthropic-ratelimit-unified-status': 'rejected',
+          'anthropic-ratelimit-unified-representative-claim': 'seven_day' }),
+        ...(reset && { 'anthropic-ratelimit-unified-reset': '1900000000', 'retry-after': '30' }),
+      } }) });
+      const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+      assert.equal(posts, limited ?
+        `This workspace's ${provider} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.` :
+        AGENT_FAILURE_TEXT);
+      assert.deepEqual(r.sends, [true]);
+      assert.equal(r.renewals, Number(codex && challenge));
+      assert.doesNotMatch(JSON.stringify([posts, r.errorMessage, logs.map(log => log.mock.calls.map(c => c.arguments))]),
+        /private_reply|private_plan|private_account/);
+      if (!challenge) {
+        assert.deepEqual(read(), before);
+        await f.permit();
+      }
+    }));
+  }
 }
 
 test('hosted ChatGPT Slack mention uses Codex for both steps and refuses a revoked selection', t =>
