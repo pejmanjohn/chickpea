@@ -642,7 +642,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                   if (seen.lose === 'old-state' && envelope.schemaVersion === 2) delete envelope.engineBounds;
                   // The probe checks an already parked process. Boot the fake CLI
                   // outside its 500 ms deadline, for the control and warm cases alike.
-                  if (['baseline', 'runner', 'older', 'missing'].includes(seen.early)) {
+                  if (['baseline', 'runner', 'older', 'missing'].includes(seen.early) || seen.lose === 'missing-method') {
                     const plan = input.runtimePlan!;
                     const route = plan.runtimeModelRoute;
                     assert.ok(route?.source === 'native_engine');
@@ -3451,6 +3451,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           await t.test('early failure or fallback — ' + fault, async () => {
             const seen = standIn.seen;
             seen.early = fault === 'old-state' || fault === 'missing-method' ? 'flue' : 'runner';
+            const decision = decisions.length;
             seen.worker = true;
             seen.lose = fault;
             seen.events.length = 0;
@@ -3463,6 +3464,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 assert.deepEqual(seen.events, ['stage', 'dispatch', 'request']);
                 assert.equal(seen.starts, 0);
                 assert.equal(turn.link.includes('prepare'), fault === 'missing-method');
+                if (fault === 'missing-method') assert.deepEqual(decisions.slice(decision), ['missing_build']);
                 assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
                 return;
               }
