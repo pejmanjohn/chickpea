@@ -1099,7 +1099,7 @@ test('an app that cannot sign is given a password in the form it takes, and its 
 
   const hubspot = await connect('hubspot', { types: ['form.submitted'], conditions: [] });
   assert.deepEqual([value(hubspot.html(), 'trigger-issued'), value(hubspot.html(), 'trigger-event')], ['pass-1234', 'form.submitted']);
-  assert.match(hubspot.html(), /contacts who fill in your form[\s\S]*their <b>name<\/b>, <b>email<\/b>/);
+  assert.match(hubspot.html(), /contacts who fill in your form, with that form ticked for <b>re-enrollment<\/b>[\s\S]*their <b>name<\/b>, <b>email<\/b>/);
   const events = [];
   for (const types of [['deal.*'], ['deal.lost', 'deal.won'], []]) events.push(value((await connect('hubspot', { types, conditions: [] })).html(), 'trigger-event'));
   assert.deepEqual(events, ['deal.created', 'deal.lost', 'deal.won'], 'a name that starts the trigger it is for');

@@ -311,6 +311,8 @@ that starts the trigger it is for, with a place for the ID of the flow's run. Wi
 it a record that changes back and forth would look like a repeat. HubSpot takes a body
 only as rows of a key and a value, and has no ID for a workflow's run. So Admin asks for
 the event's name, the record's ID and when it last changed, and the body tells a repeat.
+HubSpot does not say that it sends the same bytes when it tries again. If it did not, an
+event whose first answer was lost could be handled twice.
 HubSpot can also send every property of a record. That is not what Admin suggests: it
 can be hundreds of fields, and most would be cut before the Agent reads them.
 
