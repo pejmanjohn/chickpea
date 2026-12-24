@@ -14,6 +14,7 @@ import {
   type RoutineThreadRecord,
 } from './delivery.ts';
 import type { RoutineRuntimeAccess } from './runtime.ts';
+import { TASK_LIMITS } from './task-limit.ts';
 import type { RoutineDefinition, RoutineRun, RoutineStore } from './types.ts';
 
 /**
@@ -39,12 +40,18 @@ export async function deliverRoutinePauseNotice(
   // leaves the runs after it silent (`none`); a notice Slack refused posts again.
   if (previous && pauseNoticeOf(previous).status !== 'failed') return undefined;
   const at = formatRoutineTime(input.run.scheduledFor, input.routine.timezone);
-  const why = pauseReason(input.run);
-  const text = [
-    `⏸️ **${escapeSlackControlCharacters(input.routine.name)} is paused**`,
-    '',
-    `It didn't run at ${at} because ${why} Until then I'll skip runs without posting again.`,
-  ].join('\n');
+  const name = escapeSlackControlCharacters(input.routine.name);
+  const once = input.run.triggerSource === 'once' || input.routine.triggerKind === 'once';
+  const [why, until] = pauseReason(input.run.publicError);
+  const missed = `It didn't run at ${at} because ${why}`;
+  const resume = input.run.triggerSource === 'event' ? 'It takes new events again' : 'It runs again on schedule';
+  const text = once
+    ? `⚠️ **${name}**\n\n${missed} You can set it up again${until ? ' ' + until : '.'}`
+    : [
+        `⏸️ **${name} is paused**\n\n${missed}`,
+        until && `${resume} ${until}`,
+        "Until then I'll skip runs without posting again.",
+      ].filter(Boolean).join(' ');
   return deliverRoutineSlackMessage(
     {
       ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown'),
@@ -55,17 +62,18 @@ export async function deliverRoutinePauseNotice(
   );
 }
 
-function pauseReason({ publicError, triggerSource }: RoutineRun) {
+function pauseReason(publicError: string | null): readonly [cause: string, until?: string] {
   // Read only our own fixed text back from the settlement.
+  const task = TASK_LIMITS.find(limit => limit.publicError === publicError);
+  if (task) return [task.publicError.replace(/^This /, 'this ') + ' I can still chat.', task.until];
   if (/^This workspace's (Claude|ChatGPT) subscription has reached its usage limit\. It works again when the limit resets\.$/.test(publicError ?? '')) {
-    return publicError!.replace(/^This /, 'this ');
+    return [publicError!.replace(/^This /, 'this ')];
   }
   const hours = Number(/^This workspace has used its ([1-9]\d*) hours /.exec(publicError ?? '')?.[1]);
   if (Number.isSafeInteger(hours) && publicError === monthlyHoursText(hours, 'run')) {
-    return publicError.replace(/^This /, 'this ');
+    return [publicError.replace(/^This /, 'this ')];
   }
-  const [cause, until] = PAUSE_REASONS[dailyLimitScopeOfText(publicError) ?? 'usage'];
-  return `${cause} It ${triggerSource === 'event' ? 'takes new events again' : 'runs again on schedule'} ${until}`;
+  return PAUSE_REASONS[dailyLimitScopeOfText(publicError) ?? 'usage'];
 }
 
 const PAUSE_REASONS = {

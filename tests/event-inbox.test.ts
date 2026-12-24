@@ -335,23 +335,54 @@ test('part of a batch is not read as all of it', (t) => {
   assert.deepEqual(occurrenceEvents(store, run!.id), []);
 });
 
-test('an out-of-usage notice promises a trigger no schedule', async (t) => {
+function pauseNotices(t: import('node:test').TestContext) {
   const { store, trigger, send, claim } = inbox(t);
   trigger('trigger_a');
   send('trigger_a', 'one');
   const [run] = claim();
   const { client, posts } = slack();
-  // Only our own whole sentence is read back as the hours limit.
-  for (const [triggerSource, publicError] of [
-    ['event', 'Out of usage.'], ['schedule', 'Out of usage.'], ['schedule', 'This workspace has used its 9 hours of patience.'],
-  ] as const) {
-    const store_ = { listRuns: async () => [], claimDelivery: async () => 'claimed', claimNoticeDelivery: async () => 'claimed', recordNoticeDelivery: async () => run };
-    await deliverRoutinePauseNotice({ store: store_ as unknown as RoutineStore, run: { ...run!, triggerSource, publicError },
+  const delivery = {
+    listRuns: async () => [], claimDelivery: async () => 'claimed',
+    claimNoticeDelivery: async () => 'claimed', recordNoticeDelivery: async () => run,
+  };
+  return async (triggerSource: RoutineRun['triggerSource'], publicError: string) => {
+    await deliverRoutinePauseNotice({ store: delivery as unknown as RoutineStore, run: { ...run!, triggerSource, publicError },
       routine: store.getRoutineOrTrigger('trigger_a')!, access: access(client) as never });
+    assert.equal(posts.length, 1);
+    return posts.pop()!;
+  };
+}
+
+test('a stored usage refusal keeps its words and only a whole task sentence changes them', async t => {
+  const notice = pauseNotices(t);
+  const old = "This workspace has used all of its plan's usage, so I can't continue. An Owner can add extra usage or change the plan in Chickpea.";
+  assert.match(await notice('event', old), /It takes new events again once usage is added\./);
+  const scheduled = await notice('schedule', old);
+  assert.match(scheduled, /because this workspace is out of usage\. It runs again on schedule once usage is added\. Until then I'll skip runs without posting again\./);
+  assert.equal(await notice('schedule', 'This workspace has used its 9 hours of patience.'), scheduled);
+  const task = "This workspace has used this month's free tasks.";
+  for (const other of [task + ' Extra.', 'Almost ' + task, task.slice(0, -1)]) {
+    assert.equal(await notice('schedule', other), scheduled);
   }
-  assert.match(posts[0]!, /It takes new events again once usage is added\./);
-  assert.match(posts[1]!, /It runs again on schedule once usage is added\./);
-  assert.equal(posts[2], posts[1]);
+  assert.match(await notice('schedule', task), /because this workspace has used this month's free tasks\. I can still chat\./);
+});
+
+test('a one-time run can be set up again after any existing limit', async t => {
+  const notice = pauseNotices(t);
+  const provider = "This workspace's Claude subscription has reached its usage limit. It works again when the limit resets.";
+  const hours = 'This workspace has used its 9 hours of subscription time this month. ' +
+    'Subscription Agents run again on the 1st at 00:00 UTC. An Agent on an API key works now.';
+  for (const [error, reason, when] of [
+    ['Out of usage.', 'this workspace is out of usage.', ' once usage is added.'],
+    ['This workspace has reached its daily trial limit.', "this workspace reached today's free trial limit.", ' after the limit resets.'],
+    ['Chickpea has paused trial usage for now.', 'Chickpea has paused free trial usage for now.', ' once trials resume.'],
+    [provider, provider.replace(/^This /, 'this '), '.'],
+    [hours, hours.replace(/^This /, 'this '), '.'],
+  ] as const) {
+    const text = await notice('once', error);
+    assert.ok(text.includes(`It didn't run at 8:00 AM UTC because ${reason} You can set it up again${when}`), text);
+    assert.doesNotMatch(text, /is paused|on schedule|skip runs/);
+  }
 });
 
 test('what arrived before a pause is not run after it, whatever paused the trigger', (t) => {

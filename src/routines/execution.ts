@@ -39,7 +39,7 @@ import { monthlyHoursFromMessage, monthlyHoursText } from '../slack/agent-failur
 import { isCredentialKeyringUnavailable } from '../slack/credential-keyring.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
-import { dailyLimitOf, isCreditsExhausted, postRunFee } from '../config/platform-funding.ts';
+import { dailyLimitOf, isCreditsExhausted, outOfUsageOf, postRunFee } from '../config/platform-funding.ts';
 import { qualifiesAsTask } from '../usage/run-fees.ts';
 import {
   creditBackFailedRun,
@@ -86,6 +86,7 @@ import type { RunStepsSummary, UsageStore } from '../usage/types.ts';
 import type { RoutineThreadRecord } from './delivery.ts';
 import type { RoutineReadBack } from './day-post.ts';
 import type { IncidentStage, RoutineObservation } from './recovery.ts';
+import { TASK_LIMITS } from './task-limit.ts';
 import type { RoutineSideEffectTracker } from './side-effects.ts';
 import {
   CREDITS_EXHAUSTED_TEXT,
@@ -1489,7 +1490,11 @@ function runtimeFailure(
   // A routine's public error is shown where Slack does not format dates, so the time is written in UTC.
   const dailyLimit = dailyLimitOf(error);
   if (dailyLimit) return { failureClass: 'spend_limited', publicError: dailyLimitText(dailyLimit, 'utc') };
-  if (isCreditsExhausted(error)) return { failureClass: 'spend_limited', publicError: CREDITS_EXHAUSTED_TEXT };
+  const exhausted = outOfUsageOf(error);
+  if (exhausted) {
+    const task = TASK_LIMITS.find(limit => limit.kind === exhausted.cause?.kind);
+    return { failureClass: 'spend_limited', publicError: task?.publicError ?? CREDITS_EXHAUSTED_TEXT };
+  }
   if (error instanceof RoutineRuntimeError) {
     return { failureClass: error.failureClass, publicError: error.publicError };
   }
