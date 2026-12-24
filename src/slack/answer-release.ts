@@ -3,7 +3,7 @@ import type { ConversationStreamChunk } from '@flue/runtime';
 
 import { SLACK_AGENT_CREATION_TERMINAL_DATA_NAME } from './agent-creation-terminal.ts';
 import { DEFAULT_ANSWER_RELEASE_CHARS } from './answer-release-setting.ts';
-import { FILE_DELIVERY_DATA_NAME } from './file-delivery-completion.ts';
+import { FILE_DELIVERY_DATA_NAME, SANDBOX_WRITE_TOOLS } from './file-delivery-completion.ts';
 import { streamableSlackMarkdownPrefix } from './message-format.ts';
 import {
   DRAFT_REPLACING_TOOL_NAMES,
@@ -311,7 +311,9 @@ export function releaseCheckDue(step: ReleaseStep, delta: string, holdChars: num
 /** The blocking condition a tool call is, if it is one. */
 export function toolBlock(toolName: string): AnswerReleaseBlock | undefined {
   if (DRAFT_REPLACING_TOOL_NAMES.has(toolName)) return 'draft_replacing_tool';
-  if (isArtifactUploadTool(toolName)) return 'file_delivery';
+  // The relay sees a draft's text even without streamed model prefixes.
+  // It cannot know that the would-stop check has settled from tool input alone.
+  if (SANDBOX_WRITE_TOOLS.has(toolName) || isArtifactUploadTool(toolName)) return 'file_delivery';
   if (INTERACTIVE_TOOL_NAMES.has(toolName)) return 'interactive_component';
   return undefined;
 }
