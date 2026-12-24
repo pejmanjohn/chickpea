@@ -25,7 +25,13 @@ import type {
 import type { GatewayWorkspaceBinding } from '../../src/slack/gateway/protocol.ts';
 import type { StateDb } from '../../src/state/state-db.ts';
 
-export interface ConfigStorageStores { workspaceConnections: boolean; memberConnections: boolean; config: ConfigStoreLogic; settings: SettingsStoreLogic }
+export interface ConfigStorageStores {
+  workspaceConnections: boolean;
+  memberConnections: boolean;
+  monthlySearches: boolean;
+  config: ConfigStoreLogic;
+  settings: SettingsStoreLogic;
+}
 /** Opens one source tree's config and settings stores over a database. Each call constructs new store instances, so the config store's start-time installs run again (as on a Worker restart). */
 export type ConfigStorageKit = (db: StateDb) => ConfigStorageStores;
 
@@ -1475,6 +1481,9 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
     }));
   }
   writeBrowser(stores);
+  if (stores.monthlySearches) {
+    settings.setSetting('web.monthlySearches.2026-10', JSON.stringify({ count: 1, reservationIds: ['a'.repeat(64)] }));
+  }
   // An Owner chose that each new Agent is its own Slack app.
   settings.setSetting('slack.agent_apps.v1', JSON.stringify({ mode: 'own_app', changedBy: 'U0SCENARIOOWN', changedAt: SCENARIO_NOW }));
   // A restart runs the start-time cleanup, which deletes the legacy-format keys.

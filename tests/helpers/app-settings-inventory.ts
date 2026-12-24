@@ -82,6 +82,7 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
   'src/state/tag-state-stores.ts': ['onboarding.journey.v2'],
   'src/telemetry/adoption.ts': ['telemetry.active_day.v1'],
   'src/telemetry/identity.ts': ['telemetry.identity.v1'],
+  'src/web/monthly-searches.ts': ['web.monthlySearches.'],
 };
 
 /**
@@ -132,10 +133,11 @@ const SETTINGS_EXEMPT: ReadonlyArray<{ reason: string; families: readonly string
     ],
   },
   {
-    reason: 'Metering and leases of sandboxes and the browser: counts, times and opaque ids, no text.',
+    reason: 'Metering and leases for sandboxes, browsing and web search keep counts, times and opaque ids without text.',
     families: [
       'browser.monthlyBrowserSeconds.', 'browser.monthlyUsage.', 'browser.pendingContextDeletions',
       'browser.sessionLeases', 'sandbox.containerLeases', 'sandbox.githubWrites', 'sandbox.monthlyContainerSeconds.',
+      'web.monthlySearches.',
     ],
   },
 ];

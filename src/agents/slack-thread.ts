@@ -331,6 +331,7 @@ import {
 } from '../web/tools.ts';
 import { useWebTurn, type WebTurn } from '../web/turn.ts';
 import { webSearchProvider } from '../web/exa.ts';
+import { reserveMonthlyWebSearch } from '../web/monthly-searches.ts';
 import type { WebSearchProvider } from '../web/search.ts';
 import { bootstrapRuntimeProviders } from '../runtime-bootstrap.ts';
 import {
@@ -928,8 +929,14 @@ async function resolveRuntimePlanApiConnections(plan: RuntimePlanV2, env?: Platf
 }
 
 /** The deployment's search provider, keyed from its environment on each call. */
-async function resolveWebSearchProvider(): Promise<WebSearchProvider | undefined> {
-  return webSearchProvider(await resolveAgentPlatformEnv());
+async function resolveWebSearchProvider(turnKey: string, toolCallId: string): Promise<WebSearchProvider | undefined> {
+  const env = await resolveAgentPlatformEnv();
+  const provider = webSearchProvider(env);
+  if (!provider) return undefined;
+  return {
+    ...provider,
+    reserve: () => reserveMonthlyWebSearch({ env, store: () => getSettingsStore(env), turnKey, toolCallId }),
+  };
 }
 
 /** Flue 2 hook-authored Slack agent. Every declaration comes from validated,

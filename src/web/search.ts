@@ -23,6 +23,8 @@ export interface WebSearchHit {
  * service changes that file alone.
  */
 export interface WebSearchProvider {
+  /** Check the deployment's allowance only once the query can go out. */
+  reserve?(): Promise<WebRefusal | undefined>;
   /** Rejects when the search went out and failed; aborts with `signal`. */
   search(query: string, signal: AbortSignal): Promise<WebSearchHit[]>;
 }
@@ -75,6 +77,11 @@ export async function searchWebInTurn(input: WebSearchInput, rawQuery: string): 
   const provider = await input.provider();
   if (!provider) return refused('no_key');
   if (!input.turn.takeSearch()) return refused('spent');
+  const refusal = await provider.reserve?.();
+  if (refusal) {
+    input.turn.releaseSearch();
+    return refusal;
+  }
   const signal = AbortSignal.timeout(input.timeoutMs ?? WEB_SEARCH_TIMEOUT_MS);
   let hits: WebSearchHit[];
   try {

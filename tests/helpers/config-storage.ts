@@ -90,6 +90,7 @@ export async function storesOf(root: string): Promise<{ kit: ConfigStorageKit; o
   ]);
   return {
     kit: (db) => ({
+      monthlySearches: !!namespaces['web.monthlySearches.*'],
       memberConnections: !!namespaces['engine_subscription_state.*'],
       workspaceConnections: !!namespaces['provider.openai.connection'],
       settings: new SettingsStoreLogic(db),

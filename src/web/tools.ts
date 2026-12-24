@@ -94,7 +94,7 @@ export interface WebToolsInput {
    * The search provider, resolved at call time. Present only when the
    * turn's plan froze web search; absent, web_search does not mount.
    */
-  searchProvider?: () => Promise<WebSearchProvider | undefined>;
+  searchProvider?: (turnKey: string, toolCallId: string) => Promise<WebSearchProvider | undefined>;
 }
 
 const READS_SPENT = `Nothing was read: this turn already read ${WEB_READS_PER_TURN} pages, the most read_web_page reads in one turn. Work from the pages already read.`;
@@ -154,7 +154,10 @@ export function createWebTools(input: WebToolsInput): WebTool[] {
           name: WEB_SEARCH_TOOL_NAME,
           description: WEB_SEARCH_DESCRIPTION,
           input: webSearchInput,
-          run: async ({ data }) => JSON.stringify(await searchWebInTurn({ turn: input.turn, provider: searchProvider }, data.query)),
+          run: async ({ data, toolCallId }) => JSON.stringify(await searchWebInTurn({
+            turn: input.turn,
+            provider: () => searchProvider(input.turn.turnKey, toolCallId),
+          }, data.query)),
         })]
       : []),
   ];

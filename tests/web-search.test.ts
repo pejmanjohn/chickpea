@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 
 import { compileRuntimePlanV2, parseRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { webSearchConfigured, webSearchProvider } from '../src/web/exa.ts';
 import { searchWebInTurn, type WebSearchHit, type WebSearchProvider, type WebSearchResult } from '../src/web/search.ts';
+import { reserveMonthlyWebSearch } from '../src/web/monthly-searches.ts';
 import { createWebTools, readWebPageInTurn, webRequest } from '../src/web/tools.ts';
 import { createWebTurn, WEB_SEARCHES_PER_TURN, type WebTurn, type WebTurnState } from '../src/web/turn.ts';
 import { withEnv } from './helpers/env.ts';
@@ -226,3 +228,108 @@ test('a key removed after the turn began refuses the search before anything goes
   assert.equal(result.outcome, 'refused');
   assert.equal(turn.takeSearch(), true, 'no search was taken');
 });
+
+const OCTOBER = new Date('2026-10-31T23:59:59Z');
+const OCTOBER_KEY = 'web.monthlySearches.2026-10';
+
+function monthlySearch(t: TestContext, cap?: string) {
+  const store = new SqliteSettingsStore(':memory:');
+  t.after(() => store.close());
+  const { queries, provider } = stubProvider([HIT]);
+  const env = { CHICKPEA_TENANCY: 'installation', CHICKPEA_WEB_MONTHLY_SEARCH_CAP: cap ?? '' };
+  let storeAccesses = 0;
+  function tools(turn = freshTurn(), now = OCTOBER) {
+    const [read, search] = createWebTools({
+      turn, request: webRequest('Read <https://reports.example/current>'), agentSpaces: [],
+      readPage: async (url) => ({
+        outcome: 'read', url: url.href, status: 200, untrusted: true, instruction: '', truncated: false, links: [], text: 'Report',
+      }),
+      searchProvider: async (turnKey, toolCallId) => ({
+        ...await provider(),
+        reserve: () => reserveMonthlyWebSearch({
+          env, store: () => { storeAccesses++; return store; }, turnKey, toolCallId, now,
+        }),
+      }),
+    });
+    const log = { info() {}, warn() {}, error() {} };
+    return {
+      search: async (toolCallId: string) => JSON.parse(String(await search!.run({
+        data: { query: 'statusboard spec' }, toolCallId, log,
+      }))) as WebSearchResult,
+      read: async () => JSON.parse(String(await read!.run({ data: { url: 'https://reports.example/current' }, toolCallId: 'read', log }))),
+    };
+  }
+  return { store, queries, tools, env, storeAccesses: () => storeAccesses };
+}
+
+test('the last monthly search works, the next is refused, linked pages still work and UTC midnight resets the count', async (t) => {
+  const { store, queries, tools } = monthlySearch(t);
+  const ids = Array.from({ length: 1_999 }, (_, index) => String(index).padStart(64, '0'));
+  await store.setSetting(OCTOBER_KEY, JSON.stringify({ count: 1_999, reservationIds: ids }));
+  const saved: WebTurnState[] = [];
+  const october = tools(freshTurn('october', saved));
+  assert.equal((await october.search('last')).outcome, 'results');
+  const row = JSON.parse((await store.getSetting(OCTOBER_KEY))!);
+  assert.equal(row.count, 2_000);
+  assert.equal(row.reservationIds[0], ids[0], 'the earliest call can still be recognized on replay');
+  assert.deepEqual(await october.search('over'), {
+    outcome: 'refused', message: 'This workspace has used its 2,000 web searches for this month. Search is back on the 1st.',
+  });
+  assert.equal(queries.length, 1);
+  assert.equal(saved.at(-1)?.searches, 1, 'the refusal costs no per-turn search');
+  assert.equal((await october.read()).outcome, 'read');
+  assert.equal((await tools(freshTurn(), new Date('2026-11-01T00:00:00Z')).search('first')).outcome, 'results');
+  assert.equal(JSON.parse((await store.getSetting('web.monthlySearches.2026-11'))!).count, 1);
+});
+
+test('two turns racing for one monthly search send only one query', async (t) => {
+  const { tools, queries } = monthlySearch(t, '1');
+  const results = await Promise.all(['one', 'two'].map(id => tools(freshTurn(id)).search('call')));
+  assert.deepEqual(results.map(result => result.outcome).sort(), ['refused', 'results']);
+  assert.equal(queries.length, 1);
+});
+
+test('a redriven tool call reuses its reservation, distinct calls and turns spend the configured cap', async (t) => {
+  const { store, tools } = monthlySearch(t, '2');
+  assert.equal((await tools().search('one')).outcome, 'results');
+  assert.equal((await tools().search('one')).outcome, 'results');
+  assert.equal((await tools().search('two')).outcome, 'results');
+  assert.deepEqual(await tools(freshTurn('another')).search('one'), {
+    outcome: 'refused', message: 'This workspace has used its 2 web searches for this month. Search is back on the 1st.',
+  });
+  assert.equal(JSON.parse((await store.getSetting(OCTOBER_KEY))!).count, 2);
+  assert.equal((await tools().search('one')).outcome, 'results', 'a retry at the limit is still admitted');
+});
+
+test('invalid monthly caps keep the hosted default', async (t) => {
+  const { store, tools, env } = monthlySearch(t);
+  await store.setSetting(OCTOBER_KEY, JSON.stringify({ count: 2_000, reservationIds: [] }));
+  for (const cap of ['0', '-1', '1.5', '0xdead', '1e6', 'bad', '9007199254740992']) {
+    env.CHICKPEA_WEB_MONTHLY_SEARCH_CAP = cap;
+    const result = await tools().search('call');
+    assert.match(result.outcome === 'refused' ? result.message : '', /2,000 web searches/, cap);
+  }
+});
+
+test('standalone ignores the monthly cap and never opens the counter store', async (t) => {
+  const { tools, env, storeAccesses } = monthlySearch(t, '1');
+  assert.equal((await tools().search('hosted')).outcome, 'results');
+  assert.equal(storeAccesses(), 1);
+  env.CHICKPEA_TENANCY = 'standalone';
+  for (const id of ['one', 'two']) assert.equal((await tools().search(id)).outcome, 'results');
+  assert.equal(storeAccesses(), 1);
+});
+
+for (const method of ['getSetting', 'applySettingsPatch'] as const) {
+  test(`monthly search allows a failed ${method} with one content-free warning per call and keeps four a turn`, async (t) => {
+    const { store, tools, queries } = monthlySearch(t, '1');
+    t.mock.method(store, method, () => { throw new Error('private workspace and query'); });
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const turn = tools();
+    for (let i = 0; i < 4; i++) assert.equal((await turn.search(String(i))).outcome, 'results');
+    assert.equal((await turn.search('fifth')).outcome, 'refused');
+    assert.equal(queries.length, 4);
+    assert.deepEqual(warnings.mock.calls.map(call => call.arguments),
+      Array(4).fill([{ event: 'chickpea.web.monthly_search_counter_unavailable' }]));
+  });
+}

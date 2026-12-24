@@ -668,6 +668,7 @@ Chickpea is offline-safe by default. Left unset, most variables take a local pat
 | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` | optional | Enable REST Workers AI. Cloudflare deploys can use the keyless binding provider instead. |
 | `COMPOSIO_API_KEY` | optional | Deployment-managed alternative to adding the project key in **Settings → Connectors**. Never enters a runtime plan or model context. |
 | `EXA_API_KEY` | optional | Gives Agents web search through Exa. Without it, Agents still read web pages but cannot search. Never enters a runtime plan or model context. |
+| `CHICKPEA_WEB_MONTHLY_SEARCH_CAP` | optional, installation tenancy | Web searches per workspace per UTC month. Set a positive integer. Unset or invalid values use 2,000. Standalone has no monthly limit. |
 | `DO_NOT_TRACK` / `CHICKPEA_DISABLE_TELEMETRY` | optional | Set either to `1`, `true`, or `yes` to disable anonymous [product telemetry](TELEMETRY.md) completely. |
 | `CHICKPEA_TELEMETRY_ENVIRONMENT` | optional | Label telemetry as `production`, `development`, or `test`; defaults to production on Cloudflare and development on Node. |
 | `CHICKPEA_RESIDENCY_HOLD_MS` | optional, Cloudflare | Keeps a conversation's Durable Objects in memory for this many milliseconds (at most 900000) after each turn, so follow-ups skip a cold start. Off by default. Held objects are billed, and Workers Free's daily duration limit can run out; read [the conditions](docs/runbooks/operations.md#hold-a-conversations-objects-in-memory) first. |
