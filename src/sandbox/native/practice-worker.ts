@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import { engineSpec } from './engine-spec.ts';
 import { threadHistory } from './thread-history.ts';
 import type { PrivateTurn } from '../../agents/native-practice.ts';
-import { REJECTED_TOOL, rejectedToolCode } from '../../agents/rejected-tool.ts';
+import { BLANK_REPLY, REJECTED_TOOL, rejectedToolCode } from '../../agents/rejected-tool.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import type { PracticeJob, PracticeRoute } from '../../state/native-practice-port.ts';
 
@@ -128,7 +128,7 @@ function sameJob(a: PracticeJob, b: PracticeJob) {
 
 export function readProgress(job: PracticeJob, raw: unknown): LinkProgress {
   const reply = v.parse(response, raw);
-  if (!sameJob(job, reply.job) || job.generation !== reply.job.generation) throw new EngineStepError('engine_reply_foreign', 'Foreign practice reply.');
+  if (!sameJob(job, reply.job) || job.generation !== reply.job.generation) throw new EngineStepError('engine_reply_foreign');
   return reply.progress;
 }
 
@@ -291,7 +291,7 @@ export class PracticeWorker {
           if (typeof callId !== 'string' || !ENGINE_CALL_ID.test(callId)) throw new Error('Invalid rejected call.');
           try {
             await this.ask({ kind: 'read', seq: ++this.sequence, name: REJECTED_TOOL, args: {}, callId },
-              name === undefined ? undefined : rejectedToolCode(name, this.mounted));
+              name === null ? BLANK_REPLY : rejectedToolCode(name, this.mounted));
           } catch (error) {
             if (error instanceof ToolFailure) return;
             throw error;

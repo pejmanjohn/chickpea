@@ -209,7 +209,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       const refusal = denied ? 'relaunch' : engineRouteRefusal(current, plan);
       if (refusal || !current) {
         engineLog('warn', { ...refs, event: 'chickpea.native_engine.launch_refused', refusal });
-        throw new EngineStepError('engine_launch_refused', 'The engine launch was refused.');
+        throw new EngineStepError('engine_launch_refused');
       }
       launches++;
       return host.open(reference(), expiresAt, timing, launches === 1 ? input.early : undefined);
@@ -275,7 +275,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       }
       if (!released) engineLog('warn', { ...refs, event: 'chickpea.native_engine.cleanup_unconfirmed' });
       engineLog('log', { ...refs, event: 'chickpea.native_engine.closed', sessionMs, releaseMs: Date.now() - started - sessionMs, released });
-      if (pendingDraft && !released) throw new EngineStepError('engine_revocation_unconfirmed', 'Engine revocation unconfirmed.');
+      if (pendingDraft && !released) throw new EngineStepError('engine_revocation_unconfirmed');
     },
   };
 }

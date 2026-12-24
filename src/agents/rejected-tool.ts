@@ -1,6 +1,9 @@
 // Pi rejects this unmounted name before any tool interceptor can run.
 export const REJECTED_TOOL = 'cp_rejected_tool';
 
+// Reserved outside the built-in range for Claude's synthetic continuation.
+export const BLANK_REPLY = -1000;
+
 // Append only. Positive codes index this launch's mounted reads, negative
 // codes index this list. Zero and an absent header never identify a tool.
 const builtins = ['Bash', 'Read', 'Grep', 'Glob', 'Edit', 'Write', 'exec_command', 'shell_command', 'apply_patch'];

@@ -1,4 +1,5 @@
 import { EngineStepError, knownStepCause, readStepMarker, replyFields } from '../observability/engine-failure.ts';
+import type { FrozenRuntimeModelRoute } from '../config/runtime-model.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
 import { knownSlackCode, type RunFailure, type RunStage } from '../observability/run-failure.ts';
@@ -22,7 +23,7 @@ function marker(text: unknown) {
 }
 
 /** Capture the facts before reducing the error to its public class. */
-export function runFailure(error: unknown, stage: RunStage): RunFailure {
+export function runFailure(error: unknown, stage: RunStage, source?: FrozenRuntimeModelRoute['source']): RunFailure {
   const fallback = { cause: 'unknown', stage, swallowedAt: stage === 'model' ? 'flue_internal_error'
     : stage === 'prepare' ? 'routine_prepare' : 'routine_execution' } as const;
   try {
@@ -30,12 +31,19 @@ export function runFailure(error: unknown, stage: RunStage): RunFailure {
     let reply: ReturnType<typeof replyFields> = {};
     let step: ReturnType<typeof readStepMarker>;
     const facts = settlementFailureFacts(error, stage === 'model', (value, reason) => {
-      step ??= readStepMarker(reason) ?? readStepMarker(value.message);
-      if (!step && value instanceof EngineStepError) step = { cause: knownStepCause(value.reason) ?? 'other' };
-      if (!engine) {
-        engine = marker(reason) ?? marker(value.message) ?? (value.type === 'routine_engine_close' ? 'engine_step_failed' : undefined);
-        if (engine) reply = replyFields(marker(reason) ? reason : value.message);
+      if (source === 'native_engine' && !step) {
+        step = readStepMarker(reason) ?? readStepMarker(value.message);
+        if (!step && value instanceof EngineStepError) step = { cause: knownStepCause(value.reason) ?? 'other' };
       }
+      for (const text of [reason, value.message]) {
+        if (engine && engine !== 'engine_step_failed') break;
+        const cause = marker(text);
+        if (cause) {
+          engine = cause;
+          reply = replyFields(text);
+        }
+      }
+      if (!engine && value.type === 'routine_engine_close') engine = 'engine_step_failed';
     });
     const reset = facts.find(f => f.platformReset)?.platformReset;
     const kind = facts.findLast(f => f.kind !== 'unknown')?.kind;
@@ -49,8 +57,8 @@ export function runFailure(error: unknown, stage: RunStage): RunFailure {
       return { ...evidence, cause: 'delivery_failed', ...(knownSlackCode(code) ? { slackErrorCode: code } : {}) };
     }
     if (error instanceof ModelRouteUnavailableError) return { ...evidence, cause: 'model_route_unavailable' };
+    if (engine && (engine !== 'engine_step_failed' || !step)) return { ...evidence, cause: engine, ...reply };
     if (step) return { ...evidence, ...step };
-    if (engine) return { ...evidence, cause: engine, ...reply };
     if (kind === 'tool_input_validation' || kind === 'tool_output_validation') return { ...evidence, cause: kind, stage: 'tool' };
     const provider = facts.findLast(f => f.providerFailureKind || f.providerErrorCode);
     if (provider && stage === 'model') {

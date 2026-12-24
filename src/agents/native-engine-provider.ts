@@ -269,7 +269,7 @@ const engineStep: StreamFunction = (model, context, options) => {
         if (report.refusal?.kind === 'renew') throw new EngineStepError('engine_credential_renewal');
         if (report.refusal?.kind === 'rejected') throw new EngineStepError('engine_credential_rejected');
         if (report.refusal?.kind === 'plan_limit') throw new SubscriptionPlanLimit();
-        throw new EngineStepError('engine_usage_unknown', 'Engine usage unavailable.');
+        throw new EngineStepError('engine_usage_unknown');
       }
       if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
     }

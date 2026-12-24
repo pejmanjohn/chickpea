@@ -1477,7 +1477,7 @@ test('a replacement fails at the turn and revocation after result authorization 
   await r.run(async () => {
     const harness = steps.mock.calls[0]!.this as InstanceType<typeof SlackHarnessTurn>;
     const submission = harness['submission'];
-    assert.throws(() => submission.open(undefined, 'summary'), /engine launch was refused/);
+    assert.throws(() => submission.open(undefined, 'summary'), { reason: 'engine_launch_refused' });
     const authorize = submission.authorize;
     submission.authorize = async phase => {
       const allowed = await authorize(phase);

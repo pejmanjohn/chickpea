@@ -26,7 +26,7 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
   let unspent = false;
   let report: Report | undefined;
   const record = (received: Report) => {
-    if (report) throw new EngineStepError('engine_usage_duplicate', 'Duplicate Slack usage report.');
+    if (report) throw new EngineStepError('engine_usage_duplicate');
     report = received;
   };
   const partial = (): AssistantMessage => ({ ...base, content: [{ type: 'text', text }] });
@@ -43,9 +43,9 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
       signal.throwIfAborted();
       const step = await run(append, record, () => { unspent = true; });
       signal.throwIfAborted();
-      if (!report && (step.kind === 'answer' || !step.afterTool)) throw new EngineStepError('engine_usage_missing', 'Missing Slack usage report.');
+      if (!report && (step.kind === 'answer' || !step.afterTool)) throw new EngineStepError('engine_usage_missing');
       if (step.kind === 'answer') {
-        if (!step.text || !step.text.startsWith(text)) throw new EngineStepError('engine_answer_changed', 'Changed Slack answer.');
+        if (!step.text || !step.text.startsWith(text)) throw new EngineStepError('engine_final_text_invalid');
         append(step.text.slice(text.length));
         stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: partial() });
         stream.push({ type: 'done', reason: 'stop', message: { ...partial(), ...report, stopReason: 'stop' } });
@@ -53,7 +53,7 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
       }
       const delta = JSON.stringify(step.args);
       const parsed = parseToolCallArguments(delta);
-      if ((step.preamble ?? '') !== text || parsed.argumentsError || !isDeepStrictEqual(parsed.arguments, step.args)) throw new EngineStepError('engine_tool_invalid', 'Invalid Slack tool call.');
+      if ((step.preamble ?? '') !== text || parsed.argumentsError || !isDeepStrictEqual(parsed.arguments, step.args)) throw new EngineStepError('engine_tool_invalid');
       const toolCall: ToolCall = { type: 'toolCall', id: step.callId, name: step.name, arguments: parsed.arguments };
       if (text) stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: partial() });
       const before = text ? partial().content : [];

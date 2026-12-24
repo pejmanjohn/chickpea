@@ -324,7 +324,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       if (isCodex) {
         assert.equal(tool.callId, 'call_missing');
         assert.equal(link.rejectedTool, 0);
-      }
+      } else assert.equal(link.rejectedTool, -1000);
       assert.deepEqual(tool.args, {});
       if (mode === 'stop') {
         await link.exchange({ job: link.job, command: { kind: 'stop' } });

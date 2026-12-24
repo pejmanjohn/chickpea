@@ -190,7 +190,7 @@ for (const reason of ['repeat', 'terminal']) {
       await send({ kind: 'permit', seq: 1 });
       const call = await until('read');
       assert.ok(call.kind === 'read' && call.name === 'cp_rejected_tool' && call.seq === 2);
-      assert.equal(worker.rejectedTool, undefined, 'a blank retry has no rejected tool');
+      assert.equal(worker.rejectedTool, -1000, 'blank retry has its own code');
       await send({ kind: 'result', seq: 2, error: true, output: 'Unavailable' });
       assert.deepEqual(await until('model'), { kind: 'model', seq: 3 });
       await send({ kind: 'permit', seq: 3 });

@@ -229,3 +229,16 @@ test('one submission joins both Workers without logging any model or transport c
   assert.deepEqual(new Set(links.map(line => line.process)), new Set(['main', 'companion']));
   assert.deepEqual(new Set(links.map(line => line.flueSubmissionRef)), new Set([opaqueId('fluesubmission', turn.flueSubmissionId)]));
 });
+
+test('the companion forwards only canonical opaque submission references', async t => {
+  const { traceCompanionLink } = await import('../src/sandbox/native/engine-link-log.ts');
+  const log = t.mock.method(console, 'log', () => {});
+  const valid = opaqueId('fluesubmission', turn.flueSubmissionId);
+  for (const ref of [valid, valid + 'a', valid.slice(0, -1), valid.replace('_', '_Z').slice(0, -1), 'x' + valid, valid + '\n']) {
+    log.mock.resetCalls();
+    await traceCompanionLink(turnRef, { op: 'exchange', request: { job: jobFor(), command: { kind: 'poll' } } },
+      async () => ({ ok: true }), ref);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments[0].flueSubmissionRef),
+      ref === valid ? [valid, valid] : [undefined, undefined]);
+  }
+});

@@ -570,7 +570,7 @@ function createHost(
       permit = undefined;
       // A second tool in the same response can close a step without a spend.
       // A reconstructed Stop observes only the last spend. It never drives a step.
-      if (owner && !taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new EngineStepError('engine_usage_unreported', 'Unreported model request.');
+      if (owner && !taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new EngineStepError('engine_usage_unreported');
       accounted = spent;
       return taken;
     },

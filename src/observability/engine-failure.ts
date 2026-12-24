@@ -12,7 +12,7 @@ const links = {
   launch_limit: 'engine_link_launch_limit',
 } as const satisfies Record<EngineLinkRefusal, string>;
 export const engineStepCauses = [
-  'engine_tool_history_limit', 'engine_tool_unavailable', 'engine_expired', 'engine_erase_unconfirmed',
+  'engine_tool_history_limit', 'engine_tool_binding_invalid', 'engine_session_ended', 'engine_erase_unconfirmed',
   'engine_text_part', 'engine_request_missing', 'engine_file_check_invalid', 'engine_turn_invalid',
   'engine_file_check_mismatch', 'engine_turn_missing', 'engine_access_ended', 'engine_single_launch',
   'engine_file_check_unexpected', 'engine_previous_answer_limit', 'engine_follow_up_expected',
@@ -23,7 +23,7 @@ export const engineStepCauses = [
   'engine_revocation_unconfirmed', 'engine_prefix_interrupted', 'engine_worker_stopped', 'engine_sequence',
   'engine_second_request', 'engine_tool_not_bound', 'engine_tool_no_permit', 'engine_tool_duplicate_call',
   'engine_tool_in_summary', 'engine_tool_placeholder_mounted', 'engine_routine_result', 'engine_routine_access', 'engine_stop_unconfirmed',
-  'engine_usage_duplicate', 'engine_usage_missing', 'engine_answer_changed', 'engine_tool_invalid',
+  'engine_usage_duplicate', 'engine_usage_missing', 'engine_final_text_invalid', 'engine_tool_invalid',
   'engine_usage_unknown', 'engine_usage_unreported', 'engine_summary_predecessor', 'engine_summary_closed',
   'engine_summary_usage', 'engine_summary_tool', 'engine_summary_blank', 'engine_launch_refused',
   'engine_report_unavailable', 'engine_credential_rejected', 'engine_credential_renewal', 'engine_reply_invalid',
@@ -37,8 +37,8 @@ export function knownStepCause(value: unknown) {
 }
 
 export class EngineStepError extends Error {
-  constructor(readonly reason: Exclude<EngineStepCause, 'other'>, message = 'Slack worker failed.') {
-    super(message);
+  constructor(readonly reason: Exclude<EngineStepCause, 'other'>) {
+    super('Slack worker failed.');
   }
 }
 

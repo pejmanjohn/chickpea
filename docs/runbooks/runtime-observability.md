@@ -440,7 +440,7 @@ Two events describe attempts whose ending is still open.
 | Schedule, admission or funding | `schedule_skipped`, `admission_failed`, `installation_not_admitted`, `event_not_kept`, `out_of_usage` |
 | Authorization, setup or time limit | `access_denied`, `credential_unavailable`, `keyring_unavailable`, `deadline_exceeded` |
 | Provider request or stream | `provider_http`, `context_too_long`, `provider_timeout`, `provider_connection_failed`, `provider_stream_cut`, `provider_stream_error` |
-| Subscription engine | See [engine step causes](#engine-step-causes) below. Legacy `engine_step_failed`, `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` |
+| Subscription engine | See [engine step causes](#engine-step-causes) below. Legacy fallback `engine_step_failed`. Current markers include `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` |
 | Engine refusal | `engine_renewal_failed`, `engine_route_changed`, `engine_capacity`, `engine_plan_limit`, `engine_member_inactive`, `engine_agent_changed` |
 | Model route and Flue submission | `model_route_unavailable`, `submission_timeout`, `submission_interrupted`, `submission_retry_exhausted` |
 | Tool validation | `tool_input_validation`, `tool_output_validation` |
@@ -475,22 +475,106 @@ of that field. Block kinds are deduplicated in a fixed order. They describe
 the response, including a previous step's response if the CLI exited before
 another reply arrived. They contain no answer text.
 
-| Cause or prefix | Where to look |
-| --- | --- |
-| `engine_link_*` | The refusal on the matching `link_exit` and `link_attempt` |
-| `engine_worker_stopped`, `engine_sequence`, `engine_prefix_interrupted`, `engine_reply_*` | Last daemon progress, sequence or reply validation |
-| `engine_tool_*`, `engine_result_mismatch`, `engine_request_changed` | Tool selection, permit, call ID, and matching result |
-| `engine_summary_*`, `engine_history_limit` | Compaction and summary completion |
-| `engine_usage_*`, `engine_report_unavailable`, `engine_credential_*` | Request, report and credential status on the companion |
-| `other` | Unclassified exception. Check the allow-listed `errorKind` on the step. |
+Only subscription routes recognize step markers. Stop, monthly hours and
+other specific run markers take precedence over a nested step marker.
+A link refusal during scheduled cleanup keeps its corresponding link cause.
 
-The complete vocabulary lives in [engine-failure.ts](../../src/observability/engine-failure.ts).
+| Cause | Throw or classification site | Meaning |
+| --- | --- | --- |
+| `engine_tool_history_limit` | `slack-harness.ts` | Retained calls exceed the replay allowance |
+| `engine_tool_binding_invalid` | `slack-harness.ts` | A selected tool has no unique mounted binding |
+| `engine_session_ended` | `slack-harness.ts` | The lease expired or the session was displaced |
+| `engine_erase_unconfirmed` | `slack-harness.ts` | Erase did not return the expected confirmation |
+| `engine_text_part` | `slack-harness.ts` | A single text part was required |
+| `engine_request_missing` | `slack-harness.ts` | The tail has no fresh request |
+| `engine_file_check_invalid` | `slack-harness.ts` | The file check is malformed or out of order |
+| `engine_turn_invalid` | `slack-harness.ts`, `routines/engine-turn.ts` | The turn or attachment is invalid, or the scheduled prompt differs from the bound signal |
+| `engine_file_check_mismatch` | `slack-harness.ts` | The check refers to a different request |
+| `engine_turn_missing` | `slack-harness.ts` | The current turn could not be isolated |
+| `engine_access_ended` | `slack-harness.ts` | The authority check refused the step |
+| `engine_single_launch` | `slack-harness.ts` | A single-launch grant would need another launch |
+| `engine_file_check_unexpected` | `slack-harness.ts` | The answered session cannot accept this file check |
+| `engine_previous_answer_limit` | `slack-harness.ts` | The prior answer exceeds the repair limit |
+| `engine_follow_up_expected` | `slack-harness.ts` | The new prompt is not a follow-up to this session |
+| `engine_history_limit` | `slack-harness.ts` | A single-launch grant cannot fit the history |
+| `engine_summary_incomplete` | `slack-harness.ts` | Required summaries have not finished |
+| `engine_summary_state` | `slack-harness.ts` | A summary has no route or another session is active |
+| `engine_summary_limit` | `slack-harness.ts` | The summary cannot fit its input or token budget |
+| `engine_result_mismatch` | `slack-harness.ts` | The tool result does not match the pending call |
+| `engine_request_changed` | `slack-harness.ts` | The request changed before its tool result arrived |
+| `engine_memory_isolation` | `slack-harness.ts` | Old memory cannot be isolated for replacement |
+| `engine_tool_withdrawn` | `slack-harness.ts` | A completed call lost its binding before restoration |
+| `engine_replacement_invalid` | `slack-harness.ts` | Replacement identity, model, funding or expiry is inconsistent |
+| `engine_restore_unavailable` | `slack-harness.ts` | The replacement cannot restore earlier calls |
+| `engine_concurrent_step` | `slack-harness.ts` | Another step is active |
+| `engine_session_missing` | `slack-harness.ts` | Starting or resuming left no session |
+| `engine_answer_prefix` | `slack-harness.ts` | A snapshot has no matching permit or diverged from the prefix |
+| `engine_follow_up_receipt` | `slack-harness.ts` | A follow-up receipt does not match the offered sequence |
+| `engine_answer_unpermitted` | `slack-harness.ts` | An answer arrived before a model permit |
+| `engine_answer_diverged` | `slack-harness.ts` | The final answer contradicts a streamed prefix |
+| `engine_revocation_unconfirmed` | `slack-harness.ts`, `agents/engine-turn.ts`, `routines/engine-turn.ts` | Terminal cleanup could not confirm revocation |
+| `engine_prefix_interrupted` | `slack-harness.ts` | Another event interrupted an answer-only prefix |
+| `engine_worker_stopped` | `slack-harness.ts` | The worker ended without a usable answer or call |
+| `engine_sequence` | `slack-harness.ts` | A model or read event arrived out of sequence |
+| `engine_second_request` | `slack-harness.ts` | The step requested a second model permit |
+| `engine_tool_not_bound` | `slack-harness.ts` | The read has no mounted binding |
+| `engine_tool_no_permit` | `slack-harness.ts` | The read lacks a valid permit |
+| `engine_tool_duplicate_call` | `slack-harness.ts` | The call ID was already used |
+| `engine_tool_in_summary` | `slack-harness.ts` | The CLI requested a rejected-tool continuation during a summary |
+| `engine_tool_placeholder_mounted` | `slack-harness.ts` | The reserved rejection placeholder was itself mounted |
+| `engine_routine_result` | `slack-harness.ts` | Terminal routine result does not match its pending call |
+| `engine_routine_access` | `slack-harness.ts` | Terminal result authorization ended |
+| `engine_stop_unconfirmed` | `slack-harness.ts` | Stop returned without confirming worker exit |
+| `engine_usage_duplicate` | `slack-harness-stream.ts` | Two reports reached the same stream |
+| `engine_usage_missing` | `slack-harness-stream.ts` | A paid step ended without a report |
+| `engine_final_text_invalid` | `slack-harness-stream.ts` | The final text is blank or changed after streaming |
+| `engine_tool_invalid` | `slack-harness-stream.ts` | The call preamble or argument round trip changed |
+| `engine_usage_unknown` | `native-engine-provider.ts` | The request has no usable usage state |
+| `engine_usage_unreported` | `engine-host.ts` | The companion spent more requests than it reported |
+| `engine_summary_predecessor` | `native-engine-provider.ts` | An earlier summary failed |
+| `engine_summary_closed` | `native-engine-provider.ts` | The summary operation closed or stopped |
+| `engine_summary_usage` | `native-engine-provider.ts` | The summary lacks final usage |
+| `engine_summary_tool` | `native-engine-provider.ts` | The summary returned a tool |
+| `engine_summary_blank` | `native-engine-provider.ts` | The summary returned blank text |
+| `engine_launch_refused` | `agents/engine-turn.ts`, `routines/engine-turn.ts` | A route or relaunch check failed |
+| `engine_report_unavailable` | `routines/engine-report.ts` | The occurrence did not acknowledge a refusal report |
+| `engine_credential_rejected` | `native-engine-provider.ts` | The provider rejected the credential |
+| `engine_credential_renewal` | `native-engine-provider.ts` | The provider requires credential renewal |
+| `engine_reply_invalid` | `slack-harness.ts` | The reply failed schema validation |
+| `engine_reply_foreign` | `practice-worker.ts` | The job identity or generation does not match |
+| `engine_scope_missing` | `native-engine-provider.ts` | A request lacks a bound engine scope |
+| `engine_purpose_refused` | `native-engine-provider.ts` | This request purpose cannot use the engine |
+| `engine_link_capacity` | `engine-host.ts` | Seat capacity refused |
+| `engine_link_busy` | `engine-host.ts` | Slot already busy |
+| `engine_link_no_grant` | `engine-host.ts` | Grant or identity refused |
+| `engine_link_expired` | `engine-host.ts` | Lease ended |
+| `engine_link_lost` | `engine-host.ts` | Session lost |
+| `engine_link_unavailable` | `engine-host.ts` | Companion unavailable, including during scheduled cleanup |
+| `engine_link_launch_limit` | `engine-host.ts` | Launch allowance exhausted |
+| `subscription_busy` | `engine-host.ts` | Capacity refused the first claim |
+| `monthly_hours` | `engine-host.ts` | Monthly allowance exhausted |
+| `engine_plan_limit` | `native-engine-provider.ts` | Provider reported a plan limit |
+| `web_access_unavailable` | `hosted-attempt.ts` | Web access ended |
+| `context_too_long` | `slack-harness.ts` | Flue needs to compact history |
+| `installation_not_admitted` | `engine-authority.ts` | Installation admission refused |
+| `engine_stopped` | `slack-harness-stream.ts` | Existing abort marker, no failed-step log |
+| `other` | `native-engine-provider.ts` | Unexpected exception, with an allow-listed errorKind on the step |
+| `engine_step_failed` | `execution-failure.ts` | Fallback for a legacy marker or a close with no more specific evidence |
+| `engine_capacity` | `routines/engine-report.ts` | The occurrence could not obtain a seat (confirmed refusal) |
+| `engine_route_changed` | `routines/engine-report.ts` | The bound route changed (confirmed refusal) |
+| `engine_renewal_failed` | `routines/engine-report.ts` | Connection renewal failed (confirmed refusal) |
+| `engine_member_inactive` | `routines/engine-report.ts` | The requester is inactive (confirmed refusal) |
+| `engine_agent_changed` | `routines/engine-report.ts` | The selected Agent changed (confirmed refusal) |
+
 For `chickpea.native_engine.tool_rejected`, `check` distinguishes a CLI
 rejection, a missing binding or permit, a repeated call ID, a summary or
-a mounted placeholder. The daemon sends only a numeric index in an optional
+a mounted placeholder. The daemon sends only a numeric code in an optional
 response header. The main Worker resolves it against that step's mounted
 tools or the fixed built-in list. Unrecognized names, missing metadata from
 older peers and invalid indexes yield `unknown`. No tool argument is logged.
+A blank reply that triggers a continuation has a reserved code (`-1000`).
+Look for `chickpea.native_engine.blank_reply` on the main Worker. An older
+daemon omits the code, so the same continuation logs as an unknown rejection.
 
 ## Turn latency and relay alarm logs
 

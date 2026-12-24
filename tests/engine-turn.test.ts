@@ -341,7 +341,7 @@ test('a rebuilt reply cannot bypass an incomplete summary plan', async () => {
   finish(history, READ, 'old', {}, '<'.repeat(600_000));
   const tail = [old('w'.repeat(33_000)), fauxAssistantMessage('Tuesday.'), request('Current question')];
   await assert.rejects(turn.harness.step([...history, ...tail], signal), HistoryOverflow);
-  await assert.rejects(turn.harness.step([system, ...tail], signal), /Slack worker failed/);
+  await assert.rejects(turn.harness.step([system, ...tail], signal), { reason: 'engine_summary_incomplete' });
   assert.deepEqual(seen.opened, []);
   await turn.close();
 });
@@ -357,7 +357,7 @@ test('losing authority between summary start and permit prevents even the claim'
   } });
   const { host, seen } = fakeHost([{ kind: 'answer', text: 'Unexpected.' }]);
   const turn = historyTurn(host, access.authority);
-  await assert.rejects(turn.harness.step([], signal, undefined, summary), /access ended/);
+  await assert.rejects(turn.harness.step([], signal, undefined, summary), { reason: 'engine_access_ended' });
   assert.ok(!seen.sent.includes('start'));
   await turn.close();
 });
@@ -370,7 +370,7 @@ for (const next of ['prefix', 'reply']) {
     const late = Date.now() + 31_000;
     t.mock.method(Date, 'now', () => late);
     await assert.rejects(next === 'prefix' ? turn.harness.step([], signal, undefined, summary) :
-      turn.harness.step([system, request('Current question')], signal), /expired/);
+      turn.harness.step([system, request('Current question')], signal), { reason: 'engine_session_ended' });
     assert.equal(seen.opened.length, 1);
     await turn.close();
   });
@@ -686,7 +686,7 @@ test('loss of authority between start and the first permit sends no claim or pri
   let checks = 0;
   live.check = async () => ++checks === 1 ? 'allowed' : 'turn_ended';
   const turn = open({ host, authority: live });
-  await assert.rejects(turn.harness.step([system, request('Order?')], signal), /access ended/);
+  await assert.rejects(turn.harness.step([system, request('Order?')], signal), { reason: 'engine_access_ended' });
   assert.equal(checks, 2);
   assert.deepEqual(seen.sent, []);
   await turn.close();
@@ -704,7 +704,7 @@ test('withdrawal during cold proof refuses permit one before any input', async t
     checks.push(verified);
     return verified ? 'member_inactive' : 'allowed';
   };
-  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), /access ended/);
+  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), { reason: 'engine_access_ended' });
   assert.deepEqual(checks, [false, false, true]);
   assert.equal(f.grant()!.permittedSeq, 0);
   assert.deepEqual(f.container.inputs, []);
@@ -719,7 +719,7 @@ test('a recorded Stop during revocation suppresses the answer before local abort
   host.release = async () => { stopped = true; return true; };
   live.check = async () => stopped ? 'turn_ended' : 'allowed';
   const turn = open({ host, authority: live });
-  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), /access ended/);
+  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), { reason: 'engine_access_ended' });
   assert.ok(stopped);
   await turn.close();
 });

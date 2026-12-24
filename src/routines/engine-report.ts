@@ -68,12 +68,12 @@ export async function prepareOccurrenceReports(stub: TagStateRpc, target: Occurr
   return {
     earlyRequestId: target.firstJobId,
     async onRefusal(reason: HostedRefusal) {
-      if (await exchange(stub, target, reason) !== reason) throw new EngineStepError('engine_report_unavailable', 'Engine report unavailable.');
+      if (await exchange(stub, target, reason) !== reason) throw new EngineStepError('engine_report_unavailable');
     },
     async onPlanLimit(unspent = false) {
       // Older stores know only the conservative marker.
       if (unspent && await exchange(stub, target, 'unspent_plan_limit') === 'plan_limit') return;
-      if (await exchange(stub, target, 'plan_limit') !== 'plan_limit') throw new EngineStepError('engine_report_unavailable', 'Engine report unavailable.');
+      if (await exchange(stub, target, 'plan_limit') !== 'plan_limit') throw new EngineStepError('engine_report_unavailable');
     },
   };
 }

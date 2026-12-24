@@ -549,7 +549,7 @@ function processFor(launch: DriverLaunch) {
           const blank = isBlankReply(stopReason, hasContent);
           if (blank) {
             if (previousBlank || !turn.rejectedTool) throw new Error('Claude Code reply incomplete.');
-            await turn.rejectedTool(randomUUID());
+            await turn.rejectedTool(randomUUID(), null);
             await permit();
           }
           previousBlank = blank;

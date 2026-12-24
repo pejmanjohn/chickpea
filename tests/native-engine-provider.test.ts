@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { EngineStepError, type EngineStepCause } from '../src/observability/engine-failure.ts';
+import { EngineStepError, engineStepCauses, type EngineStepCause } from '../src/observability/engine-failure.ts';
 import { runFailure } from '../src/routines/execution-failure.ts';
 import { after, test } from 'node:test';
 
@@ -165,11 +165,11 @@ test('a turn without a thread projection keeps the zero-cost omission and refuse
     const refused = await request(purpose, idle.turn);
     assert.deepEqual([refused.message.stopReason, refused.message.content, refused.row.outcome, refused.row.providerResponseId],
       ['error', [], 'error', null], purpose);
-    assert.equal(runFailure(new Error(refused.message.errorMessage), 'model').cause, 'engine_purpose_refused');
+    assert.equal(runFailure(new Error(refused.message.errorMessage), 'model', 'native_engine').cause, 'engine_purpose_refused');
     assert.doesNotMatch(refused.message.errorMessage ?? '', /\d/, 'no digits, which Flue reads as a retryable status');
   }
   const unbound = await request('reply');
-  assert.equal(runFailure(new Error(unbound.message.errorMessage), 'model').cause, 'engine_scope_missing');
+  assert.equal(runFailure(new Error(unbound.message.errorMessage), 'model', 'native_engine').cause, 'engine_scope_missing');
   assert.deepEqual([unbound.message.stopReason, unbound.row.outcome, unbound.row.providerResponseId], ['error', 'error', null]);
   assert.equal(idle.seen.steps.length, 0, 'no step ran');
   assert.deepEqual(idle.turn.takeReport(), finalReport, 'and no report was taken');
@@ -344,7 +344,7 @@ test('a plan refusal reaches the occurrence even when the CLI failed and its usa
   assert.equal(message.stopReason, 'error');
   assert.deepEqual(tokens(row), [0, 0, 0, 0]);
   assert.doesNotMatch(JSON.stringify(message), /CLI exited/);
-  assert.equal(runFailure(new Error(message.errorMessage), 'model').cause, 'engine_plan_limit');
+  assert.equal(runFailure(new Error(message.errorMessage), 'model', 'native_engine').cause, 'engine_plan_limit');
 });
 
 test('a scheduled engine failure carries the same opaque submission reference as its step', async t => {
@@ -355,31 +355,15 @@ test('a scheduled engine failure carries the same opaque submission reference as
   assert.equal(warn.mock.calls[0]?.arguments[0].flueSubmissionRef, opaqueId('fluesubmission', scheduled.submissionId));
 });
 
-const typed = [
-  'engine_tool_history_limit', 'engine_tool_unavailable', 'engine_expired', 'engine_erase_unconfirmed',
-  'engine_text_part', 'engine_request_missing', 'engine_file_check_invalid', 'engine_turn_invalid',
-  'engine_file_check_mismatch', 'engine_turn_missing', 'engine_access_ended', 'engine_single_launch',
-  'engine_file_check_unexpected', 'engine_previous_answer_limit', 'engine_follow_up_expected',
-  'engine_history_limit', 'engine_summary_incomplete', 'engine_summary_state', 'engine_summary_limit',
-  'engine_result_mismatch', 'engine_request_changed', 'engine_memory_isolation', 'engine_tool_withdrawn',
-  'engine_replacement_invalid', 'engine_restore_unavailable', 'engine_concurrent_step', 'engine_session_missing',
-  'engine_answer_prefix', 'engine_follow_up_receipt', 'engine_answer_unpermitted', 'engine_answer_diverged',
-  'engine_revocation_unconfirmed', 'engine_prefix_interrupted', 'engine_worker_stopped', 'engine_sequence',
-  'engine_second_request', 'engine_tool_not_bound', 'engine_tool_no_permit', 'engine_tool_duplicate_call',
-  'engine_tool_in_summary', 'engine_tool_placeholder_mounted', 'engine_routine_result', 'engine_routine_access', 'engine_stop_unconfirmed',
-  'engine_usage_duplicate', 'engine_usage_missing', 'engine_answer_changed', 'engine_tool_invalid',
-  'engine_usage_unknown', 'engine_usage_unreported', 'engine_summary_predecessor', 'engine_summary_closed',
-  'engine_summary_usage', 'engine_summary_tool', 'engine_summary_blank', 'engine_launch_refused',
-  'engine_report_unavailable', 'engine_credential_rejected', 'engine_credential_renewal', 'engine_reply_invalid',
-  'engine_reply_foreign', 'engine_scope_missing', 'engine_purpose_refused',
-] as const;
+type TypedCause = Exclude<EngineStepCause, 'other' | `engine_link_${string}`>;
+const typed = engineStepCauses.filter((word): word is TypedCause => word !== 'other' && !word.startsWith('engine_link_'));
 const links = ['capacity', 'busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit'] as const;
 type Covered = typeof typed[number] | `engine_link_${typeof links[number]}` | 'other';
 type AllCovered<T extends never> = T;
 export type MissingStepFixture = AllCovered<Exclude<EngineStepCause, Covered>>;
 
 for (const [cause, error] of [
-  ...typed.map(word => [word, new EngineStepError(word, 'private message')] as const),
+  ...typed.map(word => [word, new EngineStepError(word)] as const),
   ...links.map(word => [`engine_link_${word}`, new EngineLinkRefused(word)] as const),
   ['subscription_busy', new SubscriptionBusy()],
   ['web_access_unavailable', new WebAccessUnavailable()],
@@ -398,7 +382,7 @@ for (const [cause, error] of [
     event: 'chickpea.native_engine.step_failed', reason: cause, turnRef: opaqueTurnRef(job), ...ending,
     ...(cause === 'other' && { errorKind: error instanceof TypeError ? 'TypeError' : 'unknown' }),
   }]]);
-  const failure = runFailure({ type: 'operation_failed', message: 'Agent turn failed: ' + message.errorMessage }, 'model');
+  const failure = runFailure({ type: 'operation_failed', message: 'Agent turn failed: ' + message.errorMessage }, 'model', 'native_engine');
   assert.equal(failure.cause, cause);
   assert.deepEqual(failure.ending, ending);
 });
@@ -458,9 +442,9 @@ for (const cause of ['engine_summary_usage', 'engine_summary_blank', 'engine_sum
       prepareSummary: () => ({ turn: { instructions: 'summarize', message: 'text', reads: [], exactReadHistory: true as const }, finish() {} }) };
     await withEngineTurn(summary, async () => {
       const first = await request('compaction');
-      assert.equal(runFailure(new Error(first.message.errorMessage), 'model').cause, cause);
+      assert.equal(runFailure(new Error(first.message.errorMessage), 'model', 'native_engine').cause, cause);
       const next = await request('compaction');
-      assert.equal(runFailure(new Error(next.message.errorMessage), 'model').cause, 'engine_summary_predecessor');
+      assert.equal(runFailure(new Error(next.message.errorMessage), 'model', 'native_engine').cause, 'engine_summary_predecessor');
     });
   });
 }
@@ -471,6 +455,17 @@ for (const kind of ['renew', 'rejected', 'unknown'] as const) test('unavailable 
   });
   const { message, row } = await request('reply', turn);
   assert.deepEqual(tokens(row), [0, 0, 0, 0]);
-  assert.equal(runFailure(new Error(message.errorMessage), 'model').cause,
+  assert.equal(runFailure(new Error(message.errorMessage), 'model', 'native_engine').cause,
     kind === 'renew' ? 'engine_credential_renewal' : kind === 'rejected' ? 'engine_credential_rejected' : 'engine_usage_unknown');
+});
+
+test('a step with neither an active turn reference nor a submission does not log', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { turn } = engineTurn(async () => { throw new EngineStepError('engine_sequence'); });
+  const { message } = await request('reply', turn);
+  assert.match(message.errorMessage!, /engine_sequence/);
+  assert.equal(warn.mock.calls.length, 0);
+  await request('reply', { ...turn, submissionId: 'submission-only' });
+  assert.equal(warn.mock.calls.length, 1);
+  assert.equal(warn.mock.calls[0]!.arguments[0].flueSubmissionRef, opaqueId('fluesubmission', 'submission-only'));
 });
