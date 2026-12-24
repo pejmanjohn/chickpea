@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import type { AgentInstanceHandle } from '@flue/runtime';
+import { AgentRunError, type AgentInstanceHandle } from '@flue/runtime';
 import type { WebClient } from '@slack/web-api';
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../src/agents/names.ts';
 import { keyedSubmissionId } from '../src/agents/turn-input.ts';
@@ -99,7 +99,7 @@ async function harness(t: TestContext) {
       actorMembershipId: payer, authorityReceiptId: 'receipt',
     }),
   };
-  const run = async (result: 'limit' | 'error' | 'uncertain' | 'succeeded' | 'no_op' | 'lost' | 'interrupted') => {
+  const run = async (result: 'limit' | 'error' | 'uncertain' | 'succeeded' | 'no_op' | 'lost' | 'interrupted', failure?: string) => {
     const { occurrenceId, submissionId } = current;
     report = result === 'interrupted' ? partial
       : result === 'limit' || result === 'uncertain' ? { ...unknown, refusal: limit } : unknown;
@@ -110,6 +110,8 @@ async function harness(t: TestContext) {
         options?.onEvent?.({ type: 'message-started', submissionId, messageId: 'm' } as never);
         if (result === 'uncertain') options?.onEvent?.({ type: 'tool-input', toolName: 'write',
           toolCallId: 'w', messageId: 'm', input: {} } as never);
+        if (failure) throw new AgentRunError({ outcome: 'failed', submissionId,
+          cause: { type: 'operation_failed', message: 'Agent turn failed: ' + failure } });
         if (result !== 'succeeded' && result !== 'no_op') throw new Error('plan_limit');
         return { submissionId, uid: 'uid', text: '', data: { routineResult: [
           { outcome: result, message: result === 'succeeded' ? 'Report' : '' },
@@ -231,8 +233,12 @@ test('a failed read recovers the first request count from exact cleanup and a la
     [['failed', 'claude-code', 'partial', 17]]);
 });
 
-test('monthly hours settle an occurrence as spend limited without a spend, retry or key fallback', async t => {
+for (const trigger of ['schedule', 'event']) test('monthly hours settle the ' + trigger + ' run without a spend, retry or key fallback', async t => {
   const h = await harness(t);
+  // The fixture has an attached receipt. Exercise each delivery kind without
+  // enabling subscription admission for new triggers.
+  h.db.run('UPDATE routines SET trigger_kind = ? WHERE id = ?', trigger, h.initial.routineId);
+  h.db.run('UPDATE routine_runs SET trigger_source = ? WHERE id = ?', trigger, h.initial.id);
   const { prepareOccurrenceReports } = await import('../src/routines/engine-report.ts');
   const { occurrenceHost } = await import('../src/sandbox/native/engine-host.ts');
   const { claudeSource } = await import('./fixtures/workspace-source.ts');
@@ -241,20 +247,42 @@ test('monthly hours settle an occurrence as spend limited without a spend, retry
   const target = { ...current.target, attemptId: h.subject.attemptId };
   const reports = await prepareOccurrenceReports(h.stub, target);
   assert.ok(reports);
-  const engineLink = t.mock.fn(async () => ({ ok: false, reason: 'capacity', monthlyHours: 150 } as const));
+  const engineLink = t.mock.fn(async () => ({ ok: false, reason: 'capacity', monthlyHours: 123 } as const));
   const host = occurrenceHost(undefined, target, { ...reports, sandbox: { engineLink } });
   assert.ok(host.authorizeSource(claudeSource));
   const session = host.open();
-  await assert.rejects(session.exchange({ job: session.job, command: startCommand }));
+  const { slackHarnessStream } = await import('../src/agents/slack-harness-stream.ts');
+  const message = await slackHarnessStream({ api: 'anthropic-messages', provider: 'claude-code', id: host.turn.apiModel },
+    new AbortController().signal, async () => {
+      await session.exchange({ job: session.job, command: startCommand });
+      return assert.fail('unexpected launch');
+    }).result();
+  assert.ok(message.errorMessage);
   const unspent = t.mock.fn();
   assert.equal(host.takeReport(unspent), undefined);
   assert.equal(unspent.mock.callCount(), 1);
   assert.equal(await prepareOccurrenceReports(h.stub, target), undefined);
-  const run = await h.run('error');
+  const run = await h.run('error', message.errorMessage);
   assert.deepEqual([run.status, run.failureClass], ['failed', 'spend_limited']);
-  assert.match(h.posts[0]!, /this workspace is out of usage/);
+  const reason = 'this workspace has used its 123 hours of subscription time this month. Subscription Agents run again on the 1st at 00:00 UTC. An Agent on an API key works now.';
+  assert.equal(run.triggerSource, trigger);
+  assert.equal(run.publicError, reason.replace(/^this /, 'This '));
+  assert.ok(h.posts[0]!.includes('because ' + reason));
+  assert.doesNotMatch(h.posts[0]!, /out of usage|usage is added/);
+  if (trigger === 'schedule') {
+    await h.next();
+    await h.run('limit');
+  }
+  assert.equal(h.posts.length, 1);
   assert.equal(h.deps.resolveCredential.mock.callCount(), 0);
   assert.equal(engineLink.mock.callCount(), 1);
+});
+
+test('monthly words in an error cannot establish a routine limit without a confirmed refusal', async t => {
+  const h = await harness(t);
+  const run = await h.run('error', 'Slack worker failed (monthly_hours=1_5_0).');
+  assert.equal(run.failureClass, 'tool_failed');
+  assert.doesNotMatch(JSON.stringify(h.posts), /subscription time/);
 });
 
 test('only a current attempt can report a plan limit and an older store cannot acknowledge one', async t => {

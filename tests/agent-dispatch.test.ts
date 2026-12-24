@@ -891,10 +891,16 @@ test('an interrupted bounded observation retains the receipt and reconnects with
   assert.equal(settlements, 1);
 });
 
+const HOURS_FAILURE = 'Agent turn failed: Slack worker failed (monthly_hours=1_5_0).';
 const PLAN_LIMIT_FAILURE = 'Agent turn failed: Slack worker failed (plan_limit).';
 const planLimitText = (name: string) =>
   `This workspace's ${name} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
 for (const [name, payer, harness, channelId, message, text, failureKind = 'agent'] of [
+  ['monthly hours', 'workspace-subscription', 'codex', 'C1', HOURS_FAILURE,
+    'This workspace has used its 150 hours of subscription time this month. Subscription Agents answer again on the 1st at 00:00 UTC. An Agent on an API key works now.'],
+  ['monthly hours on a key', 'workspace-key', 'codex', 'C1', HOURS_FAILURE, AGENT_FAILURE_TEXT],
+  ['monthly hours on web', 'workspace-subscription', 'codex', 'Dweb_' + 'a'.repeat(16), HOURS_FAILURE, AGENT_FAILURE_TEXT],
+  ['monthly hours with a suffix', 'workspace-subscription', 'codex', 'C1', HOURS_FAILURE + ' extra', AGENT_FAILURE_TEXT],
   ['ChatGPT', 'workspace-subscription', 'codex', 'C1', PLAN_LIMIT_FAILURE, planLimitText('ChatGPT')],
   ['Claude', 'workspace-subscription', 'claude-code', 'C1', PLAN_LIMIT_FAILURE, planLimitText('Claude')],
   ['an API key', 'workspace-key', 'codex', 'C1', PLAN_LIMIT_FAILURE, AGENT_FAILURE_TEXT],

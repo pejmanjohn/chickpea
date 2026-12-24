@@ -36,16 +36,21 @@ const end = (entry: number | { expiresAt: number }) => typeof entry === 'number'
 // the whole set, advanced atomically whenever membership or a deadline changes.
 const MONTHLY = 'chickpea.engine.monthly-hours.v1';
 const nonnegative = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
-const checkpoint = v.strictObject({ at: nonnegative, usedMs: nonnegative });
+const checkpoint = v.strictObject({ at: v.pipe(nonnegative, v.maxValue(8.64e15)), usedMs: nonnegative });
+// Saturate a damaged month above every valid cap, even if the cap changes.
+// Persist the repair on a read-only refusal too, so it expires on the 1st.
+const FULL_MONTH = Number.MAX_SAFE_INTEGER;
 function monthlyUsage(raw: unknown, held: State['held'], now: number) {
   // A pre-upgrade lease has no known start. Count it from first observation.
   if (raw === undefined) return { at: now, usedMs: 0 };
-  const previous = v.parse(checkpoint, raw);
+  if (!v.is(checkpoint, raw)) return { at: now, usedMs: FULL_MONTH, damaged: true };
+  const previous = raw;
   const at = Math.max(now, previous.at);
   const date = new Date(at);
   const month = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
   const since = Math.max(previous.at, month);
   let usedMs = previous.at < month ? 0 : previous.usedMs;
+  if (usedMs === FULL_MONTH) return { at, usedMs };
   for (const entry of held.values()) {
     // checkingSince starts the teardown fence, which holds capacity only.
     if (typeof entry === 'object' && entry.checkingSince !== undefined) continue;
@@ -175,10 +180,10 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       const next = pools.size ? state : held.size ? held : undefined;
       // A consumed alarm needs rearming even on a read-only pass.
       const adopt = usage && saved === undefined && held.size > 0;
-      if (!alarm && !adopt && isDeepStrictEqual(value, next)) return { result, actions, expired };
+      if (!alarm && !adopt && !usage?.damaged && isDeepStrictEqual(value, next)) return { result, actions, expired };
       if (!next && !usage) await storage.deleteAll();
       else await storage.transaction(async tx => {
-        if (usage) await tx.put(MONTHLY, usage);
+        if (usage) await tx.put(MONTHLY, { at: usage.at, usedMs: usage.usedMs });
         if (!next) {
           await tx.delete([KEY, SCOPE]);
           await tx.deleteAlarm();
@@ -189,6 +194,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
         await tx.setAlarm(Math.min(...deadlines));
       });
       await storage.sync();
+      if (usage?.damaged) console.warn({ event: 'chickpea.native_engine.invalid_monthly_usage' });
       return { result, actions, expired };
     });
     for (const { ref, epoch, target, alternate } of expired) {

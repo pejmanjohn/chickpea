@@ -79,6 +79,7 @@ import {
 import { fundingRefusalText } from './credits-ask.ts';
 import {
   monthlyHoursFromMessage,
+  monthlyHoursText,
   SubscriptionPlanLimit,
   classifyFailureText,
   classifyFlueRunFailure,
@@ -233,9 +234,7 @@ export class AgentReplyReadInterrupted extends AgentPromptFailure {
 /** `generic`: the text for a failure with no words of its own, as the turn's conversation words it. */
 export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): string {
   if (!(error instanceof AgentPromptFailure)) return generic;
-  if (error.monthlyHours) {
-    return `This workspace has used its ${error.monthlyHours} hours of subscription time this month. Subscription Agents answer again on the 1st. An Agent on an API key works now.`;
-  }
+  if (error.monthlyHours) return monthlyHoursText(error.monthlyHours, 'answer');
   if (error.subscriptionLimit) {
     return `This workspace's ${error.subscriptionLimit} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
   }

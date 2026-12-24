@@ -1826,7 +1826,7 @@ for (const provider of ['Claude', 'ChatGPT'] as const) {
     const { posts, r } = await slackReply(t, { ...f, arrange(runner) {
       runner.seats.kv.set('chickpea.engine.monthly-hours.v1', { at: Date.now(), usedMs: 150 * 3_600_000 });
     } });
-    assert.equal(posts, 'This workspace has used its 150 hours of subscription time this month. Subscription Agents answer again on the 1st. An Agent on an API key works now.');
+    assert.equal(posts, 'This workspace has used its 150 hours of subscription time this month. Subscription Agents answer again on the 1st at 00:00 UTC. An Agent on an API key works now.');
     assert.deepEqual([r.container.calls.started, r.sends, r.records, r.renewals], [[], [], [], 0]);
     assert.deepEqual(r.commands, ['claim']);
     const event = 'chickpea.native_engine.link_refused';

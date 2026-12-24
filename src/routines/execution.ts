@@ -32,6 +32,8 @@ import {
   InstallationNotAdmittedError,
   isInstallationRefusal,
 } from '../config/installation-admission.ts';
+import { errorChainIncludes } from '../config/error-chain.ts';
+import { monthlyHoursFromMessage, monthlyHoursText } from '../slack/agent-failure.ts';
 import { isCredentialKeyringUnavailable } from '../slack/credential-keyring.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
@@ -1455,7 +1457,16 @@ function runtimeFailure(
       publicError: 'The routine stopped after a tool call with an outcome that may require inspection.',
     };
   }
-  if (planLimited) return { failureClass: 'spend_limited', publicError: 'The routine could not complete safely.' };
+  if (planLimited) {
+    // Only the winning occurrence's durable limit report establishes a
+    // refusal. Flue's message distinguishes owner hours from a provider cap.
+    let hours: number | undefined;
+    if (error instanceof AgentRunError) errorChainIncludes(error, link => {
+      if (typeof link.message === 'string') hours = monthlyHoursFromMessage(link.message);
+      return hours !== undefined;
+    });
+    return { failureClass: 'spend_limited', publicError: hours ? monthlyHoursText(hours, 'run') : 'The routine could not complete safely.' };
+  }
   // A routine's public error is shown where Slack does not format dates, so the time is written in UTC.
   const dailyLimit = dailyLimitOf(error);
   if (dailyLimit) return { failureClass: 'spend_limited', publicError: dailyLimitText(dailyLimit, 'utc') };

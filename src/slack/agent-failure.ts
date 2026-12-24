@@ -22,6 +22,10 @@ export function monthlyHoursFromMessage(message: string) {
   return Number.isSafeInteger(hours) ? hours : undefined;
 }
 
+export function monthlyHoursText(hours: number, action: 'answer' | 'run') {
+  return `This workspace has used its ${hours} hours of subscription time this month. Subscription Agents ${action} again on the 1st at 00:00 UTC. An Agent on an API key works now.`;
+}
+
 export type AgentPromptFailureKind =
   | 'agent'
   | 'provider'

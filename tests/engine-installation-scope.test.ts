@@ -1253,21 +1253,74 @@ test('monthly hours accept pre-counter leases without charging invented history'
   const m = monthly(t);
   m.storage.value = new Map([[m.ref, { epoch: m.epoch, expiresAt: m.now() + 5000 }]]);
   m.storage.kv.set('chickpea.engine.installation.v1', 'a');
-  assert.ok((await m.wakeOwner(m.name).claim(m.ref, m.now() + HOUR, 2, m.epoch)).ok);
+  assert.ok((await m.wakeOwner(m.name).claim(m.ref, m.now() + 5000, 2, m.epoch)).ok);
   m.advance(2000);
   await m.owner.release(m.ref, m.epoch);
   assert.equal(m.usage().usedMs, 2000);
 });
 
-test('monthly hours fail closed on invalid configuration or damaged usage', async t => {
+test('a backwards clock during renewal cannot charge the same interval twice', async t => {
+  const m = monthly(t);
+  assert.ok((await m.claim(5000)).ok);
+  m.advance(1000);
+  assert.ok((await m.claim(10_000)).ok);
+  m.advance(-500);
+  assert.ok((await m.claim(20_000)).ok);
+  m.advance(1500);
+  await m.owner.release(m.ref, m.epoch);
+  assert.equal(m.usage().usedMs, 2000);
+});
+
+test('an expired epoch still fenced for cleanup cannot renew at the monthly limit', async t => {
+  const m = monthly(t, '1');
+  assert.ok((await m.claim(HOUR)).ok);
+  m.advance(HOUR);
+  await m.storage.fire(() => m.owner.alarm());
+  assert.equal(m.storage.alarm, m.now() + FULL);
+  assert.deepEqual(await m.claim(HOUR), { ok: false, reason: 'capacity', monthlyHours: 1 });
+  await m.owner.release(m.ref, m.epoch);
+  assert.equal(m.storage.alarm, null);
+});
+
+test('monthly hours fail closed on invalid configuration', async t => {
   const m = monthly(t, '0');
   await assert.rejects(m.claim(HOUR), /Invalid engine monthly hours/);
   assert.equal(m.storage.rows, 0);
-  Object.assign(m.env, { CHICKPEA_ENGINE_MONTHLY_HOURS: '1' });
-  m.storage.kv.set('chickpea.engine.monthly-hours.v1', { at: m.now(), usedMs: -1 });
-  await assert.rejects(m.claim(HOUR));
-  assert.equal(m.storage.transactions, 0);
 });
+
+for (const first of ['claim', 'renew', 'release', 'alarm']) {
+  test('a damaged monthly checkpoint blocks only new work until UTC rollover after ' + first, async t => {
+    const m = monthly(t, '12');
+    const other = engineSandboxId('other', 'a');
+    const token = randomUUID();
+    assert.ok((await m.claim(5000)).ok);
+    assert.ok((await m.claim(10_000, other, token)).ok);
+    m.storage.kv.set('chickpea.engine.monthly-hours.v1', { at: m.now(), usedMs: -1, private: 'never log' });
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const refuse = async () => assert.deepEqual(await m.claim(HOUR, engineSandboxId('new', 'a'), randomUUID()),
+      { ok: false, reason: 'capacity', monthlyHours: 12 });
+    if (first === 'claim') await refuse();
+    if (first === 'renew') assert.ok((await m.claim(6000)).ok);
+    if (first === 'release') await m.owner.release(m.ref, m.epoch);
+    if (first === 'alarm') {
+      m.advance(5000);
+      await m.storage.fire(() => m.owner.alarm());
+    }
+    await refuse();
+    assert.ok((await m.claim(HOUR, other, token)).ok);
+    await m.owner.release(other, token);
+    m.advance(7000);
+    await m.owner.release(m.ref, m.epoch);
+    assert.equal(m.storage.alarm, null);
+    assert.equal(m.storage.value, undefined);
+    await refuse();
+    assert.deepEqual(warnings.mock.calls.map(c => c.arguments),
+      [[{ event: 'chickpea.native_engine.invalid_monthly_usage' }]]);
+    m.advance(2 * HOUR);
+    assert.ok((await m.claim(HOUR)).ok);
+    assert.equal(m.usage().usedMs, 0);
+  });
+}
 
 test('monthly hours require a positive whole number only for installation owners', async t => {
   const { engineMonthlyHours } = await import('../src/sandbox/native/engine-config.ts');
