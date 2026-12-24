@@ -7,7 +7,7 @@ import type { WebClient } from '@slack/web-api';
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../src/agents/names.ts';
 import { routineModelStepFacts } from '../src/slack/agent-failure-diagnostics.ts';
 import { prompt } from '../src/observability/prompt.ts';
-import { providerSetupRequired } from '../src/config/installation-model-access.ts';
+import { ModelSelectionReadError, providerSetupRequired, RuntimeModelReadinessError } from '../src/config/installation-model-access.ts';
 import { monthlyHoursMarker, SubscriptionPlanLimit, WebAccessUnavailable, SUBSCRIPTION_BUSY_MARKER } from '../src/slack/agent-failure.ts';
 import { InstallationNotAdmittedError } from '../src/config/installation-admission.ts';
 import { configurePlatformFunding, CreditsExhaustedError, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
@@ -72,6 +72,7 @@ const kinds = ['tool_input_validation', 'tool_output_validation', 'submission_ti
   'submission_interrupted', 'submission_retry_exhausted'] as const;
 // Refusals are exercised through the report exchange in routine-engine-limits.
 type Covered = Injected | keyof typeof markers | typeof kinds[number] | 'model_route_unavailable'
+  | 'model_connection_missing' | 'model_connection_unread' | 'model_unsupported'
   | 'cancelled' | 'superseded' | `engine_${import('../src/routines/engine-report.ts').OccurrenceRefusal}`;
 type AllCovered<T extends never> = T;
 export type MissingCause = AllCovered<Exclude<RunFailureCause, Covered>>;
@@ -355,6 +356,25 @@ test('preparation keeps a route refusal and marks where an unexplained error was
   assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage, l.swallowedAt]), [
     ['model_route_unavailable', 'prepare', undefined], ['unknown', 'prepare', 'routine_prepare'],
   ]);
+});
+
+test('a job with no usable model connection names it in the log and to the reader', async t => {
+  const logs = capture(t);
+  const setup = 'The model provider needs setup before this routine can run.';
+  const cases = [
+    [providerSetupRequired('anthropic'), 'model_connection_missing', setup],
+    [new RuntimeModelReadinessError('unsupported', 'anthropic', canary), 'model_unsupported',
+      "The Agent's model is not available. Choose another model for the Agent."],
+  ] as const;
+  for (const [prepare, cause, text] of cases) {
+    const input = await occurrence(t, 'unknown');
+    await execute(input, 'unknown', undefined, { prepare });
+    const line = logs('run.failed').at(-1);
+    assert.deepEqual([line?.cause, line?.stage, line?.swallowedAt], [cause, 'prepare', undefined]);
+    assert.equal((await input.store.getRun(input.occurrenceId))?.publicError, text);
+  }
+  // A connection that could not be read makes the job wait, so only its deadline ends it.
+  assert.equal(runFailure(new ModelSelectionReadError('anthropic'), 'prepare').cause, 'model_connection_unread');
 });
 
 test('access revoked after the reply ends at delivery authorization', async t => {

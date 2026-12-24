@@ -1,7 +1,7 @@
 import { emitDispatchDeferred, runFailure } from './execution-failure.ts';
 import type { RunFailure } from '../observability/run-failure.ts';
 import { SUBSCRIPTION_BUSY } from './recovery-window.ts';
-import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
+import { ModelRouteUnavailableError, RuntimeModelReadinessError } from '../config/installation-model-access.ts';
 import { retiredPlan } from '../config/retired-model.ts';
 import {
   AgentRunError,
@@ -1510,6 +1510,11 @@ function runtimeFailure(
   }
   if (refusal === 'route_changed' || error instanceof ModelRouteUnavailableError) {
     return { failureClass: 'tool_failed', publicError: 'The model provider needs setup before this routine can run.' };
+  }
+  if (error instanceof RuntimeModelReadinessError && !error.transient) {
+    return { failureClass: 'tool_failed', publicError: error.status === 'unsupported'
+      ? "The Agent's model is not available. Choose another model for the Agent."
+      : 'The model provider needs setup before this routine can run.' };
   }
   // A routine's public error is shown where Slack does not format dates, so the time is written in UTC.
   const dailyLimit = dailyLimitOf(error);

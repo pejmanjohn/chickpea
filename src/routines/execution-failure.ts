@@ -1,5 +1,5 @@
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
-import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
+import { ModelRouteUnavailableError, RuntimeModelReadinessError } from '../config/installation-model-access.ts';
 import { knownSlackCode, type RunFailure, type RunStage } from '../observability/run-failure.ts';
 import { opaqueRunRef } from '../observability/runtime-latency.ts';
 import { monthlyHoursFromMessage, SubscriptionPlanLimit, SUBSCRIPTION_BUSY_MARKER, WebAccessUnavailable } from '../slack/agent-failure.ts';
@@ -41,6 +41,10 @@ export function runFailure(error: unknown, stage: RunStage): RunFailure {
       return { ...evidence, cause: 'delivery_failed', ...(knownSlackCode(code) ? { slackErrorCode: code } : {}) };
     }
     if (error instanceof ModelRouteUnavailableError) return { ...evidence, cause: 'model_route_unavailable' };
+    if (error instanceof RuntimeModelReadinessError) {
+      return { ...evidence, cause: error.transient ? 'model_connection_unread'
+        : error.status === 'unsupported' ? 'model_unsupported' : 'model_connection_missing' };
+    }
     if (engine) return { ...evidence, cause: engine };
     if (kind === 'tool_input_validation' || kind === 'tool_output_validation') return { ...evidence, cause: kind, stage: 'tool' };
     const provider = facts.findLast(f => f.providerFailureKind || f.providerErrorCode);

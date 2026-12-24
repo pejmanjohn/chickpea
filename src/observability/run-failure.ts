@@ -16,6 +16,7 @@ const causes = [
   'provider_http', 'provider_stream_cut', 'provider_timeout', 'context_too_long',
   'provider_connection_failed', 'provider_stream_error', 'engine_step_failed', 'engine_stopped',
   'subscription_busy', 'web_access_unavailable', 'monthly_hours', 'model_route_unavailable',
+  'model_connection_missing', 'model_connection_unread', 'model_unsupported',
   'tool_input_validation', 'tool_output_validation', 'submission_timeout', 'submission_interrupted',
   'submission_retry_exhausted', 'uncertain_write', 'result_invalid', 'delivery_failed',
   'access_denied', 'credential_unavailable', 'deadline_exceeded', 'out_of_usage',
