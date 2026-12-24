@@ -171,7 +171,7 @@ async function answer(
   const scanner = policy.scan(storeReport, () => {
     lastAt = timing.now();
     first('ok', undefined, lastAt);
-  }, () => text('ok', undefined, lastAt));
+  }, () => text('ok', undefined, lastAt), checked.tools);
   const passed = policy.responseHeaders(upstream.headers);
   // Observe the same pipe's completion (including cancellation) without a
   // second consumer, buffering, or delaying the return of the response.

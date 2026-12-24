@@ -1,3 +1,5 @@
+import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
+import { isBlankReply } from './engine-ending.ts';
 import { linkStage } from './engine-link-log.ts';
 import { envelopeDigest } from './engine-source-contract.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -299,6 +301,10 @@ export class EngineState {
   private pending?: { epoch: string; boot: string; message: Delivery; prediction?: Claim };
   private poll?: AbortController;
   private usageReady?: () => void;
+  private continuation?: {
+    spent: number; spentSeq: number; seq?: number; held?: boolean;
+    permit: PromiseWithResolvers<boolean>;
+  };
   private demands = new Set<EngineTurnRef>();
   private tail = Promise.resolve();
   private verified: string | undefined;
@@ -570,7 +576,12 @@ export class EngineState {
     this.verified = slot.epoch;
   }
 
-  async egress(raw: EngineEgressCall): Promise<EngineEgressResult> {
+  private finishContinuation(allowed = false) {
+    this.continuation?.permit.resolve(allowed);
+    delete this.continuation;
+  }
+
+  async egress(raw: EngineEgressCall, local = true): Promise<EngineEgressResult> {
     const { store, container } = this.deps;
     try {
       const call = v.parse(engineEgressCall, raw);
@@ -622,7 +633,20 @@ export class EngineState {
         if (!result.allow) return result;
         return result;
       };
-      if (call.op === 'check') return decide(await store.read());
+      if (call.op === 'check') {
+        const slot = await store.read();
+        const result = decide(slot);
+        // A retry can arrive before the driver asks for its permit. Hold
+        // one POST only. The normal spend still consumes the permit.
+        const wait = this.continuation;
+        if (local || !result.allow || !wait || slot.phase !== 'active') return result;
+        if (wait.held) return deny;
+        wait.held = true;
+        if (!await within(wait.permit.promise, 15_000)) return deny;
+        const current = await this.current(slot.epoch);
+        if (current.phase !== 'active' || current.grant.spent !== wait.spent) return deny;
+        return decide(current);
+      }
       const spend = call.op === 'spend' ? this.instance?.timing.start('provider', 'spend_commit') : undefined;
       const result = await store.change(({ slot }) => decide(slot)).catch(error => {
         spend?.('error');
@@ -630,9 +654,16 @@ export class EngineState {
       });
       spend?.(result.allow ? 'ok' : 'refused');
       if (!result.allow) return result;
-      if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
+      if (call.op === 'report' && call.report.state === 'final' && call.report.ending &&
+          slot.phase === 'active' && !this.continuation && slot.grant.permittedSeq === call.report.seq) {
+        const { stop, blocks } = call.report.ending;
+        if (slot.grant.catalog ? blocks.includes('unknown_tool') : isBlankReply(stop, blocks.some(block => block !== 'thinking'))) {
+          this.continuation = { spent: slot.grant.spent, spentSeq: call.report.seq, permit: Promise.withResolvers<boolean>() };
+        }
+      }
+      if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend' && (slot.phase !== 'active' ||
           slot.grant.spentSeq !== call.seq || slot.grant.permittedSeq !== call.seq ||
           !slot.grant.source || !result.source || envelopeDigest(slot.grant.source) !== envelopeDigest(result.source))) return deny;
@@ -1169,6 +1200,10 @@ export class EngineState {
       }
       if (!reply?.ok || reply.boot !== active.boot) throw new Error('Lost session.');
       const progress = readProgress(job, reply.reply);
+      const wait = this.continuation;
+      if (wait && command.kind === 'permit' && command.seq > wait.spentSeq) {
+        this.finishContinuation(command.seq === wait.seq && progress.kind === 'running');
+      } else if (cleanup || progress.kind === 'answer' || progress.kind === 'stopped') this.finishContinuation();
       if (progress.kind === 'stopped' && active.grant.session === 'open') timing.unavailable(job.harness);
       if (progress.kind === 'read') {
         await store.change(({ slot }) => {
@@ -1228,6 +1263,10 @@ export class EngineState {
         // The CLI can start a tool before the stream's final usage delta.
         // Keep the read pending at the daemon until accounting catches up.
         return { ok: true, spent, ...accepted, reply: { job, progress: { kind: 'running' } } };
+      }
+      if (this.continuation && progress.kind === 'read') {
+        if (progress.name === REJECTED_TOOL) this.continuation.seq = progress.seq + 1;
+        else this.finishContinuation();
       }
       if (progress.kind === 'read' && progress.name === 'read_slack_file') {
         // A poll can report the same pending read again.
@@ -1597,6 +1636,7 @@ export class EngineState {
     const slot = await store.read();
     if ((slot.phase !== 'closing' && slot.phase !== 'draining') || slot.epoch !== epoch) return slot.phase === 'retired';
     this.verified = undefined;
+    this.finishContinuation();
     delete this.joined;
     delete this.pending;
     const timing = this.instance?.epoch === epoch ? this.instance.timing : undefined;

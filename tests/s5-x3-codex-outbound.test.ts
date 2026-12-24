@@ -129,8 +129,8 @@ const usage = { input_tokens: 12, input_tokens_details: { cached_tokens: 2 }, ou
 const completed = (counts: object, text = '') => JSON.stringify({
   type: 'response.completed', response: { id: 'resp_1', status: 'completed', usage: counts, text },
 });
-const final = { state: 'final', responseId: 'resp_1', usage: { input: 10, output: 3, cacheRead: 2, cacheWrite: 0 } };
-async function scan(data: string, width = 7, onText?: () => void) {
+const final = { ending: { stop: 'end_turn', blocks: [] }, state: 'final', responseId: 'resp_1', usage: { input: 10, output: 3, cacheRead: 2, cacheWrite: 0 } };
+async function scan(data: string, width = 7, onText?: () => void, tools?: ReadonlySet<string>) {
   const reports: CodexUsage[] = [];
   const bytes = new TextEncoder().encode(data);
   const stream = new ReadableStream<Uint8Array>({
@@ -139,7 +139,7 @@ async function scan(data: string, width = 7, onText?: () => void) {
       controller.close();
     },
   });
-  const passed = stream.pipeThrough(codexUsageScanner(async report => { reports.push(report); }, undefined, onText));
+  const passed = stream.pipeThrough(codexUsageScanner(async report => { reports.push(report); }, undefined, onText, tools));
   assert.equal(await new Response(passed).text(), data);
   return reports;
 }
@@ -168,7 +168,8 @@ test('creation, partial usage, failure and interruption settle once under the or
   const created = 'data: {"type":"response.created","response":{"id":"resp_1"}}\n\n';
   const start = { state: 'started', responseId: 'resp_1' };
   for (const status of ['completed', 'incomplete']) {
-    assert.deepEqual(await scan(created + 'data: ' + completed(usage).replaceAll('completed', status) + '\n\n'), [start, final]);
+    assert.deepEqual(await scan(created + 'data: ' + completed(usage).replaceAll('completed', status) + '\n\n'),
+      [start, status === 'completed' ? final : { ...final, ending: { stop: 'other', blocks: [] } }]);
   }
   for (const tail of ['', '{"type":"response.failed"}', completed(usage).replace('resp_1', 'resp_2')]) {
     assert.deepEqual(await scan(created + 'data: ' + tail + '\n\n'), [start, { state: 'unknown' }]);
@@ -183,7 +184,7 @@ test('only the first nonempty provider answer delta marks time, with split SSE a
   const end = 'data: ' + completed(usage) + '\n\n';
   assert.deepEqual(await scan(before + end, 1, () => marks++), [final]);
   assert.equal(marks, 0);
-  assert.deepEqual(await scan(before + after + end, 1, () => marks++), [final]);
+  assert.deepEqual(await scan(before + after + end, 1, () => marks++), [{ ...final, ending: { stop: 'end_turn', blocks: ['text'] } }]);
   assert.equal(marks, 1);
 });
 
@@ -607,4 +608,14 @@ test('a legacy or stripped Codex grant reply cannot trigger an operator read', a
     await send(new Request(endpoint, { method: 'POST', headers, body: JSON.stringify(body) }), env, props);
     assert.equal(reads, 0);
   }
+});
+
+test('Codex classifies completed calls against the checked catalog without recording names', async () => {
+  const checked = await decide();
+  assert.equal(checked.kind, 'responses');
+  const data = ['echo', 'missing.tool'].map(name => 'data: ' + JSON.stringify({
+    type: 'response.output_item.done', item: { type: 'function_call', name },
+  }) + '\n\n').join('') + 'data: ' + completed(usage) + '\n\n';
+  assert.deepEqual(await scan(data, 3, undefined, checked.tools),
+    [{ ...final, ending: { stop: 'end_turn', blocks: ['tool', 'unknown_tool'] } }]);
 });

@@ -73,6 +73,7 @@ function coordinator(launch: ClaudeCodeLaunch) {
     for (;;) {
       const progress = await send({ kind: 'poll' });
       if (progress.kind === kind) return progress;
+      assert.ok(!['stopped', 'answer'].includes(progress.kind), 'expected ' + kind + ', got ' + progress.kind);
       assert.ok(Date.now() < deadline, `waiting for ${kind}, last ${JSON.stringify(progress)}`);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -137,6 +138,65 @@ test('a turn asks for a permit before user input and before each tool result, an
     delete process.env.CHICKPEA_ENGINE_KEY;
   }
 });
+
+for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
+  test('Claude SDK batch with a rejected call - ' + mode, async () => {
+    using fake = fakeLaunch('reject-' + mode);
+    const { start, send, until } = coordinator(fake.launch);
+    try {
+      await start();
+      await send({ kind: 'permit', seq: 1 });
+      let seq = 2;
+      const permit = async () => {
+        assert.deepEqual(await until('model'), { kind: 'model', seq });
+        await send({ kind: 'permit', seq: seq++ });
+      };
+      if (mode !== 'mixed') {
+        assert.deepEqual(await until('read'), { kind: 'read', seq, name: 'cp_rejected_tool', args: {}, callId: 'call_first' });
+        if (mode === 'stop') {
+          assert.deepEqual(await send({ kind: 'stop' }), { kind: 'stopped' });
+          assert.deepEqual(await send({ kind: 'poll' }), { kind: 'stopped' });
+          return;
+        }
+        await send({ kind: 'result', seq: seq++, error: true, output: 'Unavailable' });
+        if (mode === 'two') {
+          assert.deepEqual(await until('read'), { kind: 'read', seq, name: 'cp_rejected_tool', args: {}, callId: 'call_second' });
+          await send({ kind: 'result', seq: seq++, error: true, output: 'Unavailable' });
+        }
+        await permit();
+      }
+      if (mode === 'recover' || mode === 'mixed') {
+        assert.deepEqual(await until('read'), { kind: 'read', seq, name: reads[0]!.name, args: { order: '43' }, callId: 'toolu_fake_1' });
+        await send({ kind: 'result', seq: seq++, output: 'Ok' });
+        await permit();
+      }
+      assert.deepEqual(await until('answer'), { kind: 'answer', text: 'Done' });
+    } finally {
+      await send({ kind: 'stop' });
+      await send({ kind: 'erase' });
+    }
+  });
+}
+
+for (const reason of ['repeat', 'terminal']) {
+  test('Claude SDK stops after a blank with no usable follow-up - ' + reason, async () => {
+    using fake = fakeLaunch('ending-' + reason);
+    const { start, send, until } = coordinator(fake.launch);
+    try {
+      await start();
+      await send({ kind: 'permit', seq: 1 });
+      const call = await until('read');
+      assert.ok(call.kind === 'read' && call.name === 'cp_rejected_tool' && call.seq === 2);
+      await send({ kind: 'result', seq: 2, error: true, output: 'Unavailable' });
+      assert.deepEqual(await until('model'), { kind: 'model', seq: 3 });
+      await send({ kind: 'permit', seq: 3 });
+      await until('stopped');
+    } finally {
+      await send({ kind: 'stop' });
+      await send({ kind: 'erase' });
+    }
+  });
+}
 
 test('partial text comes only from top-level text deltas', async () => {
   using fake = fakeLaunch('answer');

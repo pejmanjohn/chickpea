@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import type { ConversationStreamChunk } from '@flue/runtime';
 
+import { SubmissionToolCalls } from '../src/slack/submission-tool-calls.ts';
 import { READ_ONLY_TOOLS, RoutineSideEffectTracker } from '../src/routines/side-effects.ts';
 import type { RunStep } from '../src/usage/types.ts';
 
@@ -185,5 +186,24 @@ test('a stream never observed leaves no steps, and no read-only tool of Chickpea
   assert.deepEqual(tracker.steps(), { steps: [], moreSteps: 0, read: [] }, 'a run seen to call nothing wrote nothing');
   for (const name of ['create_slack_list_item', 'start_slack_group_dm', 'create_slack_channel', 'update_card', 'connection_request']) {
     assert.equal(READ_ONLY_TOOLS.has(name), false, name);
+  }
+});
+
+test('rejected calls add no activity or uncertain writes, live or replayed', async () => {
+  const tool = 'cp_rejected_tool';
+  const activity = new SubmissionToolCalls('sub_1');
+  const live = new RoutineSideEffectTracker('sub_1', PLAN);
+  for (const chunk of stream([{ id: 'c1', tool, error: 'unavailable' }])) {
+    activity.onEvent(chunk);
+    live.observe(chunk);
+  }
+  assert.deepEqual(activity.work(), { modelSteps: 1, toolCalls: 0, toolMs: 0 });
+  const replay = new RoutineSideEffectTracker('sub_1', PLAN);
+  replay.observeHistory({ messages: [{ submissionId: 'sub_1', parts: [
+    { type: 'dynamic-tool', toolName: tool, toolCallId: 'c1', state: 'output-error' },
+  ] }] });
+  for (const tracker of [live, replay]) {
+    assert.deepEqual(tracker.steps()?.steps, []);
+    assert.equal((await tracker.summarize(NO_LEDGERS, 'run_1')).uncertainWrites, 0);
   }
 });

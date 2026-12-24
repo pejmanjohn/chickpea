@@ -87,7 +87,7 @@ const claude: Case[] = [
   { name: 'missing credential', gate: 'credential', decision: 'failed' },
   { name: 'stream', decision: 'forwarded', sent: 'messages',
     upstream: sse({ type: 'message_start', message: { id: 'answer', usage: { input_tokens: 3 } } },
-      { type: 'message_delta', usage: counts }), reports: [{ ...final, state: 'started', usage }, final] },
+      { type: 'message_delta', usage: counts }), reports: [{ ...final, state: 'started', usage }, { ...final, ending: { stop: 'none', blocks: [] } }] },
   { name: 'plan limit', decision: 'upstream_refused', sent: 'messages', status: 429,
     error: { type: 'rate_limit_error' }, log: { limits, errorType: 'rate_limit_error' }, reports: [limit] },
   ...['Third-party apps now draw from your extra usage', 'only authorized for use with Claude Code'].map((message, i) => ({
@@ -114,7 +114,7 @@ const codex: Case[] = [
     upstream: '{"models":[{"slug":"gpt-5.5"}]}', log: { models: ['gpt-5.5'] } },
   { name: 'payer mismatch', gate: 'payer', decision: 'denied_grant', reports: [empty] },
   { name: 'missing credential', gate: 'credential', decision: 'failed', reports: [empty] },
-  { name: 'stream', decision: 'forwarded', sent: 'responses', reports: [final],
+  { name: 'stream', decision: 'forwarded', sent: 'responses', reports: [{ ...final, ending: { stop: 'end_turn', blocks: [] } }],
     upstream: sse({ type: 'response.completed', response: { id: 'answer', status: 'completed',
       usage: { ...counts, total_tokens: 5, input_tokens_details: { cached_tokens: 0 } } } }) },
   { name: 'interrupted', decision: 'forwarded', sent: 'responses', upstream: 'data: [DONE]\n\n', reports: [empty] },

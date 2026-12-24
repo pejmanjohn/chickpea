@@ -11,6 +11,7 @@
  */
 import type { ConversationStreamChunk } from '@flue/runtime';
 
+import { REJECTED_TOOL } from '../agents/rejected-tool.ts';
 import { practiceName, readService, stepNames, type StepNamePlan } from '../agents/practice-steps.ts';
 import { mountedMcpToolPrefix } from '../config/mcp-tool-name.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
@@ -120,6 +121,7 @@ export class RoutineSideEffectTracker {
         // A message of another submission is not this run's; one before any start is.
         if (this.#messageIds.size && chunk.messageId && !this.#messageIds.has(chunk.messageId)) return;
         this.#observed = true;
+        if (chunk.toolName === REJECTED_TOOL) return;
         this.#record(chunk.toolCallId, chunk.toolName, chunk.input, 'started');
         return;
       case 'tool-output': {
@@ -237,6 +239,7 @@ export class RoutineSideEffectTracker {
     this.#observed = true;
     for (const part of message.parts) {
       if (part.type !== 'dynamic-tool' || typeof part.toolName !== 'string' || typeof part.toolCallId !== 'string') continue;
+      if (part.toolName === REJECTED_TOOL) continue;
       const call = this.#record(part.toolCallId, part.toolName, part.input, 'started');
       if (part.state === 'output-available') this.#settle(call, 'returned', answered(part.toolName, part.output));
       else if (part.state === 'output-error') this.#settle(call, 'errored', 'uncertain');

@@ -13,6 +13,7 @@ import {
   packageRegistrySandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
 } from '../src/sandbox/egress-outbound.ts';
 import { MAX_ENGINE_MESSAGES_BYTES } from '../src/sandbox/native/practice-worker.ts';
+import type { UsageReport } from '../src/sandbox/native/engine-policy.ts';
 import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
 import {
@@ -58,7 +59,7 @@ const STREAM = sse([
   { type: 'message_stop' },
 ]);
 const STARTED = { responseId: 'msg_01', state: 'started', usage: { input: 40, output: 1, cacheRead: 3, cacheWrite: 2 } };
-const FINAL = { responseId: 'msg_01', state: 'final', usage: { input: 40, output: 6, cacheRead: 3, cacheWrite: 2 } };
+const FINAL = { ending: { stop: 'end_turn', blocks: ['text'] }, responseId: 'msg_01', state: 'final', usage: { input: 40, output: 6, cacheRead: 3, cacheWrite: 2 } };
 
 function h0Headers(extra: Record<string, string> = {}) {
   return new Headers({ ...H0.headers, authorization: `Bearer ${PLACEHOLDER}`, ...extra });
@@ -856,6 +857,38 @@ test('the usage scanner reports started and final once and passes every byte, wh
     const single = await scan(Array.from(stream, (byte) => new Uint8Array([byte])));
     assert.deepEqual(single.reports, [STARTED, FINAL], 'one byte at a time');
     assert.deepEqual(single.passed, stream, 'one byte at a time');
+  }
+});
+
+test('the scanner classifies the last Claude message without reporting tool names or content', async () => {
+  for (const [reason, stop] of [['end_turn', 'end_turn'], ['tool_use', 'tool_use'], ['max_tokens', 'max_tokens'],
+    ['refusal', 'refusal'], ['pause_turn', 'pause'], ['private', 'other'], [null, 'none']]) {
+    const events = [
+      { type: 'message_start', message: { id: 'msg' } },
+      ...['missing', 'listed', 'listed'].map(name => ({ type: 'content_block_start', content_block: { type: 'tool_use', name } })),
+      ...['text', 'redacted_thinking'].map(type => ({ type: 'content_block_start', content_block: { type, text: 'private' } })),
+      { type: 'message_delta', delta: { stop_reason: reason } },
+    ];
+    const reports: unknown[] = [];
+    await new Response(new Response(sse(events)).body!.pipeThrough(usageScanner(async r => { reports.push(r); },
+      undefined, undefined, new Set(['listed'])))).text();
+    assert.deepEqual(reports.at(-1), { responseId: 'msg', state: 'final',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      ending: { stop, blocks: ['thinking', 'text', 'tool', 'unknown_tool'] } });
+  }
+});
+
+test('an empty text block stays blank until the first visible delta', async () => {
+  for (const text of ['', 'partial']) {
+    const reports: UsageReport[] = [];
+    const events = [
+      { type: 'message_start', message: { id: 'msg' } },
+      { type: 'content_block_start', content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+      { type: 'message_delta', delta: { stop_reason: 'max_tokens' } },
+    ];
+    await new Response(new Response(sse(events)).body!.pipeThrough(usageScanner(async r => { reports.push(r); }))).text();
+    assert.deepEqual(reports.at(-1)?.ending, { stop: 'max_tokens', blocks: text ? ['text'] : [] });
   }
 });
 

@@ -95,6 +95,7 @@ export async function authorizeEngineStep(turn: EngineTurnContext): Promise<bool
 }
 
 export interface EngineTurn {
+  failureJobId?(): string | undefined;
   readonly pictureReceiver?: SlackHarnessTurn['pictureReceiver'];
   beginStep?(): void;
   stopped?(): boolean;
@@ -211,6 +212,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     },
   });
   return {
+    failureJobId: () => stopped ? undefined : turnJobId,
     ...(!claude && { prepareSummary: harness.prepareSummary }),
     get pictureReceiver() { return harness.pictureReceiver; },
     harness: {

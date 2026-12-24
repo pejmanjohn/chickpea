@@ -755,7 +755,7 @@ test('hosted Claude intercept checks, spends once and returns the durable report
   const replay = await restored.engineLink(a.permit);
   assert.ok(replay.ok);
   assert.equal(replay.spent, 1);
-  assert.deepEqual(replay.report, { state: 'final', seq: 1, responseId: 'msg',
+  assert.deepEqual(replay.report, { state: 'final', seq: 1, responseId: 'msg', ending: { stop: 'none', blocks: [] },
     usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } });
   assert.equal((await handler.fetch(l.post(a.spend().placeholder))).status, 520);
   assert.equal(l.sends.length, 1);

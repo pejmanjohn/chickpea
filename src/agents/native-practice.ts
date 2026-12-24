@@ -27,6 +27,7 @@ export interface PrivateTurn {
   exactReadHistory?: true;
   history?: import('../sandbox/native/thread-history.ts').ThreadHistory;
   onAnswerDelta?(text: string): void;
+  rejectedTool?(callId: string): Promise<void>;
   reads: readonly PracticeRead[];
   signal: AbortSignal;
 }

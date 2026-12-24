@@ -1,5 +1,5 @@
 import { transportProof, transportRing } from '../../src/config/engine-transport-keys.ts';
-import { scopeOf, transport } from '../fixtures/workspace-source.ts';
+import { transport } from '../fixtures/workspace-source.ts';
 import { fixtureLauncher } from '../fixtures/claude-code/launcher.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -196,10 +196,11 @@ export async function engineSandboxStandIn(enabled: () => boolean, installationI
         await seen.refuseCatalog(state, placeholder);
         return;
       }
-      const live = grant();
-      if (!live?.source) return;
-      const scope = { ...scopeOf(live.source), ...(installationId ? { installationId } : {}) };
-      const spent = await state.egress({ op: 'spend', placeholder, model, seq: live.permittedSeq, ...scope });
+      const installation = installationId ? { installationId } : {};
+      const checked = await state.egress({ op: 'check', placeholder, ...installation }, false);
+      if (!checked.allow || !checked.deploymentId || !checked.seal || !checked.bindingDigest) return;
+      const scope = { deploymentId: checked.deploymentId, seal: checked.seal, bindingDigest: checked.bindingDigest, ...installation };
+      const spent = await state.egress({ op: 'spend', placeholder, model, seq: checked.seq, ...scope });
       if (!spent.allow) return;
       if (seen.early) seen.events.push('request');
       seen.requested ||= performance.now();
@@ -215,6 +216,12 @@ export async function engineSandboxStandIn(enabled: () => boolean, installationI
       const report: EngineReport = {
         seq, responseId: `msg_stand_in_${request}`, state: cut ? 'started' : 'final',
         usage: { input: 1_000 + request, output: cut ? 0 : 20 + request, cacheRead: 300, cacheWrite: 40 },
+      };
+      const first = seen.script?.calls[0];
+      const reason = seen.mode === 'host-cut' ? 'max_tokens' : first?.name === '$ENDING' ? first.args.reason : undefined;
+      if (seq === 1 && reason) report.ending = {
+        stop: reason === 'max_tokens' ? reason : 'end_turn',
+        blocks: reason === 'thinking' ? ['thinking'] : seen.mode === 'host-cut' ? ['text'] : [],
       };
       if (seen.limit) Object.assign(report, { state: 'unknown', responseId: '',
         refusal: { v: 1, kind: 'plan_limit' }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
