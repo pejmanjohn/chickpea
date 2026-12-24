@@ -7,7 +7,8 @@ import {
   type SlackChannelOptions,
   type SlackInteractionPayload,
 } from '@flue/slack';
-import { createChannelRouter } from '@flue/runtime';
+import { createChannelRouter, FlueError } from '@flue/runtime';
+import { toHttpResponse } from '@flue/runtime/internal';
 import type { Context } from 'hono';
 import {
   type AgentAppBotCredentials,
@@ -667,14 +668,21 @@ const verifiedInteractionsHandler: SlackRouteHandler = async (c, next) => {
   return route.handler(c, next);
 };
 
-// Catch both synchronous throws and rejections before Flue renders the exception.
 function slackRoute(path: string, handle: SlackRouteHandler): SlackChannel['routes'][number] {
   const handler: SlackRouteHandler = async (c, next) => {
     try {
       return await handle(c, next);
     } catch (error) {
+      // Preserve Flue's public status, headers and envelope for its own errors.
+      const log = (ref: string | null) => console.error('[chickpea] Slack channel route failed:',
+        { ...(ref && { ref }), route: path, ...errorWithFrames(error) });
+      if (error instanceof FlueError) {
+        const response = toHttpResponse(error, { request: c.req.raw });
+        log(response.headers.get('flue-error-ref'));
+        return response;
+      }
       const ref = 'err_' + crypto.randomUUID();
-      console.error('[chickpea] Slack channel route failed:', { ref, route: path, ...errorFacts(error) });
+      log(ref);
       return c.json({ error: {
         type: 'internal_error', message: 'An internal error occurred.',
         details: 'The server encountered an unexpected error while handling this request.', ref,

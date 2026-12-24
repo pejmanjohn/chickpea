@@ -1991,7 +1991,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         const errors = t.mock.method(console, 'error');
         const missing = await say({ user: OWNER, text: 'Check the parcel.' });
         errors.mock.restore();
-        assert.ok(errors.mock.calls.some(call => call.arguments.includes('Provider anthropic needs setup before this model can run.')));
+        assert.deepEqual(errors.mock.calls.find(call => call.arguments[0] === '[chickpea] node turn relay failed:')?.arguments,
+          ['[chickpea] node turn relay failed:', { kind: 'RuntimeModelReadinessError' }]);
         assert.deepEqual([missing.link, missing.launches, resolutions, pi.requests], [[], [], 0, []]);
 
         const saved = await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'offline-saved' },

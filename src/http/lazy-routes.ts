@@ -1,11 +1,14 @@
 import { type Context, type ErrorHandler, type ExecutionContext, Hono } from 'hono';
-import { routePath } from 'hono/route';
+import { matchedRoutes } from 'hono/route';
 
 import { errorFacts } from '../observability/error-facts.ts';
 import { onDemand } from '../runtime/on-demand.ts';
 
 export function requestFacts(c: Context) {
-  return { method: c.req.method, route: routePath(c, -1) };
+  const routes = matchedRoutes(c);
+  const route = routes.findLast(r => !r.path.includes('*')) ?? routes.at(-1);
+  const method = c.req.method;
+  return { method: /^(GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS)$/.test(method) ? method : 'other', route: route?.path };
 }
 
 export const requestError: ErrorHandler = (error, c) => {
@@ -18,16 +21,8 @@ export const requestError: ErrorHandler = (error, c) => {
   return c.text('Internal Server Error', 500);
 };
 
-/**
- * Routes whose module loads on the first request to one of `paths` and never
- * at Worker startup. Every module the entry imports statically loads before a
- * Durable Object's constructor runs, so a request-only surface mounts through
- * this and a Slack turn never pays for it. The loaded sub-app answers the
- * request itself, so `paths` must cover every route it registers. It answers
- * through its own context: the parent's error handler and per-request caches
- * keyed on the parent context do not reach it (no surface uses them; the
- * request's auth control read follows the Request, auth/request-auth-control.ts).
- */
+/** Load only on a matching request. The sub-app gets its own context, caches and
+ * error handler, so paths must cover every route. Auth control follows the Request. */
 export function lazyRoutes(name: string, paths: readonly string[], load: () => Promise<Hono>): Hono {
   const routes = onDemand(name, async () => (await load()).onError(requestError));
   const app = new Hono().onError(requestError);

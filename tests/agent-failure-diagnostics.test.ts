@@ -207,10 +207,11 @@ test('a failed response keeps only recognized provider codes, never its message'
     assert.deepEqual(facts(`${code}: private policy prose`), ['provider_stream_error', code, 'other'], code);
     assert.deepEqual(facts(`Error Code ${code}: private`), ['provider_stream_error', code, 'other'], code);
   }
+  assert.deepEqual(facts('Error Code private_word: prose'), ['provider_stream_error', undefined, 'other']);
   assert.deepEqual(facts('Error Code overloaded: private'), ['provider_stream_error', 'overloaded', 'other'],
     'after pi-ai\'s prefix, a one-word code too');
   for (const prose of [
-    'private_word: prose', 'Error Code private_word: prose', 'private: prose', 'Private prose: x', 'two words: private', `a_${'x'.repeat(39)}: private`,
+    'private_word: prose', 'private: prose', 'Private prose: x', 'two words: private', `a_${'x'.repeat(39)}: private`,
     'invalid_prompt private', '_leading: private', 'trailing_: private',
   ]) {
     assert.deepEqual(facts(prose), [undefined, undefined, 'other'], prose);

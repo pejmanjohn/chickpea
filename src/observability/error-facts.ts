@@ -1,30 +1,33 @@
 import { opaqueId } from '../work/opaque-id.ts';
 import { coreErrorKind, coreErrorNames } from '../core-error.ts';
 
-// Built-ins and names that also arrive across a serialization boundary.
-const ERROR_KINDS = new Set([
-  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AggregateError', 'AbortError', 'TimeoutError',
-  'FlueError', 'AgentRunError', 'AgentInstanceNotFoundError', 'ToolInputValidationError', 'ToolOutputValidationError',
-  'McpError', 'APIError', 'RateLimitError', 'APIConnectionError', 'APIConnectionTimeoutError',
-  'AgentPromptFailure', 'AgentObservationYield', 'AgentReplyReadInterrupted', 'StateStoreUnavailable',
-  'StateStoreDisconnectedError', 'AgentRunAborted', 'WorkStateError', 'SlackTransportError',
-  'PersistedSlackDeliveryError', 'SlackRefused', 'ManagementError', 'RoutineStateError',
-]);
+type Fields = Record<string, unknown>;
 
-/** Slack API or delivery code. */
+const ERROR_KINDS = new Set(`Error TypeError RangeError ReferenceError SyntaxError AggregateError AbortError TimeoutError FlueError
+AgentRunError AgentInstanceNotFoundError ToolInputValidationError ToolOutputValidationError McpError APIError
+RateLimitError APIConnectionError APIConnectionTimeoutError ValiError URIError EvalError DataCloneError
+OperationError QuotaExceededError NotAllowedError InvalidStateError NotFoundError SecurityError NetworkError
+DataError InvalidAccessError NotSupportedError IndexSizeError HierarchyRequestError WrongDocumentError
+InvalidCharacterError NoModificationAllowedError InUseAttributeError InvalidModificationError NamespaceError
+InvalidNodeTypeError EncodingError NotReadableError UnknownError ConstraintError TransactionInactiveError
+ReadOnlyError VersionError URLMismatchError TypeMismatchError DOMException`.split(/\s+/));
+
 const SLACK_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 export function slackCode(value: unknown): string {
   return typeof value === 'string' && SLACK_ERROR_CODE.test(value) ? value : 'unknown';
 }
 
-const SETTLEMENT_ERROR_TYPES = new Set([
-  'internal_error', 'operation_failed', 'tool_input_validation',
-  'tool_output_validation', 'tool_output_serialization', 'tool_name_conflict',
-  'submission_interrupted', 'submission_retry_exhausted', 'submission_timeout',
-  'submission_aborted', 'conversation_record_invariant',
-  'conversation_stream_store_failure', 'invalid_request',
-]);
+const FLUE_TYPES = new Set(`agent_instance_exists agent_instance_not_found attachment_conflict attachment_integrity
+attachment_not_available attachment_not_found cloudflare_ai_binding_error conversation_record_invariant
+conversation_stream_store_failure delegation_depth_exceeded history_cursor_not_found
+instrumentation_already_installed internal_error invalid_json invalid_request method_not_allowed
+operation_failed persisted_format_version_unsupported route_not_found runtime_unavailable
+sandbox_connection_dropped sandbox_died sandbox_operation_unsupported sandbox_session_cap_reached
+sandbox_unavailable session_busy session_not_found skill_definition_validation skill_not_registered
+stream_not_found stream_offset_gone subagent_not_declared submission_aborted submission_conflict
+submission_interrupted submission_retry_exhausted submission_timeout tool_input_validation tool_name_conflict
+tool_output_serialization tool_output_validation unsupported_media_type`.split(/\s+/));
 
 const PRESENTATION_FAILURES: Record<string, string> = {
   'Slack progressive eligibility did not freeze.': 'eligibility_unfrozen',
@@ -38,29 +41,27 @@ const PRESENTATION_FAILURES: Record<string, string> = {
   'Slack stream receipt is incomplete.': 'stream_receipt_incomplete',
 };
 
-/** The durable read carries a serialized cause, even if live observations were lost. */
-export function settlementFailureFacts(
-  error: unknown,
-  model = false,
-  inspect?: (value: Record<string, unknown>, reason: unknown) => void,
-): Record<string, unknown>[] {
+type Inspect = (value: Fields, reason: unknown) => void;
+
+function* chain(error: unknown, limit: number) {
+  const seen = new Set<object>();
+  while (error && typeof error === 'object' && seen.size < limit && !seen.has(error)) {
+    seen.add(error);
+    yield error as Fields;
+    error = (error as Fields).cause;
+  }
+}
+
+export function settlementFailureFacts(error: unknown, model = false, inspect?: Inspect) {
   return failureChain(error, model ? 'model' : 'settlement', inspect);
 }
 
-function failureChain(
-  error: unknown,
-  mode: 'settlement' | 'model' | 'log',
-  inspect?: (value: Record<string, unknown>, reason: unknown) => void,
-): Record<string, unknown>[] {
-  const facts: Record<string, unknown>[] = [];
-  const seen = new Set<unknown>();
-  for (let current = error; current && typeof current === 'object' &&
-      facts.length < 5 && !seen.has(current);) {
-    seen.add(current);
-    const value = current as Record<string, unknown>;
+function failureChain(error: unknown, mode: 'settlement' | 'model' | 'log', inspect?: Inspect) {
+  const facts: Fields[] = [];
+  for (const value of chain(error, 5)) {
     const { type, name, message, code } = value;
     const core = coreErrorKind(value);
-    const meta = value.meta as Record<string, unknown> | undefined;
+    const meta = value.meta as Fields | undefined;
     const reason = meta?.reason;
     inspect?.(value, reason);
     facts.push({
@@ -77,47 +78,25 @@ function failureChain(
         ? { workStateCode: code } : {}),
       ...slackFailureFacts(value, core),
     });
-    current = value.cause;
   }
   return facts;
 }
 
-/**
- * The Slack error code (`msg_too_long`) of a transport or Web API platform
- * failure, and the safe code of a persisted delivery failure, so a failed
- * attempt names what Slack refused.
- */
-function slackFailureFacts(value: Record<string, unknown>, core?: string): Record<string, string> {
-  const token = (code: unknown): string | undefined =>
-    typeof code === 'string' && SLACK_ERROR_CODE.test(code) ? code : undefined;
-  if (core === 'SlackTransportError' || core === 'SlackRefused') {
-    const code = token(value.code);
-    const { effectOutcome: outcome } = value;
-    return {
-      ...(code ? { slackErrorCode: code } : {}),
-      ...(outcome === 'failed' || outcome === 'unknown' ? { slackEffectOutcome: outcome } : {}),
-    };
+function slackFailureFacts(value: Fields, core?: string) {
+  const delivery = core === 'PersistedSlackDeliveryError';
+  const transport = core === 'SlackTransportError' || core === 'SlackRefused';
+  const sdk = value.code === 'slack_webapi_platform_error';
+  if (!delivery && !transport && !sdk) return {};
+  const code = delivery ? value.safeFailureCode : transport ? value.code : (value.data as Fields)?.error;
+  const outcome = delivery ? value.outcome : transport ? value.effectOutcome : undefined;
+  const facts: Fields = {};
+  if (typeof code === 'string' && SLACK_ERROR_CODE.test(code)) {
+    facts[delivery ? 'slackDeliveryFailureCode' : 'slackErrorCode'] = code;
   }
-  if (core === 'PersistedSlackDeliveryError') {
-    const code = token(value.safeFailureCode);
-    const { outcome } = value;
-    return {
-      ...(code ? { slackDeliveryFailureCode: code } : {}),
-      ...(outcome === 'failed' || outcome === 'unknown' ? { slackEffectOutcome: outcome } : {}),
-    };
-  }
-  if (value.code === 'slack_webapi_platform_error' && value.data && typeof value.data === 'object') {
-    const code = token((value.data as Record<string, unknown>).error);
-    return code ? { slackErrorCode: code } : {};
-  }
-  return {};
+  if (outcome === 'failed' || outcome === 'unknown') facts.slackEffectOutcome = outcome;
+  return facts;
 }
 
-/**
- * Cloudflare's own messages when it resets a Durable Object under a call (a
- * code update, a storage fault). Fixed prefixes only; the reference id and any
- * other text are never emitted.
- */
 const PLATFORM_RESETS: ReadonlyArray<readonly [string, string]> = [
   ['Durable Object reset because its code was updated', 'code_updated'],
   ['Internal error in Durable Object storage caused object to be reset', 'storage_reset'],
@@ -126,14 +105,8 @@ const PLATFORM_RESETS: ReadonlyArray<readonly [string, string]> = [
   ['Network connection lost', 'connection_lost'],
 ];
 
-/** Whether the platform's reset of a Durable Object appears anywhere in the cause chain. */
 export function isPlatformReset(error: unknown): boolean {
-  const seen = new Set<unknown>();
-  for (let current = error; current && typeof current === 'object' && seen.size < 8 &&
-      !seen.has(current); current = (current as { cause?: unknown }).cause) {
-    seen.add(current);
-    if (platformResetFacts((current as { message?: unknown }).message).platformReset) return true;
-  }
+  for (const { message } of chain(error, 8)) if (platformResetFacts(message).platformReset) return true;
   return false;
 }
 
@@ -143,29 +116,21 @@ function platformResetFacts(message: unknown): Record<string, string> {
   return match ? { platformReset: match[1] } : {};
 }
 
-/** Pi serializes SDK errors before Flue observes them. Read only its fixed
- * transport envelope; never emit the provider body or classify arbitrary prose. */
+// Recognize Pi transport envelopes without logging their contents.
 export function serializedProviderFailure(message: unknown): Record<string, string | number> {
   if (typeof message !== 'string') return {};
-  const http = /^OpenAI API error \(([45]\d{2})\): /.exec(message) ??
-    /^([45]\d{2})(?:: | )/.exec(message);
-  if (http) {
-    const status = Number(http[1]);
-    let remainder = message.slice(http[0].length);
-    // pi-ai can repeat the SDK status once before a text body.
-    if (http[0].startsWith('OpenAI API error')) {
-      const inner = new RegExp(`^${status}(?:: | )`).exec(remainder);
-      if (inner) remainder = remainder.slice(inner[0].length);
-    }
-    return {
-      providerFailureKind: 'http',
-      providerHttpStatus: status,
-      ...providerErrorBodyFacts(remainder),
-    };
+  // Pi can repeat the HTTP status before the body.
+  const http = /^(?:OpenAI API error \(([45]\d{2})\): (?:\1(?:: | ))?|([45]\d{2})(?:: | ))/.exec(message);
+  if (http) return {
+    providerFailureKind: 'http',
+    providerHttpStatus: Number(http[1] ?? http[2]),
+    ...providerErrorBodyFacts(message.slice(http[0].length)),
+  };
+  // Only Pi's explicit prefix identifies an unrecognized stream code.
+  const stream = /^(Error Code )?([a-z][a-z0-9_]{0,39}): /.exec(message);
+  if (stream && (stream[1] || PROVIDER_WORDS.has(stream[2]!))) {
+    return { providerFailureKind: 'provider_stream_error', ...providerWords(undefined, stream[2]) };
   }
-  // pi-ai can prefix a stream failure with its code. Both forms are provider input.
-  const code = /^(?:Error Code )?([a-z][a-z0-9_]{0,39}): /.exec(message)?.[1];
-  if (code && PROVIDER_WORDS.has(code)) return { providerFailureKind: 'provider_stream_error', providerErrorCode: code };
   const transportErrors: Record<string, string> = {
     'Network connection lost.': 'network_connection_lost',
     'fetch failed': 'fetch_failed',
@@ -181,8 +146,11 @@ export function serializedProviderFailure(message: unknown): Record<string, stri
   return kind ? { providerFailureKind: kind } : {};
 }
 
-function providerWord(value: unknown) {
-  return typeof value === 'string' && PROVIDER_WORDS.has(value) ? value : undefined;
+function providerWords(type: unknown, code: unknown) {
+  return {
+    ...(typeof type === 'string' && PROVIDER_WORDS.has(type) ? { providerErrorType: type } : {}),
+    ...(typeof code === 'string' && PROVIDER_WORDS.has(code) ? { providerErrorCode: code } : {}),
+  };
 }
 
 function providerErrorBodyFacts(remainder: string): Record<string, string | number> {
@@ -201,37 +169,28 @@ function providerErrorBodyFacts(remainder: string): Record<string, string | numb
     return { providerBodyKind: 'text' };
   }
   if (!parsed || typeof parsed !== 'object') return { providerBodyKind: 'text' };
-  const outer = parsed as Record<string, unknown>;
+  const outer = parsed as Fields;
   const body = outer.error && typeof outer.error === 'object'
-    ? outer.error as Record<string, unknown> : outer;
-  const type = providerWord(body.type);
-  const code = providerWord(body.code);
-  return {
-    providerBodyKind: 'json',
-    ...(type ? { providerErrorType: type } : {}),
-    ...(code ? { providerErrorCode: code } : {}),
-  };
+    ? outer.error as Fields : outer;
+  return { providerBodyKind: 'json', ...providerWords(body.type, body.code) };
 }
 
 export function knownErrorKind(kind: unknown): kind is string {
-  return typeof kind === 'string' && (SETTLEMENT_ERROR_TYPES.has(kind) || ERROR_KINDS.has(kind) || coreErrorNames.has(kind));
+  return typeof kind === 'string' && (FLUE_TYPES.has(kind) || ERROR_KINDS.has(kind) || coreErrorNames.has(kind));
 }
 
 export function knownPlatformReset(value: unknown): value is string {
   return PLATFORM_RESETS.some(([, reset]) => reset === value);
 }
 
-/** Structured SDK errors retained by Flue. */
-function modelErrorFacts(value: Record<string, unknown>, meta?: Record<string, unknown>) {
+function modelErrorFacts(value: Fields, meta?: Fields) {
   const status = meta?.status ?? value.status;
   const code = value.code ?? value.name;
   const reason = meta?.reason ?? value.message;
-  const context = code === 'context_length_exceeded' || reason === '(request_too_large)';
-  if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) {
-    return { providerFailureKind: 'http', providerHttpStatus: status,
-      ...(context ? { providerErrorCode: 'context_length_exceeded' } : {}) };
-  }
-  if (context) return { providerErrorCode: 'context_length_exceeded' };
+  const context = code === 'context_length_exceeded' || reason === '(request_too_large)'
+    ? { providerErrorCode: 'context_length_exceeded' } : undefined;
+  if (httpStatus(status) && status >= 400) return { providerFailureKind: 'http', providerHttpStatus: status, ...context };
+  if (context) return context;
   if (code === 'TimeoutError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
     return { providerFailureKind: 'request_timeout' };
   }
@@ -239,39 +198,35 @@ function modelErrorFacts(value: Record<string, unknown>, meta?: Record<string, u
   return {};
 }
 
-const PROVIDER_KINDS = new Set([
-  'http', 'provider_stream_error', 'network_connection_lost', 'fetch_failed', 'connection_error',
-  'request_timeout', 'request_aborted', 'stream_terminated', 'stream_incomplete',
-]);
+const PROVIDER_KINDS = new Set(`http provider_stream_error network_connection_lost fetch_failed connection_error request_timeout
+request_aborted stream_terminated stream_incomplete`.split(/\s+/));
 
 // A provider can put arbitrary strings even in a field called "code".
-const PROVIDER_WORDS = new Set([
-  'api_error', 'authentication_error', 'billing_error', 'invalid_request_error', 'not_found_error',
-  'misalignment_policy_violation', 'bio_policy', 'overloaded', 'overloaded_error', 'permission_error', 'rate_limit_error', 'server_error', 'tokens',
-  'context_length_exceeded', 'invalid_api_key', 'invalid_prompt', 'insufficient_quota', 'model_not_found',
-  'rate_limit_exceeded', 'request_too_large', 'service_unavailable', 'timeout',
-]);
+const PROVIDER_WORDS = new Set(`api_error authentication_error billing_error invalid_request_error not_found_error
+misalignment_policy_violation bio_policy overloaded overloaded_error permission_error rate_limit_error
+server_error tokens context_length_exceeded invalid_api_key invalid_prompt insufficient_quota model_not_found
+rate_limit_exceeded request_too_large service_unavailable timeout usage_limit_reached server_is_overloaded
+unsupported_parameter invalid_function_parameters unsupported unsupported_value invalid_value invalid_type
+missing_required_parameter unknown_parameter`.split(/\s+/));
 
-export function closedProviderFacts(facts: Record<string, unknown>) {
-  const type = providerWord(facts.providerErrorType);
-  const code = providerWord(facts.providerErrorCode);
+function httpStatus(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599;
+}
+
+export function closedProviderFacts(facts: Fields) {
+  const { providerFailureKind: kind, providerHttpStatus: status } = facts;
   return {
-    ...(typeof facts.providerFailureKind === 'string' && PROVIDER_KINDS.has(facts.providerFailureKind) ? { providerFailureKind: facts.providerFailureKind } : {}),
-    ...(typeof facts.providerHttpStatus === 'number' && Number.isInteger(facts.providerHttpStatus) &&
-      facts.providerHttpStatus >= 100 && facts.providerHttpStatus <= 599 ? { providerHttpStatus: facts.providerHttpStatus } : {}),
-    ...(type ? { providerErrorType: type } : {}),
-    ...(code ? { providerErrorCode: code } : {}),
+    ...(typeof kind === 'string' && PROVIDER_KINDS.has(kind) ? { providerFailureKind: kind } : {}),
+    ...(httpStatus(status) ? { providerHttpStatus: status } : {}),
+    ...providerWords(facts.providerErrorType, facts.providerErrorCode),
   };
 }
 
-const SYSTEM_CODES = new Set([
-  'slack_webapi_request_error', 'slack_webapi_rate_limited_error', 'slack_webapi_http_error',
-  'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ABORT_ERR',
-  'ERR_SQLITE_ERROR', 'SQLITE_ERROR', 'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CONSTRAINT', 'SQLITE_FULL',
-  'SQLITE_IOERR', 'SQLITE_CORRUPT', 'SQLITE_READONLY', 'SQLITE_TOOBIG', 'SQLITE_NOMEM', 'SQLITE_CANTOPEN',
-  'SQLITE_MISMATCH', 'SQLITE_RANGE', 'SQLITE_ABORT', 'SQLITE_INTERRUPT', 'SQLITE_MISUSE', 'SQLITE_NOTADB',
-  'SQLITE_CONSTRAINT_UNIQUE', 'SQLITE_CONSTRAINT_FOREIGNKEY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_NOTNULL',
-]);
+const SYSTEM_CODES = new Set(`slack_webapi_request_error slack_webapi_rate_limited_error slack_webapi_http_error ECONNRESET ECONNREFUSED
+ENOTFOUND ETIMEDOUT UND_ERR_CONNECT_TIMEOUT ABORT_ERR ERR_SQLITE_ERROR SQLITE_ERROR SQLITE_BUSY SQLITE_LOCKED
+SQLITE_CONSTRAINT SQLITE_FULL SQLITE_IOERR SQLITE_CORRUPT SQLITE_READONLY SQLITE_TOOBIG SQLITE_NOMEM
+SQLITE_CANTOPEN SQLITE_MISMATCH SQLITE_RANGE SQLITE_ABORT SQLITE_INTERRUPT SQLITE_MISUSE SQLITE_NOTADB
+SQLITE_CONSTRAINT_UNIQUE SQLITE_CONSTRAINT_FOREIGNKEY SQLITE_CONSTRAINT_PRIMARYKEY SQLITE_CONSTRAINT_NOTNULL`.split(/\s+/));
 
 function safeCode(code: unknown, core?: string): code is string {
   return typeof code === 'string' && (SYSTEM_CODES.has(code) || (!!core && /^[a-zA-Z][a-zA-Z0-9_]{0,95}$/.test(code)));
@@ -302,19 +257,22 @@ const FIXED_CODES = new Map([
   ['CHICKPEA_AUTH_SECRET must encode exactly 32 random bytes.', 'auth_secret_invalid'],
 ]);
 
+export function sqliteCode(message: string) {
+  const code = /\b(SQLITE_[A-Z_]+)$/.exec(message)?.[1];
+  return code && SYSTEM_CODES.has(code) ? code : undefined;
+}
+
 function failureCode(code: unknown, core: string | undefined, message: unknown) {
   if (safeCode(code, core)) return code;
   if (typeof message !== 'string') return;
   if (message.startsWith('Durable Object is overloaded.')) return 'overloaded';
-  const sqlite = /\b(SQLITE_[A-Z_]+)$/.exec(message)?.[1];
-  return sqlite && SYSTEM_CODES.has(sqlite) ? sqlite : FIXED_CODES.get(message);
+  return sqliteCode(message) ?? FIXED_CODES.get(message);
 }
 
-/** For existing single-word fields. A thrown object's name and code are both untrusted. */
 export function errorKind(error: unknown): string {
   try {
     if (error && typeof error === 'object') {
-      const { code, name, message } = error as Record<string, unknown>;
+      const { code, name, message } = error as Fields;
       const core = coreErrorKind(error);
       return failureCode(code, core, message) ?? core ?? (knownErrorKind(name) ? name : 'unknown');
     }
@@ -322,15 +280,15 @@ export function errorKind(error: unknown): string {
   return 'unknown';
 }
 
-function logDetails(value: Record<string, unknown>, core: string | undefined, meta?: Record<string, unknown>) {
+function logDetails(value: Fields, core: string | undefined, meta?: Fields) {
   const { code, name, message, reason } = value;
   const operation = core === 'SlackRefused' ? value.method : core === 'SlackTransportError' ? value.operation : undefined;
   const status = value.status ?? value.statusCode ?? meta?.status;
   const safe = failureCode(code, core, message);
   return {
-    ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
+    ...(httpStatus(status) ? { status } : {}),
     ...(safe ? { code: safe } : value.overloaded === true ? { code: 'overloaded' } : {}),
-    ...(typeof code === 'string' && PROVIDER_WORDS.has(code) ? { providerErrorCode: code } : {}),
+    ...providerWords(undefined, code),
     ...(core === 'SlackInstallationUnavailableError' ? { slackErrorCode: slackCode(value.reasonCode) } : {}),
     ...(typeof operation === 'string' && operation.length <= 100 &&
       /^[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)+$/.test(operation) ? { operation } : {}),
@@ -344,22 +302,19 @@ function logDetails(value: Record<string, unknown>, core: string | undefined, me
   };
 }
 
-/** Keep the same bounded cause chain as dispatch, with the outer failure first. */
-export function errorFacts(error: unknown): Record<string, unknown> {
+export function errorFacts(error: unknown): Fields {
   try {
     const [first, ...causes] = failureChain(error, 'log');
     if (first) {
-      // Preserve seed failure details without following recursive aggregates.
-      const members = error instanceof AggregateError ? error.errors : undefined;
-      const errors = [];
-      if (Array.isArray(members)) {
-        for (let i = 0; i < Math.min(3, members.length); i++) {
-          errors.push(failureChain(members[i], 'log')[0] ?? { kind: 'unknown' });
-        }
+      if (causes.length) first.causes = causes;
+      const members = error instanceof AggregateError && error.errors;
+      if (Array.isArray(members) && members.length) {
+        first.errors = Array.from({ length: Math.min(3, members.length) },
+          (_, i) => failureChain(members[i], 'log')[0] ?? { kind: 'unknown' });
       }
-      return { ...first, ...(causes.length ? { causes } : {}), ...(errors.length ? { errors } : {}) };
+      return first;
     }
-  } catch { /* Do not replace the original failure with a logging failure. */ }
+  } catch { /* Do not replace the original failure. */ }
   return { kind: 'unknown' };
 }
 

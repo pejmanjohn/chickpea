@@ -383,13 +383,18 @@ including the outer one.
   scheduled run, start at `run.failed` and follow the submission references.
 - For storage failures, check `code` for a recognized SQLite result such as
   `SQLITE_CONSTRAINT`. Worker limits can give `overloaded`, `subrequest_limit`,
-  `cpu_limit` or `memory_limit`. A request failure gives the HTTP method and
-  matched route pattern. A scheduled duty gives the validated installation ID
+  `cpu_limit` or `memory_limit`. For a request, check the HTTP method
+  (`other` for an unrecognized verb) and the last matched route pattern
+  without a wildcard. When only wildcard routes match, the last one appears.
+  A scheduled duty gives the validated installation ID
   when available. A registry failure names the `listActive` step.
 - Group failures by operation, class and code. Only recognized provider words
-  survive, including in a serialized HTTP body or stream error. An unrecognized
-  message has no fingerprint. A failure with only free text may leave just
-  the operation and `Error` or `unknown`.
+  survive, including in a serialized HTTP body or stream error. An explicit
+  `Error Code` stream prefix with an unlisted token retains
+  `provider_stream_error` without the code. Serialized Core names are checked
+  against the same list on a fresh or warm isolate. A name alone cannot
+  authorize a Core code. An unrecognized message has no fingerprint. A failure
+  with only free text may leave just the operation and `Error` or `unknown`.
 
 Pinned Flue 2.3.1 writes directly to the console across submission processing,
 reconciliation, persistence, subscription callbacks, compaction, tracing,
@@ -401,12 +406,19 @@ A frame gives a hashed file reference, line and column. Match `fileRef` with
 `opaqueId('errorfile', basename)` on the deployed bundle. Slack intake errors
 use the same frames. For an already rendered Flue exception, look for the
 reference and recognized type when present. A compaction failure can retain
-only its label. The Slack channel handlers catch exceptions before rendering
-and log a reference matching the response's `flue-error-ref` header.
+only its label. For a Durable Object that failed to initialize SQLite, check
+`store` (execution or conversation), `agentClass` when recognized and any
+recognized SQLite `code`. Slack channel failures keep frame coordinates.
+For Flue errors, Flue renders the original status, headers and public envelope.
+The Core log includes the response's `flue-error-ref` when present.
 
 Better Auth's configured logger projects each argument separately. A free-text
-warning can have only its level and `unknown`. Keep captures private. These
-sources can still contain raw text outside the filter's scope.
+warning can have only its level and `unknown`. For Core client metadata
+warnings, group by `clientRef`. A lookup failure (`lookup_failed`) or a
+document unreachable for over a day (`expired`) prevents use of the stored
+client. With `unreachable` or `budget_spent`, the stored client stood in
+for the document. Keep captures private. These sources can still contain
+raw text outside the filter's scope.
 
 | Writer | When | What can appear |
 | --- | --- | --- |

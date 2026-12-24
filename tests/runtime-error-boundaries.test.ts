@@ -7,8 +7,11 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import ts from 'typescript';
 
-import { lazyRoutes } from '../src/http/lazy-routes.ts';
-import { errorFacts, errorKind, serializedProviderFailure } from '../src/observability/error-facts.ts';
+import { AgentInstanceExistsError, FlueError } from '@flue/runtime';
+import { coreErrorNames } from '../src/core-error.ts';
+import { opaqueId } from '../src/work/opaque-id.ts';
+import { lazyRoutes, requestError } from '../src/http/lazy-routes.ts';
+import { errorFacts, errorFrames, errorKind, knownErrorKind, serializedProviderFailure } from '../src/observability/error-facts.ts';
 import { CapabilityNotLoadedError } from '../src/runtime/on-demand.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
 import { WorkStateError } from '../src/work/types.ts';
@@ -35,14 +38,35 @@ test('all Core error classes use the common base or explicitly register a depend
     }
     visit(tree);
   }
+  const names: string[] = [];
   const missing: string[] = [];
   for (const [name, declaration] of classes) {
     // Follow indirect subclasses too, including ones whose names omit Error.
     let current = declaration;
     while (classes.has(current.base)) current = classes.get(current.base)!;
-    if (/Error$/.test(current.base) && !current.registered) missing.push(declaration.file + ' ' + name);
+    if (!/Error$/.test(current.base)) continue;
+    names.push(name);
+    if (!current.registered) missing.push(declaration.file + ' ' + name);
   }
   assert.deepEqual(missing, []);
+  assert.deepEqual([...coreErrorNames].sort(), names.sort());
+  for (const name of names) assert.equal(errorFacts({ name, code: token }).kind, name);
+});
+
+test('serialized Core kinds are stable even before the isolate has constructed one', async () => {
+  const record = { name: 'IdentityStateError', code: token };
+  assert.deepEqual(errorFacts(record), { kind: record.name });
+  const { IdentityStateError } = await import('../src/identity/errors.ts');
+  const actual = new IdentityStateError('identity_invalid', token);
+  assert.equal(errorFacts(actual).code, 'identity_invalid');
+  assert.deepEqual(errorFacts(record), { kind: record.name });
+});
+
+test('DOM and validation failures retain a recognized name', () => {
+  for (const name of ['DataCloneError', 'OperationError', 'QuotaExceededError', 'NotAllowedError', 'ValiError']) {
+    assert.deepEqual(errorFacts(new DOMException(token, name)), { kind: name });
+  }
+  assert.equal(errorFacts(new DOMException(token, token)).kind, 'unknown');
 });
 
 test('Core kinds and codes come from the class, never mutable name or constructor properties', () => {
@@ -100,9 +124,30 @@ test('every entry loads the console filter ahead of its other imports', () => {
   }
 });
 
+test('every rendered Flue and sandbox type is recognized', () => {
+  const files = globSync('node_modules/@flue/runtime/dist/errors-*.mjs');
+  assert.equal(files.length, 1);
+  const types = new Set([...source(files[0]!).matchAll(/type: "([a-z_]+)"/g)].map(m => m[1]!));
+  assert.equal(types.size, 39);
+  for (const type of [...types, 'sandbox_unavailable', 'sandbox_session_cap_reached', 'sandbox_connection_dropped']) {
+    assert.ok(knownErrorKind(type), type);
+  }
+});
+
+test('frames skip multiline messages and non-frames and hash only the file name', () => {
+  const error = new Error('bad\n    at secret (secret.js:7:8)');
+  error.stack = 'Error: ' + error.message + '\n    detail (/path/raw.js:9:9)\n    at run (/path/raw.js:12:4)';
+  assert.deepEqual(errorFrames(error), [{ fileRef: opaqueId('errorfile', 'raw.js'), line: 12, column: 4 }]);
+});
+
 test('Flue keeps one line per call, even on bad accessors, and leaves unrelated calls alone', async t => {
   const calls: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => { calls.push(args); });
+  let fail = false;
+  t.mock.method(console, 'error', (...args: unknown[]) => {
+    if (fail) { fail = false; throw new Error(token); }
+    calls.push(args);
+  });
+  t.mock.method(console, 'warn', (...args: unknown[]) => { calls.push(args); });
   await import('../src/observability/flue-console.ts');
   const error = new TypeError(token + '\n    at ' + token + ' (private.js:3:4)');
   const fields = { operation: 'process', outcome: 'failed' };
@@ -122,13 +167,34 @@ test('Flue keeps one line per call, even on bad accessors, and leaves unrelated 
   assert.equal(calls[1]![0], '[flue:compaction] Failed:');
   assert.doesNotMatch(inspect(calls.slice(0, 5), { depth: null }), /private_word|private\.js/);
   assert.equal(calls[5]![1], error);
+  console.warn('[flue] ' + token, error);
+  console.error('[flue] [' + token + '] ' + token);
+  console.error('[flue] [route_not_found] ' + token);
+  fail = true;
+  console.error('[flue:observe] subscriber failed:', error);
+  assert.doesNotMatch(inspect(calls.slice(6)), /private_word/);
+  assert.deepEqual(calls.slice(7), [['[flue]'], ['[flue] [route_not_found]'], ['[flue]', { kind: 'unknown' }]]);
+
+  const init = (name: string, store: string, code: string) =>
+    console.error('[flue] Error: [flue] Cloudflare durable agent class "' + name +
+      '" could not initialize its SQLite ' + store + '. Underlying error: ' + token + ': ' + code +
+      '\n    at ' + token + ' (private.js:1:2)\n  caused by: Error: ' + token);
+  init('FlueChickpeaSlackV2Agent', 'execution store', 'SQLITE_CANTOPEN');
+  init('ChickpeaSlackThread', 'conversation stores', 'SQLITE_ERROR');
+  init(token, 'execution store', 'SQLITE_PRIVATE');
+  assert.deepEqual(calls.slice(10), [
+    ['[flue] SQLite initialization failed', { agentClass: 'FlueChickpeaSlackV2Agent', store: 'execution', code: 'SQLITE_CANTOPEN' }],
+    ['[flue] SQLite initialization failed', { agentClass: 'ChickpeaSlackThread', store: 'conversation', code: 'SQLITE_ERROR' }],
+    ['[flue] SQLite initialization failed', { store: 'execution' }],
+  ]);
 });
 
 test('Slack channel route exceptions stop at Core, before the Flue renderer', async t => {
   const { channel } = await import('../src/channels/slack.ts');
   const log = t.mock.method(console, 'error', () => {});
+  let thrown: Error = new RangeError(token);
   const app = new Hono().use('*', async (c, next) => {
-    Object.defineProperty(c, 'env', { get() { throw new RangeError(token); } });
+    Object.defineProperty(c, 'env', { get() { throw thrown; } });
     await next();
   }).route('/', channel.route());
   for (const route of channel.routes) {
@@ -140,9 +206,28 @@ test('Slack channel route exceptions stop at Core, before the Flue renderer', as
     assert.equal(body.error.ref, ref);
     assert.doesNotMatch(JSON.stringify(body), /private_word/);
     assert.deepEqual(log.mock.calls.at(-1)?.arguments, [
-      '[chickpea] Slack channel route failed:', { ref, route: route.path, kind: 'RangeError' },
+      '[chickpea] Slack channel route failed:', { ref, route: route.path, kind: 'RangeError', frames: errorFrames(thrown) },
     ]);
   }
+  thrown = new AgentInstanceExistsError({ id: 'sample', uid: 'inst_existing' });
+  const conflict = await app.request('/events', { method: 'POST' });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.headers.has('flue-error-ref'), false);
+  assert.deepEqual(await conflict.json(), { error: {
+    type: 'agent_instance_exists', message: thrown.message, details: (thrown as FlueError).details,
+    meta: { uid: 'inst_existing' },
+  } });
+  thrown = new FlueError({ type: 'sandbox_unavailable', message: 'Public message', details: 'Public details', dev: '' });
+  const response = await app.request('/interactions', { method: 'POST' });
+  assert.equal(response.status, 500);
+  const ref = response.headers.get('flue-error-ref');
+  assert.ok(ref);
+  assert.deepEqual(await response.json(), { error: {
+    type: 'sandbox_unavailable', message: thrown.message, details: 'Public details', ref,
+  } });
+  assert.deepEqual(log.mock.calls.at(-1)?.arguments, [
+    '[chickpea] Slack channel route failed:', { ref, route: '/interactions', kind: 'sandbox_unavailable', frames: errorFrames(thrown) },
+  ]);
 });
 
 test('lazy load and handler failures log only the method, matched pattern and facts', async t => {
@@ -166,6 +251,21 @@ test('lazy load and handler failures log only the method, matched pattern and fa
   assert.equal(await denied.text(), 'Denied');
   assert.equal(log.mock.calls.length, 2);
   assert.match(source('src/app.ts'), /\.onError\(requestError\)/);
+});
+
+test('a later wildcard cannot obscure a route and an unrecognized HTTP method is never logged', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const app = new Hono().onError(requestError)
+    .use('*', () => { throw new Error(token); })
+    .get('/admin/api/agents/:id', c => c.text('ok'))
+    .all('/admin/*', c => c.text('fallback'));
+  for (const [method, route] of [['GET', '/admin/api/agents/:id'], ['PRIVATE', '/admin/*']] as const) {
+    const response = await app.request('/admin/api/agents/' + token, { method });
+    assert.equal(response.status, 500);
+    assert.deepEqual(log.mock.calls.at(-1)?.arguments[1], {
+      method: method === 'GET' ? 'GET' : 'other', route, kind: 'Error',
+    });
+  }
 });
 
 test('admin failures identify the matched route or auth step and both intake paths keep frames', () => {

@@ -33,6 +33,14 @@ interface Injection {
   detail?: Record<string, unknown>;
 }
 
+test('subscription and overload stream failures keep the cause even for a new provider code', () => {
+  for (const code of ['usage_limit_reached', 'server_is_overloaded', 'unsupported_parameter', 'private_word']) {
+    const record = runFailure(new Error('Error Code ' + code + ': private'), 'model');
+    assert.equal(record.cause, 'provider_stream_error');
+    assert.equal(record.detail?.providerErrorCode, code === 'private_word' ? undefined : code);
+  }
+});
+
 const INJECT = {
   provider_http: { stage: 'model', reason: '429 ' + JSON.stringify({ error: {
     message: canary, type: canary, code: 'rate_limit_exceeded',

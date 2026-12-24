@@ -1,4 +1,4 @@
-import { errorWithFrames, isException, knownErrorKind } from './error-facts.ts';
+import { errorWithFrames, isException, knownErrorKind, sqliteCode } from './error-facts.ts';
 
 // Flue 2.3.1 logs before notifying subscribers. Its renderer has already
 // flattened the exception, so keep only its reference and known error type.
@@ -7,6 +7,11 @@ const notices = [
   'Skipping invalid workspace skill', 'Skipping MCP tool', 'Model', 'Conversation fold checkpoint',
   'SandboxFactory.createSessionEnv is deprecated',
 ];
+
+const agents = new Set([
+  'FlueChickpeaCodingWorkerV1Agent', 'FlueChickpeaRoutineExecutionV2Agent', 'FlueChickpeaRoutineIntentV2Agent',
+  'FlueChickpeaSlackV2Agent', 'FlueChickpeaTestTurnV1Agent', 'ChickpeaSlackThread',
+]);
 
 function label(line: string): string {
   if (line.startsWith('[flue]')) {
@@ -33,7 +38,14 @@ for (const level of ['error', 'warn', 'info', 'debug', 'log'] as const) {
     const first = args[0];
     if (typeof first !== 'string' || !first.startsWith('[flue')) return write(...args);
     try {
-      write(label(first), ...args.slice(1).map(project));
+      const init = /^\[flue\] Error: \[flue\] Cloudflare durable agent class "([^"\n]+)" could not initialize its SQLite (execution|conversation) stores?\. Underlying error: (.*)/.exec(first);
+      const rest = args.slice(1).map(project);
+      if (!init) return write(label(first), ...rest);
+      const [, agentClass, store, detail] = init;
+      const code = sqliteCode(detail!);
+      write('[flue] SQLite initialization failed', {
+        ...(agents.has(agentClass!) ? { agentClass } : {}), store, ...(code ? { code } : {}),
+      }, ...rest);
     } catch {
       // A hostile exception or a failing console must not break recovery.
       try { write('[flue]', { kind: 'unknown' }); } catch { /* unavailable sink */ }

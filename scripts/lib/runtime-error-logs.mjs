@@ -32,12 +32,13 @@ function rawValue(names, inLog = true) {
   const identifier = String.raw`(?:${[...names].join('|')}|\w+(?:Err|Error))`;
   const call = inLog ? String.raw`\b\w+\s*(?:\?\.)?\s*\(` : String.raw`\b(?:JSON\.stringify|String|inspect)\s*\(`;
   const before = String.raw`(?:^|[,{?:=+|&\[]|\.\.\.|${call})\s*\(*\s*`;
-  const after = String.raw`\s*(?=[,})+|&\]]|$|\?*\.\s*(?:name|toString)\b|as\s)`;
-  return new RegExp(before + identifier + after + String.raw`|\?\s*${identifier}\s*:`);
+  const after = String.raw`\s*(?!\)\s*=>)(?=[,})+|&\]]|$|\?*\.\s*toString\b|as\s(?!\{\s*status\??:\s*number\s*\}\)\.status\b))`;
+  const named = String.raw`\b(?:${[...names].join('|')})\s*\??\.\s*name\b`;
+  return new RegExp(before + identifier + after + String.raw`|\?\s*${identifier}\s*:|${named}`);
 }
 
 const PROJECTIONS = [
-  'errorFacts', 'errorWithFrames', 'errorKind', 'slackCode', 'serializedProviderFailure', 'settlementFailureFacts',
+  'errorFacts', 'safeErrorCode', 'errorWithFrames', 'errorKind', 'slackCode', 'serializedProviderFailure', 'settlementFailureFacts',
   'slackPresentationRepairFailureCode', 'safeSlackErrorCode', 'slackEffectOutcome', 'sinkFailureCode',
   'attemptEndReason', 'agentFailureSafeCode', 'gatewayDeliveryFailureReason', 'isRetryableDependencyFailure',
   'loggedReceiptCode', 'mcpDebugText',
