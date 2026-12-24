@@ -305,7 +305,12 @@ for (const trigger of ['schedule', 'event']) test('monthly hours settle the ' + 
   assert.equal(host.takeReport(unspent), undefined);
   assert.equal(unspent.mock.callCount(), 1);
   assert.equal(await prepareOccurrenceReports(h.stub, target), undefined);
+  const lines: Record<string, unknown>[] = [];
+  t.mock.method(console, 'error', (line: Record<string, unknown>) => {
+    if (line.event === 'run.failed') lines.push(line);
+  });
   const run = await h.run('error', message.errorMessage);
+  assert.deepEqual(lines.map(l => [l.cause, l.engineRefusal]), [['monthly_hours', 'plan_limit']]);
   assert.deepEqual([run.status, run.failureClass], ['failed', 'spend_limited']);
   const reason = 'this workspace has used its 123 hours of subscription time this month. Subscription Agents run again on the 1st at 00:00 UTC. An Agent on an API key works now.';
   assert.equal(run.triggerSource, trigger);

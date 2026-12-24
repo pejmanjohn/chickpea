@@ -1208,3 +1208,77 @@ test('a Slack save applies under ordinary schedule permissions', async t => {
   });
   assert.equal(result.outcome, 'applied');
 });
+
+for (const [reason, message, fields] of [
+  ['routine_schedule_in_past', 'A one-time routine must be scheduled in the future.',
+    { schedule: { kind: 'once' as const, localDateTime: '2025-01-02T10:00' } }],
+  ['routine_connections_invalid', 'A required account is unavailable. Select an eligible account explicitly; accounts are never substituted.',
+    { requiredConnectionAccountIds: ['connection_missing'] as string[] }],
+] as const) test('a refused Slack save explains ' + reason + ' only to the Agent', async t => {
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  const info = t.mock.method(console, 'info', () => {});
+  const receipts = t.mock.method(f.management, 'putOutbox');
+  const result = await invokeSlackScheduleAction({
+    signal: f.signal, operation: { ...f.operation('Private task.'), ...fields },
+    context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
+    dependencies: { ...f, now: () => NOW },
+  });
+  const lines = info.mock.calls.map(({ arguments: [line] }) => line).filter(l => l.event === 'operation.outcome');
+  assert.deepEqual(lines, [{ component: 'management', event: 'operation.outcome', surface: 'slack',
+    operation: 'save_routine', outcome: 'failed', reason }]);
+  assert.deepEqual(result, { outcome: 'failed', code: 'invalid_request', message });
+  assert.deepEqual(receipts.mock.calls.map(({ arguments: [row] }) => row.receipt),
+    [{ kind: 'schedule_action', transition: 'failed', code: 'invalid_request' }]);
+});
+
+test('a schedule refusal logs a digest and only exact public guidance reaches the Agent', async t => {
+  const { ManagementError } = await import('../src/management/types.ts');
+  const { createHash } = await import('node:crypto');
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  const info = t.mock.method(console, 'info', () => {});
+  const guidance = 'The schedule Agent is not active in this Channel.';
+  const messages = [guidance, guidance + ' private input', 'The routine was not found.'];
+  for (const [index, message] of messages.entries()) {
+    const service = {
+      preflightScheduleAction: async () => { if (!index) throw new ManagementError('invalid_request', message); },
+      applyWorkspaceChanges: async () => { throw new ManagementError('invalid_request', message); },
+    } as unknown as WorkspaceManagementService;
+    const result = await invokeSlackScheduleAction({
+      signal: f.signal, operation: f.operation('Task ' + index),
+      context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
+      dependencies: { ...f, service, now: () => NOW },
+    });
+    assert.deepEqual(result, { outcome: 'failed', code: 'invalid_request', ...(!index ? { message } : {}) });
+  }
+  const lines = info.mock.calls.map(({ arguments: [line] }) => line).filter(l => l.event === 'operation.outcome');
+  assert.deepEqual(lines, messages.map(message => ({ component: 'management', event: 'operation.outcome',
+    surface: 'slack', operation: 'save_routine', outcome: 'failed', reason: 'invalid_request',
+    messageDigest: createHash('sha256').update(message).digest('hex') })));
+});
+
+test('routine error codes and guidance are checked independently before leaving management', async t => {
+  const { RoutineStateError } = await import('../src/routines/types.ts');
+  const { createHash } = await import('node:crypto');
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  const info = t.mock.method(console, 'info', () => {});
+  const message = 'Routine destination is invalid. ' + crypto.randomUUID();
+  for (const code of ['routine_invalid_destination', 'routine_private_' + crypto.randomUUID()]) {
+    const save = t.mock.method(f.routines, 'save', async () => { throw new RoutineStateError(code, message); });
+    const result = await invokeSlackScheduleAction({
+      signal: f.signal, operation: f.operation('Task ' + code),
+      context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
+      dependencies: { ...f, now: () => NOW },
+    });
+    save.mock.restore();
+    assert.deepEqual(result, { outcome: 'failed', code: 'invalid_request' });
+  }
+  const metric = { component: 'management', event: 'operation.outcome', surface: 'slack',
+    operation: 'save_routine', outcome: 'failed' };
+  assert.deepEqual(info.mock.calls.map(({ arguments: [line] }) => line).filter(l => l.event === 'operation.outcome'), [
+    { ...metric, reason: 'routine_invalid_destination' },
+    { ...metric, reason: 'invalid_request', messageDigest: createHash('sha256').update(message).digest('hex') },
+  ]);
+});

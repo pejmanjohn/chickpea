@@ -20,6 +20,7 @@ import {
   managementStorageIdempotencyKey,
   validateManagementOperations,
 } from './contracts.ts';
+import { emitManagementMetric } from './telemetry.ts';
 import { reconcileScheduleActionReceipts } from './receipts.ts';
 import {
   slackManagementOrigin,
@@ -35,6 +36,36 @@ import {
 } from './types.ts';
 import type { SlackManagementSignal } from './slack-tools.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
+
+// Exact Core sentences only. Never distinguish missing work from work the caller cannot see.
+const SCHEDULE_GUIDANCE = new Set([
+  SCHEDULE_AGENT_NOT_AVAILABLE, ROUTINE_CONNECTIONS_REQUIRED_MESSAGE,
+  'The schedule Agent is not active in this Channel.', 'The schedule Agent is not available.',
+  'A required account is unavailable. Select an eligible account explicitly; accounts are never substituted.',
+  'A required connection is no longer available to the Runs as member.',
+  'A one-time routine must be scheduled in the future.',
+  'A one-time routine must use a local date and time like 2026-07-28T09:30.',
+  'The one-time routine date and time is invalid.',
+  'This one-time job has elapsed. Choose a new future time to run it again.',
+  'A one-time job runs only at its scheduled time. Create another one-time job for a different time.',
+  'Routine time zone must be a valid IANA time zone.',
+  'That local time does not exist in the selected time zone. Choose another time.',
+  'Routine schedules must be at least five minutes apart.', 'Routine schedule must be a five-field cron expression.',
+  'Routine schedule has no occurrence in the next 370 days.', 'Too many routines run near that time.',
+  'A routine destination is immutable.', 'A direct routine must remain private.', 'Routine destination is invalid.',
+  'Wait for the active one-time occurrence to finish before editing it.', 'Routine already has an active occurrence.',
+  'Routine content cannot contain credentials. Configure a channel connection instead.',
+]);
+
+function guidance(message?: string) {
+  return message && SCHEDULE_GUIDANCE.has(message) ? { message } : {};
+}
+
+function scheduleRefusal(operation: SlackScheduleManagementOperation, error: ManagementError) {
+  emitManagementMetric('operation.outcome', { surface: 'slack', operation: operation.kind,
+    outcome: 'failed', reason: error.code, failureMessage: error.message });
+  return { outcome: 'failed' as const, code: safeFailureCode(error.code), ...guidance(error.message) };
+}
 
 const ACTION_LEASE_MS = 30_000;
 const ACTION_MAX_ATTEMPTS = 3;
@@ -84,10 +115,7 @@ export async function invokeSlackScheduleAction(input: {
       await input.dependencies.service.preflightScheduleAction(input.context, validated);
     } catch (error) {
       if (!(error instanceof ManagementError)) throw error;
-      return {
-        outcome: 'failed', code: safeFailureCode(error.code),
-        ...(error.message === SCHEDULE_AGENT_NOT_AVAILABLE ? { message: SCHEDULE_AGENT_NOT_AVAILABLE } : {}),
-      };
+      return scheduleRefusal(validated, error);
     }
   }
   const digest = managementOperationDigest([validated]);
@@ -383,6 +411,7 @@ async function applyClaimedScheduleAction(input: {
       result: {
         outcome: 'failed',
         code: safeFailureCode(outcome?.code ?? outcome?.disposition ?? 'schedule_failed'),
+        ...guidance(outcome?.instruction),
         ...(routineRef ? {
           routineId: routineRef.id,
           ...await safeRoutineState(input.dependencies.routines, routineRef.id),
@@ -398,8 +427,7 @@ async function applyClaimedScheduleAction(input: {
         owner,
         expectedAttempt: input.action.attempts,
         result: {
-          outcome: 'failed',
-          code: safeFailureCode(error.code),
+          ...scheduleRefusal(input.operation, error),
           ...(routineRef
             ? await failedRoutineResult(input.dependencies.routines, routineRef)
             : {}),

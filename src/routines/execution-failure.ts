@@ -22,7 +22,8 @@ function marker(text: unknown) {
 
 /** Capture the facts before reducing the error to its public class. */
 export function runFailure(error: unknown, stage: RunStage): RunFailure {
-  const fallback = { cause: 'unknown', swallowedAt: stage === 'prepare' ? 'routine_prepare' : 'flue_internal_error', stage } as const;
+  const fallback = { cause: 'unknown', stage, swallowedAt: stage === 'model' ? 'flue_internal_error'
+    : stage === 'prepare' ? 'routine_prepare' : 'routine_execution' } as const;
   try {
     let engine: ReturnType<typeof marker>;
     const facts = settlementFailureFacts(error, stage === 'model', (value, reason) => {
@@ -56,7 +57,7 @@ export function runFailure(error: unknown, stage: RunStage): RunFailure {
     if (kind === 'submission_timeout' || kind === 'submission_interrupted' || kind === 'submission_retry_exhausted') {
       return { ...evidence, cause: kind };
     }
-    return { ...fallback, ...evidence, swallowedAt: reset ? 'durable_object_reset' : fallback.swallowedAt };
+    return { ...fallback, ...evidence, swallowedAt: reset && reset !== 'connection_lost' ? 'durable_object_reset' : fallback.swallowedAt };
   } catch {
     return fallback;
   }

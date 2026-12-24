@@ -375,9 +375,10 @@ Two events describe attempts whose ending is still open.
 - `errorKind`, `platformReset`, `slackErrorCode`, `providerFailureKind`,
   `providerHttpStatus`, `providerErrorType` and `providerErrorCode` retain
   recognized evidence only. A reset can appear alongside another cause.
-  `engineRefusal` records a confirmed refusal and determines the engine cause.
-  A marker alone cannot confirm the refusal. No error body or message is
-  needed for the join.
+  `engineRefusal` records a confirmed refusal. A more specific `monthly_hours`
+  or `engine_stopped` marker wins as the cause and keeps the refusal alongside.
+  Recovery ignores old refusals after a completed settlement. A marker alone
+  cannot confirm the refusal.
 
 | Where to investigate | Causes |
 | --- | --- |
@@ -390,7 +391,7 @@ Two events describe attempts whose ending is still open.
 | Tool validation | `tool_input_validation`, `tool_output_validation` |
 | Run withdrawn or replaced | `cancelled`, `superseded` |
 | External write, result or post | `uncertain_write`, `result_invalid`, `delivery_failed` |
-| Original reason unavailable | `unknown` always includes `swallowedAt` indicating `routine_prepare`, `flue_internal_error`, `durable_object_reset` or `saved_settlement` |
+| Original reason unavailable | `unknown` always includes `swallowedAt` indicating `routine_prepare`, `routine_execution`, `flue_internal_error`, `durable_object_reset` or `saved_settlement` |
 
 Search each of the last eight available `flueSubmissionRefs` as a singular
 `flueSubmissionRef` on `model_step`, `compaction`, `agent.execution_failed`
@@ -400,6 +401,13 @@ when recovery had only a generic stored failure. A pre-dispatch failure
 may have no submission. On `routine.persistence`, `runRef` and `status`
 identify the run and its state at emission. Its `outcome` describes whether
 the accounting writes succeeded, even on a failed run.
+
+A schedule request can fail before any run exists. Look for a management
+`operation.outcome` with `outcome=failed` and `operation` set to `save_routine`,
+`control_routine` or `run_routine`. A recognized routine code such as
+`routine_schedule_in_past` gives the `reason`. When only a general code
+survives, including on replay, compare `messageDigest` across failures to
+group the same explanation without logging its text.
 
 ## Turn latency and relay alarm logs
 

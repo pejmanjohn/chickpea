@@ -24,7 +24,7 @@ const causes = [
   ...refusals.map(reason => `engine_${reason}` as const),
 ] as const;
 export type RunFailureCause = typeof causes[number];
-const boundaries = ['flue_internal_error', 'durable_object_reset', 'routine_prepare', 'saved_settlement'] as const;
+const boundaries = ['flue_internal_error', 'durable_object_reset', 'routine_prepare', 'routine_execution', 'saved_settlement'] as const;
 type Boundary = typeof boundaries[number];
 type KnownRunFailureCause = Exclude<RunFailureCause, 'unknown'>;
 export type RunFailure = ({ cause: KnownRunFailureCause; swallowedAt?: never } | { cause: 'unknown'; swallowedAt: Boundary }) & {
@@ -110,7 +110,7 @@ export function emitRunFailed(
     const completed = run.flueAgentSettlement?.outcome === 'completed';
     const cause: RunFailureCause = run.status === 'cancelled' || run.status === 'superseded' ? run.status
       : skipReason ? skips[skipReason]
-      : original?.cause === 'engine_stopped' ? original.cause
+      : original?.cause === 'engine_stopped' || original?.cause === 'monthly_hours' ? original.cause
       : engineRefusal ? `engine_${engineRefusal}`
       : (failureClass && classes[failureClass]) ?? original?.cause ??
         (run.status === 'skipped' ? 'schedule_skipped' : completed ? 'delivery_failed' : 'unknown');

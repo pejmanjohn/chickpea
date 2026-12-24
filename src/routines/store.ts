@@ -1811,7 +1811,7 @@ export class RoutineStoreLogic {
   }
 
   private dispatchRun(id: string) {
-    const row = required(this.runRow(id), 'Routine occurrence was not found.');
+    const row = requireExisting(this.runRow(id), 'Routine occurrence was not found.');
     const engine = row.engine_run_json === null ? null : JSON.parse(row.engine_run_json) as EngineRun;
     if (row.engine_run_json !== null && engine?.v !== 1 && engine?.v !== 2) {
       throw routineError('routine_admission_conflict', 'Routine agent envelope conflicts.');
@@ -2032,7 +2032,7 @@ export class RoutineStoreLogic {
       throw routineError('routine_admission_invalid', 'Routine admission is invalid.');
     }
     return this.db.transaction(() => {
-      const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
+      const run = requireExisting(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
       if (run.status !== 'queued' && run.status !== 'admitting') {
         throw routineError('routine_run_transition_invalid', 'Routine occurrence cannot be admitted.');
       }
@@ -2085,7 +2085,7 @@ export class RoutineStoreLogic {
       throw routineError('routine_admission_invalid', 'Routine admission is invalid.');
     }
     return this.db.transaction(() => {
-      const admission = required(this.getAdmission(occurrenceId, attempt), 'Routine admission attempt was not found.');
+      const admission = requireExisting(this.getAdmission(occurrenceId, attempt), 'Routine admission attempt was not found.');
       if (admission.flueRunId && admission.flueRunId !== flueRunId) {
         throw routineError('routine_admission_conflict', 'Routine admission receipt conflicts.');
       }
@@ -2128,11 +2128,11 @@ export class RoutineStoreLogic {
     }
     const safeError = validatePublicRoutineError(input.safeError);
     return this.saveRuns(saved => {
-      const admission = required(
+      const admission = requireExisting(
         this.getAdmission(input.occurrenceId, input.attempt),
         'Routine admission attempt was not found.',
       );
-      const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
+      const run = requireExisting(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
       if (admission.status !== 'attempting' || run.status !== 'admitting') {
         throw routineError('routine_admission_conflict', 'Routine admission already resolved.');
       }
@@ -2309,7 +2309,7 @@ export class RoutineStoreLogic {
     validateAgentDispatchInput(input);
     return this.saveRuns(saved => {
       let { run, engine } = this.dispatchRun(input.occurrenceId);
-      const admission = required(
+      const admission = requireExisting(
         this.getAdmission(input.occurrenceId, input.attempt),
         'Routine admission attempt was not found.',
       );
@@ -2434,7 +2434,7 @@ export class RoutineStoreLogic {
     validateAgentReceiptInput(input);
     return this.db.transaction(() => {
       const { run, engine } = this.dispatchRun(input.occurrenceId);
-      const admission = required(
+      const admission = requireExisting(
         this.getAdmission(input.occurrenceId, input.attempt),
         'Routine admission attempt was not found.',
       );
@@ -2574,7 +2574,8 @@ export class RoutineStoreLogic {
         input.failureClass,
       );
       // A recovering observer can still have the engine's durable report.
-      saved(updated, !input.diagnostic && input.to === 'failed' && engine?.refusal?.v === 1 ? engine.refusal.kind : undefined);
+      saved(updated, !input.diagnostic && input.to === 'failed' && updated.flueAgentSettlement?.outcome !== 'completed'
+        && engine?.refusal?.v === 1 ? engine.refusal.kind : undefined);
       return updated;
     }, input.occurrenceId, stoppedJob ? { cause: 'engine_stopped', stage: 'model' } : input.diagnostic);
   }
@@ -2634,7 +2635,7 @@ export class RoutineStoreLogic {
       throw routineError('routine_delivery_invalid', 'Routine delivery result is invalid.');
     }
     return this.db.transaction(() => {
-      const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
+      const run = requireExisting(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
       if (!['running', 'failed'].includes(run.status) || run.deliveryStatus !== 'leased') {
         throw routineError('routine_delivery_superseded', 'Routine delivery was superseded.');
       }
@@ -5243,6 +5244,13 @@ function routineError(
   details: Record<string, string> = {},
 ): RoutineStateError {
   return new RoutineStateError(code, message, details);
+}
+
+// Another observer can lose the race to claim a run or attempt. A missing
+// row after our own write, by contrast, still fails the storage check below.
+function requireExisting<T>(value: T | undefined, message: string): T {
+  if (value === undefined) throw routineError('routine_not_found', message);
+  return value;
 }
 
 function required<T>(value: T | undefined, message: string): T {

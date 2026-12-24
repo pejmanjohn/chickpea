@@ -12,6 +12,7 @@ import { InstallationNotAdmittedError } from '../src/config/installation-admissi
 import { configurePlatformFunding, CreditsExhaustedError, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
 import type { RunFailureCause, RunStage } from '../src/observability/run-failure.ts';
 import { ModelStepMarks, opaqueRunRef } from '../src/observability/runtime-latency.ts';
+import { runFailure } from '../src/routines/execution-failure.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
 import { SqliteRoutineStore } from '../src/routines/store.ts';
@@ -438,8 +439,11 @@ test('routine steps keep only a requested tool and preserve the original stopped
 test('recovery uses the last checkpoint for the stage even on deadline failure', async t => {
   const logs = capture(t);
   for (const checkpoint of ['dispatch', 'model', 'delivery']) {
-    const { stores, subject } = await fixture(t, checkpoint !== 'dispatch');
+    const { db, stores, subject } = await fixture(t, checkpoint !== 'dispatch');
     const { occurrenceId } = subject;
+    if (checkpoint === 'delivery') db.run(
+      "UPDATE routine_runs SET engine_run_json = json_set(engine_run_json, '$.refusal', json(?)) WHERE id = ?",
+      JSON.stringify({ v: 1, kind: 'plan_limit' }), occurrenceId);
     if (checkpoint === 'delivery') stores.routines.recordAgentSettlement({ occurrenceId, settlement: {
       schemaVersion: 1, outcome: 'completed', settledAt: START + 2,
       result: { message: 'Done.', status: 'succeeded', toolCallCount: 0, changeKeyHash: null, suppressedAsNoOp: false,
@@ -448,7 +452,10 @@ test('recovery uses the last checkpoint for the stage even on deadline failure',
     } });
     stores.routines.transitionRun({ occurrenceId, from: ['running'], to: 'failed', at: START + 3, failureClass: 'deadline_exceeded' });
   }
-  assert.deepEqual(logs('run.failed').map(l => l.stage), ['dispatch', 'model', 'delivery']);
+  assert.deepEqual(logs('run.failed').map(l => [l.stage, l.cause, l.engineRefusal]), [
+    ['dispatch', 'deadline_exceeded', undefined], ['model', 'deadline_exceeded', undefined],
+    ['delivery', 'deadline_exceeded', undefined],
+  ]);
 });
 
 test('a pause cancels queued work and supersedes a later attempt to begin admitted work', async t => {
@@ -479,4 +486,73 @@ test('an unfamiliar Slack token reaches the ending from a valid diagnostic', asy
   await store.transitionRun({ occurrenceId, from: ['admitting'], to: 'failed', at: now + 1, failureClass: 'delivery_unknown',
     diagnostic: { cause: 'delivery_failed', stage: 'delivery', slackErrorCode: 'new_slack_code2' } });
   assert.deepEqual(logs('run.failed').map(l => l.slackErrorCode), ['new_slack_code2']);
+});
+
+test('RPC discards a diagnostic with an unrecognized cause or stage', async t => {
+  const logs = capture(t);
+  for (const [cause, stage] of [[canary, 'model'], ['provider_http', canary], [canary, canary]]) {
+    const { stores, subject } = await fixture(t);
+    stores.routines.execute({ kind: 'transition_run', input: { occurrenceId: subject.occurrenceId,
+      from: ['running'], to: 'failed', at: START + 5, failureClass: 'tool_failed',
+      diagnostic: { cause, stage } as never,
+    } }, 1);
+  }
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage, l.swallowedAt]),
+    Array(3).fill(['unknown', 'model', 'saved_settlement']));
+});
+
+test('an engine stop takes precedence over its confirmed refusal', async t => {
+  const logs = capture(t);
+  const { stores, subject } = await fixture(t);
+  stores.routines.transitionRun({ occurrenceId: subject.occurrenceId, from: ['running'], to: 'failed',
+    at: START + 5, failureClass: 'tool_failed', diagnostic: { cause: 'engine_stopped', stage: 'model', engineRefusal: 'plan_limit' } });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.engineRefusal]), [['engine_stopped', 'plan_limit']]);
+});
+
+test('an unreadable admission list does not hide a committed ending', async t => {
+  const logs = capture(t);
+  const { stores, subject } = await fixture(t);
+  t.mock.method(stores.routines, 'listAdmissions', () => { throw new Error(canary); });
+  stores.routines.transitionRun({ occurrenceId: subject.occurrenceId, from: ['running'], to: 'failed',
+    at: START + 5, failureClass: 'deadline_exceeded' });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.flueSubmissionRefs]), [['deadline_exceeded', []]]);
+});
+
+test('a pause during dispatch preparation logs the superseded occurrence once', async t => {
+  const logs = capture(t);
+  const { store, occurrenceId, attempt } = await occurrence(t, 'unknown');
+  const { routineId } = (await store.getRun(occurrenceId))!;
+  const { attemptId } = (await store.listAdmissions(occurrenceId))[0]!;
+  await store.control({ action: 'pause', routineId, actorId: 'user_test', actorClass: 'operator', expectedVersion: 1,
+    idempotencyKey: 'pause' });
+  for (let i = 0; i < 2; i++) assert.equal(await store.prepareAgentDispatch({
+    occurrenceId, attempt, startedAt: now + 1, resolvedAccessHash: 'a'.repeat(64), resolvedAgentId: 'agent_test',
+    resolvedAuthorityReceiptId: 'receipt_test', resolvedRunsAsMembershipId: 'membership_test',
+    model, traceId: 'trace_test', envelope: { schemaVersion: 1, attemptId, instanceId: 'routineagent_test',
+      idempotencyKey: attemptId, message: 'Read.', initialData: { runtimePlan: 'frozen' } },
+  }), 'superseded');
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.outcome]), [['superseded', 'superseded']]);
+});
+
+for (const missing of ['occurrence', 'admission']) test('a missing ' + missing + ' loses the race without a storage error', async t => {
+  const logs = capture(t);
+  const { store, occurrenceId } = await occurrence(t, 'unknown');
+  const result = missing === 'occurrence'
+    ? store.transitionRun({ occurrenceId: 'rrun_gone', from: ['running'], to: 'failed', at: now + 1, failureClass: 'tool_failed' })
+    : store.resolveAdmission({ occurrenceId, attempt: 2, outcome: 'unknown', at: now + 1 });
+  await assert.rejects(result, { name: 'RoutineStateError', code: 'routine_not_found' });
+  assert.deepEqual(logs('run.failed'), []);
+});
+
+test('unknown non-model failures identify the routine boundary without assuming a reset', () => {
+  for (const stage of ['dispatch', 'result', 'authorization'] as const) {
+    assert.equal(runFailure(new Error(canary), stage).swallowedAt, 'routine_execution');
+  }
+});
+
+test('a connection lost in preparation does not imply a Durable Object reset', async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'unknown'), 'unknown', undefined, { prepare: new Error('Network connection lost.') });
+  assert.deepEqual(logs('run.failed').map(l => [l.stage, l.platformReset, l.swallowedAt]),
+    [['prepare', 'connection_lost', 'routine_prepare']]);
 });
